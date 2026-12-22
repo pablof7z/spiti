@@ -51,13 +51,11 @@ class SpitiPluginKitTests {
     }
 
     @Test
-    fun defaultSettingsEntryIsProvidedForMinimalPlugin() {
+    fun defaultSettingsEntryIsNullForMinimalPlugin() {
         val plugin = object : SpitiUIPlugin {
             override val pluginId: String = "sample"
         }
         val context = object : PluginHostContext {}
-        val entry = plugin.appSettingsEntry(context)
-        assertEquals("sample", entry?.id)
-        assertEquals("Sample", entry?.title)
+        assertEquals(null, plugin.appSettingsEntry(context))
     }
 }

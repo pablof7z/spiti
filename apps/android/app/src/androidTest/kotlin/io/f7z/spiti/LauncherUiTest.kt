@@ -90,8 +90,6 @@ class LauncherUiTest {
         val store = app.workspaceStore
         compose.runOnIdle { store.createGroup("Camp", "Ada") }
         compose.waitUntil(15_000) { store.uiState.value.activeGroupId != null }
-        compose.runOnIdle { store.pluginHost.setPluginEnabled("mosaico", true) }
-        compose.waitUntil(10_000) { store.pluginHost.isPluginEnabled("mosaico") }
 
         compose.onNodeWithTag("shell-search-button").performClick()
         chooseMode("Commands")

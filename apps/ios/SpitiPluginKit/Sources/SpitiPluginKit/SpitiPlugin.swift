@@ -958,8 +958,6 @@ public protocol PluginHostContext: AnyObject {
     var activeGroupID: String? { get }
     var selectedLogicalPath: String? { get }
     var groupMembers: [PluginGroupMember] { get }
-    func isPluginEnabled(_ pluginID: String) -> Bool
-    func setPluginEnabled(_ pluginID: String, enabled: Bool) throws
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data
     func mountPoints(for pluginID: String) -> [PluginMountPoint]
@@ -993,8 +991,6 @@ public extension PluginHostContext {
     var noteData: any PluginNoteDataHost { NoopPluginNoteDataHost() }
     var editor: any PluginEditorHost { NoopPluginEditorHost() }
     var localStore: SpitiLocalStore { .shared }
-    func isPluginEnabled(_ pluginID: String) -> Bool { false }
-    func setPluginEnabled(_ pluginID: String, enabled: Bool) throws {}
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws {}
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
         Data()
@@ -1020,9 +1016,9 @@ public extension PluginHostContext {
 
 /// Root UI protocol implemented by every compiled Swift plugin package.
 ///
-/// Plugins conform to `SpitiUIPlugin` for identity, host attachment, and per-group
-/// Settings, and opt into additional host surfaces by conforming to the capability
-/// protocols below.
+/// Compiled plugins are available app-wide. Plugins conform to `SpitiUIPlugin` for
+/// identity, host attachment, and optional Settings, and opt into additional host
+/// surfaces by conforming to the capability protocols below.
 ///
 /// **Main-actor non-blocking contract:** Synchronous contribution hooks
 /// (`editorDecorations`, `mentionEntities`, `launcherCommands`, `inspectorTab`,
@@ -1047,18 +1043,7 @@ public extension SpitiUIPlugin {
     func onHostAttached(context: any PluginHostContext) {}
 
     func appSettingsEntry(context: any PluginHostContext) -> PluginAppSettingsEntry? {
-        PluginAppSettingsEntry(
-            id: pluginID,
-            title: displayName,
-            systemImage: "puzzlepiece.extension",
-            content: AnyView(
-                PluginDefaultSettingsView(
-                    pluginID: pluginID,
-                    displayName: displayName,
-                    context: context
-                )
-            )
-        )
+        nil
     }
 }
 
@@ -1404,52 +1389,4 @@ public extension PluginPaneProviding {
 @MainActor
 public protocol PluginURLHandling: SpitiUIPlugin {
     func handleURL(_ url: URL, context: any PluginHostContext) -> Bool
-}
-
-/// Default per-group enable/disable Settings form automatically provided to any
-/// `SpitiUIPlugin` that does not supply a custom Settings view.
-private struct PluginDefaultSettingsView: View {
-    let pluginID: String
-    let displayName: String
-    let context: any PluginHostContext
-
-    @State private var enabledInGroup: Bool
-    @State private var errorMessage: String?
-
-    @MainActor
-    init(pluginID: String, displayName: String, context: any PluginHostContext) {
-        self.pluginID = pluginID
-        self.displayName = displayName
-        self.context = context
-        self._enabledInGroup = State(initialValue: context.isPluginEnabled(pluginID))
-    }
-
-    var body: some View {
-        Form {
-            Section {
-                Toggle("Enable \(displayName) in this Group", isOn: $enabledInGroup)
-                    .accessibilityIdentifier("\(pluginID)-settings-enable-toggle")
-                    .onChange(of: enabledInGroup) { _, next in
-                        do {
-                            try context.setPluginEnabled(pluginID, enabled: next)
-                            errorMessage = nil
-                        } catch {
-                            errorMessage = error.localizedDescription
-                            enabledInGroup = context.isPluginEnabled(pluginID)
-                        }
-                    }
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .navigationTitle(displayName)
-        .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            enabledInGroup = context.isPluginEnabled(pluginID)
-        }
-    }
 }

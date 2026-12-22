@@ -368,13 +368,9 @@ private fun MosaicoSettingsView(
     plugin: MosaicoUIPlugin,
     context: PluginHostContext,
 ) {
-    var enabledInGroup by remember { mutableStateOf(context.isPluginEnabled(plugin.pluginId)) }
     var mounts by remember { mutableStateOf(context.mountBindings(plugin.pluginId)) }
     var mountEdit by remember { mutableStateOf<MosaicoMountEdit?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    val relayUrl = context.localStore.string(SpitiLocalStore.Keys.NOSTR_RELAY)
-    val hasKey = context.localStore.hasSecret(SpitiLocalStore.Keys.NOSTR_NSEC)
 
     Column(
         modifier = Modifier
@@ -383,53 +379,6 @@ private fun MosaicoSettingsView(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text("Enable Mosaico in this Group", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = if (enabledInGroup) "Enabled for this group" else "Off by default in each group",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = enabledInGroup,
-                    onCheckedChange = { next ->
-                        try {
-                            context.setPluginEnabled(plugin.pluginId, next)
-                            enabledInGroup = context.isPluginEnabled(plugin.pluginId)
-                            mounts = context.mountBindings(plugin.pluginId)
-                            errorMessage = null
-                        } catch (e: Throwable) {
-                            errorMessage = e.message ?: "Failed to toggle Mosaico"
-                            enabledInGroup = context.isPluginEnabled(plugin.pluginId)
-                        }
-                    },
-                    modifier = Modifier.testTag("mosaico-settings-enable-toggle"),
-                )
-            }
-        }
-
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Device Nostr Connection", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(
-                    text = "Relay: ${relayUrl ?: "Not configured (set in Settings → Nostr)"}",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                    text = "Signing key: ${if (hasKey) "Configured on this device" else "Not configured"}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,

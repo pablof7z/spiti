@@ -37,43 +37,39 @@ final class PluginHostTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         store.pluginHost.attach(store: store)
 
-        let compiledIDs = GeneratedPluginRegistry.compiledUIPlugins().map(\.pluginID)
         let entries = store.pluginHost.appSettingsEntries()
-        XCTAssertFalse(compiledIDs.isEmpty, "Expected at least one compiled UI plugin")
-        for pluginID in compiledIDs {
-            let entry = try XCTUnwrap(
-                entries.first(where: { $0.id == pluginID }),
-                "Every compiled UI plugin must contribute a top-level App Settings entry (missing: \(pluginID))"
-            )
+        XCTAssertTrue(
+            entries.contains(where: { $0.id == "mosaico" }),
+            "Mosaico plugin must contribute a top-level App Settings entry"
+        )
+        XCTAssertFalse(
+            entries.contains(where: { $0.id == "pad" }),
+            "Zero-config Pad plugin must not clutter App Settings"
+        )
+        for entry in entries {
             let (window, controller) = hostInWindow(entry.content)
             defer { window.isHidden = true }
             let allViews = collectSubviews(in: controller.view)
             let hasList = allViews.contains { $0 is UICollectionView || $0 is UITableView }
-            XCTAssertTrue(hasList, "Plugin '\(pluginID)' App Settings view must mount a native UICollectionView/UITableView")
+            XCTAssertTrue(hasList, "Plugin '\(entry.id)' App Settings view must mount a native UICollectionView/UITableView")
         }
 
-        // Verify a minimal plugin with no custom appSettingsEntry override still gets a native Settings entry.
+        // Verify a minimal plugin with no custom appSettingsEntry override does not clutter Settings.
         final class MinimalStubUIPlugin: SpitiUIPlugin {
             let pluginID = "minimal-stub"
             let displayName = "Minimal Stub"
         }
         let stubHost = SpitiPluginHost(store: store, uiPlugins: [MinimalStubUIPlugin()])
-        let stubEntry = try XCTUnwrap(
-            stubHost.appSettingsEntries().first(where: { $0.id == "minimal-stub" }),
-            "SpitiUIPlugin default appSettingsEntry must provide a Settings entry automatically"
+        XCTAssertTrue(
+            stubHost.appSettingsEntries().isEmpty,
+            "SpitiUIPlugin default appSettingsEntry must return nil for zero-config plugins"
         )
-        let (stubWindow, stubController) = hostInWindow(stubEntry.content)
-        defer { stubWindow.isHidden = true }
-        let stubHasList = collectSubviews(in: stubController.view).contains { $0 is UICollectionView || $0 is UITableView }
-        XCTAssertTrue(stubHasList, "Default plugin Settings view must mount a native Form/List")
     }
 
     func testUnavailablePluginViewMountsNativeContentUnavailableView() {
         let view = UnavailablePluginView(
             pluginID: "mosaico",
-            logicalPath: "/projects/spiti/mosaico/channels/household",
-            reason: .disabledInGroup,
-            onOpenPluginSettings: {}
+            logicalPath: "/projects/spiti/mosaico/channels/household"
         )
         let (window, controller) = hostInWindow(view)
         defer { window.isHidden = true }
@@ -104,10 +100,6 @@ final class PluginHostTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         store.pluginHost.attach(store: store)
 
-        XCTAssertTrue(store.pluginHost.enabledPluginIDs.isEmpty)
-        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
-        XCTAssertTrue(store.pluginHost.enabledPluginIDs.contains("mosaico"))
-
         try store.pluginHost.upsertMount(
             FfiMountBinding(
                 id: "spiti-mosaico",
@@ -119,15 +111,22 @@ final class PluginHostTests: XCTestCase {
         )
         XCTAssertEqual(store.pluginHost.mountPoints.count, 1)
         XCTAssertEqual(store.pluginHost.mountPoints[0].logicalPath, "/projects/spiti/mosaico")
+        XCTAssertTrue(store.pluginHost.mountPoints[0].available)
 
-        try store.pluginHost.setPluginEnabled("mosaico", enabled: false)
-        XCTAssertFalse(store.pluginHost.enabledPluginIDs.contains("mosaico"))
-        let resolved = store.pluginHost.resolvePath("/projects/spiti/mosaico/channels/household")
-        if case .unavailablePlugin(let pid, _, _, let reason) = resolved {
-            XCTAssertEqual(pid, "mosaico")
-            XCTAssertEqual(reason, FfiUnavailableReason.disabledInGroup)
+        try store.pluginHost.upsertMount(
+            FfiMountBinding(
+                id: "missing-plugin-mount",
+                mountPath: "/projects/spiti/missing",
+                pattern: nil,
+                pluginId: "not-installed",
+                optionsJson: "{}"
+            )
+        )
+        let resolved = store.pluginHost.resolvePath("/projects/spiti/missing/item")
+        if case .unavailablePlugin(let pid, _, _) = resolved {
+            XCTAssertEqual(pid, "not-installed")
         } else {
-            XCTFail("Expected .unavailablePlugin(.disabledInGroup), got \(String(describing: resolved))")
+            XCTFail("Expected .unavailablePlugin for uncompiled plugin, got \(String(describing: resolved))")
         }
     }
 
@@ -218,10 +217,9 @@ final class PluginHostTests: XCTestCase {
         }
 
         let plugin = CountingDecorationPlugin()
-        let host = SpitiPluginHost(uiPlugins: [plugin], enabledPluginIDs: [plugin.pluginID])
+        let host = SpitiPluginHost(uiPlugins: [plugin])
 
-        XCTAssertEqual(host.registeredFenceLanguages(for: []), [])
-        XCTAssertEqual(host.registeredFenceLanguages(for: [plugin.pluginID]), ["countinglang"])
+        XCTAssertEqual(host.registeredFenceLanguages, ["countinglang"])
         let noopActions = PluginBlockActions(
             updateSource: { _, _ in },
             claimFocus: {},
@@ -329,7 +327,6 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
         store.pluginHost.attach(store: store)
-        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
         try store.pluginHost.upsertMount(
             PluginMountBinding(
                 id: "spiti-mosaico",
@@ -354,7 +351,6 @@ final class PluginHostTests: XCTestCase {
 
         let store = try WorkspaceStore(rootDirectory: dir)
         store.pluginHost.attach(store: store)
-        try store.pluginHost.setPluginEnabled("pad", enabled: true)
 
         let markdown = "# Review Note\n\n🚀 Launch plan needs review.\n"
         try store.notes.saveNote(path: "review.md", markdown: markdown)
@@ -679,15 +675,10 @@ final class PluginHostTests: XCTestCase {
         let commands = store.pluginHost.launcherCommands()
         XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.command.title == "Pad: Comment Here" })
         XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.command.title == "Pad: Annotations" })
-
-        let padSettings = try XCTUnwrap(
-            store.pluginHost.appSettingsEntries().first(where: { $0.id == "pad" && $0.title == "Pad" }),
-            "Pad plugin must expose a Settings entry so users can enable it"
+        XCTAssertNil(
+            store.pluginHost.appSettingsEntries().first(where: { $0.id == "pad" }),
+            "Zero-config Pad plugin must not expose a Settings entry"
         )
-        let (window, controller) = hostInWindow(padSettings.content)
-        defer { window.isHidden = true }
-        let hasList = collectSubviews(in: controller.view).contains { $0 is UICollectionView || $0 is UITableView }
-        XCTAssertTrue(hasList, "Pad Settings view must mount a native Form/List")
     }
 
     func testEditorMarginLayoutPresentationModeThreshold() {
@@ -844,7 +835,6 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
         try store.notes.saveNote(
             path: "projects/spiti/work/alpha.md",
             markdown: "---\nmosaico-agent: flint-138-agy\nstatus: in-progress\n---\n# Alpha\n"
@@ -962,13 +952,12 @@ final class PluginHostTests: XCTestCase {
         try store.reload()
         store.pluginHost.attach(store: store)
 
-        XCTAssertTrue(store.pluginHost.computedPropertyDescriptors.isEmpty)
+        XCTAssertFalse(store.pluginHost.computedPropertyDescriptors.isEmpty)
         XCTAssertTrue(store.pluginHost.pluginOwnedPropertyKeys.contains("mosaico"))
         XCTAssertTrue(store.pluginHost.pluginOwnedPropertyKeys.contains("mosaico-agent"))
         // Raw YAML cannot shadow plugin-owned `mosaico-agent`.
         XCTAssertTrue(store.pluginHost.workspace.noteBindings(propertyKey: "mosaico-agent").isEmpty)
 
-        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
         _ = try store.notes.invokePluginNoteAction(
             logicalPath: "/projects/spiti/work/alpha",
             pluginId: "mosaico",
@@ -1003,11 +992,6 @@ final class PluginHostTests: XCTestCase {
             ]
         )
         XCTAssertFalse(store.pathMetadata.pluginPropertySnapshot().isEmpty)
-
-        // Disabling plugin clears its descriptors and auto-clears its metadata slice.
-        try store.pluginHost.setPluginEnabled("mosaico", enabled: false)
-        XCTAssertTrue(store.pluginHost.computedPropertyDescriptors.isEmpty)
-        XCTAssertTrue(store.pathMetadata.pluginPropertySnapshot().isEmpty)
     }
 
     func testPinnedSidebarViewSummaryReflectsPluginComputedProperty() throws {
@@ -1017,7 +1001,6 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
         try store.notes.saveNote(
             path: "projects/spiti/work/alpha.md",
             markdown: "---\nmosaico-agent: flint-138-agy\n---\n# Alpha\n"
@@ -1089,41 +1072,6 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(clearedSummary.matchingCount, 0)
     }
 
-    func testDisabledPluginMetadataSinkCannotWriteBack() throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("spiti-plugin-disabled-sink-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let store = try WorkspaceStore(rootDirectory: dir)
-        try store.notes.saveNote(
-            path: "projects/spiti/work/alpha.md",
-            markdown: "---\nmosaico-agent: flint-138-agy\n---\n# Alpha\n"
-        )
-        try store.reload()
-        store.pluginHost.attach(store: store)
-
-        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
-        let capturedSink = store.pluginHost.makeMetadataSink(for: "mosaico")
-        let field = PluginNoteMetadataField(
-            key: "mosaico:unanswered-questions",
-            label: "Unanswered Questions",
-            value: "true"
-        )
-        capturedSink.replaceMetadata(byLogicalPath: ["/projects/spiti/work/alpha": [field]])
-        XCTAssertEqual(
-            store.pathMetadata.pluginPropertySnapshot()["projects/spiti/work/alpha.md"]?["mosaico:unanswered-questions"],
-            "true"
-        )
-
-        // Disable plugin -> clears metadata, and late completion through capturedSink MUST be ignored.
-        try store.pluginHost.setPluginEnabled("mosaico", enabled: false)
-        XCTAssertTrue(store.pathMetadata.pluginPropertySnapshot().isEmpty)
-
-        capturedSink.replaceMetadata(byLogicalPath: ["/projects/spiti/work/alpha": [field]])
-        XCTAssertTrue(store.pathMetadata.pluginPropertySnapshot().isEmpty)
-    }
-
     func testCompiledSwiftPluginsUseUnqualifiedLocalActionIDsAndUniqueCanonicalIDs() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-plugin-cmd-ids-\(UUID().uuidString)")
@@ -1148,8 +1096,6 @@ final class PluginHostTests: XCTestCase {
             )
         )
         defer { store.pluginHost.unregisterScene(sceneID: "test-review-scene", token: reviewSceneToken) }
-        try store.pluginHost.setPluginEnabled("pad", enabled: true)
-        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
 
         let validated = try store.pluginHost.validatedLauncherCommands()
         let ids = validated.map(\.canonicalCommandID)
@@ -1409,7 +1355,6 @@ final class PluginHostTests: XCTestCase {
         try store.notes.saveNote(path: notePath, markdown: markdown)
         try store.reload()
         store.pluginHost.attach(store: store)
-        try store.pluginHost.setPluginEnabled("pad", enabled: true)
 
         let logicalPath = store.pathCatalog.logicalPath(forStorage: notePath)
         let ns = markdown as NSString
@@ -1843,9 +1788,6 @@ final class PluginHostTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         store.pluginHost.attach(store: store)
         try store.notes.saveNote(path: "sample.md", markdown: "# Sample\nBody")
-        for plugin in GeneratedPluginRegistry.compiledUIPlugins() {
-            try store.pluginHost.setPluginEnabled(plugin.pluginID, enabled: true)
-        }
 
         let start = ContinuousClock.now
         _ = store.pluginHost.editorDecorations(for: "/sample")
@@ -1871,10 +1813,9 @@ final class PluginHostTests: XCTestCase {
         }
 
         let identityHost = SpitiPluginHost(
-            uiPlugins: [IdentityOnlyPlugin()],
-            enabledPluginIDs: ["identity-only"]
+            uiPlugins: [IdentityOnlyPlugin()]
         )
-        XCTAssertEqual(identityHost.appSettingsEntries().map(\.id), ["identity-only"])
+        XCTAssertTrue(identityHost.appSettingsEntries().isEmpty)
         XCTAssertNil(identityHost.makeResourceView(for: "any.kind", logicalPath: "/any"))
         XCTAssertNil(identityHost.makeMountEditorView(for: "identity-only", binding: nil, suggestedMountPath: "/m", onSave: { _ in }, onCancel: {}))
         XCTAssertEqual(identityHost.registeredFenceLanguages, [])
@@ -1929,7 +1870,6 @@ final class PluginHostTests: XCTestCase {
         try store.reload()
         store.pluginHost.attach(store: store)
 
-        XCTAssertFalse(store.pluginHost.isPluginEnabled("mosaico"))
         XCTAssertNotNil(
             store.pluginHost.makeMountEditorView(
                 for: "mosaico",
@@ -1938,7 +1878,7 @@ final class PluginHostTests: XCTestCase {
                 onSave: { _ in },
                 onCancel: {}
             ),
-            "Mosaico mount editor must resolve even while plugin is disabled"
+            "Mosaico mount editor must resolve"
         )
         XCTAssertNil(
             store.pluginHost.makeMountEditorView(
@@ -1951,7 +1891,6 @@ final class PluginHostTests: XCTestCase {
             "Pad does not conform to PluginMountEditorProviding"
         )
 
-        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
         XCTAssertNotNil(store.pluginHost.makeResourceView(for: "mosaico.channel", logicalPath: "/mosaico/channels/general"))
         XCTAssertEqual(store.pluginHost.registeredFenceLanguages, ["mosaico"])
         XCTAssertNotNil(store.pluginHost.makeBlockView(
@@ -2019,7 +1958,6 @@ final class PluginHostTests: XCTestCase {
         let spyHost = SpitiPluginHost(store: spyStore, uiPlugins: [spy])
         spyHost.attach(store: spyStore)
 
-        try spyHost.setPluginEnabled("mosaico", enabled: true)
         XCTAssertEqual(spy.lifecycleEvents, [true])
         XCTAssertEqual(
             spyStore.pathMetadata.pluginPropertySnapshot()["alpha.md"]?["spy:flag"],
@@ -2042,12 +1980,7 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(mentions.map(\.handle), ["alpha-agent"])
         XCTAssertEqual(spy.mentionQueries.last, "alp")
 
-        // Disabling fires cleanup callback and clears stored fields.
-        try spyHost.setPluginEnabled("mosaico", enabled: false)
-        XCTAssertEqual(spy.lifecycleEvents.last, false)
-        XCTAssertTrue(spyStore.pathMetadata.pluginPropertySnapshot().isEmpty)
-
-        // Re-enabling then detaching (store == nil refreshFromStore) also fires cleanup callback.
+        // Detaching (store == nil refreshFromStore) fires cleanup callback.
         let detachDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-detach-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: detachDir, withIntermediateDirectories: true)
@@ -2056,7 +1989,6 @@ final class PluginHostTests: XCTestCase {
         let detachSpy = LifecycleSpyPlugin()
         let detachHost = SpitiPluginHost(store: ephemeralStore, uiPlugins: [detachSpy])
         detachHost.attach(store: ephemeralStore!)
-        try detachHost.setPluginEnabled("mosaico", enabled: true)
         XCTAssertEqual(detachSpy.lifecycleEvents, [true])
         ephemeralStore = nil
         detachHost.refreshFromStore()
@@ -2082,7 +2014,6 @@ final class PluginHostTests: XCTestCase {
         """
         try store.notes.saveNote(path: "tests/pad-tests/test-1.md", markdown: markdown)
         try store.reload()
-        try store.pluginHost.setPluginEnabled("pad", enabled: true)
 
         let nsMarkdown = markdown as NSString
         let targetRange = nsMarkdown.range(of: "Lorem ipsum dolor sit amet")
@@ -2337,8 +2268,7 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        let host = SpitiPluginHost(uiPlugins: [InteractiveBlockPlugin()], enabledPluginIDs: ["interactive-test"])
-        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
+        let host = SpitiPluginHost(uiPlugins: [InteractiveBlockPlugin()])
 
         let markdown = "# Doc\n\nAbove\n\n```mosaico\nitem-1\n```\n\nBelow\n"
         store.edit("doc.md", text: markdown)

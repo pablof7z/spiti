@@ -19,12 +19,11 @@ use crate::logical_path::{LogicalPath, PathResolver};
 use crate::path_scope::PathScope;
 use crate::plugins::config::{
     MountBinding, MountMatcher, MountOptionsUpdate, active_mount_scope, parse_exact_mount_path,
-    parse_group_config_from_map, parse_group_mounts, remove_mount_in_root_json,
-    set_plugin_enabled_in_root_json, update_mount_options_in_settings_json,
-    upsert_mount_in_root_json,
+    parse_group_mounts, parse_group_mounts_from_map, remove_mount_in_root_json,
+    update_mount_options_in_settings_json, upsert_mount_in_root_json,
 };
 use crate::plugins::note_data::LoroPluginNoteStore;
-use crate::plugins::router::{MountPointNode, NamespaceRouter, ResolvedPath, UnavailableReason};
+use crate::plugins::router::{MountPointNode, NamespaceRouter, ResolvedPath};
 use crate::workspace::{CATALOG_ROOM, Catalog};
 use crate::workspace_path::WorkspacePath;
 
@@ -272,27 +271,6 @@ impl TryFrom<FfiMountBinding> for MountBinding {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct FfiPluginGroupConfig {
-    pub enabled: Vec<String>,
-    pub mounts: Vec<FfiMountBinding>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum FfiUnavailableReason {
-    NotCompiled,
-    DisabledInGroup,
-}
-
-impl From<UnavailableReason> for FfiUnavailableReason {
-    fn from(r: UnavailableReason) -> Self {
-        match r {
-            UnavailableReason::NotCompiled => Self::NotCompiled,
-            UnavailableReason::DisabledInGroup => Self::DisabledInGroup,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiMountPointNode {
     pub mount_id: String,
     pub logical_path: String,
@@ -300,7 +278,6 @@ pub struct FfiMountPointNode {
     pub title: String,
     pub plugin_id: String,
     pub available: bool,
-    pub unavailable_reason: Option<FfiUnavailableReason>,
 }
 
 impl From<MountPointNode> for FfiMountPointNode {
@@ -312,7 +289,6 @@ impl From<MountPointNode> for FfiMountPointNode {
             title: n.title,
             plugin_id: n.plugin_id,
             available: n.available,
-            unavailable_reason: n.unavailable_reason.map(Into::into),
         }
     }
 }
@@ -334,7 +310,6 @@ pub enum FfiResolvedPath {
         plugin_id: String,
         mount_id: String,
         logical_path: String,
-        reason: FfiUnavailableReason,
     },
     NotFound {
         logical_path: String,
@@ -468,19 +443,11 @@ impl From<ProviderActionResult> for FfiProviderActionResult {
 }
 
 impl LocalNotes {
-    /// Snapshots existing Loro paths + synced plugin config + group ID under a single
+    /// Snapshots existing Loro paths + synced plugin mounts + group ID under a single
     /// brief read lock, then drops the lock before any provider I/O executes.
     fn snapshot_namespace_inputs(
         &self,
-    ) -> Result<
-        (
-            Vec<WorkspacePath>,
-            crate::plugins::config::PluginGroupConfig,
-            String,
-            PathScope,
-        ),
-        FfiPluginError,
-    > {
+    ) -> Result<(Vec<WorkspacePath>, Vec<MountBinding>, String, PathScope), FfiPluginError> {
         let store = self
             .store_lock()
             .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
@@ -490,15 +457,7 @@ impl LocalNotes {
     fn namespace_inputs_locked(
         &self,
         store: &crate::checkpoint::CheckpointStore,
-    ) -> Result<
-        (
-            Vec<WorkspacePath>,
-            crate::plugins::config::PluginGroupConfig,
-            String,
-            PathScope,
-        ),
-        FfiPluginError,
-    > {
+    ) -> Result<(Vec<WorkspacePath>, Vec<MountBinding>, String, PathScope), FfiPluginError> {
         let own_scope =
             self.own_scope_locked(store)
                 .map_err(|e| FfiPluginError::ProviderFailure {
@@ -509,9 +468,9 @@ impl LocalNotes {
                 detail: e.to_string(),
             }
         })?;
-        let mut config = parse_group_config_from_map(&settings_map);
+        let mut mounts = parse_group_mounts_from_map(&settings_map);
         if !own_scope.is_unrestricted() {
-            config.mounts.retain(|binding| match &binding.matcher {
+            mounts.retain(|binding| match &binding.matcher {
                 MountMatcher::Exact(lp) => own_scope.matches_logical(lp),
                 MountMatcher::Pattern(pat) => own_scope.matches_mount_pattern(pat),
             });
@@ -528,7 +487,7 @@ impl LocalNotes {
             })?;
         let paths: Vec<WorkspacePath> = catalog.entries().map(|e| e.path.clone()).collect();
         let group_id = Self::group_id_locked(store);
-        Ok((paths, config, group_id, own_scope))
+        Ok((paths, mounts, group_id, own_scope))
     }
 
     fn check_unoccupied_mount_path(
@@ -635,13 +594,8 @@ impl LocalNotes {
             .collect()
     }
 
-    /// Returns group plugin configuration visible within this peer's `PathScope`.
-    ///
-    /// Note: Root `.settings.json` (which stores group-wide `plugins.enabled` alongside
-    /// `pinned_by_person` and root mounts) is intentionally excluded from restricted peers,
-    /// so `enabled` is empty on path-scoped peers and out-of-scope exact/pattern mounts are
-    /// filtered out.
-    pub fn plugin_group_config(&self) -> Result<FfiPluginGroupConfig, FfiPluginError> {
+    /// Returns synced plugin mounts visible within this peer's `PathScope`.
+    pub fn plugin_mounts(&self) -> Result<Vec<FfiMountBinding>, FfiPluginError> {
         let store = self
             .store_lock()
             .map_err(|detail| FfiPluginError::ProviderFailure { detail })?;
@@ -657,39 +611,19 @@ impl LocalNotes {
             .into_iter()
             .collect();
         let group = Self::group_id_locked(&store);
-        let (enabled, mounts) = parse_group_mounts(&settings);
-        Ok(FfiPluginGroupConfig {
-            enabled,
-            mounts: mounts
-                .into_values()
-                .filter(|(_, binding)| match &binding.matcher {
-                    MountMatcher::Exact(lp) => own_scope.matches_logical(lp),
-                    MountMatcher::Pattern(pat) => own_scope.matches_mount_pattern(pat),
-                })
-                .map(|(scope, binding)| {
-                    let mut binding = FfiMountBinding::from(binding);
-                    binding.source_token = Some(mount_source_token(&group, scope));
-                    binding
-                })
-                .collect(),
-        })
-    }
-
-    pub fn set_plugin_enabled(
-        &self,
-        plugin_id: String,
-        enabled: bool,
-    ) -> Result<(), FfiPluginError> {
-        self.mutate_root_settings_json(
-            |e| FfiPluginError::ProviderFailure {
-                detail: e.to_string(),
-            },
-            |existing| {
-                Ok(set_plugin_enabled_in_root_json(
-                    existing, &plugin_id, enabled,
-                )?)
-            },
-        )
+        let mounts = parse_group_mounts(&settings);
+        Ok(mounts
+            .into_values()
+            .filter(|(_, binding)| match &binding.matcher {
+                MountMatcher::Exact(lp) => own_scope.matches_logical(lp),
+                MountMatcher::Pattern(pat) => own_scope.matches_mount_pattern(pat),
+            })
+            .map(|(scope, binding)| {
+                let mut binding = FfiMountBinding::from(binding);
+                binding.source_token = Some(mount_source_token(&group, scope));
+                binding
+            })
+            .collect())
     }
 
     pub fn upsert_plugin_mount(&self, mount: FfiMountBinding) -> Result<(), FfiPluginError> {
@@ -725,8 +659,7 @@ impl LocalNotes {
         let mut current = match original.as_ref() {
             Some(original) => {
                 let active = self
-                    .plugin_group_config()?
-                    .mounts
+                    .plugin_mounts()?
                     .into_iter()
                     .find(|mount| mount.plugin_id == plugin_id && mount.id == original.id)
                     .ok_or_else(|| FfiPluginError::NotFound {
@@ -887,12 +820,10 @@ impl LocalNotes {
                 plugin_id,
                 mount_id,
                 logical_path,
-                reason,
             }) => Ok(FfiResolvedPath::UnavailablePlugin {
                 plugin_id,
                 mount_id,
                 logical_path: logical_path.as_str().to_string(),
-                reason: reason.into(),
             }),
             None => Ok(FfiResolvedPath::NotFound {
                 logical_path: lp.as_str().to_string(),
@@ -1080,17 +1011,6 @@ impl LocalNotes {
                 .map_err(|e| FfiPluginError::ProviderFailure {
                     detail: e.to_string(),
                 })?;
-        let settings_map = Self::path_settings_locked(&store, &own_scope).map_err(|e| {
-            FfiPluginError::ProviderFailure {
-                detail: e.to_string(),
-            }
-        })?;
-        let config = parse_group_config_from_map(&settings_map);
-        if config.enabled.is_empty() {
-            return Ok(Vec::new());
-        }
-        let enabled_set: std::collections::HashSet<String> =
-            config.enabled.iter().cloned().collect();
         let entries =
             store
                 .search_catalog_winners()
@@ -1136,9 +1056,7 @@ impl LocalNotes {
                     .map_err(|e| FfiPluginError::ProviderFailure {
                         detail: e.to_string(),
                     })?;
-            for prop in
-                registry.extract_note_properties_from_doc(&plugin_cp.document, Some(&enabled_set))
-            {
+            for prop in registry.extract_note_properties_from_doc(&plugin_cp.document) {
                 out.push(FfiPluginNoteProperty {
                     storage_path: storage_path.clone(),
                     plugin_id: prop.plugin_id,
@@ -1156,11 +1074,8 @@ impl LocalNotes {
         logical_path: String,
         plugin_id: String,
     ) -> Result<Vec<FfiPluginNoteEntry>, FfiPluginError> {
-        let (note_id, canonical_path, _, config) =
+        let (note_id, canonical_path, _) =
             self.resolve_note_for_plugin_action(&logical_path, false)?;
-        if !config.is_enabled(&plugin_id) {
-            return Ok(Vec::new());
-        }
         let note_store = LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path);
         let entries = note_store.read_entries(&plugin_id)?;
         Ok(entries.into_iter().map(Into::into).collect())
@@ -1173,13 +1088,8 @@ impl LocalNotes {
         key: String,
         value_json: String,
     ) -> Result<(), FfiPluginError> {
-        let (note_id, canonical_path, _, config) =
+        let (note_id, canonical_path, _) =
             self.resolve_note_for_plugin_action(&logical_path, true)?;
-        if !config.is_enabled(&plugin_id) {
-            return Err(FfiPluginError::CapabilityDenied {
-                detail: format!("Plugin `{plugin_id}` is not enabled for this group"),
-            });
-        }
         let note_store = LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path);
         note_store.upsert_entry(&plugin_id, &key, &value_json)?;
         self.nudge_sync();
@@ -1192,13 +1102,8 @@ impl LocalNotes {
         plugin_id: String,
         key: String,
     ) -> Result<bool, FfiPluginError> {
-        let (note_id, canonical_path, _, config) =
+        let (note_id, canonical_path, _) =
             self.resolve_note_for_plugin_action(&logical_path, true)?;
-        if !config.is_enabled(&plugin_id) {
-            return Err(FfiPluginError::CapabilityDenied {
-                detail: format!("Plugin `{plugin_id}` is not enabled for this group"),
-            });
-        }
         let note_store = LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path);
         let deleted = note_store.delete_entry(&plugin_id, &key)?;
         if deleted {
@@ -1240,13 +1145,8 @@ impl LocalNotes {
         author: String,
         role: String,
     ) -> Result<FfiPluginNoteActionResult, FfiPluginError> {
-        let (note_id, canonical_path, group_id, config) =
+        let (note_id, canonical_path, group_id) =
             self.resolve_note_for_plugin_action(&logical_path, true)?;
-        if !config.is_enabled(&plugin_id) {
-            return Err(FfiPluginError::CapabilityDenied {
-                detail: format!("Plugin `{plugin_id}` is not enabled for this group"),
-            });
-        }
         let commit_message = if role.eq_ignore_ascii_case("agent") && !author.trim().is_empty() {
             Some(crate::history::format_agent_session_message(&author, None))
         } else {
@@ -1288,7 +1188,7 @@ impl LocalNotes {
         logical_path: &str,
         for_mutation: bool,
     ) -> Result<(uuid::Uuid, String), FfiPluginError> {
-        let (id, path, _, _) = self.resolve_note_for_plugin_action(logical_path, for_mutation)?;
+        let (id, path, _) = self.resolve_note_for_plugin_action(logical_path, for_mutation)?;
         Ok((id, path))
     }
 
@@ -1296,15 +1196,7 @@ impl LocalNotes {
         &self,
         logical_path: &str,
         for_mutation: bool,
-    ) -> Result<
-        (
-            uuid::Uuid,
-            String,
-            String,
-            crate::plugins::config::PluginGroupConfig,
-        ),
-        FfiPluginError,
-    > {
+    ) -> Result<(uuid::Uuid, String, String), FfiPluginError> {
         let lp = LogicalPath::parse(logical_path).map_err(|_| FfiPluginError::InvalidAction {
             detail: format!("invalid logical path: {logical_path}"),
         })?;
@@ -1324,12 +1216,6 @@ impl LocalNotes {
                 FfiPluginError::NotFound { detail }
             });
         }
-        let settings_map = Self::path_settings_locked(&store, &own_scope).map_err(|e| {
-            FfiPluginError::ProviderFailure {
-                detail: e.to_string(),
-            }
-        })?;
-        let config = parse_group_config_from_map(&settings_map);
         let group_id = Self::group_id_locked(&store);
         let catalog_doc =
             store
@@ -1356,7 +1242,7 @@ impl LocalNotes {
             .ok_or_else(|| FfiPluginError::NotFound {
                 detail: format!("note catalog entry missing: {}", lp.as_str()),
             })?;
-        Ok((entry.document, lp.as_str().to_string(), group_id, config))
+        Ok((entry.document, lp.as_str().to_string(), group_id))
     }
 }
 
@@ -1568,7 +1454,7 @@ mod tests {
             save(None, Some("/studio".to_owned())),
             Err(FfiPluginError::Conflict { .. })
         ));
-        assert_eq!(notes.plugin_group_config().unwrap().mounts.len(), 1);
+        assert_eq!(notes.plugin_mounts().unwrap().len(), 1);
 
         notes
             .upsert_plugin_mount(FfiMountBinding {
@@ -1581,9 +1467,7 @@ mod tests {
             Err(FfiPluginError::Conflict { .. })
         ));
         assert_eq!(
-            notes.plugin_group_config().unwrap().mounts[0]
-                .mount_path
-                .as_deref(),
+            notes.plugin_mounts().unwrap()[0].mount_path.as_deref(),
             Some("/other-studio")
         );
     }
@@ -1615,9 +1499,8 @@ mod tests {
             .set_path_settings("/projects".to_string(), Some(nested.to_string()))
             .unwrap();
         let original = notes
-            .plugin_group_config()
+            .plugin_mounts()
             .unwrap()
-            .mounts
             .into_iter()
             .find(|mount| mount.id == "shared")
             .unwrap();
@@ -1648,9 +1531,8 @@ mod tests {
         assert_eq!(notes.path_settings().unwrap(), settings);
 
         let current = notes
-            .plugin_group_config()
+            .plugin_mounts()
             .unwrap()
-            .mounts
             .into_iter()
             .find(|mount| mount.id == "shared")
             .unwrap();
@@ -1684,9 +1566,6 @@ mod tests {
             Arc::new(PanickingLookupPlugin),
             Arc::new(PanickingDescriptorPlugin),
         ]);
-        notes
-            .set_plugin_enabled("panic-plugin".to_string(), true)
-            .expect("enable plugin");
         notes
             .upsert_plugin_mount(FfiMountBinding {
                 id: "m-panic".to_string(),
@@ -1803,9 +1682,6 @@ mod tests {
         notes
             .save_note("note.md".to_string(), "# Hello\nInitial body".to_string())
             .expect("create note");
-        notes
-            .set_plugin_enabled("panic-plugin".to_string(), true)
-            .expect("enable plugin");
 
         // 1. Panic before mutation returns ProviderFailure.
         let err_before = notes

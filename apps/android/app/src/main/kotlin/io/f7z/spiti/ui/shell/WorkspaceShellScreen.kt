@@ -328,10 +328,9 @@ fun WorkspaceShellScreen(
 
 
 
-    val pluginHostState by store.pluginHost.state.collectAsState()
     if (launcher.isOpen && groupId != null) {
         val launcherCommands = remember(
-            state, pluginHostState.enabledPluginIds, launcher.mode, launcher.revision,
+            state, launcher.mode, launcher.revision,
         ) {
             if (launcher.mode == LauncherMode.COMMANDS) commands(state) else emptyList()
         }

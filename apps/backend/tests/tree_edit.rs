@@ -84,18 +84,7 @@ impl TestDaemon {
             String::from_utf8_lossy(&out.stderr)
         );
         let group_id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        if !plugins.is_empty() {
-            let group_db = state_dir
-                .join("groups")
-                .join(&group_id)
-                .join("workspace.sqlite");
-            let peer = notes_peer::LocalNotes::open(group_db.to_string_lossy().into_owned())
-                .expect("open LocalNotes to enable plugins");
-            for plugin_id in plugins {
-                peer.set_plugin_enabled((*plugin_id).to_string(), true)
-                    .expect("enable plugin");
-            }
-        }
+        let _ = plugins;
         let markdown_dir = state_dir.join("groups").join(&group_id).join("markdown");
         let mut daemon = Self {
             _tmp: tmp,

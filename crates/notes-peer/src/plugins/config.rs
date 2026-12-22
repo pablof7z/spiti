@@ -1,62 +1,15 @@
-//! Sole parser, validator, and writer for `plugins.enabled` & `plugins.mounts`
+//! Sole parser, validator, and writer for `plugins.mounts`
 //! stored inside Loro-synced `.settings.json` (`SettingsCatalog`).
+//!
+//! Compiled plugins are available app-wide; unknown keys under `plugins` in
+//! `.settings.json` are passively ignored.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Map, Value};
 use spiti_plugin_api::PluginError;
 
-use crate::checkpoint::RoomCheckpoint;
 use crate::logical_path::LogicalPath;
-use crate::workspace::{SETTINGS_ROOM, SettingsCatalog, merge_settings_json, read_settings_json};
-
-/// Loads the set of enabled plugin IDs from synced `.settings.json` rooms using any
-/// `contains` + `load` pair (works on both `CheckpointStore` and read-only WAL `CheckpointReadTx`).
-pub fn enabled_plugins_with<C, L>(contains: C, load: L) -> anyhow::Result<HashSet<String>>
-where
-    C: Fn(&str) -> anyhow::Result<bool>,
-    L: Fn(&str) -> anyhow::Result<RoomCheckpoint>,
-{
-    if !contains(SETTINGS_ROOM)? {
-        return Ok(HashSet::new());
-    }
-    let catalog_doc = load(SETTINGS_ROOM)?;
-    let catalog = SettingsCatalog::load(&catalog_doc.document)?;
-    let mut settings_map = HashMap::new();
-    for group in catalog.claims().into_values() {
-        let Some(winner) = group.iter().min_by_key(|entry| entry.document) else {
-            continue;
-        };
-        let mut entries: Vec<_> = group.iter().collect();
-        entries.sort_by_key(|entry| entry.document);
-        let mut primary: Option<RoomCheckpoint> = None;
-        for entry in entries {
-            let room = format!("settings/{}", entry.document);
-            if !contains(&room)? {
-                continue;
-            }
-            let cp = load(&room)?;
-            if let Some(p) = &primary {
-                merge_settings_json(&p.document, &cp.document)?;
-            } else {
-                primary = Some(cp);
-            }
-        }
-        if let Some(p) = primary {
-            let merged = read_settings_json(&p.document)?;
-            if !merged.is_empty() {
-                settings_map.insert(
-                    winner.path.scope_path(),
-                    serde_json::to_string(&Value::Object(merged))?,
-                );
-            }
-        }
-    }
-    Ok(parse_group_config_from_map(&settings_map)
-        .enabled
-        .into_iter()
-        .collect())
-}
 
 /// Matcher describing where a virtual plugin mount attaches in the `LogicalPath` tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,19 +25,6 @@ pub struct MountBinding {
     pub matcher: MountMatcher,
     pub plugin_id: String,
     pub options_json: String,
-}
-
-/// Full synced plugin configuration for a group.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct PluginGroupConfig {
-    pub enabled: Vec<String>,
-    pub mounts: Vec<MountBinding>,
-}
-
-impl PluginGroupConfig {
-    pub fn is_enabled(&self, plugin_id: &str) -> bool {
-        self.enabled.iter().any(|id| id == plugin_id)
-    }
 }
 
 /// Validates a kebab-case plugin ID (`^[a-z0-9][a-z0-9-]{0,31}$`).
@@ -111,19 +51,10 @@ pub fn validate_plugin_id(id: &str) -> Result<(), PluginError> {
     Ok(())
 }
 
-/// Parses `PluginGroupConfig` from all synced `.settings.json` entries in a group.
-pub fn parse_group_config(settings_by_scope: &BTreeMap<String, String>) -> PluginGroupConfig {
-    let (enabled, mounts) = parse_group_mounts(settings_by_scope);
-    PluginGroupConfig {
-        enabled,
-        mounts: mounts.into_values().map(|(_, binding)| binding).collect(),
-    }
-}
-
+/// Parses validated plugin mount bindings from all synced `.settings.json` entries in a group.
 pub(crate) fn parse_group_mounts(
     settings_by_scope: &BTreeMap<String, String>,
-) -> (Vec<String>, BTreeMap<String, (&str, MountBinding)>) {
-    let mut enabled_set = BTreeSet::new();
+) -> BTreeMap<String, (&str, MountBinding)> {
     let mut mounts_by_id = BTreeMap::new();
 
     for (scope, raw_json) in settings_by_scope {
@@ -133,17 +64,6 @@ pub(crate) fn parse_group_mounts(
         let Some(Value::Object(plugins_obj)) = root.get("plugins") else {
             continue;
         };
-        if scope.is_empty() || scope == "/" {
-            if let Some(Value::Array(arr)) = plugins_obj.get("enabled") {
-                for v in arr {
-                    if let Some(id) = v.as_str() {
-                        if validate_plugin_id(id).is_ok() {
-                            enabled_set.insert(id.to_string());
-                        }
-                    }
-                }
-            }
-        }
         if let Some(Value::Array(arr)) = plugins_obj.get("mounts") {
             for item in arr {
                 if let Ok(binding) = parse_mount_value(item) {
@@ -153,24 +73,27 @@ pub(crate) fn parse_group_mounts(
         }
     }
 
-    (enabled_set.into_iter().collect(), mounts_by_id)
+    mounts_by_id
 }
 
-/// Reads `PluginGroupConfig` from a `SettingsCatalog` snapshot map.
-pub fn parse_group_config_from_map(
-    settings_by_scope: &std::collections::HashMap<String, String>,
-) -> PluginGroupConfig {
-    let ordered = settings_by_scope.clone().into_iter().collect();
-    parse_group_config(&ordered)
+/// Reads synced plugin mounts from a `SettingsCatalog` snapshot map.
+pub fn parse_group_mounts_from_map(
+    settings_by_scope: &HashMap<String, String>,
+) -> Vec<MountBinding> {
+    let ordered: BTreeMap<String, String> = settings_by_scope.clone().into_iter().collect();
+    parse_group_mounts(&ordered)
+        .into_values()
+        .map(|(_, binding)| binding)
+        .collect()
 }
 
 /// Returns the source scope of the binding currently visible under this ID.
 pub(crate) fn active_mount_scope(
-    settings_by_scope: std::collections::HashMap<String, String>,
+    settings_by_scope: HashMap<String, String>,
     mount_id: &str,
 ) -> Option<String> {
     let ordered = settings_by_scope.into_iter().collect();
-    let (_, mut mounts) = parse_group_mounts(&ordered);
+    let mut mounts = parse_group_mounts(&ordered);
     mounts.remove(mount_id).map(|(scope, _)| scope.to_string())
 }
 
@@ -294,38 +217,6 @@ fn extract_options_json(obj: &Map<String, Value>) -> Result<String, PluginError>
             "mount options must be a JSON object".to_string(),
         )),
     }
-}
-
-/// Returns updated root `.settings.json` with `plugin_id` toggled in `plugins.enabled`.
-pub fn set_plugin_enabled_in_root_json(
-    existing_root_json: Option<&str>,
-    plugin_id: &str,
-    enabled: bool,
-) -> Result<String, PluginError> {
-    validate_plugin_id(plugin_id)?;
-    let mut root = parse_root_object(existing_root_json)?;
-    let plugins_obj = ensure_plugins_object(&mut root);
-    let mut set: BTreeSet<String> = plugins_obj
-        .get("enabled")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(ToString::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    if enabled {
-        set.insert(plugin_id.to_string());
-    } else {
-        set.remove(plugin_id);
-    }
-    plugins_obj.insert(
-        "enabled".to_string(),
-        Value::Array(set.into_iter().map(Value::String).collect()),
-    );
-    serde_json::to_string_pretty(&Value::Object(root))
-        .map_err(|e| PluginError::InvalidConfig(e.to_string()))
 }
 
 /// Returns updated root `.settings.json` with `binding` inserted or updated by `id`.
@@ -473,26 +364,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn round_trips_enable_and_mounts_in_root_settings() {
-        let s1 = set_plugin_enabled_in_root_json(None, "mosaico", true).unwrap();
+    fn round_trips_mounts_and_ignores_unknown_plugin_keys_in_root_settings() {
+        let initial_json = r#"{"plugins":{"enabled":["mosaico"]}}"#;
         let binding = MountBinding {
             id: "spiti-mosaico".to_string(),
             matcher: MountMatcher::Exact(LogicalPath::parse("/projects/spiti/mosaico").unwrap()),
             plugin_id: "mosaico".to_string(),
             options_json: r#"{"workspace":"household"}"#.to_string(),
         };
-        let s2 = upsert_mount_in_root_json(Some(&s1), &binding).unwrap();
+        let s2 = upsert_mount_in_root_json(Some(initial_json), &binding).unwrap();
 
-        let mut map = BTreeMap::new();
+        let mut map = HashMap::new();
         map.insert(String::new(), s2.clone());
-        let cfg = parse_group_config(&map);
-        assert!(cfg.is_enabled("mosaico"));
-        assert_eq!(cfg.mounts.len(), 1);
-        assert_eq!(cfg.mounts[0].id, "spiti-mosaico");
+        let mounts = parse_group_mounts_from_map(&map);
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].id, "spiti-mosaico");
 
         let s3 = remove_mount_in_root_json(Some(&s2), "spiti-mosaico").unwrap();
-        let mut map2 = BTreeMap::new();
+        let mut map2 = HashMap::new();
         map2.insert(String::new(), s3);
-        assert!(parse_group_config(&map2).mounts.is_empty());
+        assert!(parse_group_mounts_from_map(&map2).is_empty());
     }
 }

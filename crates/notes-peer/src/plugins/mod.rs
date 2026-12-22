@@ -115,14 +115,11 @@ impl PluginRegistry {
         keys
     }
 
-    pub fn unavailable_note_properties(
-        &self,
-        enabled: &std::collections::HashSet<String>,
-    ) -> Vec<String> {
+    pub fn unavailable_note_properties(&self) -> Vec<String> {
         let mut keys: Vec<_> = self
             .owned_properties
             .iter()
-            .filter(|(plugin, descriptor)| descriptor.live_only || !enabled.contains(plugin))
+            .filter(|(_, descriptor)| descriptor.live_only)
             .map(|(_, descriptor)| normalize_property_key_str(descriptor.key))
             .collect();
         keys.sort();
@@ -141,23 +138,14 @@ impl PluginRegistry {
         })
     }
 
-    /// Extracts all declared plugin-owned properties from a note's `plugin/<note_uuid>` LoroDoc.
-    ///
-    /// When `enabled_plugins` is `Some(set)`, only plugins present in `set` are projected.
-    /// When `None`, all compiled plugins with declared properties are projected (used by
-    /// conservative SQLite index updates).
+    /// Extracts all declared plugin-owned properties from a note's `plugin/<note_uuid>` LoroDoc
+    /// across all compiled plugins.
     pub fn extract_note_properties_from_doc(
         &self,
         plugin_doc: &LoroDoc,
-        enabled_plugins: Option<&HashSet<String>>,
     ) -> Vec<ExtractedPluginProperty> {
         let mut out = Vec::new();
         for (plugin, desc) in self.plugins.iter().zip(self.descriptors.iter()) {
-            if let Some(enabled) = enabled_plugins
-                && !enabled.contains(desc.id)
-            {
-                continue;
-            }
             let declared: HashMap<String, &str> = self
                 .owned_properties
                 .iter()

@@ -1167,7 +1167,6 @@ enum SpitiReviewFixtures {
             store.edit(WorkspacePath.rootStoragePath, text: homeMarkdown)
             try? store.notes.saveNote(path: "tests/pad-tests/test-1.md", markdown: testMarkdown)
             try? store.reload()
-            try? store.pluginHost.setPluginEnabled("pad", enabled: true)
             let ns = testMarkdown as NSString
             let r1 = ns.range(of: "Lorem ipsum dolor sit amet")
             if r1.location != NSNotFound {

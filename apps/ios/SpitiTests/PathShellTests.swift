@@ -197,7 +197,6 @@ final class PathShellTests: XCTestCase {
 
         let plugin = SyntheticPlugin { actionFired = true }
         let host = SpitiPluginHost(store: store, uiPlugins: [plugin])
-        try host.setPluginEnabled("synthetic", enabled: true)
 
         let actions = host.pathOverflowActions(for: "synthetic.board", logicalPath: "/synthetic/board")
         XCTAssertEqual(actions.map(\.id), ["toggle-compact"])
@@ -309,7 +308,6 @@ final class PathShellTests: XCTestCase {
         let dir = try makeTempDir()
         let store = try WorkspaceStore(rootDirectory: dir)
         store.pluginHost.attach(store: store)
-        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
         try store.pluginHost.upsertMount(
             PluginMountBinding(
                 id: "m1",

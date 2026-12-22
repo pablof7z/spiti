@@ -9,7 +9,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.notes_peer.FfiMountBinding
 import uniffi.notes_peer.FfiResolvedPath
-import uniffi.notes_peer.FfiUnavailableReason
 import uniffi.notes_peer.LocalNotes
 import java.io.File
 import java.util.UUID
@@ -48,43 +47,12 @@ class PluginHostInstrumentedTest {
     }
 
     @Test
-    fun perGroupEnablementIsDefaultOffIsolatedAndPersistsAcrossRestart() {
-        val (dirA, dbFileA, peerA) = openTempPeer("Group A")
-        val (dirB, _, peerB) = openTempPeer("Group B")
-        try {
-            // Default off in both groups
-            assertTrue(peerA.pluginGroupConfig().enabled.isEmpty())
-            assertTrue(peerB.pluginGroupConfig().enabled.isEmpty())
-
-            // Enable pad in Group A only
-            peerA.setPluginEnabled("pad", true)
-            assertTrue("pad" in peerA.pluginGroupConfig().enabled)
-            assertFalse("pad" in peerB.pluginGroupConfig().enabled)
-
-            // Reopen Group A and confirm persistence
-            peerA.close()
-            val reopenedA = LocalNotes.open(dbFileA.absolutePath)
-            try {
-                assertTrue("pad" in reopenedA.pluginGroupConfig().enabled)
-                reopenedA.setPluginEnabled("pad", false)
-                assertFalse("pad" in reopenedA.pluginGroupConfig().enabled)
-            } finally {
-                reopenedA.close()
-            }
-        } finally {
-            peerB.close()
-            dirA.deleteRecursively()
-            dirB.deleteRecursively()
-        }
-    }
-
-    @Test
     fun unavailableFallbackCreatesNoNoteAndRealNoteWinsOnCollision() {
         val (dir, _, peer) = openTempPeer("Fallback & Precedence")
         try {
             val initialCount = peer.notes().size
 
-            // Mount a disabled compiled plugin (mosaico) and an uncompiled plugin (unknown-ext)
+            // Mount a compiled plugin (mosaico) and an uncompiled plugin (unknown-ext)
             peer.upsertPluginMount(
                 FfiMountBinding(
                     id = "m-mosaico",
@@ -104,24 +72,15 @@ class PluginHostInstrumentedTest {
                 ),
             )
 
-            // Disabled compiled plugin -> UnavailablePlugin(DISABLED_IN_GROUP)
-            val disabledRes = peer.resolvePath("/mosaico")
-            assertTrue("Expected UnavailablePlugin, got $disabledRes", disabledRes is FfiResolvedPath.UnavailablePlugin)
-            assertEquals(
-                FfiUnavailableReason.DISABLED_IN_GROUP,
-                (disabledRes as FfiResolvedPath.UnavailablePlugin).reason,
-            )
+            // Compiled plugin is available app-wide without per-group enablement
+            val compiledRes = peer.resolvePath("/mosaico")
+            assertTrue("Expected Plugin, got $compiledRes", compiledRes is FfiResolvedPath.Plugin)
 
-            // Uncompiled synced plugin (enabled in group on another device) -> UnavailablePlugin(NOT_COMPILED)
-            peer.setPluginEnabled("unknown-ext", true)
+            // Uncompiled synced plugin -> UnavailablePlugin
             val missingRes = peer.resolvePath("/synced-ext")
             assertTrue("Expected UnavailablePlugin, got $missingRes", missingRes is FfiResolvedPath.UnavailablePlugin)
-            assertEquals(
-                FfiUnavailableReason.NOT_COMPILED,
-                (missingRes as FfiResolvedPath.UnavailablePlugin).reason,
-            )
 
-            // Neither fallback created a note
+            // Fallback created no note
             assertEquals(initialCount, peer.notes().size)
 
             // Real note at the same path MUST win over plugin mount

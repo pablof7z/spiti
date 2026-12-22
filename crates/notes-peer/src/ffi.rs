@@ -196,7 +196,6 @@ pub struct PeerNoteEditSnapshot {
 
 pub struct PropertyReadContext {
     local_npub: Option<String>,
-    enabled_plugins: HashSet<String>,
     presence: HashMap<String, crate::presence::NotePresenceSummary>,
     people: Option<People>,
     property_types: HashMap<String, String>,
@@ -1651,9 +1650,7 @@ impl LocalNotes {
                 roster: self
                     .roster_from_people(context.people.as_ref(), context.local_npub.as_deref()),
                 property_types: context.property_types,
-                unavailable_property_keys: self
-                    .plugin_registry()
-                    .unavailable_note_properties(&context.enabled_plugins),
+                unavailable_property_keys: self.plugin_registry().unavailable_note_properties(),
             })
         })()
         .map_err(|_| WorkspaceError::Read)
@@ -2588,9 +2585,7 @@ impl LocalNotes {
             roster,
             presence,
             property_types: group.property_types,
-            unavailable_property_keys: self
-                .plugin_registry()
-                .unavailable_note_properties(&group.enabled_plugins),
+            unavailable_property_keys: self.plugin_registry().unavailable_note_properties(),
             catalog_mappings: catalog
                 .active_paths()
                 .filter(|path| {
@@ -2620,8 +2615,7 @@ impl LocalNotes {
             .map(|(properties, _)| {
                 (
                     properties,
-                    self.plugin_registry()
-                        .unavailable_note_properties(&context.enabled_plugins),
+                    self.plugin_registry().unavailable_note_properties(),
                     context.property_types,
                 )
             })
@@ -2634,8 +2628,7 @@ impl LocalNotes {
         (
             self.roster_from_people(context.people(), context.local_npub.as_deref()),
             context.property_types.clone(),
-            self.plugin_registry()
-                .unavailable_note_properties(&context.enabled_plugins),
+            self.plugin_registry().unavailable_note_properties(),
         )
     }
 
@@ -2744,13 +2737,8 @@ impl LocalNotes {
         &self,
         store: &impl crate::checkpoint::CheckpointRead,
     ) -> Result<PropertyReadContext> {
-        let enabled_plugins = crate::plugins::config::enabled_plugins_with(
-            |room| store.contains(room),
-            |room| store.load(room),
-        )?;
         Ok(PropertyReadContext {
             local_npub: crate::group_mobile::load_store_nostr_keypair(store).map(|key| key.npub()),
-            enabled_plugins,
             presence: self
                 .peer
                 .presence
@@ -2776,18 +2764,14 @@ impl LocalNotes {
     )> {
         let registry = self.plugin_registry();
         let mut plugin_properties = HashMap::new();
-        if !context.enabled_plugins.is_empty()
-            && let Some(note_id) = room
-                .strip_prefix("note/")
-                .and_then(|raw| Uuid::parse_str(raw).ok())
+        if let Some(note_id) = room
+            .strip_prefix("note/")
+            .and_then(|raw| Uuid::parse_str(raw).ok())
         {
             let plugin_room = crate::plugins::note_data::plugin_data_room(note_id);
             if store.contains(&plugin_room)? {
                 let checkpoint = store.load(&plugin_room)?;
-                for property in registry.extract_note_properties_from_doc(
-                    &checkpoint.document,
-                    Some(&context.enabled_plugins),
-                ) {
+                for property in registry.extract_note_properties_from_doc(&checkpoint.document) {
                     plugin_properties
                         .entry(property.key)
                         .or_insert(property.value);

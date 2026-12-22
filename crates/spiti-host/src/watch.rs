@@ -943,12 +943,6 @@ mod tests {
         assert!(event.agent_session_id.is_none());
     }
 
-    fn enable_plugin_in_db(db_path: &std::path::Path, plugin_id: &str) {
-        let peer = notes_peer::LocalNotes::open(db_path.to_string_lossy().into_owned()).unwrap();
-        peer.set_plugin_enabled(plugin_id.to_string(), true)
-            .unwrap();
-    }
-
     #[test]
     fn plugin_property_change_emits_updated_noop_ignored_and_full_sync_detects_clear() {
         use notes_peer::plugins::note_data::LoroPluginNoteStore;
@@ -957,7 +951,6 @@ mod tests {
 
         let tmp = tempfile::TempDir::new().unwrap();
         let db_path = tmp.path().join("state.db");
-        enable_plugin_in_db(&db_path, "mosaico");
         let store = Mutex::new(CheckpointStore::open(&db_path).unwrap());
         let (id, noise_id, expected_sha) = {
             let mut guard = store.lock().unwrap();
@@ -1091,7 +1084,6 @@ mod tests {
 
         let tmp = tempfile::TempDir::new().unwrap();
         let db_path = tmp.path().join("state.db");
-        enable_plugin_in_db(&db_path, "mosaico");
         let store = Mutex::new(CheckpointStore::open(&db_path).unwrap());
         let id = {
             let mut guard = store.lock().unwrap();

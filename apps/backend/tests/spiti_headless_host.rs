@@ -177,7 +177,6 @@ async fn shared_local_notes_bumps_data_revision_on_note_and_plugin_writes() {
     let peer = Arc::new(ws.peer().unwrap());
     peer.create_group("Personal".into(), "Pablo".into(), false)
         .unwrap();
-    peer.set_plugin_enabled("pad".into(), true).unwrap();
 
     let rev0 = peer.sync_snapshot().data_revision;
     assert_eq!(rev0, 0);

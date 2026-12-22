@@ -180,24 +180,6 @@ async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
         String::from_utf8_lossy(&create_group.stderr)
     );
 
-    // Enable the `pad` plugin in this test group's synced settings before booting the daemon.
-    let group_dir = std::fs::read_dir(state_dir.join("groups"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .find(|p| p.is_dir() && !p.is_symlink())
-        .expect("group directory created");
-    {
-        let peer = notes_peer::LocalNotes::open(
-            group_dir
-                .join("workspace.sqlite")
-                .to_string_lossy()
-                .into_owned(),
-        )
-        .unwrap();
-        peer.set_plugin_enabled("pad".to_string(), true).unwrap();
-    }
-
     let _daemon = spawn_daemon(&state_dir, &cfg_path, &daemon_sock);
     wait_for_socket(&daemon_sock).await;
 

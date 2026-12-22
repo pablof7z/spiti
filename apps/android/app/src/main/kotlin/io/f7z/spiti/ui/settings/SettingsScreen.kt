@@ -505,13 +505,12 @@ private fun SettingsRootPage(
 
             if (pluginEntries.isNotEmpty()) {
                 Text(
-                    text = "Plugins (${state.resolvedGroupTitle})",
+                    text = "Plugins",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp, start = 4.dp),
                 )
                 for (entry in pluginEntries) {
-                    val isEnabled = entry.id in pluginHostState.enabledPluginIds
                     Card(
                         onClick = { onOpenPlugin(entry.id) },
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -536,11 +535,6 @@ private fun SettingsRootPage(
                                     text = entry.title,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = if (isEnabled) "Enabled in this workspace" else "Off in this workspace",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             Icon(Icons.Default.ChevronRight, contentDescription = null)

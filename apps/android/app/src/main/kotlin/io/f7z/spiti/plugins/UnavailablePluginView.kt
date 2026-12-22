@@ -29,11 +29,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import uniffi.notes_peer.FfiUnavailableReason
 
 /**
  * Graceful Material 3 fallback shown when a synced mount belongs to a plugin that is
- * either disabled in the active group or not compiled into this Android build.
+ * not compiled into this Android build.
  * Designed for high contrast on both Pixel and Daylight DC-1 monochrome Live Paper.
  */
 @Composable
@@ -41,22 +40,12 @@ fun UnavailablePluginView(
     pluginId: String,
     displayName: String,
     logicalPath: String,
-    reason: FfiUnavailableReason,
-    onEnableInGroup: (() -> Unit)? = null,
     onOpenSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val isDisabled = reason == FfiUnavailableReason.DISABLED_IN_GROUP
-    val title = if (isDisabled) {
-        "$displayName is disabled in this group"
-    } else {
-        "$displayName is unavailable on this device"
-    }
-    val description = if (isDisabled) {
-        "Path $logicalPath is mounted by $displayName, which is currently turned off for this group. No note was created."
-    } else {
+    val title = "$displayName is unavailable on this device"
+    val description =
         "Path $logicalPath is mounted by plugin \"$pluginId\", which is not compiled into this Spiti+ build. Synced mount settings are preserved and no note was created."
-    }
 
     Box(
         modifier = modifier
@@ -98,14 +87,6 @@ fun UnavailablePluginView(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (isDisabled && onEnableInGroup != null) {
-                        Button(
-                            onClick = onEnableInGroup,
-                            modifier = Modifier.testTag("unavailable-plugin-enable-button"),
-                        ) {
-                            Text("Enable $displayName")
-                        }
-                    }
                     if (onOpenSettings != null) {
                         OutlinedButton(
                             onClick = onOpenSettings,

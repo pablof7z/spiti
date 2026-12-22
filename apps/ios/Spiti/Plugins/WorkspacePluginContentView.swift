@@ -32,7 +32,7 @@ struct WorkspacePluginContentView: View {
         switch pluginHost.resolvePath(logicalPath) {
         case .plugin(_, _, _, let resolvedPath, let resourceKind):
             return (resolvedPath, resourceKind, true, WorkspacePath.displayName(for: resolvedPath))
-        case .unavailablePlugin(_, _, let resolvedPath, _):
+        case .unavailablePlugin(_, _, let resolvedPath):
             return (resolvedPath, "", false, WorkspacePath.displayName(for: resolvedPath))
         default:
             return (logicalPath, "", false, WorkspacePath.displayName(for: logicalPath))
@@ -125,12 +125,10 @@ struct WorkspacePluginContentView: View {
             } else {
                 PluginPlainTextFallbackView(logicalPath: resolvedPath, context: pluginHost)
             }
-        case .unavailablePlugin(let pluginID, _, let resolvedPath, let reason):
+        case .unavailablePlugin(let pluginID, _, let resolvedPath):
             UnavailablePluginView(
                 pluginID: pluginID,
-                logicalPath: resolvedPath,
-                reason: reason,
-                onOpenPluginSettings: onOpenPluginSettings
+                logicalPath: resolvedPath
             )
         default:
             ContentUnavailableView(

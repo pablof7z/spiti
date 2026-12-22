@@ -2,8 +2,8 @@
 //!
 //! Resolves every `LogicalPath` against:
 //! 1. Real Loro notes via `PathResolver::resolve_existing` (ALWAYS wins on exact collision).
-//! 2. Synced `.settings.json` mounts (`PluginGroupConfig`).
-//! 3. Compiled `PathProvider`s in `PluginRegistry` (or `UnavailablePlugin` if disabled / not compiled).
+//! 2. Synced `.settings.json` mounts (`Vec<MountBinding>`).
+//! 3. Compiled `PathProvider`s in `PluginRegistry` (or `UnavailablePlugin` if not compiled on this device).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -12,14 +12,8 @@ use spiti_plugin_api::{PathProvider, PluginError, ProviderContext, validate_rel_
 
 use crate::logical_path::{LogicalPath, PathResolver};
 use crate::plugins::PluginRegistry;
-use crate::plugins::config::{MountBinding, MountMatcher, PluginGroupConfig};
+use crate::plugins::config::{MountBinding, MountMatcher};
 use crate::workspace_path::WorkspacePath;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnavailableReason {
-    NotCompiled,
-    DisabledInGroup,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedPath {
@@ -39,7 +33,6 @@ pub enum ResolvedPath {
         plugin_id: String,
         mount_id: String,
         logical_path: LogicalPath,
-        reason: UnavailableReason,
     },
 }
 
@@ -52,12 +45,11 @@ pub struct MountPointNode {
     pub title: String,
     pub plugin_id: String,
     pub available: bool,
-    pub unavailable_reason: Option<UnavailableReason>,
 }
 
 pub struct NamespaceRouter<'a> {
     resolver: &'a PathResolver,
-    config: &'a PluginGroupConfig,
+    mounts: &'a [MountBinding],
     registry: &'a PluginRegistry,
     group_id: String,
 }
@@ -65,13 +57,13 @@ pub struct NamespaceRouter<'a> {
 impl<'a> NamespaceRouter<'a> {
     pub fn new(
         resolver: &'a PathResolver,
-        config: &'a PluginGroupConfig,
+        mounts: &'a [MountBinding],
         registry: &'a PluginRegistry,
         group_id: String,
     ) -> Self {
         Self {
             resolver,
-            config,
+            mounts,
             registry,
             group_id,
         }
@@ -90,21 +82,11 @@ impl<'a> NamespaceRouter<'a> {
         // 2. Match synced mounts (exact > pattern, longer prefix > shorter, tie-break by id).
         let (binding, mount_root, rel_path) = self.best_mount_match(logical_path)?;
 
-        if !self.config.is_enabled(&binding.plugin_id) {
-            return Some(ResolvedPath::UnavailablePlugin {
-                plugin_id: binding.plugin_id.clone(),
-                mount_id: binding.id.clone(),
-                logical_path: logical_path.clone(),
-                reason: UnavailableReason::DisabledInGroup,
-            });
-        }
-
         if self.registry.path_provider(&binding.plugin_id).is_none() {
             return Some(ResolvedPath::UnavailablePlugin {
                 plugin_id: binding.plugin_id.clone(),
                 mount_id: binding.id.clone(),
                 logical_path: logical_path.clone(),
-                reason: UnavailableReason::NotCompiled,
             });
         }
 
@@ -144,16 +126,11 @@ impl<'a> NamespaceRouter<'a> {
                 };
                 Ok((provider, ctx, mount_root, rel_path))
             }
-            Some(ResolvedPath::UnavailablePlugin {
-                plugin_id, reason, ..
-            }) => Err(PluginError::CapabilityDenied(match reason {
-                UnavailableReason::NotCompiled => {
-                    format!("Plugin `{plugin_id}` is not compiled on this device")
-                }
-                UnavailableReason::DisabledInGroup => {
-                    format!("Plugin `{plugin_id}` is disabled in this group")
-                }
-            })),
+            Some(ResolvedPath::UnavailablePlugin { plugin_id, .. }) => {
+                Err(PluginError::CapabilityDenied(format!(
+                    "Plugin `{plugin_id}` is not compiled on this device"
+                )))
+            }
             _ => Err(PluginError::NotFound(logical_path.as_str().to_string())),
         }
     }
@@ -167,19 +144,13 @@ impl<'a> NamespaceRouter<'a> {
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
 
-        for binding in &self.config.mounts {
+        for binding in self.mounts {
             let roots: Vec<LogicalPath> = match &binding.matcher {
                 MountMatcher::Exact(mp) => vec![mp.clone()],
                 MountMatcher::Pattern(pat) => expand_pattern_mounts(pat, existing_logical_dirs),
             };
 
-            let enabled = self.config.is_enabled(&binding.plugin_id);
-            let compiled = self.registry.path_provider(&binding.plugin_id).is_some();
-            let (available, unavailable_reason) = match (enabled, compiled) {
-                (true, true) => (true, None),
-                (false, _) => (false, Some(UnavailableReason::DisabledInGroup)),
-                (true, false) => (false, Some(UnavailableReason::NotCompiled)),
-            };
+            let available = self.registry.path_provider(&binding.plugin_id).is_some();
 
             for mount_root in roots {
                 if !seen.insert(mount_root.as_str().to_string()) {
@@ -197,7 +168,6 @@ impl<'a> NamespaceRouter<'a> {
                     title,
                     plugin_id: binding.plugin_id.clone(),
                     available,
-                    unavailable_reason,
                 });
             }
         }
@@ -224,7 +194,7 @@ impl<'a> NamespaceRouter<'a> {
     ) -> Option<(&'a MountBinding, LogicalPath, String)> {
         let mut best: Option<(bool, usize, &str, &'a MountBinding, LogicalPath, String)> = None;
 
-        for binding in &self.config.mounts {
+        for binding in self.mounts {
             let matched = match &binding.matcher {
                 MountMatcher::Exact(mp) => match_exact_prefix(mp, target)
                     .map(|rel| (true, mp.as_str().len(), mp.clone(), rel)),
@@ -331,25 +301,22 @@ mod tests {
     fn loro_note_wins_over_virtual_mount_and_uncompiled_degrades_cleanly() {
         let existing = vec![WorkspacePath::parse("virtual/echo.md").unwrap()];
         let resolver = PathResolver::new(&existing);
-        let cfg = PluginGroupConfig {
-            enabled: vec!["echo-test".to_string(), "missing-plugin".to_string()],
-            mounts: vec![
-                MountBinding {
-                    id: "m-echo".to_string(),
-                    matcher: MountMatcher::Exact(LogicalPath::parse("/virtual/echo").unwrap()),
-                    plugin_id: "echo-test".to_string(),
-                    options_json: "{}".to_string(),
-                },
-                MountBinding {
-                    id: "m-missing".to_string(),
-                    matcher: MountMatcher::Exact(LogicalPath::parse("/virtual/other").unwrap()),
-                    plugin_id: "missing-plugin".to_string(),
-                    options_json: "{}".to_string(),
-                },
-            ],
-        };
+        let mounts = vec![
+            MountBinding {
+                id: "m-echo".to_string(),
+                matcher: MountMatcher::Exact(LogicalPath::parse("/virtual/echo").unwrap()),
+                plugin_id: "echo-test".to_string(),
+                options_json: "{}".to_string(),
+            },
+            MountBinding {
+                id: "m-missing".to_string(),
+                matcher: MountMatcher::Exact(LogicalPath::parse("/virtual/other").unwrap()),
+                plugin_id: "missing-plugin".to_string(),
+                options_json: "{}".to_string(),
+            },
+        ];
         let registry = PluginRegistry::new(vec![Arc::new(EchoTestPlugin::new())]);
-        let router = NamespaceRouter::new(&resolver, &cfg, &registry, "g1".to_string());
+        let router = NamespaceRouter::new(&resolver, &mounts, &registry, "g1".to_string());
 
         // Exact collision: Loro wins
         let exact = router.resolve(&LogicalPath::parse("/virtual/echo").unwrap());
@@ -363,14 +330,11 @@ mod tests {
                 if plugin_id == "echo-test" && rel_path == "item-1"
         ));
 
-        // Uncompiled plugin: UnavailablePlugin(NotCompiled)
+        // Uncompiled plugin: UnavailablePlugin
         let missing = router.resolve(&LogicalPath::parse("/virtual/other/x").unwrap());
         assert!(matches!(
             missing,
-            Some(ResolvedPath::UnavailablePlugin {
-                reason: UnavailableReason::NotCompiled,
-                ..
-            })
+            Some(ResolvedPath::UnavailablePlugin { .. })
         ));
     }
 }

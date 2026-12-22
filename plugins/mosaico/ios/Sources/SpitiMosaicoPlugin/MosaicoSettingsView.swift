@@ -4,9 +4,7 @@ import SwiftUI
 /// Native Apple-style Settings pane rendered at **Settings → Mosaico**.
 public struct MosaicoSettingsView: View {
     public let context: any PluginHostContext
-    @ObservedObject private var localStore: SpitiLocalStore
 
-    @State private var enabledInGroup: Bool
     @State private var groupError: String?
     @State private var editingMount: PluginMountBinding?
     @State private var showingCreateMount = false
@@ -18,8 +16,6 @@ public struct MosaicoSettingsView: View {
     ) {
         _ = settings
         self.context = context
-        self._localStore = ObservedObject(wrappedValue: context.localStore)
-        self._enabledInGroup = State(initialValue: context.isPluginEnabled("mosaico"))
     }
 
     private var mounts: [PluginMountBinding] {
@@ -28,92 +24,60 @@ public struct MosaicoSettingsView: View {
 
     public var body: some View {
         Form {
-            Section {
-                Toggle("Enable in This Group", isOn: $enabledInGroup)
-                    .onChange(of: enabledInGroup) { _, newValue in
-                        let current = context.isPluginEnabled("mosaico")
-                        guard newValue != current else { return }
-                        do {
-                            try context.setPluginEnabled("mosaico", enabled: newValue)
-                            groupError = nil
-                        } catch {
-                            groupError = error.localizedDescription
-                            enabledInGroup = context.isPluginEnabled("mosaico")
-                        }
-                    }
-                if let groupError {
+            if let groupError {
+                Section {
                     Text(groupError)
                         .font(.footnote)
                         .foregroundStyle(.red)
                 }
             }
 
-            Section {
-                LabeledContent(
-                    "Relay",
-                    value: localStore.string(forKey: SpitiLocalStore.Keys.nostrRelay) ?? "Not Set"
-                )
-                LabeledContent(
-                    "Signing Key",
-                    value: localStore.hasSecret(forKey: SpitiLocalStore.Keys.nostrNsec) ? "Configured" : "Not Set"
-                )
-            } header: {
-                Text("Nostr")
-            } footer: {
-                Text("Manage your Nostr relay and signing key in Settings → Nostr.")
+            if let primaryMount = context.mountPoints(for: "mosaico").first(where: \.available) {
+                Section {
+                    NavigationLink {
+                        MosaicoAgentIdentitiesView(
+                            mountLogicalPath: primaryMount.logicalPath,
+                            context: context
+                        )
+                    } label: {
+                        Label("Agent Identities", systemImage: "person.badge.plus")
+                    }
+                }
             }
 
-            if enabledInGroup {
-                if let primaryMount = context.mountPoints(for: "mosaico").first(where: \.available) {
-                    Section {
-                        NavigationLink {
-                            MosaicoAgentIdentitiesView(
-                                mountLogicalPath: primaryMount.logicalPath,
-                                context: context
-                            )
+            Section("Mounted Paths") {
+                if mounts.isEmpty {
+                    Text("No Mosaico paths mounted in this group.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(mounts) { binding in
+                        Button {
+                            editingMount = binding
                         } label: {
-                            Label("Agent Identities", systemImage: "person.badge.plus")
+                            LabeledContent(
+                                binding.mountPath ?? binding.pattern ?? binding.id,
+                                value: MosaicoMountOptions.decode(fromJSON: binding.optionsJSON).view.title
+                            )
+                        }
+                        .foregroundStyle(.primary)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button("Remove", role: .destructive) {
+                                removeMount(id: binding.id)
+                            }
                         }
                     }
                 }
 
-                Section("Mounted Paths") {
-                    if mounts.isEmpty {
-                        Text("No Mosaico paths mounted in this group.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(mounts) { binding in
-                            Button {
-                                editingMount = binding
-                            } label: {
-                                LabeledContent(
-                                    binding.mountPath ?? binding.pattern ?? binding.id,
-                                    value: MosaicoMountOptions.decode(fromJSON: binding.optionsJSON).view.title
-                                )
-                            }
-                            .foregroundStyle(.primary)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button("Remove", role: .destructive) {
-                                    removeMount(id: binding.id)
-                                }
-                            }
-                        }
-                    }
-
-                    Button {
-                        showingCreateMount = true
-                    } label: {
-                        Label("Mount Mosaico View…", systemImage: "plus")
-                    }
+                Button {
+                    showingCreateMount = true
+                } label: {
+                    Label("Mount Mosaico View…", systemImage: "plus")
                 }
             }
         }
         .formStyle(.grouped)
         .navigationTitle("Mosaico")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            enabledInGroup = context.isPluginEnabled("mosaico")
-        }
         .sheet(isPresented: $showingCreateMount) {
             NavigationStack {
                 MosaicoMountEditorView(

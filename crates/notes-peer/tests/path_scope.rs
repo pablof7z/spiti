@@ -134,7 +134,6 @@ async fn full_and_scoped_peers_sync_in_scope_bidirectionally_and_exclude_out_of_
     )?;
 
     // Plugin data on an in-scope note and an out-of-scope note.
-    founder.set_plugin_enabled("pad".into(), true)?;
     founder.upsert_plugin_note_entry(
         "/Journal/2026-12-21".into(),
         "pad".into(),
@@ -1018,8 +1017,8 @@ async fn scoped_peer_plugin_group_config_filters_out_of_scope_pattern_mounts() -
     scoped.set_path_scope(vec!["/journal".into()])?;
     scoped.synchronize().await?;
 
-    let cfg = scoped.plugin_group_config()?;
-    let mut visible_ids: Vec<String> = cfg.mounts.into_iter().map(|m| m.id).collect();
+    let mounts = scoped.plugin_mounts()?;
+    let mut visible_ids: Vec<String> = mounts.into_iter().map(|m| m.id).collect();
     visible_ids.sort();
     assert_eq!(
         visible_ids,

@@ -443,7 +443,7 @@ pub(crate) fn index_plugin_data_in_tx(
     tx.prepare_cached("DELETE FROM search_property WHERE room = ?1 AND source != 'frontmatter'")?
         .execute([&note_room])?;
     let registry = crate::plugins::PluginRegistry::compiled();
-    let extracted = registry.extract_note_properties_from_doc(plugin_doc, None);
+    let extracted = registry.extract_note_properties_from_doc(plugin_doc);
     if !extracted.is_empty() {
         let mut ins = tx.prepare_cached(
             "INSERT OR IGNORE INTO search_property (key_lower, value_lower, room, source) VALUES (?1, ?2, ?3, ?4)",
@@ -775,7 +775,6 @@ status: in-progress
         let notes =
             crate::LocalNotes::open(dir.path().join("notes.db").to_string_lossy().into_owned())
                 .unwrap();
-        notes.set_plugin_enabled("mosaico".into(), true).unwrap();
 
         // Save a note with conflicting raw YAML case variants; Markdown must stay untouched
         // and raw YAML must NOT enter the SQLite index for plugin-owned keys.

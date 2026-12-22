@@ -1368,17 +1368,13 @@ struct WorkspaceSplitView: View {
             } else {
                 UnavailablePluginView(
                     pluginID: descriptor.pluginID,
-                    logicalPath: descriptor.title,
-                    reason: .notCompiled,
-                    onOpenPluginSettings: onShowSettings
+                    logicalPath: descriptor.title
                 )
             }
             #else
             UnavailablePluginView(
                 pluginID: descriptor.pluginID,
-                logicalPath: descriptor.title,
-                reason: .notCompiled,
-                onOpenPluginSettings: onShowSettings
+                logicalPath: descriptor.title
             )
             #endif
 
@@ -2477,9 +2473,7 @@ struct WorkspaceSplitView: View {
         } else {
             UnavailablePluginView(
                 pluginID: descriptor.pluginID,
-                logicalPath: descriptor.title,
-                reason: store.pluginHost.isPluginEnabled(descriptor.pluginID) ? .notCompiled : .disabledInGroup,
-                onOpenPluginSettings: onShowSettings
+                logicalPath: descriptor.title
             )
         }
     }

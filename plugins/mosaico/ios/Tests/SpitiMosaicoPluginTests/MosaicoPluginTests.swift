@@ -77,7 +77,6 @@ private final class MockMosaicoHostContext: PluginHostContext {
     var removedMemberIDs: [String] = []
     var presentedSheetCount = 0
     var dismissedSheetCount = 0
-    var enabledPlugins: Set<String> = ["mosaico"]
     var localConfigByPlugin: [String: String] = [:]
     var localStore: SpitiLocalStore = SpitiLocalStore(secrets: InMemorySecretStorage())
     var bindingsByPropertyKey: [String: [(logicalPath: String, value: String)]] = [:]
@@ -91,14 +90,6 @@ private final class MockMosaicoHostContext: PluginHostContext {
             MosaicoCatalogChannel(path: "#tmp", workspace: "tmp", about: ""),
         ]
     )
-
-    func isPluginEnabled(_ pluginID: String) -> Bool {
-        enabledPlugins.contains(pluginID)
-    }
-
-    func setPluginEnabled(_ pluginID: String, enabled: Bool) throws {
-        if enabled { enabledPlugins.insert(pluginID) } else { enabledPlugins.remove(pluginID) }
-    }
 
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws {
         localConfigByPlugin[pluginID] = configJSON

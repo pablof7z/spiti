@@ -1881,7 +1881,7 @@ pub(crate) fn parse_note_room_uuid(room: &str) -> Option<Uuid> {
         .and_then(|raw| Uuid::parse_str(raw).ok())
 }
 
-/// Delivers a note event to every enabled compiled `PluginHookSubscriber` with
+/// Delivers a note event to every compiled `PluginHookSubscriber` with
 /// per-subscriber panic containment so one panicking or failing subscriber
 /// never blocks delivery to healthy subscribers.
 fn deliver_plugin_hook_event(
@@ -1889,14 +1889,10 @@ fn deliver_plugin_hook_event(
         String,
         Arc<dyn notes_peer::spiti_plugin_api::PluginHookSubscriber>,
     )],
-    enabled: &[String],
     ctx: &notes_peer::spiti_plugin_api::PluginHookContext,
 ) -> Vec<(String, notes_peer::spiti_plugin_api::PluginError)> {
     let mut failures = Vec::new();
     for (plugin_id, sub) in subscribers {
-        if !enabled.iter().any(|id| id == plugin_id) {
-            continue;
-        }
         let result = notes_peer::plugins::guard::call_plugin(
             plugin_id,
             "hook_subscriber.on_note_event",
@@ -1938,13 +1934,6 @@ fn dispatch_plugin_hook_subscribers(
             return;
         };
         let _ = tokio::task::spawn_blocking(move || {
-            let enabled: Vec<String> = match peer.plugin_group_config() {
-                Ok(cfg) => cfg.enabled,
-                Err(_) => return,
-            };
-            if enabled.is_empty() {
-                return;
-            }
             let resolved = workspace
                 .with_checkpoint(|store, _| {
                     let files = store.file_catalog()?;
@@ -1990,7 +1979,7 @@ fn dispatch_plugin_hook_subscribers(
                 is_local_edit: !saw_remote,
                 is_agent_edit: false,
             };
-            let _ = deliver_plugin_hook_event(&subscribers, &enabled, &ctx);
+            let _ = deliver_plugin_hook_event(&subscribers, &ctx);
         })
         .await;
     });
@@ -4716,11 +4705,6 @@ esac
                 }),
             ),
         ];
-        let enabled = vec![
-            "panicker".to_string(),
-            "failer".to_string(),
-            "healthy".to_string(),
-        ];
         let ctx = PluginHookContext {
             group_id: "g1".to_string(),
             event: "note.updated".to_string(),
@@ -4730,7 +4714,7 @@ esac
             is_agent_edit: false,
         };
 
-        let failures = deliver_plugin_hook_event(&subscribers, &enabled, &ctx);
+        let failures = deliver_plugin_hook_event(&subscribers, &ctx);
         assert_eq!(healthy_seen.load(Ordering::SeqCst), 1);
         assert_eq!(failures.len(), 2);
         assert_eq!(failures[0].0, "panicker");
@@ -4862,7 +4846,6 @@ esac
             .and_then(|s| Uuid::parse_str(s).ok())
             .unwrap_or_else(Uuid::new_v4);
 
-        peer.set_plugin_enabled("mosaico".into(), true)?;
         let initial_body = "# Trigger\n\nBody text\n";
         let expected_sha = sha256_hex(initial_body);
         peer.save_note("notes/trigger.md".into(), initial_body.into())?;

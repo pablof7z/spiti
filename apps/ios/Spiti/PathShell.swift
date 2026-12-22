@@ -105,7 +105,7 @@ enum PathActionPolicy {
             switch store.pluginHost.resolvePath(path) {
             case .plugin(_, _, _, let resolvedPath, let resourceKind):
                 return .virtualPlugin(logicalPath: resolvedPath, resourceKind: resourceKind, available: true)
-            case .unavailablePlugin(_, _, let resolvedPath, _):
+            case .unavailablePlugin(_, _, let resolvedPath):
                 return .virtualPlugin(logicalPath: resolvedPath, resourceKind: "", available: false)
             default:
                 return .virtualPlugin(logicalPath: path, resourceKind: "", available: false)

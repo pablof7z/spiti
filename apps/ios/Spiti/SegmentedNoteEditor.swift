@@ -1556,21 +1556,6 @@ struct SegmentedNoteEditor: View {
                         annotationFocus = .none
                     }
                 }
-                .onReceive(store.pluginHost.$enabledPluginIDs) { nextEnabledIDs in
-                    let nextLanguages = store.pluginHost.registeredFenceLanguages(for: nextEnabledIDs)
-                    guard let previous = observedPluginFenceLanguages else {
-                        observedPluginFenceLanguages = nextLanguages
-                        return
-                    }
-                    guard previous != nextLanguages else { return }
-                    observedPluginFenceLanguages = nextLanguages
-                    session.flushPendingPersist()
-                    session.loadFromBody(
-                        session.persistedBody,
-                        preserveBlockIDs: true,
-                        pluginFenceLanguages: nextLanguages
-                    )
-                }
                 .onDisappear {
                     store.pluginHost.editorPanes.removeValue(forKey: pluginSelectionBox.registrationID)
                 }

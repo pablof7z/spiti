@@ -47,9 +47,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.f7z.spiti.pluginkit.PluginAppSettingsEntry
 import io.f7z.spiti.pluginkit.PluginCommandOutcome
-import io.f7z.spiti.pluginkit.PluginDefaultSettingsView
 import io.f7z.spiti.pluginkit.PluginEditorDecoration
 import io.f7z.spiti.pluginkit.PluginEditorDecorationProviding
 import io.f7z.spiti.pluginkit.PluginEditorDecorationStyle
@@ -111,20 +109,6 @@ class PadUIPlugin(
         }
         threadCache.keys.removeIf { it.contextId == cid }
     }
-
-    override fun appSettingsEntry(context: PluginHostContext): PluginAppSettingsEntry =
-        PluginAppSettingsEntry(
-            id = pluginId,
-            title = displayName,
-            icon = Icons.Default.Comment,
-            content = {
-                PluginDefaultSettingsView(
-                    pluginId = pluginId,
-                    displayName = displayName,
-                    context = context,
-                )
-            },
-        )
 
     override fun editorDecorations(
         logicalPath: String,

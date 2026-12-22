@@ -23,7 +23,6 @@ class MosaicoPluginInstrumentedTest {
         val peer = LocalNotes.open(dbFile.absolutePath)
         try {
             peer.createGroup("Mosaico Test", "Pablo", localFixture = true)
-            peer.setPluginEnabled("mosaico", true)
             peer.setPluginLocalConfig("mosaico", """{"relay_url":"wss://relay.example.com"}""")
             peer.upsertPluginMount(
                 FfiMountBinding(

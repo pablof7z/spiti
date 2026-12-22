@@ -68,7 +68,6 @@ import uniffi.notes_peer.LocalNotes
 import uniffi.notes_peer.canonicalPluginMountPath
 
 data class PluginHostState(
-    val enabledPluginIds: Set<String> = emptySet(),
     val compiledPluginIds: Set<String> = emptySet(),
     val compiledDisplayNames: Map<String, String> = emptyMap(),
     val mountPoints: List<PluginMountPoint> = emptyList(),
@@ -301,7 +300,6 @@ class SpitiPluginHost(
             lastPeerIdentity = null
             _state.update {
                 it.copy(
-                    enabledPluginIds = emptySet(),
                     compiledPluginIds = emptySet(),
                     compiledDisplayNames = emptyMap(),
                     mountPoints = emptyList(),
@@ -324,9 +322,7 @@ class SpitiPluginHost(
         }
 
         val descriptors: List<FfiPluginDescriptor> = runCatching { peer.compiledPlugins() }.getOrDefault(emptyList())
-        val cfg = runCatching { peer.pluginGroupConfig() }.getOrNull()
-        val enabledIds = cfg?.enabled?.toSet().orEmpty()
-        val mountBindings = cfg?.mounts?.map(::mapBinding).orEmpty()
+        val mountBindings = runCatching { peer.pluginMounts() }.getOrNull()?.map(::mapBinding).orEmpty()
         val mountPointNodes = runCatching { peer.workspaceMountPoints() }.getOrDefault(emptyList()).map {
             PluginMountPoint(
                 mountId = it.mountId,
@@ -339,16 +335,14 @@ class SpitiPluginHost(
         }
 
         _state.update { prev ->
-            // Drop cached virtual children for mounts whose plugin is no longer enabled.
-            val enabledMountPrefixes = mountPointNodes
+            val availableMountPrefixes = mountPointNodes
                 .filter { it.available }
                 .map { it.logicalPath.lowercase() }
             val filteredChildren = prev.virtualChildrenByPath.filterKeys { path ->
                 val lower = path.lowercase()
-                enabledMountPrefixes.any { prefix -> lower == prefix || lower.startsWith("$prefix/") }
+                availableMountPrefixes.any { prefix -> lower == prefix || lower.startsWith("$prefix/") }
             }
             prev.copy(
-                enabledPluginIds = enabledIds,
                 compiledPluginIds = descriptors.map { it.id }.toSet(),
                 compiledDisplayNames = descriptors.associate { it.id to it.displayName },
                 mountPoints = mountPointNodes,
@@ -370,12 +364,6 @@ class SpitiPluginHost(
         compiledKotlinIds = uiPlugins.map { it.pluginId }.toSet(),
         compiledRustIds = _state.value.compiledPluginIds,
     )
-
-    val enabledUIPlugins: List<SpitiUIPlugin>
-        get() {
-            val enabled = _state.value.enabledPluginIds
-            return uiPlugins.filter { it.pluginId in enabled }
-        }
 
     fun displayName(pluginId: String): String =
         uiPlugins.firstOrNull { it.pluginId == pluginId }?.displayName
@@ -427,7 +415,7 @@ class SpitiPluginHost(
     // --- 12 Capability Queries (Boundary-Isolated) ---
 
     fun makeResourceView(resourceKind: String, logicalPath: String): (@Composable () -> Unit)? {
-        for (plugin in enabledUIPlugins.filterIsInstance<PluginResourceProviding>()) {
+        for (plugin in uiPlugins.filterIsInstance<PluginResourceProviding>()) {
             val view = runPluginHookSafely(null) {
                 plugin.makeResourceView(resourceKind, logicalPath, this)
             }
@@ -453,7 +441,7 @@ class SpitiPluginHost(
     }
 
     val registeredFenceLanguages: Set<String>
-        get() = enabledUIPlugins
+        get() = uiPlugins
             .filterIsInstance<PluginFencedBlockProviding>()
             .flatMap { plugin ->
                 runPluginHookSafely(emptySet()) { plugin.registeredFenceLanguages }
@@ -464,7 +452,7 @@ class SpitiPluginHost(
 
     fun makeFencedBlockView(language: String, source: String, noteLogicalPath: String): (@Composable () -> Unit)? {
         val lower = language.trim().lowercase()
-        for (plugin in enabledUIPlugins.filterIsInstance<PluginFencedBlockProviding>()) {
+        for (plugin in uiPlugins.filterIsInstance<PluginFencedBlockProviding>()) {
             val langs = runPluginHookSafely(emptySet()) {
                 plugin.registeredFenceLanguages.map { it.trim().lowercase() }.toSet()
             }
@@ -478,19 +466,19 @@ class SpitiPluginHost(
     }
 
     fun inspectorTabs(logicalPath: String): List<PluginInspectorTab> =
-        enabledUIPlugins.filterIsInstance<PluginInspectorTabProviding>().mapNotNull { plugin ->
+        uiPlugins.filterIsInstance<PluginInspectorTabProviding>().mapNotNull { plugin ->
             runPluginHookSafely(null) { plugin.inspectorTab(logicalPath, this) }
         }
 
     fun mentionEntities(query: String): List<MentionEntity> =
-        enabledUIPlugins.filterIsInstance<PluginMentionProviding>().flatMap { plugin ->
+        uiPlugins.filterIsInstance<PluginMentionProviding>().flatMap { plugin ->
             runPluginHookSafely(emptyList()) { plugin.mentionEntities(query, this) }
         }
 
     fun launcherCommands(): List<HostPluginLauncherCommand> {
         val seen = mutableSetOf<String>()
         val results = mutableListOf<HostPluginLauncherCommand>()
-        for (plugin in enabledUIPlugins.filterIsInstance<PluginLauncherCommandProviding>()) {
+        for (plugin in uiPlugins.filterIsInstance<PluginLauncherCommandProviding>()) {
             val prefix = "${plugin.displayName}: "
             val commands = runPluginHookSafely(emptyList()) { plugin.launcherCommands(this) }
             for (cmd in commands) {
@@ -508,22 +496,22 @@ class SpitiPluginHost(
     }
 
     fun pathOverflowActions(resourceKind: String, logicalPath: String): List<PluginPathOverflowAction> =
-        enabledUIPlugins.filterIsInstance<PluginPathOverflowActionProviding>().flatMap { plugin ->
+        uiPlugins.filterIsInstance<PluginPathOverflowActionProviding>().flatMap { plugin ->
             runPluginHookSafely(emptyList()) { plugin.pathOverflowActions(resourceKind, logicalPath, this) }
         }
 
     fun pathSettingsSections(resourceKind: String, logicalPath: String): List<PluginPathSettingsSection> =
-        enabledUIPlugins.filterIsInstance<PluginPathSettingsSectionProviding>().flatMap { plugin ->
+        uiPlugins.filterIsInstance<PluginPathSettingsSectionProviding>().flatMap { plugin ->
             runPluginHookSafely(emptyList()) { plugin.pathSettingsSections(resourceKind, logicalPath, this) }
         }
 
     fun editorDecorations(logicalPath: String): List<PluginEditorDecoration> =
-        enabledUIPlugins.filterIsInstance<PluginEditorDecorationProviding>().flatMap { plugin ->
+        uiPlugins.filterIsInstance<PluginEditorDecorationProviding>().flatMap { plugin ->
             runPluginHookSafely(emptyList()) { plugin.editorDecorations(logicalPath, this) }
         }
 
     fun handleEditorDecorationTap(pluginId: String, decorationId: String, logicalPath: String) {
-        val plugin = enabledUIPlugins
+        val plugin = uiPlugins
             .filterIsInstance<PluginEditorDecorationProviding>()
             .firstOrNull { it.pluginId == pluginId }
             ?: return
@@ -537,7 +525,7 @@ class SpitiPluginHost(
         isFocused: Boolean,
         onDismiss: () -> Unit,
     ): (@Composable () -> Unit)? {
-        val plugin = enabledUIPlugins
+        val plugin = uiPlugins
             .filterIsInstance<PluginEditorDecorationProviding>()
             .firstOrNull { it.pluginId == pluginId }
             ?: return null
@@ -550,7 +538,7 @@ class SpitiPluginHost(
         overlay: PluginEditorOverlay,
         onDismiss: () -> Unit,
     ): (@Composable () -> Unit)? {
-        val plugin = enabledUIPlugins
+        val plugin = uiPlugins
             .filterIsInstance<PluginEditorOverlayProviding>()
             .firstOrNull { it.pluginId == overlay.pluginId }
             ?: return null
@@ -560,17 +548,17 @@ class SpitiPluginHost(
     }
 
     fun editorSelectionActions(selection: PluginEditorSelection): List<PluginEditorSelectionAction> =
-        enabledUIPlugins.filterIsInstance<PluginEditorSelectionActionProviding>().flatMap { plugin ->
+        uiPlugins.filterIsInstance<PluginEditorSelectionActionProviding>().flatMap { plugin ->
             runPluginHookSafely(emptyList()) { plugin.editorSelectionActions(selection, this) }
         }
 
     val computedPropertyDescriptors: List<PluginComputedPropertyDescriptor>
-        get() = enabledUIPlugins.filterIsInstance<PluginComputedPropertyProviding>().flatMap { plugin ->
+        get() = uiPlugins.filterIsInstance<PluginComputedPropertyProviding>().flatMap { plugin ->
             runPluginHookSafely(emptyList()) { plugin.computedPropertyDescriptors }
         }
 
     fun computedPropertyDescriptors(pluginId: String): List<PluginComputedPropertyDescriptor> =
-        enabledUIPlugins.filterIsInstance<PluginComputedPropertyProviding>()
+        uiPlugins.filterIsInstance<PluginComputedPropertyProviding>()
             .firstOrNull { it.pluginId == pluginId }
             ?.let { plugin -> runPluginHookSafely(emptyList()) { plugin.computedPropertyDescriptors } }
             .orEmpty()
@@ -579,11 +567,11 @@ class SpitiPluginHost(
         for (plugin in uiPlugins.filterIsInstance<PluginComputedPropertyProviding>()) {
             val id = plugin.pluginId
             val peer = adapter?.activePeer
-            val isEnabled = isPluginEnabled(id) && peer != null
+            val isEnabled = peer != null
             val wasActive = id in activeComputedMetadataPluginIds
             val groupId = adapter?.activeGroupId
             val sink = PluginMetadataSink { byLogicalPath ->
-                if (!isPluginEnabled(id) || adapter?.activeGroupId != groupId) return@PluginMetadataSink
+                if (adapter?.activeGroupId != groupId) return@PluginMetadataSink
                 adapter?.replacePluginMetadata(groupId, peer, id, byLogicalPath)
             }
             if (isEnabled) {
@@ -608,15 +596,6 @@ class SpitiPluginHost(
     override val activeGroupId: String? get() = adapter?.activeGroupId
     override val selectedLogicalPath: String? get() = adapter?.selectedLogicalPath
     override val groupMembers: List<PluginGroupMember> get() = adapter?.groupMembers.orEmpty()
-
-    override fun isPluginEnabled(pluginId: String): Boolean = pluginId in _state.value.enabledPluginIds
-
-    override fun setPluginEnabled(pluginId: String, enabled: Boolean) {
-        val peer = adapter?.activePeer ?: return
-        peer.setPluginEnabled(pluginId, enabled)
-        peer.nudgeSync()
-        refreshFromPeer()
-    }
 
     override fun setPluginLocalConfig(pluginId: String, configJson: String) {
         val peer = adapter?.activePeer ?: return

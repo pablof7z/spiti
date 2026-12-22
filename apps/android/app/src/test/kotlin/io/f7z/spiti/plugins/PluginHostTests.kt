@@ -20,15 +20,14 @@ import org.junit.Test
 
 class PluginHostTests {
     @Test
-    fun everyCompiledPluginExposesAppSettingsEntry() {
+    fun compiledPluginsExposeSettingsOnlyWhenConfigurable() {
         val host = SpitiPluginHost(scope = TestScope(StandardTestDispatcher()))
         val plugins = GeneratedPluginRegistry.compiledUIPlugins()
         assertEquals(GeneratedPluginRegistry.expectedProductionPluginIds, plugins.map { it.pluginId }.toSet())
-        for (plugin in plugins) {
-            val entry = plugin.appSettingsEntry(host)
-            assertNotNull("Plugin ${plugin.pluginId} must expose a Settings entry", entry)
-            assertEquals(plugin.pluginId, entry!!.id)
-        }
+        val mosaico = plugins.first { it.pluginId == "mosaico" }
+        assertNotNull("Mosaico must expose a Settings entry", mosaico.appSettingsEntry(host))
+        val pad = plugins.first { it.pluginId == "pad" }
+        assertNull("Zero-config Pad plugin must not clutter Settings", pad.appSettingsEntry(host))
     }
 
     @Test

@@ -35,7 +35,7 @@ fun WorkspacePluginContentView(
     var resolved by remember(logicalPath) { mutableStateOf<FfiResolvedPath?>(null) }
     var isLoading by remember(logicalPath) { mutableStateOf(true) }
 
-    LaunchedEffect(logicalPath, hostState.enabledPluginIds, hostState.mounts) {
+    LaunchedEffect(logicalPath, hostState.mounts) {
         isLoading = true
         val next = host.resolvePath(logicalPath)
         resolved = next
@@ -69,10 +69,6 @@ fun WorkspacePluginContentView(
                     pluginId = u.pluginId,
                     displayName = host.displayName(u.pluginId),
                     logicalPath = u.logicalPath,
-                    reason = u.reason,
-                    onEnableInGroup = {
-                        runCatching { host.setPluginEnabled(u.pluginId, enabled = true) }
-                    },
                     onOpenSettings = onOpenSettings,
                 )
             }

@@ -387,8 +387,6 @@ interface PluginHostContext {
     val editor: PluginEditorHost get() = NoopPluginEditorHost()
     val localStore: SpitiLocalStore get() = SpitiLocalStore()
 
-    fun isPluginEnabled(pluginId: String): Boolean = false
-    fun setPluginEnabled(pluginId: String, enabled: Boolean) {}
     fun setPluginLocalConfig(pluginId: String, configJson: String) {}
     suspend fun queryPlugin(pluginId: String, queryId: String, paramsJson: String): ByteArray = ByteArray(0)
     fun pathExists(logicalPath: String): Boolean = false
@@ -424,9 +422,10 @@ interface PluginHostContext {
 /**
  * Root UI interface implemented by every compiled Android plugin module.
  *
- * Plugins implement `SpitiUIPlugin` for identity, host attachment, and per-group
- * Settings, and opt into additional host surfaces by implementing any of the 12
- * capability interfaces below (mirroring `e4a8be12` on iOS/Mac).
+ * Compiled plugins are available app-wide. Plugins implement `SpitiUIPlugin` for
+ * identity, host attachment, and optional Settings, and opt into additional host
+ * surfaces by implementing any of the 12 capability interfaces below (mirroring
+ * `e4a8be12` on iOS/Mac).
  *
  * **Main-thread non-blocking contract (`cf94740e`):** Synchronous contribution hooks
  * (`editorDecorations`, `mentionEntities`, `launcherCommands`, `inspectorTab`,
@@ -441,19 +440,7 @@ interface SpitiUIPlugin {
 
     fun onHostAttached(context: PluginHostContext) {}
 
-    fun appSettingsEntry(context: PluginHostContext): PluginAppSettingsEntry? =
-        PluginAppSettingsEntry(
-            id = pluginId,
-            title = displayName,
-            icon = Icons.Default.Extension,
-            content = {
-                PluginDefaultSettingsView(
-                    pluginId = pluginId,
-                    displayName = displayName,
-                    context = context,
-                )
-            },
-        )
+    fun appSettingsEntry(context: PluginHostContext): PluginAppSettingsEntry? = null
 }
 
 // --- 12 Opt-In Capability Interfaces (exact parity with SpitiPlugin.swift `e4a8be12`) ---
@@ -586,68 +573,4 @@ inline fun <T> runPluginHookSafely(
     fallback
 }
 
-/** Default per-group enable/disable Settings UI provided to any `SpitiUIPlugin` without a custom view. */
-@Composable
-fun PluginDefaultSettingsView(
-    pluginId: String,
-    displayName: String,
-    context: PluginHostContext,
-    modifier: Modifier = Modifier,
-) {
-    var enabledInGroup by remember(pluginId) { mutableStateOf(context.isPluginEnabled(pluginId)) }
-    var errorMessage by remember(pluginId) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(pluginId, context.isPluginEnabled(pluginId)) {
-        enabledInGroup = context.isPluginEnabled(pluginId)
-    }
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(
-                        text = "Enable $displayName in this Group",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = if (enabledInGroup) "Enabled for the active group" else "Disabled by default in each group",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = enabledInGroup,
-                    onCheckedChange = { next ->
-                        try {
-                            context.setPluginEnabled(pluginId, next)
-                            enabledInGroup = context.isPluginEnabled(pluginId)
-                            errorMessage = null
-                        } catch (e: Throwable) {
-                            errorMessage = e.message ?: "Failed to update plugin setting"
-                            enabledInGroup = context.isPluginEnabled(pluginId)
-                        }
-                    },
-                    modifier = Modifier.testTag("$pluginId-settings-enable-toggle"),
-                )
-            }
-        }
-        errorMessage?.let { msg ->
-            Text(
-                text = msg,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-    }
-}

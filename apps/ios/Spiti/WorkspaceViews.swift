@@ -1717,9 +1717,7 @@ struct WorkspaceRootView: View {
         case .pluginPane(let descriptor):
             UnavailablePluginView(
                 pluginID: descriptor.pluginID,
-                logicalPath: descriptor.title,
-                reason: .notCompiled,
-                onOpenPluginSettings: openSettings
+                logicalPath: descriptor.title
             )
         case .empty, .whatsNew, .pendingUpdates:
             EmptyView()
@@ -3892,7 +3890,6 @@ struct WorkspaceDocumentScreen: View {
     @State private var noteActionIssue: String?
     @State private var saveErrorTrigger = 0
     @State private var saveRecoveredTrigger = 0
-    @State private var observedEnabledPluginIDs: Set<String> = []
 
     // Attachment capture & insertion state
     @State private var showingPhotosPicker = false
@@ -4326,13 +4323,7 @@ struct WorkspaceDocumentScreen: View {
                     activePath = newPath
                 }
             }
-            observedEnabledPluginIDs = store.pluginHost.enabledPluginIDs
             publishInspectorTarget()
-        }
-        .onReceive(store.pluginHost.$enabledPluginIDs) { next in
-            if observedEnabledPluginIDs != next {
-                observedEnabledPluginIDs = next
-            }
         }
         .onChange(of: inspectorSyncKey) { _, _ in
             publishInspectorTarget()
@@ -4567,7 +4558,6 @@ struct WorkspaceDocumentScreen: View {
         let pageIconImage = store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon)
         let resolvedAppearance = store.resolvedAppearance(forNotePath: activePath ?? effectivePath).effective
 
-        let _ = observedEnabledPluginIDs
         let resolvedPluginOverflowActions: [PluginPathOverflowAction] = {
             guard isActivePane, let path = activePath else { return [] }
             let logicalPath = store.pathCatalog.logicalPath(forStorage: path)

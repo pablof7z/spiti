@@ -24,7 +24,6 @@ class PadPluginInstrumentedTest {
             val threadId: String
             try {
                 peer.createGroup("Pad Test", "Pablo", localFixture = true)
-                peer.setPluginEnabled("pad", true)
                 peer.saveNote("draft.md", "# Draft\n\nThis sentence needs review.\n")
 
                 // Create anchored comment

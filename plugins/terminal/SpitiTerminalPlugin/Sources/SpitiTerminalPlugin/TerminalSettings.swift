@@ -79,9 +79,6 @@ struct TerminalSettingsView: View {
     let context: any PluginHostContext
     @ObservedObject var preferences: TerminalPreferences
 
-    @State private var enabledInGroup: Bool
-    @State private var errorMessage: String?
-
     @MainActor
     init(
         pluginID: String,
@@ -93,30 +90,10 @@ struct TerminalSettingsView: View {
         self.displayName = displayName
         self.context = context
         self.preferences = preferences
-        self._enabledInGroup = State(initialValue: context.isPluginEnabled(pluginID))
     }
 
     var body: some View {
         Form {
-            Section {
-                Toggle("Enable \(displayName) in this Group", isOn: $enabledInGroup)
-                    .accessibilityIdentifier("\(pluginID)-settings-enable-toggle")
-                    .onChange(of: enabledInGroup) { _, next in
-                        do {
-                            try context.setPluginEnabled(pluginID, enabled: next)
-                            errorMessage = nil
-                        } catch {
-                            errorMessage = error.localizedDescription
-                            enabledInGroup = context.isPluginEnabled(pluginID)
-                        }
-                    }
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                }
-            }
-
             Section("Session Defaults (This Mac)") {
                 LabeledContent("Fallback Directory") {
                     TextField("~", text: $preferences.fallbackDirectory)
@@ -159,8 +136,5 @@ struct TerminalSettingsView: View {
         .formStyle(.grouped)
         .navigationTitle(displayName)
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            enabledInGroup = context.isPluginEnabled(pluginID)
-        }
     }
 }

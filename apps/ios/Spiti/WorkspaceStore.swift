@@ -295,12 +295,6 @@ final class WorkspaceStore: ObservableObject {
         try reload()
     }
 
-    func setPluginEnabled(_ pluginID: String, enabled: Bool) throws {
-        try notes.setPluginEnabled(pluginId: pluginID, enabled: enabled)
-        localWriteGeneration &+= 1
-        try reload()
-    }
-
     func replacePluginMetadata(
         pluginID: String,
         byStoragePath: [String: [PathMetadataField]]
