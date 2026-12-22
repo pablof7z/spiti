@@ -120,7 +120,7 @@ extension TTS29UIPlugin {
     public func resolveURL(_ url: URL) -> PluginURLResolution {
         guard url.scheme?.lowercased() == ItemDeepLink.scheme else { return .unhandled }
         guard let route = ItemDeepLink.route(from: url) else { return .invalid }
-        guard case .item(let itemID) = route else { return .unhandled }
+        guard case .item(let itemID) = route else { return .system }
         let descriptor = PluginPaneDescriptor(
             pluginID: pluginID,
             paneKind: Self.paneKind,

@@ -821,24 +821,17 @@ pub fn workspace_link_openable_uri(target: String) -> Option<String> {
     {
         return None;
     }
-    let url = url::Url::parse(trimmed).ok()?;
-    if is_document_local_scheme(url.scheme()) {
-        return None;
-    }
-    if matches!(url.scheme(), "http" | "https") {
-        // The URL parser may repair a missing authority. Dispatch the authored URI
-        // only if it already has an authority in its original spelling.
-        let authority = trimmed
-            .split_once(':')?
-            .1
-            .strip_prefix("//")?
-            .split(['/', '?', '#'])
-            .next()?;
-        if authority.is_empty() || url.host().is_none() {
-            return None;
+    let invalid_syntax = std::cell::Cell::new(false);
+    let record_violation = |violation| {
+        if violation != url::SyntaxViolation::EmbeddedCredentials {
+            invalid_syntax.set(true);
         }
-    }
-    Some(trimmed.to_owned())
+    };
+    let url = url::Url::options()
+        .syntax_violation_callback(Some(&record_violation))
+        .parse(trimmed)
+        .ok()?;
+    (!invalid_syntax.get() && !is_document_local_scheme(url.scheme())).then(|| trimmed.to_owned())
 }
 
 fn is_document_local_scheme(scheme: &str) -> bool {

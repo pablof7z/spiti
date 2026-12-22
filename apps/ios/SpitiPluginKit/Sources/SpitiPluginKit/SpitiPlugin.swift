@@ -1399,6 +1399,7 @@ public struct PluginURLPane: Equatable, Sendable {
 
 public enum PluginURLResolution: Equatable, Sendable {
     case unhandled
+    case system
     case invalid
     case pane(PluginURLPane)
 }

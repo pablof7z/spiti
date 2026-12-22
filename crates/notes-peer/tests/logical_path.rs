@@ -294,6 +294,8 @@ fn absolute_uris_must_be_openable_before_mobile_dispatch() {
         "https://",
         "http:example.org",
         "https:///example.org",
+        "https://example.org/%zz",
+        "other-app://sample/%zz",
         "notes/plan.md",
         "about:blank",
         "data:text/plain,test",

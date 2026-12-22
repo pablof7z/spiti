@@ -12,6 +12,8 @@
     {"input": "1example://update", "absolute": false},
     {"input": "this_is_not_a_scheme:abc", "absolute": false},
     {"input": "relative/path:with-colon", "absolute": false},
+    {"input": "\u0085https://example.org/a", "absolute": true},
+    {"input": "\u001chttps://example.org/a", "absolute": false},
     {"input": "", "absolute": false}
   ],
   "normalizeCases": [

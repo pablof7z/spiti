@@ -32,6 +32,7 @@ final class TTS29PluginTests: XCTestCase {
         let plugin = TTS29UIPlugin()
         let first = try XCTUnwrap(URL(string: "tts29://abc-123"))
         let second = try XCTUnwrap(URL(string: "tts29://xyz-789"))
+        let appRoute = try XCTUnwrap(URL(string: "tts29://app/open"))
 
         #if targetEnvironment(macCatalyst) && canImport(TTS29PlaybackUI) && canImport(TTS29PlayerBridge)
         for (url, itemID) in [(first, "abc-123"), (second, "xyz-789")] {
@@ -46,14 +47,14 @@ final class TTS29PluginTests: XCTestCase {
         }
         let invalid = try XCTUnwrap(URL(string: "tts29://abc-123/unrecognized"))
         XCTAssertEqual(plugin.resolveURL(invalid), .invalid)
+        XCTAssertEqual(plugin.resolveURL(appRoute), .system)
         #else
         XCTAssertEqual(plugin.resolveURL(first), .unhandled)
         XCTAssertEqual(plugin.resolveURL(second), .unhandled)
+        XCTAssertEqual(plugin.resolveURL(appRoute), .unhandled)
         #endif
 
-        let appRoute = try XCTUnwrap(URL(string: "tts29://app/open"))
         let webURL = try XCTUnwrap(URL(string: "https://example.com"))
-        XCTAssertEqual(plugin.resolveURL(appRoute), .unhandled)
         XCTAssertEqual(plugin.resolveURL(webURL), .unhandled)
     }
 

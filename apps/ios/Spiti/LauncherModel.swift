@@ -950,9 +950,9 @@ enum LauncherSelection {
 // MARK: - Unified Launcher Ranker
 
 /// Omnibox input classification for pasted or typed web URLs.
-enum LauncherURLInput: Equatable {
-    case explicit(String)
-    case bareHost(URL)
+struct LauncherURLInput: Equatable {
+    let text: String
+    let browserAddress: WorkspaceWebAddress?
 }
 
 struct LauncherInput: Equatable {
@@ -996,30 +996,31 @@ enum LauncherRanker {
 
     static func classifyURL(_ query: String) -> LauncherURLInput? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if let web = WorkspacePath.bareWebURL(from: trimmed, context: .launcher),
-           web.port != nil || web.host?.lowercased().hasSuffix(".md") != true {
-            return .bareHost(web)
+        let web = WorkspacePath.bareWebAddress(from: trimmed, context: .launcher).flatMap { address in
+            address.url.port != nil || address.url.host?.lowercased().hasSuffix(".md") != true ? address : nil
         }
-        return WorkspacePath.isExternalURL(trimmed) ? .explicit(trimmed) : nil
+        guard web != nil || WorkspacePath.isExternalURL(trimmed) else { return nil }
+        return LauncherURLInput(text: trimmed, browserAddress: web)
     }
 
     static func resolveInput(
         _ text: String,
-        resolveURL: (String) -> ResolvedWorkspaceURL? = { WorkspaceNavigator.resolveURL($0) }
+        resolveURL: (String, WorkspaceWebAddress?) -> ResolvedWorkspaceURL? = {
+            WorkspaceNavigator.resolveURL($0, inferring: $1)
+        }
     ) -> LauncherInput {
         let parsed = parseCommandPrefix(text)
         let mode: LauncherInput.Mode
         if parsed.isCommandMode {
             mode = .command
-        } else {
-            switch classifyURL(parsed.query) {
-            case .bareHost(let url):
-                mode = resolveURL(url.absoluteString).map(LauncherInput.Mode.bareHost) ?? .search
-            case .explicit(let address):
-                mode = resolveURL(address).map(LauncherInput.Mode.absoluteURL) ?? .invalidURL
-            case nil: mode = .search
+        } else if let urlInput = classifyURL(parsed.query) {
+            if let target = resolveURL(urlInput.text, urlInput.browserAddress) {
+                mode = target.isInferred ? .bareHost(target) : .absoluteURL(target)
+            } else {
+                mode = .invalidURL
             }
+        } else {
+            mode = .search
         }
         return LauncherInput(text: text, query: parsed.query, mode: mode)
     }
