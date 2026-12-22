@@ -15,6 +15,9 @@ pub struct MosaicoAction {
     pub id: String,
     pub title: String,
     pub prompt: String,
+    /// Optional human-readable question asked inline in the omnibar when running this action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_question: Option<String>,
 }
 
 /// Synced per-group Mosaico settings (`plugins.settings.mosaico` in `.settings.json`).
@@ -90,15 +93,102 @@ pub fn extract_ask_prompts(template: &str) -> Vec<AskPromptSpec> {
 
 /// Inspects an action's template without rendering it.
 pub fn inspect_action(action: MosaicoAction) -> ActionInspection {
-    let uses_selection = action.prompt.contains("{{#selection}}")
-        || action.prompt.contains("{{^selection}}")
-        || action.prompt.contains("{selection}")
-        || action.prompt.contains("{selection_offset}");
-    let ask_prompts = extract_ask_prompts(&action.prompt);
+    let mut ask_prompts = extract_ask_prompts(&action.prompt);
+    if ask_prompts.is_empty()
+        && let Some(q) = action
+            .ask_question
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        ask_prompts.push(AskPromptSpec {
+            key: "ask_0".to_string(),
+            question: q.to_string(),
+        });
+    }
     ActionInspection {
         action,
         ask_prompts,
-        uses_selection,
+        uses_selection: true,
+    }
+}
+
+/// Formats the ambient `<spiti-context>` envelope automatically attached to every
+/// dispatched Mosaico Action message.
+pub fn format_spiti_context_envelope(ctx: &ActionRenderContext) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let path = ctx.path.trim();
+    if !path.is_empty() {
+        lines.push(format!("  Current path: {path}"));
+    }
+    if let Some(offset) = ctx.selection_offset {
+        lines.push(format!("  Cursor position: {offset}"));
+    }
+    if let Some(sel) = ctx
+        .selection
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let normalized = sel.replace('\r', "");
+        if normalized.contains('\n') {
+            lines.push("  Selected text:".to_string());
+            for line in normalized.lines() {
+                lines.push(format!("    {line}"));
+            }
+        } else {
+            lines.push(format!("  Selected text: {normalized}"));
+        }
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!("<spiti-context>\n{}\n</spiti-context>", lines.join("\n"))
+}
+
+/// Renders a configured `MosaicoAction`, automatically prepending the ambient `<spiti-context>`
+/// envelope (current path, cursor position when known, and selected text when present) and
+/// appending the user's answer to `ask_question` when configured.
+pub fn render_action(
+    action: &MosaicoAction,
+    ctx: &ActionRenderContext,
+) -> Result<String, PluginError> {
+    let mut body = render_action_prompt(&action.prompt, ctx)?;
+
+    // If the action declares a top-level `ask_question` (and didn't already embed `{ask:...}`),
+    // require and append the user's answer cleanly.
+    if extract_ask_prompts(&action.prompt).is_empty()
+        && let Some(q) = action
+            .ask_question
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        let answer = ctx
+            .inputs
+            .get("ask_0")
+            .or_else(|| ctx.inputs.get(q))
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                PluginError::InvalidAction(format!(
+                    "missing required input `ask_0` (`{q}`) for action prompt"
+                ))
+            })?;
+        if !body.is_empty() {
+            body.push_str("\n\n");
+        }
+        body.push_str(answer);
+    }
+
+    let envelope = format_spiti_context_envelope(ctx);
+    if envelope.is_empty() {
+        Ok(body)
+    } else if body.is_empty() {
+        Ok(envelope)
+    } else {
+        Ok(format!("{envelope}\n\n{body}"))
     }
 }
 
@@ -510,5 +600,68 @@ mod tests {
         )
         .unwrap();
         assert_eq!(res, "Keep {ask:} and ok");
+    }
+
+    #[test]
+    fn render_action_auto_injects_spiti_context_envelope_and_optional_ask_question() {
+        let action = MosaicoAction {
+            id: "expand".into(),
+            title: "Expand".into(),
+            prompt: "Expand related concepts, adding subpages with links.".into(),
+            ask_question: None,
+        };
+        let without_sel = render_action(
+            &action,
+            &ActionRenderContext {
+                path: "/notes/idea".into(),
+                selection_offset: Some(42),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            without_sel,
+            "<spiti-context>\n  Current path: /notes/idea\n  Cursor position: 42\n</spiti-context>\n\nExpand related concepts, adding subpages with links."
+        );
+
+        let with_sel = render_action(
+            &action,
+            &ActionRenderContext {
+                path: "/notes/idea".into(),
+                selection: Some("Hello world".into()),
+                selection_offset: Some(15),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            with_sel,
+            "<spiti-context>\n  Current path: /notes/idea\n  Cursor position: 15\n  Selected text: Hello world\n</spiti-context>\n\nExpand related concepts, adding subpages with links."
+        );
+
+        let ask_action = MosaicoAction {
+            id: "check".into(),
+            title: "Check".into(),
+            prompt: "Fact-check this note.".into(),
+            ask_question: Some("What do you want the agent to check?".into()),
+        };
+        let inspected = inspect_action(ask_action.clone());
+        assert_eq!(inspected.ask_prompts.len(), 1);
+        assert_eq!(inspected.ask_prompts[0].key, "ask_0");
+        let mut inputs = BTreeMap::new();
+        inputs.insert("ask_0".into(), "Is this claim accurate?".into());
+        let with_ask = render_action(
+            &ask_action,
+            &ActionRenderContext {
+                path: "/notes/idea".into(),
+                inputs,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            with_ask,
+            "<spiti-context>\n  Current path: /notes/idea\n</spiti-context>\n\nFact-check this note.\n\nIs this claim accurate?"
+        );
     }
 }

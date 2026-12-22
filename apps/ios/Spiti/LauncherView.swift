@@ -28,6 +28,11 @@ struct LauncherView: View {
     @State private var selectedCompletionID: String?
     @State private var isLoadingCompletions: Bool = false
     @State private var compositionMutationToken: UInt64 = 0
+    @FocusState private var isCompositionTextFocused: Bool
+
+    private var isEditingCompositionText: Bool {
+        presentation.composition?.activeParameter?.kind == .text
+    }
     @State private var completionFetchGeneration: UInt64 = 0
     @State private var pinnedTargetsSnapshot: [CommandTarget]
     @State private var historySnapshot: [CommandTarget: LauncherHistoryEntry]
@@ -545,35 +550,39 @@ struct LauncherView: View {
                     .layoutPriority(0)
             }
 
-            QuickOpenTextField(
-                text: queryBinding,
-                placeholder: searchPlaceholder,
-                isFocused: $isSearchFocused,
-                querySelection: presentation.querySelection,
-                selectionToken: presentation.selectionToken,
-                accessibilityIdentifier: "launcher-input",
-                accessibilityLabel: "Search notes, commands, or actions",
-                onMoveUp: { moveSelection(by: -1) },
-                onMoveDown: { moveSelection(by: 1) },
-                onTab: { completeSelectedItem() },
-                onBackspaceWhenEmpty: { popScopeLevel() },
-                onSubmit: { submitSelectedItem() },
-                onShiftSubmit: { submitTypedCreateIfPossible() },
-                onDispositionSubmit: { action in
-                    let mods = keymap.navigationModifiers.modifiers(for: action) ?? []
-                    submitSelectedItem(explicitModifiers: mods)
-                },
-                onLauncherCommand: { commandID in
-                    handleLauncherScopedCommand(commandID)
-                },
-                onSelectTab: { tab in
-                    selectTab(tab)
-                },
-                onCancel: dismissLauncher
-            )
-            .frame(minWidth: 140, maxWidth: .infinity)
-            .layoutPriority(1)
-            .fixedSize(horizontal: false, vertical: true)
+            if isEditingCompositionText {
+                Spacer(minLength: 0)
+            } else {
+                QuickOpenTextField(
+                    text: queryBinding,
+                    placeholder: searchPlaceholder,
+                    isFocused: $isSearchFocused,
+                    querySelection: presentation.querySelection,
+                    selectionToken: presentation.selectionToken,
+                    accessibilityIdentifier: "launcher-input",
+                    accessibilityLabel: "Search notes, commands, or actions",
+                    onMoveUp: { moveSelection(by: -1) },
+                    onMoveDown: { moveSelection(by: 1) },
+                    onTab: { completeSelectedItem() },
+                    onBackspaceWhenEmpty: { popScopeLevel() },
+                    onSubmit: { submitSelectedItem() },
+                    onShiftSubmit: { submitTypedCreateIfPossible() },
+                    onDispositionSubmit: { action in
+                        let mods = keymap.navigationModifiers.modifiers(for: action) ?? []
+                        submitSelectedItem(explicitModifiers: mods)
+                    },
+                    onLauncherCommand: { commandID in
+                        handleLauncherScopedCommand(commandID)
+                    },
+                    onSelectTab: { tab in
+                        selectTab(tab)
+                    },
+                    onCancel: dismissLauncher
+                )
+                .frame(minWidth: 140, maxWidth: .infinity)
+                .layoutPriority(1)
+                .fixedSize(horizontal: false, vertical: true)
+            }
 
             if !query.isEmpty {
                 Button {
@@ -686,9 +695,7 @@ struct LauncherView: View {
                 ForEach(Array(comp.allParameters.enumerated()), id: \.element.id) { idx, param in
                     let isActive = (idx == comp.activeParameterIndex)
                     if param.kind == .text && isActive {
-                        Text(":")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+                        EmptyView()
                     } else if let boundValue = comp.boundArguments[param.id], !boundValue.isEmpty {
                         let label = store.pluginHost.displayTitle(
                             for: comp.canonicalCommandID,
@@ -870,66 +877,40 @@ struct LauncherView: View {
                 .scrollContentBackground(.hidden)
 
             case .text:
-                let contextSummary: String = {
-                    var parts: [String] = []
-                    if let p = comp.contextLogicalPath {
-                        parts.append(URL(fileURLWithPath: p).lastPathComponent)
-                    }
-                    if let sel = comp.contextSelection, !sel.isCollapsed {
-                        parts.append("Selection @\(sel.utf16SourceRange.lowerBound): \"\(sel.selectedText.prefix(32))\"")
-                    }
-                    return parts.joined(separator: " · ")
-                }()
-                List {
-                    Section {
-                        Button {
-                            advanceCompositionSlot(executeIfReady: true)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "arrow.turn.down.left")
-                                    .font(.system(size: 14, weight: .medium))
-                                    .foregroundStyle(.primary)
-                                    .frame(width: 22)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(compositionDisplayLabel(comp))
-                                        .font(.system(size: 13.5, weight: .semibold))
-                                        .foregroundStyle(.primary)
-                                    if !contextSummary.isEmpty {
-                                        Text(contextSummary)
-                                            .font(.system(size: 11.5))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer(minLength: 8)
-                                Text("↵ Run")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(Color(uiColor: .tertiarySystemFill))
-                                    )
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        TextField(activeParam.placeholder, text: queryBinding, axis: .vertical)
+                            .font(.system(size: 16))
+                            .textFieldStyle(.plain)
+                            .lineLimit(1...12)
+                            .focused($isCompositionTextFocused)
+                            .onSubmit {
+                                advanceCompositionSlot(executeIfReady: true)
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(Color(uiColor: .secondarySystemFill))
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                        .accessibilityIdentifier("launcher-composition-text-submit")
-                    } header: {
-                        Text(activeParam.placeholder.uppercased())
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+                            .onKeyPress(.escape) {
+                                dismissLauncher()
+                                return .handled
+                            }
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .accessibilityIdentifier("launcher-composition-text-input")
                     }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 16)
+                    .frame(maxWidth: .infinity, minHeight: 160, alignment: .topLeading)
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    isCompositionTextFocused = true
+                }
+                .onAppear {
+                    isSearchFocused = false
+                    isCompositionTextFocused = true
+                }
+                .onChange(of: comp.activeParameterIndex) { _, _ in
+                    isSearchFocused = false
+                    isCompositionTextFocused = true
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
             List {

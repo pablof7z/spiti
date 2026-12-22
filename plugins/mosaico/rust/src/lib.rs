@@ -539,7 +539,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                         .map(|n| n as usize),
                     inputs,
                 };
-                let rendered = crate::actions::render_action_prompt(&action.prompt, &render_ctx)?;
+                let rendered = crate::actions::render_action(action, &render_ctx)?;
                 let workspace = payload
                     .get("workspace")
                     .and_then(serde_json::Value::as_str)

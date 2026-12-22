@@ -3191,7 +3191,7 @@ struct WorkspaceRootView: View {
                         boundArguments: boundArguments,
                         activeParameterIndex: firstUnboundIndex,
                         contextLogicalPath: snapPath,
-                        contextSelection: snapSel?.isCollapsed == false ? snapSel : nil
+                        contextSelection: snapSel
                     )
                 ))
                 return

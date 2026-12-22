@@ -1856,10 +1856,13 @@ final class LauncherTests: XCTestCase {
             if predicate(root) { return true }
             return root.subviews.contains { contains($0, where: predicate) }
         }
-        XCTAssertTrue(contains(host.view) { $0 is UITextField }, "Composition mode must mount native UITextField")
         XCTAssertTrue(
-            contains(host.view) { $0 is UICollectionView || $0 is UITableView },
-            "Composition mode must mount native SwiftUI List (UICollectionView/UITableView)"
+            contains(host.view) { $0 is UITextView || $0 is UITextField },
+            "Composition .text mode must mount native wrapping text input (UITextView/UITextField)"
+        )
+        XCTAssertTrue(
+            contains(host.view) { $0 is UIScrollView },
+            "Composition .text mode must mount native ScrollView writing canvas"
         )
         window.isHidden = true
     }

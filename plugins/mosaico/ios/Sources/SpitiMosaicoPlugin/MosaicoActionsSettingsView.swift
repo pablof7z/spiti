@@ -6,11 +6,20 @@ public struct MosaicoActionDefinition: Identifiable, Equatable, Hashable, Codabl
     public var id: String
     public var title: String
     public var prompt: String
+    public var askQuestion: String?
 
-    public init(id: String, title: String, prompt: String) {
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case prompt
+        case askQuestion = "ask_question"
+    }
+
+    public init(id: String, title: String, prompt: String, askQuestion: String? = nil) {
         self.id = id
         self.title = title
         self.prompt = prompt
+        self.askQuestion = askQuestion
     }
 
     public static func slugify(_ title: String) -> String {
@@ -146,6 +155,7 @@ public struct MosaicoActionsSettingsView: View {
 
     @State private var actions: [MosaicoActionDefinition] = []
     @State private var showingNewSheet = false
+    @State private var editingAction: MosaicoActionDefinition?
     @State private var errorMessage: String?
 
     public init(context: any PluginHostContext) {
@@ -162,37 +172,31 @@ public struct MosaicoActionsSettingsView: View {
                 }
             }
 
-            if actions.isEmpty {
-                Section {
-                    ContentUnavailableView(
-                        "No Actions Yet",
-                        systemImage: "sparkles",
-                        description: Text("Add reusable prompt templates to run from the omnibar or hooks.")
-                    )
-                }
-            } else {
-                Section("Configured Actions") {
+            Section("Actions") {
+                if actions.isEmpty {
+                    Text("No actions configured.")
+                        .foregroundStyle(.secondary)
+                } else {
                     ForEach(actions) { action in
-                        NavigationLink {
-                            MosaicoActionEditorView(
-                                action: action,
-                                existingIDs: Set(actions.map(\.id)).subtracting([action.id]),
-                                context: context,
-                                onSave: { updated in
-                                    upsert(updated, replacingID: action.id)
-                                },
-                                onDelete: {
-                                    delete(id: action.id)
-                                }
-                            )
+                        Button {
+                            editingAction = action
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(action.title)
                                     .font(.body)
+                                    .foregroundStyle(.primary)
                                 Text(action.prompt)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
+                            }
+                        }
+                        .contextMenu {
+                            Button("Edit…") {
+                                editingAction = action
+                            }
+                            Button("Delete", role: .destructive) {
+                                delete(id: action.id)
                             }
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -207,21 +211,18 @@ public struct MosaicoActionsSettingsView: View {
                         persist(next)
                     }
                 }
+
+                Button {
+                    showingNewSheet = true
+                } label: {
+                    Label("New Action…", systemImage: "plus")
+                }
+                .accessibilityIdentifier("mosaico-actions-add-button")
             }
         }
         .formStyle(.grouped)
         .navigationTitle("Actions")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showingNewSheet = true
-                } label: {
-                    Label("New Action", systemImage: "plus")
-                }
-                .accessibilityIdentifier("mosaico-actions-add-button")
-            }
-        }
         .onAppear(perform: reload)
         .sheet(isPresented: $showingNewSheet) {
             NavigationStack {
@@ -235,6 +236,26 @@ public struct MosaicoActionsSettingsView: View {
                     },
                     onCancel: {
                         showingNewSheet = false
+                    }
+                )
+            }
+        }
+        .sheet(item: $editingAction) { action in
+            NavigationStack {
+                MosaicoActionEditorView(
+                    action: action,
+                    existingIDs: Set(actions.map(\.id)).subtracting([action.id]),
+                    context: context,
+                    onSave: { updated in
+                        upsert(updated, replacingID: action.id)
+                        editingAction = nil
+                    },
+                    onCancel: {
+                        editingAction = nil
+                    },
+                    onDelete: {
+                        delete(id: action.id)
+                        editingAction = nil
                     }
                 )
             }
@@ -281,13 +302,10 @@ public struct MosaicoActionEditorView: View {
     public let onDelete: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var isTitleFocused: Bool
     @State private var title: String
-    @State private var actionID: String
-    @State private var hasCustomID: Bool
     @State private var prompt: String
-    @State private var showPreview = false
-    @State private var previewWithSelection = ""
-    @State private var previewWithoutSelection = ""
+    @State private var askQuestion: String
 
     public init(
         action: MosaicoActionDefinition?,
@@ -304,95 +322,62 @@ public struct MosaicoActionEditorView: View {
         self.onCancel = onCancel
         self.onDelete = onDelete
         self._title = State(initialValue: action?.title ?? "")
-        self._actionID = State(initialValue: action?.id ?? "")
-        self._hasCustomID = State(initialValue: action != nil)
-        self._prompt = State(
-            initialValue: action?.prompt
-                ?? "Read {path} and expand related concepts, adding subpages with links.\n{{#selection}}\n\nSelected text (offset={selection_offset}):\n> {selection}\n{{/selection}}"
-        )
+        self._prompt = State(initialValue: action?.prompt ?? "")
+        self._askQuestion = State(initialValue: action?.askQuestion ?? "")
     }
 
-    private var normalizedID: String {
-        let raw = actionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? MosaicoActionDefinition.slugify(title) : MosaicoActionDefinition.slugify(raw)
+    private var resolvedID: String {
+        if let existing = originalAction?.id, !existing.isEmpty {
+            return existing
+        }
+        let base = MosaicoActionDefinition.slugify(title)
+        if !existingIDs.contains(base) {
+            return base
+        }
+        var suffix = 2
+        while existingIDs.contains("\(base)-\(suffix)") {
+            suffix += 1
+        }
+        return "\(base)-\(suffix)"
     }
 
     private var canSave: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !existingIDs.contains(normalizedID)
     }
 
     public var body: some View {
         Form {
-            Section("Action") {
-                TextField("Title (e.g. Expand, Reflect, Check)", text: $title)
-                    .onChange(of: title) { _, newTitle in
-                        if !hasCustomID {
-                            actionID = MosaicoActionDefinition.slugify(newTitle)
-                        }
-                    }
+            Section {
+                TextField("Name", text: $title, prompt: Text("Expand, Reflect, Check…"))
+                    .focused($isTitleFocused)
                     .accessibilityIdentifier("mosaico-action-title-field")
-
-                TextField("Action ID", text: $actionID)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .onChange(of: actionID) { _, newValue in
-                        if newValue != MosaicoActionDefinition.slugify(title) {
-                            hasCustomID = true
-                        }
-                    }
-                    .accessibilityIdentifier("mosaico-action-id-field")
             }
 
-            Section {
-                TextEditor(text: $prompt)
-                    .font(.footnote.monospaced())
-                    .frame(minHeight: 140)
-                    .accessibilityIdentifier("mosaico-action-prompt-editor")
-
-                Menu {
-                    Button("Note Path ({path})") {
-                        insertToken("{path}")
+            Section("Prompt") {
+                ZStack(alignment: .topLeading) {
+                    if prompt.isEmpty {
+                        Text("Expand related concepts, adding subpages with links.")
+                            .font(.body)
+                            .foregroundStyle(.tertiary)
+                            .padding(.top, 8)
+                            .padding(.leading, 5)
+                            .allowsHitTesting(false)
                     }
-                    Button("Optional Selection Block ({{#selection}}…{{/selection}})") {
-                        insertToken("\n{{#selection}}\n\nSelected text (offset={selection_offset}):\n> {selection}\n{{/selection}}")
-                    }
-                    Button("Selection Offset ({selection_offset})") {
-                        insertToken("{selection_offset}")
-                    }
-                    Button("Inline Question ({ask:…})") {
-                        insertToken("{ask:What do you want the agent to do with this?}")
-                    }
-                } label: {
-                    Label("Insert Placeholder", systemImage: "curlybraces")
+                    TextEditor(text: $prompt)
+                        .font(.body)
+                        .frame(minHeight: 120)
+                        .accessibilityIdentifier("mosaico-action-prompt-editor")
                 }
-                .accessibilityIdentifier("mosaico-action-insert-placeholder-menu")
-            } header: {
-                Text("Prompt Template")
             }
 
-            Section {
-                DisclosureGroup("Test Rendered Prompt", isExpanded: $showPreview) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("With selection")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            Text(previewWithSelection.isEmpty ? "…" : previewWithSelection)
-                                .font(.caption.monospaced())
-                        }
-                        Divider()
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("No selection")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            Text(previewWithoutSelection.isEmpty ? "…" : previewWithoutSelection)
-                                .font(.caption.monospaced())
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
+            Section("Ask When Running") {
+                TextField(
+                    "Question",
+                    text: $askQuestion,
+                    prompt: Text("Optional — e.g. What should the agent check?")
+                )
+                .accessibilityIdentifier("mosaico-action-ask-field")
             }
 
             if let onDelete {
@@ -405,8 +390,16 @@ public struct MosaicoActionEditorView: View {
             }
         }
         .formStyle(.grouped)
+        #if targetEnvironment(macCatalyst)
+        .frame(minWidth: 460, minHeight: 360)
+        #endif
         .navigationTitle(originalAction == nil ? "New Action" : title.isEmpty ? "Edit Action" : title)
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if originalAction == nil {
+                isTitleFocused = true
+            }
+        }
         .toolbar {
             if let onCancel {
                 ToolbarItem(placement: .cancellationAction) {
@@ -415,10 +408,12 @@ public struct MosaicoActionEditorView: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") {
+                    let trimmedAsk = askQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
                     let saved = MosaicoActionDefinition(
-                        id: normalizedID,
+                        id: resolvedID,
                         title: title.trimmingCharacters(in: .whitespacesAndNewlines),
-                        prompt: prompt
+                        prompt: prompt,
+                        askQuestion: trimmedAsk.isEmpty ? nil : trimmedAsk
                     )
                     onSave(saved)
                     if onCancel == nil {
@@ -431,29 +426,5 @@ public struct MosaicoActionEditorView: View {
                 .accessibilityIdentifier("mosaico-action-save-button")
             }
         }
-        .task(id: "\(showPreview)|\(prompt)") {
-            guard showPreview else { return }
-            let sampleInputs = ["ask_0": "is this true?"]
-            previewWithSelection = await MosaicoActionsStore.previewAction(
-                prompt: prompt,
-                path: "/projects/example",
-                selection: "Hello world",
-                selectionOffset: 15,
-                inputs: sampleInputs,
-                context: context
-            ) ?? ""
-            previewWithoutSelection = await MosaicoActionsStore.previewAction(
-                prompt: prompt,
-                path: "/projects/example",
-                selection: nil,
-                selectionOffset: nil,
-                inputs: sampleInputs,
-                context: context
-            ) ?? ""
-        }
-    }
-
-    private func insertToken(_ token: String) {
-        prompt.append(token)
     }
 }

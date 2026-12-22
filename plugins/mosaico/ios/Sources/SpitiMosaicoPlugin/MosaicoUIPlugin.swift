@@ -521,9 +521,11 @@ public final class MosaicoUIPlugin:
             "action": actionID,
             "agent": agent,
         ]
-        if let sel = invocation.selection, !sel.isCollapsed {
-            payload["selection"] = sel.selectedText
+        if let sel = invocation.selection {
             payload["selection_offset"] = sel.utf16SourceRange.lowerBound
+            if !sel.isCollapsed {
+                payload["selection"] = sel.selectedText
+            }
         }
         for (k, v) in invocation.boundArguments where k.hasPrefix("ask_") {
             payload[k] = v

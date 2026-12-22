@@ -8,6 +8,9 @@ public struct MosaicoSettingsView: View {
     @State private var groupError: String?
     @State private var editingMount: PluginMountBinding?
     @State private var showingCreateMount = false
+    @State private var actions: [MosaicoActionDefinition] = []
+    @State private var showingCreateAction = false
+    @State private var editingAction: MosaicoActionDefinition?
 
     @MainActor
     public init(
@@ -45,19 +48,46 @@ public struct MosaicoSettingsView: View {
                 }
             }
 
-            Section {
-                NavigationLink {
-                    MosaicoActionsSettingsView(context: context)
-                } label: {
-                    LabeledContent {
-                        let count = MosaicoActionsStore.loadActions(context: context).count
-                        Text(count == 0 ? "None" : "\(count)")
-                            .foregroundStyle(.secondary)
-                    } label: {
-                        Label("Actions", systemImage: "sparkles")
+            Section("Actions") {
+                if actions.isEmpty {
+                    Text("No actions configured.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(actions) { action in
+                        Button {
+                            editingAction = action
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(action.title)
+                                    .foregroundStyle(.primary)
+                                Text(action.prompt)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .contextMenu {
+                            Button("Edit…") {
+                                editingAction = action
+                            }
+                            Button("Delete", role: .destructive) {
+                                deleteAction(id: action.id)
+                            }
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button("Delete", role: .destructive) {
+                                deleteAction(id: action.id)
+                            }
+                        }
                     }
                 }
-                .accessibilityIdentifier("mosaico-settings-actions-link")
+
+                Button {
+                    showingCreateAction = true
+                } label: {
+                    Label("New Action…", systemImage: "plus")
+                }
+                .accessibilityIdentifier("mosaico-settings-new-action-button")
             }
 
             Section("Mounted Paths") {
@@ -93,6 +123,45 @@ public struct MosaicoSettingsView: View {
         .formStyle(.grouped)
         .navigationTitle("Mosaico")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            actions = MosaicoActionsStore.loadActions(context: context)
+        }
+        .sheet(isPresented: $showingCreateAction) {
+            NavigationStack {
+                MosaicoActionEditorView(
+                    action: nil,
+                    existingIDs: Set(actions.map(\.id)),
+                    context: context,
+                    onSave: { created in
+                        upsertAction(created, replacingID: nil)
+                        showingCreateAction = false
+                    },
+                    onCancel: {
+                        showingCreateAction = false
+                    }
+                )
+            }
+        }
+        .sheet(item: $editingAction) { action in
+            NavigationStack {
+                MosaicoActionEditorView(
+                    action: action,
+                    existingIDs: Set(actions.map(\.id)).subtracting([action.id]),
+                    context: context,
+                    onSave: { updated in
+                        upsertAction(updated, replacingID: action.id)
+                        editingAction = nil
+                    },
+                    onCancel: {
+                        editingAction = nil
+                    },
+                    onDelete: {
+                        deleteAction(id: action.id)
+                        editingAction = nil
+                    }
+                )
+            }
+        }
         .sheet(isPresented: $showingCreateMount) {
             NavigationStack {
                 MosaicoMountEditorView(
@@ -135,6 +204,33 @@ public struct MosaicoSettingsView: View {
     private func removeMount(id: String) {
         do {
             try context.removeMount(id: id)
+            groupError = nil
+        } catch {
+            groupError = error.localizedDescription
+        }
+    }
+
+    private func upsertAction(_ updated: MosaicoActionDefinition, replacingID: String?) {
+        var next = actions
+        if let replacingID, let idx = next.firstIndex(where: { $0.id == replacingID }) {
+            next[idx] = updated
+        } else {
+            next.append(updated)
+        }
+        do {
+            try MosaicoActionsStore.saveActions(next, context: context)
+            actions = next
+            groupError = nil
+        } catch {
+            groupError = error.localizedDescription
+        }
+    }
+
+    private func deleteAction(id: String) {
+        let next = actions.filter { $0.id != id }
+        do {
+            try MosaicoActionsStore.saveActions(next, context: context)
+            actions = next
             groupError = nil
         } catch {
             groupError = error.localizedDescription
