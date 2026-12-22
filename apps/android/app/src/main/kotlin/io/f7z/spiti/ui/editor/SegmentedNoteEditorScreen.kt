@@ -147,6 +147,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.Normalizer
 import java.util.Locale
+import uniffi.notes_peer.workspaceLinkAllowsOpening
 
 private val COLLABORATOR_PALETTE = listOf(
     Color(0xFF4F46E5),
@@ -1464,15 +1465,6 @@ fun PendingSubNoteEditorScreen(
     }
 }
 
-private fun openWorkspaceUri(target: String, openUri: (String) -> Unit) {
-    val url = target.trim()
-    if (!WorkspacePath.isExternalURL(url)) return
-    when (url.substringBefore(':').lowercase()) {
-        "about", "blob", "data", "file", "javascript" -> return
-    }
-    runCatching { openUri(url) }
-}
-
 @Composable
 fun MarkdownReadContent(
     markdown: String,
@@ -1522,7 +1514,12 @@ fun MarkdownReadContent(
                     onOpenLightbox = onOpenLightbox,
                     onOpenNote = onOpenNote,
                     onOpenTag = onOpenTag,
-                    onOpenExternalUrl = { url -> openWorkspaceUri(url, uriHandler::openUri) },
+                    onOpenExternalUrl = { target ->
+                        val url = target.trim()
+                        if (workspaceLinkAllowsOpening(url)) {
+                            runCatching { uriHandler.openUri(url) }
+                        }
+                    },
                     collaborators = collaborators,
                     onEditAt = onEditAt,
                     isArchivedNote = isArchivedNote,

@@ -78,7 +78,7 @@ final class TTS29PluginTests: XCTestCase {
         XCTAssertEqual(duplicated, original)
     }
 
-    #if targetEnvironment(macCatalyst)
+    #if targetEnvironment(macCatalyst) && canImport(TTS29PlaybackUI) && canImport(TTS29PlayerBridge)
     func testLiveBridgeConnectsTwoPinnedTabsAndRendersEmbeddedPane() async throws {
         let state = TTS29UIPlugin.ProcessState()
         guard state.isBridgeAvailable else {

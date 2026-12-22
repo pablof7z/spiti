@@ -164,7 +164,7 @@ final class HiddenPathsTests: XCTestCase {
         // and includes hidden items when includeHidden == true.
         let emptyHiddenOff = LauncherRanker.rank(
             tab: .paths,
-            query: "",
+            input: LauncherRanker.resolveInput(""),
             entries: index.entries,
             includeHidden: false,
             isHiddenFolder: { isHiddenScope("/\($0)") }
@@ -173,7 +173,7 @@ final class HiddenPathsTests: XCTestCase {
 
         let typedHiddenOff = LauncherRanker.rank(
             tab: .paths,
-            query: "views/todos",
+            input: LauncherRanker.resolveInput("views/todos"),
             entries: index.entries,
             includeHidden: false,
             isHiddenFolder: { isHiddenScope("/\($0)") }
@@ -186,7 +186,7 @@ final class HiddenPathsTests: XCTestCase {
 
         let typedHiddenOn = LauncherRanker.rank(
             tab: .paths,
-            query: "views/todos",
+            input: LauncherRanker.resolveInput("views/todos"),
             entries: index.entries,
             includeHidden: true,
             isHiddenFolder: { isHiddenScope("/\($0)") }

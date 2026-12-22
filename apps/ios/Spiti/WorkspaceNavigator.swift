@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import NotesPeer
 import SpitiPluginKit
 import SwiftUI
 import UIKit
@@ -435,12 +436,13 @@ enum WorkspaceNavigator {
         _ url: URL,
         pluginResolution: () -> PluginURLResolution = { .unhandled }
     ) -> ResolvedWorkspaceURL {
+        guard workspaceLinkAllowsOpening(target: url.absoluteString) else {
+            return ResolvedWorkspaceURL(url: url, destination: .invalid)
+        }
         let destination: ResolvedWorkspaceURL.Destination
         switch url.scheme?.lowercased() {
         case "http", "https":
             destination = WorkspacePath.webURL(from: url.absoluteString) == nil ? .invalid : .browser
-        case nil, "about", "blob", "data", "file", "javascript":
-            destination = .invalid
         default:
             switch pluginResolution() {
             case .pane(let pane): destination = .plugin(pane)
@@ -492,12 +494,22 @@ enum WorkspaceNavigator {
         openWebLink: ((URL, OpenDisposition) -> Void)? = nil
     ) {
         openResolvedURL(resolveURL(url), openURL: openURL, openBrowser: { webURL in
-            #if targetEnvironment(macCatalyst)
-            handleModifiedWebURLClick(webURL, surface: surface, openWebLink: openWebLink)
-            #else
-            false
-            #endif
+            openBrowserLink(webURL, surface: surface, openWebLink: openWebLink)
         })
+    }
+
+    private static func openBrowserLink(
+        _ url: URL,
+        surface: NavigationSurface,
+        openWebLink: ((URL, OpenDisposition) -> Void)?,
+        override: ((URL) -> Bool)? = nil
+    ) -> Bool {
+        if override?(url) == true { return true }
+        #if targetEnvironment(macCatalyst)
+        return handleModifiedWebURLClick(url, surface: surface, openWebLink: openWebLink)
+        #else
+        return false
+        #endif
     }
 
     static func openWorkspaceLink(
@@ -518,12 +530,7 @@ enum WorkspaceNavigator {
             guard let url = URL(string: rawURL, encodingInvalidCharacters: false) else { return }
             let resolved = resolveURL(url) { store.pluginHost.resolvePluginURL(url) }
             openResolvedURL(resolved, openURL: openURL, openBrowser: { webURL in
-                if onOpenWebURL?(webURL) == true { return true }
-                #if targetEnvironment(macCatalyst)
-                return handleModifiedWebURLClick(webURL, surface: surface, openWebLink: openWebLink)
-                #else
-                return false
-                #endif
+                openBrowserLink(webURL, surface: surface, openWebLink: openWebLink, override: onOpenWebURL)
             }, openPluginPane: { pane in
                 store.pluginHost.navigation.openPluginPane(pane.descriptor, disposition: pane.disposition)
             })

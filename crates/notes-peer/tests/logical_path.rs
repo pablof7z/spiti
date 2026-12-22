@@ -276,6 +276,31 @@ fn absolute_uri_scheme_contract_matches_workspace_resolution() {
 }
 
 #[test]
+fn absolute_uris_must_be_openable_before_mobile_dispatch() {
+    use notes_peer::logical_path::workspace_link_allows_opening;
+
+    for target in [
+        "https://example.org/a",
+        "tts29://transport-first",
+        "tel:5551234",
+        "other-app://sample",
+    ] {
+        assert!(workspace_link_allows_opening(target.to_owned()), "{target}");
+    }
+    for target in [
+        "https://",
+        "notes/plan.md",
+        "about:blank",
+        "data:text/plain,test",
+        "file:///test",
+        "javascript:test",
+        "other-app://a b",
+    ] {
+        assert!(!workspace_link_allows_opening(target.to_owned()), "{target}");
+    }
+}
+
+#[test]
 fn tts29_links_resolve_externally() {
     let source = wp("README.md");
     let resolver = PathResolver::new(std::slice::from_ref(&source));
