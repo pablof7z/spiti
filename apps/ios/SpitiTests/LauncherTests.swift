@@ -70,6 +70,28 @@ final class LauncherTests: XCTestCase {
         ]
     }
 
+    func testLauncherPreferencesObserveWritesFromAnotherStore() {
+        let suiteName = "spiti.launcherSharedStoreTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let target = CommandTarget.globalCommand("open-settings")
+        let firstPins = LauncherPinStore(namespace: "shared", defaults: defaults)
+        let secondPins = LauncherPinStore(namespace: "shared", defaults: defaults)
+        XCTAssertTrue(firstPins.togglePin(target))
+        XCTAssertTrue(secondPins.isPinned(target))
+        XCTAssertFalse(firstPins.togglePin(target))
+        XCTAssertFalse(secondPins.isPinned(target))
+
+        let firstHistory = LauncherHistoryStore(namespace: "shared", defaults: defaults)
+        let secondHistory = LauncherHistoryStore(namespace: "shared", defaults: defaults)
+        firstHistory.recordUse(target: target)
+        XCTAssertEqual(secondHistory.allEntries()[target]?.useCount, 1)
+        firstHistory.recordUse(target: target)
+        secondHistory.recordUse(target: target)
+        XCTAssertEqual(firstHistory.allEntries()[target]?.useCount, 3)
+    }
+
     // MARK: - Tab 1: Pinned (LauncherPinStore)
 
     func testPinnedTabShowsExclusivelyLauncherPinnedItemsIncludingBoundActionsWithoutRawPaths() {

@@ -33,6 +33,7 @@ struct LauncherView: View {
     @State private var cachedActiveEntries: [WorkspaceEntrySummary] = []
     @State private var cachedCommandsVersion: String? = nil
     @State private var rankedItemsByTab: [LauncherTab: [LauncherItem]] = [:]
+    @State private var rowDisplayCache = LauncherRowDisplayCache()
 
     // Inline hotkey capture & conflict state
     @State private var recordingTarget: CommandTarget?
@@ -714,6 +715,7 @@ struct LauncherView: View {
                 .environment(\.defaultMinListRowHeight, 1)
                 .contentMargins(.vertical, 6, for: .scrollContent)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .transaction { $0.animation = nil }
                 .onChange(of: keyboardScrollToken) { _, _ in
                     guard let activeItemID else { return }
                     proxy.scrollTo(activeItemID, anchor: .center)
@@ -1177,33 +1179,37 @@ struct LauncherView: View {
 
     private func resolvedBreadcrumbs(from breadcrumbs: [QuickOpenBreadcrumb]) -> [LauncherResolvedBreadcrumb] {
         breadcrumbs.map { crumb in
-            let ownerPath = store.pathCatalog.resolveStoragePath(forLogical: "/\(crumb.directoryPath)")
-                ?? "\(crumb.directoryPath).md"
-            return LauncherResolvedBreadcrumb(
-                title: crumb.title,
-                icon: resolveNoteIcon(path: ownerPath, frontmatterIcon: crumb.icon, checkView: false)
-            )
+            let icon = rowDisplayCache.resolve(.breadcrumb(crumb.directoryPath, crumb.icon), in: store) {
+                let ownerPath = store.pathCatalog.resolveStoragePath(forLogical: "/\(crumb.directoryPath)")
+                    ?? "\(crumb.directoryPath).md"
+                return resolveNoteIcon(path: ownerPath, frontmatterIcon: crumb.icon, checkView: false)
+            }
+            return LauncherResolvedBreadcrumb(title: crumb.title, icon: icon)
         }
     }
 
     private func resolvedTargetIcon(for target: LauncherBoundTarget?) -> LauncherResolvedIcon? {
         guard let target else { return nil }
-        if let icon = resolveNoteIcon(path: target.ownerNotePath, frontmatterIcon: target.icon) {
-            return icon
+        return rowDisplayCache.resolve(.target(target), in: store) {
+            if let icon = resolveNoteIcon(path: target.ownerNotePath, frontmatterIcon: target.icon) {
+                return icon
+            }
+            guard !target.directoryPath.isEmpty else { return nil }
+            return store.folderIconImage(forDirectory: target.directoryPath).map(LauncherResolvedIcon.image)
         }
-        if !target.directoryPath.isEmpty, let image = store.folderIconImage(forDirectory: target.directoryPath) {
-            return .image(image)
-        }
-        return nil
     }
 
     private func resolvedIcon(for item: LauncherItem) -> LauncherResolvedIcon? {
         switch item.kind {
         case .note(let path, _, let rawIcon):
-            return resolveNoteIcon(path: path, frontmatterIcon: rawIcon)
+            return rowDisplayCache.resolve(.note(path, rawIcon), in: store) {
+                resolveNoteIcon(path: path, frontmatterIcon: rawIcon)
+            }
         case .folder(let path):
-            let dir = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            return store.folderIconImage(forDirectory: dir).map(LauncherResolvedIcon.image)
+            return rowDisplayCache.resolve(.folder(path), in: store) {
+                let directory = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                return store.folderIconImage(forDirectory: directory).map(LauncherResolvedIcon.image)
+            }
         case .create:
             return nil
         case .webURL:
@@ -1211,6 +1217,47 @@ struct LauncherView: View {
         case .command(let descriptor, _):
             return .system(descriptor.systemImage)
         }
+    }
+}
+
+private final class LauncherRowDisplayCache {
+    enum Key: Hashable {
+        case breadcrumb(String, String?)
+        case target(LauncherBoundTarget)
+        case note(String, String?)
+        case folder(String)
+    }
+
+    private struct Version: Equatable {
+        let store: ObjectIdentifier
+        let group: UUID?
+        let revision: Int
+        let assetRevision: Int
+    }
+
+    private var version: Version?
+    private var icons: [Key: LauncherResolvedIcon?] = [:]
+
+    @MainActor
+    func resolve(
+        _ key: Key,
+        in store: WorkspaceStore,
+        makeIcon: () -> LauncherResolvedIcon?
+    ) -> LauncherResolvedIcon? {
+        let current = Version(
+            store: ObjectIdentifier(store),
+            group: store.groupID,
+            revision: store.revisionTick,
+            assetRevision: store.assetRevisionTick
+        )
+        if version != current {
+            version = current
+            icons.removeAll(keepingCapacity: true)
+        }
+        if let cached = icons[key] { return cached }
+        let icon = makeIcon()
+        icons.updateValue(icon, forKey: key)
+        return icon
     }
 }
 
