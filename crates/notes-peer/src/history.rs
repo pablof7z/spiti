@@ -252,14 +252,24 @@ pub fn extract_note_metadata_with_local_npub(
     } else {
         match first_commit {
             Some((_, peer_id, _, attribution)) => resolve_commit_author(
-                peer_id, attribution.as_ref(), local_author, local_endpoint, local_npub, people,
+                peer_id,
+                attribution.as_ref(),
+                local_author,
+                local_endpoint,
+                local_npub,
+                people,
             ),
             None => (None, None),
         }
     };
     let (updated_by_id, updated_by_name) = match last_commit {
         Some((_, peer_id, _, attribution)) => resolve_commit_author(
-            peer_id, attribution.as_ref(), local_author, local_endpoint, local_npub, people,
+            peer_id,
+            attribution.as_ref(),
+            local_author,
+            local_endpoint,
+            local_npub,
+            people,
         ),
         None => (None, None),
     };
@@ -721,7 +731,8 @@ fn resolve_commit_author(
         };
         return (Some(format!("agent:{}", attr.session_id)), Some(name));
     }
-    let (id, name, _) = resolve_author_opt(peer_id, local_author, local_endpoint, local_npub, people);
+    let (id, name, _) =
+        resolve_author_opt(peer_id, local_author, local_endpoint, local_npub, people);
     (id, name)
 }
 

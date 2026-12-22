@@ -6,7 +6,7 @@ use loro::{LoroValue, VersionVector};
 use notes_peer::{
     checkpoint::{CheckpointStore, FileProjection, RoomCheckpoint, RoomStore},
     folder::{FolderProjection, prepare_blob_asset},
-    history::{CommitActor, AgentCommitAttribution, format_commit_attribution},
+    history::{AgentCommitAttribution, CommitActor, format_commit_attribution},
     markdown::MarkdownRoot,
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::{AssetPath, WorkspacePath},
