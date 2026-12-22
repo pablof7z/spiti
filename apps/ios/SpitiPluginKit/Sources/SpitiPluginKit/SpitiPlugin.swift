@@ -1399,6 +1399,13 @@ public extension PluginPaneProviding {
     func onPanesClosed(_ paneIDs: [UUID]) {}
 }
 
+/// Opt-in capability for plugins that intercept custom URL schemes (for example,
+/// `tts29://<id>`) clicked inside notes or workspace views.
+@MainActor
+public protocol PluginURLHandling: SpitiUIPlugin {
+    func handleURL(_ url: URL, context: any PluginHostContext) -> Bool
+}
+
 /// Default per-group enable/disable Settings form automatically provided to any
 /// `SpitiUIPlugin` that does not supply a custom Settings view.
 private struct PluginDefaultSettingsView: View {
