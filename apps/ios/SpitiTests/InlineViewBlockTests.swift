@@ -80,6 +80,7 @@ final class InlineViewBlockTests: XCTestCase {
     func testRelativeNotesViewsUseTheCurrentLogicalDirectoryAndRejectInvalidScopes() throws {
         let (store, root) = try makeTempStore()
         defer { try? FileManager.default.removeItem(at: root) }
+        store.edit("work/decision.md", text: "# Decision")
         store.edit("projects/spiti/work.md", text: "# Work")
         store.edit("projects/spiti/work/next.md", text: "# Next")
         store.edit("projects/spiti/workshop.md", text: "# Workshop")
@@ -96,6 +97,8 @@ final class InlineViewBlockTests: XCTestCase {
         XCTAssertEqual(Set(first.entries.map(\.path)), ["projects/spiti/work.md", "projects/spiti/work/next.md"])
         let moved = store.evaluateView(try bound("projects/other/overview.md"))
         XCTAssertEqual(moved.entries.map(\.path), ["projects/other/work.md"])
+        let atRoot = store.evaluateView(try bound(WorkspacePath.rootStoragePath))
+        XCTAssertEqual(atRoot.entries.map(\.path), ["work/decision.md"])
         XCTAssertThrowsError(try bound(""))
         XCTAssertTrue(InlineViewBlockParser.serialize(spec).contains("./work"))
     }
