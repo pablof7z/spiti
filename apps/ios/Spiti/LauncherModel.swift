@@ -1010,7 +1010,7 @@ enum LauncherRanker {
             guard WorkspacePath.isExternalURL(trimmed), let colon = trimmed.firstIndex(of: ":") else { return nil }
             // A word followed by a colon and a space is also common in titles and commands.
             if trimmed[trimmed.index(after: colon)...].first?.isWhitespace == true,
-               !WorkspaceWebAddress.hasReservedScheme(trimmed) {
+               !OpenableWorkspaceAddress.hasReservedScheme(trimmed) {
                 return nil
             }
         }
@@ -1018,9 +1018,9 @@ enum LauncherRanker {
     }
 
     private static func inferredBrowserAddress(from query: String) -> WorkspaceWebAddress? {
-        guard let address = WorkspacePath.bareWebAddress(from: query),
+        guard let address = OpenableWorkspaceAddress.bareWebAddress(from: query),
               let host = address.url.host?.lowercased() else { return nil }
-        if address.url.port != nil || WorkspacePath.isLocalWebHost(host) { return address }
+        if address.url.port != nil || OpenableWorkspaceAddress.isLocalWebHost(host) { return address }
         // A bare Markdown filename belongs to workspace search.
         if host.hasSuffix(".md") { return nil }
         let labels = host.split(separator: ".", omittingEmptySubsequences: false)
