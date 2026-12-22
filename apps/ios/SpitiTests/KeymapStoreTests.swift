@@ -142,25 +142,28 @@ final class KeymapStoreTests: XCTestCase {
         XCTAssertEqual(store.binding(for: second), binding)
     }
 
-    func testHotkeysSettingsRendersNativeCollectionListAndCustomSections() {
+    func testEditorSettingsRendersNativeCollectionList() throws {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let store = KeymapStore(defaults: defaults, isMac: true)
-        let preset = LauncherPreset(
-            title: "Spiti Hello",
-            spec: LauncherPresetSpec(tab: .paths, scopePath: CanonicalLogicalPath("/projects/spiti"), query: "hello")
-        )
-        store.savePreset(preset)
-        store.setBinding(
-            HotkeyBinding(key: .character("1"), modifiers: [.command, .option]),
-            for: .path(CanonicalLogicalPath("/projects/spiti")),
-            title: "Spiti+"
-        )
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-editor-settings-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let workspaceStore = try WorkspaceStore(rootDirectory: tempDir)
+        let sync = WorkspaceSyncCoordinator(store: workspaceStore, sharingEnabled: false)
+        let keymap = KeymapStore(defaults: defaults, isMac: true)
+        let prefs = EditorPreferencesStore(defaults: defaults)
 
         let host = UIHostingController(
             rootView: NavigationStack {
-                HotkeysSettingsView(keymap: store)
+                EditorSettingsView(
+                    store: workspaceStore,
+                    sync: sync,
+                    preferences: prefs,
+                    keymap: keymap
+                )
             }
         )
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
@@ -179,8 +182,120 @@ final class KeymapStoreTests: XCTestCase {
 
         XCTAssertNotNil(
             findCollectionView(in: host.view),
-            "HotkeysSettingsView must render a native SwiftUI List (.insetGrouped -> UICollectionView)"
+            "EditorSettingsView must render a native SwiftUI List (.insetGrouped -> UICollectionView)"
         )
+    }
+
+    func testCanonicalLogicalPathContainmentAndKeymapPathPruning() {
+        let root = CanonicalLogicalPath.root
+        let project = CanonicalLogicalPath("/projects/spiti")
+        let note = CanonicalLogicalPath("/projects/spiti/inbox")
+        let sibling = CanonicalLogicalPath("/projects/spiti-other/inbox")
+
+        XCTAssertTrue(project.isEqualOrDescendant(of: project))
+        XCTAssertTrue(note.isEqualOrDescendant(of: project))
+        XCTAssertTrue(note.isEqualOrDescendant(of: root))
+        XCTAssertFalse(sibling.isEqualOrDescendant(of: project))
+        XCTAssertFalse(project.isEqualOrDescendant(of: note))
+
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = KeymapStore(defaults: defaults, isMac: true)
+        let b1 = HotkeyBinding(key: .character("1"), modifiers: [.command, .option])
+        let b2 = HotkeyBinding(key: .character("2"), modifiers: [.command, .option])
+        let b3 = HotkeyBinding(key: .character("3"), modifiers: [.command, .option])
+        let b4 = HotkeyBinding(key: .character("4"), modifiers: [.command, .option])
+        let b5 = HotkeyBinding(key: .character("5"), modifiers: [.command, .option])
+
+        let pathTarget = CommandTarget.path(note)
+        let scopedTarget = CommandTarget.boundCommand(id: CommandID.newNote, scope: project)
+        let qaTarget = CommandTarget.quickAction(
+            definedAtScopePath: project,
+            actionID: "capture",
+            anchorScopePath: note
+        )
+        let templateTarget = CommandTarget.template(path: CanonicalLogicalPath("/templates/daily"), scope: note)
+        let unrelatedTarget = CommandTarget.path(sibling)
+
+        store.setBinding(b1, for: pathTarget, title: "Inbox")
+        store.setBinding(b2, for: scopedTarget, title: "New Note")
+        store.setBinding(b3, for: qaTarget, title: "Capture")
+        store.setBinding(b4, for: templateTarget, title: "Daily")
+        store.setBinding(b5, for: unrelatedTarget, title: "Other")
+
+        // Root is ignored to prevent accidental global wipes.
+        store.prunePathOverrides(for: [.root])
+        XCTAssertEqual(store.binding(for: pathTarget), b1)
+
+        // Pruning only `/projects/spiti` removes targets referencing `/projects/spiti` without wiping live children.
+        store.prunePathOverrides(for: [project])
+        XCTAssertEqual(store.binding(for: pathTarget), b1)
+        XCTAssertNil(store.binding(for: scopedTarget))
+        XCTAssertNil(store.binding(for: qaTarget))
+        XCTAssertEqual(store.binding(for: templateTarget), b4)
+        XCTAssertEqual(store.binding(for: unrelatedTarget), b5)
+
+        // Pruning the child note itself releases its own and template-scoped overrides while preserving unrelated targets.
+        store.prunePathOverrides(for: [note])
+        XCTAssertNil(store.binding(for: pathTarget))
+        XCTAssertNil(store.binding(for: templateTarget))
+        XCTAssertEqual(store.binding(for: unrelatedTarget), b5)
+    }
+
+    func testKeymapRekeyPathOverridesUpdatesTargetsNestedSubfoldersAndHandlesCollisionsDeterministically() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = KeymapStore(defaults: defaults, isMac: true)
+        let oldDir = CanonicalLogicalPath("/projects/spiti")
+        let newDir = CanonicalLogicalPath("/archive/spiti-2")
+        let oldNote = CanonicalLogicalPath("/projects/spiti/inbox")
+        let newNote = CanonicalLogicalPath("/archive/spiti-2/inbox")
+        let oldImplicitSubdir = CanonicalLogicalPath("/projects/spiti/sub")
+        let newImplicitSubdir = CanonicalLogicalPath("/archive/spiti-2/sub")
+        let existingTarget = CanonicalLogicalPath("/archive/existing")
+        let collidingSource = CanonicalLogicalPath("/projects/colliding")
+
+        let bNote = HotkeyBinding(key: .character("i"), modifiers: [.command, .option])
+        let bSub = HotkeyBinding(key: .character("s"), modifiers: [.command, .option])
+        let bExisting = HotkeyBinding(key: .character("e"), modifiers: [.command, .option])
+        let bColliding = HotkeyBinding(key: .character("c"), modifiers: [.command, .option])
+
+        store.setBinding(bNote, for: .path(oldNote), title: "Inbox")
+        store.setBinding(bSub, for: .path(oldImplicitSubdir), title: "Sub")
+        store.setBinding(bExisting, for: .path(existingTarget), title: "Existing")
+        store.setBinding(bColliding, for: .path(collidingSource), title: "Colliding")
+
+        let preset = LauncherPreset(
+            title: "Spiti Sub Notes",
+            spec: LauncherPresetSpec(tab: .paths, scopePath: oldImplicitSubdir, query: "")
+        )
+        store.savePreset(preset)
+
+        store.rekeyPathOverrides(mapping: [
+            oldNote: newNote,
+            oldDir: newDir,
+            collidingSource: existingTarget,
+        ])
+
+        XCTAssertNil(store.binding(for: .path(oldNote)))
+        XCTAssertEqual(store.binding(for: .path(newNote)), bNote)
+        // Implicit nested subfolder rewrites via moved parent directory mapping.
+        XCTAssertNil(store.binding(for: .path(oldImplicitSubdir)))
+        XCTAssertEqual(store.binding(for: .path(newImplicitSubdir)), bSub)
+        XCTAssertEqual(store.preset(id: preset.id)?.spec.scopePath, newImplicitSubdir)
+        // Existing unmoved binding wins deterministically on collision.
+        XCTAssertEqual(store.binding(for: .path(existingTarget)), bExisting)
+        XCTAssertNil(store.binding(for: .path(collidingSource)))
+    }
+
+    func testResetAllHotkeysCommandRegisteredInCommandRegistry() {
+        let def = CommandRegistry.definition(for: .command(id: CommandID.resetAllHotkeys))
+        XCTAssertNotNil(def)
+        XCTAssertEqual(def?.title, "Reset All Hotkeys")
+        XCTAssertEqual(def?.scope, .global)
+        XCTAssertEqual(def?.host, .dynamicShortcutsMenu)
     }
 
     func testNavigationModifierMapPersistsAndResetsInKeymapStore() {

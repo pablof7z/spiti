@@ -33,7 +33,7 @@ struct LauncherView: View {
     @State private var cachedActiveEntries: [WorkspaceEntrySummary] = []
     private struct CommandsVersion: Equatable {
         let revision: Int
-        let presetCount: Int
+        let presets: [LauncherPreset]
         let scope: CanonicalLogicalPath?
     }
 
@@ -54,6 +54,8 @@ struct LauncherView: View {
     // Save current launcher view as meta-command preset
     @State private var showingSavePresetAlert: Bool = false
     @State private var presetNameDraft: String = ""
+    @State private var renamingPreset: LauncherPreset? = nil
+    @State private var renamePresetDraft: String = ""
 
     init(
         store: WorkspaceStore,
@@ -222,6 +224,30 @@ struct LauncherView: View {
         } message: {
             Text("Creates a reusable command that opens the Launcher in this exact tab, scope, and search query.")
         }
+        .alert(
+            "Rename Launcher Command",
+            isPresented: Binding(
+                get: { renamingPreset != nil },
+                set: { if !$0 { renamingPreset = nil } }
+            )
+        ) {
+            TextField("Command name", text: $renamePresetDraft)
+            Button("Save") {
+                if var preset = renamingPreset {
+                    let trimmed = renamePresetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        preset.title = trimmed
+                        keymap.savePreset(preset)
+                    }
+                }
+                renamingPreset = nil
+                isSearchFocused = true
+            }
+            Button("Cancel", role: .cancel) {
+                renamingPreset = nil
+                isSearchFocused = true
+            }
+        }
         .onAppear {
             isSearchFocused = true
             refreshTabs(resetSelection: true, recordPerf: false)
@@ -277,7 +303,7 @@ struct LauncherView: View {
         let prepSignpost = trackPerf ? probe.signposter.beginInterval("refreshTabs.prep") : nil
 
         let scope = activeScope
-        let commandsVersion = CommandsVersion(revision: store.revisionTick, presetCount: keymap.presets.count, scope: scope?.logicalPath)
+        let commandsVersion = CommandsVersion(revision: store.revisionTick, presets: keymap.presets, scope: scope?.logicalPath)
         let activeEntries: [WorkspaceEntrySummary]
         let targetDescriptors: [CommandTarget: LauncherCommandDescriptor]
         let globalDescriptorsWithViews: [LauncherCommandDescriptor]
@@ -727,7 +753,9 @@ struct LauncherView: View {
                                 if let target = item.target {
                                     keymap.setBinding(nil, for: target)
                                 }
-                            }
+                            },
+                            onRenamePreset: presetRenameHandler(for: item),
+                            onDeletePreset: presetDeleteHandler(for: item)
                         )
                         .id(item.id)
                         .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
@@ -940,6 +968,27 @@ struct LauncherView: View {
     }
 
     // MARK: - Save Preset
+
+    private func presetRenameHandler(for item: LauncherItem) -> (() -> Void)? {
+        guard case .launcherPreset(let presetID) = item.target,
+              let preset = keymap.preset(id: presetID)
+        else { return nil }
+        return {
+            stopRecording(restoreFocus: false)
+            renamePresetDraft = preset.title
+            renamingPreset = preset
+        }
+    }
+
+    private func presetDeleteHandler(for item: LauncherItem) -> (() -> Void)? {
+        guard case .launcherPreset(let presetID) = item.target else { return nil }
+        return {
+            if recordingTarget == item.target {
+                stopRecording(restoreFocus: false)
+            }
+            keymap.deletePreset(id: presetID)
+        }
+    }
 
     private func beginSavePreset() {
         let scopeName = activeScope?.breadcrumbs.last?.title
@@ -1394,6 +1443,8 @@ private struct LauncherRowView: View {
     let onTogglePin: () -> Void
     let onStartRecordHotkey: () -> Void
     let onClearHotkey: () -> Void
+    let onRenamePreset: (() -> Void)?
+    let onDeletePreset: (() -> Void)?
 
     @State private var isHovered = false
 
@@ -1498,6 +1549,26 @@ private struct LauncherRowView: View {
                         item.isLauncherPinned ? "Unpin from Launcher" : "Pin in Launcher",
                         systemImage: item.isLauncherPinned ? "pin.slash" : "pin"
                     )
+                }
+
+                if onRenamePreset != nil || onDeletePreset != nil {
+                    Divider()
+
+                    if let onRenamePreset {
+                        Button {
+                            onRenamePreset()
+                        } label: {
+                            Label("Rename Command…", systemImage: "pencil")
+                        }
+                    }
+
+                    if let onDeletePreset {
+                        Button(role: .destructive) {
+                            onDeletePreset()
+                        } label: {
+                            Label("Delete Command", systemImage: "trash")
+                        }
+                    }
                 }
             }
         }

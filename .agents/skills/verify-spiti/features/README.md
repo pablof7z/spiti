@@ -15,7 +15,7 @@ This directory is the maintained source for verifying the user-facing behavior a
 - Start every recipe from a passing `doctor` check.
 - Drive features with `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive <feature> [--platform ios|mac] [--config Debug|Release]`.
 - Prefer Release configuration (`--config Release`) when reporting latency numbers; use Debug for fast iteration and UI review scenarios.
-- Prefer stable accessibility identifiers (`note-edit-toggle`, `note-actions`, `settings-devices-row`, `settings-appearance-row`) and accessible names over screen coordinates.
+- Prefer stable accessibility identifiers (`note-edit-toggle`, `note-actions`, `settings-devices-row`, `settings-editor-row`) and accessible names over screen coordinates.
 - Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh cleanup` after every run. Never delete `/tmp/verify-spiti-evidence/`.
 
 ## Proof and skip reporting

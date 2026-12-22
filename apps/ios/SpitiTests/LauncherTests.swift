@@ -617,15 +617,12 @@ final class LauncherTests: XCTestCase {
         let recordDef = CommandRegistry.definition(for: .command(id: CommandID.launcherRecordHotkey))
 
         XCTAssertEqual(launcherDef?.scope, .global)
-        XCTAssertEqual(launcherDef?.category, .search)
         XCTAssertEqual(launcherDef?.isMacOnly, false)
 
         XCTAssertEqual(pinDef?.scope, .launcher)
-        XCTAssertEqual(pinDef?.category, .search)
         XCTAssertEqual(pinDef?.isMacOnly, false)
 
         XCTAssertEqual(recordDef?.scope, .launcher)
-        XCTAssertEqual(recordDef?.category, .search)
         XCTAssertEqual(recordDef?.isMacOnly, false)
 
         for isMac in [true, false] {

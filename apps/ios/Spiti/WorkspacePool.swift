@@ -886,6 +886,28 @@ final class WorkspacePool: ObservableObject {
     func makeSession(from store: WorkspaceStore, location: WorkspaceLocation) -> WorkspaceSession {
         store.reconcileProfileWithGroupRoster()
         attachMetadataObserver(to: store, location: location)
+        store.addChangeObserver { [weak self, weak store] event in
+            switch event {
+            case .contentChanged:
+                break
+            case .pathsMoved(_, let logicalMapping):
+                KeymapStore.shared.rekeyPathOverrides(mapping: logicalMapping)
+            case .logicalPathsRemoved(let paths):
+                let pruned: [CanonicalLogicalPath]
+                if let self {
+                    pruned = paths.filter { path in
+                        !self.sessions.values.contains { session in
+                            session.store !== store && session.store.hasLiveLogicalPath(path)
+                        }
+                    }
+                } else {
+                    pruned = paths
+                }
+                KeymapStore.shared.prunePathOverrides(for: pruned)
+            case .layoutDeleted(let layoutID):
+                KeymapStore.shared.pruneOverride(for: .command(id: CommandID.switchLayout(id: layoutID)))
+            }
+        }
         let coordinator = makeCoordinator(store: store, location: location)
         coordinator.stampDeviceMetadata(pairingCoordinator.localIdentity)
         let calendarMirror = AppleCalendarMirrorController(

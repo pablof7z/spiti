@@ -6,17 +6,17 @@ The unified Launcher (`⌘P` on Mac Catalyst and iPadOS, plus the sidebar launch
 
 - `command-registry-and-keymap`: `CommandTarget` (`command`, `path`, `scopedCommand`, `quickAction`, `launcherPreset`) backed by `KeymapStore` (`spiti.keymap.v2`), `WorkspaceCommandRouter` (active-scene-first dispatch with `AppCommandHandler` fallback), and dynamic `CommandMenu("Shortcuts")`.
 - `inline-hotkey-recording`: Highlight any bindable item in `LauncherView` and press `⌘⇧K` (or right-click → `Assign Hotkey…`) to mount the inline `HotkeyCaptureView` (`Esc` cancels without dismissing and restores `UITextField` focus, `⌫` clears, conflicts prompt `Replace` / `Cancel`).
-- `launcher-meta-commands`: Run `"Save Current Launcher View as Command…"` to save `{tab, scopePath, query}` as a `LauncherPreset` (cursor at `.end`), re-runnable or bindable to a hotkey to open or mutate an already-open Launcher in-place.
+- `launcher-meta-commands`: Run `"Save Current Launcher View as Command…"` to save `{tab, scopePath, query}` as a `LauncherPreset` (cursor at `.end`), re-runnable or bindable to a hotkey to open or mutate an already-open Launcher in-place, with inline `Rename Command…` and `Delete Command` context-menu actions.
 - `plugin-command-prompts`: `PluginCommandOutcome.promptLauncher(PluginLauncherPrompt)` opens/mutates the Launcher with `scopePath`, `query`, `.selectAll`, and a locked `LauncherCommandPrompt` row so `Return` executes the plugin command with the typed path instead of `"Create note"`.
-- `hotkeys-settings`: Settings → Hotkeys (`HotkeysSettingsView`) lists **Saved Launcher Commands** and **Custom Shortcuts** with live titles (or `lastKnownTitle` fallback), stale indicators, rename/clear, and atomic preset deletion.
-- **URL actions**. Paste an absolute URL to see its available destinations and Copy Link. Return opens an HTTPS address in the built-in browser or opens the plugin pane for a claimed link. On Mac, two TTS29 tabs can stay pinned to different items.
+- `omnibar-hotkey-lifecycle`: Deleting, archiving, or moving notes/folders/views/layouts automatically releases or re-keys path/layout shortcuts in `KeymapStore`; `"Reset All Hotkeys"` is available as a confirmed omnibar command, and Mac Navigation Modifiers live in **Settings → Editor**.
+- **URL actions**. Paste an absolute URL to see its available destinations and Copy Link. Return sends HTTP(S) addresses to the built-in browser, claimed links to their plugin panes, and other supported URLs to the system. On Mac, two TTS29 tabs can stay pinned to different items.
 
 ## How to get to it (user POV)
 
 - Press `⌘P` from anywhere in a Spiti+ workspace window (or choose **Go → Launcher…** in the Mac menu bar).
 - On iPhone or iPad without a hardware keyboard, open the sidebar drawer (or sidebar footer on iPad/Mac) and tap the launcher button.
 - Type to fuzzy-filter, move selection with `↑`/`↓` or `⌃P`/`⌃N`, press `Return` to run, `⌘⇧K` to record a hotkey for the highlighted item, `⌥P` to pin/unpin, or `Esc` to dismiss.
-- Open **Settings → Hotkeys** (`⌘,`) to manage Saved Launcher Commands, Custom Shortcuts, and built-in bindings.
+- Open **Settings → Editor** (`⌘,`) to configure typography, Mac Editor Toolbar placement, and Navigation Modifiers; run `"Reset All Hotkeys"` from the Launcher to restore default shortcuts.
 
 ## Driving it with verify-spiti.sh
 
