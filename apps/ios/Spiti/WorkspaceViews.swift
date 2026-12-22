@@ -1130,63 +1130,66 @@ struct WorkspaceRootView: View {
             if let path = commandPalettePageSettingsPath {
                 let shellTarget = PathActionPolicy.target(for: path, in: store)
                 let capabilities = PathActionPolicy.capabilities(for: shellTarget, in: store)
-                switch shellTarget {
-                case .virtualPlugin(let resolvedPath, let resourceKind, let available):
-                    let title = WorkspacePath.displayName(for: resolvedPath)
-                    let target = SettingsPathTarget(
-                        scopePath: LayeredSettingsResolver.normalizePath(resolvedPath),
-                        isDirectory: true,
-                        displayTitle: title
-                    )
-                    let pluginSections = available
-                        ? store.pluginHost.pathSettingsSections(for: resourceKind, logicalPath: resolvedPath)
-                            .map { PathSettingsSectionItem(pluginSection: $0) }
-                        : []
-                    PathSettingsSheet(
-                        store: store,
-                        sync: sync,
-                        target: target,
-                        notePath: nil,
-                        noteTitle: title,
-                        capabilities: capabilities,
-                        contributedSections: pluginSections
-                    )
-                case .view(let viewPath, _):
-                    let title = store.view(at: viewPath)?.title ?? WorkspacePath.displayName(for: viewPath)
-                    let target = LayeredSettingsResolver.target(forNotePath: viewPath, title: title, in: store.pathCatalog)
-                    PathSettingsSheet(
-                        store: store,
-                        sync: sync,
-                        target: target,
-                        notePath: viewPath,
-                        noteTitle: title,
-                        capabilities: capabilities,
-                        contributedSections: PathSettingsSectionItem.standaloneViewSections(
-                            for: viewPath,
+                Group {
+                    switch shellTarget {
+                    case .virtualPlugin(let resolvedPath, let resourceKind, let available):
+                        let title = WorkspacePath.displayName(for: resolvedPath)
+                        let target = SettingsPathTarget(
+                            scopePath: LayeredSettingsResolver.normalizePath(resolvedPath),
+                            isDirectory: true,
+                            displayTitle: title
+                        )
+                        let pluginSections = available
+                            ? store.pluginHost.pathSettingsSections(for: resourceKind, logicalPath: resolvedPath)
+                                .map { PathSettingsSectionItem(pluginSection: $0) }
+                            : []
+                        PathSettingsSheet(
                             store: store,
-                            sync: sync
-                        ),
-                        onRestoredVersion: {
-                            commandPalettePageSettingsPath = nil
-                        }
-                    )
-                case .root, .note, .draft:
-                    let title = NoteSummary.explicitTitle(from: store.text(for: path))
-                        ?? WorkspacePath.displayName(for: path)
-                    let target = LayeredSettingsResolver.target(forNotePath: path, title: title, in: store.pathCatalog)
-                    PathSettingsSheet(
-                        store: store,
-                        sync: sync,
-                        target: target,
-                        notePath: path,
-                        noteTitle: title,
-                        capabilities: capabilities,
-                        contributedSections: PathSettingsSectionItem.noteSections(store: store, sync: sync, target: target),
-                        onRestoredVersion: {
-                            commandPalettePageSettingsPath = nil
-                        }
-                    )
+                            sync: sync,
+                            target: target,
+                            notePath: nil,
+                            noteTitle: title,
+                            capabilities: capabilities,
+                            contributedSections: pluginSections
+                        )
+                    case .view(let viewPath, _):
+                        let title = store.view(at: viewPath)?.title ?? WorkspacePath.displayName(for: viewPath)
+                        let target = LayeredSettingsResolver.target(forNotePath: viewPath, title: title, in: store.pathCatalog)
+                        PathSettingsSheet(
+                            store: store,
+                            sync: sync,
+                            target: target,
+                            notePath: viewPath,
+                            noteTitle: title,
+                            capabilities: capabilities,
+                            contributedSections: PathSettingsSectionItem.standaloneViewSections(
+                                for: viewPath,
+                                store: store,
+                                sync: sync
+                            ),
+                            onRestoredVersion: {
+                                commandPalettePageSettingsPath = nil
+                            }
+                        )
+                    case .root, .note, .draft:
+                        let title = NoteSummary.explicitTitle(from: store.text(for: path))
+                            ?? WorkspacePath.displayName(for: path)
+                        let target = LayeredSettingsResolver.target(forNotePath: path, title: title, in: store.pathCatalog)
+                        PathSettingsSheet(
+                            store: store,
+                            sync: sync,
+                            target: target,
+                            notePath: path,
+                            noteTitle: title,
+                            capabilities: capabilities,
+                            contributedSections: PathSettingsSectionItem.noteSections(store: store, sync: sync, target: target),
+                            onRestoredVersion: {
+                                commandPalettePageSettingsPath = nil
+                            }
+                        )
+                    }
                 }
+                .environment(\.activeWorkspaceLayoutID, layoutController.activeLayoutID)
             }
         }
         .confirmationDialog(
