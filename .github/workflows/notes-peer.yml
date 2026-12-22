@@ -8,6 +8,7 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
+      - run: brew list --versions tmux || brew install tmux
       - run: |
           cd plugins/terminal/SpitiTerminalPlugin
           ../../../tools/xcode-verify test -scheme SpitiTerminalPlugin \
