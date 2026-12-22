@@ -22,9 +22,12 @@ Commands:
       Read-only environment and repo check (guardrails, NotesPeer, Xcode, simulator).
   drive <feature> [--platform ios|mac] [--config Debug|Release] [--simulator-id <UUID>] [--evidence-dir <path>]
       Run the mapped verification suite for <feature> and write durable evidence.
+      Mac app runs use the current checkout and the Mac where you start the command.
       For local iOS review on M3, hold the lease in m1-simulator-tests/SKILL.md.
       Features:
-        prose-typing
+        prose-typing (real Mac app, defaults to mac)
+        prose-typing-components (XCTest on iOS or Mac)
+        pinned-sidebar (real Mac app, defaults to mac)
         code-block-typing
         tree-and-view-switching
         templates
@@ -374,6 +377,9 @@ cmd_drive() {
   shift
 
   local platform="ios"
+  case "$feature" in
+    prose-typing|pinned-sidebar) platform="mac" ;;
+  esac
   local config="Debug"
   local sim_id=""
   local evidence_dir=""
@@ -404,6 +410,28 @@ cmd_drive() {
     esac
   done
 
+  case "$feature" in
+    prose-typing|pinned-sidebar)
+      if [[ "$platform" != "mac" || -n "$sim_id" ]]; then
+        echo "$feature requires the Mac app and does not accept --simulator-id." >&2
+        return 2
+      fi
+      if [[ "$config" != "Debug" ]]; then
+        echo "$feature uses a synthetic workspace in an optimized Debug app." >&2
+        return 2
+      fi
+      if [[ -z "$evidence_dir" ]]; then
+        evidence_dir="$EVIDENCE_ROOT/$(date -u +%Y%m%dT%H%M%SZ)-$feature"
+      fi
+      if [[ "$feature" == "prose-typing" ]]; then
+        "$REPO_ROOT/tools/perf/spiti-typing-bench" --host local --config Debug-O --out "$evidence_dir"
+      else
+        "$REPO_ROOT/tools/verify/spiti-concurrent-editor-harness" --pinned-sidebar --out "$evidence_dir"
+      fi
+      return
+      ;;
+  esac
+
   local shared_m3_review=0
   if [[ "$platform" == "ios" ]] && is_m3_host; then
     shared_m3_review=1
@@ -428,7 +456,7 @@ cmd_drive() {
 
   local -a only_testing=()
   case "$feature" in
-    prose-typing)
+    prose-typing-components)
       only_testing=(
         "-only-testing:SpitiTests/Spec010FeatureTests/testAgentPlaybackShowsCursorBeforeTextAndKeepsIdentityAfterLocalEdit"
         "-only-testing:SpitiTests/MarkdownNativeEditorTests/testNativePlainTypingFastPathMatchesFullStyleByteForByteAcrossRichDocument"

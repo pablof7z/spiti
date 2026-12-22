@@ -53,19 +53,21 @@ Run the read-only health check before driving any feature or whenever a run beha
 
 Spiti+ is a brand-new codebase and **NEVER** keeps backwards-compatibility shims, legacy decode paths, old-format fallbacks, or deprecated compatibility wrappers.
 
-- **Hard failure on new legacy code:** `verify-spiti.sh doctor` and `verify-spiti.sh drive` fail (`exit 1`) if the branch or working tree adds any line matching `legacy`, `backward(s)-compat`, or `compat-shim` in source code.
+- **Hard failure on new legacy code:** `verify-spiti.sh doctor` and the XCTest drives fail (`exit 1`) if the branch or working tree adds any line matching `legacy`, `backward(s)-compat`, or `compat-shim` in source code. Run `doctor` before using the standalone Mac runners.
 - **Immediate cleanup on sight:** Whenever verification, implementation, or review encounters existing `legacy` / backwards-compatibility code (e.g., `LegacyKeys`, `LegacyNode`, old JSON/persisted-state shims, fallback decoders, or compatibility wrappers) in touched or adjacent files, **do not defer it as a "low" follow-up** — migrate callers and delete it immediately in the same wave, then re-verify.
 
 ## Drive
 
-Drive any mapped feature through the helper script:
+Drive a mapped feature through the helper script. Mac app runs use the checkout and host where you start the command.
 
 ```sh
 .agents/skills/verify-spiti/scripts/verify-spiti.sh drive <feature> [--platform ios|mac] [--config Debug|Release] [--simulator-id <UUID>]
 ```
 
 Mapped `<feature>` names (see [`features/README.md`](./features/README.md)):
-- `prose-typing` — fast-burst plain-ASCII prose & newline typing, full-style byte-for-byte parity, 8400-char & huge-note timing probes, Mac Catalyst `showWritingTools(_:)` short-circuit, debounced persist coalescing, and `NSFontManager` check.
+- `prose-typing` — Mac app keystroke-to-frame latency and hitches. Defaults to Mac and sends macOS key events through the typing benchmark.
+- `prose-typing-components` — XCTest checks for editor styling, undo, persistence, and native editor operation timings on iOS or Mac.
+- `pinned-sidebar` — Mac app clicks through the pinned project, linked note, sidebar descendants, and Settings. Defaults to Mac and requires an idle desktop.
 - `code-block-typing` — Spec 043 fenced code-block live syntax highlighting, 60-line block timing probe, `CodeSyntaxHighlighter` cache hit behavior, `CodeBlockEditEngine` auto-close/indent, and native UIKit editor/read-card hierarchy.
 - `tree-and-view-switching` — sidebar tree hierarchy (`.top`, `.pinned`, `.notes`), file-backed Views (`Todos`, `Calendar`, `Contacts`, `Kanban`), and large-workspace snapshot isolation.
 - `inlined-views` — `` ```spiti-view `` fenced blocks embedding live bounded Notes and Todo Views inside notes, live checkbox toggling, **Full View** navigation, and `InlineViewBlockEditorSheet`.
@@ -77,20 +79,21 @@ Mapped `<feature>` names (see [`features/README.md`](./features/README.md)):
 - `deep-links` — `spiti://` deep-link routing and `spiti open` CLI window/tab targeting without spawning duplicate Mac Catalyst instances.
 - `android-iphone-parity` — M1-only Android component suites, shared fixtures on iPhone, and live bidirectional peer exchange and pairing. Pass the UUID of a disposable iPhone simulator with `--simulator-id`.
 
-For Release-mode timing probes (recommended before reporting latency numbers):
+To measure typing lag in the visible Mac app, run this from the revision you want to measure on an idle Mac with Accessibility access:
 ```sh
-.agents/skills/verify-spiti/scripts/verify-spiti.sh drive prose-typing --platform ios --config Release
+.agents/skills/verify-spiti/scripts/verify-spiti.sh drive prose-typing
 ```
+The synthetic workspace runs in an optimized Debug build. Read `report.json` in the evidence directory. Timings from `prose-typing-components` measure editor operations.
 
 For **end-to-end Mac Catalyst typing macrobenchmarks** (real `Spiti+.app` shell, 200+ seeded notes, open-loop `CGEvent` keystrokes, keystroke-to-presented-frame **INP**, `CADisplayLink` **Hitch Time Ratio**, and concurrent `sample` stack attribution):
 ```sh
 tools/perf/spiti-typing-bench --host auto --label <run-label>
 ```
-- **Host policy:** Always use `--host auto` so agents **prefer `M1-laptop.local`** when M1 is reachable, unlocked, awake, and Accessibility-trusted. When M1 is unavailable, it automatically falls back to local execution protected by an external, non-activating floating countdown/ETA HUD (`tools/perf/hud/BenchCountdownHUD.swift`, outside `Spiti+.app`) with **Snooze 5m** and **Cancel** buttons so the user is never surprised while using their laptop.
+- **Host selection:** Use the standalone benchmark with `--host auto` when the M1 checkout is already on the revision to measure. It prefers a ready M1 and can fall back to the local Mac. For a specific checkout, run `drive prose-typing` on the intended Mac. The local benchmark shows a countdown with **Snooze 5m** and **Cancel**.
 - **One-time setup per Mac.** Install with `tools/perf/spiti-typing-bench --install-driver "<Apple Development identity>"` in the desktop user's account. On hosts that manage Swift builds, run the install command through `workload-queue`. In System Settings → Privacy & Security, enable `~/Applications/Spiti Typing Driver.app` in Accessibility and Input Monitoring. Run `tools/perf/spiti-typing-bench --preflight` from the agent session. It checks the signed app's permissions and desktop state without sending input. Use the same signing identity when reinstalling the driver after a source change.
 - **Paired A/B comparison:** `tools/perf/spiti-typing-bench --compare <before/report.json> <after/report.json>` prints the before/after delta table.
 
-For interactive simulator UI review with screenshots and accessibility audits (see `apps/ios/DESIGN.md`):
+For iPhone and iPad workflow tests, use the `SpitiUIReview` XCUITest scheme. It launches the simulator app and sends gestures and text input to its visible controls. See `apps/ios/DESIGN.md` for screenshots and accessibility audits.
 ```sh
 SIM_ID="<simulator-uuid>"
 tools/xcode-verify test \
@@ -105,7 +108,7 @@ Prefer stable accessibility identifiers (`note-edit-toggle`, `note-actions`, `se
 
 ## Evidence
 
-Every `drive` run writes durable proof artifacts to a timestamped directory that survives `cleanup`:
+Drive results go to a timestamped directory that survives `cleanup`. The real Mac app runs write `report.json`. Typing includes the app's timing data, and sidebar navigation includes screenshots. XCTest runs write the following files and retain the result bundle:
 
 ```text
 /tmp/verify-spiti-evidence/<YYYYMMDDTHHMMSSZ>-<feature>/
@@ -141,7 +144,7 @@ Rules:
 
 - [`.agents/skills/verify-spiti/scripts/verify-spiti.sh`](./scripts/verify-spiti.sh) — executable driver with four subcommands:
   - `verify-spiti.sh doctor` — read-only environment & guardrails check.
-  - `verify-spiti.sh drive <feature> [--platform ios|mac] [--config Debug|Release] [--simulator-id <UUID>] [--evidence-dir <path>]` — runs guardrails + mapped `tools/xcode-verify test` targets through the managed DerivedData slot with `SPITI_UI_REVIEW_ID=$(uuidgen)` and retains the XCTest result bundle, summary, and logs in `/tmp/verify-spiti-evidence/<timestamp>-<feature>/`.
+  - `verify-spiti.sh drive <feature> [--platform ios|mac] [--config Debug|Release] [--simulator-id <UUID>] [--evidence-dir <path>]` — dispatches to the feature's runner. Mac prose typing and pinned sidebar runs save a JSON report. XCTest runs save a result bundle, summary, and logs. The default evidence path is `/tmp/verify-spiti-evidence/<timestamp>-<feature>/`.
   - `verify-spiti.sh snapshot-db <source-sqlite> [dest-dir]` — creates a read-only `sqlite3 -readonly ... .backup` copy in `/tmp/verify-spiti-scratch-*` and refuses to write inside `~/Library/Containers/app.pfer.spiti/`.
   - `verify-spiti.sh cleanup` — deletes any legacy `/tmp/verify-spiti-dd` and `/tmp/verify-spiti-scratch-*`, leaving `/tmp/verify-spiti-evidence/` and active `tools/xcode-verify` runs intact.
   - Set `VERIFY_SPITI_EVIDENCE_ROOT` to change the evidence root (default `/tmp/verify-spiti-evidence`).

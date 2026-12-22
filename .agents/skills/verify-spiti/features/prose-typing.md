@@ -29,11 +29,9 @@ Preconditions:
 - `build/notes-peer/NotesPeer/Package.swift` is present.
 - Live container `~/Library/Containers/app.pfer.spiti/` is untouched.
 
-- **Run iOS Simulator prose-typing suite.** Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive prose-typing --platform ios --config Debug`. All targeted `MarkdownNativeEditorTests` and `SegmentedEditorTests` cases pass (`tests_failed: 0`), guardrails exit `0`, and `nsfontmanager_hits` is `0`.
-- **Verify Release typing latency probes.** Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive prose-typing --platform ios --config Release` (or `--platform mac --config Release` on Mac Catalyst, which also runs `testMacCatalystDisablesSystemAutocorrectAndInlinePredictions` asserting the `showWritingTools(_:)` short-circuit). `summary.json` records `PERF_BENCHMARK_NATIVE_FAST_PATH_8400`, `PERF_BENCHMARK_NEWLINE_FAST_PATH_8400`, and `PERF_BENCHMARK_HUGE_NOTE_SINGLE_RENDERER` well inside frame budgets.
-- **Verify end-to-end Mac Catalyst INP & Hitch Time Ratio.** Run `tools/perf/spiti-typing-bench --host auto --label verify-prose` (prefers `M1-laptop.local`; falls back locally with the external non-activating floating HUD supporting HID idle gating, `F1`/`⌃⌥P` pause/resume, and `Snooze 5m`). Confirm `integrity_ok: true` (`total_chars_observed >= chars_sent`), low INP/Hitch Time Ratio, and near-zero `WritingTools` / `FolderWatcher` samples in `report.json`.
-- **Verify persist flush on Done.** Confirm `testSessionCoalescesRapidProseEditsAndFlushesDeterministically` and `testFlushPendingPersistPreservesFastDebouncedEditsBeforeLeavingEditMode` appear in `passed_cases` in `summary.json`, proving debounced bursts are persisted without dropping trailing keystrokes.
-- **Inspect proof artifacts.** Read `/tmp/verify-spiti-evidence/<timestamp>-prose-typing/summary.json` and `nsfontmanager-check.log`, then run `.agents/skills/verify-spiti/scripts/verify-spiti.sh cleanup` and verify the evidence directory still exists.
+- **Measure typing lag in the visible Mac app.** On an idle Mac with Accessibility access, run `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive prose-typing` from the revision you want to measure. The runner sends timed macOS key events to the app and records keystroke-to-frame latency and hitches. The countdown checks for recent keyboard and mouse input. Confirm `integrity_ok: true` in `report.json` before using its latency measurements.
+- **Check editor components.** Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive prose-typing-components --platform ios` for styling, undo, and persistence. Use `--config Release` for optimized editor operation timings. Use `--platform mac` to include the Catalyst autocorrect check. These tests invoke the editor directly.
+- **Inspect proof artifacts.** Read `report.json` in the `prose-typing` evidence directory. Read `summary.json` and `nsfontmanager-check.log` in the `prose-typing-components` evidence directory. Both directories default to `/tmp/verify-spiti-evidence/<timestamp>-<feature>/`.
 
 ## Verify concurrent CLI and editor changes
 
@@ -50,6 +48,6 @@ To use a prebuilt Debug Catalyst app, pass `--app` and `--app-revision`. To use 
 
 ## Gotchas
 
-- Always check `configuration` in `summary.json`: Debug builds include `-Onone` unoptimized code that inflates per-keystroke latency compared to Release (`-O`). Report Release numbers when evaluating `<5 ms` / 120Hz budgets. Because `SpitiTests` uses `@testable import Spiti` and `#if DEBUG` test hooks (`setReviewRoster`, `SPITI_UI_REVIEW_ID`) while SwiftPM dependencies like `Yams` require their own compilation conditions, `verify-spiti.sh drive ... --config Release` runs `-configuration Debug` with `SWIFT_OPTIMIZATION_LEVEL=-O` so perf probes execute with full `-O` optimization.
+- The synthetic Mac typing scenario uses an optimized Debug build. Report the build configuration and corpus from `report.json`. To measure a true Release build with the standalone benchmark, supply an isolated workspace snapshot with `--snapshot-dir`.
 - `SPITI_UI_REVIEW_ID` must be a valid UUID when launching the interactive `Spiti` app in Debug mode; an invalid string silently falls back to `Application Support/Spiti`.
 - Typing Markdown delimiters (`#`, `*`, `[`, `` ` ``, `@`) intentionally bails out of the plain-ASCII fast path into full styling; do not mistake those transitions for fast-path failures.
