@@ -761,10 +761,19 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             XCTAssertEqual(isOn, wasPinned, "Expected the pin state to survive reopening Page Settings")
         }
         if isOn != pinned {
-            toggle.tap()
+            let control = toggle.switches.firstMatch
+            XCTAssertTrue(control.isHittable, app.debugDescription)
+            control.tap()
         }
-        XCTAssertEqual(toggle.value as? String, pinned ? "1" : "0", app.debugDescription)
-        app.buttons["path-settings-close"].firstMatch.tap()
+        let expected = NSPredicate(format: "value == %@", pinned ? "1" : "0")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: expected, object: toggle)], timeout: 5), .completed, app.debugDescription)
+        let generalBack = app.navigationBars["General"].buttons["BackButton"]
+        if generalBack.exists {
+            generalBack.tap()
+        }
+        let close = app.buttons["path-settings-close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 5), app.debugDescription)
+        close.tap()
     }
 
     private func openHomeTab(_ app: XCUIApplication) {
