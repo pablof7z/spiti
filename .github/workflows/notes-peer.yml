@@ -42,3 +42,15 @@ jobs:
           path: |
             ${{ runner.temp }}/OmnibarUnit.xcresult
             ${{ runner.temp }}/OmnibarUI.xcresult
+  host-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: bazel-contrib/setup-bazel@0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: notes-peer-host
+          repository-cache: true
+      - run: tools/bazelw build --config=fmt-check //...
+      - run: tools/bazelw build //...
+      - run: tools/bazelw test //... --test_output=errors
