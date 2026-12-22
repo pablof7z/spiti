@@ -223,6 +223,7 @@ pub(crate) enum Command {
     #[command(
         display_order = 102,
         after_long_help = styled_examples(&[
+            "spiti read spiti://personal/projects/spiti",
             "spiti read /projects/spiti -g personal",
             "spiti read /projects/spiti --json --depth 2 -g personal",
         ])
@@ -649,7 +650,7 @@ pub(crate) struct ListArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct ReadArgs {
-    /// Logical note path, or supply query options to select exactly one note
+    /// Logical note path or spiti://workspace/path URL, or supply query options to select exactly one note
     #[arg(value_name = "PATH")]
     pub(crate) path: Option<String>,
 

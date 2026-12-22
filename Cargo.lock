@@ -4519,6 +4519,7 @@ dependencies = [
  "iroh",
  "loro",
  "notes-peer",
+ "percent-encoding",
  "serde",
  "serde_json",
  "sha2",
