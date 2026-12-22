@@ -36,15 +36,17 @@ def enter_build_slot(
 ) -> int:
     bin_dir = pathlib.Path.home() / ".local/bin"
     fixture = os.environ.get(fixture_env)
-    if fixture or interactive:
-        coordinator = fixture or str(bin_dir / "build-slot")
+    if fixture:
+        coordinator = fixture
         service = "build-slot"
         admission = [coordinator, "run", "--label", label, "--"]
     else:
         coordinator = str(bin_dir / "workload-queue")
         service = "workload-queue"
-        title = os.environ.get("WORKLOAD_QUEUE_TITLE") or label
-        admission = [coordinator, "run", "--title", title, "--external-worker", "--"]
+        admission = [coordinator, "run", "--title", label, "--external-worker"]
+        if interactive:
+            admission.append("--interactive")
+        admission.append("--")
     # Keep the entire worker under supervision with no separate CLI bypass.
     worker = (
         "import runpy, sys; "
