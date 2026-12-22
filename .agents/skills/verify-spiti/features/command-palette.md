@@ -9,6 +9,7 @@ The unified Launcher (`⌘P` on Mac Catalyst and iPadOS, plus the sidebar launch
 - `launcher-meta-commands`: Run `"Save Current Launcher View as Command…"` to save `{tab, scopePath, query}` as a `LauncherPreset` (cursor at `.end`), re-runnable or bindable to a hotkey to open or mutate an already-open Launcher in-place.
 - `plugin-command-prompts`: `PluginCommandOutcome.promptLauncher(PluginLauncherPrompt)` opens/mutates the Launcher with `scopePath`, `query`, `.selectAll`, and a locked `LauncherCommandPrompt` row so `Return` executes the plugin command with the typed path instead of `"Create note"`.
 - `hotkeys-settings`: Settings → Hotkeys (`HotkeysSettingsView`) lists **Saved Launcher Commands** and **Custom Shortcuts** with live titles (or `lastKnownTitle` fallback), stale indicators, rename/clear, and atomic preset deletion.
+- **URL actions**. Paste an absolute URL to see its available destinations and Copy Link. Return opens an HTTPS address in the built-in browser or opens the plugin pane for a claimed link. On Mac, two TTS29 tabs can stay pinned to different items.
 
 ## How to get to it (user POV)
 
@@ -21,7 +22,8 @@ The unified Launcher (`⌘P` on Mac Catalyst and iPadOS, plus the sidebar launch
 
 Preconditions: `.agents/skills/verify-spiti/scripts/verify-spiti.sh doctor` exits `0`.
 
-- Run Launcher & Keymap verification on Mac Catalyst: `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive command-palette --platform mac --config Debug` → `summary.json` reports `guardrails_exit_code: 0`, `xcodebuild_exit_code: 0`, and all `LauncherTests` and `KeymapStoreTests` passing.
+- Run Launcher & Keymap verification on Mac Catalyst: `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive command-palette --platform mac --config Debug` → `summary.json` reports `guardrails_exit_code: 0`, `xcodebuild_exit_code: 0`, and all `LauncherTests` and `KeymapStoreTests` passing. The drive also covers absolute URL routing without a source note, plugin and system dispatch, and bare-host browser address handling.
+- On a disposable iPhone simulator, run `BlockWorkspaceWorkflowTests/testCompactOmnibarShowsURLActionsAndOpensBuiltInBrowser` through the `SpitiUIReview` scheme. The test captures malformed and declined URLs, the available web actions, and the built-in browser.
 - **Layer 1 — Omnibar primitive baselines (`Debug-O`, `-O`):**
   ```sh
   .agents/skills/verify-spiti/scripts/verify-spiti.sh drive command-palette --platform mac --config Release

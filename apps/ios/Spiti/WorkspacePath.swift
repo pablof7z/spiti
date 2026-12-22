@@ -382,6 +382,20 @@ enum WorkspacePath {
         return webURL(from: trimmed) ?? bareWebAddress(from: trimmed, context: .browserLocation)?.url
     }
 
+    private static let registeredURLSchemes: Set<String> = {
+        let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] ?? []
+        return Set(types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }.map { $0.lowercased() })
+    }()
+
+    static func isAppURLScheme(_ scheme: String) -> Bool {
+        registeredURLSchemes.contains(scheme.lowercased())
+    }
+
+    private static func permitsBareWebAddress(_ input: String) -> Bool {
+        guard let colon = input.firstIndex(of: ":") else { return true }
+        return !isAppURLScheme(String(input[..<colon])) && !workspaceLinkHasReservedUriScheme(target: input)
+    }
+
     enum WebAddressContext {
         case browserLocation
         case launcher
@@ -391,7 +405,7 @@ enum WorkspacePath {
     static func bareWebAddress(from input: String, context: WebAddressContext) -> WorkspaceWebAddress? {
         guard !input.isEmpty, !input.contains("://"),
               input.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
-              !(input.contains(":") && workspaceLinkHasReservedUriScheme(target: input)) else {
+              permitsBareWebAddress(input) else {
             return nil
         }
         let authority = input.prefix { $0 != "/" && $0 != "?" && $0 != "#" }

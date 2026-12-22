@@ -174,8 +174,8 @@ struct LauncherView: View {
             searchHeader
             Divider()
             resultsContainer(activeItemID: activeItem?.id)
-            if let urlFeedback {
-                Text(urlFeedback)
+            if let feedback = urlFeedback ?? invalidURLMessage {
+                Text(feedback)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(8)
@@ -741,19 +741,6 @@ struct LauncherView: View {
         }
     }
 
-    @ViewBuilder
-    private func emptyStateView(for tab: LauncherTab) -> some View {
-        if let message = invalidURLMessage {
-            ContentUnavailableView(
-                message,
-                systemImage: "link",
-                description: Text("Check the address and try again.")
-            )
-        } else {
-            emptySearchState(for: tab)
-        }
-    }
-
     private var invalidURLMessage: String? {
         guard presentation.commandPrompt == nil, rankedInput?.text == query,
               rankedInput?.mode == .invalidURL else { return nil }
@@ -761,35 +748,37 @@ struct LauncherView: View {
     }
 
     @ViewBuilder
-    private func emptySearchState(for tab: LauncherTab) -> some View {
-        switch tab {
-        case .pinned:
-            let descriptionText: String = {
-                if showsKeyboardHints {
-                    if let pinHint = keymap.displayString(forCommandID: CommandID.launcherTogglePin) {
-                        return "Press \(pinHint) on any note, command, or action to pin it here."
+    private func emptyStateView(for tab: LauncherTab) -> some View {
+        if invalidURLMessage == nil {
+            switch tab {
+            case .pinned:
+                let descriptionText: String = {
+                    if showsKeyboardHints {
+                        if let pinHint = keymap.displayString(forCommandID: CommandID.launcherTogglePin) {
+                            return "Press \(pinHint) on any note, command, or action to pin it here."
+                        }
+                        return "Click the pin button on any note, command, or action to pin it here."
                     }
-                    return "Click the pin button on any note, command, or action to pin it here."
-                }
-                return "Tap the pin button on any note, command, or action to pin it here."
-            }()
-            ContentUnavailableView(
-                query.isEmpty ? "No Pinned Items" : "No Matching Pinned Items",
-                systemImage: "pin",
-                description: Text(descriptionText)
-            )
-        case .commands:
-            ContentUnavailableView(
-                "No Matching Commands",
-                systemImage: "command",
-                description: Text("Try a different search term.")
-            )
-        case .recent, .paths:
-            ContentUnavailableView(
-                "No Results",
-                systemImage: "doc.text",
-                description: Text(showsKeyboardHints ? "Type a name and press Return to create a note." : "Type a name to create a note.")
-            )
+                    return "Tap the pin button on any note, command, or action to pin it here."
+                }()
+                ContentUnavailableView(
+                    query.isEmpty ? "No Pinned Items" : "No Matching Pinned Items",
+                    systemImage: "pin",
+                    description: Text(descriptionText)
+                )
+            case .commands:
+                ContentUnavailableView(
+                    "No Matching Commands",
+                    systemImage: "command",
+                    description: Text("Try a different search term.")
+                )
+            case .recent, .paths:
+                ContentUnavailableView(
+                    "No Results",
+                    systemImage: "doc.text",
+                    description: Text(showsKeyboardHints ? "Type a name and press Return to create a note." : "Type a name to create a note.")
+                )
+            }
         }
     }
 

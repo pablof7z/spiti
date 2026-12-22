@@ -88,12 +88,12 @@ pub(crate) fn solely_linked_notes(
     let note_targets = |body: &str, from: &WorkspacePath| {
         note_reference_targets(body)
             .into_iter()
-            .filter_map(
-                |target| match resolver.resolve_workspace_link(&target, Some(from), &assets) {
+            .filter_map(|target| {
+                match resolver.resolve_workspace_link(&target, Some(from), &assets) {
                     Some(crate::logical_path::WorkspaceLinkTarget::Note(path)) => Some(path),
                     _ => None,
-                },
-            )
+                }
+            })
             .collect::<Vec<_>>()
     };
     let body = crate::workspace::read_note_content(&source_note.document);

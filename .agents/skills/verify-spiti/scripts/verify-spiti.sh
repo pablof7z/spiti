@@ -501,6 +501,10 @@ cmd_drive() {
       only_testing=(
         "-only-testing:SpitiTests/LauncherTests"
         "-only-testing:SpitiTests/KeymapStoreTests"
+        "-only-testing:SpitiTests/WorkspaceNavigatorTests/testAbsoluteNoteURLUsesSystemHandlerEvenWithoutAValidSource"
+        "-only-testing:SpitiTests/WorkspaceNavigatorTests/testOpenResolvedURLUsesThePluginPaneAndOriginalURLForExternalOpen"
+        "-only-testing:SpitiTests/WorkspaceNavigatorTests/testDeclinedSystemURLReportsFailure"
+        "-only-testing:SpitiTests/WorkspaceWebLinkTests/testNavigableWebURLNormalizesHostAndLocalhostAndRejectsUnsafeSchemes"
       )
       ;;
     archive-items)
