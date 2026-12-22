@@ -87,7 +87,7 @@ final class KeymapStoreTests: XCTestCase {
         let store = KeymapStore(defaults: defaults, isMac: true)
         let preset = LauncherPreset(
             title: "Spiti Hello",
-            spec: LauncherPresetSpec(tab: .paths, scopePath: CanonicalLogicalPath("/projects/spiti"), query: "hello")
+            spec: LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: CanonicalLogicalPath("/projects/spiti")), query: "hello")
         )
         let target = CommandTarget.launcherPreset(id: preset.id)
         let binding = HotkeyBinding(key: .character("2"), modifiers: [.command, .option])
@@ -282,7 +282,7 @@ final class KeymapStoreTests: XCTestCase {
 
         let preset = LauncherPreset(
             title: "Spiti Sub Notes",
-            spec: LauncherPresetSpec(tab: .paths, scopePath: oldImplicitSubdir, query: "")
+            spec: LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: oldImplicitSubdir, mode: .actions), query: "")
         )
         store.savePreset(preset)
 
@@ -294,10 +294,13 @@ final class KeymapStoreTests: XCTestCase {
 
         XCTAssertNil(store.binding(for: .path(oldNote)))
         XCTAssertEqual(store.binding(for: .path(newNote)), bNote)
-        // Implicit nested subfolder rewrites via moved parent directory mapping.
+        // Implicit nested subfolder rewrites via moved parent directory mapping while preserving mode.
         XCTAssertNil(store.binding(for: .path(oldImplicitSubdir)))
         XCTAssertEqual(store.binding(for: .path(newImplicitSubdir)), bSub)
-        XCTAssertEqual(store.preset(id: preset.id)?.spec.scopePath, newImplicitSubdir)
+        XCTAssertEqual(
+            store.preset(id: preset.id)?.spec.pathScope,
+            LauncherPathScope(path: newImplicitSubdir, mode: .actions)
+        )
         // Existing unmoved binding wins deterministically on collision.
         XCTAssertEqual(store.binding(for: .path(existingTarget)), bExisting)
         XCTAssertNil(store.binding(for: .path(collidingSource)))

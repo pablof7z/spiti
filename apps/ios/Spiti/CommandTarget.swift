@@ -241,6 +241,15 @@ enum CommandTarget: Codable, Hashable, Sendable {
         return false
     }
 
+    var pluginCommandID: String? {
+        switch self {
+        case .command(let id), .scopedCommand(let id, _), .parameterizedCommand(let id, _):
+            return CommandID.isPluginCommand(id) ? id : nil
+        case .path, .quickAction, .template, .launcherPreset:
+            return nil
+        }
+    }
+
     var storageID: String {
         switch self {
         case .command(let id):
@@ -271,27 +280,45 @@ enum CommandTarget: Codable, Hashable, Sendable {
 
 // MARK: - Persistent Launcher Presets & Ephemeral Presentation State
 
+enum LauncherScopeMode: String, Codable, Equatable, Hashable, Sendable {
+    case subtree
+    case actions
+}
+
+struct LauncherPathScope: Codable, Equatable, Hashable, Sendable {
+    var path: CanonicalLogicalPath
+    var mode: LauncherScopeMode
+
+    init(path: CanonicalLogicalPath, mode: LauncherScopeMode = .subtree) {
+        self.path = path
+        self.mode = mode
+    }
+}
+
 /// Persistent, serializable launcher state saved in a `LauncherPreset`.
 struct LauncherPresetSpec: Codable, Equatable, Hashable, Sendable {
     var tab: LauncherTab
-    var scopePath: CanonicalLogicalPath?
+    var pathScope: LauncherPathScope?
     var query: String
 
     init(
         tab: LauncherTab = .recent,
-        scopePath: CanonicalLogicalPath? = nil,
+        pathScope: LauncherPathScope? = nil,
         query: String = ""
     ) {
         self.tab = tab
-        self.scopePath = scopePath
+        self.pathScope = pathScope
         self.query = query
     }
 
     /// Human-readable summary shared by Launcher rows, Settings rows, and catalog metadata.
     var summarySubtitle: String {
         var parts: [String] = [tab.title]
-        if let scopePath, !scopePath.isRoot {
-            parts.append(scopePath.rawValue)
+        if let pathScope, !pathScope.path.isRoot {
+            let label = pathScope.mode == .actions
+                ? "\(pathScope.path.rawValue) (Actions)"
+                : pathScope.path.rawValue
+            parts.append(label)
         }
         if !query.isEmpty {
             parts.append("“\(query)”")

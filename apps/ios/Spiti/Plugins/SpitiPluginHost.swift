@@ -779,6 +779,15 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return results
     }
 
+    func isParameterizedLauncherCommand(_ target: CommandTarget) -> Bool {
+        guard let id = target.pluginCommandID else { return false }
+        let hostCmd = launcherCommands().first(where: { $0.canonicalCommandID == id })
+        if case .parameterizedCommand = target {
+            return hostCmd != nil
+        }
+        return hostCmd?.command.parameters.isEmpty == false
+    }
+
     private func resolveLauncherProvider(
         canonicalCommandID: String
     ) -> (provider: any PluginLauncherCommandProviding, localID: String)? {

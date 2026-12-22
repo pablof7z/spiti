@@ -11,7 +11,9 @@ final class LauncherTests: XCTestCase {
         title: String? = nil,
         icon: String? = nil,
         updatedAt: Date = Date(timeIntervalSince1970: 1_700_000_000),
-        isPinned: Bool = false
+        isPinned: Bool = false,
+        isDiscoveryAdmitted: Bool = true,
+        isHidden: Bool = false
     ) -> WorkspaceEntrySummary {
         WorkspaceEntrySummary(
             path: path,
@@ -22,7 +24,9 @@ final class LauncherTests: XCTestCase {
             documentKind: .note,
             directoryLabel: nil,
             icon: icon,
-            isPinned: isPinned
+            isPinned: isPinned,
+            isDiscoveryAdmitted: isDiscoveryAdmitted,
+            isHidden: isHidden
         )
     }
 
@@ -358,9 +362,23 @@ final class LauncherTests: XCTestCase {
         XCTAssertTrue(rootPaths.contains(where: { $0.notePath == "projects/pod0/ideas/agent/open-questions.md" }))
 
         // Drill into Projects > Pod0 > Ideas > Agent via Tab
-        let agentSearch = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("Agent"), entries: entries)
+        let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
+        let visibleParents = LauncherRanker.visibleParentScopes(from: entries, includeHidden: false, pathCatalog: catalog)
+        let agentSearch = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("Agent"), entries: entries, pathCatalog: catalog)
         let agentItem = agentSearch.first(where: { $0.notePath == "projects/pod0/ideas/agent/README.md" })!
-        let scope = LauncherRanker.scopeForTab(item: agentItem, entries: entries)!
+        let transition = LauncherRanker.tabTransition(
+            for: agentItem,
+            currentScope: nil,
+            isParameterizedCommand: false,
+            visibleParentScopes: visibleParents,
+            pathCatalog: catalog
+        )
+        XCTAssertEqual(transition, .enterSubtree(CanonicalLogicalPath("/projects/pod0/ideas/agent")))
+        let scope = LauncherRanker.scope(
+            for: LauncherPathScope(path: CanonicalLogicalPath("/projects/pod0/ideas/agent")),
+            entries: entries,
+            pathCatalog: catalog
+        )!
         XCTAssertEqual(scope.directoryPath, "projects/pod0/ideas/agent")
         XCTAssertEqual(scope.breadcrumbs.map(\.title), ["Projects", "Pod0", "Ideas", "Agent"])
         XCTAssertEqual(scope.breadcrumbs.map(\.icon), ["🛠️", "🎙️", "💡", "🤖"])
@@ -421,7 +439,7 @@ final class LauncherTests: XCTestCase {
             input: LauncherRanker.resolveInput("open"),
             entries: entries,
             scopedCommands: scopedCommands,
-            scope: scope.logicalPath
+            scope: LauncherPathScope(path: scope.logicalPath)
         )
 
         XCTAssertTrue(scopedOpen.contains(where: { $0.notePath == "projects/pod0/ideas/agent/open-questions.md" }))
@@ -443,10 +461,10 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(LauncherRanker.relativeBreadcrumbs(for: openQuestionsItem, in: scope), [])
 
         // Popping scope walks back one level at a time
-        XCTAssertEqual(scope.popped()?.directoryPath, "projects/pod0/ideas")
-        XCTAssertEqual(scope.popped()?.popped()?.directoryPath, "projects/pod0")
-        XCTAssertEqual(scope.popped()?.popped()?.popped()?.directoryPath, "projects")
-        XCTAssertNil(scope.popped()?.popped()?.popped()?.popped())
+        XCTAssertEqual(scope.popped(hasVisibleDescendants: true)?.directoryPath, "projects/pod0/ideas")
+        XCTAssertEqual(scope.popped(hasVisibleDescendants: true)?.popped(hasVisibleDescendants: true)?.directoryPath, "projects/pod0")
+        XCTAssertEqual(scope.popped(hasVisibleDescendants: true)?.popped(hasVisibleDescendants: true)?.popped(hasVisibleDescendants: true)?.directoryPath, "projects")
+        XCTAssertNil(scope.popped(hasVisibleDescendants: true)?.popped(hasVisibleDescendants: true)?.popped(hasVisibleDescendants: true)?.popped(hasVisibleDescendants: true))
     }
 
     // MARK: - Fuzzy Ranking & Path Formatting Regressions
@@ -709,10 +727,10 @@ final class LauncherTests: XCTestCase {
             ]
         )
 
-        XCTAssertNil(LauncherScope.resolvedScope(forSwitchingTo: .pinned, current: scope))
-        XCTAssertNil(LauncherScope.resolvedScope(forSwitchingTo: .recent, current: scope))
-        XCTAssertEqual(LauncherScope.resolvedScope(forSwitchingTo: .commands, current: scope), scope)
-        XCTAssertEqual(LauncherScope.resolvedScope(forSwitchingTo: .paths, current: scope), scope)
+        XCTAssertNil(LauncherScope.resolvedScope(forSwitchingTo: .pinned, current: scope, hasVisibleDescendants: true))
+        XCTAssertNil(LauncherScope.resolvedScope(forSwitchingTo: .recent, current: scope, hasVisibleDescendants: true))
+        XCTAssertEqual(LauncherScope.resolvedScope(forSwitchingTo: .commands, current: scope, hasVisibleDescendants: true), scope)
+        XCTAssertEqual(LauncherScope.resolvedScope(forSwitchingTo: .paths, current: scope, hasVisibleDescendants: true), scope)
     }
 
     func testCanonicalDirectoryPathPreservesMixedCasingForPinnedAndMRUKeys() {
@@ -1049,7 +1067,7 @@ final class LauncherTests: XCTestCase {
         try store.reload()
 
         var state = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .paths, scopePath: CanonicalLogicalPath("/projects/spiti"), query: "hello"),
+            spec: LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: CanonicalLogicalPath("/projects/spiti")), query: "hello"),
             querySelection: .end,
             selectionToken: UUID(),
             composition: nil
@@ -1114,8 +1132,8 @@ final class LauncherTests: XCTestCase {
     }
 
     func testLauncherPresentationStateReentrancyAndLockedCommandPrompt() {
-        let spec1 = LauncherPresetSpec(tab: .recent, scopePath: nil, query: "")
-        let spec2 = LauncherPresetSpec(tab: .paths, scopePath: CanonicalLogicalPath("/projects/spiti"), query: "hello")
+        let spec1 = LauncherPresetSpec(tab: .recent, pathScope: nil, query: "")
+        let spec2 = LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: CanonicalLogicalPath("/projects/spiti")), query: "hello")
 
         var presentation = LauncherPresentationState(spec: spec1, querySelection: .end)
         let firstToken = presentation.selectionToken
@@ -1124,7 +1142,7 @@ final class LauncherTests: XCTestCase {
         presentation = LauncherPresentationState(spec: spec2, querySelection: .end, selectionToken: UUID(), composition: nil)
         XCTAssertNotEqual(presentation.selectionToken, firstToken)
         XCTAssertEqual(presentation.spec.tab, .paths)
-        XCTAssertEqual(presentation.spec.scopePath?.rawValue, "/projects/spiti")
+        XCTAssertEqual(presentation.spec.pathScope?.path.rawValue, "/projects/spiti")
         XCTAssertEqual(presentation.spec.query, "hello")
 
         // Parameterized plugin command uses .selectAll and LauncherCommandComposition
@@ -1135,7 +1153,7 @@ final class LauncherTests: XCTestCase {
             baseParameters: [PluginCommandParameter(id: "path", placeholder: "mosaico", kind: .path)]
         )
         presentation = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .paths, scopePath: CanonicalLogicalPath("/projects/spiti"), query: "mosaico"),
+            spec: LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: CanonicalLogicalPath("/projects/spiti")), query: "mosaico"),
             querySelection: .selectAll,
             selectionToken: UUID(),
             composition: comp
@@ -1195,7 +1213,7 @@ final class LauncherTests: XCTestCase {
 
         // Opening records presentation and flips isOpen
         let opened = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .commands, scopePath: nil, query: "sync"),
+            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: "sync"),
             querySelection: .end
         )
         session.open(opened)
@@ -1225,7 +1243,7 @@ final class LauncherTests: XCTestCase {
 
         // Explicitly opening again starts a fresh active session
         let reopened = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .recent, scopePath: nil, query: "")
+            spec: LauncherPresetSpec(tab: .recent, pathScope: nil, query: "")
         )
         session.open(reopened)
         XCTAssertTrue(session.isOpen)
@@ -1351,7 +1369,7 @@ final class LauncherTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try WorkspaceStore(rootDirectory: directory)
         let presentation = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .paths, scopePath: nil, query: "https://example.com/path"),
+            spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: "https://example.com/path"),
             querySelection: .end,
             selectionToken: UUID()
         )
@@ -1660,7 +1678,7 @@ final class LauncherTests: XCTestCase {
                         history: history,
                         globalCommands: globalCommands,
                         activeFolder: sampleScopeDir,
-                        scope: tc.scopeDir.map(catalog.scope(forStorageDirectory:)),
+                        scope: tc.scopeDir.map { LauncherPathScope(path: catalog.scope(forStorageDirectory: $0)) },
                         limit: 50,
                         pathCatalog: catalog
                     )
@@ -1735,7 +1753,7 @@ final class LauncherTests: XCTestCase {
         try store.reload()
 
         var state = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .paths, scopePath: nil, query: "Spiti"),
+            spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: "Spiti"),
             querySelection: .end,
             selectionToken: UUID(),
             composition: nil
@@ -1821,7 +1839,7 @@ final class LauncherTests: XCTestCase {
             )
         )
         var state = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .commands, scopePath: nil, query: "is this true?"),
+            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: "is this true?"),
             querySelection: .end,
             selectionToken: UUID(),
             composition: comp
@@ -1867,4 +1885,333 @@ final class LauncherTests: XCTestCase {
         window.isHidden = true
     }
     #endif
+
+    // MARK: - Noun-Verb Target Action Mode
+
+    func testTabTransitionsAndHintsForFoldersSelfRowsAndLeaves() {
+        let entries = [
+            makeEntry(path: "Projects/README.md", title: "Projects"),
+            makeEntry(path: "Projects/Spiti/README.md", title: "Spiti+"),
+            makeEntry(path: "Projects/Spiti/Spec.md", title: "Spec"),
+            makeEntry(path: "Projects/OnlyArchived/README.md", title: "OnlyArchived"),
+            makeEntry(path: "Projects/OnlyArchived/old.md", title: "Old", isDiscoveryAdmitted: false),
+            makeEntry(path: "Projects/OnlyHidden/README.md", title: "OnlyHidden"),
+            makeEntry(path: "Projects/OnlyHidden/secret.md", title: "Secret", isHidden: true),
+            makeEntry(path: "Inbox/Leaf.md", title: "Leaf"),
+        ]
+        let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
+        let visibleParents = LauncherRanker.visibleParentScopes(
+            from: entries,
+            includeHidden: false,
+            pathCatalog: catalog
+        )
+        let visibleParentsWithHidden = LauncherRanker.visibleParentScopes(
+            from: entries,
+            includeHidden: true,
+            pathCatalog: catalog
+        )
+
+        let spitiPath = CanonicalLogicalPath("/Projects/Spiti")
+        let spitiItem = LauncherItem(
+            kind: .note(path: "Projects/Spiti/README.md", title: "Spiti+", icon: nil),
+            target: .path(spitiPath)
+        )
+        // Unscoped folder with visible descendant enters subtree.
+        XCTAssertEqual(
+            LauncherRanker.tabTransition(
+                for: spitiItem,
+                currentScope: nil,
+                isParameterizedCommand: false,
+                visibleParentScopes: visibleParents,
+                pathCatalog: catalog
+            ),
+            .enterSubtree(spitiPath)
+        )
+        XCTAssertEqual(
+            LauncherRanker.tabHintLabel(
+                for: spitiItem,
+                currentScope: nil,
+                visibleParentScopes: visibleParents,
+                pathCatalog: catalog
+            ),
+            "scope"
+        )
+
+        // Already-scoped self-row locks into target actions mode.
+        let spitiScope = LauncherRanker.scope(
+            for: LauncherPathScope(path: spitiPath, mode: .subtree),
+            entries: entries,
+            pathCatalog: catalog
+        )!
+        XCTAssertEqual(
+            LauncherRanker.tabTransition(
+                for: spitiItem,
+                currentScope: spitiScope,
+                isParameterizedCommand: false,
+                visibleParentScopes: visibleParents,
+                pathCatalog: catalog
+            ),
+            .lockTargetActions(spitiPath)
+        )
+        XCTAssertEqual(
+            LauncherRanker.tabHintLabel(
+                for: spitiItem,
+                currentScope: spitiScope,
+                visibleParentScopes: visibleParents,
+                pathCatalog: catalog
+            ),
+            "actions"
+        )
+
+        // Plain leaf note locks directly into actions.
+        let leafPath = CanonicalLogicalPath("/Inbox/Leaf")
+        let leafItem = LauncherItem(
+            kind: .note(path: "Inbox/Leaf.md", title: "Leaf", icon: nil),
+            target: .path(leafPath)
+        )
+        XCTAssertEqual(
+            LauncherRanker.tabTransition(
+                for: leafItem,
+                currentScope: nil,
+                isParameterizedCommand: false,
+                visibleParentScopes: visibleParents,
+                pathCatalog: catalog
+            ),
+            .lockTargetActions(leafPath)
+        )
+        XCTAssertEqual(
+            LauncherRanker.tabHintLabel(
+                for: leafItem,
+                currentScope: nil,
+                visibleParentScopes: visibleParents,
+                pathCatalog: catalog
+            ),
+            "actions"
+        )
+
+        // Note whose only child is archived has no visible descendants.
+        let archivedParentPath = CanonicalLogicalPath("/Projects/OnlyArchived")
+        let archivedParentItem = LauncherItem(
+            kind: .note(path: "Projects/OnlyArchived/README.md", title: "OnlyArchived", icon: nil),
+            target: .path(archivedParentPath)
+        )
+        XCTAssertEqual(
+            LauncherRanker.tabTransition(
+                for: archivedParentItem,
+                currentScope: nil,
+                isParameterizedCommand: false,
+                visibleParentScopes: visibleParents,
+                pathCatalog: catalog
+            ),
+            .lockTargetActions(archivedParentPath)
+        )
+
+        // Note whose only child is hidden locks actions when hidden paths are off, enters subtree when on.
+        let hiddenParentPath = CanonicalLogicalPath("/Projects/OnlyHidden")
+        let hiddenParentItem = LauncherItem(
+            kind: .note(path: "Projects/OnlyHidden/README.md", title: "OnlyHidden", icon: nil),
+            target: .path(hiddenParentPath)
+        )
+        XCTAssertEqual(
+            LauncherRanker.tabTransition(
+                for: hiddenParentItem,
+                currentScope: nil,
+                isParameterizedCommand: false,
+                visibleParentScopes: visibleParents,
+                pathCatalog: catalog
+            ),
+            .lockTargetActions(hiddenParentPath)
+        )
+        XCTAssertEqual(
+            LauncherRanker.tabTransition(
+                for: hiddenParentItem,
+                currentScope: nil,
+                isParameterizedCommand: false,
+                visibleParentScopes: visibleParentsWithHidden,
+                pathCatalog: catalog
+            ),
+            .enterSubtree(hiddenParentPath)
+        )
+
+        // Parameterized vs non-parameterized commands.
+        let pluginCmdItem = LauncherItem(
+            kind: .command(
+                descriptor: LauncherCommandDescriptor(
+                    target: .command(id: "plugin.mosaico.mount"),
+                    title: "Mount",
+                    category: .create,
+                    systemImage: "plus"
+                ),
+                typedTitle: nil
+            )
+        )
+        XCTAssertEqual(
+            LauncherRanker.tabTransition(
+                for: pluginCmdItem,
+                currentScope: nil,
+                isParameterizedCommand: true,
+                visibleParentScopes: visibleParents,
+                pathCatalog: catalog
+            ),
+            .composeCommand
+        )
+        XCTAssertEqual(
+            LauncherRanker.tabTransition(
+                for: pluginCmdItem,
+                currentScope: nil,
+                isParameterizedCommand: false,
+                visibleParentScopes: visibleParents,
+                pathCatalog: catalog
+            ),
+            .none
+        )
+        XCTAssertNil(
+            LauncherRanker.tabHintLabel(
+                for: pluginCmdItem,
+                currentScope: nil,
+                visibleParentScopes: visibleParents,
+                pathCatalog: catalog
+            )
+        )
+    }
+
+    func testActionsModeRanksOnlyScopedCommandsAndIgnoresRootActionsScope() {
+        let entries = [
+            makeEntry(path: "Projects/Spiti/README.md", title: "Spiti+"),
+            makeEntry(path: "Projects/Spiti/Roadmap.md", title: "Roadmap"),
+        ]
+        let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
+        let spitiPath = CanonicalLogicalPath("/Projects/Spiti")
+        let scopedCommands = [
+            LauncherCommandDescriptor(
+                target: .boundCommand(id: "copy-uri", scope: spitiPath),
+                title: "Copy URI",
+                category: .clipboard,
+                systemImage: "link"
+            ),
+            LauncherCommandDescriptor(
+                target: .boundCommand(id: "roadmap-report", scope: spitiPath),
+                title: "Roadmap Report",
+                category: .note,
+                systemImage: "doc.text"
+            ),
+        ]
+
+        let emptyQueryResults = LauncherRanker.rank(
+            tab: .paths,
+            input: LauncherRanker.resolveInput(""),
+            entries: entries,
+            scopedCommands: scopedCommands,
+            scope: LauncherPathScope(path: spitiPath, mode: .actions),
+            pathCatalog: catalog
+        )
+        XCTAssertEqual(emptyQueryResults.count, 2)
+        XCTAssertTrue(emptyQueryResults.allSatisfy(\.isCommand))
+
+        let filteredResults = LauncherRanker.rank(
+            tab: .paths,
+            input: LauncherRanker.resolveInput("Roadmap"),
+            entries: entries,
+            scopedCommands: scopedCommands,
+            scope: LauncherPathScope(path: spitiPath, mode: .actions),
+            pathCatalog: catalog
+        )
+        XCTAssertEqual(filteredResults.map(\.commandDescriptor?.title), ["Roadmap Report"])
+        XCTAssertFalse(filteredResults.contains(where: { $0.notePath != nil || $0.isCreate }))
+
+        // Root .actions scope is ignored and normal root ranking runs.
+        let rootActionsResults = LauncherRanker.rank(
+            tab: .paths,
+            input: LauncherRanker.resolveInput(""),
+            entries: entries,
+            scopedCommands: scopedCommands,
+            scope: LauncherPathScope(path: .root, mode: .actions),
+            pathCatalog: catalog
+        )
+        XCTAssertTrue(rootActionsResults.contains(where: { $0.notePath == "Projects/Spiti/README.md" }))
+        XCTAssertFalse(rootActionsResults.contains(where: \.isCommand))
+    }
+
+    func testPoppedAndTabSwitchingUnwindActionsMode() {
+        let projectsCrumb = QuickOpenBreadcrumb(
+            logicalPath: CanonicalLogicalPath("/Projects"),
+            directoryPath: "Projects",
+            title: "Projects",
+            icon: nil
+        )
+        let spitiCrumb = QuickOpenBreadcrumb(
+            logicalPath: CanonicalLogicalPath("/Projects/Spiti"),
+            directoryPath: "Projects/Spiti",
+            title: "Spiti+",
+            icon: nil
+        )
+        let actionsNested = LauncherScope(
+            logicalPath: spitiCrumb.logicalPath,
+            directoryPath: spitiCrumb.directoryPath,
+            breadcrumbs: [projectsCrumb, spitiCrumb],
+            mode: .actions
+        )
+
+        // Popping .actions on a parent with descendants returns .subtree on the same path.
+        let poppedWithChildren = actionsNested.popped(hasVisibleDescendants: true)
+        XCTAssertEqual(poppedWithChildren?.logicalPath, spitiCrumb.logicalPath)
+        XCTAssertEqual(poppedWithChildren?.mode, .subtree)
+
+        // Popping .actions on a leaf returns parent .subtree.
+        let poppedLeaf = actionsNested.popped(hasVisibleDescendants: false)
+        XCTAssertEqual(poppedLeaf?.logicalPath, projectsCrumb.logicalPath)
+        XCTAssertEqual(poppedLeaf?.mode, .subtree)
+
+        // Popping .actions on a top-level leaf exits scope completely.
+        let topLevelLeafActions = LauncherScope(
+            logicalPath: projectsCrumb.logicalPath,
+            directoryPath: projectsCrumb.directoryPath,
+            breadcrumbs: [projectsCrumb],
+            mode: .actions
+        )
+        XCTAssertNil(topLevelLeafActions.popped(hasVisibleDescendants: false))
+
+        // Switching to .paths unwinds .actions; switching to .commands keeps it.
+        XCTAssertEqual(
+            LauncherScope.resolvedScope(forSwitchingTo: .paths, current: actionsNested, hasVisibleDescendants: true)?.mode,
+            .subtree
+        )
+        XCTAssertEqual(
+            LauncherScope.resolvedScope(forSwitchingTo: .paths, current: actionsNested, hasVisibleDescendants: true)?.logicalPath,
+            spitiCrumb.logicalPath
+        )
+        XCTAssertEqual(
+            LauncherScope.resolvedScope(forSwitchingTo: .paths, current: actionsNested, hasVisibleDescendants: false)?.logicalPath,
+            projectsCrumb.logicalPath
+        )
+        XCTAssertEqual(
+            LauncherScope.resolvedScope(forSwitchingTo: .commands, current: actionsNested, hasVisibleDescendants: false),
+            actionsNested
+        )
+    }
+
+    func testPluginCommandIDAndPresetSummarySubtitle() {
+        XCTAssertNil(CommandTarget.command(id: CommandID.settings).pluginCommandID)
+        XCTAssertNil(CommandTarget.scopedCommand(commandID: "copy-uri", scopePath: CanonicalLogicalPath("/a")).pluginCommandID)
+        XCTAssertNil(CommandTarget.path(CanonicalLogicalPath("/a")).pluginCommandID)
+        XCTAssertEqual(
+            CommandTarget.command(id: "plugin.mosaico.mount").pluginCommandID,
+            "plugin.mosaico.mount"
+        )
+        XCTAssertEqual(
+            CommandTarget.scopedCommand(commandID: "plugin.mosaico.mount", scopePath: CanonicalLogicalPath("/a")).pluginCommandID,
+            "plugin.mosaico.mount"
+        )
+        XCTAssertEqual(
+            CommandTarget.parameterizedCommand(id: "plugin.mosaico.send", boundArguments: ["a": "b"]).pluginCommandID,
+            "plugin.mosaico.send"
+        )
+
+        let subtreeSpec = LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: CanonicalLogicalPath("/projects/spiti"), mode: .subtree), query: "")
+        let actionsSpec = LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: CanonicalLogicalPath("/projects/spiti"), mode: .actions), query: "")
+        let rootActionsSpec = LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: .root, mode: .actions), query: "")
+        XCTAssertEqual(subtreeSpec.summarySubtitle, "Paths · /projects/spiti")
+        XCTAssertEqual(actionsSpec.summarySubtitle, "Paths · /projects/spiti (Actions)")
+        XCTAssertEqual(rootActionsSpec.summarySubtitle, "Paths")
+    }
 }

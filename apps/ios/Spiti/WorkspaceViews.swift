@@ -1425,18 +1425,7 @@ struct WorkspaceRootView: View {
             onRunCommand: { command, typedTitle, disposition in
                 let keepsLauncherOpen: Bool = {
                     if case .launcherPreset = command.target { return true }
-                    if case .command(let id) = command.target,
-                       let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }),
-                       !hostCmd.command.parameters.isEmpty {
-                        return true
-                    }
-                    if case .parameterizedCommand(let id, _) = command.target,
-                       store.pluginHost.launcherCommands().contains(where: { $0.canonicalCommandID == id }) {
-                        // Parameterized plugin commands resolve dynamicParameters asynchronously inside
-                        // runPluginLauncherCommand and dismiss or open composition there.
-                        return true
-                    }
-                    return false
+                    return store.pluginHost.isParameterizedLauncherCommand(command.target)
                 }()
                 if usesSidebarNavigation {
                     if keepsLauncherOpen {
@@ -2658,7 +2647,12 @@ struct WorkspaceRootView: View {
                             args[pathParam.id] = resolved
                         }
                     }
-                    runPluginLauncherCommand(hostCmd, boundArguments: args, disposition: disposition)
+                    runPluginLauncherCommand(
+                        hostCmd,
+                        boundArguments: args,
+                        disposition: disposition,
+                        contextLogicalPath: store.pathCatalog.displayLogicalPath(for: canonicalScope)
+                    )
                 }
             }
         }
@@ -3202,11 +3196,21 @@ struct WorkspaceRootView: View {
     private func runPluginLauncherCommand(
         _ hostCmd: SpitiPluginHost.HostPluginLauncherCommand,
         boundArguments: [String: String] = [:],
-        disposition: OpenDisposition? = nil
+        disposition: OpenDisposition? = nil,
+        contextLogicalPath: String? = nil
     ) {
         let invokingSceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
-        let snapPath = store.pluginHost.selectedLogicalPath
-        let snapSel = store.pluginHost.editor.currentSelection
+        let hostSelectedPath = store.pluginHost.selectedLogicalPath
+        let snapPath: String?
+        let snapSel: PluginEditorSelection?
+        if let contextLogicalPath {
+            snapPath = contextLogicalPath
+            let matchesSelected = hostSelectedPath.map { CanonicalLogicalPath($0) } == CanonicalLogicalPath(contextLogicalPath)
+            snapSel = matchesSelected ? store.pluginHost.editor.currentSelection : nil
+        } else {
+            snapPath = hostSelectedPath
+            snapSel = store.pluginHost.editor.currentSelection
+        }
         let wasOpen = launcherSession.isOpen
         let openToken = launcherSession.presentation.selectionToken
         Task { @MainActor in
@@ -3226,7 +3230,7 @@ struct WorkspaceRootView: View {
                 let activeParam = allParams[firstUnboundIndex]
                 let initialQuery = activeParam.kind == .path ? activeParam.placeholder : ""
                 launcherSession.open(LauncherPresentationState(
-                    spec: LauncherPresetSpec(tab: .commands, scopePath: nil, query: initialQuery),
+                    spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: initialQuery),
                     querySelection: initialQuery.isEmpty ? .end : .selectAll,
                     selectionToken: UUID(),
                     composition: LauncherCommandComposition(
@@ -3589,7 +3593,7 @@ struct WorkspaceRootView: View {
                 return .executed
             case .folder:
                 launcherSession.open(LauncherPresentationState(
-                    spec: LauncherPresetSpec(tab: .paths, scopePath: canonicalPath, query: ""),
+                    spec: LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: canonicalPath), query: ""),
                     querySelection: .end,
                     selectionToken: UUID(),
                     composition: nil

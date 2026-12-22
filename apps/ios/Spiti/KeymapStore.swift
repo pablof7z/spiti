@@ -1222,10 +1222,10 @@ final class KeymapStore: ObservableObject {
 
         var nextPresets = presets
         for idx in nextPresets.indices {
-            if let scopePath = nextPresets[idx].spec.scopePath {
-                let next = mappedPath(for: scopePath)
-                if next != scopePath {
-                    nextPresets[idx].spec.scopePath = next
+            if let pathScope = nextPresets[idx].spec.pathScope {
+                let next = mappedPath(for: pathScope.path)
+                if next != pathScope.path {
+                    nextPresets[idx].spec.pathScope = LauncherPathScope(path: next, mode: pathScope.mode)
                     changed = true
                 }
             }

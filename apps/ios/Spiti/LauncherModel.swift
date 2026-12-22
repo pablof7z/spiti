@@ -590,29 +590,69 @@ struct LauncherScope: Equatable, Hashable {
     let logicalPath: CanonicalLogicalPath
     let directoryPath: String
     let breadcrumbs: [QuickOpenBreadcrumb]
+    let mode: LauncherScopeMode
 
-    func popped() -> LauncherScope? {
+    init(
+        logicalPath: CanonicalLogicalPath,
+        directoryPath: String,
+        breadcrumbs: [QuickOpenBreadcrumb],
+        mode: LauncherScopeMode = .subtree
+    ) {
+        self.logicalPath = logicalPath
+        self.directoryPath = directoryPath
+        self.breadcrumbs = breadcrumbs
+        self.mode = mode
+    }
+
+    func popped(hasVisibleDescendants: Bool) -> LauncherScope? {
+        if mode == .actions && hasVisibleDescendants {
+            return LauncherScope(
+                logicalPath: logicalPath,
+                directoryPath: directoryPath,
+                breadcrumbs: breadcrumbs,
+                mode: .subtree
+            )
+        }
         guard breadcrumbs.count > 1 else { return nil }
         let next = Array(breadcrumbs.dropLast())
         guard let last = next.last else { return nil }
-        return LauncherScope(logicalPath: last.logicalPath, directoryPath: last.directoryPath, breadcrumbs: next)
+        return LauncherScope(
+            logicalPath: last.logicalPath,
+            directoryPath: last.directoryPath,
+            breadcrumbs: next,
+            mode: .subtree
+        )
     }
 
     func truncated(to index: Int) -> LauncherScope? {
         guard breadcrumbs.indices.contains(index) else { return nil }
         let slice = Array(breadcrumbs.prefix(index + 1))
         guard let last = slice.last else { return nil }
-        return LauncherScope(logicalPath: last.logicalPath, directoryPath: last.directoryPath, breadcrumbs: slice)
+        return LauncherScope(
+            logicalPath: last.logicalPath,
+            directoryPath: last.directoryPath,
+            breadcrumbs: slice,
+            mode: .subtree
+        )
     }
 
     /// Switching to Pinned (`⌘1`) or Recent (`⌘2`) exits any active path scope;
-    /// Commands (`⌘3`) and Paths (`⌘4`) preserve it.
-    static func resolvedScope(forSwitchingTo tab: LauncherTab, current: LauncherScope?) -> LauncherScope? {
+    /// Commands (`⌘3`) preserves it; Paths (`⌘4`) unwinds `.actions` back to `.subtree` (or parent).
+    static func resolvedScope(
+        forSwitchingTo tab: LauncherTab,
+        current: LauncherScope?,
+        hasVisibleDescendants: Bool
+    ) -> LauncherScope? {
         switch tab {
         case .pinned, .recent:
             return nil
-        case .commands, .paths:
+        case .commands:
             return current
+        case .paths:
+            guard let current else { return nil }
+            return current.mode == .actions
+                ? current.popped(hasVisibleDescendants: hasVisibleDescendants)
+                : current
         }
     }
 }
@@ -999,6 +1039,14 @@ struct LauncherInput: Equatable {
     }
 }
 
+enum LauncherTabTransition: Equatable {
+    case enterSubtree(CanonicalLogicalPath)
+    case lockTargetActions(CanonicalLogicalPath)
+    case composeCommand
+    case fillQuery(String)
+    case none
+}
+
 enum LauncherRanker {
     /// Strips a leading `>` command prefix if present.
     static func parseCommandPrefix(_ rawQuery: String) -> (isCommandMode: Bool, query: String) {
@@ -1099,19 +1147,32 @@ enum LauncherRanker {
         pinnedSet.contains(pathTarget(forStoragePath: path, pathCatalog: pathCatalog))
     }
 
+    static func canonicalDirectory(
+        for logicalPath: CanonicalLogicalPath,
+        pathCatalog: LogicalPathCatalog
+    ) -> String? {
+        guard !logicalPath.isRoot,
+              let canonicalDir = pathCatalog.storageDirectory(for: logicalPath),
+              !canonicalDir.isEmpty else {
+            return nil
+        }
+        return canonicalDir
+    }
+
     static func scope(
-        forLogicalPath scopePath: CanonicalLogicalPath?,
+        for pathScope: LauncherPathScope?,
         entries: [WorkspaceEntrySummary],
         pathCatalog existingPathCatalog: LogicalPathCatalog? = nil
     ) -> LauncherScope? {
-        guard let scopePath, !scopePath.isRoot else { return nil }
+        guard let pathScope, !pathScope.path.isRoot else { return nil }
         let catalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
-        guard let canonicalDir = catalog.storageDirectory(for: scopePath), !canonicalDir.isEmpty else { return nil }
+        guard let canonicalDir = canonicalDirectory(for: pathScope.path, pathCatalog: catalog) else { return nil }
         let readmeByDir = makeReadmeDirectoryMap(from: entries, catalog: catalog)
         return LauncherScope(
-            logicalPath: scopePath,
+            logicalPath: pathScope.path,
             directoryPath: canonicalDir,
-            breadcrumbs: makeBreadcrumbs(forDirectory: canonicalDir, readmeByDir: readmeByDir, pathCatalog: catalog)
+            breadcrumbs: makeBreadcrumbs(forDirectory: canonicalDir, readmeByDir: readmeByDir, pathCatalog: catalog),
+            mode: pathScope.mode
         )
     }
 
@@ -1145,14 +1206,68 @@ enum LauncherRanker {
         )
     }
 
-    static func scopeForTab(
-        item: LauncherItem,
-        entries: [WorkspaceEntrySummary],
-        pathCatalog existingPathCatalog: LogicalPathCatalog? = nil
-    ) -> LauncherScope? {
-        guard item.isFolder || item.notePath != nil,
-              case .path(let logicalPath) = item.target else { return nil }
-        return scope(forLogicalPath: logicalPath, entries: entries, pathCatalog: existingPathCatalog)
+    static func visibleParentScopes(
+        from entries: [WorkspaceEntrySummary],
+        includeHidden: Bool,
+        pathCatalog: LogicalPathCatalog
+    ) -> Set<CanonicalLogicalPath> {
+        var parents = Set<CanonicalLogicalPath>()
+        for entry in entries where !entry.isArchived && (includeHidden || !entry.isHidden) {
+            let entryScope = pathCatalog.canonicalLogicalPath(forStorage: entry.path)
+            for ancestor in entryScope.ancestors where !ancestor.isRoot && ancestor != entryScope {
+                parents.insert(ancestor)
+            }
+        }
+        return parents
+    }
+
+    static func tabTransition(
+        for item: LauncherItem,
+        currentScope: LauncherScope?,
+        isParameterizedCommand: Bool,
+        visibleParentScopes: Set<CanonicalLogicalPath>,
+        pathCatalog: LogicalPathCatalog
+    ) -> LauncherTabTransition {
+        if item.isCommand {
+            return isParameterizedCommand ? .composeCommand : .none
+        }
+        if item.urlAction != nil || item.isCreate {
+            return .none
+        }
+        if item.isFolder || item.notePath != nil,
+           case .path(let logicalPath) = item.target,
+           canonicalDirectory(for: logicalPath, pathCatalog: pathCatalog) != nil {
+            if currentScope?.logicalPath == logicalPath {
+                return .lockTargetActions(logicalPath)
+            }
+            if !visibleParentScopes.contains(logicalPath) {
+                return .lockTargetActions(logicalPath)
+            }
+            return .enterSubtree(logicalPath)
+        }
+        return .fillQuery(item.displayTitle)
+    }
+
+    static func tabHintLabel(
+        for item: LauncherItem,
+        currentScope: LauncherScope?,
+        visibleParentScopes: Set<CanonicalLogicalPath>,
+        pathCatalog: LogicalPathCatalog
+    ) -> String? {
+        switch tabTransition(
+            for: item,
+            currentScope: currentScope,
+            isParameterizedCommand: false,
+            visibleParentScopes: visibleParentScopes,
+            pathCatalog: pathCatalog
+        ) {
+        case .enterSubtree:
+            return "scope"
+        case .lockTargetActions:
+            return "actions"
+        case .composeCommand, .fillQuery, .none:
+            return nil
+        }
     }
 
     private struct RankContext {
@@ -1190,7 +1305,7 @@ enum LauncherRanker {
         scopedCommands: [LauncherCommandDescriptor] = [],
         resolvedKeyCommands: [CommandTarget: LauncherCommandDescriptor] = [:],
         activeFolder: String? = nil,
-        scope: CanonicalLogicalPath? = nil,
+        scope: LauncherPathScope? = nil,
         limit: Int = 50,
         includeHidden: Bool = false,
         isHiddenFolder: ((CanonicalLogicalPath) -> Bool)? = nil,
@@ -1209,7 +1324,7 @@ enum LauncherRanker {
             bareURL = nil
         }
         let pathCatalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
-        let activeScope: CanonicalLogicalPath? = scope.flatMap { $0.isRoot ? nil : $0 }
+        let activeScope: LauncherPathScope? = scope.flatMap { $0.path.isRoot ? nil : $0 }
         let normalizedActiveFolder = activeFolder?.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased() ?? ""
         let context = RankContext(
             allEntries: entries,
@@ -1236,10 +1351,10 @@ enum LauncherRanker {
 
         // Inside a path scope (drilled in via Tab):
         if let activeScope {
-            if tab == .commands {
+            if activeScope.mode == .actions || tab == .commands {
                 return rankCommandsOnly(query: query, commands: scopedCommands, context: context)
             }
-            return rankScoped(query: query, scope: activeScope, context: context)
+            return rankScoped(query: query, scope: activeScope.path, context: context)
         }
 
         // At root: dispatch by active LauncherTab.

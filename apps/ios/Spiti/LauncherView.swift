@@ -41,10 +41,12 @@ struct LauncherView: View {
     @State private var cachedScopedDescriptors: [LauncherCommandDescriptor] = []
     @State private var cachedTargetDescriptors: [CommandTarget: LauncherCommandDescriptor] = [:]
     @State private var cachedActiveEntries: [WorkspaceEntrySummary] = []
+    @State private var cachedVisibleParentScopes: Set<CanonicalLogicalPath> = []
     private struct CommandsVersion: Equatable {
         let revision: Int
         let presets: [LauncherPreset]
         let scope: CanonicalLogicalPath?
+        let showHiddenPaths: Bool
     }
 
     @State private var cachedCommandsVersion: CommandsVersion? = nil
@@ -134,9 +136,9 @@ struct LauncherView: View {
     }
 
     private var activeScope: LauncherScope? {
-        guard let scopePath = presentation.spec.scopePath else { return nil }
+        guard let pathScope = presentation.spec.pathScope else { return nil }
         return LauncherRanker.scope(
-            forLogicalPath: scopePath,
+            for: pathScope,
             entries: cachedActiveEntries.isEmpty ? store.index.entries.filter { !$0.isArchived } : cachedActiveEntries,
             pathCatalog: store.pathCatalog
         )
@@ -187,7 +189,9 @@ struct LauncherView: View {
         }
         if let scope = activeScope {
             let target = scope.breadcrumbs.last?.title ?? ""
-            return "Search or run in \(target)…"
+            return scope.mode == .actions
+                ? "Actions for \(target)…"
+                : "Search or run in \(target)…"
         }
         switch selectedTab {
         case .pinned: return "Filter pinned…"
@@ -335,7 +339,12 @@ struct LauncherView: View {
         let prepSignpost = trackPerf ? probe.signposter.beginInterval("refreshTabs.prep") : nil
 
         let scope = activeScope
-        let commandsVersion = CommandsVersion(revision: store.revisionTick, presets: keymap.presets, scope: scope?.logicalPath)
+        let commandsVersion = CommandsVersion(
+            revision: store.revisionTick,
+            presets: keymap.presets,
+            scope: scope?.logicalPath,
+            showHiddenPaths: store.showHiddenPaths
+        )
         let activeEntries: [WorkspaceEntrySummary]
         let targetDescriptors: [CommandTarget: LauncherCommandDescriptor]
         let globalDescriptorsWithViews: [LauncherCommandDescriptor]
@@ -399,6 +408,11 @@ struct LauncherView: View {
             let nextScoped = scopedCmds.map(\.descriptor)
 
             cachedActiveEntries = filtered
+            cachedVisibleParentScopes = LauncherRanker.visibleParentScopes(
+                from: filtered,
+                includeHidden: store.showHiddenPaths,
+                pathCatalog: store.pathCatalog
+            )
             cachedTargetDescriptors = nextTargetDescriptors
             cachedGlobalDescriptorsWithViews = nextGlobalWithViews
             cachedGlobalDescriptorsWithoutViews = nextGlobalWithoutViews
@@ -437,7 +451,7 @@ struct LauncherView: View {
                 scopedCommands: scopedDescriptors,
                 resolvedKeyCommands: targetDescriptors,
                 activeFolder: activeFolder,
-                scope: scope?.logicalPath,
+                scope: scope.map { LauncherPathScope(path: $0.logicalPath, mode: $0.mode) },
                 limit: 50,
                 includeHidden: store.showHiddenPaths,
                 isHiddenFolder: { store.isHidden(in: $0) },
@@ -606,6 +620,8 @@ struct LauncherView: View {
 
     private func scopeBreadcrumbPrefix(_ activeScope: LauncherScope) -> some View {
         let resolved = resolvedBreadcrumbs(from: activeScope.breadcrumbs)
+        let isActionsMode = activeScope.mode == .actions
+        let hasDescendants = cachedVisibleParentScopes.contains(activeScope.logicalPath)
         return HStack(spacing: 5) {
             ForEach(resolved.indices, id: \.self) { index in
                 if index > 0 {
@@ -615,10 +631,13 @@ struct LauncherView: View {
                         .accessibilityHidden(true)
                 }
                 Button {
+                    if isActionsMode && index == resolved.count - 1 && !hasDescendants {
+                        return
+                    }
                     if let truncated = activeScope.truncated(to: index) {
-                        presentation.spec.scopePath = truncated.logicalPath
+                        presentation.spec.pathScope = LauncherPathScope(path: truncated.logicalPath, mode: truncated.mode)
                     } else {
-                        presentation.spec.scopePath = nil
+                        presentation.spec.pathScope = nil
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -633,10 +652,23 @@ struct LauncherView: View {
                 }
                 .buttonStyle(.plain)
             }
-            Image(systemName: "chevron.forward")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
+            if isActionsMode {
+                Text("Actions")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color(uiColor: .tertiarySystemFill))
+                    )
+                    .accessibilityIdentifier("launcher-scope-actions-badge")
+            } else {
+                Image(systemName: "chevron.forward")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 5)
@@ -645,7 +677,11 @@ struct LauncherView: View {
                 .fill(Color(uiColor: .secondarySystemFill))
         )
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Scoped to \(activeScope.breadcrumbs.map(\.title).joined(separator: ", "))")
+        .accessibilityLabel(
+            isActionsMode
+                ? "Actions for \(activeScope.breadcrumbs.map(\.title).joined(separator: ", "))"
+                : "Scoped to \(activeScope.breadcrumbs.map(\.title).joined(separator: ", "))"
+        )
         .accessibilityIdentifier("launcher-scope-breadcrumbs")
     }
 
@@ -838,7 +874,7 @@ struct LauncherView: View {
 
             case .path:
                 let resolvedPath = CanonicalLogicalPath.resolvedPromptPath(
-                    scopePath: presentation.spec.scopePath,
+                    scopePath: comp.contextLogicalPath.map { CanonicalLogicalPath($0) } ?? presentation.spec.pathScope?.path,
                     input: query
                 )
                 let displayTarget = resolvedPath?.rawValue ?? "/"
@@ -1061,7 +1097,7 @@ struct LauncherView: View {
                 return
             case .path:
                 let resolved = CanonicalLogicalPath.resolvedPromptPath(
-                    scopePath: presentation.spec.scopePath,
+                    scopePath: comp.contextLogicalPath.map { CanonicalLogicalPath($0) } ?? presentation.spec.pathScope?.path,
                     input: query
                 )?.rawValue ?? query.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !resolved.isEmpty else { return }
@@ -1170,6 +1206,12 @@ struct LauncherView: View {
                             modifiers: liveMods,
                             modifierMap: navModifierMap
                         )
+                        let tabHintLabel = LauncherRanker.tabHintLabel(
+                            for: item,
+                            currentScope: currentScope,
+                            visibleParentScopes: cachedVisibleParentScopes,
+                            pathCatalog: store.pathCatalog
+                        )
                         LauncherRowView(
                             item: item,
                             icon: resolvedIcon(for: item),
@@ -1177,6 +1219,7 @@ struct LauncherView: View {
                             breadcrumbs: resolvedBreadcrumbs(from: relativeCrumbs),
                             isScoped: isScoped,
                             showsKeyboardHints: showsKeyboardHints,
+                            tabHintLabel: tabHintLabel,
                             feedforwardSuffix: feedforward,
                             shortcutText: showsKeyboardHints ? item.target.flatMap { keymap.displayString(for: $0) } : nil,
                             shortcutAccessibilityLabel: showsKeyboardHints ? item.target.flatMap { keymap.binding(for: $0)?.accessibilityLabel } : nil,
@@ -1230,34 +1273,42 @@ struct LauncherView: View {
     @ViewBuilder
     private func emptyStateView(for tab: LauncherTab) -> some View {
         if invalidURLMessage == nil {
-            switch tab {
-            case .pinned:
-                let descriptionText: String = {
-                    if showsKeyboardHints {
-                        if let pinHint = keymap.displayString(forCommandID: CommandID.launcherTogglePin) {
-                            return "Press \(pinHint) on any note, command, or action to pin it here."
-                        }
-                        return "Click the pin button on any note, command, or action to pin it here."
-                    }
-                    return "Tap the pin button on any note, command, or action to pin it here."
-                }()
+            if activeScope?.mode == .actions {
                 ContentUnavailableView(
-                    query.isEmpty ? "No Pinned Items" : "No Matching Pinned Items",
-                    systemImage: "pin",
-                    description: Text(descriptionText)
-                )
-            case .commands:
-                ContentUnavailableView(
-                    "No Matching Commands",
-                    systemImage: "command",
+                    "No Matching Actions",
+                    systemImage: "bolt",
                     description: Text("Try a different search term.")
                 )
-            case .recent, .paths:
-                ContentUnavailableView(
-                    "No Results",
-                    systemImage: "doc.text",
-                    description: Text(showsKeyboardHints ? "Type a name and press Return to create a note." : "Type a name to create a note.")
-                )
+            } else {
+                switch tab {
+                case .pinned:
+                    let descriptionText: String = {
+                        if showsKeyboardHints {
+                            if let pinHint = keymap.displayString(forCommandID: CommandID.launcherTogglePin) {
+                                return "Press \(pinHint) on any note, command, or action to pin it here."
+                            }
+                            return "Click the pin button on any note, command, or action to pin it here."
+                        }
+                        return "Tap the pin button on any note, command, or action to pin it here."
+                    }()
+                    ContentUnavailableView(
+                        query.isEmpty ? "No Pinned Items" : "No Matching Pinned Items",
+                        systemImage: "pin",
+                        description: Text(descriptionText)
+                    )
+                case .commands:
+                    ContentUnavailableView(
+                        "No Matching Commands",
+                        systemImage: "command",
+                        description: Text("Try a different search term.")
+                    )
+                case .recent, .paths:
+                    ContentUnavailableView(
+                        "No Results",
+                        systemImage: "doc.text",
+                        description: Text(showsKeyboardHints ? "Type a name and press Return to create a note." : "Type a name to create a note.")
+                    )
+                }
             }
         }
     }
@@ -1355,8 +1406,14 @@ struct LauncherView: View {
 
                 if horizontalSizeClass != .compact && recordingTarget == nil {
                     HStack(spacing: 10) {
-                        if let activeItem, !activeItem.isCommand, !activeItem.isCreate, activeItem.urlAction == nil {
-                            keyHint("Tab", label: "scope")
+                        if let activeItem,
+                           let tabHint = LauncherRanker.tabHintLabel(
+                               for: activeItem,
+                               currentScope: activeScope,
+                               visibleParentScopes: cachedVisibleParentScopes,
+                               pathCatalog: store.pathCatalog
+                           ) {
+                            keyHint("Tab", label: tabHint)
                         }
                         if let pinHint = keymap.displayString(forCommandID: CommandID.launcherTogglePin) {
                             keyHint(pinHint, label: "pin")
@@ -1521,11 +1578,17 @@ struct LauncherView: View {
     }
 
     private func selectTab(_ tab: LauncherTab) {
-        let nextScope = LauncherScope.resolvedScope(forSwitchingTo: tab, current: activeScope)
-        let nextScopePath = nextScope?.logicalPath
-        guard presentation.spec.tab != tab || presentation.spec.scopePath != nextScopePath else { return }
+        let current = activeScope
+        let hasDescendants = current.map { cachedVisibleParentScopes.contains($0.logicalPath) } ?? false
+        let nextScope = LauncherScope.resolvedScope(
+            forSwitchingTo: tab,
+            current: current,
+            hasVisibleDescendants: hasDescendants
+        )
+        let nextPathScope = nextScope.map { LauncherPathScope(path: $0.logicalPath, mode: $0.mode) }
+        guard presentation.spec.tab != tab || presentation.spec.pathScope != nextPathScope else { return }
         var next = presentation
-        next.spec.scopePath = nextScopePath
+        next.spec.pathScope = nextPathScope
         next.spec.tab = tab
         presentation = next
     }
@@ -1553,36 +1616,29 @@ struct LauncherView: View {
             return
         }
         guard let item = selectedItem else { return }
-        if item.isCommand {
-            // Pressing Tab on a parameterized plugin command enters inline composition directly.
-            let isParameterized: Bool = {
-                switch item.target {
-                case .command(let id):
-                    return store.pluginHost.launcherCommands().first(where: {
-                        $0.canonicalCommandID == id
-                    })?.command.parameters.isEmpty == false
-                case .parameterizedCommand:
-                    return true
-                default:
-                    return false
-                }
-            }()
-            if isParameterized {
-                activate(item)
-            }
-            return
-        }
-        if item.urlAction != nil { return }
-        if let nextScope = LauncherRanker.scopeForTab(
-            item: item,
-            entries: store.index.entries.filter { !$0.isArchived },
+        let isParameterized = item.target.map {
+            store.pluginHost.isParameterizedLauncherCommand($0)
+        } ?? false
+        switch LauncherRanker.tabTransition(
+            for: item,
+            currentScope: activeScope,
+            isParameterizedCommand: isParameterized,
+            visibleParentScopes: cachedVisibleParentScopes,
             pathCatalog: store.pathCatalog
         ) {
-            presentation.spec.scopePath = nextScope.logicalPath
+        case .composeCommand:
+            activate(item)
+        case .enterSubtree(let logicalPath):
+            presentation.spec.pathScope = LauncherPathScope(path: logicalPath, mode: .subtree)
             presentation.spec.query = ""
-            return
+        case .lockTargetActions(let logicalPath):
+            presentation.spec.pathScope = LauncherPathScope(path: logicalPath, mode: .actions)
+            presentation.spec.query = ""
+        case .fillQuery(let title):
+            presentation.spec.query = title
+        case .none:
+            break
         }
-        presentation.spec.query = item.displayTitle
     }
 
     private func popScopeLevel() {
@@ -1623,10 +1679,12 @@ struct LauncherView: View {
         guard let current = activeScope else {
             return
         }
-        if let popped = current.popped() {
-            presentation.spec.scopePath = popped.logicalPath
+        if let popped = current.popped(
+            hasVisibleDescendants: cachedVisibleParentScopes.contains(current.logicalPath)
+        ) {
+            presentation.spec.pathScope = LauncherPathScope(path: popped.logicalPath, mode: popped.mode)
         } else {
-            presentation.spec.scopePath = nil
+            presentation.spec.pathScope = nil
         }
     }
 
@@ -1650,11 +1708,12 @@ struct LauncherView: View {
         }
         refreshRankingIfInputChanged()
         guard let input = rankedInput else { return }
-        if let item = selectedItem, item.urlAction != nil || !input.canCreateNote || selectedTab == .commands {
+        let isActionsMode = activeScope?.mode == .actions
+        if let item = selectedItem, item.urlAction != nil || !input.canCreateNote || selectedTab == .commands || isActionsMode {
             activate(item)
             return
         }
-        guard input.canCreateNote, selectedTab != .commands else { return }
+        guard input.canCreateNote, selectedTab != .commands, !isActionsMode else { return }
         let rawInput: String = {
             let trimmed = input.query
             guard !trimmed.isEmpty else { return "" }
@@ -1975,6 +2034,7 @@ private struct LauncherRowView: View {
     let breadcrumbs: [LauncherResolvedBreadcrumb]
     let isScoped: Bool
     let showsKeyboardHints: Bool
+    let tabHintLabel: String?
     let feedforwardSuffix: String?
     let shortcutText: String?
     let shortcutAccessibilityLabel: String?
@@ -2166,8 +2226,8 @@ private struct LauncherRowView: View {
                         .fixedSize()
                 }
                 breadcrumbRowView
-                if item.isFolder && showsKeyboardHints {
-                    Text("· Tab to enter")
+                if item.isFolder, showsKeyboardHints, let tabHintLabel {
+                    Text("· Tab for \(tabHintLabel)")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
