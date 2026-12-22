@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -5,8 +6,7 @@ import UIKit
 struct MarkdownBlockRenderContext {
     let appearance: AppearanceSettings
     let accentColor: Color
-    let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
-    let resolveEntryIconImage: (WorkspaceEntrySummary) -> UIImage?
+    let resolveLinkPresentation: (String) -> PluginLinkPresentation?
     let onOpenLink: (String) -> Void
 }
 
@@ -743,38 +743,22 @@ struct MarkdownCardsGridView: View {
     }
 
     private func resolveCard(_ item: CardsBlockItem, index: Int) -> ResolvedMarkdownCard {
-        let entry = context.resolveLinkedEntry(item.target)
-        let title: String
-        if item.usesWikilink {
-            title = item.alias ?? entry?.title ?? WorkspacePath.displayName(for: item.target)
-        } else {
-            title = item.label.isEmpty
-                ? (entry?.title ?? WorkspacePath.displayName(for: item.target))
-                : item.label
-        }
-
-        let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
-        let subtitle = item.explicitSubtitle ?? descriptions.short ?? descriptions.long
-
-        let iconImage = entry.flatMap(context.resolveEntryIconImage)
-        let emojiIcon: String? = {
-            guard iconImage == nil,
-                  let icon = entry?.icon,
-                  !icon.isEmpty,
-                  WorkspacePath.attachmentKind(for: icon) != .image else {
-                return nil
-            }
-            return icon
-        }()
-
+        let presentation = context.resolveLinkPresentation(item.target)
+        let title = LinkPresentationTitle.resolve(
+            presentation: presentation,
+            usesWikilink: item.usesWikilink,
+            alias: item.alias,
+            label: item.label,
+            target: item.target
+        )
+        let subtitle = item.explicitSubtitle ?? presentation?.subtitle
         let isExternal = WorkspacePath.isExternalURL(item.target)
 
         return ResolvedMarkdownCard(
             target: item.target,
             title: title,
             subtitle: subtitle,
-            emojiIcon: emojiIcon,
-            iconImage: iconImage,
+            icon: presentation?.icon,
             isExternal: isExternal,
             accentColor: spec.color(at: index)
         )
@@ -785,8 +769,7 @@ private struct ResolvedMarkdownCard {
     let target: String
     let title: String
     let subtitle: String?
-    let emojiIcon: String?
-    let iconImage: UIImage?
+    let icon: PluginNoteIcon?
     let isExternal: Bool
     let accentColor: CardColorSpec?
 }
@@ -813,16 +796,9 @@ private struct MarkdownLinkCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if let iconImage = card.iconImage {
-                    Image(uiImage: iconImage)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 22, height: 22)
-                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        .accessibilityHidden(true)
-                } else if let emojiIcon = card.emojiIcon {
-                    Text(emojiIcon)
-                        .font(.body)
+                if let icon = card.icon {
+                    icon.swiftUIIconView(size: 22, cornerRadius: 5)
+                        .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
                 }
 
@@ -875,6 +851,13 @@ private struct MarkdownLinkCard: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(borderStroke, lineWidth: card.accentColor == nil ? 0.5 : 1)
         )
+        #if targetEnvironment(macCatalyst)
+        .onHover { hovering in
+            MacLinkHoverCursor.set(hovering ? .pointingHand : .arrow)
+        }
+        #else
+        .hoverEffect()
+        #endif
     }
 }
 

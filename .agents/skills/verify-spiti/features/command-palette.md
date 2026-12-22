@@ -4,10 +4,10 @@ The unified Launcher (`⌘P` on Mac Catalyst and iPadOS, plus the sidebar launch
 
 ## Sub-features
 
-- `command-registry-and-keymap`: `CommandTarget` (`command`, `path`, `scopedCommand`, `quickAction`, `launcherPreset`) backed by `KeymapStore` (`spiti.keymap.v2`), `WorkspaceCommandRouter` (active-scene-first dispatch with `AppCommandHandler` fallback), and dynamic `CommandMenu("Shortcuts")`.
+- `command-registry-and-keymap`: `CommandTarget` (`command`, `parameterizedCommand`, `path`, `scopedCommand`, `quickAction`, `launcherPreset`) backed by `KeymapStore` (`spiti.keymap.v2`), `WorkspaceCommandRouter` (active-scene-first dispatch with `AppCommandHandler` fallback), and dynamic `CommandMenu("Shortcuts")`.
 - `inline-hotkey-recording`: Highlight any bindable item in `LauncherView` and press `⌘⇧K` (or right-click → `Assign Hotkey…`) to mount the inline `HotkeyCaptureView` (`Esc` cancels without dismissing and restores `UITextField` focus, `⌫` clears, conflicts prompt `Replace` / `Cancel`).
 - `launcher-meta-commands`: Run `"Save Current Launcher View as Command…"` to save `{tab, scopePath, query}` as a `LauncherPreset` (cursor at `.end`), re-runnable or bindable to a hotkey to open or mutate an already-open Launcher in-place, with inline `Rename Command…` and `Delete Command` context-menu actions.
-- `plugin-command-prompts`: `PluginCommandOutcome.promptLauncher(PluginLauncherPrompt)` opens/mutates the Launcher with `scopePath`, `query`, `.selectAll`, and a locked `LauncherCommandPrompt` row so `Return` executes the plugin command with the typed path instead of `"Create note"`.
+- `composable-parameterized-commands`: Plugins declare ordered `PluginCommandParameter` slots (`.entity`, `.path`, `.text`) plus async `completeLauncherArgument` and `dynamicParameters` on `SpitiUIPlugin`. Selecting a parameterized command (e.g. `Mosaico: Send {action} to {agent}`) enters inline pill composition (`LauncherCommandComposition`) with `Tab`/`Enter` completion, `Backspace` rollback, inline trailing `.text` prompts (e.g. `{ask:...}`), and first-class partial application (`⌥P` pin / `⇧⌘K` hotkey freezes bound arguments while resolving active note path & selection dynamically at invocation time).
 - `omnibar-hotkey-lifecycle`: Deleting, archiving, or moving notes/folders/views/layouts automatically releases or re-keys path/layout shortcuts in `KeymapStore`; `"Reset All Hotkeys"` is available as a confirmed omnibar command, and Mac Navigation Modifiers live in **Settings → Editor**.
 - **URL actions**. Paste an absolute URL to see its available destinations and Copy Link. Return sends HTTP(S) addresses to the built-in browser, claimed links to their plugin panes, and other supported URLs to the system. On Mac, two TTS29 tabs can stay pinned to different items.
 
@@ -48,4 +48,4 @@ Preconditions: `.agents/skills/verify-spiti/scripts/verify-spiti.sh doctor` exit
 
 - `LauncherReservedKeys(isMac:)` is the single declarative source of keys reserved inside the Launcher (`Return`, `Esc`, `Tab`, arrows, `⌃N`/`⌃P`, etc.) so `KeyCommandTextField`, `KeymapStore.conflict`, and `KeymapStore.activeBinding` stay aligned.
 - While `KeymapStore.shared.isRecording` is `true`, `FloatingPaletteOverlay` suspends `.cancelAction` and `.onKeyPress(.escape)` so `Esc` cancels recording cleanly instead of dismissing the Launcher.
-- On compact iPhone, Launcher presents as a `.sheet` and defers modal commands (and preserves pending `.promptLauncher` re-open mutations) until the sheet finishes dismissing so SwiftUI does not drop the second presentation.
+- On compact iPhone, Launcher presents as a `.sheet` and defers modal commands until the sheet finishes dismissing so SwiftUI does not drop the second presentation.

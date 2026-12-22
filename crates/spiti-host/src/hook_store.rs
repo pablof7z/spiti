@@ -687,7 +687,7 @@ fn write_json_atomic(path: &Path, value: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::HookEvent;
+    use crate::config::{HookAction, HookEvent};
     use anyhow::anyhow;
     use tempfile::TempDir;
 
@@ -710,7 +710,7 @@ mod tests {
             timeout_secs: 30,
             include_body: false,
             include_diff: false,
-            command: vec!["/bin/echo".to_owned(), "hello world".to_owned()],
+            action: HookAction::Command(vec!["/bin/echo".to_owned(), "hello world".to_owned()]),
         }
     }
 
@@ -779,7 +779,7 @@ mod tests {
 
         // Edit companion rule -> stays in hooks.json, spaces in arg preserved
         let mut edited_comp = out.status.hooks[1].config.clone();
-        edited_comp.command = vec!["/bin/echo".into(), "two words here".into()];
+        edited_comp.action = HookAction::Command(vec!["/bin/echo".into(), "two words here".into()]);
         let out2 = store
             .save_hook(
                 &out.status.active_revision,

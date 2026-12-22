@@ -51,6 +51,37 @@ enum HookTestOrigin: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
+struct HookPluginActionModel: Codable, Equatable, Hashable {
+    var pluginId: String
+    var actionId: String
+    var arguments: [String: String]
+
+    enum CodingKeys: String, CodingKey {
+        case pluginId = "plugin_id"
+        case actionId = "action_id"
+        case arguments
+    }
+
+    init(pluginId: String = "", actionId: String = "", arguments: [String: String] = [:]) {
+        self.pluginId = pluginId
+        self.actionId = actionId
+        self.arguments = arguments
+    }
+}
+
+enum HookExecutionModeKind: String, CaseIterable, Identifiable {
+    case shell = "shell"
+    case pluginAction = "plugin_action"
+
+    var id: String { rawValue }
+    var displayName: String {
+        switch self {
+        case .shell: return "Shell Command"
+        case .pluginAction: return "Plugin Action"
+        }
+    }
+}
+
 struct HookConfigModel: Codable, Equatable, Identifiable {
     var id: String
     var enabled: Bool
@@ -68,8 +99,13 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
     var debounceSecs: UInt64
     var timeoutSecs: UInt64
     var command: [String]
+    var pluginAction: HookPluginActionModel?
     var includeBody: Bool
     var includeDiff: Bool
+
+    var executionMode: HookExecutionModeKind {
+        pluginAction != nil ? .pluginAction : .shell
+    }
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -88,6 +124,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         case debounceSecs = "debounce_secs"
         case timeoutSecs = "timeout_secs"
         case command
+        case pluginAction = "plugin_action"
         case includeBody = "include_body"
         case includeDiff = "include_diff"
     }
@@ -109,6 +146,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         debounceSecs: UInt64 = 5,
         timeoutSecs: UInt64 = 30,
         command: [String] = [""],
+        pluginAction: HookPluginActionModel? = nil,
         includeBody: Bool = false,
         includeDiff: Bool = false
     ) {
@@ -128,6 +166,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         self.debounceSecs = debounceSecs
         self.timeoutSecs = timeoutSecs
         self.command = command
+        self.pluginAction = pluginAction
         self.includeBody = includeBody
         self.includeDiff = includeDiff
     }
@@ -156,6 +195,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         debounceSecs = try c.decodeIfPresent(UInt64.self, forKey: .debounceSecs) ?? 5
         timeoutSecs = try c.decodeIfPresent(UInt64.self, forKey: .timeoutSecs) ?? 30
         command = try c.decodeIfPresent([String].self, forKey: .command) ?? []
+        pluginAction = try c.decodeIfPresent(HookPluginActionModel.self, forKey: .pluginAction)
         includeBody = try c.decodeIfPresent(Bool.self, forKey: .includeBody) ?? false
         includeDiff = try c.decodeIfPresent(Bool.self, forKey: .includeDiff) ?? false
     }
@@ -198,7 +238,11 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         try c.encode(ignoreAgentEdits, forKey: .ignoreAgentEdits)
         try c.encode(debounceSecs, forKey: .debounceSecs)
         try c.encode(timeoutSecs, forKey: .timeoutSecs)
-        try c.encode(command, forKey: .command)
+        if let pluginAction {
+            try c.encode(pluginAction, forKey: .pluginAction)
+        } else {
+            try c.encode(command, forKey: .command)
+        }
         try c.encode(includeBody, forKey: .includeBody)
         try c.encode(includeDiff, forKey: .includeDiff)
     }

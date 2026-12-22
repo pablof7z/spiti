@@ -531,7 +531,8 @@ struct SegmentedInlineViewSection: View {
                     storeID: ObjectIdentifier(store),
                     sourcePath: item.pagePath,
                     linkMetadataTick: store.linkMetadataTick,
-                    resolveLinkedEntry: { store.linkedNoteSummary($0, from: item.pagePath) },
+                    linkPresentationRevision: store.pluginHost.linkPresentationInvalidator.revision,
+                    resolveLinkPresentation: { store.linkPresentation(for: $0, from: item.pagePath) },
                     onOpenLink: { openInlineLink($0, from: item.pagePath) },
                     onTapNonLink: { openTodoRow(row) }
                 )

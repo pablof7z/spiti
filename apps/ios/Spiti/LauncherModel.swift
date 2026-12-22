@@ -1314,7 +1314,7 @@ enum LauncherRanker {
                 isHidden: folderHidden
             )
 
-        case .command, .scopedCommand, .quickAction, .template, .launcherPreset:
+        case .command, .parameterizedCommand, .scopedCommand, .quickAction, .template, .launcherPreset:
             guard let descriptor = commandLookup[target] else { return nil }
             return LauncherItem(
                 kind: .command(descriptor: descriptor, typedTitle: nil),

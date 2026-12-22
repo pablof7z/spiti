@@ -237,6 +237,7 @@ struct MacHookRuleEditorView: View {
     @State private var draft: HookConfigModel
     @State private var pathsText: String
     @State private var frontmatterText: String
+    @State private var newPluginArgKey: String = ""
     @State private var testPath: String = ""
     @State private var testGroup: String
     @State private var testEvent: HookEventKind = .noteSaved
@@ -355,63 +356,161 @@ struct MacHookRuleEditorView: View {
                 }
             }
 
-            Section("Command & Arguments") {
-                TextField(
-                    "Executable",
-                    text: Binding(
-                        get: { draft.command.first ?? "" },
-                        set: { newExec in
-                            if draft.command.isEmpty {
-                                draft.command = [newExec]
-                            } else {
-                                draft.command[0] = newExec
+            Section("Action") {
+                Picker(
+                    "Run",
+                    selection: Binding(
+                        get: { draft.executionMode },
+                        set: { mode in
+                            switch mode {
+                            case .shell:
+                                draft.pluginAction = nil
+                                if draft.command.isEmpty { draft.command = [""] }
+                            case .pluginAction:
+                                if draft.pluginAction == nil {
+                                    draft.pluginAction = HookPluginActionModel(
+                                        pluginId: "",
+                                        actionId: "",
+                                        arguments: [:]
+                                    )
+                                }
                             }
                         }
                     )
-                )
-                .font(.body.monospaced())
-                .accessibilityIdentifier("hook-editor-executable-field")
+                ) {
+                    ForEach(HookExecutionModeKind.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("hook-editor-execution-mode-picker")
 
-                ForEach(Array(draft.command.dropFirst().enumerated()), id: \.offset) { idx, _ in
-                    HStack {
-                        TextField(
-                            "Argument \(idx + 1)",
-                            text: Binding(
-                                get: {
-                                    let target = idx + 1
-                                    return target < draft.command.count ? draft.command[target] : ""
-                                },
-                                set: { newVal in
-                                    let target = idx + 1
-                                    if target < draft.command.count {
-                                        draft.command[target] = newVal
-                                    }
-                                }
-                            )
+                if draft.pluginAction != nil {
+                    TextField(
+                        "Plugin ID",
+                        text: Binding(
+                            get: { draft.pluginAction?.pluginId ?? "" },
+                            set: { draft.pluginAction?.pluginId = $0 }
                         )
-                        .font(.body.monospaced())
-                        .accessibilityIdentifier("hook-editor-arg-\(idx)")
+                    )
+                    .font(.body.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("hook-editor-plugin-id-field")
 
-                        Button(role: .destructive) {
-                            let target = idx + 1
-                            if target < draft.command.count {
-                                draft.command.remove(at: target)
+                    TextField(
+                        "Action ID",
+                        text: Binding(
+                            get: { draft.pluginAction?.actionId ?? "" },
+                            set: { draft.pluginAction?.actionId = $0 }
+                        )
+                    )
+                    .font(.body.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("hook-editor-plugin-action-id-field")
+
+                    let sortedKeys = (draft.pluginAction?.arguments.keys.sorted()) ?? []
+                    ForEach(sortedKeys, id: \.self) { key in
+                        HStack {
+                            Text(key)
+                                .font(.footnote.monospaced())
+                                .foregroundStyle(.secondary)
+                            TextField(
+                                "Value",
+                                text: Binding(
+                                    get: { draft.pluginAction?.arguments[key] ?? "" },
+                                    set: { draft.pluginAction?.arguments[key] = $0 }
+                                )
+                            )
+                            .font(.body.monospaced())
+                            .accessibilityIdentifier("hook-editor-plugin-arg-\(key)")
+
+                            Button(role: .destructive) {
+                                draft.pluginAction?.arguments.removeValue(forKey: key)
+                            } label: {
+                                Label("Remove \(key)", systemImage: "minus.circle")
+                                    .labelStyle(.iconOnly)
                             }
-                        } label: {
-                            Image(systemName: "minus.circle")
+                            .buttonStyle(.borderless)
                         }
-                        .buttonStyle(.borderless)
                     }
-                }
 
-                Button("Add Argument") {
-                    if draft.command.isEmpty {
-                        draft.command = ["", ""]
-                    } else {
-                        draft.command.append("")
+                    HStack(spacing: 8) {
+                        TextField("New argument key", text: $newPluginArgKey)
+                            .font(.body.monospaced())
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("hook-editor-plugin-new-arg-key")
+
+                        Button("Add") {
+                            let key = newPluginArgKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !key.isEmpty else { return }
+                            draft.pluginAction?.arguments[key] = draft.pluginAction?.arguments[key] ?? ""
+                            newPluginArgKey = ""
+                        }
+                        .disabled(newPluginArgKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("hook-editor-plugin-add-arg-button")
                     }
+                } else {
+                    TextField(
+                        "Executable",
+                        text: Binding(
+                            get: { draft.command.first ?? "" },
+                            set: { newExec in
+                                if draft.command.isEmpty {
+                                    draft.command = [newExec]
+                                } else {
+                                    draft.command[0] = newExec
+                                }
+                            }
+                        )
+                    )
+                    .font(.body.monospaced())
+                    .accessibilityIdentifier("hook-editor-executable-field")
+
+                    ForEach(Array(draft.command.dropFirst().enumerated()), id: \.offset) { idx, _ in
+                        HStack {
+                            TextField(
+                                "Argument \(idx + 1)",
+                                text: Binding(
+                                    get: {
+                                        let target = idx + 1
+                                        return target < draft.command.count ? draft.command[target] : ""
+                                    },
+                                    set: { newVal in
+                                        let target = idx + 1
+                                        if target < draft.command.count {
+                                            draft.command[target] = newVal
+                                        }
+                                    }
+                                )
+                            )
+                            .font(.body.monospaced())
+                            .accessibilityIdentifier("hook-editor-arg-\(idx)")
+
+                            Button(role: .destructive) {
+                                let target = idx + 1
+                                if target < draft.command.count {
+                                    draft.command.remove(at: target)
+                                }
+                            } label: {
+                                Label("Remove Argument", systemImage: "minus.circle")
+                                    .labelStyle(.iconOnly)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+
+                    Button("Add Argument") {
+                        if draft.command.isEmpty {
+                            draft.command = ["", ""]
+                        } else {
+                            draft.command.append("")
+                        }
+                    }
+                    .accessibilityIdentifier("hook-editor-add-arg-button")
                 }
-                .accessibilityIdentifier("hook-editor-add-arg-button")
             }
 
             Section("Timing & Origins") {

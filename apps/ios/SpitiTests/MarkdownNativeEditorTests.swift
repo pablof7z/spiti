@@ -1714,7 +1714,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
                 accentUIColor: .systemBlue,
                 requestFocusToken: 0,
                 workspaceRevisionTick: 0,
-                resolveLinkedEntry: { _ in nil },
+                resolveLinkPresentation: { _ in nil },
                 onFocusChanged: { _ in },
                 onActiveStateChanged: onActiveStateChanged,
                 onOpenLink: { _ in },

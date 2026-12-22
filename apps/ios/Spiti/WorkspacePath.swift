@@ -363,7 +363,7 @@ enum WorkspacePath {
     }
 
     static func isExternalURL(_ target: String) -> Bool {
-        target.contains(":") && workspaceLinkHasUriScheme(target: target)
+        target.contains(":") && isExternalUrl(target: target)
     }
 
     /// Returns an absolute HTTP(S) URL for a browser pane.

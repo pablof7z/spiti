@@ -76,6 +76,36 @@ pub(crate) fn parse_group_mounts(
     mounts_by_id
 }
 
+/// Parses synced per-plugin JSON settings objects (`plugins.settings.<plugin_id>`)
+/// from all synced `.settings.json` entries in a group.
+pub fn parse_group_plugin_settings(
+    settings_by_scope: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut settings_by_plugin = BTreeMap::new();
+    for (scope, raw_json) in settings_by_scope {
+        if !(scope.is_empty() || scope == "/") {
+            continue;
+        }
+        let Ok(Value::Object(root)) = serde_json::from_str::<Value>(raw_json) else {
+            continue;
+        };
+        let Some(Value::Object(plugins_obj)) = root.get("plugins") else {
+            continue;
+        };
+        if let Some(Value::Object(settings_map)) = plugins_obj.get("settings") {
+            for (plugin_id, val) in settings_map {
+                if validate_plugin_id(plugin_id).is_ok()
+                    && val.is_object()
+                    && let Ok(serialized) = serde_json::to_string(val)
+                {
+                    settings_by_plugin.insert(plugin_id.clone(), serialized);
+                }
+            }
+        }
+    }
+    settings_by_plugin
+}
+
 /// Reads synced plugin mounts from a `SettingsCatalog` snapshot map.
 pub fn parse_group_mounts_from_map(
     settings_by_scope: &HashMap<String, String>,
@@ -219,6 +249,46 @@ fn extract_options_json(obj: &Map<String, Value>) -> Result<String, PluginError>
     }
 }
 
+/// Returns updated root `.settings.json` with `plugins.settings.<plugin_id>` set to `settings_json`
+/// (or removed when `settings_json` is empty).
+pub fn set_plugin_settings_in_root_json(
+    existing_root_json: Option<&str>,
+    plugin_id: &str,
+    settings_json: &str,
+) -> Result<String, PluginError> {
+    validate_plugin_id(plugin_id)?;
+    let mut root = parse_root_object(existing_root_json)?;
+    let plugins_obj = ensure_plugins_object(&mut root);
+    let mut settings_map = plugins_obj
+        .get("settings")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+
+    let trimmed = settings_json.trim();
+    if trimmed.is_empty() {
+        settings_map.remove(plugin_id);
+    } else {
+        let parsed: Value = serde_json::from_str(trimmed).map_err(|e| {
+            PluginError::InvalidConfig(format!("invalid plugin settings JSON: {e}"))
+        })?;
+        if !parsed.is_object() {
+            return Err(PluginError::InvalidConfig(
+                "plugin settings must be a JSON object".to_string(),
+            ));
+        }
+        settings_map.insert(plugin_id.to_string(), parsed);
+    }
+
+    if settings_map.is_empty() {
+        plugins_obj.remove("settings");
+    } else {
+        plugins_obj.insert("settings".to_string(), Value::Object(settings_map));
+    }
+
+    serde_json::to_string_pretty(&Value::Object(root))
+        .map_err(|e| PluginError::InvalidConfig(e.to_string()))
+}
 /// Returns updated root `.settings.json` with `binding` inserted or updated by `id`.
 pub fn upsert_mount_in_root_json(
     existing_root_json: Option<&str>,

@@ -1,4 +1,6 @@
 #if targetEnvironment(macCatalyst)
+import SwiftUI
+import UIKit
 import XCTest
 @testable import Spiti
 
@@ -168,6 +170,67 @@ final class MacHooksSettingsTests: XCTestCase {
 
         XCTAssertEqual(vm.lastTestResult?.matched, false)
         XCTAssertEqual(vm.lastTestResult?.reason, "hook loopback edit ignored")
+    }
+
+    func testHookConfigPluginActionRoundTripAndNativeControls() throws {
+        let pluginHook = HookConfigModel(
+            id: "research-inbox-expand",
+            group: "personal",
+            events: [.noteCreated],
+            paths: ["/things-to-research/**"],
+            command: [],
+            pluginAction: HookPluginActionModel(
+                pluginId: "mosaico",
+                actionId: "send-action",
+                arguments: ["action": "expand", "agent": "pi-dev"]
+            )
+        )
+        let encoded = try JSONEncoder().encode(pluginHook)
+        let rawObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertNil(rawObj["command"], "Plugin-action hooks must not serialize a competing shell command key")
+        XCTAssertNotNil(rawObj["plugin_action"])
+
+        let decoded = try JSONDecoder().decode(HookConfigModel.self, from: encoded)
+        XCTAssertEqual(decoded.executionMode, .pluginAction)
+        XCTAssertEqual(decoded.pluginAction?.pluginId, "mosaico")
+        XCTAssertEqual(decoded.pluginAction?.actionId, "send-action")
+        XCTAssertEqual(decoded.pluginAction?.arguments["action"], "expand")
+        XCTAssertEqual(decoded.pluginAction?.arguments["agent"], "pi-dev")
+
+        let vm = MacHooksSettingsViewModel(
+            transport: StubHooksTransport { _ in
+                try JSONSerialization.data(withJSONObject: self.sampleStatusJSON())
+            }
+        )
+        let item = ManagedHookRecord(
+            config: pluginHook,
+            source: .hooksJson,
+            effectiveEnabled: true,
+            lastRun: nil,
+            lastError: nil
+        )
+        let editor = NavigationStack {
+            MacHookRuleEditorView(
+                viewModel: vm,
+                item: item,
+                globalEnabled: true,
+                defaultGroup: "personal"
+            )
+        }
+        let host = UIHostingController(rootView: editor)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 1800))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func contains(_ view: UIView, where predicate: (UIView) -> Bool) -> Bool {
+            if predicate(view) { return true }
+            return view.subviews.contains { contains($0, where: predicate) }
+        }
+        XCTAssertTrue(contains(host.view) { $0 is UISegmentedControl }, "Hook editor must mount native UISegmentedControl for Run mode")
+        XCTAssertTrue(contains(host.view) { $0 is UITextField }, "Hook editor must mount native UITextField for plugin action arguments")
+        window.isHidden = true
     }
 }
 #endif

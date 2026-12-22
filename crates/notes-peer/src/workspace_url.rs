@@ -2,12 +2,6 @@
 
 use crate::property_schema::MEMBER_REFERENCE_SCHEME;
 
-/// Recognizes the scheme of an absolute URI without deciding whether it can be opened.
-#[uniffi::export]
-pub fn workspace_link_has_uri_scheme(target: String) -> bool {
-    has_uri_scheme(target.trim())
-}
-
 /// These established schemes take precedence over a host-and-port interpretation.
 #[uniffi::export]
 pub fn workspace_link_has_reserved_uri_scheme(target: String) -> bool {
@@ -62,11 +56,7 @@ fn is_document_local_scheme(scheme: &str) -> bool {
     )
 }
 
-pub(crate) fn has_uri_scheme(target: &str) -> bool {
-    uri_scheme(target).is_some()
-}
-
-fn uri_scheme(target: &str) -> Option<&str> {
+pub(crate) fn uri_scheme(target: &str) -> Option<&str> {
     let (scheme, _) = target.split_once(':')?;
     let mut bytes = scheme.bytes();
     (bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())

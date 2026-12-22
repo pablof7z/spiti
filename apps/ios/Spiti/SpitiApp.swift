@@ -1593,54 +1593,31 @@ private struct SpitiRoot: View {
         }
         closeSettings()
         let currentGroupID = sync.store.groupID
-        let currentGroupSlug = sync.store.groupName.map(SpitiNoteDeepLink.slugifyGroupName)
-        if let targetGroupID = deepLink.groupID {
-            if targetGroupID != currentGroupID {
-                guard let entry = joinedGroups.first(where: { $0.groupID == targetGroupID }) else {
-                    alertState = RootAlert(
-                        title: "Workspace Not Linked",
-                        message: "That household isn’t linked on this device."
-                    )
-                    return
-                }
-                pendingDeepLink = deepLink
-                Task {
-                    do {
-                        try await switchGroup(entry)
-                    } catch {
-                        pendingDeepLink = nil
-                        alertState = RootAlert(title: "Couldn’t Open Note", message: error.localizedDescription)
-                    }
-                }
+        if !deepLink.matches(
+            groupID: currentGroupID,
+            groupName: sync.store.groupName,
+            matchesLocalWhenUnspecified: true
+        ) {
+            guard let entry = joinedGroups.first(where: {
+                deepLink.matches(groupID: $0.groupID, groupName: $0.name, matchesLocalWhenUnspecified: false)
+            }) else {
+                alertState = RootAlert(
+                    title: "Workspace Not Linked",
+                    message: "That household isn’t linked on this device."
+                )
                 return
             }
-        } else if let targetGroupName = deepLink.groupName {
-            let targetSlug = SpitiNoteDeepLink.slugifyGroupName(targetGroupName)
-            let matchesCurrent = currentGroupSlug == targetSlug
-                || (sync.store.groupName?.localizedCaseInsensitiveCompare(targetGroupName) == .orderedSame)
-            if !matchesCurrent {
-                guard let entry = joinedGroups.first(where: {
-                    $0.name.localizedCaseInsensitiveCompare(targetGroupName) == .orderedSame
-                        || (!targetSlug.isEmpty && SpitiNoteDeepLink.slugifyGroupName($0.name) == targetSlug)
-                }) else {
-                    alertState = RootAlert(
-                        title: "Workspace Not Linked",
-                        message: "That household isn’t linked on this device."
-                    )
-                    return
+            pendingDeepLink = deepLink
+            Task {
+                do {
+                    try await switchGroup(entry)
+                } catch {
+                    pendingDeepLink = nil
+                    alertState = RootAlert(title: "Couldn’t Open Note", message: error.localizedDescription)
                 }
-                pendingDeepLink = deepLink
-                Task {
-                    do {
-                        try await switchGroup(entry)
-                    } catch {
-                        pendingDeepLink = nil
-                        alertState = RootAlert(title: "Couldn’t Open Note", message: error.localizedDescription)
-                    }
-                }
-                return
             }
-        } else if currentGroupID != nil {
+            return
+        } else if deepLink.groupID == nil && deepLink.groupName == nil && currentGroupID != nil {
             alertState = RootAlert(
                 title: "Note Unavailable",
                 message: "That link points to a local workspace that isn’t currently open."
