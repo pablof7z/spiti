@@ -1112,6 +1112,23 @@ enum WorkspaceNavigator {
         #endif
         onOpenPage(path)
     }
+
+    static func openDispositionContextActions(
+        dispositions: [OpenDisposition],
+        surface: NavigationSurface = .note,
+        support: DispositionSupport = .allPaneTargets(),
+        handler: @escaping (OpenDisposition) -> Void
+    ) -> [UIMenuElement] {
+        dispositions.map { disposition in
+            let presentation = disposition.presentation(surface: surface, support: support)
+            return UIAction(
+                title: presentation.actionTitle,
+                image: UIImage(systemName: presentation.systemImage)
+            ) { _ in
+                handler(disposition)
+            }
+        }
+    }
 }
 
 #if targetEnvironment(macCatalyst)
@@ -1210,23 +1227,6 @@ extension WorkspaceNavigator {
             openExternalURL: openExternalURL,
             openInNewWindow: openInNewWindow
         )
-    }
-
-    static func openDispositionContextActions(
-        dispositions: [OpenDisposition],
-        surface: NavigationSurface = .note,
-        support: DispositionSupport = .allPaneTargets(),
-        handler: @escaping (OpenDisposition) -> Void
-    ) -> [UIMenuElement] {
-        dispositions.map { disposition in
-            let presentation = disposition.presentation(surface: surface, support: support)
-            return UIAction(
-                title: presentation.actionTitle,
-                image: UIImage(systemName: presentation.systemImage)
-            ) { _ in
-                handler(disposition)
-            }
-        }
     }
 
     static func workspaceNoteContextActions<Target>(
