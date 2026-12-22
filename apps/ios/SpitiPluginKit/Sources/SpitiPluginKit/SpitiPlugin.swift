@@ -1384,9 +1384,27 @@ public extension PluginPaneProviding {
     func onPanesClosed(_ paneIDs: [UUID]) {}
 }
 
-/// Opt-in capability for plugins that intercept custom URL schemes (for example,
-/// `tts29://<id>`) clicked inside notes or workspace views.
+/// A pane that can be presented for an absolute URL.
+public struct PluginURLPane: Equatable, Sendable {
+    public let descriptor: PluginPaneDescriptor
+    public let actionTitle: String
+    public let disposition: PluginOpenDisposition
+
+    public init(descriptor: PluginPaneDescriptor, actionTitle: String, disposition: PluginOpenDisposition) {
+        self.descriptor = descriptor
+        self.actionTitle = actionTitle
+        self.disposition = disposition
+    }
+}
+
+public enum PluginURLResolution: Equatable, Sendable {
+    case unhandled
+    case invalid
+    case pane(PluginURLPane)
+}
+
+/// Resolves URLs without opening a pane or performing I/O.
 @MainActor
 public protocol PluginURLHandling: SpitiUIPlugin {
-    func handleURL(_ url: URL, context: any PluginHostContext) -> Bool
+    func resolveURL(_ url: URL) -> PluginURLResolution
 }

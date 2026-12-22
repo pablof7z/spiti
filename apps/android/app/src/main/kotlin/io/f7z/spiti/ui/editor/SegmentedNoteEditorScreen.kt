@@ -1464,6 +1464,15 @@ fun PendingSubNoteEditorScreen(
     }
 }
 
+private fun openWorkspaceUri(target: String, openUri: (String) -> Unit) {
+    val url = target.trim()
+    if (!WorkspacePath.isExternalURL(url)) return
+    when (url.substringBefore(':').lowercase()) {
+        "about", "blob", "data", "file", "javascript" -> return
+    }
+    runCatching { openUri(url) }
+}
+
 @Composable
 fun MarkdownReadContent(
     markdown: String,
@@ -1513,7 +1522,7 @@ fun MarkdownReadContent(
                     onOpenLightbox = onOpenLightbox,
                     onOpenNote = onOpenNote,
                     onOpenTag = onOpenTag,
-                    onOpenExternalUrl = { url -> runCatching { uriHandler.openUri(url) } },
+                    onOpenExternalUrl = { url -> openWorkspaceUri(url, uriHandler::openUri) },
                     collaborators = collaborators,
                     onEditAt = onEditAt,
                     isArchivedNote = isArchivedNote,

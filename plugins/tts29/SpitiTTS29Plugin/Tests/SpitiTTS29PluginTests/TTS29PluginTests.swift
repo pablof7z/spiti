@@ -10,20 +10,7 @@ import UIKit
 
 @MainActor
 final class TTS29PluginTests: XCTestCase {
-    private final class StubNavigationHost: PluginNavigationHost {
-        var openedPanes: [(PluginPaneDescriptor, PluginOpenDisposition?)] = []
-        func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {}
-        func openURL(_ url: URL) {}
-        func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?) {
-            openedPanes.append((descriptor, disposition))
-        }
-    }
-
     private final class StubHostContext: PluginHostContext {
-        let navHost = StubNavigationHost()
-        var navigation: any PluginNavigationHost { navHost }
-        var openedPanes: [(PluginPaneDescriptor, PluginOpenDisposition?)] { navHost.openedPanes }
-
         func mountPoints(for pluginID: String) -> [PluginMountPoint] { [] }
         func noteProperties(for logicalPath: String) -> [String: String] { [:] }
         func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage {
@@ -41,32 +28,33 @@ final class TTS29PluginTests: XCTestCase {
         func openPath(_ logicalPath: String) {}
     }
 
-    func testHandleURLOpensPinnedItemTabAndIgnoresUnrelatedSchemes() throws {
+    func testResolveURLAddressesIndependentItemsAndLeavesAppRoutesToTheSystem() throws {
         let plugin = TTS29UIPlugin()
-        let context = StubHostContext()
+        let first = try XCTUnwrap(URL(string: "tts29://abc-123"))
+        let second = try XCTUnwrap(URL(string: "tts29://xyz-789"))
 
-        let itemURL = try XCTUnwrap(URL(string: "tts29://abc-123"))
-        XCTAssertTrue(plugin.handleURL(itemURL, context: context))
-        XCTAssertEqual(context.openedPanes.count, 1)
-        let (descriptor, disposition) = context.openedPanes[0]
-        XCTAssertEqual(descriptor.pluginID, TTS29UIPlugin.id)
-        XCTAssertEqual(descriptor.paneKind, TTS29UIPlugin.paneKind)
-        XCTAssertEqual(disposition, .newTab)
-        let payload = try XCTUnwrap(TTS29PanePayload.decode(from: descriptor.payloadJSON))
-        XCTAssertEqual(payload.itemID, "abc-123")
+        #if targetEnvironment(macCatalyst) && canImport(TTS29PlaybackUI) && canImport(TTS29PlayerBridge)
+        for (url, itemID) in [(first, "abc-123"), (second, "xyz-789")] {
+            guard case .pane(let pane) = plugin.resolveURL(url) else {
+                return XCTFail("Expected a pane for \(url)")
+            }
+            XCTAssertEqual(pane.descriptor.pluginID, TTS29UIPlugin.id)
+            XCTAssertEqual(pane.descriptor.paneKind, TTS29UIPlugin.paneKind)
+            XCTAssertEqual(pane.disposition, .newTab)
+            let payload = try XCTUnwrap(TTS29PanePayload.decode(from: pane.descriptor.payloadJSON))
+            XCTAssertEqual(payload.itemID, itemID)
+        }
+        let invalid = try XCTUnwrap(URL(string: "tts29://abc-123/unrecognized"))
+        XCTAssertEqual(plugin.resolveURL(invalid), .invalid)
+        #else
+        XCTAssertEqual(plugin.resolveURL(first), .unhandled)
+        XCTAssertEqual(plugin.resolveURL(second), .unhandled)
+        #endif
 
-        let secondURL = try XCTUnwrap(URL(string: "tts29://xyz-789"))
-        XCTAssertTrue(plugin.handleURL(secondURL, context: context))
-        XCTAssertEqual(context.openedPanes.count, 2)
-        let secondPayload = try XCTUnwrap(TTS29PanePayload.decode(from: context.openedPanes[1].0.payloadJSON))
-        XCTAssertEqual(secondPayload.itemID, "xyz-789")
-
-        // App-level routes and non-tts29 schemes are not intercepted as item tabs.
         let appRoute = try XCTUnwrap(URL(string: "tts29://app/open"))
-        XCTAssertFalse(plugin.handleURL(appRoute, context: context))
         let webURL = try XCTUnwrap(URL(string: "https://example.com"))
-        XCTAssertFalse(plugin.handleURL(webURL, context: context))
-        XCTAssertEqual(context.openedPanes.count, 2)
+        XCTAssertEqual(plugin.resolveURL(appRoute), .unhandled)
+        XCTAssertEqual(plugin.resolveURL(webURL), .unhandled)
     }
 
     func testDuplicateDescriptorPreservesPinnedItemID() throws {

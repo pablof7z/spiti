@@ -12,9 +12,7 @@ object WorkspacePath {
 
     fun logicalDirectoryPath(relativeDirectory: String): String = "/${relativeDirectory.trim('/')}"
 
-    private val externalSchemes: Set<String> = setOf(
-        "http", "https", "mailto", "tel", "sms", "household-member", "spiti", "tts29"
-    )
+    private val uriScheme = Regex("[A-Za-z][A-Za-z0-9+.-]*")
     private val illegalComponentChars: Set<Char> = setOf(
         '\\', '<', '>', ':', '"', '|', '?', '*'
     )
@@ -135,11 +133,8 @@ object WorkspacePath {
         (normalize(path) ?: path).trim('/').lowercase(Locale.ROOT)
 
     fun isExternalURL(target: String): Boolean {
-        val trimmed = target.trim()
-        val colon = trimmed.indexOf(':')
-        if (colon <= 0) return false
-        val scheme = trimmed.substring(0, colon).lowercase()
-        return scheme in externalSchemes
+        val scheme = target.trim().substringBefore(':', missingDelimiterValue = "")
+        return uriScheme.matches(scheme)
     }
 
     /** Existing paths in the shared logical namespace, including the two forms of a folder README. */

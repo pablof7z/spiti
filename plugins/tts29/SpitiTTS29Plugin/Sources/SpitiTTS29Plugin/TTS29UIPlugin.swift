@@ -66,28 +66,25 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
 
     // MARK: - PluginURLHandling
 
-    public func handleURL(_ url: URL, context: any PluginHostContext) -> Bool {
-        guard let itemID = Self.extractItemID(from: url) else { return false }
-        let payload = TTS29PanePayload(itemID: itemID)
+    public func resolveURL(_ url: URL) -> PluginURLResolution {
+        #if targetEnvironment(macCatalyst) && canImport(TTS29PlaybackUI) && canImport(TTS29PlayerBridge)
+        guard url.scheme?.lowercased() == ItemDeepLink.scheme else { return .unhandled }
+        guard let route = ItemDeepLink.route(from: url) else { return .invalid }
+        guard case .item(let itemID) = route else { return .unhandled }
         let descriptor = PluginPaneDescriptor(
             pluginID: pluginID,
             paneKind: Self.paneKind,
-            payloadJSON: payload.encodedJSON(),
+            payloadJSON: TTS29PanePayload(itemID: itemID).encodedJSON(),
             title: "TTS29",
             systemImage: "waveform"
         )
-        context.navigation.openPluginPane(descriptor, disposition: .newTab)
-        return true
-    }
-
-    static func extractItemID(from url: URL) -> String? {
-        #if canImport(TTS29PlaybackUI)
-        return ItemDeepLink.itemID(from: url)
+        return .pane(PluginURLPane(
+            descriptor: descriptor,
+            actionTitle: String(localized: "Open in TTS29 Tab"),
+            disposition: .newTab
+        ))
         #else
-        guard url.scheme?.lowercased() == "tts29" else { return nil }
-        let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !host.isEmpty, host.lowercased() != "app" else { return nil }
-        return host
+        return .unhandled
         #endif
     }
 

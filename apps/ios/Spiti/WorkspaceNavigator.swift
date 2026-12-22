@@ -187,7 +187,12 @@ enum DispositionSupport: Equatable, Hashable, Sendable {
     )
 
     static func webLink(surface: NavigationSurface) -> DispositionSupport {
-        let defaultDisp: OpenDisposition = surface == .webPane ? .currentPane : .externalApp
+        let defaultDisp: OpenDisposition
+        switch surface {
+        case .webPane: defaultDisp = .currentPane
+        case .launcher: defaultDisp = .newTab
+        default: defaultDisp = .externalApp
+        }
         return .navigable(
             default: defaultDisp,
             supported: [.currentPane, .backgroundTab, .newTab, .split(.right), .split(.down), .newWindow, .externalApp]
@@ -411,22 +416,88 @@ final class PluginNavigationPaneBoxRegistry {
     }
 }
 
+struct ResolvedWorkspaceURL: Equatable {
+    enum Destination: Equatable {
+        case browser
+        case plugin(PluginURLPane)
+        case system
+        case invalid
+    }
+
+    let url: URL
+    let destination: Destination
+}
+
 /// Single execution entry point for opening workspace links across iOS and Mac Catalyst.
 @MainActor
 enum WorkspaceNavigator {
+    nonisolated static func resolveURL(
+        _ url: URL,
+        pluginResolution: () -> PluginURLResolution = { .unhandled }
+    ) -> ResolvedWorkspaceURL {
+        let destination: ResolvedWorkspaceURL.Destination
+        switch url.scheme?.lowercased() {
+        case "http", "https":
+            destination = WorkspacePath.webURL(from: url.absoluteString) == nil ? .invalid : .browser
+        case nil, "about", "blob", "data", "file", "javascript":
+            destination = .invalid
+        default:
+            switch pluginResolution() {
+            case .pane(let pane): destination = .plugin(pane)
+            case .invalid: destination = .invalid
+            case .unhandled: destination = .system
+            }
+        }
+        return ResolvedWorkspaceURL(url: url, destination: destination)
+    }
+
+    static func openResolvedURL(
+        _ target: ResolvedWorkspaceURL,
+        externally: Bool = false,
+        openURL: OpenURLAction,
+        openBrowser: ((URL) -> Bool)? = nil,
+        openPluginPane: ((PluginURLPane) -> Void)? = nil,
+        completion: ((Bool) -> Void)? = nil
+    ) {
+        guard target.destination != .invalid else {
+            completion?(false)
+            return
+        }
+        if !externally {
+            switch target.destination {
+            case .browser where openBrowser?(target.url) == true:
+                completion?(true)
+                return
+            case .plugin(let pane):
+                if let openPluginPane {
+                    openPluginPane(pane)
+                    completion?(true)
+                    return
+                }
+            default:
+                break
+            }
+        }
+        if let completion {
+            openURL(target.url, completion: completion)
+        } else {
+            openURL(target.url)
+        }
+    }
+
     static func openExternalURL(
         _ url: URL,
         surface: NavigationSurface = .note,
         openURL: OpenURLAction,
         openWebLink: ((URL, OpenDisposition) -> Void)? = nil
     ) {
-        #if targetEnvironment(macCatalyst)
-        if let webURL = WorkspacePath.webURL(from: url.absoluteString),
-           handleModifiedWebURLClick(webURL, surface: surface, openWebLink: openWebLink) {
-            return
-        }
-        #endif
-        openURL(url)
+        openResolvedURL(resolveURL(url), openURL: openURL, openBrowser: { webURL in
+            #if targetEnvironment(macCatalyst)
+            handleModifiedWebURLClick(webURL, surface: surface, openWebLink: openWebLink)
+            #else
+            false
+            #endif
+        })
     }
 
     static func openWorkspaceLink(
@@ -441,28 +512,21 @@ enum WorkspaceNavigator {
         onOpenAttachment: ((URL) -> Void)? = nil,
         onMissingAttachment: (() -> Void)? = nil
     ) {
-        if let onOpenWebURL, let webURL = WorkspacePath.webURL(from: target), onOpenWebURL(webURL) {
-            return
-        }
-        if WorkspacePath.isExternalURL(target), let url = URL(string: target) {
-            if store.pluginHost.handlePluginURL(url) {
-                return
-            }
-            openExternalURL(url, surface: surface, openURL: openURL, openWebLink: openWebLink)
-            return
-        }
         guard let link = store.pathCatalog.resolveWorkspaceLink(target, from: sourcePath) else { return }
         switch link {
         case .external(let rawURL):
-            if let onOpenWebURL, let webURL = WorkspacePath.webURL(from: rawURL), onOpenWebURL(webURL) {
-                return
-            }
-            if let url = URL(string: rawURL) {
-                if store.pluginHost.handlePluginURL(url) {
-                    return
-                }
-                openExternalURL(url, surface: surface, openURL: openURL, openWebLink: openWebLink)
-            }
+            guard let url = URL(string: rawURL, encodingInvalidCharacters: false) else { return }
+            let resolved = resolveURL(url) { store.pluginHost.resolvePluginURL(url) }
+            openResolvedURL(resolved, openURL: openURL, openBrowser: { webURL in
+                if onOpenWebURL?(webURL) == true { return true }
+                #if targetEnvironment(macCatalyst)
+                return handleModifiedWebURLClick(webURL, surface: surface, openWebLink: openWebLink)
+                #else
+                return false
+                #endif
+            }, openPluginPane: { pane in
+                store.pluginHost.navigation.openPluginPane(pane.descriptor, disposition: pane.disposition)
+            })
         case .note(let resolved):
             onOpenNote(resolved)
         case .attachment(let assetPath, _):

@@ -4121,6 +4121,54 @@ extension BlockWorkspaceWorkflowTests {
     }
 
     @MainActor
+    func testCompactOmnibarShowsURLActionsAndOpensBuiltInBrowser() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
+        app.launch()
+
+        let drawer = app.buttons["scope-title-button"].firstMatch
+        XCTAssertTrue(drawer.waitForExistence(timeout: 15))
+        func openOmnibar() -> XCUIElement {
+            drawer.tap()
+            app.buttons["sidebar-drawer-launcher-button"].firstMatch.tap()
+            let input = app.textFields["launcher-input"].firstMatch
+            XCTAssertTrue(input.waitForExistence(timeout: 5))
+            input.tap()
+            return input
+        }
+
+        let unhandled = "spiti-ui-review-\(UUID().uuidString.lowercased())://sample"
+        let first = openOmnibar()
+        first.typeText(unhandled)
+        let open = app.descendants(matching: .any)["launcher-row-url-open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        first.typeText("\n")
+        let feedback = app.staticTexts["launcher-url-feedback"].firstMatch
+        XCTAssertTrue(feedback.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(first.value as? String, unhandled)
+        capture("Omnibar retains a declined URL", in: app)
+        app.buttons["Cancel"].firstMatch.tap()
+
+        let input = openOmnibar()
+        input.typeText("https://example.com/")
+        let external = app.descendants(matching: .any)["launcher-row-url-external"].firstMatch
+        let copy = app.descendants(matching: .any)["launcher-row-url-copy"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertTrue(external.exists)
+        XCTAssertTrue(copy.exists)
+        capture("Omnibar web URL actions", in: app)
+        input.typeText("\n")
+
+        let browser = app.descendants(matching: .any)["web-pane-open-browser"].firstMatch
+        XCTAssertTrue(browser.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(input.exists)
+        capture("Built-in browser opened from Omnibar", in: app)
+    }
+
+    @MainActor
     func testCompactLauncherDismissesCleanlyWithoutReopening() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Compact launcher sheet is iPhone-specific")
         continueAfterFailure = false

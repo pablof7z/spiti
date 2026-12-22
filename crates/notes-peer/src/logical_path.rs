@@ -603,7 +603,7 @@ impl PathResolver {
         if target.is_empty() {
             return None;
         }
-        if is_external_url(target) {
+        if has_uri_scheme(target) {
             return Some(WorkspaceLinkTarget::External(target.to_owned()));
         }
         let (stack, trailing_slash) = prepare_markdown_target(target, from_storage)?;
@@ -684,7 +684,7 @@ impl PathResolver {
         live_assets_by_key: &HashMap<String, AssetPath>,
     ) -> Option<AssetPath> {
         let target = raw_target.trim();
-        if target.is_empty() || is_external_url(target) {
+        if target.is_empty() || has_uri_scheme(target) {
             return None;
         }
         let (stack, _) = prepare_markdown_target(target, from_storage)?;
@@ -792,14 +792,19 @@ fn compute_info(
     }
 }
 
-fn is_external_url(target: &str) -> bool {
+/// Recognizes the scheme of an absolute URI without deciding whether it can be opened.
+#[uniffi::export]
+pub fn workspace_link_has_uri_scheme(target: String) -> bool {
+    has_uri_scheme(target.trim())
+}
+
+fn has_uri_scheme(target: &str) -> bool {
     let Some((scheme, _)) = target.split_once(':') else {
         return false;
     };
-    matches!(
-        scheme.to_ascii_lowercase().as_str(),
-        "http" | "https" | "mailto" | "tel" | "sms" | "household-member" | "spiti" | "tts29"
-    )
+    let mut bytes = scheme.bytes();
+    bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
 }
 
 fn percent_decode(input: &str) -> String {

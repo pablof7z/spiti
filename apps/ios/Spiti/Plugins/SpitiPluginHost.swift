@@ -449,14 +449,13 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
     }
 
-    func handlePluginURL(_ url: URL) -> Bool {
+    func resolvePluginURL(_ url: URL) -> PluginURLResolution {
         for plugin in uiPlugins {
             guard let handler = plugin as? any PluginURLHandling else { continue }
-            if handler.handleURL(url, context: self) {
-                return true
-            }
+            let resolution = handler.resolveURL(url)
+            if resolution != .unhandled { return resolution }
         }
-        return false
+        return .unhandled
     }
 
     func acceptsBlockFocus(language: String, source: String, allowsEditing: Bool) -> Bool {

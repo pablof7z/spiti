@@ -325,10 +325,7 @@ enum WorkspacePath {
     }
 
     static func isExternalURL(_ target: String) -> Bool {
-        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let colon = trimmed.firstIndex(of: ":") else { return false }
-        let scheme = trimmed[..<colon].lowercased()
-        return ["http", "https", "mailto", "tel", "sms", "household-member", "spiti", "tts29"].contains(scheme)
+        workspaceLinkHasUriScheme(target: target)
     }
 
     /// Returns a validated `http` or `https` URL with a non-empty host.
@@ -369,29 +366,16 @@ enum WorkspacePath {
     /// Rejects non-web schemes and inputs containing whitespace.
     static func navigableWebURL(from input: String) -> URL? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
+        guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
+        return webURL(from: trimmed) ?? bareWebURL(from: trimmed)
+    }
+
+    /// Interprets an unqualified host or an unambiguous host-and-port as a web address.
+    static func bareWebURL(from input: String) -> URL? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("://"),
               trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
             return nil
-        }
-
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
-            return webURL(from: trimmed)
-        }
-
-        // Reject any other explicit scheme (e.g., file://, ftp://, spiti://, javascript:, data:, mailto:).
-        if trimmed.contains("://") {
-            return nil
-        }
-        if let colonIndex = trimmed.firstIndex(of: ":") {
-            let prefix = String(trimmed[..<colonIndex]).lowercased()
-            let disallowedBareSchemes: Set<String> = [
-                "file", "javascript", "data", "mailto", "tel", "sms",
-                "about", "blob", "spiti", "household-member", "ftp", "ssh",
-            ]
-            if disallowedBareSchemes.contains(prefix) {
-                return nil
-            }
         }
 
         let authorityEnd = trimmed.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? trimmed.endIndex
@@ -419,6 +403,11 @@ enum WorkspacePath {
         let hasDot = host.contains(".")
         let hasPort = candidate.port != nil
         guard isLocalHost || hasDot || hasPort else {
+            return nil
+        }
+        // A scheme can also be spelled like a host. Only interpret it as a bare
+        // web address when the authority includes a numeric port and a host.
+        if isExternalURL(trimmed), !(hasPort && (isLocalHost || hasDot) && candidate.user == nil) {
             return nil
         }
         return candidate

@@ -8,13 +8,13 @@ import XCTest
 @MainActor
 final class WorkspaceNavigatorTests: XCTestCase {
 
-    func testTTS29LinkOpensThroughSystemURLHandler() throws {
+    func testUnclaimedNoteURLUsesTheSystemHandler() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try WorkspaceStore(rootDirectory: directory)
-        let target = "tts29://transport-first"
+        let target = "unclaimed-test://sample"
         var openedURL: URL?
 
         XCTAssertTrue(WorkspacePath.isExternalURL(target))
@@ -32,6 +32,38 @@ final class WorkspaceNavigatorTests: XCTestCase {
         )
 
         XCTAssertEqual(openedURL?.absoluteString, target)
+    }
+
+    func testOpenResolvedURLUsesThePluginPaneAndOriginalURLForExternalOpen() throws {
+        let url = try XCTUnwrap(URL(string: "app-item://synthetic-updates/one"))
+        let pane = PluginURLPane(
+            descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "update", payloadJSON: "{}", title: "Update", systemImage: "link"),
+            actionTitle: "Open Update",
+            disposition: .newTab
+        )
+        let resolved = WorkspaceNavigator.resolveURL(url) { .pane(pane) }
+        var dispatched: [URL] = []
+        var opened: [PluginURLPane] = []
+        let system = OpenURLAction { dispatched.append($0); return .handled }
+
+        WorkspaceNavigator.openResolvedURL(resolved, openURL: system, openPluginPane: { opened.append($0) })
+        XCTAssertEqual(opened, [pane])
+        XCTAssertTrue(dispatched.isEmpty)
+
+        WorkspaceNavigator.openResolvedURL(resolved, externally: true, openURL: system, openPluginPane: { opened.append($0) })
+        XCTAssertEqual(opened, [pane])
+        XCTAssertEqual(dispatched, [url])
+    }
+
+    func testDeclinedSystemURLReportsFailure() async throws {
+        let url = try XCTUnwrap(URL(string: "unclaimed-test://sample"))
+        let accepted: Bool = await withCheckedContinuation { continuation in
+            WorkspaceNavigator.openResolvedURL(
+                WorkspaceNavigator.resolveURL(url),
+                openURL: OpenURLAction { _ in .discarded }
+            ) { continuation.resume(returning: $0) }
+        }
+        XCTAssertFalse(accepted)
     }
 
     // MARK: - Split Placement (Cross-Platform)

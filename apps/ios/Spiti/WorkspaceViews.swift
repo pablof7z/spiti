@@ -1355,16 +1355,24 @@ struct WorkspaceRootView: View {
                     openNewDraft(draft)
                 }
             },
-            onOpenWebURL: { url, disposition in
-                if usesSidebarNavigation {
-                    launcherSession.dismiss()
-                    openInAppBrowser(url: url, disposition: disposition)
-                } else {
-                    pendingLauncherAction = {
-                        openInAppBrowser(url: url, disposition: disposition)
-                    }
-                    launcherSession.dismiss()
-                }
+            onOpenURLAction: { action, disposition, completion in
+                WorkspaceNavigator.openResolvedURL(
+                    action.target,
+                    externally: action.operation == .openExternally || disposition == .externalApp,
+                    openURL: openURL,
+                    openBrowser: { url in
+                        if usesSidebarNavigation {
+                            openInAppBrowser(url: url, disposition: disposition)
+                        } else {
+                            pendingLauncherAction = { openInAppBrowser(url: url, disposition: disposition) }
+                        }
+                        return true
+                    },
+                    openPluginPane: { pane in
+                        openPluginPaneTarget(pane.descriptor, disposition: pane.disposition)
+                    },
+                    completion: completion
+                )
             },
             globalCommandsProvider: {
                 buildGlobalLauncherCommands()

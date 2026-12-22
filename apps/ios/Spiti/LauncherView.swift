@@ -11,7 +11,7 @@ struct LauncherView: View {
     @Binding var presentation: LauncherPresentationState
     let onOpenNote: (String, OpenDisposition?) -> Void
     let onCreateNote: (String) -> Void
-    let onOpenWebURL: (URL, OpenDisposition?) -> Void
+    let onOpenURLAction: (LauncherURLAction, OpenDisposition?, @escaping (Bool) -> Void) -> Void
     let globalCommandsProvider: () -> [LauncherCommand]
     let scopedCommandsProvider: (CanonicalLogicalPath) -> [LauncherCommand]
     let resolveCommandForTarget: (_ target: CommandTarget) -> LauncherCommand?
@@ -38,6 +38,8 @@ struct LauncherView: View {
     }
 
     @State private var cachedCommandsVersion: CommandsVersion? = nil
+    @State private var urlFeedback: String?
+    @State private var openingURL = false
     @State private var rankedItemsByTab: [LauncherTab: [LauncherItem]] = [:]
     @State private var rowDisplayCache = LauncherRowDisplayCache()
 
@@ -62,7 +64,7 @@ struct LauncherView: View {
         presentation: Binding<LauncherPresentationState>,
         onOpenNote: @escaping (String, OpenDisposition?) -> Void,
         onCreateNote: @escaping (String) -> Void,
-        onOpenWebURL: @escaping (URL, OpenDisposition?) -> Void,
+        onOpenURLAction: @escaping (LauncherURLAction, OpenDisposition?, @escaping (Bool) -> Void) -> Void,
         globalCommandsProvider: @escaping () -> [LauncherCommand],
         scopedCommandsProvider: @escaping (CanonicalLogicalPath) -> [LauncherCommand],
         resolveCommandForTarget: @escaping (_ target: CommandTarget) -> LauncherCommand?,
@@ -79,7 +81,7 @@ struct LauncherView: View {
         self._presentation = presentation
         self.onOpenNote = onOpenNote
         self.onCreateNote = onCreateNote
-        self.onOpenWebURL = onOpenWebURL
+        self.onOpenURLAction = onOpenURLAction
         self.globalCommandsProvider = globalCommandsProvider
         self.scopedCommandsProvider = scopedCommandsProvider
         self.resolveCommandForTarget = resolveCommandForTarget
@@ -170,6 +172,13 @@ struct LauncherView: View {
             searchHeader
             Divider()
             resultsContainer(activeItemID: activeItem?.id)
+            if let urlFeedback {
+                Text(urlFeedback)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(8)
+                    .accessibilityIdentifier("launcher-url-feedback")
+            }
             if showsFooterBar {
                 Divider()
                 targetFooter(activeItem: activeItem)
@@ -214,9 +223,11 @@ struct LauncherView: View {
             }
         }
         .onDisappear {
+            openingURL = false
             stopRecording(restoreFocus: false)
         }
-        .onChange(of: presentation.spec) { _, _ in
+        .onChange(of: presentation.spec) { previous, current in
+            if previous.query != current.query { urlFeedback = nil }
             refreshTabs(resetSelection: true, recordPerf: true)
         }
         .onChange(of: presentation.selectionToken) { _, _ in
@@ -361,7 +372,8 @@ struct LauncherView: View {
                 limit: 50,
                 includeHidden: store.showHiddenPaths,
                 isHiddenFolder: { store.isHidden(in: $0) },
-                pathCatalog: store.pathCatalog
+                pathCatalog: store.pathCatalog,
+                resolveURL: resolveURL
             )
             nextByTab[tab] = applyLayoutScope(to: ranked)
         }
@@ -407,7 +419,7 @@ struct LauncherView: View {
                     return path
                 case .folder(let path):
                     return path
-                case .command, .create, .webURL:
+                case .command, .create, .urlAction:
                     return nil
                 }
             },
@@ -728,6 +740,29 @@ struct LauncherView: View {
 
     @ViewBuilder
     private func emptyStateView(for tab: LauncherTab) -> some View {
+        if let message = invalidURLMessage {
+            ContentUnavailableView(
+                message,
+                systemImage: "link",
+                description: Text("Check the address and try again.")
+            )
+        } else {
+            emptySearchState(for: tab)
+        }
+    }
+
+    private var invalidURLMessage: String? {
+        guard presentation.commandPrompt == nil else { return nil }
+        switch LauncherRanker.classifyURL(query) {
+        case .invalid: return String(localized: "Invalid URL")
+        case .explicit(let url) where resolveURL(url).destination == .invalid:
+            return String(localized: "This URL can’t be opened")
+        default: return nil
+        }
+    }
+
+    @ViewBuilder
+    private func emptySearchState(for tab: LauncherTab) -> some View {
         switch tab {
         case .pinned:
             let descriptionText: String = {
@@ -832,7 +867,7 @@ struct LauncherView: View {
 
                 if horizontalSizeClass != .compact && recordingTarget == nil {
                     HStack(spacing: 10) {
-                        if let activeItem, !activeItem.isCommand, !activeItem.isCreate, !activeItem.isWebURL {
+                        if let activeItem, !activeItem.isCommand, !activeItem.isCreate, activeItem.urlAction == nil {
                             keyHint("Tab", label: "scope")
                         }
                         if let pinHint = keymap.displayString(forCommandID: CommandID.launcherTogglePin) {
@@ -977,7 +1012,7 @@ struct LauncherView: View {
 
     private func completeSelectedItem() {
         guard presentation.commandPrompt == nil, let item = selectedItem else { return }
-        if item.isCommand || item.isWebURL { return }
+        if item.isCommand || item.urlAction != nil { return }
         if let nextScope = LauncherRanker.scopeForTab(
             item: item,
             entries: store.index.entries.filter { !$0.isArchived },
@@ -1028,13 +1063,14 @@ struct LauncherView: View {
             return
         }
         let parsed = LauncherRanker.parseCommandPrefix(query)
-        guard !parsed.isCommandMode, selectedTab != .commands else {
-            submitSelectedItem()
-            return
-        }
-        if let item = selectedItem, item.isWebURL {
+        if let item = selectedItem, item.urlAction != nil || parsed.isCommandMode || selectedTab == .commands {
             activate(item)
             return
+        }
+        guard !parsed.isCommandMode, selectedTab != .commands else { return }
+        switch LauncherRanker.classifyURL(parsed.query) {
+        case .explicit, .invalid: return
+        default: break
         }
         let rawInput: String = {
             let trimmed = parsed.query
@@ -1046,7 +1082,7 @@ struct LauncherView: View {
             return trimmed
         }()
         guard let createPath = QuickOpenPathFormatting.normalizedCreatePath(from: rawInput) else {
-            submitSelectedItem()
+            if let item = selectedItem { activate(item) }
             return
         }
         if let existing = store.paths.first(where: { $0.caseInsensitiveCompare(createPath) == .orderedSame }) {
@@ -1127,9 +1163,8 @@ struct LauncherView: View {
             clearMacKeyModifiers()
             isSearchFocused = false
             onCreateNote(path)
-        case .webURL(let url):
-            isSearchFocused = false
-            onOpenWebURL(url, resolvedDisposition)
+        case .urlAction(let action):
+            activateURLAction(action, disposition: resolvedDisposition)
         case .command(let descriptor, let typedTitle):
             clearMacKeyModifiers()
             if descriptor.target == .globalCommand(CommandID.launcherSavePreset) {
@@ -1144,6 +1179,44 @@ struct LauncherView: View {
                     isSearchFocused = false
                 }
                 onRunCommand(cmd, typedTitle, resolvedDisposition)
+            }
+        }
+    }
+
+    private func resolveURL(_ url: URL) -> ResolvedWorkspaceURL {
+        WorkspaceNavigator.resolveURL(url) { store.pluginHost.resolvePluginURL(url) }
+    }
+
+    private func activateURLAction(_ action: LauncherURLAction, disposition: OpenDisposition?) {
+        guard !openingURL else { return }
+        let submittedQuery = query
+        let currentURL: URL
+        switch LauncherRanker.classifyURL(submittedQuery) {
+        case .explicit(let url), .bareHost(let url): currentURL = url
+        default: return
+        }
+        guard currentURL == action.target.url else { return }
+        let target = resolveURL(currentURL)
+        guard LauncherURLAction.available(for: target).contains(action) else {
+            refreshTabs(resetSelection: true)
+            return
+        }
+        if action.operation == .copy {
+            UIPasteboard.general.string = target.url.absoluteString
+            urlFeedback = String(localized: "Link copied")
+            return
+        }
+
+        openingURL = true
+        onOpenURLAction(action, disposition) { opened in
+            guard openingURL else { return }
+            openingURL = false
+            guard query == submittedQuery else { return }
+            if opened {
+                isSearchFocused = false
+                onDismiss()
+            } else {
+                urlFeedback = String(localized: "This URL couldn’t be opened")
             }
         }
     }
@@ -1217,8 +1290,8 @@ struct LauncherView: View {
             }
         case .create:
             return nil
-        case .webURL:
-            return .system("globe")
+        case .urlAction(let action):
+            return .system(action.systemImage)
         case .command(let descriptor, _):
             return .system(descriptor.systemImage)
         }
@@ -1441,7 +1514,12 @@ private struct LauncherRowView: View {
         case .note: return "launcher-row-note"
         case .folder: return "launcher-row-folder"
         case .create: return "launcher-row-create"
-        case .webURL: return "launcher-row-web"
+        case .urlAction(let action):
+            switch action.operation {
+            case .open: return "launcher-row-url-open"
+            case .openExternally: return "launcher-row-url-external"
+            case .copy: return "launcher-row-url-copy"
+            }
         case .command: return "launcher-row-cmd:action"
         }
     }
@@ -1462,8 +1540,8 @@ private struct LauncherRowView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
-        } else if let webURL = item.webURL {
-            Text("Built-in browser · \(webURL.absoluteString)")
+        } else if let action = item.urlAction {
+            Text(action.target.url.absoluteString)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -1526,12 +1604,6 @@ private struct LauncherRowView: View {
                 Image(systemName: "plus.circle")
                     .font(.subheadline)
                     .foregroundStyle(Color.accentColor)
-                    .frame(width: 28, height: 28)
-                    .accessibilityHidden(true)
-            } else if item.isWebURL {
-                Image(systemName: "arrow.up.right")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
                     .frame(width: 28, height: 28)
                     .accessibilityHidden(true)
             } else if item.target != nil && !isRecordingHotkey && (item.isLauncherPinned || (showsKeyboardHints && (isSelected || isHovered))) {

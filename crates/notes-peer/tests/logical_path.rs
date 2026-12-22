@@ -248,6 +248,34 @@ fn markdown_link_resolution_supports_storage_and_logical_targets() {
 }
 
 #[test]
+fn absolute_uri_scheme_contract_matches_workspace_resolution() {
+    let source = wp("README.md");
+    let resolver = PathResolver::new(std::slice::from_ref(&source));
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/views/workspace-path-and-tree-cases.json"
+    ))
+    .unwrap();
+    for case in fixture["uriSchemeCases"].as_array().unwrap() {
+        let input = case["input"].as_str().unwrap();
+        let absolute = case["absolute"].as_bool().unwrap();
+        assert_eq!(
+            notes_peer::logical_path::workspace_link_has_uri_scheme(input.to_owned()),
+            absolute,
+            "{input}"
+        );
+        let resolved = resolver.resolve_workspace_link(input, &source, &Default::default());
+        assert_eq!(
+            matches!(
+                resolved,
+                Some(notes_peer::logical_path::WorkspaceLinkTarget::External(_))
+            ),
+            absolute,
+            "{input}"
+        );
+    }
+}
+
+#[test]
 fn tts29_links_resolve_externally() {
     let source = wp("README.md");
     let resolver = PathResolver::new(std::slice::from_ref(&source));

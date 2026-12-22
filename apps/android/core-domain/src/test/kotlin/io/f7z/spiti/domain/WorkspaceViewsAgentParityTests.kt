@@ -753,6 +753,12 @@ class WorkspaceViewsAgentParityTests {
     fun `workspace path, companion directory, relative asset links, and sidebar tree fixture parity`() {
         val fixture = readFixtureJson("views/workspace-path-and-tree-cases.json")
 
+        for (case in fixture["uriSchemeCases"]!!.jsonArray) {
+            val input = case.jsonObject["input"]!!.jsonPrimitive.content
+            val absolute = case.jsonObject["absolute"]!!.jsonPrimitive.boolean
+            assertEquals(input, absolute, WorkspacePath.isExternalURL(input))
+        }
+
         for (n in fixture["normalizeCases"]!!.jsonArray) {
             val o = n.jsonObject
             val expected = o["expected"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull

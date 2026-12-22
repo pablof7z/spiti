@@ -1,4 +1,5 @@
 import SQLite3
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 import XCTest
@@ -1067,7 +1068,7 @@ final class LauncherTests: XCTestCase {
                 presentation: binding,
                 onOpenNote: { _, _ in },
                 onCreateNote: { _ in },
-                onOpenWebURL: { _, _ in },
+                onOpenURLAction: { _, _, _ in },
                 globalCommandsProvider: { [] },
                 scopedCommandsProvider: { _ in [] },
                 resolveCommandForTarget: { _ in nil },
@@ -1195,104 +1196,76 @@ final class LauncherTests: XCTestCase {
 
     // MARK: - Omnibox URL Classification & Ranking
 
-    func testOmniboxClassifiesExplicitURLsBareHostsAndExcludesMarkdownAndUnsafeSchemes() {
-        XCTAssertEqual(
-            LauncherRanker.classifyWebURL(query: "https://example.com/path?a=1"),
-            .explicitURL(URL(string: "https://example.com/path?a=1")!)
-        )
-        XCTAssertEqual(
-            LauncherRanker.classifyWebURL(query: "  http://localhost:3000/status  "),
-            .explicitURL(URL(string: "http://localhost:3000/status")!)
-        )
-        XCTAssertEqual(
-            LauncherRanker.classifyWebURL(query: "example.com/docs"),
-            .bareHost(URL(string: "https://example.com/docs")!)
-        )
-        XCTAssertEqual(
-            LauncherRanker.classifyWebURL(query: "localhost:8080"),
-            .bareHost(URL(string: "http://localhost:8080")!)
-        )
-        XCTAssertEqual(
-            LauncherRanker.classifyWebURL(query: "127.0.0.1:9000"),
-            .bareHost(URL(string: "http://127.0.0.1:9000")!)
-        )
-        XCTAssertEqual(
-            LauncherRanker.classifyWebURL(query: "https://workout.md"),
-            .explicitURL(URL(string: "https://workout.md")!)
-        )
-
-        // Bare .md workspace names, versions, words, and unsafe schemes must not match
-        let nonWebQueries = [
-            "workout.md",
-            "README.md",
-            "plan.md",
-            "v1.0",
-            "1.2",
-            "justaword",
-            "hello world",
-            "file:///etc/passwd",
-            "javascript:alert(1)",
-            "data:text/html,<h1>hi</h1>",
-            "spiti://note/home",
-            "mailto:test@example.com",
-            "https://",
+    func testOmniboxClassifiesExplicitURLsAndUnambiguousBareHosts() {
+        let cases: [(String, String, Bool)] = [
+            ("https://example.com/path?a=1", "https://example.com/path?a=1", false),
+            ("  http://localhost:3000/status  ", "http://localhost:3000/status", false),
+            ("example.com/docs", "https://example.com/docs", true),
+            ("example.com:8080", "https://example.com:8080", true),
+            ("localhost:8080", "http://localhost:8080", true),
+            ("127.0.0.1:9000", "http://127.0.0.1:9000", true),
+            ("https://workout.md", "https://workout.md", false),
+            ("tel:5551234", "tel:5551234", false),
+            ("tts29://transport-first", "tts29://transport-first", false),
         ]
-        for query in nonWebQueries {
-            XCTAssertNil(LauncherRanker.classifyWebURL(query: query), "Expected nil for \(query)")
+        for (input, address, bare) in cases {
+            let url = URL(string: address)!
+            XCTAssertEqual(LauncherRanker.classifyURL(input), bare ? .bareHost(url) : .explicit(url), input)
+        }
+        for query in ["workout.md", "README.md", "plan.md", "v1.0", "1.2", "justaword", "hello world", "./plan.md"] {
+            XCTAssertNil(LauncherRanker.classifyURL(query), query)
         }
     }
 
-    func testOmniboxRanksExplicitURLFirstAndPreservesLocalNotePrecedenceForBareHosts() {
+    func testOmniboxRanksExplicitURLsFirstAndPreservesLocalNotePrecedenceForBareHosts() {
         let entries = [
             makeEntry(path: "projects/workout.md.md", title: "Workout"),
             makeEntry(path: "notes/apple.md", title: "apple.com notes"),
         ]
-
-        // Explicit https:// ranks #1 in Recent, Paths, Commands, and scoped search
-        for tab in [LauncherTab.recent, .paths, .commands] {
-            let items = LauncherRanker.rank(
-                tab: tab,
-                query: "https://news.ycombinator.com/newest",
-                entries: entries
-            )
-            XCTAssertEqual(items.first?.webURL?.absoluteString, "https://news.ycombinator.com/newest", "Failed on tab \(tab)")
-            XCTAssertEqual(items.first?.displayTitle, "Open news.ycombinator.com")
+        let address = "https://example.com/path"
+        for tab in LauncherTab.allCases {
+            let items = LauncherRanker.rank(tab: tab, query: address, entries: entries)
+            XCTAssertEqual(items.compactMap { $0.urlAction?.operation }, [.open, .openExternally, .copy])
+            XCTAssertEqual(items.first?.urlAction?.target.url.absoluteString, address)
+            XCTAssertEqual(items.first?.displayTitle, "Open in Spiti+ Browser")
             XCTAssertFalse(items.contains(where: { $0.isCreate }))
         }
 
-        // Explicit > command prefix suppresses URL omnibox
-        let forcedCommandMode = LauncherRanker.rank(
-            tab: .recent,
-            query: ">https://example.com",
-            entries: entries
-        )
-        XCTAssertFalse(forcedCommandMode.contains(where: { $0.isWebURL }))
+        let forcedCommandMode = LauncherRanker.rank(tab: .recent, query: ">https://example.com", entries: entries)
+        XCTAssertFalse(forcedCommandMode.contains(where: { $0.urlAction != nil }))
 
-        // Bare domain with no matching local note ranks #1 ahead of Create
-        let bareUnmatched = LauncherRanker.rank(
-            tab: .paths,
-            query: "example.com/guide",
-            entries: entries
-        )
-        XCTAssertEqual(bareUnmatched.first?.webURL?.absoluteString, "https://example.com/guide")
+        let bareUnmatched = LauncherRanker.rank(tab: .paths, query: "example.com/guide", entries: entries)
+        XCTAssertEqual(bareUnmatched.first?.urlAction?.target.url.absoluteString, "https://example.com/guide")
 
-        // Bare domain that matches an existing local note keeps the local note first
-        let bareMatched = LauncherRanker.rank(
-            tab: .paths,
-            query: "apple.com",
-            entries: entries
-        )
+        let bareMatched = LauncherRanker.rank(tab: .paths, query: "apple.com", entries: entries)
         XCTAssertEqual(bareMatched.first?.notePath, "notes/apple.md")
-        XCTAssertTrue(bareMatched.contains(where: { $0.webURL?.absoluteString == "https://apple.com" }))
+        XCTAssertTrue(bareMatched.contains(where: { $0.urlAction?.target.url.absoluteString == "https://apple.com" }))
 
-        // Literal `.md` project path never produces a web URL candidate
-        let workoutItems = LauncherRanker.rank(
-            tab: .paths,
-            query: "workout.md",
-            entries: entries
-        )
+        let workoutItems = LauncherRanker.rank(tab: .paths, query: "workout.md", entries: entries)
         XCTAssertEqual(workoutItems.first?.notePath, "projects/workout.md.md")
-        XCTAssertFalse(workoutItems.contains(where: { $0.isWebURL }))
+        XCTAssertFalse(workoutItems.contains(where: { $0.urlAction != nil }))
+    }
+
+    func testOmniboxProjectsPluginAndSystemActionsAndSuppressesInvalidURLs() {
+        let externalItems = LauncherRanker.rank(tab: .recent, query: "tel:5551234", entries: [])
+        XCTAssertEqual(externalItems.compactMap { $0.urlAction?.operation }, [.open, .copy])
+        XCTAssertEqual(externalItems.first?.urlAction?.target.destination, .system)
+
+        let pane = PluginURLPane(
+            descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "item", payloadJSON: "{}", title: "Item", systemImage: "link"),
+            actionTitle: "Open Item Tab",
+            disposition: .newTab
+        )
+        let pluginItems = LauncherRanker.rank(tab: .recent, query: "test://update", entries: [], resolveURL: { url in
+            WorkspaceNavigator.resolveURL(url) { .pane(pane) }
+        })
+        XCTAssertEqual(pluginItems.compactMap { $0.urlAction?.operation }, [.open, .openExternally, .copy])
+        XCTAssertEqual(pluginItems.first?.urlAction?.target.destination, .plugin(pane))
+        XCTAssertEqual(pluginItems.first?.displayTitle, "Open Item Tab")
+
+        for input in ["https://", "file:///somewhere", "javascript:alert(1)", "data:text/html,test", "example://a b"] {
+            XCTAssertTrue(LauncherRanker.rank(tab: .paths, query: input, entries: []).isEmpty, input)
+        }
     }
 
     // MARK: - Layer 1 Primitive Performance Benchmarks
@@ -1577,7 +1550,8 @@ final class LauncherTests: XCTestCase {
         let noteItem = LauncherItem(kind: .note(path: "notes/a.md", title: "A", icon: nil))
         let folderItem = LauncherItem(kind: .folder(path: "projects"))
         let createItem = LauncherItem(kind: .create(path: "notes/new.md"))
-        let webItem = LauncherItem(kind: .webURL(URL(string: "https://example.com")!))
+        let target = WorkspaceNavigator.resolveURL(URL(string: "https://example.com")!)
+        let webItem = LauncherItem(kind: .urlAction(LauncherURLAction(target: target, operation: .open)))
         let terminalCmd = LauncherItem(kind: .command(
             descriptor: LauncherCommandDescriptor(
                 target: .globalCommand("plugin.terminal.new"),
@@ -1648,7 +1622,7 @@ final class LauncherTests: XCTestCase {
                     opened.append((path, disposition))
                 },
                 onCreateNote: { _ in },
-                onOpenWebURL: { _, _ in },
+                onOpenURLAction: { _, _, _ in },
                 globalCommandsProvider: { [] },
                 scopedCommandsProvider: { _ in [] },
                 resolveCommandForTarget: { _ in nil },
