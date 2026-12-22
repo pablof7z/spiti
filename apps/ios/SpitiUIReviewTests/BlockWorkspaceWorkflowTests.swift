@@ -1300,16 +1300,20 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let properties = app.buttons["note-properties-toggle"].firstMatch
         XCTAssertTrue(properties.waitForExistence(timeout: 5), app.debugDescription)
         properties.tap()
-        let icon = app.buttons["note-icon-property"].firstMatch
-        XCTAssertTrue(icon.waitForExistence(timeout: 5))
+        let icon = app.buttons["property-page-icon-button"].firstMatch
+        XCTAssertTrue(icon.waitForExistence(timeout: 5), app.debugDescription)
         icon.tap()
-        let construction = app.buttons["🏗️"].firstMatch
-        XCTAssertTrue(construction.waitForExistence(timeout: 5), app.debugDescription)
-        if !construction.isHittable { app.swipeUp() }
-        construction.tap()
-        capture("Choose note emoji", in: app)
-        XCTAssertEqual(icon.label, "Change page icon", app.debugDescription)
-        app.buttons["note-properties-close"].firstMatch.tap()
+        let pinEmoji = app.buttons["📌"].firstMatch
+        XCTAssertTrue(pinEmoji.waitForExistence(timeout: 5), app.debugDescription)
+        pinEmoji.tap()
+        let iconChanged = NSPredicate(format: "label == %@", "Change page icon")
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: iconChanged, object: icon)], timeout: 5),
+            .completed,
+            app.debugDescription
+        )
+        capture("Note emoji changed", in: app)
+        app.navigationBars["Info"].buttons["Done"].tap()
 
         setPinned(false, in: app, wasPinned: true)
         openGeneralPageSettings(in: app)
@@ -1318,7 +1322,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(scrollToFind(delete, in: app), app.debugDescription)
         capture("Delete action in General", in: app)
         delete.tap()
-        app.buttons["Delete Note"].firstMatch.tap()
+        let confirmDelete = app.buttons["Delete Note"].firstMatch
+        XCTAssertTrue(confirmDelete.waitForExistence(timeout: 5), app.debugDescription)
+        confirmDelete.tap()
         assertOpenedNote(in: app, containing: "Quick hub")
         try audit(app)
     }
