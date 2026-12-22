@@ -1,6 +1,8 @@
 #if targetEnvironment(macCatalyst)
 import Foundation
 import SpitiPluginKit
+import SwiftTerm
+import UIKit
 import XCTest
 @testable import SpitiTerminalPlugin
 
@@ -141,6 +143,11 @@ final class TerminalPluginTests: XCTestCase {
         }
         XCTAssertTrue(sessionExists, "Expected tmux session '\(sessionName)' on socket '\(SpitiTmuxServer.socketName)'")
 
+        // Verify isolated server options actually persisted (no exit-empty drop after start-server).
+        XCTAssertEqual(tmuxGlobalOption(tmuxBinary: tmuxBinary, name: "status"), "off")
+        XCTAssertEqual(tmuxGlobalOption(tmuxBinary: tmuxBinary, name: "mouse"), "on")
+        XCTAssertEqual(tmuxGlobalOption(tmuxBinary: tmuxBinary, name: "set-clipboard"), "on")
+
         // Detaching (app quit) MUST leave the tmux session running so restart reattaches.
         session.detachClient()
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
@@ -215,6 +222,82 @@ final class TerminalPluginTests: XCTestCase {
         XCTAssertEqual(SpitiTerminalView.controlByte(for: "r"), 0x12)
         XCTAssertEqual(SpitiTerminalView.controlByte(for: "["), 0x1b)
         XCTAssertEqual(SpitiTerminalView.controlByte(for: " "), 0x00)
+    }
+
+    func testTerminalViewEnablesControlKeyCommandsAndSuppressesMacCatalystChrome() {
+        let view = SpitiTerminalView(frame: CGRect(x: 0, y: 0, width: 800, height: 500))
+
+        // Focus ring, Writing Tools pill, and UIScrollView bounce/indicators must all be off.
+        XCTAssertNil(view.focusEffect)
+        XCTAssertFalse(view.isScrollEnabled)
+        XCTAssertFalse(view.showsHorizontalScrollIndicator)
+        XCTAssertFalse(view.showsVerticalScrollIndicator)
+        XCTAssertNil(view.inputAccessoryView)
+        XCTAssertEqual(view.inlinePredictionType, .no)
+        XCTAssertEqual(view.writingToolsBehavior, .none)
+
+        // Control keys need priority over Catalyst's system keyboard bindings.
+        let commands = view.keyCommands ?? []
+        let ctrlC = commands.first { $0.input == "c" && $0.modifierFlags == [.control] }
+        let ctrlD = commands.first { $0.input == "d" && $0.modifierFlags == [.control] }
+        XCTAssertNotNil(ctrlC)
+        XCTAssertNotNil(ctrlD)
+        for cmd in [ctrlC, ctrlD].compactMap({ $0 }) {
+            XCTAssertTrue(cmd.wantsPriorityOverSystemBehavior)
+        }
+    }
+
+    func testScrollWheelSendsMouseWheelEventsWhenMouseReportingIsActive() {
+        final class CapturingDelegate: NSObject, TerminalViewDelegate {
+            var sent: [[UInt8]] = []
+            func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
+            func setTerminalTitle(source: TerminalView, title: String) {}
+            func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+            func send(source: TerminalView, data: ArraySlice<UInt8>) { sent.append(Array(data)) }
+            func scrolled(source: TerminalView, position: Double) {}
+            func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
+            func bell(source: TerminalView) {}
+            func clipboardCopy(source: TerminalView, content: Data) {}
+            func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
+            func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+        }
+
+        let view = SpitiTerminalView(frame: CGRect(x: 0, y: 0, width: 800, height: 480))
+        let delegate = CapturingDelegate()
+        view.terminalDelegate = delegate
+        // Enable SGR mouse reporting (the same escape sequence tmux sends with `mouse on`).
+        view.feed(text: "\u{1b}[?1000h\u{1b}[?1006h")
+
+        view.sendWheelStep(up: true, at: CGPoint(x: 100, y: 100))
+        view.sendWheelStep(up: false, at: CGPoint(x: 100, y: 100))
+
+        XCTAssertEqual(delegate.sent.count, 2)
+        let upSeq = String(bytes: delegate.sent[0], encoding: .utf8) ?? ""
+        let downSeq = String(bytes: delegate.sent[1], encoding: .utf8) ?? ""
+        XCTAssertTrue(upSeq.hasPrefix("\u{1b}[<64;"), "Expected SGR wheel-up (button 64), got \(upSeq.debugDescription)")
+        XCTAssertTrue(downSeq.hasPrefix("\u{1b}[<65;"), "Expected SGR wheel-down (button 65), got \(downSeq.debugDescription)")
+    }
+
+    private func tmuxGlobalOption(tmuxBinary: String, name: String) -> String? {
+        let pipe = Pipe()
+        var fileActions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&fileActions)
+        defer { posix_spawn_file_actions_destroy(&fileActions) }
+        posix_spawn_file_actions_adddup2(&fileActions, pipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
+
+        var pid: pid_t = 0
+        let args = [tmuxBinary, "-L", SpitiTmuxServer.socketName, "show-option", "-gv", name]
+        let cArgs = args.map { strdup($0) } + [nil]
+        defer { for ptr in cArgs where ptr != nil { free(ptr) } }
+        guard posix_spawn(&pid, tmuxBinary, &fileActions, nil, cArgs, environ) == 0, pid > 0 else {
+            return nil
+        }
+        try? pipe.fileHandleForWriting.close()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        var status: Int32 = 0
+        waitpid(pid, &status, 0)
+        guard (status & 0x7f) == 0 && ((status >> 8) & 0xff) == 0 else { return nil }
+        return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func tmuxHasSession(tmuxBinary: String, sessionName: String) -> Bool {

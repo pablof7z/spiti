@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "SpitiTerminalPlugin",
-    platforms: [.iOS("17.5"), .macCatalyst("17.5")],
+    platforms: [.iOS("18.0"), .macCatalyst("18.0")],
     products: [
         .library(name: "SpitiTerminalPlugin", targets: ["SpitiTerminalPlugin"]),
     ],
@@ -22,7 +22,11 @@ let package = Package(
         ),
         .testTarget(
             name: "SpitiTerminalPluginTests",
-            dependencies: ["SpitiTerminalPlugin", "SpitiPluginKit"],
+            dependencies: [
+                "SpitiTerminalPlugin",
+                "SpitiPluginKit",
+                .product(name: "SwiftTerm", package: "SwiftTerm"),
+            ],
             path: "Tests/SpitiTerminalPluginTests"
         ),
     ]
