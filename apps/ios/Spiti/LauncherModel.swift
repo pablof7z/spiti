@@ -728,10 +728,7 @@ struct LauncherURLAction: Equatable {
         guard operation == other.operation, target.url == other.target.url else { return false }
         if case .plugin(let pane) = target.destination,
            case .plugin(let otherPane) = other.target.destination {
-            return pane.descriptor.pluginID == otherPane.descriptor.pluginID
-                && pane.descriptor.paneKind == otherPane.descriptor.paneKind
-                && pane.descriptor.payloadJSON == otherPane.descriptor.payloadJSON
-                && pane.disposition == otherPane.disposition
+            return pane.hasSameTarget(as: otherPane)
         }
         return target.destination == other.target.destination
     }
@@ -1013,7 +1010,7 @@ enum LauncherRanker {
             guard WorkspacePath.isExternalURL(trimmed), let colon = trimmed.firstIndex(of: ":") else { return nil }
             // A word followed by a colon and a space is also common in titles and commands.
             if trimmed[trimmed.index(after: colon)...].first?.isWhitespace == true,
-               !OpenableWorkspaceAddress.hasReservedScheme(trimmed) {
+               !WorkspaceWebAddress.hasReservedScheme(trimmed) {
                 return nil
             }
         }

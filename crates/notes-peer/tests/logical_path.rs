@@ -282,6 +282,7 @@ fn absolute_uris_must_be_openable_before_mobile_dispatch() {
     for target in [
         "https://example.org/a",
         "tts29://transport-first",
+        "tts29:///triple-42",
         "tel:5551234",
         "other-app://sample",
         "https://bücher.de/café",
