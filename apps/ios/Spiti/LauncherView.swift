@@ -145,8 +145,12 @@ struct LauncherView: View {
     }
 
     private var activeRankedItems: [LauncherItem] {
+        rankedItems(for: selectedTab)
+    }
+
+    private func rankedItems(for tab: LauncherTab) -> [LauncherItem] {
         guard rankedInput?.text == query else { return [] }
-        return rankedItemsByTab[selectedTab] ?? []
+        return rankedItemsByTab[tab] ?? []
     }
 
     private var selectedItem: LauncherItem? {
@@ -686,7 +690,7 @@ struct LauncherView: View {
                 ForEach(LauncherTab.allCases) { pageTab in
                     resultsList(
                         tab: pageTab,
-                        items: rankedItemsByTab[pageTab] ?? [],
+                        items: rankedItems(for: pageTab),
                         activeItemID: pageTab == selectedTab ? activeItemID : nil
                     )
                     .tag(pageTab)

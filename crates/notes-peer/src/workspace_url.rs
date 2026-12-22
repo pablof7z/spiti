@@ -1,5 +1,7 @@
 //! Workspace URI recognition, address-entry precedence, and opening validation.
 
+use crate::property_schema::MEMBER_REFERENCE_SCHEME;
+
 /// Recognizes the scheme of an absolute URI without deciding whether it can be opened.
 #[uniffi::export]
 pub fn workspace_link_has_uri_scheme(target: String) -> bool {
@@ -56,7 +58,7 @@ pub fn workspace_link_openable_uri(target: String) -> Option<String> {
 fn is_document_local_scheme(scheme: &str) -> bool {
     matches!(
         scheme,
-        "about" | "blob" | "data" | "file" | "household-member" | "javascript"
+        "about" | "blob" | "data" | "file" | MEMBER_REFERENCE_SCHEME | "javascript"
     )
 }
 
