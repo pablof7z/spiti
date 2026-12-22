@@ -8,6 +8,8 @@
 
 ## Host Rust
 
+On M3, the Android `apps/android/gradlew` entry point also uses the shared workload queue for build and test work.
+
 - Build host Rust with `tools/bazelw build //...` and run every host Rust test binary with `tools/bazelw test //...`.
 - On M3, `tools/bazelw` submits `build`, `coverage`, `fetch`, `mobile-install`, `test`, and `vendor` to `~/.local/bin/workload-queue` before checking free space on the output-base volume. `run` submits through the same queue with terminal input enabled. For agent builds, provide the actual task with `WORKLOAD_QUEUE_TITLE` or the agent's Mosaico session title, and the per-command purpose with `WORKLOAD_QUEUE_REASON`. Warm output bases require 40 GiB free and cold bases default to 60 GiB. Cleanup and inspection remain available below the reserve. `SPITI_BAZEL_SKIP_DISK_CHECK` only skips the disk check. Run the wrapper directly so it can acquire the slot itself.
 - Check Rust formatting with `tools/bazelw build --config=fmt-check //...`. Do not add Cargo build, test, lint, formatting, install, or release commands for host Rust.
