@@ -1321,12 +1321,12 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let delete = app.buttons["note-delete-action"].firstMatch
         XCTAssertTrue(scrollToFind(delete, in: app), app.debugDescription)
         capture("Delete action in General", in: app)
+        try audit(app)
         delete.tap()
         let confirmDelete = app.buttons["Delete Note"].firstMatch
         XCTAssertTrue(confirmDelete.waitForExistence(timeout: 5), app.debugDescription)
         confirmDelete.tap()
         assertOpenedNote(in: app, containing: "Quick hub")
-        try audit(app)
     }
 
     @MainActor
