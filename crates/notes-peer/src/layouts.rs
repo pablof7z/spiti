@@ -523,7 +523,10 @@ pub fn reconcile_deleted_paths(
                         if root_scope.scope_path() == "/" {
                             return false;
                         }
-                        if !deleted_notes.iter().any(|note| root_scope.contains_note(note)) {
+                        if !deleted_notes
+                            .iter()
+                            .any(|note| root_scope.contains_note(note))
+                        {
                             return true;
                         }
                         remaining_notes
