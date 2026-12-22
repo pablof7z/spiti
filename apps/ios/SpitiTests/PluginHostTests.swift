@@ -406,6 +406,7 @@ final class PluginHostTests: XCTestCase {
             logicalPath: logicalPath,
             isActivePane: false,
             selectionProvider: { nil },
+            toolbarModeProvider: { nil },
             handleCommand: { _ in inactiveCommands.append("unexpected") }
         )
         store.pluginHost.editorPanes[activePaneID] = SpitiPluginHost.EditorPaneBinding(
@@ -418,13 +419,14 @@ final class PluginHostTests: XCTestCase {
                     selectedText: "Launch plan"
                 )
             },
+            toolbarModeProvider: { nil },
             handleCommand: { command in
                 switch command {
                 case .focusDecoration(let key):
                     focusedDecoration = key
                 case .presentOverlay(let overlay):
                     presentedOverlay = overlay
-                case .scrollToSourceRange:
+                case .scrollToSourceRange, .setToolbarMode, .invalidateToolbar:
                     break
                 }
             }
@@ -526,12 +528,131 @@ final class PluginHostTests: XCTestCase {
             for: PluginResourceKind.note,
             logicalPath: logicalPath
         )
-        let commentsAction = try XCTUnwrap(overflowActions.first { $0.id == "pad.comments" && $0.title == "Annotations…" })
+        let annotationsAction = try XCTUnwrap(overflowActions.first { $0.id == "pad.comments" && $0.title == "Annotations" })
+        store.pluginHost.editorPanes.removeValue(forKey: inactivePaneID)
+        store.pluginHost.editorPanes.removeValue(forKey: activePaneID)
+        var activeToolbarMode: PluginScopedID?
+        let toolbarPaneID = UUID()
+        store.pluginHost.editorPanes[toolbarPaneID] = SpitiPluginHost.EditorPaneBinding(
+            logicalPath: logicalPath,
+            isActivePane: true,
+            selectionProvider: { nil },
+            toolbarModeProvider: { activeToolbarMode },
+            handleCommand: { command in
+                if case .setToolbarMode(let mode) = command {
+                    let previous = activeToolbarMode
+                    activeToolbarMode = mode
+                    if let previous, previous != mode {
+                        store.pluginHost.notifyEditorToolbarModeDismissed(previous, logicalPath: logicalPath)
+                    }
+                }
+            }
+        )
+        defer { store.pluginHost.editorPanes.removeValue(forKey: toolbarPaneID) }
+
         XCTAssertNil(presentedSheet)
-        commentsAction.perform()
-        XCTAssertNotNil(presentedSheet, "Annotations… must present the Pad sheet")
-        store.pluginHost.dismissSheet()
-        XCTAssertNil(presentedSheet)
+        XCTAssertNil(activeToolbarMode)
+        annotationsAction.perform()
+        XCTAssertNil(presentedSheet, "Annotations must toggle the modeless toolbar instead of presenting a modal sheet")
+        XCTAssertEqual(activeToolbarMode, PluginScopedID(pluginID: "pad", id: "annotate"))
+
+        // Toolbar descriptor exposes Highlight, Comment, and Annotations List popover
+        let descriptor = try XCTUnwrap(
+            store.pluginHost.editorToolbarDescriptor(
+                for: try XCTUnwrap(activeToolbarMode),
+                logicalPath: logicalPath,
+                hasSelection: false
+            )
+        )
+        XCTAssertEqual(descriptor.items.map(\.id), [
+            "pad.toolbar.highlight",
+            "pad.toolbar.comment",
+            "pad.toolbar.index",
+        ])
+
+        // Tapping Highlight with no selection locks the sticky highlighter tool
+        if case .action(let tapHighlight) = descriptor.items[0].kind {
+            tapHighlight()
+        } else {
+            XCTFail("Highlight item must be an action")
+        }
+        let lockedDescriptor = try XCTUnwrap(
+            store.pluginHost.editorToolbarDescriptor(
+                for: try XCTUnwrap(activeToolbarMode),
+                logicalPath: logicalPath,
+                hasSelection: false
+            )
+        )
+        XCTAssertTrue(lockedDescriptor.items[0].isSelected, "Tapping Highlight without a selection locks sticky highlight mode")
+
+        // Clicking Highlight again while locked AND text is selected must unlock (not duplicate highlight)
+        let selectionPaneID = UUID()
+        store.pluginHost.editorPanes[selectionPaneID] = SpitiPluginHost.EditorPaneBinding(
+            logicalPath: logicalPath,
+            isActivePane: true,
+            selectionProvider: {
+                PluginEditorSelection(
+                    logicalPath: logicalPath,
+                    utf16SourceRange: targetRange.location..<NSMaxRange(targetRange),
+                    selectedText: "Launch plan"
+                )
+            },
+            toolbarModeProvider: { activeToolbarMode },
+            handleCommand: { _ in }
+        )
+        defer { store.pluginHost.editorPanes.removeValue(forKey: selectionPaneID) }
+        let decorationsBeforeUnlock = store.pluginHost.editorDecorations(for: logicalPath).count
+        if case .action(let tapUnlock) = lockedDescriptor.items[0].kind {
+            tapUnlock()
+        }
+        let unlockedDescriptor = try XCTUnwrap(
+            store.pluginHost.editorToolbarDescriptor(
+                for: try XCTUnwrap(activeToolbarMode),
+                logicalPath: logicalPath,
+                hasSelection: true
+            )
+        )
+        XCTAssertFalse(unlockedDescriptor.items[0].isSelected, "Clicking locked Highlight with text selected must unlock it")
+        XCTAssertEqual(store.pluginHost.editorDecorations(for: logicalPath).count, decorationsBeforeUnlock)
+        store.pluginHost.editorPanes.removeValue(forKey: selectionPaneID)
+
+        // Multi-pane isolation: toggling Annotations on an inactive pane (noteB) while active pane (logicalPath)
+        // already has the toolbar open must activate noteB's toolbar rather than reading the active pane's mode.
+        var noteBToolbarMode: PluginScopedID?
+        let noteBPath = "/note-b"
+        let noteBPaneID = UUID()
+        store.pluginHost.editorPanes[noteBPaneID] = SpitiPluginHost.EditorPaneBinding(
+            logicalPath: noteBPath,
+            isActivePane: false,
+            selectionProvider: { nil },
+            toolbarModeProvider: { noteBToolbarMode },
+            handleCommand: { command in
+                if case .setToolbarMode(let mode) = command {
+                    noteBToolbarMode = mode
+                }
+            }
+        )
+        defer { store.pluginHost.editorPanes.removeValue(forKey: noteBPaneID) }
+        let noteBOverflow = store.pluginHost.pathOverflowActions(for: PluginResourceKind.note, logicalPath: noteBPath)
+        let noteBAnnotations = try XCTUnwrap(noteBOverflow.first { $0.id == "pad.comments" })
+        noteBAnnotations.perform()
+        XCTAssertEqual(noteBToolbarMode, PluginScopedID(pluginID: "pad", id: "annotate"))
+        store.pluginHost.editorPanes.removeValue(forKey: noteBPaneID)
+
+        // Toggling Annotations again exits toolbar mode and resets sticky lock
+        annotationsAction.perform()
+        XCTAssertNil(activeToolbarMode)
+        annotationsAction.perform()
+        let reopenedDescriptor = try XCTUnwrap(
+            store.pluginHost.editorToolbarDescriptor(
+                for: try XCTUnwrap(activeToolbarMode),
+                logicalPath: logicalPath,
+                hasSelection: false
+            )
+        )
+        XCTAssertFalse(reopenedDescriptor.items[0].isSelected, "Dismissing toolbar mode must reset sticky highlight lock")
+        annotationsAction.perform()
+        XCTAssertNil(activeToolbarMode)
 
         // Anchored card and overlay composer views resolve cleanly
         XCTAssertNotNil(
@@ -1512,12 +1633,15 @@ final class PluginHostTests: XCTestCase {
             var currentSelection: PluginEditorSelection?
             var currentUserName: String = "Tester"
             var invalidatedPaths: [String] = []
+            func editorToolbarMode(for logicalPath: String) -> PluginScopedID? { nil }
             func scrollToSourceRange(logicalPath: String, range: Range<Int>, pulseHighlight: Bool) {}
             func invalidateDecorations(for logicalPath: String) {
                 invalidatedPaths.append(logicalPath)
             }
             func presentEditorOverlay(_ overlay: PluginEditorOverlay) {}
             func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String) {}
+            func setEditorToolbarMode(_ mode: PluginScopedID?, logicalPath: String) {}
+            func invalidateEditorToolbar() {}
         }
 
         @MainActor
