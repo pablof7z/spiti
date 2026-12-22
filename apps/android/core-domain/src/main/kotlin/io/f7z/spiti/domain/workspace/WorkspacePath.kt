@@ -298,22 +298,6 @@ object WorkspacePath {
         return trimmed.ifEmpty { "note" }
     }
 
-    fun proposeChildPath(label: String, fromParentPath: String, existingPaths: Set<String>): String {
-        val slug = slugify(label)
-        val dir = Catalog(existingPaths).companionDirectory(fromParentPath)
-        val lowerExisting = existingPaths.map { it.lowercase() }.toSet()
-
-        fun candidate(name: String): String =
-            if (dir.isEmpty()) "$name.md" else "$dir/$name.md"
-
-        var path = candidate(slug)
-        var suffix = 2
-        while (path.lowercase() in lowerExisting) {
-            path = candidate("$slug-$suffix")
-            suffix++
-        }
-        return path
-    }
 
     fun displayName(forPath: String): String {
         if (forPath.equals(ROOT_README, ignoreCase = true)) {

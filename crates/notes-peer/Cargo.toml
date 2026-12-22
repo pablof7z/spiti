@@ -17,7 +17,6 @@ path = "src/bin/bindgen.rs"
 required-features = ["bindgen"]
 
 [dependencies]
-yaml-edit = "=0.3.6"
 anyhow = "1"
 base64 = "0.22"
 bech32 = "0.12"
@@ -38,12 +37,14 @@ spiti-plugin-api = { path = "../spiti-plugin-api" }
 spiti-plugin-mosaico = { path = "../../plugins/mosaico/rust" }
 spiti-plugin-pad = { path = "../../plugins/pad/rust" }
 thiserror = "2"
+time = "0.3.55"
 tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 uniffi = { version = "=0.32.2", features = ["tokio"] }
 unicode-casefold = "0.2"
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["serde", "v4"] }
+yaml-edit = "=0.3.6"
 
 [dev-dependencies]
 spiti-plugin-echo-test = { path = "../../plugins/echo-test/rust" }

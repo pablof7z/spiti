@@ -171,6 +171,14 @@ final class NoteDocumentTests: XCTestCase {
         XCTAssertEqual(document.replacingBody(with: "Body"), source + "\r\nBody")
     }
 
+    func testReplacingBodyPreservesHeaderlessByteOrderMark() {
+        let document = NoteDocument("\u{FEFF}Original")
+        XCTAssertEqual(document.body, "Original")
+        XCTAssertEqual(document.bodyOffset, 1)
+        XCTAssertEqual(document.propertiesSource, "")
+        XCTAssertEqual(document.replacingBody(with: "Updated"), "\u{FEFF}Updated")
+    }
+
     func testRemovingLastPropertyDoesNotExposeAFrontmatterLikeBody() throws {
         let body = "---\nExample: preserved\n---\nSample note"
         let document = NoteDocument("---\nLabel: Sample\n---\n" + body)

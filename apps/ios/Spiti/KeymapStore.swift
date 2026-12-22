@@ -546,6 +546,11 @@ enum CommandRegistry {
             iPadDefault: HotkeyBinding(key: .character("n"), modifiers: .command)
         ),
         BuiltInCommandDefinition(
+            id: CommandID.newTemplate, title: "New Template", subtitle: nil,
+            category: .general, scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
             id: CommandID.newWindow, title: "New Window", subtitle: nil,
             category: .general, scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .character("n"), modifiers: [.command, .shift]),
@@ -1127,6 +1132,8 @@ final class KeymapStore: ObservableObject {
             return "\(commandID) on \(scopePath.rawValue)"
         case .quickAction(_, let actionID, let anchor):
             return "\(actionID) on \(anchor.rawValue)"
+        case .template:
+            return "New from Template"
         case .launcherPreset:
             return "Deleted Launcher Command"
         }

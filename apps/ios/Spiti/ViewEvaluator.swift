@@ -647,14 +647,12 @@ enum ViewEvaluator {
         let hasOpenTodo = todoGroup?.allItems.contains(where: { !$0.isChecked }) ?? false
         let derivedStatus: String? = hasTodo ? (hasOpenTodo ? "open" : "done") : nil
         let hasCalendar = calendarPathsLower.contains(lowerPath)
-        let kind: ViewTypeOperand = entry.isView ? .view : (entry.isContact ? .contact : .note)
         let logicalPath = context.index.pathCatalog.logicalPath(forStorage: entry.path)
         let searchable = ([entry.title, logicalPath, entry.preview].compactMap { $0 } + entry.frontmatterProperties.values)
             .joined(separator: "\n")
 
         return EvalTarget(
-            itemKind: kind,
-            isContact: entry.isContact,
+            documentKind: entry.documentKind,
             hasTodo: hasTodo,
             hasCalendarDate: hasCalendar,
             status: derivedStatus,
@@ -756,8 +754,7 @@ enum ViewEvaluator {
                     entryForLowerPath: context.index.entry(forPath:)
                 )
                 let target = EvalTarget(
-                    itemKind: .todo,
-                    isContact: pageGroup.isContact,
+                    documentKind: pageGroup.documentKind,
                     hasTodo: true,
                     hasCalendarDate: hasCalendarDate,
                     status: item.isChecked ? "done" : "open",
@@ -792,7 +789,7 @@ enum ViewEvaluator {
                     pagePath: pageGroup.pagePath,
                     title: displayPageTitle,
                     icon: pageGroup.icon,
-                    isContact: pageGroup.isContact,
+                    documentKind: pageGroup.documentKind,
                     directoryLabel: pageGroup.directoryLabel,
                     topLevelFolder: pageGroup.topLevelFolder,
                     updatedAt: pageGroup.updatedAt,
@@ -809,7 +806,7 @@ enum ViewEvaluator {
                         pagePath: pageGroup.pagePath,
                         title: displayPageTitle,
                         icon: pageGroup.icon,
-                        isContact: pageGroup.isContact,
+                        documentKind: pageGroup.documentKind,
                         directoryLabel: pageGroup.directoryLabel,
                         topLevelFolder: pageGroup.topLevelFolder,
                         updatedAt: pageGroup.updatedAt,
@@ -861,8 +858,7 @@ enum ViewEvaluator {
             let entry = context.index.entry(forPath: item.pagePath)
             guard includeHidden || !(entry?.isHidden ?? false) else { continue }
             let target = EvalTarget(
-                itemKind: .calendar,
-                isContact: item.isContact,
+                documentKind: item.documentKind,
                 hasTodo: false,
                 hasCalendarDate: true,
                 status: nil,
@@ -913,11 +909,12 @@ enum ViewEvaluator {
 
         var matched: [WorkspaceEntrySummary] = []
         var matchingPaths = Set<String>()
-        let includeViewNotes = context.includeViewNotes || explicitlyQueriesViewNotes(group)
+        var excludedKinds = excludedEntryKinds(for: group)
+        if context.includeViewNotes { excludedKinds.remove(.view) }
         var candidateIDs = searchIndex.planEntryCandidates(
             group: group,
             contactsOnlyDefault: contactsOnlyDefault,
-            includeViewNotes: includeViewNotes,
+            excludedKinds: excludedKinds,
             context: context
         )
         if !todoMatchedPaths.isEmpty {
@@ -942,7 +939,7 @@ enum ViewEvaluator {
             if !includeHidden && entry.isHidden {
                 continue
             }
-            if entry.isView && !includeViewNotes {
+            if excludedKinds.contains(entry.documentKind) {
                 continue
             }
             if contactsOnlyDefault && !entry.isContact {
@@ -954,31 +951,11 @@ enum ViewEvaluator {
                 matchingPaths.insert(lowerPath)
                 continue
             }
-            let todoGroup = todoGroupsByPath[lowerPath]
-            let hasTodo = todoGroup != nil
-            let hasOpenTodo = todoGroup?.allItems.contains(where: { !$0.isChecked }) ?? false
-            let derivedStatus: String? = hasTodo ? (hasOpenTodo ? "open" : "done") : nil
-            let hasCalendar = calendarPathsLower.contains(lowerPath)
-            let kind: ViewTypeOperand = entry.isView ? .view : (entry.isContact ? .contact : .note)
-            let logicalPath = context.index.pathCatalog.logicalPath(forStorage: entry.path)
-            let searchable = ([entry.title, logicalPath, entry.preview].compactMap { $0 } + entry.frontmatterProperties.values)
-                .joined(separator: "\n")
-
-            let target = EvalTarget(
-                itemKind: kind,
-                isContact: entry.isContact,
-                hasTodo: hasTodo,
-                hasCalendarDate: hasCalendar,
-                status: derivedStatus,
-                path: entry.path,
-                title: entry.title,
-                searchableText: searchable,
-                tags: Set(entry.tags.map { $0.lowercased() }),
-                mentionedMemberIDs: entry.mentionedMemberIDs,
-                createdAt: entry.createdAt,
-                updatedAt: entry.updatedAt,
-                properties: entry.frontmatterProperties,
-                fallbackPageText: nil
+            let target = makeEntryEvalTarget(
+                entry: entry,
+                context: context,
+                todoGroupsByPath: todoGroupsByPath,
+                calendarPathsLower: calendarPathsLower
             )
             if evaluateGroup(group, against: target, context: context, typoCache: typoCache) {
                 matched.append(entry)
@@ -1024,8 +1001,7 @@ enum ViewEvaluator {
     // MARK: - Recursive Group & Rule Evaluation
 
     private struct EvalTarget {
-        let itemKind: ViewTypeOperand
-        let isContact: Bool
+        let documentKind: NoteDocument.DocumentKind
         let hasTodo: Bool
         let hasCalendarDate: Bool
         let status: String?
@@ -1138,11 +1114,9 @@ enum ViewEvaluator {
         guard !types.isEmpty else { return true }
         let matches = types.contains { type in
             switch type {
-            case .todo: return target.itemKind == .todo || target.hasTodo
-            case .contact: return target.isContact
-            case .calendar: return target.itemKind == .calendar || target.hasCalendarDate
-            case .view: return target.itemKind == .view
-            case .note: return !target.isContact && target.itemKind != .view
+            case .todo: return target.hasTodo
+            case .calendar: return target.hasCalendarDate
+            case .document(let kind): return target.documentKind == kind
             case .custom(let wanted):
                 return target.properties[ViewTypeOperand.frontmatterKey].map(PropertyEqualityKey.init) == wanted
             }
@@ -1150,19 +1124,26 @@ enum ViewEvaluator {
         return op == .notEquals || op == .notInList ? !matches : matches
     }
 
-    private static func explicitlyQueriesViewNotes(_ group: FilterGroup) -> Bool {
+    static func excludedEntryKinds(for group: FilterGroup) -> Set<NoteDocument.DocumentKind> {
+        NoteDocument.DocumentKind.excludedContentKinds.subtracting(explicitlyQueriedNonContentKinds(group))
+    }
+
+    private static func explicitlyQueriedNonContentKinds(_ group: FilterGroup) -> Set<NoteDocument.DocumentKind> {
+        var result: Set<NoteDocument.DocumentKind> = []
         for child in group.children {
             switch child {
             case .group(let nested):
-                if explicitlyQueriesViewNotes(nested) { return true }
+                result.formUnion(explicitlyQueriedNonContentKinds(nested))
             case .rule(let rule):
                 guard rule.field == .type, (rule.op == .equals || rule.op == .inList) else { continue }
-                if rule.value.trimmedListValue.map(ViewTypeOperand.init).contains(.view) {
-                    return true
+                for type in rule.value.trimmedListValue.map(ViewTypeOperand.init) {
+                    if case .document(let kind) = type, kind.excludesFromContentViews {
+                        result.insert(kind)
+                    }
                 }
             }
         }
-        return false
+        return result
     }
 
     /// `FilterField.status` is strictly checklist/todo completion state (`open`/`done`).
@@ -1894,7 +1875,7 @@ struct ViewStickyRetention: Equatable {
                     pagePath: pageGroup.pagePath,
                     title: pageGroup.title,
                     icon: pageGroup.icon,
-                    isContact: pageGroup.isContact,
+                    documentKind: pageGroup.documentKind,
                     directoryLabel: pageGroup.directoryLabel,
                     topLevelFolder: pageGroup.topLevelFolder,
                     updatedAt: pageGroup.updatedAt,
@@ -1919,7 +1900,10 @@ struct ViewStickyRetention: Equatable {
             resolvedEntries = evaluation.entries
             nonMatchingEntryPaths = []
         } else {
-            let surviving = index.activeEntries.filter { candidateStaleEntryPaths.contains($0.path.lowercased()) }
+            let excludedKinds = ViewEvaluator.excludedEntryKinds(for: key.filter)
+            let surviving = index.activeEntries.filter {
+                !excludedKinds.contains($0.documentKind) && candidateStaleEntryPaths.contains($0.path.lowercased())
+            }
             if surviving.isEmpty {
                 resolvedEntries = evaluation.entries
                 nonMatchingEntryPaths = []

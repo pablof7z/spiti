@@ -441,8 +441,8 @@ struct SettingsNode: Equatable, Sendable {
 
     func child(named stem: String) -> SettingsNode? {
         guard case .object(let children) = raw["children"] else { return nil }
-        let target = stem.lowercased()
-        for (key, value) in children where key.lowercased() == target {
+        let target = logicalPathComparisonKey(path: stem)
+        for (key, value) in children where logicalPathComparisonKey(path: key) == target {
             if case .object(let childObj) = value {
                 return SettingsNode(raw: childObj)
             }
@@ -457,8 +457,8 @@ struct SettingsNode: Equatable, Sendable {
         } else {
             children = [:]
         }
-        let target = stem.lowercased()
-        let existingKey = children.keys.first { $0.lowercased() == target }
+        let target = logicalPathComparisonKey(path: stem)
+        let existingKey = children.keys.first { logicalPathComparisonKey(path: $0) == target }
         if let node, !node.isEmpty {
             let keyToUse = existingKey ?? stem
             children[keyToUse] = .object(node.raw)
@@ -722,34 +722,31 @@ enum LayeredSettingsResolver {
     // MARK: - Lookup Helpers
 
     private static func sharedDirectoryNode(
-        at normalizedPath: String,
+        at scope: CanonicalLogicalPath,
         in shared: [String: SettingsNode]
     ) -> SettingsNode? {
-        let targetKey = normalizePath(normalizedPath).lowercased()
-        for (key, node) in shared where normalizePath(key).lowercased() == targetKey {
-            return node
-        }
-        return nil
+        shared.first { CanonicalLogicalPath($0.key) == scope }?.value
     }
 
-    /// Reads the effective shared value configured at `normalizedPath`, checking:
-    /// 1. `<normalizedPath>/.settings.json` root
-    /// 2. `<parentDir>/.settings.json` → `children[stem]`
+    /// Reads the directory-level setting first, then the entry under its parent’s children.
+    static func explicitSharedValue<Value>(
+        keyPath: KeyPath<SettingsNode, Value?>,
+        at scope: CanonicalLogicalPath,
+        in shared: [String: SettingsNode]
+    ) -> Value? {
+        if let dirValue = sharedDirectoryNode(at: scope, in: shared)?[keyPath: keyPath] {
+            return dirValue
+        }
+        guard let parent = scope.ancestors.dropLast().last, let leaf = scope.leaf else { return nil }
+        return sharedDirectoryNode(at: parent, in: shared)?.child(named: leaf)?[keyPath: keyPath]
+    }
+
     static func explicitSharedValue<Value>(
         keyPath: KeyPath<SettingsNode, Value?>,
         at normalizedPath: String,
         in shared: [String: SettingsNode]
     ) -> Value? {
-        let normalized = normalizePath(normalizedPath)
-        if let dirValue = sharedDirectoryNode(at: normalized, in: shared)?[keyPath: keyPath] {
-            return dirValue
-        }
-        if let (parentDir, stem) = parentAndStem(of: normalized),
-           let childValue = sharedDirectoryNode(at: parentDir, in: shared)?.child(named: stem)?[keyPath: keyPath]
-        {
-            return childValue
-        }
-        return nil
+        explicitSharedValue(keyPath: keyPath, at: CanonicalLogicalPath(normalizedPath), in: shared)
     }
 
     static func explicitPersonalValue<Value>(

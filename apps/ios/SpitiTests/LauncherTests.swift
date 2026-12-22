@@ -18,7 +18,7 @@ final class LauncherTests: XCTestCase {
             preview: nil,
             updatedAt: updatedAt,
             tags: [],
-            isContact: false,
+            documentKind: .note,
             directoryLabel: nil,
             icon: icon,
             isPinned: isPinned
@@ -28,7 +28,7 @@ final class LauncherTests: XCTestCase {
     private func makeSampleGlobalCommands() -> [LauncherCommandDescriptor] {
         [
             LauncherCommandDescriptor(
-                id: "copy-uri",
+                target: .globalCommand("copy-uri"),
                 title: "Copy URI",
                 subtitle: nil,
                 category: .clipboard,
@@ -36,7 +36,7 @@ final class LauncherTests: XCTestCase {
                 keywords: ["copy", "uri", "url", "link", "spiti", "path", "relative"]
             ),
             LauncherCommandDescriptor(
-                id: "copy-full-path",
+                target: .globalCommand("copy-full-path"),
                 title: "Copy Absolute Path",
                 subtitle: nil,
                 category: .clipboard,
@@ -44,7 +44,7 @@ final class LauncherTests: XCTestCase {
                 keywords: ["copy", "absolute", "full", "path", "mirror", "disk"]
             ),
             LauncherCommandDescriptor(
-                id: "delete-note",
+                target: .globalCommand("delete-note"),
                 title: "Delete Note",
                 subtitle: nil,
                 category: .note,
@@ -53,7 +53,7 @@ final class LauncherTests: XCTestCase {
                 isDestructive: true
             ),
             LauncherCommandDescriptor(
-                id: "split-right",
+                target: .globalCommand("split-right"),
                 title: "Split Right",
                 subtitle: "Split vertically",
                 category: .window,
@@ -61,7 +61,7 @@ final class LauncherTests: XCTestCase {
                 keywords: ["vertical", "pane"]
             ),
             LauncherCommandDescriptor(
-                id: "open-settings",
+                target: .globalCommand("open-settings"),
                 title: "Open Settings",
                 category: .settings,
                 systemImage: "gearshape",
@@ -85,9 +85,9 @@ final class LauncherTests: XCTestCase {
             makeEntry(path: "groceries.md", title: "Groceries", isPinned: true), // sidebar-pinned, NOT launcher-pinned
         ]
 
-        let pod0Target = LauncherRanker.resolveTarget(forDirectory: "projects/pod0", entries: entries)
-        XCTAssertEqual(pod0Target.title, "Pod0")
-        XCTAssertEqual(pod0Target.icon, "🎙️")
+        let pod0Target = LauncherRanker.resolveTarget(forScope: CanonicalLogicalPath("/projects/pod0"), entries: entries)
+        XCTAssertEqual(pod0Target?.title, "Pod0")
+        XCTAssertEqual(pod0Target?.icon, "🎙️")
 
         let qaKey = CommandTarget.quickAction(
             definedAtScopePath: CanonicalLogicalPath("/projects"),
@@ -95,7 +95,6 @@ final class LauncherTests: XCTestCase {
             anchorScopePath: CanonicalLogicalPath("/projects/pod0")
         )
         let qaDescriptor = LauncherCommandDescriptor(
-            id: "quick-action./projects.new-item",
             target: qaKey,
             title: "New Item",
             subtitle: nil,
@@ -106,10 +105,9 @@ final class LauncherTests: XCTestCase {
             boundTarget: pod0Target
         )
 
-        let agentTarget = LauncherRanker.resolveTarget(forDirectory: "projects/pod0/ideas/agent", entries: entries)
-        let scopedCmdKey = CommandTarget.boundCommand(id: "page-settings", scopePath: "/projects/pod0/ideas/agent")
+        let agentTarget = LauncherRanker.resolveTarget(forScope: CanonicalLogicalPath("/projects/pod0/ideas/agent"), entries: entries)
+        let scopedCmdKey = CommandTarget.boundCommand(id: "page-settings", scope: CanonicalLogicalPath("/projects/pod0/ideas/agent"))
         let scopedCmdDescriptor = LauncherCommandDescriptor(
-            id: "page-settings",
             target: scopedCmdKey,
             title: "Page Settings",
             subtitle: nil,
@@ -219,9 +217,8 @@ final class LauncherTests: XCTestCase {
         historyStore.recordUse(target: cmdKey, at: now.addingTimeInterval(-100))
         historyStore.recordUse(target: qaKey, at: now)
 
-        let pod0Target = LauncherRanker.resolveTarget(forDirectory: "projects/pod0", entries: entries)
+        let pod0Target = LauncherRanker.resolveTarget(forScope: CanonicalLogicalPath("/projects/pod0"), entries: entries)
         let qaDescriptor = LauncherCommandDescriptor(
-            id: "quick-action./projects.new-item",
             target: qaKey,
             title: "New Item",
             category: .quickActions,
@@ -249,7 +246,7 @@ final class LauncherTests: XCTestCase {
             entries: entries,
             globalCommands: makeSampleGlobalCommands()
         )
-        XCTAssertEqual(searchSettings.first?.commandDescriptor?.id, "open-settings")
+        XCTAssertEqual(searchSettings.first?.commandDescriptor?.target, .globalCommand("open-settings"))
 
         let searchCrete = LauncherRanker.rank(
             tab: .recent,
@@ -284,23 +281,23 @@ final class LauncherTests: XCTestCase {
         )
         XCTAssertTrue(emptyCommands.allSatisfy(\.isCommand))
         XCTAssertEqual(
-            emptyCommands.compactMap { $0.commandDescriptor?.id },
-            ["open-settings", "copy-full-path", "copy-uri", "delete-note", "split-right"]
+            emptyCommands.compactMap { $0.commandDescriptor?.target },
+            ["open-settings", "copy-full-path", "copy-uri", "delete-note", "split-right"].map(CommandTarget.globalCommand)
         )
 
         // Fuzzy, keyword, and multi-token matching
         let copyPath = LauncherRanker.rank(tab: .commands, query: "copy path", entries: entries, globalCommands: commands)
-        XCTAssertEqual(Set(copyPath.compactMap { $0.commandDescriptor?.id }), ["copy-uri", "copy-full-path"])
+        XCTAssertEqual(Set(copyPath.compactMap { $0.commandDescriptor?.target }), [.globalCommand("copy-uri"), .globalCommand("copy-full-path")])
         XCTAssertFalse(copyPath[0].matchedTitleIndices.isEmpty)
 
         let mirror = LauncherRanker.rank(tab: .commands, query: "mirror", entries: entries, globalCommands: commands)
-        XCTAssertEqual(mirror.compactMap { $0.commandDescriptor?.id }, ["copy-full-path"])
+        XCTAssertEqual(mirror.compactMap { $0.commandDescriptor?.target }, [.globalCommand("copy-full-path")])
 
         let hotkeys = LauncherRanker.rank(tab: .commands, query: "hotkeys", entries: entries, globalCommands: commands)
-        XCTAssertEqual(hotkeys.compactMap { $0.commandDescriptor?.id }, ["open-settings"])
+        XCTAssertEqual(hotkeys.compactMap { $0.commandDescriptor?.target }, [.globalCommand("open-settings")])
 
         let reordered = LauncherRanker.rank(tab: .commands, query: "note trash", entries: entries, globalCommands: commands)
-        XCTAssertEqual(reordered.compactMap { $0.commandDescriptor?.id }, ["delete-note"])
+        XCTAssertEqual(reordered.compactMap { $0.commandDescriptor?.target }, [.globalCommand("delete-note")])
 
         // Leading `>` from Recent or Paths tab switches to commands-only (excludes settings-notes.md!)
         for tab in [LauncherTab.recent, .paths, .pinned] {
@@ -311,7 +308,7 @@ final class LauncherTests: XCTestCase {
                 globalCommands: commands
             )
             XCTAssertTrue(prefixed.allSatisfy(\.isCommand))
-            XCTAssertEqual(prefixed.compactMap { $0.commandDescriptor?.id }, ["open-settings"])
+            XCTAssertEqual(prefixed.compactMap { $0.commandDescriptor?.target }, [.globalCommand("open-settings")])
         }
     }
 
@@ -345,11 +342,15 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(scope.breadcrumbs.map(\.title), ["Projects", "Pod0", "Ideas", "Agent"])
         XCTAssertEqual(scope.breadcrumbs.map(\.icon), ["🛠️", "🎙️", "💡", "🤖"])
 
-        let agentTarget = LauncherRanker.resolveTarget(forDirectory: scope.directoryPath, entries: entries)
+        let agentTarget = LauncherRanker.resolveTarget(forScope: CanonicalLogicalPath(scope.directoryPath), entries: entries)
+        let actionTarget = CommandTarget.quickAction(
+            definedAtScopePath: CanonicalLogicalPath("/projects"),
+            actionID: "open-issue",
+            anchorScopePath: CanonicalLogicalPath("/projects/pod0/ideas/agent")
+        )
         let scopedCommands: [LauncherCommandDescriptor] = [
             LauncherCommandDescriptor(
-                id: "quick-action./projects.open-issue",
-                target: .quickAction(definedAtScopePath: CanonicalLogicalPath("/projects"), actionID: "open-issue", anchorScopePath: CanonicalLogicalPath("/projects/pod0/ideas/agent")),
+                target: actionTarget,
                 title: "Open Issue",
                 category: .quickActions,
                 systemImage: "ant",
@@ -358,8 +359,7 @@ final class LauncherTests: XCTestCase {
                 boundTarget: agentTarget
             ),
             LauncherCommandDescriptor(
-                id: "page-settings",
-                target: .boundCommand(id: "page-settings", scopePath: "/\(scope.directoryPath)"),
+                target: .boundCommand(id: "page-settings", scope: CanonicalLogicalPath(scope.directoryPath)),
                 title: "Page Settings",
                 category: .note,
                 systemImage: "slider.horizontal.3",
@@ -368,8 +368,7 @@ final class LauncherTests: XCTestCase {
                 footerVerb: "open"
             ),
             LauncherCommandDescriptor(
-                id: "copy-uri",
-                target: .boundCommand(id: "copy-uri", scopePath: "/\(scope.directoryPath)"),
+                target: .boundCommand(id: "copy-uri", scope: CanonicalLogicalPath(scope.directoryPath)),
                 title: "Copy URI",
                 category: .clipboard,
                 systemImage: "link",
@@ -378,8 +377,7 @@ final class LauncherTests: XCTestCase {
                 footerVerb: "copy"
             ),
             LauncherCommandDescriptor(
-                id: "create-view",
-                target: .boundCommand(id: "create-view", scopePath: "/\(scope.directoryPath)"),
+                target: .boundCommand(id: "create-view", scope: CanonicalLogicalPath(scope.directoryPath)),
                 title: "New View",
                 category: .create,
                 systemImage: "rectangle.grid.1x2",
@@ -400,13 +398,13 @@ final class LauncherTests: XCTestCase {
             query: "open",
             entries: entries,
             scopedCommands: scopedCommands,
-            scopeDirectory: scope.directoryPath
+            scope: scope.logicalPath
         )
 
         XCTAssertTrue(scopedOpen.contains(where: { $0.notePath == "projects/pod0/ideas/agent/open-questions.md" }))
-        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.id == "page-settings" }))
-        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.id == "copy-uri" }))
-        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.id == "quick-action./projects.open-issue" }))
+        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.target == .boundCommand(id: "page-settings", scope: CanonicalLogicalPath(scope.directoryPath)) }))
+        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.target == .boundCommand(id: "copy-uri", scope: CanonicalLogicalPath(scope.directoryPath)) }))
+        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.target == actionTarget }))
         let createOpen = scopedOpen.first(where: \.isCreate)
         XCTAssertNotNil(createOpen)
         XCTAssertEqual(createOpen?.createPath, "projects/pod0/ideas/agent/open.md")
@@ -478,7 +476,7 @@ final class LauncherTests: XCTestCase {
         let ids = items.map(\.id)
 
         XCTAssertEqual(LauncherSelection.resolve(currentID: ids[2], in: items), ids[2])
-        XCTAssertEqual(LauncherSelection.resolve(currentID: "missing", in: items), ids[0])
+        XCTAssertEqual(LauncherSelection.resolve(currentID: .note("missing"), in: items), ids[0])
         XCTAssertNil(LauncherSelection.resolve(currentID: ids[0], in: []))
 
         XCTAssertEqual(LauncherSelection.moved(from: ids.last, by: 1, in: items), ids.first)
@@ -683,10 +681,11 @@ final class LauncherTests: XCTestCase {
 
     func testSwitchingTabClearsScopeForPinnedAndRecentOnly() {
         let scope = LauncherScope(
+            logicalPath: CanonicalLogicalPath("/Projects/Pod0"),
             directoryPath: "Projects/Pod0",
             breadcrumbs: [
-                QuickOpenBreadcrumb(directoryPath: "Projects", title: "Projects", icon: "🛠"),
-                QuickOpenBreadcrumb(directoryPath: "Projects/Pod0", title: "Pod0", icon: "🟣"),
+                QuickOpenBreadcrumb(logicalPath: CanonicalLogicalPath("/Projects"), directoryPath: "Projects", title: "Projects", icon: "🛠"),
+                QuickOpenBreadcrumb(logicalPath: CanonicalLogicalPath("/Projects/Pod0"), directoryPath: "Projects/Pod0", title: "Pod0", icon: "🟣"),
             ]
         )
 
@@ -705,19 +704,19 @@ final class LauncherTests: XCTestCase {
         let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
 
         XCTAssertEqual(
-            LauncherRanker.canonicalDirectoryPath(for: "projects/pod0", entries: entries, pathCatalog: catalog),
+            catalog.storageDirectory(for: CanonicalLogicalPath("projects/pod0")),
             "Projects/Pod0"
         )
         XCTAssertEqual(
-            LauncherRanker.canonicalDirectoryPath(for: "/projects/pod0/ideas/agent", entries: entries, pathCatalog: catalog),
+            catalog.storageDirectory(for: CanonicalLogicalPath("/projects/pod0/ideas/agent")),
             "Projects/Pod0/Ideas/Agent"
         )
         XCTAssertEqual(
-            LauncherRanker.canonicalDirectoryPath(for: "archive/former contacts", entries: entries, pathCatalog: catalog),
+            catalog.storageDirectory(for: CanonicalLogicalPath("archive/former contacts")),
             "Archive/Former Contacts"
         )
         XCTAssertEqual(
-            LauncherRanker.canonicalDirectoryPath(for: "/", entries: entries, pathCatalog: catalog),
+            catalog.storageDirectory(for: CanonicalLogicalPath("/")),
             ""
         )
     }
@@ -796,7 +795,7 @@ final class LauncherTests: XCTestCase {
         ]
         var commands = makeSampleGlobalCommands()
         commands.append(LauncherCommandDescriptor(
-            id: "view-open.projects/board.md",
+            target: .globalCommand("view-open.projects/board.md"),
             title: "Open Board",
             subtitle: "Kanban view",
             category: .views,
@@ -815,7 +814,7 @@ final class LauncherTests: XCTestCase {
             globalCommands: commands
         )
         XCTAssertTrue(results.allSatisfy(\.isCommand))
-        XCTAssertEqual(results.first?.commandDescriptor?.id, "view-open.projects/board.md")
+        XCTAssertEqual(results.first?.commandDescriptor?.target, .globalCommand("view-open.projects/board.md"))
     }
 
     func testFolderBreadcrumbsExcludeOwnFolderName() {
@@ -916,7 +915,6 @@ final class LauncherTests: XCTestCase {
         let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
         let viewTarget = LauncherRanker.pathTarget(forStoragePath: viewPath, pathCatalog: catalog)
         let viewCommand = LauncherCommandDescriptor(
-            id: "view-\(viewPath)",
             target: viewTarget,
             title: "Open Todos",
             category: .views,
@@ -940,14 +938,13 @@ final class LauncherTests: XCTestCase {
             globalCommands: LauncherRanker.nonViewCommands(from: globalWithViews),
             pathCatalog: catalog
         )
-        let todosRows = recent.filter { $0.notePath == viewPath || $0.commandDescriptor?.id == viewCommand.id }
+        let todosRows = recent.filter { $0.notePath == viewPath || $0.commandDescriptor?.target == viewCommand.target }
         XCTAssertEqual(todosRows.count, 1)
         XCTAssertEqual(todosRows.first?.notePath, viewPath)
     }
 
     func testSingleCommandListFilteringExcludesViewOpenCommandsWhenPathsAreVisible() {
         let viewCommand = LauncherCommandDescriptor(
-            id: "view-views/board.md",
             target: .logicalPath("/views/board"),
             title: "Open Board",
             category: .views,
@@ -957,8 +954,8 @@ final class LauncherTests: XCTestCase {
         let withoutViews = LauncherRanker.nonViewCommands(from: globalWithViews)
 
         XCTAssertEqual(withoutViews.count, globalWithViews.count - 1)
-        XCTAssertFalse(withoutViews.contains(where: { $0.id == viewCommand.id }))
-        XCTAssertTrue(globalWithViews.contains(where: { $0.id == viewCommand.id }))
+        XCTAssertFalse(withoutViews.contains(where: { $0.target == viewCommand.target }))
+        XCTAssertTrue(globalWithViews.contains(where: { $0.target == viewCommand.target }))
     }
 
     func testNewNoteInRootSuppressedAtRootAndShownInSubdirectory() {
@@ -996,7 +993,7 @@ final class LauncherTests: XCTestCase {
             query: "secret",
             entries: store.index.entries,
             includeHidden: store.showHiddenPaths,
-            isHiddenFolder: { store.isHidden(scopePath: "/\($0)") },
+            isHiddenFolder: { store.isHidden(in: $0) },
             pathCatalog: store.index.pathCatalog
         )
         XCTAssertFalse(hiddenOff.contains(where: { $0.notePath == "secret/plan.md" }))
@@ -1008,10 +1005,17 @@ final class LauncherTests: XCTestCase {
             query: "secret",
             entries: store.index.entries,
             includeHidden: store.showHiddenPaths,
-            isHiddenFolder: { store.isHidden(scopePath: "/\($0)") },
+            isHiddenFolder: { store.isHidden(in: $0) },
             pathCatalog: store.index.pathCatalog
         )
         XCTAssertTrue(hiddenOn.contains(where: { $0.notePath == "secret/plan.md" }))
+    }
+
+    func testCanonicallyEquivalentTemplatePathsHaveOneLauncherIdentity() {
+        let composed = CommandTarget.template(path: CanonicalLogicalPath("/caf\u{e9}"), scope: nil)
+        let decomposed = CommandTarget.template(path: CanonicalLogicalPath("/cafe\u{301}"), scope: nil)
+        XCTAssertEqual(composed, decomposed)
+        XCTAssertEqual(composed.storageID, decomposed.storageID)
     }
 
     @MainActor
@@ -1043,7 +1047,7 @@ final class LauncherTests: XCTestCase {
                 onCreateNote: { _ in },
                 onOpenWebURL: { _, _ in },
                 globalCommandsProvider: { [] },
-                scopedCommandsProvider: { _, _ in [] },
+                scopedCommandsProvider: { _ in [] },
                 resolveCommandForTarget: { _ in nil },
                 onRunCommand: { _, _, _ in },
                 onRunPromptCommand: { _, _, _ in },
@@ -1331,7 +1335,7 @@ final class LauncherTests: XCTestCase {
                     preview: nil,
                     updatedAt: Date(timeIntervalSince1970: baseTime - Double((i * 137) % 10_000_000)),
                     tags: [],
-                    isContact: bucket == 9,
+                    documentKind: bucket == 9 ? .contact : .note,
                     directoryLabel: nil,
                     icon: bucket == 0 ? "📌" : nil,
                     isPinned: i < 8
@@ -1363,7 +1367,7 @@ final class LauncherTests: XCTestCase {
         }
         defer { sqlite3_close(db) }
 
-        let sql = "SELECT path, is_contact, updated_at_ms FROM search_note WHERE has_document = 1 AND is_archived = 0 ORDER BY path"
+        let sql = "SELECT path, document_kind, updated_at_ms FROM search_note WHERE has_document = 1 AND is_archived = 0 ORDER BY path"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
             XCTFail("Failed to prepare search_note query on \(resolved)")
@@ -1375,7 +1379,8 @@ final class LauncherTests: XCTestCase {
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let cPath = sqlite3_column_text(stmt, 0) else { continue }
             let path = String(cString: cPath)
-            let isContact = sqlite3_column_int(stmt, 1) != 0
+            let documentKind = sqlite3_column_text(stmt, 1)
+                .flatMap { NoteDocument.DocumentKind(rawValue: String(cString: $0)) } ?? .note
             let updatedMs = sqlite3_column_int64(stmt, 2)
             entries.append(
                 WorkspaceEntrySummary(
@@ -1384,7 +1389,7 @@ final class LauncherTests: XCTestCase {
                     preview: nil,
                     updatedAt: Date(timeIntervalSince1970: Double(updatedMs) / 1000.0),
                     tags: [],
-                    isContact: isContact,
+                    documentKind: documentKind,
                     directoryLabel: nil,
                     icon: nil,
                     isPinned: false
@@ -1401,7 +1406,7 @@ final class LauncherTests: XCTestCase {
         for i in 0..<35 {
             cmds.append(
                 LauncherCommandDescriptor(
-                    id: "bench-cmd-\(i)",
+                    target: .globalCommand("bench-cmd-\(i)"),
                     title: "Workspace Command Action \(i)",
                     subtitle: "Synthetic command \(i)",
                     category: categories[i % categories.count],
@@ -1528,7 +1533,7 @@ final class LauncherTests: XCTestCase {
                         history: history,
                         globalCommands: globalCommands,
                         activeFolder: sampleScopeDir,
-                        scopeDirectory: tc.scopeDir,
+                        scope: tc.scopeDir.map(catalog.scope(forStorageDirectory:)),
                         limit: 50,
                         pathCatalog: catalog
                     )
@@ -1573,7 +1578,7 @@ final class LauncherTests: XCTestCase {
         ))
         let copyCmd = LauncherItem(kind: .command(
             descriptor: LauncherCommandDescriptor(
-                id: "copy-uri",
+                target: .globalCommand("copy-uri"),
                 title: "Copy URI",
                 category: .clipboard,
                 systemImage: "link"

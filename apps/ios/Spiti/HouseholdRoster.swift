@@ -97,6 +97,10 @@ struct HouseholdRoster: Codable, Equatable {
         }
     }
 
+    var memberPropertyChoices: [MemberPropertyChoice] {
+        choices.map { MemberPropertyChoice(name: $0.name, label: $0.choiceLabel(in: self), reference: $0.reference(in: self)) }
+    }
+
     var allActiveMembers: [HouseholdMember] {
         members.filter(\.active).sorted { lhs, rhs in
             let order = lhs.name.localizedStandardCompare(rhs.name)

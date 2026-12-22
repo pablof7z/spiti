@@ -27,6 +27,7 @@ Commands:
         prose-typing
         code-block-typing
         tree-and-view-switching
+        templates
         inlined-views
         pad-annotations
         split-panes
@@ -466,6 +467,12 @@ cmd_drive() {
         "-only-testing:SpitiTests/CalendarTests"
       )
       ;;
+    templates)
+      only_testing=(
+        "-only-testing:SpitiTests/TemplateTests"
+        "-only-testing:SpitiTests/PathQuickActionsTests"
+      )
+      ;;
     inlined-views)
       only_testing=(
         "-only-testing:SpitiTests/InlineViewBlockTests"
@@ -515,7 +522,7 @@ cmd_drive() {
       ;;
     *)
       echo "Unknown feature: $feature" >&2
-      echo "Valid features: prose-typing, code-block-typing, tree-and-view-switching, inlined-views, pad-annotations, split-panes, command-palette, archive-items, hidden-paths, deep-links, android-iphone-parity" >&2
+      echo "Valid features: prose-typing, code-block-typing, tree-and-view-switching, templates, inlined-views, pad-annotations, split-panes, command-palette, archive-items, hidden-paths, deep-links, android-iphone-parity" >&2
       return 2
       ;;
   esac

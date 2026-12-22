@@ -376,6 +376,16 @@ final class WorkspaceCommandRouter: ObservableObject {
                 reason: hasWindow ? (caps.hasNewView ? nil : "Views unavailable in current workspace") : noWindowReason
             ),
             Spec(
+                id: CommandID.newTemplate,
+                title: "New Template",
+                description: "Create a new template note in the current scope",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.hasActiveWorkspace,
+                reason: hasWindow ? (caps.hasActiveWorkspace ? nil : "No active workspace") : noWindowReason
+            ),
+            Spec(
                 id: CommandID.saveNote,
                 title: "Save Note",
                 description: "Explicitly save the active note",
@@ -811,6 +821,11 @@ struct SpitiCommands: Commands {
                 router.dispatch(.command(id: CommandID.newView))
             }
             .disabled(!capabilities.hasNewView)
+
+            Button("New Template") {
+                router.dispatch(.command(id: CommandID.newTemplate))
+            }
+            .disabled(!capabilities.hasActiveWorkspace)
 
             Button("New Browser Tab") {
                 router.dispatch(.command(id: CommandID.newBrowserTab))

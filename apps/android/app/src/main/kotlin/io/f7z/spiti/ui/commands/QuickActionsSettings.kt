@@ -1,5 +1,7 @@
 package io.f7z.spiti.ui.commands
 
+import uniffi.notes_peer.acceptsTemplateDraftProperty
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +32,7 @@ import io.f7z.spiti.domain.views.ResolvedQuickAction
 @Composable
 fun QuickActionsSettings(
     path: String,
+    isValidDestination: (String) -> Boolean,
     sharedActions: List<PathQuickAction>,
     inheritedActions: List<ResolvedQuickAction>,
     canEditShared: Boolean,
@@ -42,7 +45,7 @@ fun QuickActionsSettings(
     if (action != null) {
         QuickActionEditor(
             action = action,
-            anchor = path,
+            validTarget = isValidDestination,
             onCancel = { editing = null },
             onSave = { updated ->
                 val updatedActions = if (action.id.isBlank()) {
@@ -89,7 +92,7 @@ fun QuickActionsSettings(
                         val destination = inherited.targetDirectory.ifEmpty { "/" }
                         Text(inherited.action.name, style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "From ${inherited.definedAt} → $destination",
+                            "From ${inherited.definedAt.authoredPath} → $destination",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -104,7 +107,7 @@ fun QuickActionsSettings(
 @Composable
 private fun QuickActionEditor(
     action: PathQuickAction,
-    anchor: String,
+    validTarget: (String) -> Boolean,
     onCancel: () -> Unit,
     onSave: (PathQuickAction) -> Unit,
     onRemove: (() -> Unit)?,
@@ -113,8 +116,10 @@ private fun QuickActionEditor(
     var scopeMenu by remember { mutableStateOf(false) }
     var remove by remember { mutableStateOf(false) }
     val valid = draft.name.isNotBlank() &&
-        PathQuickActions.targetDirectory(draft.targetPath, anchor) != null &&
-        draft.properties.all { PathQuickActions.supportsProperty(it.key) } &&
+        validTarget(draft.targetPath) &&
+        draft.properties.all {
+            it in action.properties || acceptsTemplateDraftProperty(it.key, draft.templatePath != null)
+        } &&
         draft.properties.map { it.normalizedKey }.distinct().size == draft.properties.size
 
     if (remove && onRemove != null) {

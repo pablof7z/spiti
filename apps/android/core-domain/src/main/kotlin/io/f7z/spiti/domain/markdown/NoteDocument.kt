@@ -1430,7 +1430,7 @@ class NoteDocument(val source: String) {
             return true
         }
 
-        private fun defaultPreferDayFirst(): Boolean {
+        fun defaultPreferDayFirst(): Boolean {
             val pattern = (DateFormat.getDateInstance(DateFormat.SHORT, Locale.getDefault()) as? java.text.SimpleDateFormat)
                 ?.toPattern()
                 ?: "dd/MM/yyyy"

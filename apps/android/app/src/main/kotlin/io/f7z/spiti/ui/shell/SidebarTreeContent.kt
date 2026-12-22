@@ -82,7 +82,6 @@ import io.f7z.spiti.domain.views.FolderCollapseWindow
 import io.f7z.spiti.domain.views.ItemSortContext
 import io.f7z.spiti.domain.views.ItemSorter
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
-import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.QuickActionSurface
 import io.f7z.spiti.domain.views.ResolvedQuickAction
 import io.f7z.spiti.domain.views.SettingsPathTarget
@@ -92,6 +91,7 @@ import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.domain.workspace.WorkspaceSidebarIconKind
 import io.f7z.spiti.domain.workspace.WorkspaceSidebarNode
 import io.f7z.spiti.domain.workspace.WorkspaceSidebarTree
+import io.f7z.spiti.state.launchableInWorkspace
 import io.f7z.spiti.state.SyncStatus
 import io.f7z.spiti.state.WorkspaceDestination
 import io.f7z.spiti.state.WorkspaceStore
@@ -489,10 +489,7 @@ fun SidebarTreeContent(
                                 val actionTarget = LayeredSettingsResolver.target(node.notePath, node.title)
                                 val groupId = state.activeGroupId
                                 if (groupId != null && state.canMutateGroupSettings && onRunQuickAction != null) {
-                                    for (action in PathQuickActions.resolve(
-                                        actionTarget.scopePath, QuickActionSurface.SIDEBAR, groupId,
-                                        state.localSettings, state.sharedPathSettings,
-                                    )) {
+                                    for (action in store.resolveWorkspaceQuickActions(actionTarget.scopePath, QuickActionSurface.SIDEBAR).launchableInWorkspace()) {
                                         DropdownMenuItem(text = { Text(action.action.name) }, onClick = {
                                             contextNode = null
                                             onRunQuickAction(action)

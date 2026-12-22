@@ -4064,6 +4064,56 @@ extension BlockWorkspaceWorkflowTests {
     }
 
     @MainActor
+    func testTemplatePromptCancelAndCreateFromCompactLauncher() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "templates"
+        app.launch()
+
+        let header = app.buttons["compact-page-header-button"].firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 15))
+        func openTemplate() {
+            app.buttons["scope-title-button"].firstMatch.tap()
+            app.buttons["sidebar-drawer-launcher-button"].firstMatch.tap()
+            let input = app.textFields["launcher-input"].firstMatch
+            XCTAssertTrue(input.waitForExistence(timeout: 5))
+            input.tap()
+            input.typeText(">New from Template")
+            let row = app.descendants(matching: .any).matching(identifier: "launcher-row-cmd:action")
+                .buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New from Template: Planning Session")).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+            row.tap()
+        }
+
+        let topic = app.textFields["template-var-field-topic"]
+        let host = app.textFields["template-var-field-host"]
+        let cancel = app.buttons["template-vars-cancel-button"]
+        openTemplate()
+        XCTAssertTrue(topic.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(host.value as? String, "Alex")
+        capture("Template prompt with default", in: app)
+        topic.tap()
+        topic.typeText("Cancel this input")
+        cancel.tap()
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        XCTAssertEqual(header.label, "Home")
+        XCTAssertFalse(app.buttons["nav-back-button"].exists)
+
+        openTemplate()
+        XCTAssertTrue(topic.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(topic.value as? String, "Cancel this input")
+        topic.tap()
+        topic.typeText("Kitchen")
+        app.buttons["template-vars-create-button"].tap()
+        let back = app.buttons["nav-back-button"]
+        XCTAssertTrue(back.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(cancel.exists)
+        capture("Rendered planning draft", in: app)
+    }
+
+    @MainActor
     func testCompactLauncherDismissesCleanlyWithoutReopening() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Compact launcher sheet is iPhone-specific")
         continueAfterFailure = false
@@ -4116,7 +4166,8 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertTrue(pathsOption.waitForExistence(timeout: 5), app.debugDescription)
         pathsOption.tap()
 
-        let projectsRow = app.descendants(matching: .any)["launcher-row-note:projects.md"].buttons.firstMatch
+        let projectsRow = app.descendants(matching: .any).matching(identifier: "launcher-row-note")
+            .buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Projects")).firstMatch
         XCTAssertTrue(projectsRow.waitForExistence(timeout: 5), app.debugDescription)
         projectsRow.tap()
         assertLauncherStaysDismissed("sidebar open -> Paths tab -> tap Projects")
@@ -4141,7 +4192,8 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
         input.tap()
         input.typeText("Tile samples")
-        let tileRow = app.descendants(matching: .any)["launcher-row-note:projects/project-1/tile-samples.md"].buttons.firstMatch
+        let tileRow = app.descendants(matching: .any).matching(identifier: "launcher-row-note")
+            .buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Tile samples")).firstMatch
         XCTAssertTrue(tileRow.waitForExistence(timeout: 5), app.debugDescription)
         tileRow.tap()
         assertLauncherStaysDismissed("sidebar open -> typed query -> tap result")

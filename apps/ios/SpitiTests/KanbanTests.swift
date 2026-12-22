@@ -589,7 +589,7 @@ final class KanbanTests: XCTestCase {
             preview: "Short description preview",
             updatedAt: Date(),
             tags: ["dev"],
-            isContact: false,
+            documentKind: .note,
             directoryLabel: "projects/spiti",
             icon: nil,
             isPinned: false

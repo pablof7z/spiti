@@ -570,27 +570,29 @@ enum CommandPalettePathFormatter {
 // MARK: - Breadcrumbs, Scope & Bound Targets
 
 struct QuickOpenBreadcrumb: Equatable, Hashable {
+    let logicalPath: CanonicalLogicalPath
     let directoryPath: String
     let title: String
     let icon: String?
 }
 
 struct LauncherScope: Equatable, Hashable {
+    let logicalPath: CanonicalLogicalPath
     let directoryPath: String
     let breadcrumbs: [QuickOpenBreadcrumb]
 
     func popped() -> LauncherScope? {
         guard breadcrumbs.count > 1 else { return nil }
         let next = Array(breadcrumbs.dropLast())
-        guard let lastDir = next.last?.directoryPath else { return nil }
-        return LauncherScope(directoryPath: lastDir, breadcrumbs: next)
+        guard let last = next.last else { return nil }
+        return LauncherScope(logicalPath: last.logicalPath, directoryPath: last.directoryPath, breadcrumbs: next)
     }
 
     func truncated(to index: Int) -> LauncherScope? {
         guard breadcrumbs.indices.contains(index) else { return nil }
         let slice = Array(breadcrumbs.prefix(index + 1))
-        guard let lastDir = slice.last?.directoryPath else { return nil }
-        return LauncherScope(directoryPath: lastDir, breadcrumbs: slice)
+        guard let last = slice.last else { return nil }
+        return LauncherScope(logicalPath: last.logicalPath, directoryPath: last.directoryPath, breadcrumbs: slice)
     }
 
     /// Switching to Pinned (`⌘1`) or Recent (`⌘2`) exits any active path scope;
@@ -646,7 +648,6 @@ enum LauncherCommandCategory: String, CaseIterable, Hashable, Sendable {
 }
 
 struct LauncherCommandDescriptor: Equatable, Hashable {
-    let id: String
     let target: CommandTarget
     let title: String
     /// Plain-language description only — NEVER a raw slash file path.
@@ -661,8 +662,7 @@ struct LauncherCommandDescriptor: Equatable, Hashable {
     let dispositionSupport: DispositionSupport
 
     init(
-        id: String,
-        target: CommandTarget? = nil,
+        target: CommandTarget,
         title: String,
         subtitle: String? = nil,
         category: LauncherCommandCategory,
@@ -674,8 +674,7 @@ struct LauncherCommandDescriptor: Equatable, Hashable {
         footerVerb: String = "run",
         dispositionSupport: DispositionSupport = .none
     ) {
-        self.id = id
-        self.target = target ?? .globalCommand(id)
+        self.target = target
         self.title = title
         self.subtitle = subtitle
         self.category = category
@@ -697,6 +696,14 @@ struct LauncherCommand {
 }
 
 struct LauncherItem: Identifiable, Equatable {
+    enum ID: Hashable {
+        case note(String)
+        case folder(String)
+        case create(String)
+        case command(CommandTarget, typedTitle: String?)
+        case webURL(URL)
+    }
+
     enum Kind: Equatable {
         case note(path: String, title: String, icon: String?)
         case folder(path: String)
@@ -726,7 +733,7 @@ struct LauncherItem: Identifiable, Equatable {
         } else {
             switch kind {
             case .note(let path, _, _):
-                self.target = .path(CanonicalLogicalPath(LogicalPathCatalog.empty.logicalPath(forStorage: path)))
+                self.target = .path(LogicalPathCatalog.empty.canonicalLogicalPath(forStorage: path))
             case .folder(let path):
                 self.target = .path(CanonicalLogicalPath(path))
             case .create, .webURL:
@@ -741,21 +748,18 @@ struct LauncherItem: Identifiable, Equatable {
         self.isHidden = isHidden
     }
 
-    var id: String {
+    var id: ID {
         switch kind {
         case .note(let path, _, _):
-            return "note:\(path)"
+            return .note(path)
         case .folder(let path):
-            return "folder:\(path)"
+            return .folder(path)
         case .create(let path):
-            return "create:\(path)"
+            return .create(path)
         case .command(let descriptor, let typedTitle):
-            if let typedTitle, !typedTitle.isEmpty {
-                return "cmd:\(descriptor.target.storageID):\(typedTitle)"
-            }
-            return "cmd:\(descriptor.target.storageID)"
+            return .command(descriptor.target, typedTitle: typedTitle?.isEmpty == false ? typedTitle : nil)
         case .webURL(let url):
-            return "web:\(url.absoluteString)"
+            return .webURL(url)
         }
     }
 
@@ -875,14 +879,14 @@ struct LauncherItem: Identifiable, Equatable {
 // MARK: - Selection Helpers
 
 enum LauncherSelection {
-    static func resolve(currentID: String?, in items: [LauncherItem]) -> String? {
+    static func resolve(currentID: LauncherItem.ID?, in items: [LauncherItem]) -> LauncherItem.ID? {
         if let currentID, items.contains(where: { $0.id == currentID }) {
             return currentID
         }
         return items.first?.id
     }
 
-    static func moved(from currentID: String?, by delta: Int, in items: [LauncherItem]) -> String? {
+    static func moved(from currentID: LauncherItem.ID?, by delta: Int, in items: [LauncherItem]) -> LauncherItem.ID? {
         guard !items.isEmpty else { return nil }
         guard let currentID,
               let index = items.firstIndex(where: { $0.id == currentID }) else {
@@ -1001,37 +1005,12 @@ enum LauncherRanker {
         return Array(item.breadcrumbs.dropFirst(prefixCount))
     }
 
-    /// Recovers canonical mixed-case directory path from workspace entries / path catalog
-    /// when resolving lowercased persistent keys (pinned / MRU bound commands and quick actions).
-    static func canonicalDirectoryPath(
-        for rawDirectory: String,
-        entries: [WorkspaceEntrySummary],
-        pathCatalog existingCatalog: LogicalPathCatalog? = nil
-    ) -> String {
-        let trimmed = rawDirectory
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !trimmed.isEmpty else { return "" }
-        let catalog = existingCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
-        if let ownerPath = catalog.resolveStoragePath(forLogical: "/\(trimmed)") {
-            let companionDir = catalog.companionDirectory(forStorage: ownerPath)
-            if !companionDir.isEmpty {
-                return companionDir
-            }
-        }
-        let lowerPrefix = trimmed.lowercased() + "/"
-        if let sample = entries.first(where: { $0.path.lowercased().hasPrefix(lowerPrefix) }) {
-            return String(sample.path.prefix(trimmed.count))
-        }
-        return trimmed
-    }
-
     /// Canonical `CommandTarget` for a storage path via `LogicalPathCatalog`.
     static func pathTarget(
         forStoragePath path: String,
         pathCatalog: LogicalPathCatalog
     ) -> CommandTarget {
-        .path(CanonicalLogicalPath(pathCatalog.logicalPath(forStorage: path)))
+        .path(pathCatalog.canonicalLogicalPath(forStorage: path))
     }
 
     static func isPinnedNote(
@@ -1049,31 +1028,24 @@ enum LauncherRanker {
     ) -> LauncherScope? {
         guard let scopePath, !scopePath.isRoot else { return nil }
         let catalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
-        let canonicalDir = canonicalDirectoryPath(
-            for: scopePath.relativeDirectoryPath,
-            entries: entries,
-            pathCatalog: catalog
-        )
-        guard !canonicalDir.isEmpty else { return nil }
+        guard let canonicalDir = catalog.storageDirectory(for: scopePath), !canonicalDir.isEmpty else { return nil }
         let readmeByDir = makeReadmeDirectoryMap(from: entries, catalog: catalog)
         return LauncherScope(
+            logicalPath: scopePath,
             directoryPath: canonicalDir,
-            breadcrumbs: makeBreadcrumbs(forDirectory: canonicalDir, readmeByDir: readmeByDir)
+            breadcrumbs: makeBreadcrumbs(forDirectory: canonicalDir, readmeByDir: readmeByDir, pathCatalog: catalog)
         )
     }
 
-    /// Resolves a human-readable `LauncherBoundTarget` for a workspace directory or note path.
     static func resolveTarget(
-        forDirectory rawDirectory: String,
+        forScope scope: CanonicalLogicalPath,
         entries: [WorkspaceEntrySummary],
         pathCatalog existingCatalog: LogicalPathCatalog? = nil
-    ) -> LauncherBoundTarget {
-        let catalog = existingCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
-        let dir = rawDirectory
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let logical = dir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(dir)"
-        if let ownerPath = catalog.resolveStoragePath(forLogical: logical),
+    ) -> LauncherBoundTarget? {
+        let pathCatalog = existingCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
+        guard let target = pathCatalog.resolveScope(scope) else { return nil }
+        let dir = target.directory
+        if let ownerPath = target.ownerPath,
            let entry = entries.first(where: { $0.path.caseInsensitiveCompare(ownerPath) == .orderedSame }) {
             let trimmedTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
             let title = trimmedTitle.isEmpty
@@ -1100,33 +1072,16 @@ enum LauncherRanker {
         entries: [WorkspaceEntrySummary],
         pathCatalog existingPathCatalog: LogicalPathCatalog? = nil
     ) -> LauncherScope? {
-        let catalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
-        let readmeByDir = makeReadmeDirectoryMap(from: entries, catalog: catalog)
-        switch item.kind {
-        case .folder(let path):
-            let dir = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            guard !dir.isEmpty else { return nil }
-            return LauncherScope(
-                directoryPath: dir,
-                breadcrumbs: makeBreadcrumbs(forDirectory: dir, readmeByDir: readmeByDir)
-            )
-        case .note(let path, _, _):
-            let dir = catalog.companionDirectory(forStorage: path)
-            guard !dir.isEmpty else { return nil }
-            return LauncherScope(
-                directoryPath: dir,
-                breadcrumbs: makeBreadcrumbs(forDirectory: dir, readmeByDir: readmeByDir)
-            )
-        case .create, .command, .webURL:
-            return nil
-        }
+        guard item.isFolder || item.notePath != nil,
+              case .path(let logicalPath) = item.target else { return nil }
+        return scope(forLogicalPath: logicalPath, entries: entries, pathCatalog: existingPathCatalog)
     }
 
     private struct RankContext {
         let allEntries: [WorkspaceEntrySummary]
         let visibleEntries: [WorkspaceEntrySummary]
         let pathCatalog: LogicalPathCatalog
-        let readmeByDir: [String: WorkspaceEntrySummary]
+        let readmeByDir: [CanonicalLogicalPath: WorkspaceEntrySummary]
         let history: [CommandTarget: LauncherHistoryEntry]
         let pinnedSet: Set<CommandTarget>
         let globalCommands: [LauncherCommandDescriptor]
@@ -1134,7 +1089,7 @@ enum LauncherRanker {
         let resolvedKeyCommands: [CommandTarget: LauncherCommandDescriptor]
         let activeFolder: String
         let includeHidden: Bool
-        let isHiddenFolder: ((String) -> Bool)?
+        let isHiddenFolder: ((CanonicalLogicalPath) -> Bool)?
         let limit: Int
 
         func commandLookup() -> [CommandTarget: LauncherCommandDescriptor] {
@@ -1156,16 +1111,16 @@ enum LauncherRanker {
         scopedCommands: [LauncherCommandDescriptor] = [],
         resolvedKeyCommands: [CommandTarget: LauncherCommandDescriptor] = [:],
         activeFolder: String? = nil,
-        scopeDirectory: String? = nil,
+        scope: CanonicalLogicalPath? = nil,
         limit: Int = 50,
         includeHidden: Bool = false,
-        isHiddenFolder: ((String) -> Bool)? = nil,
+        isHiddenFolder: ((CanonicalLogicalPath) -> Bool)? = nil,
         pathCatalog existingPathCatalog: LogicalPathCatalog? = nil
     ) -> [LauncherItem] {
         let parsed = parseCommandPrefix(rawQuery)
         let query = parsed.query
         let pathCatalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
-        let normalizedScopeDir = scopeDirectory?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+        let activeScope: CanonicalLogicalPath? = scope.flatMap { $0.isRoot ? nil : $0 }
         let normalizedActiveFolder = activeFolder?.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased() ?? ""
         let context = RankContext(
             allEntries: entries,
@@ -1185,16 +1140,16 @@ enum LauncherRanker {
 
         // Leading `>` forces command-only mode anywhere (scoped or root).
         if parsed.isCommandMode {
-            let activeCommands = normalizedScopeDir.isEmpty ? globalCommands : scopedCommands
+            let activeCommands = activeScope == nil ? globalCommands : scopedCommands
             return rankCommandsOnly(query: query, commands: activeCommands, context: context, allowExplicitURLFallback: false)
         }
 
         // Inside a path scope (drilled in via Tab):
-        if !normalizedScopeDir.isEmpty {
+        if let activeScope {
             if tab == .commands {
                 return rankCommandsOnly(query: query, commands: scopedCommands, context: context, allowExplicitURLFallback: true)
             }
-            return rankScoped(query: query, scopeDirectory: normalizedScopeDir, context: context)
+            return rankScoped(query: query, scope: activeScope, context: context)
         }
 
         // At root: dispatch by active LauncherTab.
@@ -1247,7 +1202,8 @@ enum LauncherRanker {
     ) -> LauncherItem {
         let resolvedBreadcrumbs = breadcrumbs ?? makeBreadcrumbs(
             forDirectory: WorkspacePath.parentDirectory(of: entry.path),
-            readmeByDir: context.readmeByDir
+            readmeByDir: context.readmeByDir,
+            pathCatalog: context.pathCatalog
         )
         let target = pathTarget(forStoragePath: entry.path, pathCatalog: context.pathCatalog)
         let isPinned = isPinnedOverride ?? context.pinnedSet.contains(target)
@@ -1268,30 +1224,23 @@ enum LauncherRanker {
     ) -> LauncherItem? {
         switch target {
         case .path(let canonicalPath):
-            let logical = canonicalPath.rawValue
-            if let storagePath = context.pathCatalog.resolveStoragePath(forLogical: logical),
+            if let storagePath = context.pathCatalog.resolveStoragePath(for: canonicalPath),
                let entry = context.visibleEntries.first(where: { $0.path.caseInsensitiveCompare(storagePath) == .orderedSame }) {
                 return makeNoteItem(for: entry, context: context)
             }
-            let lowerDir = canonicalPath.relativeDirectoryPath
-            guard !lowerDir.isEmpty else { return nil }
-            let prefix = lowerDir + "/"
-            guard let sampleEntry = context.allEntries.first(where: { $0.path.lowercased().hasPrefix(prefix) }) else {
-                return nil
-            }
-            let folderHidden = context.isHiddenFolder?(lowerDir) ?? false
+            guard let casedDir = context.pathCatalog.existingFolderDirectory(for: canonicalPath) else { return nil }
+            let folderHidden = context.isHiddenFolder?(canonicalPath) ?? false
             if !context.includeHidden && folderHidden { return nil }
-            let casedDir = String(sampleEntry.path.prefix(lowerDir.count))
             let parentDir = WorkspacePath.parentDirectory(of: casedDir)
             return LauncherItem(
                 kind: .folder(path: casedDir + "/"),
                 target: target,
-                breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: context.readmeByDir),
+                breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: context.readmeByDir, pathCatalog: context.pathCatalog),
                 isLauncherPinned: context.pinnedSet.contains(target),
                 isHidden: folderHidden
             )
 
-        case .command, .scopedCommand, .quickAction, .launcherPreset:
+        case .command, .scopedCommand, .quickAction, .template, .launcherPreset:
             guard let descriptor = commandLookup[target] else { return nil }
             return LauncherItem(
                 kind: .command(descriptor: descriptor, typedTitle: nil),
@@ -1310,7 +1259,7 @@ enum LauncherRanker {
     ) -> [LauncherItem] {
         let commandLookup = context.commandLookup()
         var items: [LauncherItem] = []
-        var seenIDs = Set<String>()
+        var seenIDs = Set<LauncherItem.ID>()
         for target in targets {
             if let limit, items.count >= limit { break }
             guard let item = resolveTarget(target, context: context, commandLookup: commandLookup) else { continue }
@@ -1461,7 +1410,7 @@ enum LauncherRanker {
         let tokens = query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         var scored: [(index: Int, item: LauncherItem, score: Int)] = []
         scored.reserveCapacity(commands.count)
-        var matchedIDs = Set<String>()
+        var matchedTargets = Set<CommandTarget>()
 
         for (index, cmd) in commands.enumerated() {
             guard let eval = evaluateCommand(descriptor: cmd, query: query, tokens: tokens) else {
@@ -1469,7 +1418,7 @@ enum LauncherRanker {
             }
             let recencyBoost = context.history[cmd.target] != nil ? 16 : 0
             let pinBoost = context.pinnedSet.contains(cmd.target) ? 12 : 0
-            matchedIDs.insert(cmd.id)
+            matchedTargets.insert(cmd.target)
             scored.append((
                 index: index,
                 item: LauncherItem(
@@ -1493,7 +1442,7 @@ enum LauncherRanker {
                case .explicitURL(let url) = classifyWebURL(query: query) {
                 return [LauncherItem(kind: .webURL(url))]
             }
-            for cmd in commands where cmd.acceptsTypedTitle && !matchedIDs.contains(cmd.id) {
+            for cmd in commands where cmd.acceptsTypedTitle && !matchedTargets.contains(cmd.target) {
                 guard results.count < context.limit else { break }
                 results.append(LauncherItem(
                     kind: .command(descriptor: cmd, typedTitle: query),
@@ -1543,24 +1492,25 @@ enum LauncherRanker {
 
     private static func rankScoped(
         query: String,
-        scopeDirectory: String,
+        scope: CanonicalLogicalPath,
         context: RankContext
     ) -> [LauncherItem] {
-        let scopePrefixLower = scopeDirectory.lowercased() + "/"
-        let scopedEntries = context.visibleEntries.filter { $0.path.lowercased().hasPrefix(scopePrefixLower) }
+        guard let resolvedScope = context.pathCatalog.resolveScope(scope) else { return [] }
+        let scopeDirectory = resolvedScope.directory
+        let scopedEntries = context.visibleEntries.filter { resolvedScope.contains(storagePath: $0.path) }
 
         if query.isEmpty {
-            let scopeBreadcrumbs = makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: context.readmeByDir)
+            let scopeBreadcrumbs = makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: context.readmeByDir, pathCatalog: context.pathCatalog)
             var results: [LauncherItem] = []
             var excludedLowerPath: String?
 
-            if let ownerStoragePath = context.pathCatalog.resolveStoragePath(forLogical: "/\(scopeDirectory)"),
+            if let ownerStoragePath = resolvedScope.ownerPath,
                let ownerEntry = context.allEntries.first(where: { $0.path.caseInsensitiveCompare(ownerStoragePath) == .orderedSame }) {
                 excludedLowerPath = ownerEntry.path.lowercased()
                 results.append(makeNoteItem(for: ownerEntry, context: context, breadcrumbs: scopeBreadcrumbs))
             } else {
                 let folderPath = scopeDirectory + "/"
-                let target = CommandTarget.logicalPath(scopeDirectory)
+                let target = CommandTarget.path(scope)
                 results.append(LauncherItem(
                     kind: .folder(path: folderPath),
                     target: target,
@@ -1598,7 +1548,7 @@ enum LauncherRanker {
             visibleEntries: scopedEntries,
             commands: context.scopedCommands,
             activeFolder: scopeDirectory.lowercased(),
-            scopeDirectory: scopeDirectory,
+            scope: resolvedScope,
             context: context
         )
     }
@@ -1610,14 +1560,14 @@ enum LauncherRanker {
         visibleEntries: [WorkspaceEntrySummary],
         commands: [LauncherCommandDescriptor],
         activeFolder: String,
-        scopeDirectory: String = "",
+        scope: LogicalPathCatalog.ResolvedScope? = nil,
         context: RankContext
     ) -> [LauncherItem] {
         let foldedQuery = query.lowercased()
         let normalizedQuery = QuickOpenPathFormatting.normalizedMatchPath(query)
         let strippedQuery = normalizedQuery.isEmpty ? query : normalizedQuery
         let foldedStrippedQuery = strippedQuery.lowercased()
-        let scopePrefixLower = scopeDirectory.isEmpty ? "" : scopeDirectory.lowercased() + "/"
+        let scopeDirectory = scope?.directory ?? ""
 
         enum ScoredPayload {
             case note(entry: WorkspaceEntrySummary, titleMatch: QuickOpenFuzzyMatch?, isPinnedInLauncher: Bool)
@@ -1644,14 +1594,7 @@ enum LauncherRanker {
         for entry in visibleEntries {
             let isFolderIndex = context.pathCatalog.isFolderReadme(forStorage: entry.path)
             let parentDir = WorkspacePath.parentDirectory(of: entry.path)
-            let entryLogical = context.pathCatalog.logicalPath(forStorage: entry.path)
-            let fullDisplayPath = entryLogical == "/" ? "/" : String(entryLogical.dropFirst())
-            let displayPath: String = {
-                if !scopePrefixLower.isEmpty, fullDisplayPath.lowercased().hasPrefix(scopePrefixLower) {
-                    return String(fullDisplayPath.dropFirst(scopePrefixLower.count))
-                }
-                return fullDisplayPath
-            }()
+            let displayPath = context.pathCatalog.displayPath(forStorage: entry.path, relativeTo: scope)
 
             let pathMatch = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: displayPath)
             let titleMatch = entry.title.isEmpty ? nil : QuickOpenFuzzyMatcher.match(query: query, candidate: entry.title)
@@ -1764,25 +1707,21 @@ enum LauncherRanker {
         }
         for folder in folders {
             let folderDir = folder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            if !scopePrefixLower.isEmpty, !folderDir.lowercased().hasPrefix(scopePrefixLower) {
+            if let scope, !scope.contains(storagePath: folderDir) {
                 continue
             }
-            let folderHidden = context.isHiddenFolder?(folderDir) ?? false
+            let folderScope = context.pathCatalog.scope(forStorageDirectory: folderDir)
+            let folderHidden = context.isHiddenFolder?(folderScope) ?? false
             if !context.includeHidden && folderHidden {
                 continue
             }
-            if context.pathCatalog.resolveStoragePath(forLogical: "/\(folderDir)") != nil {
+            if context.pathCatalog.resolveStoragePath(for: folderScope) != nil {
                 continue
             }
             if foldedQuery.hasSuffix("/") && folder.lowercased() == foldedQuery {
                 continue
             }
-            let relativeFolder: String = {
-                if !scopePrefixLower.isEmpty, folder.lowercased().hasPrefix(scopePrefixLower) {
-                    return String(folder.dropFirst(scopePrefixLower.count))
-                }
-                return folder
-            }()
+            let relativeFolder = scope?.relativeStoragePath(folder) ?? folder
             let matchFolder = QuickOpenPathFormatting.normalizedMatchPath(relativeFolder)
             guard let match = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: matchFolder) else { continue }
             let leafName = folderDir.split(separator: "/").last.map(String.init) ?? folderDir
@@ -1804,7 +1743,7 @@ enum LauncherRanker {
                 tier = 6
                 score = match.score - 20
             }
-            let target = CommandTarget.logicalPath(folderDir)
+            let target = CommandTarget.path(folderScope)
             let hist = context.history[target]
             scored.append(ScoredCandidate(
                 payload: .folder(path: folder, folderDir: folderDir, leafName: leafName, isHidden: folderHidden, target: target),
@@ -1820,7 +1759,7 @@ enum LauncherRanker {
         }
 
         // 3. Score matching commands / PathQuickActions
-        var matchedCommandIDs = Set<String>()
+        var matchedCommandTargets = Set<CommandTarget>()
         if !commands.isEmpty {
             let tokens = query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
             for cmd in commands {
@@ -1844,7 +1783,7 @@ enum LauncherRanker {
                     score = eval.score
                 }
 
-                matchedCommandIDs.insert(cmd.id)
+                matchedCommandTargets.insert(cmd.target)
                 let hist = context.history[cmd.target]
                 scored.append(ScoredCandidate(
                     payload: .command(descriptor: cmd, titleIndices: eval.titleIndices),
@@ -1874,7 +1813,7 @@ enum LauncherRanker {
         // Materialize LauncherItem + breadcrumbs + title highlight indices ONLY for the top `limit` winners.
         let scopeBreadcrumbs = scopeDirectory.isEmpty
             ? []
-            : makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: context.readmeByDir)
+            : makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: context.readmeByDir, pathCatalog: context.pathCatalog)
 
         var results: [LauncherItem] = []
         results.reserveCapacity(min(scored.count, context.limit) + 2)
@@ -1919,7 +1858,7 @@ enum LauncherRanker {
                 results.append(LauncherItem(
                     kind: .folder(path: folder),
                     target: target,
-                    breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: context.readmeByDir),
+                    breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: context.readmeByDir, pathCatalog: context.pathCatalog),
                     matchedTitleIndices: folderTitleIndices,
                     isLauncherPinned: context.pinnedSet.contains(target),
                     isHidden: folderHidden
@@ -1969,7 +1908,7 @@ enum LauncherRanker {
            !context.allEntries.contains(where: { $0.path.caseInsensitiveCompare(createPath) == .orderedSame }),
            context.pathCatalog.resolveStoragePath(forLogical: LogicalPathCatalog.empty.logicalPath(forStorage: createPath)) == nil {
             let createDir = WorkspacePath.parentDirectory(of: createPath)
-            let createBreadcrumbs = makeBreadcrumbs(forDirectory: createDir, readmeByDir: context.readmeByDir)
+            let createBreadcrumbs = makeBreadcrumbs(forDirectory: createDir, readmeByDir: context.readmeByDir, pathCatalog: context.pathCatalog)
             let createItem = LauncherItem(
                 kind: .create(path: createPath),
                 breadcrumbs: createBreadcrumbs
@@ -1978,7 +1917,7 @@ enum LauncherRanker {
             var creationGroup: [LauncherItem] = [createItem]
             if !scopeDirectory.isEmpty && !commands.isEmpty {
                 let typedTitle = QuickOpenPathFormatting.initialTitle(forNotePath: createPath)
-                let creationActions = commands.filter { $0.acceptsTypedTitle && !matchedCommandIDs.contains($0.id) }
+                let creationActions = commands.filter { $0.acceptsTypedTitle && !matchedCommandTargets.contains($0.target) }
                 for action in creationActions {
                     creationGroup.append(LauncherItem(
                         kind: .command(descriptor: action, typedTitle: typedTitle.isEmpty ? nil : typedTitle),
@@ -2095,39 +2034,31 @@ enum LauncherRanker {
     private static func makeReadmeDirectoryMap(
         from entries: [WorkspaceEntrySummary],
         catalog: LogicalPathCatalog
-    ) -> [String: WorkspaceEntrySummary] {
-        var map: [String: WorkspaceEntrySummary] = [:]
+    ) -> [CanonicalLogicalPath: WorkspaceEntrySummary] {
+        var map: [CanonicalLogicalPath: WorkspaceEntrySummary] = [:]
         for entry in entries {
-            let logical = catalog.logicalPath(forStorage: entry.path)
-            let dirKey = logical.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
-            map[dirKey] = entry
+            map[catalog.canonicalLogicalPath(forStorage: entry.path)] = entry
         }
         return map
     }
 
     private static func makeBreadcrumbs(
         forDirectory directory: String,
-        readmeByDir: [String: WorkspaceEntrySummary]
+        readmeByDir: [CanonicalLogicalPath: WorkspaceEntrySummary],
+        pathCatalog: LogicalPathCatalog
     ) -> [QuickOpenBreadcrumb] {
-        let trimmed = directory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !trimmed.isEmpty else { return [] }
-        let parts = trimmed.split(separator: "/").map(String.init)
-        var crumbs: [QuickOpenBreadcrumb] = []
-        crumbs.reserveCapacity(parts.count)
-        var accumulated = ""
-        for part in parts {
-            accumulated = accumulated.isEmpty ? part : "\(accumulated)/\(part)"
-            let readme = readmeByDir[accumulated.lowercased()]
+        pathCatalog.scopeAncestors(forStorageDirectory: directory).map { ancestor in
+            let readme = readmeByDir[ancestor.scope]
             let rawTitle = readme?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let title = rawTitle.isEmpty
-                ? WorkspacePath.displayName(forDirectory: accumulated)
+                ? WorkspacePath.displayName(forDirectory: ancestor.directory)
                 : rawTitle
-            crumbs.append(QuickOpenBreadcrumb(
-                directoryPath: accumulated,
+            return QuickOpenBreadcrumb(
+                logicalPath: ancestor.scope,
+                directoryPath: ancestor.directory,
                 title: title,
                 icon: readme?.icon
-            ))
+            )
         }
-        return crumbs
     }
 }

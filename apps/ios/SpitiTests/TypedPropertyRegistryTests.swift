@@ -237,7 +237,7 @@ final class TypedPropertyRegistryTests: XCTestCase {
                 isSheetPresentation: false,
                 onChangePropertyType: { key, type in try? store.setPropertyType(type, forKey: key) },
                 onSaveIcon: { _ in },
-                onChange: { _ in },
+                onChange: { _ in .updated },
                 onDismiss: {}
             )
             .navigationTitle("Properties")

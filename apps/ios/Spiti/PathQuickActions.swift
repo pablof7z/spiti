@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 enum QuickActionScope: String, Codable, CaseIterable, Equatable, Hashable, Sendable, Identifiable {
     case thisPath = "self"
@@ -49,7 +50,33 @@ enum QuickActionOpenMode: String, Codable, CaseIterable, Equatable, Hashable, Se
     }
 }
 
+extension PathQuickAction {
+    var templateOverrides: TemplateOverrides {
+        let source = QuickActionPropertySpec.Source(templatePath: templatePath)
+        return TemplateOverrides(
+            title: defaultTitle,
+            body: bodyTemplate,
+            fallbackName: quickActionFallbackName(name: name),
+            properties: properties.compactMap { property in
+                guard QuickActionPropertySpec.isSupportedKey(property.key, source: source),
+                      let value = property.defaultValue else { return nil }
+                return TemplateDraftProperty(key: property.key, value: value, authoredType: nil)
+            }
+        )
+    }
+
+}
+
 struct QuickActionPropertySpec: Codable, Equatable, Hashable, Identifiable, Sendable {
+    enum Source {
+        case inline
+        case template
+
+        init(templatePath: CanonicalLogicalPath?) {
+            self = templatePath == nil ? .inline : .template
+        }
+    }
+
     var key: String
     var defaultValue: String?
 
@@ -83,18 +110,8 @@ struct QuickActionPropertySpec: Codable, Equatable, Hashable, Identifiable, Send
         }
     }
 
-    static let forbiddenSystemKeys: Set<String> = [
-        "created_at",
-        "created by",
-        "pinned",
-        "archived",
-        "views",
-    ]
-
-    static func isSupportedKey(_ key: String) -> Bool {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, NoteDocument.isValidKey(trimmed) else { return false }
-        return !forbiddenSystemKeys.contains(NoteDocument.normalizedKey(trimmed))
+    static func isSupportedKey(_ key: String, source: Source = .inline) -> Bool {
+        acceptsTemplateDraftProperty(key: key, templateBacked: source == .template)
     }
 }
 
@@ -124,6 +141,7 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
     var icon: String
     var scope: QuickActionScope
     var targetPath: String
+    var templatePath: CanonicalLogicalPath?
     var bodyTemplate: String?
     var defaultTitle: String?
     var openMode: QuickActionOpenMode
@@ -136,6 +154,7 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
         icon: String = Self.defaultIcon,
         scope: QuickActionScope = .thisPath,
         targetPath: String = "",
+        templatePath: CanonicalLogicalPath? = nil,
         bodyTemplate: String? = nil,
         defaultTitle: String? = nil,
         openMode: QuickActionOpenMode = .splitRight,
@@ -148,6 +167,7 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.icon = trimmedIcon.isEmpty ? Self.defaultIcon : trimmedIcon
         self.scope = scope
         self.targetPath = targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.templatePath = templatePath
         let trimmedBody = bodyTemplate?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.bodyTemplate = (trimmedBody?.isEmpty == false) ? bodyTemplate : nil
         let trimmedTitle = defaultTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -163,6 +183,7 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
         case icon
         case scope
         case targetPath = "target_path"
+        case templatePath = "template_path"
         case bodyTemplate = "body_template"
         case defaultTitle = "default_title"
         case openMode = "open_mode"
@@ -177,6 +198,7 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
         let icon = try container.decodeIfPresent(String.self, forKey: .icon) ?? Self.defaultIcon
         let scope = try container.decodeIfPresent(QuickActionScope.self, forKey: .scope) ?? .thisPath
         let targetPath = try container.decodeIfPresent(String.self, forKey: .targetPath) ?? ""
+        let templatePath = try container.decodeIfPresent(CanonicalLogicalPath.self, forKey: .templatePath)
         let bodyTemplate = try container.decodeIfPresent(String.self, forKey: .bodyTemplate)
         let defaultTitle = try container.decodeIfPresent(String.self, forKey: .defaultTitle)
         let openMode = try container.decodeIfPresent(QuickActionOpenMode.self, forKey: .openMode) ?? .splitRight
@@ -188,6 +210,7 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
             icon: icon,
             scope: scope,
             targetPath: targetPath,
+            templatePath: templatePath,
             bodyTemplate: bodyTemplate,
             defaultTitle: defaultTitle,
             openMode: openMode,
@@ -206,6 +229,7 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
         if !targetPath.isEmpty {
             try container.encode(targetPath, forKey: .targetPath)
         }
+        try container.encodeIfPresent(templatePath, forKey: .templatePath)
         if let bodyTemplate, !bodyTemplate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             try container.encode(bodyTemplate, forKey: .bodyTemplate)
         }
@@ -257,13 +281,17 @@ enum QuickActionSurface: Equatable, Sendable {
 
 struct ResolvedPathQuickAction: Equatable, Hashable, Identifiable, Sendable {
     let action: PathQuickAction
-    let definedAtScopePath: String
-    let anchorScopePath: String
+    let definedAtScopePath: CanonicalLogicalPath
+    let anchorScopePath: CanonicalLogicalPath
     let targetDirectory: String
     let isPersonal: Bool
 
-    var id: String {
-        "\(definedAtScopePath.lowercased())::\(action.id.lowercased())::\(anchorScopePath.lowercased())"
+    var id: CommandTarget {
+        .quickAction(
+            definedAtScopePath: definedAtScopePath,
+            actionID: CommandID.normalize(action.id),
+            anchorScopePath: anchorScopePath
+        )
     }
 
     var displayTargetPath: String {
@@ -378,6 +406,13 @@ extension LayeredSettingsResolver {
         explicitSharedValue(keyPath: \.quickActions, at: normalizedPath, in: shared) ?? []
     }
 
+    static func explicitSharedQuickActions(
+        at scope: CanonicalLogicalPath,
+        in shared: [String: SettingsNode]
+    ) -> [PathQuickAction] {
+        explicitSharedValue(keyPath: \.quickActions, at: scope, in: shared) ?? []
+    }
+
     static func explicitPersonalQuickActions(
         groupKey: String,
         at normalizedPath: String,
@@ -394,8 +429,8 @@ extension LayeredSettingsResolver {
     ) {
         let normalized = normalizePath(path)
         var groupMap = local.groupPaths[groupKey] ?? [:]
-        let targetKey = normalized.lowercased()
-        let existingKey = groupMap.keys.first { normalizePath($0).lowercased() == targetKey }
+        let target = CanonicalLogicalPath(normalized)
+        let existingKey = groupMap.keys.first { CanonicalLogicalPath($0) == target }
         let storageKey = existingKey ?? normalized
         var node = existingKey.flatMap { groupMap[$0] } ?? SettingsNode()
 
@@ -424,7 +459,10 @@ extension LayeredSettingsResolver {
         let normalized = normalizePath(target.scopePath)
         let nextValue: [PathQuickAction]? = actions.isEmpty ? nil : actions
 
-        let existingDirKey = shared.keys.first { normalizePath($0).lowercased() == normalized.lowercased() }
+        let targetIdentity = CanonicalLogicalPath(normalized)
+        let parent = targetIdentity.ancestors.dropLast().last
+        let stem = targetIdentity.leaf
+        let existingDirKey = shared.keys.first { CanonicalLogicalPath($0) == targetIdentity }
         let writeToOwnDirectory = target.isDirectory || normalized == "/" || existingDirKey != nil
 
         if writeToOwnDirectory {
@@ -436,8 +474,8 @@ extension LayeredSettingsResolver {
             ]
             // Also clear any orphaned `children[stem].quick_actions` stored in the parent directory's `.settings.json`
             // (e.g. when a named page later gained its own directory `.settings.json`).
-            if let (parentDir, stem) = parentAndStem(of: normalized),
-               let existingParentKey = shared.keys.first(where: { normalizePath($0).lowercased() == parentDir.lowercased() }),
+            if let parent, let stem,
+               let existingParentKey = shared.keys.first(where: { CanonicalLogicalPath($0) == parent }),
                var parentNode = shared[existingParentKey],
                var childNode = parentNode.child(named: stem),
                childNode.quickActions != nil {
@@ -448,14 +486,14 @@ extension LayeredSettingsResolver {
             return updates
         }
 
-        guard let (parentDir, stem) = parentAndStem(of: normalized) else {
+        guard let parent, let stem else {
             let dirPath = existingDirKey ?? "/"
             var node = existingDirKey.flatMap { shared[$0] } ?? SettingsNode()
             node.quickActions = nextValue
             return [(dirPath, node.isEmpty ? nil : node)]
         }
-        let existingParentKey = shared.keys.first { normalizePath($0).lowercased() == parentDir.lowercased() }
-        let dirPath = existingParentKey ?? parentDir
+        let existingParentKey = shared.keys.first { CanonicalLogicalPath($0) == parent }
+        let dirPath = existingParentKey ?? parent.authoredPath
         var parentNode = existingParentKey.flatMap { shared[$0] } ?? SettingsNode()
         var childNode = parentNode.child(named: stem) ?? SettingsNode()
         childNode.quickActions = nextValue
@@ -472,100 +510,26 @@ extension LayeredSettingsResolver {
     }
 }
 
-// MARK: - Path Quick Actions Resolver & Markdown Renderer
+// MARK: - Path Quick Actions Resolver
 
 enum PathQuickActionResolver {
-    struct RenderContext: Equatable, Sendable {
-        let anchorDisplayName: String
-        let anchorSlug: String
-        let currentUserDisplayName: String
-        let currentMemberReference: String?
-        let roster: HouseholdRoster?
-        let now: Date
-
-        init(
-            anchorDisplayName: String,
-            anchorSlug: String,
-            currentUserDisplayName: String,
-            currentMemberReference: String?,
-            roster: HouseholdRoster? = nil,
-            now: Date = Date()
-        ) {
-            self.anchorDisplayName = anchorDisplayName
-            self.anchorSlug = anchorSlug
-            self.currentUserDisplayName = currentUserDisplayName
-            self.currentMemberReference = currentMemberReference
-            self.roster = roster
-            self.now = now
-        }
-    }
-
-    struct RenderedNote: Equatable, Sendable {
-        let markdown: String
-        let title: String
-        let suggestedSlug: String
-    }
-
-    /// Splits a user-entered relative/absolute path into trimmed non-empty segments, rejecting `..`,
-    /// backslashes, and control characters, and stripping `.` segments.
-    private static func cleanedPathSegments(_ raw: String) -> [String]? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return [] }
-        if trimmed.contains("\\") || trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
-            return nil
-        }
-        var segments: [String] = []
-        for rawPart in trimmed.split(separator: "/", omittingEmptySubsequences: true) {
-            let part = String(rawPart).trimmingCharacters(in: .whitespacesAndNewlines)
-            if part.isEmpty || part == "." { continue }
-            if part == ".." { return nil }
-            segments.append(part)
-        }
-        return segments
-    }
-
-    /// Validates whether a user-entered target path is safe and accepted by Rust `WorkspacePath::parse`.
-    static func isValidTargetPath(_ raw: String) -> Bool {
-        guard let segments = cleanedPathSegments(raw) else { return false }
-        if segments.isEmpty { return true }
-        let probe = (segments + ["__probe__.md"]).joined(separator: "/")
-        return WorkspacePath.normalize(probe) != nil
-    }
-
-    /// Resolves a quick action's `targetPath` relative to `anchorScopePath` (or workspace root if prefixed with `/`).
-    /// Returns a normalized workspace directory path without leading/trailing `/` (empty string means workspace root).
-    static func resolveTargetDirectory(targetPath: String, anchorScopePath: String) -> String {
-        let trimmedTarget = targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedAnchor = LayeredSettingsResolver.normalizePath(anchorScopePath)
-        let anchorSegments = normalizedAnchor
-            .split(separator: "/", omittingEmptySubsequences: true)
-            .map(String.init)
-
-        guard isValidTargetPath(trimmedTarget),
-              let targetSegments = cleanedPathSegments(trimmedTarget)
-        else {
-            return anchorSegments.joined(separator: "/")
-        }
-
-        let combined = trimmedTarget.hasPrefix("/") ? targetSegments : (anchorSegments + targetSegments)
-        if combined.isEmpty { return "" }
-        let probe = (combined + ["__probe__.md"]).joined(separator: "/")
-        guard let normalizedProbe = WorkspacePath.normalize(probe) else {
-            return anchorSegments.joined(separator: "/")
-        }
-        return WorkspacePath.parentDirectory(of: normalizedProbe)
+    static func resolveTargetDirectory(
+        targetPath: String,
+        anchor: CanonicalLogicalPath,
+        catalog: LogicalPathCatalog = .empty
+    ) -> String? {
+        catalog.quickActionDirectory(target: targetPath, anchor: anchor)
     }
 
     /// Collects actions explicitly defined at `scopePath`, merging personal over shared for matching IDs.
     static func combinedActionsDefined(
-        atScopePath scopePath: String,
+        at scope: CanonicalLogicalPath,
         groupKey: String,
         local: LocalSettingsDocument,
         shared: [String: SettingsNode]
     ) -> [(action: PathQuickAction, isPersonal: Bool)] {
-        let normalized = LayeredSettingsResolver.normalizePath(scopePath)
         let sharedList = LayeredSettingsResolver.explicitSharedQuickActions(
-            at: normalized,
+            at: scope,
             in: shared
         )
         var seenIDs: Set<String> = []
@@ -588,37 +552,42 @@ enum PathQuickActionResolver {
 
     /// Resolves all Quick Actions applicable to `scopePath` for the requested UI surface.
     static func resolveActions(
-        forScopePath scopePath: String,
+        in scope: CanonicalLogicalPath,
         surface: QuickActionSurface,
         groupKey: String,
         local: LocalSettingsDocument,
-        shared: [String: SettingsNode]
+        shared: [String: SettingsNode],
+        catalog: LogicalPathCatalog = .empty
     ) -> [ResolvedPathQuickAction] {
-        let normalized = LayeredSettingsResolver.normalizePath(scopePath)
-        let chain = LayeredSettingsResolver.ancestors(of: normalized)
+        let chain = scope.ancestors
+        guard !chain.isEmpty else { return [] }
         var results: [ResolvedPathQuickAction] = []
-        var seenActionIDs: Set<String> = []
+        struct ActionAnchor: Hashable {
+            let actionID: String
+            let scope: CanonicalLogicalPath
+        }
+        var seenActionIDs: Set<ActionAnchor> = []
 
         // Walk deepest-first so more specific path definitions take precedence.
         for ancestorIndex in stride(from: chain.count - 1, through: 0, by: -1) {
             let ancestor = chain[ancestorIndex]
             let depthBelowAncestor = (chain.count - 1) - ancestorIndex
             let defined = combinedActionsDefined(
-                atScopePath: ancestor,
+                at: ancestor,
                 groupKey: groupKey,
                 local: local,
                 shared: shared
             )
 
             for (action, isPersonal) in defined {
-                let anchor: String?
+                let anchor: CanonicalLogicalPath?
                 switch action.scope {
                 case .thisPath:
                     anchor = (depthBelowAncestor == 0) ? ancestor : nil
                 case .directChildren:
                     if depthBelowAncestor == 1 {
                         // Direct child of `ancestor` (e.g. `/projects/spiti` under `/projects`).
-                        anchor = normalized
+                        anchor = scope
                     } else if depthBelowAncestor > 1 && surface == .commandPalette {
                         // Inside a direct child (e.g. `/projects/spiti/ideas/quick-actions`):
                         // still expose in Command Palette anchored to `/projects/spiti`!
@@ -627,18 +596,18 @@ enum PathQuickActionResolver {
                         anchor = nil
                     }
                 case .descendants:
-                    anchor = normalized
+                    anchor = scope
                 }
 
-                guard let anchor else { continue }
-                let dedupeKey = "\(action.id.lowercased())::\(anchor.lowercased())"
+                guard let anchorScope = anchor else { continue }
+                let dedupeKey = ActionAnchor(actionID: action.id.lowercased(), scope: anchorScope)
                 guard seenActionIDs.insert(dedupeKey).inserted else { continue }
 
-                let targetDir = resolveTargetDirectory(targetPath: action.targetPath, anchorScopePath: anchor)
+                guard let targetDir = resolveTargetDirectory(targetPath: action.targetPath, anchor: anchorScope, catalog: catalog) else { continue }
                 results.append(ResolvedPathQuickAction(
                     action: action,
                     definedAtScopePath: ancestor,
-                    anchorScopePath: anchor,
+                    anchorScopePath: anchorScope,
                     targetDirectory: targetDir,
                     isPersonal: isPersonal
                 ))
@@ -649,165 +618,21 @@ enum PathQuickActionResolver {
 
     /// Returns Quick Actions inherited from ancestor paths (not defined directly at `scopePath`) that apply to `scopePath`.
     static func resolveInheritedActions(
-        forScopePath scopePath: String,
+        in scope: CanonicalLogicalPath,
         groupKey: String,
         local: LocalSettingsDocument,
-        shared: [String: SettingsNode]
+        shared: [String: SettingsNode],
+        catalog: LogicalPathCatalog = .empty
     ) -> [ResolvedPathQuickAction] {
-        let normalized = LayeredSettingsResolver.normalizePath(scopePath)
-        return resolveActions(
-            forScopePath: normalized,
+        resolveActions(
+            in: scope,
             surface: .pageHeader,
             groupKey: groupKey,
             local: local,
-            shared: shared
+            shared: shared,
+            catalog: catalog
         ).filter {
-            $0.definedAtScopePath.caseInsensitiveCompare(normalized) != .orderedSame
+            $0.definedAtScopePath != scope
         }
-    }
-
-    // MARK: - Placeholder Substitution & Markdown Assembly
-
-    static func substitutePlaceholders(_ raw: String, context: RenderContext) -> String {
-        guard raw.contains("{{") else { return raw }
-        let dateStr = NoteDocument.formatISODate(context.now)
-        let datetimeStr = ISO8601DateFormatter().string(from: context.now)
-        return raw
-            .replacingOccurrences(of: "{{date}}", with: dateStr)
-            .replacingOccurrences(of: "{{datetime}}", with: datetimeStr)
-            .replacingOccurrences(of: "{{parent}}", with: context.anchorDisplayName)
-            .replacingOccurrences(of: "{{parent_slug}}", with: context.anchorSlug)
-            .replacingOccurrences(of: "{{user}}", with: context.currentUserDisplayName)
-    }
-
-    static func renderNote(
-        resolved: ResolvedPathQuickAction,
-        context: RenderContext,
-        titleOverride: String? = nil
-    ) -> RenderedNote {
-        let action = resolved.action
-        let rawBody = action.bodyTemplate.map { substitutePlaceholders($0, context: context) } ?? ""
-
-        // 1. Determine title and split any existing H1 from body.
-        let (bodyH1, bodyWithoutLeadingH1) = splitLeadingHeading(from: rawBody)
-        let trimmedOverride = titleOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let explicitTitle = action.defaultTitle
-            .map { substitutePlaceholders($0, context: context).trimmingCharacters(in: .whitespacesAndNewlines) }
-        let finalTitle: String = {
-            if let trimmedOverride, !trimmedOverride.isEmpty { return trimmedOverride }
-            if let explicitTitle, !explicitTitle.isEmpty { return explicitTitle }
-            if let bodyH1, !bodyH1.isEmpty { return bodyH1 }
-            return ""
-        }()
-
-        let assembledBody: String = {
-            let headingLine = finalTitle.isEmpty ? "# \n" : "# \(finalTitle)\n"
-            let trimmedRest = bodyWithoutLeadingH1.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmedRest.isEmpty {
-                return headingLine
-            }
-            let leadingTrimmedRest = bodyWithoutLeadingH1.drop(while: { $0 == "\n" || $0 == "\r" })
-            return headingLine + "\n" + String(leadingTrimmedRest) + (bodyWithoutLeadingH1.hasSuffix("\n") ? "" : "\n")
-        }()
-
-        // 2. Apply quick action configured static default properties.
-        var working = assembledBody
-        for spec in action.properties {
-            let trimmedKey = spec.key.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard QuickActionPropertySpec.isSupportedKey(trimmedKey),
-                  let rawDefault = spec.defaultValue
-            else {
-                continue
-            }
-            let resolvedValue = substitutePlaceholders(rawDefault, context: context)
-            guard !resolvedValue.isEmpty else { continue }
-            working = applyConfiguredProperty(
-                key: trimmedKey,
-                value: resolvedValue,
-                roster: context.roster,
-                to: working
-            )
-        }
-
-        let slug = suggestedSlug(actionName: action.name, renderedTitle: finalTitle)
-        return RenderedNote(markdown: working, title: finalTitle, suggestedSlug: slug)
-    }
-
-    private static func applyConfiguredProperty(
-        key: String,
-        value: String,
-        roster: HouseholdRoster?,
-        to markdown: String
-    ) -> String {
-        guard !value.isEmpty else { return markdown }
-        let normKey = NoteDocument.normalizedKey(key)
-        if normKey == "type" {
-            return (try? NoteDocument(markdown).settingType(value)) ?? markdown
-        }
-        if normKey == "icon" {
-            return (try? NoteDocument(markdown).settingRawIconProperty(value)) ?? markdown
-        }
-        guard !PropertySchema.isSystemKey(key) else { return markdown }
-        let resolvedValue = resolveMemberReferenceIfMatched(value, roster: roster)
-        return applyProperty(key: key, value: resolvedValue, to: markdown)
-    }
-
-    private static func resolveMemberReferenceIfMatched(_ raw: String, roster: HouseholdRoster?) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let roster, !trimmed.isEmpty else { return trimmed }
-        if let member = roster.member(for: trimmed) {
-            return member.reference(in: roster)
-        }
-        return trimmed
-    }
-
-    private static func applyProperty(key: String, value: String, to markdown: String) -> String {
-        let doc = NoteDocument(markdown)
-        let existing = doc.propertyKey(matching: key)
-        return (try? doc.settingProperty(key: existing ?? key, value: value, renaming: existing)) ?? markdown
-    }
-
-    static func suggestedSlug(actionName: String, renderedTitle: String) -> String {
-        let trimmedTitle = renderedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedTitle.isEmpty {
-            let slug = WorkspacePath.slugify(trimmedTitle)
-            if !slug.isEmpty { return slug }
-        }
-        var trimmedName = actionName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmedName.lowercased()
-        for prefix in ["new ", "add ", "create "] where lower.hasPrefix(prefix) {
-            let stripped = String(trimmedName.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !stripped.isEmpty {
-                trimmedName = stripped
-                break
-            }
-        }
-        let slug = WorkspacePath.slugify(trimmedName)
-        return slug.isEmpty ? "note" : slug
-    }
-
-    private static func splitLeadingHeading(from body: String) -> (heading: String?, rest: String) {
-        let lines = body.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var firstNonEmptyIndex: Int?
-        for (idx, line) in lines.enumerated() {
-            if !line.trimmingCharacters(in: .whitespaces).isEmpty {
-                firstNonEmptyIndex = idx
-                break
-            }
-        }
-        guard let idx = firstNonEmptyIndex else {
-            return (nil, "")
-        }
-        let firstLine = lines[idx].trimmingCharacters(in: .whitespaces)
-        if firstLine == "#" {
-            let restLines = Array(lines.dropFirst(idx + 1))
-            return ("", restLines.joined(separator: "\n"))
-        }
-        if firstLine.hasPrefix("# ") {
-            let heading = String(firstLine.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
-            let restLines = Array(lines.dropFirst(idx + 1))
-            return (heading, restLines.joined(separator: "\n"))
-        }
-        return (nil, body)
     }
 }

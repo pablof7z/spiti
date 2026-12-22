@@ -211,29 +211,21 @@ enum SegmentedDocumentCodec {
         let normalizedPluginFenceLanguages = Set(
             pluginFenceLanguages.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
         )
-        let rawLines = body.components(separatedBy: "\n")
-        var title = ""
-        var hasLeadingTitle = false
-        var startIndex = 0
-
-        for (idx, line) in rawLines.enumerated() {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { continue }
-            let leadingSpaces = line.prefix(while: { $0 == " " }).count
-            let isIndentedCode = line.hasPrefix("\t") || leadingSpaces >= 4
-            if !isIndentedCode && (trimmed == "#" || trimmed.hasPrefix("# ")) {
-                title = trimmed == "#" ? "" : String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-                hasLeadingTitle = true
-                startIndex = idx + 1
-                while startIndex < rawLines.count && rawLines[startIndex].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    startIndex += 1
-                }
+        let heading = NoteSummary.leadingTitle(in: body)
+        let title = heading?.source ?? ""
+        let hasLeadingTitle = heading != nil
+        var bodyStart = 0
+        if let rest = heading?.rest {
+            var start = rest.startIndex
+            while start < rest.endIndex {
+                let lineEnd = rest[start...].firstIndex(where: \.isNewline) ?? rest.endIndex
+                guard rest[start..<lineEnd].allSatisfy(\.isWhitespace) else { break }
+                start = lineEnd == rest.endIndex ? lineEnd : rest.index(after: lineEnd)
             }
-            break
+            bodyStart = NSRange(body.startIndex..<start, in: body).length
         }
 
         let nsBody = body as NSString
-        let bodyStart = min(rawLines.prefix(startIndex).reduce(0) { $0 + $1.utf16.count + 1 }, nsBody.length)
         let segments: [(offset: Int, text: String)] = bodyStart < nsBody.length
             ? [(bodyStart, nsBody.substring(from: bodyStart))]
             : []
@@ -545,7 +537,7 @@ enum SegmentedDocumentCodec {
         }
         let updated = result as String
         guard edited.title != previous.title || edited.hasLeadingTitle != previous.hasLeadingTitle else { return updated }
-        return updatingLeadingTitle(inBody: updated, to: edited.title)
+        return setLeadingMarkdownH1(markdown: updated, title: edited.title, replaceExisting: true)
     }
 
     static func markdown(for block: SegmentedBlock) -> String {
@@ -1102,30 +1094,7 @@ enum SegmentedDocumentCodec {
     /// Updates or inserts the leading `# H1` title in a note's raw source (preserving YAML frontmatter).
     static func updatingLeadingTitle(in source: String, to newTitle: String) -> String {
         let doc = NoteDocument(source)
-        return doc.replacingBody(with: updatingLeadingTitle(inBody: doc.body, to: newTitle))
-    }
-
-    private static func updatingLeadingTitle(inBody body: String, to newTitle: String) -> String {
-        let text = body as NSString
-        let title = "# \(newTitle.trimmingCharacters(in: .whitespacesAndNewlines))"
-        let newline = body.contains("\r\n") ? "\r\n" : "\n"
-        var offset = 0
-        while offset < text.length {
-            var end = 0
-            var contentsEnd = 0
-            text.getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: offset, length: 0))
-            let range = NSRange(location: offset, length: contentsEnd - offset)
-            let line = text.substring(with: range).trimmingCharacters(in: .whitespaces)
-            if line == "#" || line.hasPrefix("# ") {
-                return text.replacingCharacters(in: range, with: title + (end == text.length && end == contentsEnd ? newline : ""))
-            }
-            if !line.isEmpty {
-                return text.replacingCharacters(in: NSRange(location: offset, length: 0), with: title + newline + newline)
-            }
-            offset = end
-        }
-        let separator = body.isEmpty || body.hasSuffix(newline) ? "" : newline
-        return body + separator + title + newline
+        return doc.replacingBody(with: setLeadingMarkdownH1(markdown: doc.body, title: newTitle, replaceExisting: true))
     }
 
     private static func leadNoteRange(in document: SegmentedDocument) -> NSRange? {
@@ -1187,7 +1156,7 @@ enum SegmentedDocumentCodec {
         let original = parse(doc.body)
         let body = original.hasLeadingTitle || trimmed.isEmpty
             ? doc.body
-            : updatingLeadingTitle(inBody: doc.body, to: titleFallback)
+            : setLeadingMarkdownH1(markdown: doc.body, title: titleFallback, replaceExisting: true)
         let projection = parse(body)
         let text = body as NSString
         if let range = leadNoteRange(in: projection) {

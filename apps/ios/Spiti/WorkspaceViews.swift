@@ -38,31 +38,14 @@ struct NewNoteDraft: Codable, Hashable, Sendable {
     }
 
     static func normalizedComparableBody(_ body: String) -> String {
-        var trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed == "#" {
-            return ""
+        if let heading = NoteSummary.leadingTitle(in: body), heading.source.isEmpty {
+            return heading.rest.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if let firstNewline = trimmed.firstIndex(of: "\n") {
-            let firstLine = trimmed[..<firstNewline].trimmingCharacters(in: .whitespaces)
-            if firstLine == "#" {
-                trimmed = String(trimmed[trimmed.index(after: firstNewline)...])
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
-        return trimmed
+        return body.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func normalizedComparableProperties(_ propertiesSource: String) -> String {
         propertiesSource.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    static func extractedTitle(fromBody body: String) -> String {
-        let summary = NoteSummary(text: body, pending: false, blocked: false, showsApproval: false)
-        if !summary.isUntitled { return summary.title }
-        return body
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first(where: { !$0.isEmpty && $0 != "#" }) ?? ""
     }
 
     static func shouldCommit(initialMarkdown: String, currentMarkdown: String) -> Bool {
@@ -104,6 +87,13 @@ private struct CreationDirectoryTarget: Identifiable, Hashable {
     var initialTitle: String = ""
 }
 
+private struct PendingTemplateLaunch: Identifiable {
+    let id = UUID()
+    let request: TemplateLaunchRequest
+    let disposition: OpenDisposition
+    let sourcePaneID: UUID?
+}
+
 private struct WorkspaceCreationSheetsModifier: ViewModifier {
     let store: WorkspaceStore
     let activeNewNoteDirectory: String
@@ -112,6 +102,8 @@ private struct WorkspaceCreationSheetsModifier: ViewModifier {
     @Binding var showingWorkspaceContactPicker: Bool
     @Binding var newViewTarget: CreationDirectoryTarget?
     @Binding var newViewErrorMessage: String?
+    @Binding var pendingTemplateLaunch: PendingTemplateLaunch?
+    let onFinishTemplateLaunch: (PendingTemplateLaunch, [String: String]) -> Void
     let onOpenEntry: (String) -> Void
     @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
 
@@ -170,6 +162,24 @@ private struct WorkspaceCreationSheetsModifier: ViewModifier {
                         newViewErrorMessage = error.localizedDescription
                     }
                 }
+            }
+            .onChange(of: store.settingsGroupKey) { _, _ in
+                pendingTemplateLaunch = nil
+            }
+            .sheet(item: $pendingTemplateLaunch) { launch in
+                TemplateVariablesPromptSheet(
+                    title: launch.request.displayName,
+                    variables: launch.request.variables,
+                    initialValues: store.defaultVariableValues(for: launch.request),
+                    onCancel: {
+                        pendingTemplateLaunch = nil
+                    },
+                    onSubmit: { values in
+                        guard pendingTemplateLaunch?.id == launch.id else { return }
+                        pendingTemplateLaunch = nil
+                        onFinishTemplateLaunch(launch, values)
+                    }
+                )
             }
             .alert(
                 "Couldn’t Create View",
@@ -545,6 +555,7 @@ struct WorkspaceRootView: View {
     @State private var showingWorkspaceContactPicker = false
     @State private var newViewTarget: CreationDirectoryTarget? = nil
     @State private var newViewErrorMessage: String? = nil
+    @State private var pendingTemplateLaunch: PendingTemplateLaunch? = nil
     @State private var searchQuery = ""
     @State private var searchSelectedTags: Set<String> = []
     @State private var pendingSearchFocus = false
@@ -1107,6 +1118,8 @@ struct WorkspaceRootView: View {
                 showingWorkspaceContactPicker: $showingWorkspaceContactPicker,
                 newViewTarget: $newViewTarget,
                 newViewErrorMessage: $newViewErrorMessage,
+                pendingTemplateLaunch: $pendingTemplateLaunch,
+                onFinishTemplateLaunch: finishTemplateLaunch,
                 onOpenEntry: { openEntry($0) }
             )
         )
@@ -1350,11 +1363,10 @@ struct WorkspaceRootView: View {
             globalCommandsProvider: {
                 buildGlobalLauncherCommands()
             },
-            scopedCommandsProvider: { scopeDirectory, scopeNotePath in
+            scopedCommandsProvider: { scope in
                 buildPathTargetCommands(
-                    scopeDirectory: scopeDirectory,
-                    scopeNotePath: scopeNotePath,
-                    isActiveNote: false,
+                    scope: scope,
+                    activeNotePath: nil,
                     includeScopedCreation: true
                 )
             },
@@ -1954,6 +1966,14 @@ struct WorkspaceRootView: View {
         openNewDraft(.blank(inDirectory: directory))
     }
 
+    private func createNewTemplate(in scope: CanonicalLogicalPath? = nil) {
+        do {
+            openNewDraft(try store.prepareNewTemplateDraft(scope: scope, inDirectory: activeNewNoteDirectory))
+        } catch {
+            showCommandPaletteToast(error.localizedDescription)
+        }
+    }
+
     private func presentNewContact(inDirectory directory: String) {
         newContactTarget = CreationDirectoryTarget(directory: directory)
     }
@@ -1962,11 +1982,31 @@ struct WorkspaceRootView: View {
         newViewTarget = CreationDirectoryTarget(directory: directory)
     }
 
-    private func openNewDraft(_ draft: NewNoteDraft) {
+    private func openNewDraft(
+        _ draft: NewNoteDraft,
+        disposition: OpenDisposition? = nil,
+        sourcePaneID: UUID? = nil
+    ) {
+        let target = WorkspaceSidebarSelection.newDraft(draft)
         if usesSidebarNavigation {
             splitDetailNavPath = []
             compactNavPath = []
-            navigateSidebar(to: .newDraft(draft))
+            #if targetEnvironment(macCatalyst)
+            if let disposition {
+                WorkspaceNavigator.execute(
+                    selection: target,
+                    autoFocus: true,
+                    disposition: disposition,
+                    sourcePaneID: sourcePaneID,
+                    controller: layoutController,
+                    availableSize: macSplitContainerSize,
+                    openExternalURL: { openURL($0) },
+                    openInNewWindow: { selection, focus in openTargetInDetachedWindow(selection, autoFocus: focus) }
+                )
+                return
+            }
+            #endif
+            navigateSidebar(to: target)
         } else {
             compactNavPath.append(.newDraft(draft))
         }
@@ -2361,33 +2401,58 @@ struct WorkspaceRootView: View {
         }
     }
 
+    private func startTemplateLaunch(
+        _ request: TemplateLaunchRequest,
+        disposition: OpenDisposition = .currentPane,
+        sourcePaneID: UUID? = nil
+    ) {
+        let launch = PendingTemplateLaunch(request: request, disposition: disposition, sourcePaneID: sourcePaneID)
+        if request.variables.isEmpty {
+            finishTemplateLaunch(launch, variableValues: [:])
+        } else {
+            pendingTemplateLaunch = launch
+        }
+    }
+
+    private func finishTemplateLaunch(_ launch: PendingTemplateLaunch, variableValues: [String: String]) {
+        guard let draft = store.prepareDraft(for: launch.request, variableValues: variableValues) else { return }
+        openNewDraft(draft, disposition: launch.disposition, sourcePaneID: launch.sourcePaneID)
+    }
+
     private func executeAndOpenQuickAction(
         _ resolved: ResolvedPathQuickAction,
         initialTitle: String? = nil,
         sourcePaneID: UUID? = nil
     ) {
-        let draft = store.prepareQuickActionDraft(resolved, initialTitle: initialTitle)
-        let target: WorkspaceSidebarSelection = .newDraft(draft)
-        #if targetEnvironment(macCatalyst)
-        if usesSidebarNavigation {
-            WorkspaceNavigator.execute(
-                selection: target,
-                autoFocus: true,
-                disposition: resolved.action.openMode.openDisposition,
-                sourcePaneID: sourcePaneID,
-                controller: layoutController,
-                availableSize: macSplitContainerSize,
-                openExternalURL: { openURL($0) },
-                openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
-            )
+        guard let request = store.resolveQuickActionLaunch(
+            resolved,
+            initialTitle: initialTitle
+        ) else {
+            showCommandPaletteToast("Template unavailable. Choose a template in Quick Action settings.")
             return
         }
-        #endif
-        if usesSidebarNavigation {
-            splitDetailNavPath = []
-            navigateSidebar(to: target)
-        } else {
-            compactNavPath.append(.newDraft(draft))
+        startTemplateLaunch(request, disposition: resolved.action.openMode.openDisposition, sourcePaneID: sourcePaneID)
+    }
+
+    private func makeTemplateCommand(
+        _ template: TemplateChoice,
+        scope: CanonicalLogicalPath?,
+        destination: LauncherBoundTarget?
+    ) -> LauncherCommand {
+        let target = CommandTarget.template(path: template.logicalPath, scope: scope)
+        return LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                target: target,
+                title: "New from Template: \(template.label)",
+                category: scope == nil ? .note : .create,
+                systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
+                keywords: ["template", "new", "create", template.title, template.displayPath],
+                acceptsTypedTitle: scope != nil,
+                boundTarget: destination,
+                footerVerb: "create"
+            )
+        ) { typedTitle, disposition in
+            _ = dispatchCommandTarget(target, input: typedTitle, disposition: disposition)
         }
     }
 
@@ -2397,22 +2462,20 @@ struct WorkspaceRootView: View {
             if let val = spec.defaultValue { tokens.append(val) }
             return tokens
         }
-        let anchorDir = resolved.anchorScopePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let target = LauncherRanker.resolveTarget(
-            forDirectory: anchorDir,
+            forScope: resolved.anchorScopePath,
             entries: store.index.entries,
             pathCatalog: store.pathCatalog
         )
-        let commandTarget = CommandTarget.quickAction(resolved: resolved)
+        let commandTarget = resolved.id
         return LauncherCommand(
             descriptor: LauncherCommandDescriptor(
-                id: "quick-action.\(resolved.definedAtScopePath.lowercased()).\(resolved.action.id.lowercased())",
                 target: commandTarget,
                 title: resolved.action.name,
                 subtitle: nil,
                 category: .quickActions,
                 systemImage: resolved.action.icon,
-                keywords: ["quick action", "new", "create", target.title] + propKeywords,
+                keywords: ["quick action", "new", "create"] + [target?.title].compactMap { $0 } + propKeywords,
                 acceptsTypedTitle: true,
                 boundTarget: target,
                 footerVerb: "run"
@@ -2425,22 +2488,20 @@ struct WorkspaceRootView: View {
     /// Single source of truth for all path-targeted commands & quick actions (used both
     /// for active-note context at root and for drilled-in path scopes via Tab).
     private func buildPathTargetCommands(
-        scopeDirectory: String,
-        scopeNotePath: String?,
-        isActiveNote: Bool,
+        scope canonicalScope: CanonicalLogicalPath,
+        activeNotePath: String?,
         includeScopedCreation: Bool
     ) -> [LauncherCommand] {
         var commands: [LauncherCommand] = []
-        let trimmedDir = scopeDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let scopePath = trimmedDir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(trimmedDir)"
-        let target = LauncherRanker.resolveTarget(
-            forDirectory: trimmedDir,
+        guard let target = LauncherRanker.resolveTarget(
+            forScope: canonicalScope,
             entries: store.index.entries,
             pathCatalog: store.pathCatalog
-        )
+        ) else { return [] }
+        let isActiveNote = activeNotePath != nil
 
         func commandTarget(for id: String) -> CommandTarget {
-            isActiveNote ? .globalCommand(id) : .boundCommand(id: id, scopePath: scopePath)
+            isActiveNote ? .globalCommand(id) : .boundCommand(id: id, scope: canonicalScope)
         }
 
         func add(
@@ -2458,7 +2519,6 @@ struct WorkspaceRootView: View {
         ) {
             commands.append(LauncherCommand(
                 descriptor: LauncherCommandDescriptor(
-                    id: id,
                     target: explicitTarget ?? commandTarget(for: id),
                     title: title,
                     subtitle: nil,
@@ -2491,7 +2551,7 @@ struct WorkspaceRootView: View {
 
         // 1. Path Quick Actions resolved for this scope (preserving surface: .commandPalette)
         let quickActions = store.resolvedQuickActions(
-            forScopePath: scopePath,
+            in: canonicalScope,
             surface: .commandPalette
         )
         for resolved in quickActions {
@@ -2502,17 +2562,27 @@ struct WorkspaceRootView: View {
         if includeScopedCreation {
             add("create-note", title: "New Note", category: .create, systemImage: "square.and.pencil",
                 keywords: ["new", "create", "note", "page"], footerVerb: "create") { _, _ in
-                createNewNote(inDirectory: trimmedDir)
+                createNewNote(inDirectory: target.directoryPath)
             }
             add("create-view", title: "New View", category: .create, systemImage: "rectangle.grid.1x2",
                 keywords: ["new", "create", "view", "kanban", "table", "list", "calendar"],
                 acceptsTypedTitle: true, footerVerb: "create") { typedTitle, _ in
-                newViewTarget = CreationDirectoryTarget(directory: trimmedDir, initialTitle: typedTitle ?? "")
+                newViewTarget = CreationDirectoryTarget(directory: target.directoryPath, initialTitle: typedTitle ?? "")
             }
             add("create-contact", title: "New Contact", category: .create, systemImage: "person.crop.circle.badge.plus",
                 keywords: ["new", "create", "contact", "person", "people"],
                 acceptsTypedTitle: true, footerVerb: "create") { typedTitle, _ in
-                newContactTarget = CreationDirectoryTarget(directory: trimmedDir, initialTitle: typedTitle ?? "")
+                newContactTarget = CreationDirectoryTarget(directory: target.directoryPath, initialTitle: typedTitle ?? "")
+            }
+            let createTemplate = CommandTarget.boundCommand(id: CommandID.newTemplate, scope: canonicalScope)
+            add(CommandID.newTemplate, target: createTemplate, title: "New Template", category: .create,
+                systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
+                keywords: ["new", "create", "template"],
+                footerVerb: "create") { _, _ in
+                createNewTemplate(in: canonicalScope)
+            }
+            commands += TemplateChoice.options(from: store.allTemplates).map { template in
+                makeTemplateCommand(template, scope: canonicalScope, destination: target)
             }
             for hostCmd in store.pluginHost.launcherCommands() where hostCmd.command.acceptsPathInput {
                 let pluginCmd = hostCmd.command
@@ -2523,7 +2593,7 @@ struct WorkspaceRootView: View {
                     dispositionSupport: pluginCmd.dispositionSupport?.dispositionSupport ?? .none) { typedTitle, disposition in
                     let resolvedInput: String?
                     if let raw = typedTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-                        let scope = trimmedDir.isEmpty ? nil : CanonicalLogicalPath(scopePath)
+                        let scope = canonicalScope.isRoot ? nil : canonicalScope
                         resolvedInput = CanonicalLogicalPath.resolvedPromptPath(scopePath: scope, input: raw)?.rawValue
                     } else {
                         resolvedInput = nil
@@ -2534,7 +2604,7 @@ struct WorkspaceRootView: View {
         }
 
         // 3. Note-only commands (only when an owning note/README exists at this path)
-        if let notePath = scopeNotePath {
+        if let notePath = activeNotePath ?? target.ownerNotePath {
             let noteURI = CommandPalettePathFormatter.uri(
                 for: notePath,
                 in: store.pathCatalog,
@@ -2632,8 +2702,7 @@ struct WorkspaceRootView: View {
         ) {
             commands.append(LauncherCommand(
                 descriptor: LauncherCommandDescriptor(
-                    id: id,
-                    target: target,
+                    target: target ?? .globalCommand(id),
                     title: title,
                     subtitle: subtitle,
                     category: category,
@@ -2650,9 +2719,8 @@ struct WorkspaceRootView: View {
         if let activePath = activeNotePathForCommands {
             let activeDir = store.pathCatalog.companionDirectory(forStorage: activePath)
             commands.append(contentsOf: buildPathTargetCommands(
-                scopeDirectory: activeDir,
-                scopeNotePath: activePath,
-                isActiveNote: true,
+                scope: store.pathCatalog.scope(forStorageDirectory: activeDir),
+                activeNotePath: activePath,
                 includeScopedCreation: false
             ))
         } else {
@@ -2684,7 +2752,7 @@ struct WorkspaceRootView: View {
         let activeCreateTarget = activeNewNoteDirectory.isEmpty
             ? nil
             : LauncherRanker.resolveTarget(
-                forDirectory: activeNewNoteDirectory,
+                forScope: store.pathCatalog.scope(forStorageDirectory: activeNewNoteDirectory),
                 entries: store.index.entries,
                 pathCatalog: store.pathCatalog
             )
@@ -2738,6 +2806,14 @@ struct WorkspaceRootView: View {
             category: .views, systemImage: "doc.text.magnifyingglass",
             keywords: ["create", "view", "kanban", "calendar", "todos", "contacts", "add"],
             boundTarget: activeCreateTarget, footerVerb: "create")
+
+        addDispatched(CommandID.newTemplate, title: "New Template",
+            subtitle: activeCreateTarget == nil ? "Create in workspace root" : nil,
+            category: .note, systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
+            keywords: ["create", "template", "add"],
+            boundTarget: activeCreateTarget, footerVerb: "create")
+
+        commands += TemplateChoice.options(from: store.allTemplates).map { makeTemplateCommand($0, scope: nil, destination: activeCreateTarget) }
 
         addDispatched(CommandID.searchWorkspace, title: "Search Workspace", subtitle: "Find across all notes",
             category: .navigation, systemImage: "magnifyingglass",
@@ -3034,7 +3110,6 @@ struct WorkspaceRootView: View {
     private func makeLauncherPresetCommand(_ preset: LauncherPreset) -> LauncherCommand {
         LauncherCommand(
             descriptor: LauncherCommandDescriptor(
-                id: "preset.\(preset.id.uuidString.lowercased())",
                 target: .launcherPreset(id: preset.id),
                 title: preset.title,
                 subtitle: preset.spec.summarySubtitle,
@@ -3078,38 +3153,31 @@ struct WorkspaceRootView: View {
     private func resolveLauncherCommand(for target: CommandTarget) -> LauncherCommand? {
         switch target {
         case .scopedCommand(_, let scopePath):
-            let canonicalDir = LauncherRanker.canonicalDirectoryPath(
-                for: scopePath.relativeDirectoryPath,
-                entries: store.index.entries,
-                pathCatalog: store.pathCatalog
-            )
-            let logical = canonicalDir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(canonicalDir)"
-            let notePath = store.pathCatalog.resolveStoragePath(forLogical: logical)
             return buildPathTargetCommands(
-                scopeDirectory: canonicalDir,
-                scopeNotePath: notePath,
-                isActiveNote: false,
+                scope: scopePath,
+                activeNotePath: nil,
                 includeScopedCreation: true
             ).first(where: { $0.target == target })
-        case .quickAction(let definedAt, let actionID, let anchor):
-            let canonicalDir = LauncherRanker.canonicalDirectoryPath(
-                for: anchor.relativeDirectoryPath,
-                entries: store.index.entries,
-                pathCatalog: store.pathCatalog
-            )
-            let canonicalAnchor = canonicalDir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(canonicalDir)"
+        case .quickAction(_, _, let anchor):
             let resolvedList = store.resolvedQuickActions(
-                forScopePath: canonicalAnchor,
+                in: anchor,
                 surface: .commandPalette
             )
-            guard let resolved = resolvedList.first(where: {
-                CanonicalLogicalPath($0.definedAtScopePath) == definedAt
-                    && CommandID.normalize($0.action.id) == actionID
-                    && CanonicalLogicalPath($0.anchorScopePath) == anchor
-            }) else {
+            guard let resolved = resolvedList.first(where: { $0.id == target }) else {
                 return nil
             }
             return makeQuickActionCommand(resolved)
+        case .template(let path, let scope):
+            guard scope.map({ store.pathCatalog.hasExistingScope($0) }) != false,
+                  let template = TemplateChoice.options(from: store.allTemplates).first(where: { $0.logicalPath == path }) else { return nil }
+            let destination = scope.flatMap {
+                LauncherRanker.resolveTarget(
+                    forScope: $0,
+                    entries: store.index.entries,
+                    pathCatalog: store.pathCatalog
+                )
+            }
+            return makeTemplateCommand(template, scope: scope, destination: destination)
         case .launcherPreset(let id):
             guard let preset = KeymapStore.shared.preset(id: id) else { return nil }
             return makeLauncherPresetCommand(preset)
@@ -3152,6 +3220,9 @@ struct WorkspaceRootView: View {
                 return .executed
             case CommandID.newView:
                 presentNewView(inDirectory: activeNewNoteDirectory)
+                return .executed
+            case CommandID.newTemplate:
+                createNewTemplate()
                 return .executed
             case CommandID.saveNote:
                 saveActiveNote()
@@ -3354,6 +3425,20 @@ struct WorkspaceRootView: View {
                 return .staleTarget(label: canonicalPath.rawValue)
             }
 
+        case .template(let path, let scope):
+            guard let request = store.resolveTemplateLaunch(
+                templateLogicalPath: path,
+                scope: scope,
+                targetDirectory: activeNewNoteDirectory,
+                titleOverride: input
+            ) else {
+                showCommandPaletteToast("Template unavailable.")
+                return .unavailable(reason: "Template unavailable")
+            }
+            launcherSession.dismiss()
+            startTemplateLaunch(request, disposition: disposition ?? .currentPane)
+            return .executed
+
         case .scopedCommand, .quickAction:
             if let cmd = resolveLauncherCommand(for: target) {
                 launcherSession.dismiss()
@@ -3451,18 +3536,27 @@ struct WorkspaceRootView: View {
                 )
             }
 
+        case .template(_, let scope):
+            let command = resolveLauncherCommand(for: target)
+            return ResolvedCommandTargetInfo(
+                title: command?.descriptor.title ?? KeymapStore.shared.title(for: target),
+                subtitle: scope.map { store.pathCatalog.displayLogicalPath(for: $0) },
+                systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
+                isStale: command == nil
+            )
+
         case .scopedCommand(_, let scopePath), .quickAction(_, _, let scopePath):
             if let cmd = resolveLauncherCommand(for: target) {
                 return ResolvedCommandTargetInfo(
                     title: cmd.descriptor.title,
-                    subtitle: scopePath.rawValue,
+                    subtitle: store.pathCatalog.displayLogicalPath(for: scopePath),
                     systemImage: cmd.descriptor.systemImage,
                     isStale: false
                 )
             }
             return ResolvedCommandTargetInfo(
                 title: KeymapStore.shared.title(for: target),
-                subtitle: scopePath.rawValue,
+                subtitle: store.pathCatalog.displayLogicalPath(for: scopePath),
                 systemImage: "bolt",
                 isStale: true
             )
@@ -3928,7 +4022,7 @@ struct WorkspaceDocumentScreen: View {
             : NoteMarkdown.synthesizedDirectoryBody(forDocumentPath: path, descendants: descendants)
     }
 
-    private func handlePropertyChange(_ change: WorkspacePropertyMutation) throws {
+    private func handlePropertyChange(_ change: WorkspacePropertyMutation) throws -> NotePropertiesView.ChangeReceipt {
         if let activePath {
             editorFlushHandle.flush?()
             if store.exists(activePath) {
@@ -3942,6 +4036,7 @@ struct WorkspaceDocumentScreen: View {
                 )
                 try saveMetadata(updated, at: activePath)
             }
+            return change.receipt(for: store.text(for: activePath))
         } else if draft != nil {
             draftSource = try store.applyingPropertyMutations(
                 [change],
@@ -3949,11 +4044,13 @@ struct WorkspaceDocumentScreen: View {
                 targetDescription: effectivePath
             )
             hasEditedSinceLastExplicitSave = true
+            return change.receipt(for: draftSource)
         }
+        throw NoteDocument.EditError.unavailable
     }
 
     private func handleIconSave(_ icon: String?) throws {
-        try handlePropertyChange(.setIcon(icon))
+        _ = try handlePropertyChange(.setIcon(icon))
     }
 
     private var draftDirectory: String? {
@@ -4139,7 +4236,7 @@ struct WorkspaceDocumentScreen: View {
                         pageIcon: document.icon,
                         pageIconImage: pageIconImage,
                         onSaveIcon: handleIconSave,
-                        onChange: handlePropertyChange
+                        onChange: { _ = try handlePropertyChange($0) }
                     )
                 )
             } else {
@@ -4931,7 +5028,7 @@ struct WorkspaceDocumentScreen: View {
                 }
             },
             onHideProperties: {},
-            onPropertyChange: handlePropertyChange,
+            onPropertyChange: { _ = try handlePropertyChange($0) },
             imageProvider: { store.image(for: $0, relativeTo: effectivePath) },
             onEdit: { original, body, snapshot in
                 let baseSource: String

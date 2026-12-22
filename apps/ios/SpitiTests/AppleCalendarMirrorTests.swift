@@ -179,7 +179,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
             pagePath: path,
             title: title,
             icon: nil,
-            isContact: false,
+            documentKind: .note,
             directoryLabel: nil,
             topLevelFolder: nil,
             updatedAt: start,

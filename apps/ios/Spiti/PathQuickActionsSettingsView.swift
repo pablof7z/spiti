@@ -1,3 +1,4 @@
+import NotesPeer
 import SwiftUI
 import UIKit
 
@@ -218,6 +219,7 @@ struct PathQuickActionEditorView: View {
     @State private var icon: String
     @State private var actionScope: QuickActionScope
     @State private var targetPath: String
+    @State private var templatePath: CanonicalLogicalPath?
     @State private var defaultTitle: String
     @State private var bodyTemplate: String
     @State private var openMode: QuickActionOpenMode
@@ -237,16 +239,17 @@ struct PathQuickActionEditorView: View {
             key.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        var isReservedSystemKey: Bool {
-            !trimmedKey.isEmpty && !QuickActionPropertySpec.isSupportedKey(trimmedKey) && NoteDocument.isValidKey(trimmedKey)
+        func isReservedSystemKey(source: QuickActionPropertySpec.Source) -> Bool {
+            !trimmedKey.isEmpty && !QuickActionPropertySpec.isSupportedKey(trimmedKey, source: source)
+                && NoteDocument.isValidKey(trimmedKey)
         }
 
         var isInvalidKeySyntax: Bool {
             !trimmedKey.isEmpty && !NoteDocument.isValidKey(trimmedKey)
         }
 
-        var spec: QuickActionPropertySpec? {
-            guard !trimmedKey.isEmpty, QuickActionPropertySpec.isSupportedKey(trimmedKey) else { return nil }
+        func spec(source: QuickActionPropertySpec.Source) -> QuickActionPropertySpec? {
+            guard !trimmedKey.isEmpty, QuickActionPropertySpec.isSupportedKey(trimmedKey, source: source) else { return nil }
             let trimmedDefault = defaultValue.trimmingCharacters(in: .whitespacesAndNewlines)
             return QuickActionPropertySpec(
                 key: trimmedKey,
@@ -284,6 +287,7 @@ struct PathQuickActionEditorView: View {
         _icon = State(initialValue: existing?.icon ?? PathQuickAction.defaultIcon)
         _actionScope = State(initialValue: initialScope)
         _targetPath = State(initialValue: existing?.targetPath ?? "")
+        _templatePath = State(initialValue: existing?.templatePath)
         _defaultTitle = State(initialValue: initialDefaultTitle)
         _bodyTemplate = State(initialValue: initialBodyTemplate)
         _openMode = State(initialValue: existing?.openMode ?? .splitRight)
@@ -299,7 +303,11 @@ struct PathQuickActionEditorView: View {
     }
 
     private var targetPathIsValid: Bool {
-        PathQuickActionResolver.isValidTargetPath(targetPath)
+        store.pathCatalog.quickActionDirectory(target: targetPath, anchor: CanonicalLogicalPath(scopePath)) != nil
+    }
+
+    private var draftPropertySource: QuickActionPropertySpec.Source {
+        .init(templatePath: templatePath)
     }
 
     private var hasInvalidPropertyDraft: Bool {
@@ -307,7 +315,7 @@ struct PathQuickActionEditorView: View {
         for draft in propertyDrafts {
             let trimmed = draft.trimmedKey
             if trimmed.isEmpty { continue }
-            if !QuickActionPropertySpec.isSupportedKey(trimmed) { return true }
+            if !QuickActionPropertySpec.isSupportedKey(trimmed, source: draftPropertySource) { return true }
             let norm = NoteDocument.normalizedKey(trimmed)
             if !seen.insert(norm).inserted { return true }
         }
@@ -325,27 +333,13 @@ struct PathQuickActionEditorView: View {
         return [icon] + PathQuickAction.curatedIcons
     }
 
-    private var resolvedExamplePath: String {
-        let normalizedScope = LayeredSettingsResolver.normalizePath(scopePath)
-        let sampleAnchor: String = {
-            switch actionScope {
-            case .thisPath:
-                return normalizedScope
-            case .directChildren:
-                return normalizedScope == "/" ? "/child" : "\(normalizedScope)/<child>"
-            case .descendants:
-                return normalizedScope == "/" ? "/<path>" : "\(normalizedScope)/<subpath>"
-            }
-        }()
-        let dir = PathQuickActionResolver.resolveTargetDirectory(
-            targetPath: targetPath,
-            anchorScopePath: sampleAnchor
-        )
-        let slug = PathQuickActionResolver.suggestedSlug(
-            actionName: trimmedName.isEmpty ? "note" : trimmedName,
-            renderedTitle: defaultTitle
-        )
-        return dir.isEmpty ? "\(slug).md" : "\(dir)/\(slug).md"
+    private var destinationLabel: String? {
+        guard actionScope == .thisPath,
+              let directory = store.pathCatalog.quickActionDirectory(target: targetPath, anchor: CanonicalLogicalPath(scopePath)) else {
+            return nil
+        }
+        let scope = store.pathCatalog.scope(forStorageDirectory: directory)
+        return "Creates in \(store.pathCatalog.displayLogicalPath(for: scope))"
     }
 
     var body: some View {
@@ -387,11 +381,31 @@ struct PathQuickActionEditorView: View {
                             .font(.caption)
                             .foregroundStyle(.red)
                     } else {
-                        Text("Creates \(resolvedExamplePath)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        if let destinationLabel {
+                            Text(destinationLabel)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
+
+                Picker("Template", selection: $templatePath) {
+                    Text("None").tag(Optional<CanonicalLogicalPath>.none)
+                    let discovered = store.allTemplates
+                    let selectedReference: TemplateSummary? = templatePath.flatMap { path in
+                        discovered.contains(where: { $0.logicalPath == path }) ? nil : store.referencedTemplate(at: path)
+                    }
+                    let templates = TemplateChoice.options(from: discovered + [selectedReference].compactMap { $0 })
+                    ForEach(templates) { template in
+                        Text(template.label).tag(Optional(template.logicalPath))
+                    }
+                    if let current = templatePath,
+                       !templates.contains(where: { $0.logicalPath == current }) {
+                        Text("Template unavailable").tag(Optional(current))
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("quick-action-template-picker")
 
                 Picker("Open in", selection: $openMode) {
                     ForEach(QuickActionOpenMode.allCases) { mode in
@@ -447,7 +461,7 @@ struct PathQuickActionEditorView: View {
                                 .accessibilityLabel("Remove property")
                             }
 
-                            if draft.isReservedSystemKey {
+                            if draft.isReservedSystemKey(source: draftPropertySource) {
                                 Text("“\(draft.trimmedKey)” is managed automatically by Spiti+.")
                                     .font(.caption2)
                                     .foregroundStyle(.red)
@@ -505,13 +519,14 @@ struct PathQuickActionEditorView: View {
                         from: trimmedName,
                         existingIDs: existingIDs
                     )
-                    let resolvedProperties = propertyDrafts.compactMap(\.spec)
+                    let resolvedProperties = propertyDrafts.compactMap { $0.spec(source: draftPropertySource) }
                     let action = PathQuickAction(
                         id: resolvedID,
                         name: trimmedName,
                         icon: icon,
                         scope: actionScope,
                         targetPath: targetPath,
+                        templatePath: templatePath,
                         bodyTemplate: bodyTemplate,
                         defaultTitle: defaultTitle.isEmpty ? nil : defaultTitle,
                         openMode: openMode,

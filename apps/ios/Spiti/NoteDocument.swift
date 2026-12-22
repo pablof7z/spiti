@@ -1,5 +1,5 @@
 import Foundation
-import Yams
+import NotesPeer
 
 struct WorkspaceDateRange: Equatable, Hashable {
     let start: Date
@@ -214,7 +214,9 @@ struct WorkspaceDateRange: Equatable, Hashable {
 }
 
 struct NoteDocument {
-    struct Property: Identifiable, Equatable {
+    typealias DocumentKind = NotesPeer.DocumentKind
+
+    struct Property: Identifiable, Equatable, Sendable {
         let key: String
         let value: String
         var id: String { NoteDocument.normalizedKey(key) }
@@ -228,6 +230,7 @@ struct NoteDocument {
         case missingProperty
         case unsupportedProperty
         case invalidIcon
+        case templateVariablesChanged
 
         var errorDescription: String? {
             switch self {
@@ -238,153 +241,109 @@ struct NoteDocument {
             case .missingProperty: return "This property changed. Reopen it to try again."
             case .unsupportedProperty: return "This property’s value can’t be edited here."
             case .invalidIcon: return "Enter a single emoji."
+            case .templateVariablesChanged: return "The variables changed. Reopen the editor to see the latest list."
             }
-        }
-    }
-
-    private struct Line {
-        let text: String
-        let ending: String
-        var source: String { text + ending }
-
-        static func take(from bytes: inout String.UTF8View.SubSequence) -> Line? {
-            guard !bytes.isEmpty else { return nil }
-            guard let newline = bytes.firstIndex(of: UInt8(ascii: "\n")) else {
-                let text = String(decoding: bytes, as: UTF8.self)
-                bytes = bytes[bytes.endIndex...]
-                return Line(text: text, ending: "")
-            }
-
-            var content = bytes[..<newline]
-            let hasCarriageReturn = content.last == UInt8(ascii: "\r")
-            if hasCarriageReturn { content = content.dropLast() }
-            bytes = bytes[bytes.index(after: newline)...]
-            return Line(text: String(decoding: content, as: UTF8.self), ending: hasCarriageReturn ? "\r\n" : "\n")
         }
     }
 
     private struct Row {
-        let line: Line
         let key: String?
         let value: String?
+        let searchableValue: String?
+        let authoredScalar: EditorAuthoredScalar?
 
         var id: String? { key.map(NoteDocument.normalizedKey) }
     }
 
-    private struct Frontmatter {
-        let opening: Line
-        var rows: [Row]
-        let closing: Line
-        let trailingBlankLines: String
-        var prefix: String { opening.source + rows.map(\.line.source).joined() + closing.source + trailingBlankLines }
-
-        func document(with body: String) -> String {
-            let separator = closing.ending.isEmpty && trailingBlankLines.isEmpty && !body.isEmpty ? opening.ending : ""
-            return prefix + separator + body
-        }
-    }
-
     private enum Header {
-        case absent
+        case absent(EditorFrontmatterHeader?)
         case opaque
-        case editable(Frontmatter)
+        case parsed(EditorFrontmatterHeader, rows: [Row], editable: Bool)
     }
 
-    // One recognized leading block can be projected away from the editor without changing persisted text.
     let body: String
+    let templateSource: NoteTemplateSource?
+    let documentKind: DocumentKind
+    let isArchived: Bool
+    private let propertyTexts: [String: String]
     private let header: Header
+    private let source: String
 
     init(_ source: String) {
-        var bytes = source.utf8[...]
-        guard Self.startsWithFence(source), let opening = Line.take(from: &bytes) else {
+        self.source = source
+        let projection = editorFrontmatter(markdown: source)
+        switch projection {
+        case let .parsed(frontmatter, body, rawKind, archived, properties, editable, template):
+            self.body = body
+            templateSource = template
+            documentKind = rawKind ?? .note
+            isArchived = archived
+            propertyTexts = Dictionary(uniqueKeysWithValues: properties.compactMap { property in
+                property.text.map { (Self.normalizedKey(property.key), $0) }
+            })
+            let rows = properties.map {
+                Row(key: $0.key, value: $0.value, searchableValue: $0.searchableValue, authoredScalar: $0.authoredScalar)
+            }
+            header = .parsed(frontmatter, rows: rows, editable: editable)
+        case let .absent(preamble, body):
+            self.body = body
+            templateSource = nil
+            documentKind = .note
+            isArchived = false
+            propertyTexts = [:]
+            header = .absent(preamble)
+        case .opaque:
             body = source
-            header = .absent
-            return
+            templateSource = nil
+            documentKind = .note
+            isArchived = false
+            propertyTexts = [:]
+            header = .opaque
         }
+    }
 
-        var rows: [Row] = []
-        var keys: Set<String> = []
-        while let line = Line.take(from: &bytes) {
-            if line.text == "---" {
-                var trailingBlankLines = ""
-                var remainder = bytes
-                while let nextLine = Line.take(from: &remainder),
-                      nextLine.text.trimmingCharacters(in: Self.horizontalWhitespace).isEmpty,
-                      !nextLine.ending.isEmpty {
-                    trailingBlankLines += nextLine.source
-                    bytes = remainder
-                }
-                body = String(decoding: bytes, as: UTF8.self)
-                header = .editable(Frontmatter(opening: opening, rows: rows, closing: line, trailingBlankLines: trailingBlankLines))
-                return
-            }
-            guard let row = Self.parseRow(line) else { break }
-            if let id = row.id, !keys.insert(id).inserted { break }
-            if row.id == "views" && row.value == nil {
-                var blockSource = line.source
-                var lookahead = bytes
-                while let next = Line.take(from: &lookahead) {
-                    if next.text == "---" { break }
-                    let isIndented = next.text.first == " " || next.text.first == "\t" || next.text.hasPrefix("- ") || next.text == "-"
-                    let isBlank = next.text.trimmingCharacters(in: Self.horizontalWhitespace).isEmpty
-                    if isIndented || isBlank {
-                        blockSource += next.source
-                        bytes = lookahead
-                    } else {
-                        break
-                    }
-                }
-                rows.append(Row(line: Line(text: blockSource, ending: ""), key: row.key, value: nil))
-                continue
-            }
-            rows.append(row)
+    var linkedDescriptions: (short: String?, long: String?) {
+        func text(for key: String) -> String? {
+            guard let value = propertyTexts[Self.normalizedKey(key)], !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return value
         }
-
-        body = source
-        header = .opaque
+        return (text(for: "short-description"), text(for: "description"))
     }
 
     var propertiesSource: String {
         switch header {
         case .absent: return ""
-        case .editable(let frontmatter): return frontmatter.prefix
+        case .parsed(let frontmatter, _, _): return frontmatter.displaySource()
         case .opaque: return body
         }
     }
 
-    var linkedDescriptions: (short: String?, long: String?) {
-        let source = propertiesSource
-        guard Self.startsWithFence(source) else { return (nil, nil) }
-        var bytes = source.utf8[...]
-        _ = Line.take(from: &bytes)
-        let start = bytes.startIndex
-        while !bytes.isEmpty {
-            let end = bytes.startIndex
-            guard let line = Line.take(from: &bytes) else { break }
-            guard line.text == "---" || line.text == "..." else { continue }
-            let yaml = String(decoding: source.utf8[start..<end], as: UTF8.self)
-            guard yaml.contains("description"),
-                  let node = try? Yams.compose(yaml: yaml), node.mapping != nil else { return (nil, nil) }
-
-            func text(for key: String) -> String? {
-                guard let value = node[key], value.tag == Tag(.str),
-                      let text = value.scalar?.string,
-                      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-                return text
-            }
-            return (text(for: "short-description"), text(for: "description"))
-        }
-        return (nil, nil)
+    var bodyOffset: Int {
+        bodyEnvelope.map { Int($0.bodyOffsetUtf16()) } ?? 0
     }
 
-    var bodyOffset: Int {
-        guard case .editable(let frontmatter) = header else { return 0 }
-        return frontmatter.prefix.utf16.count
+    private var bodyEnvelope: EditorFrontmatterHeader? {
+        switch header {
+        case .absent(let preamble): return preamble
+        case .parsed(let frontmatter, _, _): return frontmatter
+        case .opaque: return nil
+        }
     }
 
     var canEditProperties: Bool {
-        if case .opaque = header { return false }
-        return true
+        switch header {
+        case .absent: return true
+        case .parsed(_, _, let editable): return editable
+        case .opaque: return false
+        }
+    }
+
+    var canEditStructuredProperties: Bool {
+        switch header {
+        case .absent: return true
+        case .parsed(let frontmatter, _, _): return frontmatter.canEditStructuredProperties()
+        case .opaque: return false
+        }
     }
 
     var hasDisplayableProperties: Bool {
@@ -394,34 +353,46 @@ struct NoteDocument {
     /// All editable user frontmatter properties in document order (everything except mechanical/system keys).
     var userProperties: [Property] {
         rows.compactMap { row in
-            guard let key = row.key, let value = row.value, !PropertySchema.isSystemKey(key) else { return nil }
+            guard let key = row.key, let value = row.value, !isReservedUserPropertyKey(key) else { return nil }
             return Property(key: key, value: value)
         }
+    }
+
+    struct AuthoredProperty: Equatable, Sendable {
+        let key: String
+        let scalar: EditorAuthoredScalar
+
+        var id: String { NoteDocument.normalizedKey(key) }
+        var value: String { scalar.value }
+        var type: PropertyType { PropertyType(ffi: scalar.propertyType) }
+    }
+
+    /// Authored scalars, including values whose source cannot be edited in one inspector row.
+    var authoredUserProperties: [AuthoredProperty] {
+        rows.compactMap { row in
+            guard let key = row.key, let scalar = row.authoredScalar,
+                  !isReservedUserPropertyKey(key) else { return nil }
+            return AuthoredProperty(key: key, scalar: scalar)
+        }
+    }
+
+    func isReservedUserPropertyKey(_ key: String) -> Bool {
+        PropertySchema.isSystemKey(key) || reservesTemplateVariablesKey(kind: documentKind, key: key)
     }
 
     /// All scalar frontmatter properties normalized for structured search/filtering.
     var searchableScalarProperties: [(key: String, value: String)] {
         rows.compactMap { row in
-            guard let key = row.key else { return nil }
-            let normalizedID = row.id
-            if normalizedID == "views" {
-                return nil
-            }
-            if let value = row.value {
-                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                return trimmed.isEmpty ? nil : (key, trimmed)
-            }
-            guard let raw = Self.extractRawValue(from: row.line.text),
-                  let decoded = PropertySchema.parseYAMLScalar(raw) else { return nil }
-            let trimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : (key, trimmed)
+            guard let key = row.key, let value = row.searchableValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !value.isEmpty else { return nil }
+            return (key, value)
         }
     }
 
     var hasUnsupportedProperties: Bool {
         rows.contains { row in
             guard let key = row.key, row.value == nil else { return false }
-            return !PropertySchema.isSystemKey(key)
+            return !isReservedUserPropertyKey(key)
         }
     }
 
@@ -438,59 +409,47 @@ struct NoteDocument {
     }
 
     var icon: String? {
-        guard let value = propertyValue(forKey: "icon"), Self.isEmoji(value) else { return nil }
+        guard let value = rawIconProperty, Self.isEmoji(value) else { return nil }
         return value
     }
 
     var rawIconProperty: String? {
-        guard let value = propertyValue(forKey: "icon") else { return nil }
+        guard let value = rows.first(where: { $0.id == "icon" })?.searchableValue else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    var isPinned: Bool {
-        guard let row = rows.first(where: { $0.id == "pinned" }) else { return false }
-        return (row.value ?? Self.extractRawValue(from: row.line.text))?.lowercased() == "true"
-    }
-
-    var isArchived: Bool {
-        guard let row = rows.first(where: { $0.id == "archived" }) else { return false }
-        return (row.value ?? Self.extractRawValue(from: row.line.text))?.lowercased() == "true"
-    }
+    var isPinned: Bool { propertyValue(forKey: "pinned")?.lowercased() == "true" }
 
     var noteType: String? {
-        guard let row = rows.first(where: { $0.id == "type" }) else { return nil }
-        if let value = row.value {
-            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
-        }
-        guard let raw = Self.extractRawValue(from: row.line.text) else { return nil }
-        let unquoted: String
-        if raw.count >= 2 && ((raw.first == "\"" && raw.last == "\"") || (raw.first == "'" && raw.last == "'")) {
-            unquoted = String(raw.dropFirst().dropLast())
-        } else {
-            unquoted = raw
-        }
-        let trimmed = unquoted.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        let type = propertyValue(forKey: "type")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return type?.isEmpty == false ? type : nil
     }
 
     var isContact: Bool {
-        noteType?.lowercased() == "contact"
+        documentKind == .contact
     }
 
     var isView: Bool {
-        noteType?.lowercased() == "view"
+        documentKind == .view
+    }
+
+    var isTemplate: Bool {
+        documentKind == .template
+    }
+
+    func writeAuthoredTemplateVariables(_ variables: [TemplateVariableDefinition]) throws -> String {
+        guard let updated = writeTemplateVariables(markdown: source, variables: variables) else {
+            throw EditError.unavailable
+        }
+        return updated
     }
 
     func settingType(_ type: String?) throws -> String {
         let trimmed = type?.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawValue = (trimmed?.isEmpty == false) ? trimmed : nil
         let previous = rows.first { $0.id == "type" }?.key
-        if let rawValue, Self.parseValue(rawValue) == rawValue {
-            return try changingRawScalarProperty(key: previous ?? "type", rawValue: rawValue, replacingKey: previous)
-        }
-        return try changingProperty(key: previous ?? "type", value: rawValue, replacingKey: previous)
+        return try changingProperty(key: previous ?? "type", value: rawValue, propertyType: .string, replacingKey: previous)
     }
 
     static func isEmoji(_ value: String) -> Bool {
@@ -514,14 +473,14 @@ struct NoteDocument {
 
     func settingPinned(_ pinned: Bool) throws -> String {
         let previous = rows.first { $0.id == "pinned" }?.key
-        return try changingRawScalarProperty(key: previous ?? "pinned", rawValue: pinned ? "true" : nil,
-                                             replacingKey: previous)
+        return try writingScalarProperty(key: previous ?? "pinned", value: pinned ? "true" : nil,
+                                         propertyType: .boolean, replacingKey: previous, allowsStructuredReplacement: true)
     }
 
     func settingArchived(_ archived: Bool) throws -> String {
         let previous = rows.first { $0.id == "archived" }?.key
-        return try changingRawScalarProperty(key: previous ?? "archived", rawValue: archived ? "true" : nil,
-                                             replacingKey: previous)
+        return try writingScalarProperty(key: previous ?? "archived", value: archived ? "true" : nil,
+                                         propertyType: .boolean, replacingKey: previous, allowsStructuredReplacement: true)
     }
 
     /// Parses an ISO-8601 timestamp (with or without fractional seconds) or `YYYY-MM-DD` date string.
@@ -621,8 +580,7 @@ struct NoteDocument {
     }
 
     func replacingBody(with body: String) -> String {
-        guard case .editable(let frontmatter) = header else { return body }
-        return frontmatter.document(with: body)
+        bodyEnvelope?.replacingBody(body: body) ?? body
     }
 
     func settingProperty(
@@ -632,7 +590,7 @@ struct NoteDocument {
         renaming oldKey: String? = nil
     ) throws -> String {
         guard Self.isValidKey(key) else { throw EditError.invalidKey }
-        guard !PropertySchema.isSystemKey(key), oldKey.map(PropertySchema.isSystemKey) != true else {
+        guard !isReservedUserPropertyKey(key), oldKey.map(isReservedUserPropertyKey) != true else {
             throw EditError.reservedKey
         }
         guard let value else {
@@ -642,8 +600,37 @@ struct NoteDocument {
         return try changingProperty(key: key, value: value, propertyType: effectiveType, replacingKey: oldKey)
     }
 
+    static func propertyInputContext(registry: PropertyRegistry, roster: HouseholdRoster?) -> PropertyInputContext {
+        PropertyInputContext(
+            registry: registry.wireMap, members: roster?.memberPropertyChoices ?? [],
+            knownMemberReferences: roster.map { household in
+                household.members.map { $0.reference(in: household) }
+            } ?? [],
+            monthFirst: monthFirstInLocalDates
+        )
+    }
+
+    func settingTypedProperty(
+        key: String,
+        value: String?,
+        renaming oldKey: String?,
+        registry: PropertyRegistry,
+        roster: HouseholdRoster?
+    ) throws -> String {
+        guard Self.isValidKey(key) else { throw EditError.invalidKey }
+        guard !isReservedUserPropertyKey(key), oldKey.map(isReservedUserPropertyKey) != true else {
+            throw EditError.reservedKey
+        }
+        return try performPropertyEdit {
+            try editorSetTypedFrontmatter(
+                markdown: source, key: key, replacingKey: oldKey, value: value,
+                context: Self.propertyInputContext(registry: registry, roster: roster)
+            )
+        }
+    }
+
     func removingProperty(key: String) throws -> String {
-        guard !PropertySchema.isSystemKey(key) else { throw EditError.reservedKey }
+        guard !isReservedUserPropertyKey(key) else { throw EditError.reservedKey }
         return try changingProperty(key: key, value: nil, propertyType: nil, replacingKey: key)
     }
 
@@ -699,24 +686,14 @@ struct NoteDocument {
             let updatedDoc = NoteDocument(replacingBody(with: strippedBody))
             let normalized = Self.normalizedKey(parsed.key)
 
-            guard !PropertySchema.isSystemKey(parsed.key) else { return nil }
             let existingKey = updatedDoc.userProperties.first(where: { $0.id == normalized })?.key
             let targetKey = existingKey ?? parsed.key
-            let resolvedType = registry.resolvedType(forKey: targetKey, sampleRawValue: parsed.value)
-            let formattedValue: String
-            switch resolvedType {
-            case .date:
-                formattedValue = Self.parseFlexibleISODate(from: parsed.value) ?? parsed.value
-            case .entityMember:
-                formattedValue = Self.resolvePersonReference(parsed.value, roster: roster) ?? parsed.value
-            default:
-                formattedValue = parsed.value
-            }
-            guard let result = try? updatedDoc.settingProperty(
+            guard let result = try? updatedDoc.settingTypedProperty(
                 key: targetKey,
-                value: formattedValue,
-                propertyType: resolvedType,
-                renaming: existingKey
+                value: parsed.value,
+                renaming: existingKey,
+                registry: registry,
+                roster: roster
             ) else { return nil }
             return (result, targetKey)
         }
@@ -746,38 +723,9 @@ struct NoteDocument {
         return true
     }
 
-    private static func parseFlexibleISODate(from raw: String) -> String? {
-        if let iso = extractCalendarISODate(from: raw) {
-            return iso
-        }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = trimmed.split(whereSeparator: { $0 == "/" || $0 == "." })
-        if parts.count == 3,
-           let first = Int(parts[0]),
-           let second = Int(parts[1]),
-           let third = Int(parts[2]),
-           (1900...2200).contains(third) {
-            let day: Int
-            let month: Int
-            if first > 12 {
-                day = first
-                month = second
-            } else if second > 12 {
-                month = first
-                day = second
-            } else {
-                // Match current locale order when ambiguous, falling back to DD/MM/YYYY.
-                let format = DateFormatter.dateFormat(fromTemplate: "yMd", options: 0, locale: .current) ?? "dd/MM/yyyy"
-                let monthFirst = (format.firstIndex(of: "M") ?? format.endIndex) < (format.firstIndex(of: "d") ?? format.endIndex)
-                month = monthFirst ? first : second
-                day = monthFirst ? second : first
-            }
-            let candidate = String(format: "%04d-%02d-%02d", third, month, day)
-            if isValidISODate(candidate) {
-                return candidate
-            }
-        }
-        return nil
+    static var monthFirstInLocalDates: Bool {
+        let format = DateFormatter.dateFormat(fromTemplate: "yMd", options: 0, locale: .current) ?? "dd/MM/yyyy"
+        return (format.firstIndex(of: "M") ?? format.endIndex) < (format.firstIndex(of: "d") ?? format.endIndex)
     }
 
     private static func parseInlinePropertyCandidate(
@@ -800,66 +748,37 @@ struct NoteDocument {
         return (rawKey, rawValue)
     }
 
-    private static func resolvePersonReference(_ raw: String, roster: HouseholdRoster?) -> String? {
-        guard let roster else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if let exact = roster.member(for: trimmed) {
-            return exact.reference(in: roster)
-        }
-        let lower = trimmed.lowercased()
-        if let matched = roster.choices.first(where: {
-            $0.name.lowercased() == lower || $0.choiceLabel(in: roster).lowercased() == lower
-        }) {
-            return matched.reference(in: roster)
-        }
-        return nil
-    }
-
-    private static func startsWithFence(_ text: String) -> Bool {
-        text == "---" || text.utf8.starts(with: "---\n".utf8) || text.utf8.starts(with: "---\r\n".utf8)
-    }
-
     private var rows: [Row] {
-        if case .editable(let frontmatter) = header { return frontmatter.rows }
+        if case .parsed(_, let rows, _) = header { return rows }
         return []
     }
 
-    private static func extractRawValue(from lineText: String) -> String? {
-        guard let colon = lineText.firstIndex(of: ":") else { return nil }
-        let tail = lineText[lineText.index(after: colon)...].trimmingCharacters(in: horizontalWhitespace)
-        let comment = tail.range(of: #"[ \t]+#"#, options: .regularExpression)
-        let value = String(tail[..<(comment?.lowerBound ?? tail.endIndex)]).trimmingCharacters(in: horizontalWhitespace)
-        return value.isEmpty ? nil : value
+    private func writingScalarProperty(
+        key: String, value: String?, propertyType: PropertyType, replacingKey: String?,
+        allowsStructuredReplacement: Bool = false
+    ) throws -> String {
+        try performPropertyEdit {
+            try editorSetScalarFrontmatter(
+                markdown: source, key: key, replacingKey: replacingKey, value: value,
+                propertyType: propertyType.ffi, allowsStructuredReplacement: allowsStructuredReplacement
+            )
+        }
     }
 
-    private func changingRawScalarProperty(key: String, rawValue: String?, replacingKey: String?) throws -> String {
-        var frontmatter: Frontmatter
-        switch header {
-        case .opaque: throw EditError.unavailable
-        case .editable(let existing): frontmatter = existing
-        case .absent:
-            let fence = Line(text: "---", ending: "\n")
-            frontmatter = Frontmatter(opening: fence, rows: [], closing: fence, trailingBlankLines: "")
+    private func performPropertyEdit(_ edit: () throws -> String) throws -> String {
+        do {
+            return try edit()
+        } catch EditorPropertyError.DuplicateKey {
+            throw EditError.duplicateKey
+        } catch EditorPropertyError.MissingProperty {
+            throw EditError.missingProperty
+        } catch EditorPropertyError.UnsupportedProperty {
+            throw EditError.unsupportedProperty
+        } catch EditorPropertyError.ReservedProperty {
+            throw EditError.reservedKey
+        } catch {
+            throw EditError.unavailable
         }
-
-        let previousID = replacingKey.map(Self.normalizedKey)
-        let index = previousID.flatMap { previous in frontmatter.rows.firstIndex { $0.id == previous } }
-
-        if let rawValue {
-            let old = index.map { frontmatter.rows[$0] }
-            let text = "\(key): \(rawValue)"
-            let row = Row(line: Line(text: text, ending: old?.line.ending ?? frontmatter.opening.ending),
-                          key: key, value: Self.parseValue(rawValue))
-            if let index { frontmatter.rows[index] = row }
-            else { frontmatter.rows.append(row) }
-        } else {
-            guard let index else { return replacingBody(with: body) }
-            frontmatter.rows.remove(at: index)
-        }
-
-        if frontmatter.rows.isEmpty && !Self.startsWithFence(body) { return body }
-        return frontmatter.document(with: body)
     }
 
     private func changingProperty(
@@ -868,82 +787,9 @@ struct NoteDocument {
         propertyType: PropertyType? = nil,
         replacingKey: String?
     ) throws -> String {
-        var frontmatter: Frontmatter
-        switch header {
-        case .opaque: throw EditError.unavailable
-        case .editable(let existing): frontmatter = existing
-        case .absent:
-            let fence = Line(text: "---", ending: "\n")
-            frontmatter = Frontmatter(opening: fence, rows: [], closing: fence, trailingBlankLines: "")
-        }
-
-        let id = Self.normalizedKey(key)
-        let previousID = replacingKey.map(Self.normalizedKey)
-        let index = previousID.flatMap { previous in frontmatter.rows.firstIndex { $0.id == previous } }
-        if previousID != nil && index == nil { throw EditError.missingProperty }
-        if let index, frontmatter.rows[index].value == nil { throw EditError.unsupportedProperty }
-        if id != previousID && frontmatter.rows.contains(where: { $0.id == id }) {
-            throw EditError.duplicateKey
-        }
-
-        if let value {
-            let old = index.map { frontmatter.rows[$0] }
-            let effectiveType = propertyType ?? PropertySchema.inferType(fromRawValue: value)
-            let formattedValue: String
-            if let scalar = PropertySchema.formatYAMLScalar(value, as: effectiveType) {
-                formattedValue = scalar
-            } else {
-                formattedValue = try Self.quoted(value)
-            }
-            let formattedKey = Self.needsQuotedKey(key) ? try Self.quoted(key) : key
-            let text = "\(formattedKey): \(formattedValue)"
-            if old?.key == key && old?.value == value && old?.line.text == text {
-                return frontmatter.document(with: body)
-            }
-            let row = Row(line: Line(text: text, ending: old?.line.ending ?? frontmatter.opening.ending),
-                          key: key, value: value)
-            if let index { frontmatter.rows[index] = row }
-            else { frontmatter.rows.append(row) }
-        } else {
-            guard let index else { return replacingBody(with: body) }
-            frontmatter.rows.remove(at: index)
-        }
-
-        // An empty outer block keeps a delimiter at the start of the body visible as text.
-        if frontmatter.rows.isEmpty && !Self.startsWithFence(body) { return body }
-        return frontmatter.document(with: body)
+        let effectiveType = propertyType ?? value.map(PropertySchema.inferType(fromRawValue:)) ?? .string
+        return try writingScalarProperty(key: key, value: value, propertyType: effectiveType, replacingKey: replacingKey)
     }
-
-    private static func needsQuotedKey(_ key: String) -> Bool {
-        let trimmed = key.trimmingCharacters(in: horizontalWhitespace)
-        if trimmed != key || trimmed.isEmpty { return true }
-        let range = NSRange(key.startIndex..<key.endIndex, in: key)
-        return unquotedKeyPattern.firstMatch(in: key, range: range) == nil
-    }
-
-    private static let unquotedKeyPattern = try! NSRegularExpression(
-        pattern: #"\A[\p{L}\p{M}\p{N}_][\p{L}\p{M}\p{N}_ .-]*\z"#
-    )
-
-    private static let horizontalWhitespace = CharacterSet(charactersIn: " \t")
-    private static let keyWhitespace = CharacterSet.whitespacesAndNewlines
-        .subtracting(CharacterSet(charactersIn: "\u{0085}\u{200B}"))
-        .union(CharacterSet(charactersIn: "\u{FEFF}"))
-    private static let invalidKeyCharacters = CharacterSet.newlines
-        .union(CharacterSet(charactersIn: "\0"))
-    private static let rowPattern = try! NSRegularExpression(
-        pattern: #"\A("(?:[^"\\\u0000-\u001f]|\\.)*"[ \t]*|[\p{L}\p{M}\p{N}_][\p{L}\p{M}\p{N}_ .-]*):(?:[ \t]+([^\r\n]*))?\z"#
-    )
-    private static let quotedValuePattern = try! NSRegularExpression(
-        pattern: #"\A("(?:[^"\\]|\\.)*")(?:[ \t]+#[^\r\n]*)?\z"#
-    )
-    private static let singleQuotedValuePattern = try! NSRegularExpression(
-        pattern: #"\A('(?:[^']|'')*')(?:[ \t]+#[^\r\n]*)?\z"#
-    )
-    private static let typedValuePattern = try! NSRegularExpression(
-        pattern: #"\A(?:null|~|true|false|yes|no|on|off|[-+]?(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9_]+)(?:e[-+]?[0-9_]+)?|[-+]?0[xob][a-f0-9_]+|[-+]?\.(?:inf|nan)|\d{4}-\d\d?-\d\d?(?:[Tt ].*)?)\z"#,
-        options: .caseInsensitive
-    )
 
     static func normalizedKey(_ key: String) -> String {
         PropertySchema.normalizeKey(key)
@@ -958,104 +804,20 @@ struct NoteDocument {
     }
 
     static func isValidKey(_ key: String) -> Bool {
-        !normalizedKey(key).isEmpty && key.rangeOfCharacter(from: invalidKeyCharacters) == nil
+        isValidFrontmatterKey(key: key)
+    }
+}
+
+extension NotesPeer.DocumentKind {
+    private static let byToken = documentKindTokens()
+    private static let tokens = Dictionary(uniqueKeysWithValues: byToken.map { (token, kind) in (kind, token) })
+    static let excludedContentKinds = Set(excludedContentDocumentKinds())
+
+    init?(rawValue: String) {
+        guard let kind = Self.byToken[rawValue] else { return nil }
+        self = kind
     }
 
-    private static func parseRow(_ line: Line) -> Row? {
-        guard !line.text.utf8.contains(0), !line.text.utf8.contains(UInt8(ascii: "\r")) else { return nil }
-        let content = line.text.trimmingCharacters(in: horizontalWhitespace)
-        if content.isEmpty || content.hasPrefix("#") { return Row(line: line, key: nil, value: nil) }
-
-        let source = line.text as NSString
-        guard let match = rowPattern.firstMatch(in: line.text, range: NSRange(location: 0, length: source.length)) else {
-            return nil
-        }
-
-        let rawKey = source.substring(with: match.range(at: 1)).trimmingCharacters(in: horizontalWhitespace)
-        let key = rawKey.first == "\"" ? decodedString(rawKey) : rawKey
-        guard let key, isValidKey(key) else { return nil }
-        let valueRange = match.range(at: 2)
-        let rawValue = valueRange.location == NSNotFound ? "" : source.substring(with: valueRange)
-        let value = rawValue.trimmingCharacters(in: horizontalWhitespace)
-        guard isCompleteValue(value) else { return nil }
-        return Row(line: line, key: key, value: parseValue(value))
-    }
-
-    // A row that might continue onto another line makes the whole block unsafe to edit.
-    private static func isCompleteValue(_ value: String) -> Bool {
-        let range = NSRange(value.startIndex..., in: value)
-        switch value.first {
-        case "\"": return quotedValuePattern.firstMatch(in: value, range: range) != nil
-        case "'": return singleQuotedValuePattern.firstMatch(in: value, range: range) != nil
-        case "[", "{": return isCompleteCollection(value)
-        default: return true
-        }
-    }
-
-    private static func isCompleteCollection(_ value: String) -> Bool {
-        let bytes = value.utf8
-        var expectedClosings: [UInt8] = []
-        var quote: UInt8?
-        var escaped = false
-        var previous: UInt8?
-        for index in bytes.indices {
-            let byte = bytes[index]
-            defer { previous = byte }
-            if let delimiter = quote {
-                if escaped { escaped = false }
-                else if delimiter == UInt8(ascii: "\"") && byte == UInt8(ascii: "\\") { escaped = true }
-                else if byte == delimiter { quote = nil }
-                continue
-            }
-            switch byte {
-            case UInt8(ascii: "["), UInt8(ascii: "{"):
-                expectedClosings.append(byte == UInt8(ascii: "[") ? UInt8(ascii: "]") : UInt8(ascii: "}"))
-            case UInt8(ascii: "]"), UInt8(ascii: "}"):
-                guard expectedClosings.popLast() == byte else { return false }
-                if expectedClosings.isEmpty {
-                    let remainder = String(decoding: bytes.suffix(from: bytes.index(after: index)), as: UTF8.self)
-                    let suffix = remainder.trimmingCharacters(in: horizontalWhitespace)
-                    return suffix.isEmpty || (suffix.hasPrefix("#") && remainder != suffix)
-                }
-            case UInt8(ascii: "\""), UInt8(ascii: "'"):
-                quote = byte
-            case UInt8(ascii: "#") where previous.map({ " \t,[{".utf8.contains($0) }) == true:
-                return false
-            default: break
-            }
-        }
-        return false
-    }
-
-    private static func parseValue(_ value: String) -> String? {
-        if value.first == "\"" {
-            let text = value as NSString
-            guard let match = quotedValuePattern.firstMatch(in: value, range: NSRange(location: 0, length: text.length)) else {
-                return nil
-            }
-            return PropertySchema.parseYAMLScalar(text.substring(with: match.range(at: 1)))
-        }
-        if value.first == "'" {
-            let text = value as NSString
-            guard let match = singleQuotedValuePattern.firstMatch(in: value, range: NSRange(location: 0, length: text.length)) else {
-                return nil
-            }
-            return PropertySchema.parseYAMLScalar(text.substring(with: match.range(at: 1)))
-        }
-        let comment = value.range(of: #"[ \t]+#"#, options: .regularExpression)
-        let plain = String(value[..<(comment?.lowerBound ?? value.endIndex)])
-            .trimmingCharacters(in: horizontalWhitespace)
-        guard !plain.isEmpty else { return nil }
-        return PropertySchema.parseYAMLScalar(plain)
-    }
-
-    private static func decodedString(_ text: String) -> String? {
-        try? JSONDecoder().decode(String.self, from: Data(text.utf8))
-    }
-
-    private static func quoted(_ text: String) throws -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .withoutEscapingSlashes
-        return String(decoding: try encoder.encode(text), as: UTF8.self)
-    }
+    var rawValue: String { Self.tokens[self] ?? "" }
+    var excludesFromContentViews: Bool { Self.excludedContentKinds.contains(self) }
 }

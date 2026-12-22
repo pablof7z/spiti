@@ -5,43 +5,174 @@ use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 use uuid::Uuid;
 
-/// Diacritic-folding slugifier matching iOS `WorkspacePath.proposeChildPath`.
+const MAX_PATH_BYTES: usize = 1024;
+const MAX_COMPONENT_BYTES: usize = 240;
+
+#[derive(Clone, Copy)]
+enum NoteNameStyle {
+    AsciiLabel,
+    UnicodeFilename,
+}
+
+/// Stable ASCII labels used in CLI outline addresses.
 pub fn slugify_label(label: &str) -> String {
-    let mut out = String::new();
-    let mut last_dash = true;
-    for ch in label.nfd() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            last_dash = false;
-        } else if ch.is_ascii_whitespace() || ch == '-' || ch == '_' || ch == '/' {
-            if !last_dash && !out.is_empty() {
-                out.push('-');
-                last_dash = true;
-            }
-        } else if !unicode_normalization::char::is_combining_mark(ch)
-            && !ch.is_alphanumeric()
-            && !last_dash
-            && !out.is_empty()
-        {
-            out.push('-');
-            last_dash = true;
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    let capped = if trimmed.len() > 120 {
-        trimmed[..120].trim_matches('-')
-    } else {
-        trimmed
-    };
-    if capped.is_empty() {
+    let candidate = note_name_slug(label, NoteNameStyle::AsciiLabel);
+    if candidate.is_empty() {
         "note".to_owned()
     } else {
-        capped.to_owned()
+        candidate
     }
 }
 
-const MAX_PATH_BYTES: usize = 1024;
-const MAX_COMPONENT_BYTES: usize = 240;
+pub(crate) fn preferred_note_slug(title: &str, fallback_name: &str) -> String {
+    [title, fallback_name]
+        .into_iter()
+        .map(|name| note_name_slug(name, NoteNameStyle::UnicodeFilename))
+        .find(|slug| !slug.is_empty())
+        .unwrap_or_else(|| "note".to_owned())
+}
+
+#[uniffi::export]
+pub fn suggested_note_slug(title: String, fallback_name: String) -> String {
+    preferred_note_slug(&title, &fallback_name)
+}
+
+#[uniffi::export]
+pub fn edited_draft_slug(
+    explicit_path: bool,
+    initial_markdown: String,
+    current_markdown: String,
+    fallback_slug: String,
+) -> String {
+    fn authored_title(markdown: &str) -> &str {
+        let (_, body) = crate::markdown::split_verbatim_frontmatter(markdown);
+        if let Some(heading) = crate::markdown::leading_h1(body)
+            && !heading.text.is_empty()
+        {
+            return heading.text;
+        }
+        body.lines()
+            .map(str::trim)
+            .find(|line| !matches!(*line, "" | "#"))
+            .unwrap_or_default()
+    }
+
+    let current_title = authored_title(&current_markdown);
+    if !explicit_path
+        && !current_title.is_empty()
+        && current_title != authored_title(&initial_markdown)
+    {
+        preferred_note_slug(current_title, &fallback_slug)
+    } else {
+        fallback_slug
+    }
+}
+
+fn note_name_slug(label: &str, style: NoteNameStyle) -> String {
+    let mut slug = String::new();
+    let mut needs_separator = false;
+    let (character_limit, byte_limit) = match style {
+        NoteNameStyle::AsciiLabel => (120, 120),
+        // Leave space for the extension and the collision suffix.
+        NoteNameStyle::UnicodeFilename => (64, MAX_COMPONENT_BYTES - 25),
+    };
+    let characters = label
+        .nfd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .nfc();
+    let mut count = 0;
+    for character in characters {
+        if matches!(style, NoteNameStyle::AsciiLabel)
+            && character.is_alphanumeric()
+            && !character.is_ascii()
+        {
+            continue;
+        }
+        if !character.is_alphanumeric() {
+            needs_separator = !slug.is_empty();
+            continue;
+        }
+        let separator = usize::from(needs_separator);
+        if count + separator >= character_limit
+            || slug.len() + separator + character.len_utf8() > byte_limit
+        {
+            break;
+        }
+        if needs_separator {
+            slug.push('-');
+        }
+        slug.push(character);
+        count += separator + 1;
+        needs_separator = false;
+    }
+    if matches!(style, NoteNameStyle::UnicodeFilename) && reserved_device_name(&slug) {
+        slug.push_str("-note");
+    }
+    slug
+}
+
+pub(crate) fn select_note_storage_path(
+    directory: &str,
+    slug: &str,
+    existing: &HashSet<String>,
+) -> String {
+    let prefix = if directory.is_empty() {
+        String::new()
+    } else {
+        format!("{directory}/")
+    };
+    let mut candidate = format!("{prefix}{slug}.md");
+    let mut index = 2;
+    while existing.contains(&crate::logical_path::path_comparison_key(&candidate)) {
+        candidate = format!("{prefix}{slug}-{index}.md");
+        index += 1;
+    }
+    candidate
+}
+
+#[uniffi::export]
+pub fn available_note_storage_path(
+    directory: String,
+    slug: String,
+    existing_paths: Vec<String>,
+) -> String {
+    let existing = existing_paths
+        .iter()
+        .map(|path| crate::logical_path::path_comparison_key(path))
+        .collect();
+    select_note_storage_path(directory.trim_matches('/'), &slug, &existing)
+}
+
+pub(crate) fn quick_action_storage_directory(
+    target: &str,
+    anchor_directory: &str,
+) -> Option<String> {
+    let target = target.trim();
+    if target.contains(|character: char| character == '\\' || character.is_control()) {
+        return None;
+    }
+    let parts = target
+        .split('/')
+        .map(str::trim)
+        .filter(|part| !matches!(*part, "" | "."));
+    let anchor = if target.starts_with('/') {
+        ""
+    } else {
+        anchor_directory
+    };
+    let directory: String = std::iter::once(anchor)
+        .chain(parts)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+        .nfc()
+        .collect();
+    if !directory.is_empty() {
+        validate_portable_path(&directory).ok()?;
+    }
+    Some(directory)
+}
 
 pub const SETTINGS_FILE_NAME: &str = ".settings.json";
 
@@ -95,7 +226,7 @@ impl WorkspacePath {
     }
 
     pub fn comparison_key(&self) -> String {
-        self.0.as_str().case_fold().nfc().collect()
+        crate::logical_path::path_comparison_key(self.as_str())
     }
 
     pub fn parse_normalized(path: &str) -> Result<Self> {
@@ -163,23 +294,11 @@ impl WorkspacePath {
         label: &str,
         existing_comparison_keys: &HashSet<String>,
     ) -> Result<Self> {
-        let slug = slugify_label(label);
-        let base_dir = if companion_dir.is_empty() {
-            String::new()
-        } else {
-            format!("{companion_dir}/")
-        };
-        let first = Self::parse(&format!("{base_dir}{slug}.md"))?;
-        if !existing_comparison_keys.contains(&first.comparison_key()) {
-            return Ok(first);
-        }
-        for n in 2..=10_000 {
-            let candidate = Self::parse(&format!("{base_dir}{slug}-{n}.md"))?;
-            if !existing_comparison_keys.contains(&candidate.comparison_key()) {
-                return Ok(candidate);
-            }
-        }
-        anyhow::bail!("could not allocate unique child path for {label:?}")
+        Self::parse(&select_note_storage_path(
+            companion_dir,
+            &slugify_label(label),
+            existing_comparison_keys,
+        ))
     }
 
     pub fn child(&self, label: &str, id: Uuid) -> Result<Self> {
@@ -488,7 +607,7 @@ impl SettingsPath {
     }
 }
 
-fn validate_portable_path(path: &str) -> Result<()> {
+pub(crate) fn validate_portable_path(path: &str) -> Result<()> {
     ensure!(
         path.len() <= MAX_PATH_BYTES && is_nfc(path),
         "workspace path is not a portable Unicode path"
@@ -528,6 +647,84 @@ fn reserved_device_name(component: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_identity_keeps_authored_spaces() {
+        let first = WorkspacePath::parse("Planning.md").unwrap();
+        let second = WorkspacePath::parse("Planning .md").unwrap();
+        let paths = crate::logical_path::PathResolver::new([&first, &second]);
+        let path = crate::logical_path::parse_logical_path_identity("/Planning ".into()).unwrap();
+        let identity =
+            crate::logical_path::LogicalPath::parse_identity(&path.authored_path).unwrap();
+        assert_eq!(paths.resolve_existing(&identity), Some(second));
+    }
+
+    #[test]
+    fn draft_creation_does_not_replace_a_case_equivalent_note() {
+        let directory = tempfile::tempdir().unwrap();
+        let notes = crate::LocalNotes::open(
+            directory
+                .path()
+                .join("notes.db")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .unwrap();
+        notes
+            .save_note("Projects/Straße.md".into(), "# Existing".into())
+            .unwrap();
+        let path = notes
+            .create_draft_note(
+                "Projects".into(),
+                Some("Projects/STRASSE.md".into()),
+                "straße".into(),
+                "# New note".into(),
+            )
+            .unwrap();
+        let path = path.path;
+        assert_eq!(path, "Projects/straße-2.md");
+        let documents = notes.notes().unwrap();
+        assert!(
+            documents
+                .iter()
+                .any(|note| note.path == "Projects/Straße.md" && note.markdown == "# Existing")
+        );
+        assert!(
+            documents
+                .iter()
+                .any(|note| note.path == path && note.markdown == "# New note")
+        );
+    }
+
+    #[test]
+    fn quick_action_destinations_use_catalog_casing_and_reject_invalid_targets() {
+        use crate::logical_path::{LogicalPath, PathResolver};
+        let owner = WorkspacePath::parse("Straße.md").unwrap();
+        let other = WorkspacePath::parse("Shared/Bugs/example.md").unwrap();
+        let resolver = PathResolver::new([&owner, &other]);
+        let anchor = LogicalPath::parse("/strasse").unwrap();
+        assert_eq!(
+            resolver
+                .resolve_action_directory(&anchor, "bugs")
+                .as_deref(),
+            Some("Straße/bugs")
+        );
+        assert_eq!(
+            resolver
+                .resolve_action_directory(&anchor, "/shared//./bugs")
+                .as_deref(),
+            Some("Shared/Bugs")
+        );
+        assert_eq!(
+            resolver
+                .resolve_action_directory(&anchor, "/shared/bugs/new")
+                .as_deref(),
+            Some("Shared/Bugs/new")
+        );
+        for invalid in ["../escape", r"bad\directory", "private/NUL"] {
+            assert_eq!(resolver.resolve_action_directory(&anchor, invalid), None);
+        }
+    }
 
     #[test]
     fn readme_helpers_and_cli_display_path() {

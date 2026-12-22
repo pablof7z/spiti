@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     logical_path::{PathResolver, WorkspaceLinkTarget},
+    markdown::split_verbatim_frontmatter,
     workspace_path::{AssetPath, WorkspacePath},
 };
 
@@ -24,36 +25,6 @@ pub fn relative_posix_path(from_file: &str, to_file: &str) -> String {
         out.push(*part);
     }
     out.join("/")
-}
-
-/// Splits a raw Markdown document into `(frontmatter_prefix, body)` without re-serializing YAML.
-/// Preserves exact bytes of frontmatter so moves never alter frontmatter formatting.
-pub(crate) fn split_verbatim_frontmatter(source: &str) -> (&str, &str) {
-    let bytes = source.as_bytes();
-    let start = if source.starts_with('\u{feff}') {
-        '\u{feff}'.len_utf8()
-    } else {
-        0
-    };
-    let rest = &source[start..];
-    let first_line_end = rest.find('\n').map(|i| i + 1).unwrap_or(rest.len());
-    let first_line = rest[..first_line_end].trim_end_matches(['\r', '\n']);
-    if first_line != "---" {
-        return ("", source);
-    }
-    let mut offset = start + first_line_end;
-    while offset < bytes.len() {
-        let line_end = source[offset..]
-            .find('\n')
-            .map(|i| offset + i + 1)
-            .unwrap_or(bytes.len());
-        let line = source[offset..line_end].trim_end_matches(['\r', '\n']);
-        if line == "---" || line == "..." {
-            return (&source[..line_end], &source[line_end..]);
-        }
-        offset = line_end;
-    }
-    ("", source)
 }
 
 fn is_external_or_special_target(target: &str) -> bool {

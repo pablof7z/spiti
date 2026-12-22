@@ -233,6 +233,7 @@ struct WorkspaceSearchView: View {
                         filter: $filterGroup,
                         onFilterChanged: { recordCurrentSearchIfMeaningful() }
                     )
+                    .environment(\.filterPresentation, viewAs)
                 }
 
                 ViewDisplayToolbarControls(
@@ -273,6 +274,7 @@ struct WorkspaceSearchView: View {
             filter: $filterGroup,
             onFilterChanged: recordCurrentSearchIfMeaningful
         )
+        .environment(\.filterPresentation, viewAs)
         .sheet(isPresented: $showingSaveViewSheet) {
             let summary = englishSummary
             SaveViewNameSheet(initialTitle: summary.isEmpty ? viewAs.label : summary) { title, pinToSidebar in

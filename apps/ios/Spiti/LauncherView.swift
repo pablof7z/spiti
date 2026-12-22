@@ -13,7 +13,7 @@ struct LauncherView: View {
     let onCreateNote: (String) -> Void
     let onOpenWebURL: (URL, OpenDisposition?) -> Void
     let globalCommandsProvider: () -> [LauncherCommand]
-    let scopedCommandsProvider: (_ scopeDirectory: String, _ scopeNotePath: String?) -> [LauncherCommand]
+    let scopedCommandsProvider: (CanonicalLogicalPath) -> [LauncherCommand]
     let resolveCommandForTarget: (_ target: CommandTarget) -> LauncherCommand?
     let onRunCommand: (LauncherCommand, _ typedTitle: String?, _ disposition: OpenDisposition?) -> Void
     let onRunPromptCommand: (LauncherCommandPrompt, _ scopePath: CanonicalLogicalPath?, _ query: String) -> Void
@@ -21,7 +21,7 @@ struct LauncherView: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ObservedObject private var keymap = KeymapStore.shared
-    @State private var selectedItemID: String?
+    @State private var selectedItemID: LauncherItem.ID?
     @State private var keyboardScrollToken: Int = 0
     @State private var pinnedTargetsSnapshot: [CommandTarget]
     @State private var historySnapshot: [CommandTarget: LauncherHistoryEntry]
@@ -31,7 +31,13 @@ struct LauncherView: View {
     @State private var cachedScopedDescriptors: [LauncherCommandDescriptor] = []
     @State private var cachedTargetDescriptors: [CommandTarget: LauncherCommandDescriptor] = [:]
     @State private var cachedActiveEntries: [WorkspaceEntrySummary] = []
-    @State private var cachedCommandsVersion: String? = nil
+    private struct CommandsVersion: Equatable {
+        let revision: Int
+        let presetCount: Int
+        let scope: CanonicalLogicalPath?
+    }
+
+    @State private var cachedCommandsVersion: CommandsVersion? = nil
     @State private var rankedItemsByTab: [LauncherTab: [LauncherItem]] = [:]
 
     // Inline hotkey capture & conflict state
@@ -57,7 +63,7 @@ struct LauncherView: View {
         onCreateNote: @escaping (String) -> Void,
         onOpenWebURL: @escaping (URL, OpenDisposition?) -> Void,
         globalCommandsProvider: @escaping () -> [LauncherCommand],
-        scopedCommandsProvider: @escaping (_ scopeDirectory: String, _ scopeNotePath: String?) -> [LauncherCommand],
+        scopedCommandsProvider: @escaping (CanonicalLogicalPath) -> [LauncherCommand],
         resolveCommandForTarget: @escaping (_ target: CommandTarget) -> LauncherCommand?,
         onRunCommand: @escaping (LauncherCommand, _ typedTitle: String?, _ disposition: OpenDisposition?) -> Void,
         onRunPromptCommand: @escaping (LauncherCommandPrompt, _ scopePath: CanonicalLogicalPath?, _ query: String) -> Void,
@@ -249,7 +255,7 @@ struct LauncherView: View {
         let prepSignpost = trackPerf ? probe.signposter.beginInterval("refreshTabs.prep") : nil
 
         let scope = activeScope
-        let commandsVersion = "\(store.revisionTick)|\(keymap.presets.count)|\(scope?.directoryPath ?? "")"
+        let commandsVersion = CommandsVersion(revision: store.revisionTick, presetCount: keymap.presets.count, scope: scope?.logicalPath)
         let activeEntries: [WorkspaceEntrySummary]
         let targetDescriptors: [CommandTarget: LauncherCommandDescriptor]
         let globalDescriptorsWithViews: [LauncherCommandDescriptor]
@@ -266,7 +272,6 @@ struct LauncherView: View {
             let filtered = store.index.entries.filter { !$0.isArchived }
             let savePresetCommand = LauncherCommand(
                 descriptor: LauncherCommandDescriptor(
-                    id: CommandID.launcherSavePreset,
                     target: .command(id: CommandID.launcherSavePreset),
                     title: "Save Current Launcher View as Command…",
                     subtitle: "Create a bindable meta-command for this tab, scope, and query",
@@ -282,9 +287,8 @@ struct LauncherView: View {
             let globalWithViews = globalCommandsProvider() + [savePresetCommand]
 
             let scopedCmds: [LauncherCommand]
-            if let scopeDir = scope?.directoryPath {
-                let notePath = store.pathCatalog.resolveStoragePath(forLogical: "/\(scopeDir)")
-                scopedCmds = scopedCommandsProvider(scopeDir, notePath) + [savePresetCommand]
+            if let scopePath = scope?.logicalPath {
+                scopedCmds = scopedCommandsProvider(scopePath) + [savePresetCommand]
             } else {
                 scopedCmds = []
             }
@@ -299,7 +303,7 @@ struct LauncherView: View {
             let allTrackedTargets = Set(pinnedTargetsSnapshot).union(historySnapshot.keys)
             for target in allTrackedTargets where commandsByTarget[target] == nil {
                 switch target {
-                case .scopedCommand, .quickAction, .launcherPreset:
+                case .scopedCommand, .quickAction, .template, .launcherPreset:
                     if let resolved = resolveCommandForTarget(target) {
                         commandsByTarget[target] = resolved
                     }
@@ -352,12 +356,10 @@ struct LauncherView: View {
                 scopedCommands: scopedDescriptors,
                 resolvedKeyCommands: targetDescriptors,
                 activeFolder: activeFolder,
-                scopeDirectory: scope?.directoryPath,
+                scope: scope?.logicalPath,
                 limit: 50,
                 includeHidden: store.showHiddenPaths,
-                isHiddenFolder: { dir in
-                    store.isHidden(scopePath: "/\(dir)")
-                },
+                isHiddenFolder: { store.isHidden(in: $0) },
                 pathCatalog: store.pathCatalog
             )
             nextByTab[tab] = applyLayoutScope(to: ranked)
@@ -553,7 +555,7 @@ struct LauncherView: View {
                 }
                 Button {
                     if let truncated = activeScope.truncated(to: index) {
-                        presentation.spec.scopePath = CanonicalLogicalPath("/\(truncated.directoryPath)")
+                        presentation.spec.scopePath = truncated.logicalPath
                     } else {
                         presentation.spec.scopePath = nil
                     }
@@ -589,7 +591,7 @@ struct LauncherView: View {
     // MARK: - Results Container
 
     @ViewBuilder
-    private func resultsContainer(activeItemID: String?) -> some View {
+    private func resultsContainer(activeItemID: LauncherItem.ID?) -> some View {
         if let prompt = presentation.commandPrompt {
             let resolvedPath = CanonicalLogicalPath.resolvedPromptPath(
                 scopePath: presentation.spec.scopePath,
@@ -650,7 +652,7 @@ struct LauncherView: View {
         }
     }
 
-    private func resultsList(tab: LauncherTab, items: [LauncherItem], activeItemID: String?) -> some View {
+    private func resultsList(tab: LauncherTab, items: [LauncherItem], activeItemID: LauncherItem.ID?) -> some View {
         ScrollViewReader { proxy in
             if items.isEmpty {
                 ScrollView {
@@ -958,7 +960,7 @@ struct LauncherView: View {
 
     private func selectTab(_ tab: LauncherTab) {
         let nextScope = LauncherScope.resolvedScope(forSwitchingTo: tab, current: activeScope)
-        let nextScopePath = nextScope.map { CanonicalLogicalPath("/\($0.directoryPath)") }
+        let nextScopePath = nextScope?.logicalPath
         guard presentation.spec.tab != tab || presentation.spec.scopePath != nextScopePath else { return }
         var next = presentation
         next.spec.scopePath = nextScopePath
@@ -979,7 +981,7 @@ struct LauncherView: View {
             entries: store.index.entries.filter { !$0.isArchived },
             pathCatalog: store.pathCatalog
         ) {
-            presentation.spec.scopePath = CanonicalLogicalPath("/\(nextScope.directoryPath)")
+            presentation.spec.scopePath = nextScope.logicalPath
             presentation.spec.query = ""
             return
         }
@@ -994,7 +996,7 @@ struct LauncherView: View {
             return
         }
         if let popped = current.popped() {
-            presentation.spec.scopePath = CanonicalLogicalPath("/\(popped.directoryPath)")
+            presentation.spec.scopePath = popped.logicalPath
         } else {
             presentation.spec.scopePath = nil
         }
@@ -1128,7 +1130,7 @@ struct LauncherView: View {
             onOpenWebURL(url, resolvedDisposition)
         case .command(let descriptor, let typedTitle):
             clearMacKeyModifiers()
-            if descriptor.id == CommandID.launcherSavePreset {
+            if descriptor.target == .globalCommand(CommandID.launcherSavePreset) {
                 beginSavePreset()
                 return
             }
@@ -1166,6 +1168,9 @@ struct LauncherView: View {
         }
         if let frontmatterIcon, !frontmatterIcon.isEmpty, WorkspacePath.attachmentKind(for: frontmatterIcon) != .image {
             return .emoji(frontmatterIcon)
+        }
+        if let path, let icon = store.index.entry(forPath: path)?.documentKind.typeSpecificSystemIcon {
+            return .system(icon)
         }
         return nil
     }
@@ -1381,7 +1386,17 @@ private struct LauncherRowView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-        .accessibilityIdentifier("launcher-row-\(item.id)")
+        .accessibilityIdentifier(rowAccessibilityIdentifier)
+    }
+
+    private var rowAccessibilityIdentifier: String {
+        switch item.kind {
+        case .note: return "launcher-row-note"
+        case .folder: return "launcher-row-folder"
+        case .create: return "launcher-row-create"
+        case .webURL: return "launcher-row-web"
+        case .command: return "launcher-row-cmd:action"
+        }
     }
 
     @ViewBuilder

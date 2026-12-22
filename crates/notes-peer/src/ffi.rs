@@ -77,6 +77,25 @@ enum NoteWriteCondition<'a> {
     Unchanged(&'a str),
 }
 
+struct DraftNoteWrite<'a> {
+    directory: &'a str,
+    explicit_path: Option<&'a str>,
+    slug: &'a str,
+    markdown: &'a str,
+}
+
+enum NoteWriteOutcome {
+    Rejected,
+    Saved,
+    CreatedDraft(WorkspacePath),
+}
+
+#[derive(uniffi::Record)]
+pub struct PeerCreatedDraft {
+    pub path: String,
+    pub updated_backlinks: Vec<PeerNoteWrite>,
+}
+
 #[derive(uniffi::Record)]
 pub struct PeerNote {
     pub path: String,
@@ -638,6 +657,21 @@ pub enum FfiWritePathResolution {
     },
 }
 
+#[derive(uniffi::Record)]
+pub struct WorkspaceScopeLocation {
+    pub directory: String,
+    pub leaf: String,
+    pub owner_storage_path: Option<String>,
+}
+
+#[uniffi::export]
+pub fn resolve_workspace_scope(
+    logical_path: String,
+    existing_storage_paths: Vec<String>,
+) -> Option<WorkspaceScopeLocation> {
+    LogicalPathResolver::new(existing_storage_paths, Vec::new()).resolve_scope(logical_path)
+}
+
 #[derive(uniffi::Object)]
 pub struct LogicalPathResolver {
     inner: PathResolver,
@@ -740,6 +774,52 @@ impl LogicalPathResolver {
         }
     }
 
+    pub fn resolve_catalog_identity(&self, authored_path: String) -> Option<String> {
+        let identity = LogicalPath::parse_identity(&authored_path).ok()?;
+        self.inner
+            .resolve_existing(&identity)
+            .map(|path| path.as_str().to_owned())
+    }
+
+    pub fn has_existing_scope(&self, logical_path: String) -> bool {
+        LogicalPath::parse_identity(&logical_path)
+            .is_ok_and(|logical| self.inner.existing_scope(&logical).is_some())
+    }
+
+    pub fn resolve_scope(&self, logical_path: String) -> Option<WorkspaceScopeLocation> {
+        let logical = LogicalPath::parse_identity(&logical_path).ok()?;
+        let location = self.inner.resolve_scope(&logical);
+        Some(WorkspaceScopeLocation {
+            directory: location.directory,
+            leaf: location.leaf,
+            owner_storage_path: location.owner.map(|path| path.as_str().to_owned()),
+        })
+    }
+
+    pub fn resolve_action_directory(&self, anchor: String, target: String) -> Option<String> {
+        let anchor = LogicalPath::parse_identity(&anchor).ok()?;
+        self.inner.resolve_action_directory(&anchor, &target)
+    }
+
+    pub fn existing_scope_folder(
+        &self,
+        logical_path: String,
+        eligible_storage_paths: Option<Vec<String>>,
+    ) -> Option<String> {
+        let logical = LogicalPath::parse_identity(&logical_path).ok()?;
+        let eligible: Option<HashSet<_>> = eligible_storage_paths.map(|paths| {
+            paths
+                .into_iter()
+                .map(|path| crate::logical_path::path_comparison_key(&path))
+                .collect()
+        });
+        self.inner.existing_scope_folder(&logical, |path| {
+            eligible
+                .as_ref()
+                .is_none_or(|eligible| eligible.contains(&path.comparison_key()))
+        })
+    }
+
     pub fn resolve_workspace_link(
         &self,
         raw_target: String,
@@ -776,12 +856,6 @@ fn convert_resolved_link(target: WorkspaceLinkTarget) -> ResolvedWorkspaceLink {
     }
 }
 
-#[uniffi::export]
-pub fn logical_path_comparison_key(path: String) -> Option<String> {
-    LogicalPath::parse(&path)
-        .ok()
-        .map(|logical| logical.comparison_key())
-}
 
 use crate::markdown::SETTING_APPLY_IGNORE_RULES;
 
@@ -1646,6 +1720,29 @@ impl LocalNotes {
             saved,
             updated_backlinks,
         })
+    }
+
+    /// Materialize a draft at its requested path or the next available name.
+    pub fn create_draft_note(
+        &self,
+        directory: String,
+        explicit_path: Option<String>,
+        slug: String,
+        markdown: String,
+    ) -> Result<PeerCreatedDraft, WorkspaceError> {
+        let draft = DraftNoteWrite {
+            directory: &directory,
+            explicit_path: explicit_path.as_deref(),
+            slug: &slug,
+            markdown: &markdown,
+        };
+        match self.save_note_write_plan(&[], &[], None, &[], Some(draft)) {
+            Ok((NoteWriteOutcome::CreatedDraft(path), updated_backlinks)) => Ok(PeerCreatedDraft {
+                path: path.as_str().to_owned(),
+                updated_backlinks,
+            }),
+            _ => Err(WorkspaceError::Save),
+        }
     }
 
     pub fn create_linked_note_if_unchanged(
@@ -2770,6 +2867,7 @@ impl LocalNotes {
                 &room,
                 &path,
                 &checkpoint,
+                &[(room.as_str(), &checkpoint)],
             )?;
             if let Ok(projected) = store.load(&room) {
                 editor_note_snapshot(entry.document, &projected.document)
@@ -2878,11 +2976,24 @@ impl LocalNotes {
         commit_message: Option<&str>,
         conditions: &[(&str, NoteWriteCondition<'_>)],
     ) -> Result<(bool, Vec<PeerNoteWrite>)> {
+        let (outcome, backlinks) =
+            self.save_note_write_plan(notes, deletes, commit_message, conditions, None)?;
+        Ok((!matches!(outcome, NoteWriteOutcome::Rejected), backlinks))
+    }
+
+    fn save_note_write_plan(
+        &self,
+        notes: &[(String, String)],
+        deletes: &[String],
+        commit_message: Option<&str>,
+        conditions: &[(&str, NoteWriteCondition<'_>)],
+        draft: Option<DraftNoteWrite<'_>>,
+    ) -> Result<(NoteWriteOutcome, Vec<PeerNoteWrite>)> {
         let parsed_deletes: Vec<WorkspacePath> = deletes
             .iter()
             .map(|raw_path| WorkspacePath::parse(raw_path))
             .collect::<Result<Vec<_>>>()?;
-        let parsed_notes: Vec<(WorkspacePath, &str)> = notes
+        let mut parsed_notes: Vec<(WorkspacePath, &str)> = notes
             .iter()
             .map(|(raw_path, markdown)| {
                 let path = WorkspacePath::parse(raw_path)?;
@@ -2899,7 +3010,7 @@ impl LocalNotes {
             .map_err(|_| anyhow::anyhow!("could not save notes"))?;
         let catalog_doc = store.load(CATALOG_ROOM)?;
         let mut catalog = Catalog::load(&catalog_doc.document)?;
-        if !conditions.is_empty()
+        if (!conditions.is_empty() || draft.is_some())
             && let Some(people) = GroupMobile::people(&store)?
         {
             ensure!(
@@ -2907,6 +3018,38 @@ impl LocalNotes {
                 "workspace approval is required"
             );
         }
+        let outcome = if let Some(draft) = draft {
+            let existing: HashSet<_> = catalog
+                .entries()
+                .map(|entry| entry.path.comparison_key())
+                .collect();
+            let explicit = draft
+                .explicit_path
+                .map(WorkspacePath::parse_normalized)
+                .transpose()?;
+            let directory = explicit
+                .as_ref()
+                .map(WorkspacePath::parent_dir)
+                .unwrap_or(draft.directory.trim_matches('/'));
+            let slug = if draft.slug.is_empty() {
+                "note"
+            } else {
+                draft.slug
+            };
+            let path = match &explicit {
+                Some(path) if !existing.contains(&path.comparison_key()) => path.clone(),
+                _ => WorkspacePath::parse_normalized(
+                    &crate::workspace_path::select_note_storage_path(directory, slug, &existing),
+                )?,
+            };
+            if let Some(folder) = &self.folder {
+                folder.validate_writable_note(&path, draft.markdown)?;
+            }
+            parsed_notes.push((path.clone(), draft.markdown));
+            NoteWriteOutcome::CreatedDraft(path)
+        } else {
+            NoteWriteOutcome::Saved
+        };
         for (raw_path, condition) in conditions {
             let path = WorkspacePath::parse(raw_path)?;
             let key = path.comparison_key();
@@ -2925,7 +3068,7 @@ impl LocalNotes {
                 _ => false,
             };
             if !allowed {
-                return Ok((false, Vec::new()));
+                return Ok((NoteWriteOutcome::Rejected, Vec::new()));
             }
         }
         let _ = crate::folder::resolve_catalog_conflicts_in_doc(
@@ -3070,35 +3213,43 @@ impl LocalNotes {
             writes.push((CATALOG_ROOM, &catalog_doc));
         }
         if writes.is_empty() {
-            return Ok((true, Vec::new()));
+            return Ok((outcome, Vec::new()));
         }
-        store.save_all(&writes)?;
         let mut extra_reconciled: Vec<PeerNoteWrite> = Vec::new();
-        if let Some(folder) = &self.folder {
-            let mut projection = FolderProjection::new(&mut store, folder);
-            if !deleted_entries.is_empty() {
-                for (room, entry_path) in &deleted_entries {
-                    if !claims.contains_key(&entry_path.comparison_key()) {
-                        projection.remove_deleted_note(room, entry_path)?;
+        if matches!(outcome, NoteWriteOutcome::CreatedDraft(_))
+            && let Some(folder) = &self.folder
+        {
+            let (room, path, checkpoint) = changed.first().context("missing draft write")?;
+            FolderProjection::new(&mut store, folder)
+                .commit_editor_note(room, path, checkpoint, &writes)?;
+        } else {
+            store.save_all(&writes)?;
+            if let Some(folder) = &self.folder {
+                let mut projection = FolderProjection::new(&mut store, folder);
+                if !deleted_entries.is_empty() {
+                    for (room, entry_path) in &deleted_entries {
+                        if !claims.contains_key(&entry_path.comparison_key()) {
+                            projection.remove_deleted_note(room, entry_path)?;
+                        }
                     }
                 }
-            }
-            for (room, path, checkpoint) in &changed {
-                let conflict_count = claims.get(&path.comparison_key()).map_or(0, Vec::len);
-                ensure!(conflict_count == 1, "conflicting workspace paths");
-                if let Some(reconciled) = projection
-                    .project_or_reconcile_room_at_path_no_checked_sync(room, path, checkpoint)?
-                {
-                    if let Some(entry) = edited_for_checked_sync
-                        .iter_mut()
-                        .find(|(p, _, _)| p == path)
+                for (room, path, checkpoint) in &changed {
+                    let conflict_count = claims.get(&path.comparison_key()).map_or(0, Vec::len);
+                    ensure!(conflict_count == 1, "conflicting workspace paths");
+                    if let Some(reconciled) = projection
+                        .project_or_reconcile_room_at_path_no_checked_sync(room, path, checkpoint)?
                     {
-                        entry.2 = reconciled.clone();
+                        if let Some(entry) = edited_for_checked_sync
+                            .iter_mut()
+                            .find(|(p, _, _)| p == path)
+                        {
+                            entry.2 = reconciled.clone();
+                        }
+                        extra_reconciled.push(PeerNoteWrite {
+                            path: path.as_str().to_owned(),
+                            markdown: reconciled,
+                        });
                     }
-                    extra_reconciled.push(PeerNoteWrite {
-                        path: path.as_str().to_owned(),
-                        markdown: reconciled,
-                    });
                 }
             }
         }
@@ -3120,7 +3271,7 @@ impl LocalNotes {
                 markdown: md,
             });
         }
-        Ok((true, updated_backlinks))
+        Ok((outcome, updated_backlinks))
     }
     pub(crate) fn prepare_paired_bundle(
         &self,

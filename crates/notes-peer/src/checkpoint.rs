@@ -923,11 +923,7 @@ impl CheckpointStore {
     /// Computes `(received, total)` note download counts via a single SQLite aggregate
     /// when `search_catalog` is populated at the current schema version (0 Loro decodes).
     pub(crate) fn note_download_counts_indexed(&self) -> Result<Option<(u64, u64)>> {
-        if self
-            .setting(search_index::SEARCH_INDEX_VERSION_KEY)?
-            .as_deref()
-            != Some(search_index::SEARCH_INDEX_VERSION)
-        {
+        if !search_index::has_current_version(&self.db)? {
             return Ok(None);
         }
         let empty = VersionVector::default().encode();
@@ -1323,11 +1319,7 @@ impl CheckpointStore {
     }
 
     pub fn ensure_search_index_populated(&mut self) -> Result<()> {
-        if self
-            .setting(search_index::SEARCH_INDEX_VERSION_KEY)?
-            .as_deref()
-            == Some(search_index::SEARCH_INDEX_VERSION)
-        {
+        if search_index::has_current_version(&self.db)? {
             return Ok(());
         }
         let catalog_cp = self.load(CATALOG_ROOM)?;

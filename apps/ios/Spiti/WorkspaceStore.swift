@@ -39,6 +39,14 @@ enum WorkspacePropertyMutation: Equatable {
     case remove(key: String)
     case setIcon(String?)
     case setArchived(Bool)
+    case setTemplateVariables([TemplateVariable], replacing: [TemplateVariable])
+
+    func receipt(for savedSource: String) -> NotePropertiesView.ChangeReceipt {
+        if case .setTemplateVariables = self {
+            return .templateVariables(NoteDocument(savedSource).templateVariables)
+        }
+        return .updated
+    }
 }
 
 enum WorkspaceResolvedTarget: Equatable {
@@ -49,6 +57,19 @@ enum WorkspaceResolvedTarget: Equatable {
     case missing(creatableStoragePath: String)
     case storageCollision(occupiedStoragePath: String, ownerLogicalPath: String)
     case invalidPath(detail: String)
+}
+
+/// A resolved launch whose template and destination remain owned by the store.
+struct TemplateLaunchRequest: Equatable, Sendable {
+    let displayName: String
+    fileprivate let workspaceSession: UUID
+    fileprivate let template: TemplateSnapshot?
+    fileprivate let targetDirectory: String
+    fileprivate let anchorScopePath: CanonicalLogicalPath
+    fileprivate var titleOverride: String? = nil
+    fileprivate var overrides: TemplateOverrides? = nil
+
+    var variables: [TemplateVariable] { template?.variables ?? [] }
 }
 
 @MainActor
@@ -120,8 +141,11 @@ final class WorkspaceStore: ObservableObject {
     static let defaultAutoHidePropertyKeys: [String] = ["short-description", "description"]
     private static let logger = Logger(subsystem: "app.pfer.spiti", category: "WorkspaceStore")
 
+    private var templateWorkspaceSession = UUID()
+
     @Published private(set) var groupID: UUID? {
         didSet {
+            if groupID != oldValue { templateWorkspaceSession = UUID() }
             cachedResolvedQuickActions.removeAll()
             cachedHiddenSettingsSignature = nil
         }
@@ -759,6 +783,10 @@ final class WorkspaceStore: ObservableObject {
         hiddenSettingsSignature.isHidden(scopePath: scopePath)
     }
 
+    func isHidden(in scope: CanonicalLogicalPath) -> Bool {
+        isHidden(scopePath: pathCatalog.casedScope(for: scope))
+    }
+
     func isHidden(notePath: String) -> Bool {
         if let entry = linkMetadataEntry(forPath: notePath) {
             return entry.isHidden
@@ -915,30 +943,36 @@ final class WorkspaceStore: ObservableObject {
         forNotePath notePath: String?,
         surface: QuickActionSurface
     ) -> [ResolvedPathQuickAction] {
-        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0, in: pathCatalog) } ?? "/"
-        return resolvedQuickActions(forScopePath: scope, surface: surface)
+        let scope = notePath.map { pathCatalog.canonicalLogicalPath(forStorage: $0) } ?? .root
+        return resolvedQuickActions(in: scope, surface: surface)
     }
 
     private struct QuickActionsCacheKey: Hashable {
-        let scopePath: String
+        let scope: CanonicalLogicalPath
         let surface: QuickActionSurface
     }
+    private var cachedQuickActionTopology = -1
     private var cachedResolvedQuickActions: [QuickActionsCacheKey: [ResolvedPathQuickAction]] = [:]
 
     func resolvedQuickActions(
-        forScopePath scopePath: String,
+        in scope: CanonicalLogicalPath,
         surface: QuickActionSurface
     ) -> [ResolvedPathQuickAction] {
-        let key = QuickActionsCacheKey(scopePath: scopePath, surface: surface)
+        if cachedQuickActionTopology != directoryTopologyRevision {
+            cachedResolvedQuickActions.removeAll()
+            cachedQuickActionTopology = directoryTopologyRevision
+        }
+        let key = QuickActionsCacheKey(scope: scope, surface: surface)
         if let cached = cachedResolvedQuickActions[key] {
             return cached
         }
         let resolved = PathQuickActionResolver.resolveActions(
-            forScopePath: scopePath,
+            in: scope,
             surface: surface,
             groupKey: settingsGroupKey,
             local: localSettings,
-            shared: sharedPathSettings
+            shared: sharedPathSettings,
+            catalog: pathCatalog
         )
         cachedResolvedQuickActions[key] = resolved
         return resolved
@@ -965,7 +999,7 @@ final class WorkspaceStore: ObservableObject {
 
     func combinedDefinedQuickActionsCount(forScopePath scopePath: String) -> Int {
         PathQuickActionResolver.combinedActionsDefined(
-            atScopePath: scopePath,
+            at: CanonicalLogicalPath(scopePath),
             groupKey: settingsGroupKey,
             local: localSettings,
             shared: sharedPathSettings
@@ -974,10 +1008,11 @@ final class WorkspaceStore: ObservableObject {
 
     func inheritedQuickActions(forScopePath scopePath: String) -> [ResolvedPathQuickAction] {
         PathQuickActionResolver.resolveInheritedActions(
-            forScopePath: scopePath,
+            in: CanonicalLogicalPath(scopePath),
             groupKey: settingsGroupKey,
             local: localSettings,
-            shared: sharedPathSettings
+            shared: sharedPathSettings,
+            catalog: pathCatalog
         )
     }
 
@@ -997,45 +1032,168 @@ final class WorkspaceStore: ObservableObject {
         quickActionsRevisionTick += 1
     }
 
-    func prepareQuickActionDraft(
+    /// Template notes available for discovery in the active workspace.
+    var allTemplates: [TemplateSummary] {
+        index.entries.compactMap { entry in
+            guard entry.isTemplate, isTemplateVisible(entry) else { return nil }
+            return templateSummary(for: entry)
+        }
+    }
+
+    private func templateSummary(for entry: WorkspaceEntrySummary) -> TemplateSummary {
+        let displayPath = pathCatalog.logicalPath(forStorage: entry.path)
+        return TemplateSummary(
+            logicalPath: pathCatalog.canonicalLogicalPath(forStorage: entry.path),
+            displayPath: displayPath,
+            title: entry.title
+        )
+    }
+
+    func referencedTemplate(at path: CanonicalLogicalPath) -> TemplateSummary? {
+        guard let template = loadTemplate(at: path, explicitReference: true) else { return nil }
+        return templateSummary(for: template.entry)
+    }
+
+    func prepareNewTemplateDraft(
+        scope: CanonicalLogicalPath? = nil,
+        inDirectory directory: String
+    ) throws -> NewNoteDraft {
+        guard scope.map({ pathCatalog.hasExistingScope($0) }) != false,
+              let destination = scope.map({ pathCatalog.storageDirectory(for: $0) }) ?? directory else {
+            throw WorkspaceError.Save
+        }
+        let body = setLeadingMarkdownH1(markdown: "", title: "", replaceExisting: true)
+        let initial = try NoteDocument(body).settingType(NoteDocument.DocumentKind.template.rawValue)
+        return NewNoteDraft(
+            directory: destination,
+            explicitPath: nil,
+            fallbackSlug: "template",
+            initialMarkdown: initial,
+            displayTitle: "New Template"
+        )
+    }
+
+    private func isTemplateVisible(_ entry: WorkspaceEntrySummary, explicitReference: Bool = false) -> Bool {
+        !entry.isArchived && (explicitReference || showHiddenPaths || !entry.isHidden)
+    }
+
+    private func loadTemplate(
+        at path: CanonicalLogicalPath,
+        explicitReference: Bool = false
+    ) -> (entry: WorkspaceEntrySummary, snapshot: TemplateSnapshot)? {
+        guard let storagePath = pathCatalog.resolveStoragePath(for: path),
+              let entry = index.entry(forPath: storagePath),
+              isTemplateVisible(entry, explicitReference: explicitReference),
+              let snapshot = TemplateSnapshot(NoteDocument(text(for: storagePath))) else { return nil }
+        return (entry, snapshot)
+    }
+
+    /// Resolves a standalone `type: template` launch inside `targetDirectory`.
+    func resolveTemplateLaunch(
+        templateLogicalPath: CanonicalLogicalPath,
+        scope: CanonicalLogicalPath? = nil,
+        targetDirectory: String,
+        titleOverride: String? = nil
+    ) -> TemplateLaunchRequest? {
+        guard scope.map({ pathCatalog.hasExistingScope($0) }) != false,
+              let template = loadTemplate(at: templateLogicalPath),
+              let destination = scope.map({ pathCatalog.storageDirectory(for: $0) }) ?? targetDirectory else { return nil }
+        return TemplateLaunchRequest(
+            displayName: template.entry.title,
+            workspaceSession: templateWorkspaceSession,
+            template: template.snapshot,
+            targetDirectory: destination,
+            anchorScopePath: scope ?? pathCatalog.scope(forStorageDirectory: targetDirectory),
+            titleOverride: titleOverride
+        )
+    }
+
+    /// Resolves a Path Quick Action launch (with optional backing `type: template` note).
+    func resolveQuickActionLaunch(
         _ resolved: ResolvedPathQuickAction,
         initialTitle: String? = nil
-    ) -> NewNoteDraft {
-        let anchorDir = PathQuickActionResolver.resolveTargetDirectory(
-            targetPath: "",
-            anchorScopePath: resolved.anchorScopePath
+    ) -> TemplateLaunchRequest? {
+        let snapshot: TemplateSnapshot?
+        if let path = resolved.action.templatePath {
+            guard let template = loadTemplate(at: path, explicitReference: true) else { return nil }
+            snapshot = template.snapshot
+        } else {
+            snapshot = nil
+        }
+        return TemplateLaunchRequest(
+            displayName: resolved.action.name,
+            workspaceSession: templateWorkspaceSession,
+            template: snapshot,
+            targetDirectory: resolved.targetDirectory,
+            anchorScopePath: resolved.anchorScopePath,
+            titleOverride: initialTitle,
+            overrides: resolved.action.templateOverrides
         )
-        let anchorSlug = anchorDir.split(separator: "/").last.map(String.init) ?? ""
-        let anchorDisplayName: String = {
-            if anchorDir.isEmpty {
-                let trimmed = groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return trimmed.isEmpty ? "Home" : trimmed
-            }
-            if let matched = pathCatalog.resolveStoragePath(forLogical: "/\(anchorDir)"), exists(matched),
-               let title = NoteSummary.explicitTitle(from: NoteDocument(text(for: matched)).body), !title.isEmpty {
-                return title
-            }
-            return anchorSlug.isEmpty ? "Home" : anchorSlug
-        }()
+    }
 
-        let context = PathQuickActionResolver.RenderContext(
+    private func makeTemplateRenderContext(
+        anchorScopePath: CanonicalLogicalPath,
+        variableValues: [String: String] = [:],
+        now: Date = Date()
+    ) -> TemplateRenderContext {
+        let anchor = pathCatalog.scopeLocation(anchorScopePath)
+        let anchorSlug = anchor?.leaf ?? ""
+        let ownerMarkdown = anchor?.ownerStoragePath.map { text(for: $0) }
+        let anchorDisplayName = templateAnchorTitle(leaf: anchorSlug, ownerMarkdown: ownerMarkdown, workspaceName: groupName)
+
+        return TemplateRenderContext(
             anchorDisplayName: anchorDisplayName,
             anchorSlug: anchorSlug,
             currentUserDisplayName: displayName,
             currentMemberReference: currentMemberReference,
-            roster: roster
+            propertyRegistry: propertyRegistry,
+            roster: roster,
+            now: now,
+            variables: variableValues
         )
-        let rendered = PathQuickActionResolver.renderNote(
-            resolved: resolved,
+    }
+
+    /// Expands built-in placeholders inside declared variable defaults for prompt prefill.
+    func defaultVariableValues(for request: TemplateLaunchRequest, now: Date = Date()) -> [String: String] {
+        guard request.workspaceSession == templateWorkspaceSession,
+              !request.variables.isEmpty else { return [:] }
+        let context = makeTemplateRenderContext(anchorScopePath: request.anchorScopePath, now: now)
+        var defaults: [String: String] = [:]
+        defaults.reserveCapacity(request.variables.count)
+        for variable in request.variables {
+            if let rawDefault = variable.defaultValue {
+                defaults[variable.name] = TemplateRenderer.substitutePlaceholders(rawDefault, context: context)
+            } else {
+                defaults[variable.name] = ""
+            }
+        }
+        return defaults
+    }
+
+    /// Unified draft preparation for both standalone `type: template` launches and Path Quick Actions.
+    func prepareDraft(
+        for request: TemplateLaunchRequest,
+        variableValues: [String: String] = [:],
+        now: Date = Date()
+    ) -> NewNoteDraft? {
+        guard request.workspaceSession == templateWorkspaceSession,
+              request.variables.allSatisfy({ variableValues[$0.name] != nil }) else { return nil }
+        let context = makeTemplateRenderContext(
+            anchorScopePath: request.anchorScopePath,
+            variableValues: variableValues,
+            now: now
+        )
+        let rendered = TemplateRenderer.render(
+            template: request.template,
+            overrides: request.overrides,
+            fallbackName: request.displayName,
             context: context,
-            titleOverride: initialTitle
+            titleOverride: request.titleOverride
         )
-        let trimmedActionName = resolved.action.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayTitle = !rendered.title.isEmpty
-            ? rendered.title
-            : (trimmedActionName.isEmpty ? "New Note" : trimmedActionName)
+        let displayName = request.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayTitle = rendered.title.isEmpty ? (displayName.isEmpty ? "New Note" : displayName) : rendered.title
         return NewNoteDraft(
-            directory: resolved.targetDirectory,
+            directory: request.targetDirectory,
             explicitPath: nil,
             fallbackSlug: rendered.suggestedSlug,
             initialMarkdown: rendered.markdown,
@@ -1047,7 +1205,7 @@ final class WorkspaceStore: ObservableObject {
         guard let normalized = WorkspacePath.normalize(rawPath) else { return nil }
         let directory = WorkspacePath.parentDirectory(of: normalized)
         let title = QuickOpenPathFormatting.initialTitle(forNotePath: normalized)
-        let initialBody = title.isEmpty ? "" : "# \(title)\n"
+        let initialBody = title.isEmpty ? "" : setLeadingMarkdownH1(markdown: "", title: title, replaceExisting: true)
         let baseSlug = WorkspacePath.slugify(title.isEmpty ? WorkspacePath.displayName(for: normalized) : title)
         return NewNoteDraft(
             directory: directory,
@@ -1193,26 +1351,19 @@ final class WorkspaceStore: ObservableObject {
     func commitNewNoteDraft(_ draft: NewNoteDraft, markdown rawMarkdown: String) throws -> String {
         let working = rawMarkdown
 
-        let candidate: String = {
-            if let explicit = draft.explicitPath {
-                if !paths.contains(where: { $0.caseInsensitiveCompare(explicit) == .orderedSame }) {
-                    return explicit
-                }
-                let dir = WorkspacePath.parentDirectory(of: explicit)
-                let fallback = draft.fallbackSlug.isEmpty ? "note" : draft.fallbackSlug
-                return availablePath(inDirectory: dir, slug: fallback)
-            }
-            let initialTitle = NewNoteDraft.extractedTitle(fromBody: NoteDocument(draft.initialMarkdown).body)
-            let currentTitle = NewNoteDraft.extractedTitle(fromBody: NoteDocument(working).body)
-            let useCurrentTitle = !currentTitle.isEmpty && currentTitle != initialTitle
-            let rawSlug = useCurrentTitle
-                ? WorkspacePath.slugify(currentTitle)
-                : draft.fallbackSlug
-            let slug = rawSlug.isEmpty ? (draft.fallbackSlug.isEmpty ? "note" : draft.fallbackSlug) : rawSlug
-            return availablePath(inDirectory: draft.directory, slug: slug)
-        }()
+        let slug = editedDraftSlug(
+            explicitPath: draft.explicitPath != nil, initialMarkdown: draft.initialMarkdown,
+            currentMarkdown: working, fallbackSlug: draft.fallbackSlug
+        )
 
-        try persistNote(atStoragePath: candidate, markdown: working, nudgeSync: false)
+        try beforeSave?(working)
+        let created = try notes.createDraftNote(
+            directory: draft.directory, explicitPath: draft.explicitPath, slug: slug, markdown: working
+        )
+        let candidate = created.path
+        folderWatcher?.recordLocalWrite(relativePath: candidate, expectedByteCount: working.utf8.count)
+        let savedText = resolvedSavedText(for: candidate, fallback: working)
+        didWrite(recordAndMergeBacklinks(primary: [candidate: savedText], backlinks: created.updatedBacklinks))
         sessionDraftInitialMarkdownByLowerPath[candidate.lowercased()] = draft.initialMarkdown
         return candidate
     }
@@ -1241,14 +1392,6 @@ final class WorkspaceStore: ObservableObject {
         } catch {
             return false
         }
-    }
-
-    @discardableResult
-    func executeQuickAction(_ resolved: ResolvedPathQuickAction) throws -> String {
-        let draft = prepareQuickActionDraft(resolved)
-        let created = try commitNewNoteDraft(draft, markdown: draft.initialMarkdown)
-        sessionDraftInitialMarkdownByLowerPath.removeValue(forKey: created.lowercased())
-        return created
     }
 
     func prunePersonalSettings(forGroupID removedGroupID: UUID) {
@@ -1615,7 +1758,7 @@ final class WorkspaceStore: ObservableObject {
         var result: [String: Date] = [:]
         for (target, entry) in launcherHistory.allEntries() {
             if case .path(let logicalPath) = target,
-               let storagePath = pathCatalog.resolveStoragePath(forLogical: logicalPath.rawValue) {
+               let storagePath = pathCatalog.resolveStoragePath(for: logicalPath) {
                 let lower = storagePath.lowercased()
                 if let existing = result[lower] {
                     if entry.lastUsedAt > existing { result[lower] = entry.lastUsedAt }
@@ -1780,8 +1923,7 @@ final class WorkspaceStore: ObservableObject {
                         if oldSig != newSig {
                             sidebarChanged = true
                         }
-                        if oldSig.isDirectlyArchived != newSig.isDirectlyArchived
-                            || oldSig.isContact != newSig.isContact {
+                        if newSig.changesTopology(from: oldSig) {
                             topologyChanged = true
                         }
                     } else {
@@ -2868,9 +3010,7 @@ final class WorkspaceStore: ObservableObject {
                 ?? WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: $0, pathCatalog: pathCatalog)
         }
         let newSig = WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: draft, pathCatalog: pathCatalog)
-        let topologyChanged = (oldSig == nil)
-            || oldSig?.isDirectlyArchived != newSig.isDirectlyArchived
-            || oldSig?.isContact != newSig.isContact
+        let topologyChanged = newSig.changesTopology(from: oldSig)
         failedDrafts[path] = FailedDraft(markdown: draft, editorBase: editorBase)
         sidebarSignatureByPath.removeValue(forKey: path)
         sidebarRevisionTick += 1
@@ -2932,15 +3072,8 @@ final class WorkspaceStore: ObservableObject {
                     sidebarChanged = true
                 }
             }
-            if !topologyChanged {
-                if let oldSig {
-                    if oldSig.isDirectlyArchived != newSig.isDirectlyArchived
-                        || oldSig.isContact != newSig.isContact {
-                        topologyChanged = true
-                    }
-                } else {
-                    topologyChanged = true
-                }
+            if newSig.changesTopology(from: oldSig) {
+                topologyChanged = true
             }
             if !todosChanged {
                 let checklistLinesChanged: Bool
@@ -2969,7 +3102,7 @@ final class WorkspaceStore: ObservableObject {
                             let placeholder = WorkspaceEntrySummary(
                                 path: path, title: "", preview: "", updatedAt: updatedAt ?? .distantPast,
                                 tags: [],
-                                isContact: false, isView: false,
+                                documentKind: .note,
                                 directoryLabel: "", icon: nil, isPinned: false
                             )
                             let prevMentions = WorkspacePageFilterMetadata.extract(summary: placeholder, document: prevDoc, roster: roster).allMentionedMemberIDs
@@ -3162,15 +3295,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func availablePath(inDirectory directory: String, slug: String) -> String {
-        let prefix = directory.isEmpty ? "" : "\(directory)/"
-        let lowerExisting = Set(paths.map { $0.lowercased() })
-        var candidate = "\(prefix)\(slug).md"
-        var suffix = 2
-        while lowerExisting.contains(candidate.lowercased()) {
-            candidate = "\(prefix)\(slug)-\(suffix).md"
-            suffix += 1
-        }
-        return candidate
+        WorkspacePath.availableNotePath(inDirectory: directory, slug: slug, existingPaths: paths)
     }
 
     func proposedSubNotePath(for draft: PendingSubNote) -> String {
@@ -3774,6 +3899,12 @@ final class WorkspaceStore: ObservableObject {
 
             case .setArchived(let archived):
                 working = try doc.settingArchived(archived)
+
+            case .setTemplateVariables(let variables, replacing: let previous):
+                guard doc.canEditProperties else {
+                    throw WorkspaceWriteError.propertiesNotEditable(targetDescription)
+                }
+                working = try doc.settingTemplateVariables(variables, replacing: previous)
             }
         }
         return working

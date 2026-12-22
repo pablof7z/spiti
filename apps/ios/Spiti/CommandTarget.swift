@@ -10,6 +10,7 @@ enum CommandID {
     static let newNoteRoot = "workspace.new-note-root"
     static let newContact = "workspace.new-contact"
     static let newView = "workspace.new-view"
+    static let newTemplate = "workspace.new-template"
     static let saveNote = "note.save"
     static let insertInlineView = "note.insert-inline-view"
     static let insertKanbanColumn = "kanban.insert-column"
@@ -199,6 +200,8 @@ enum CommandTarget: Codable, Hashable, Sendable {
         actionID: String,
         anchorScopePath: CanonicalLogicalPath
     )
+    /// Instantiate a template in a fixed scope or in the active directory.
+    case template(path: CanonicalLogicalPath, scope: CanonicalLogicalPath?)
     /// A saved pre-filled launcher invocation ("meta-command").
     case launcherPreset(id: UUID)
 
@@ -210,19 +213,8 @@ enum CommandTarget: Codable, Hashable, Sendable {
         .path(CanonicalLogicalPath(rawPath))
     }
 
-    static func boundCommand(id: String, scopePath: String) -> CommandTarget {
-        .scopedCommand(
-            commandID: CommandID.normalize(id),
-            scopePath: CanonicalLogicalPath(scopePath)
-        )
-    }
-
-    static func quickAction(resolved: ResolvedPathQuickAction) -> CommandTarget {
-        .quickAction(
-            definedAtScopePath: CanonicalLogicalPath(resolved.definedAtScopePath),
-            actionID: CommandID.normalize(resolved.action.id),
-            anchorScopePath: CanonicalLogicalPath(resolved.anchorScopePath)
-        )
+    static func boundCommand(id: String, scope: CanonicalLogicalPath) -> CommandTarget {
+        .scopedCommand(commandID: CommandID.normalize(id), scopePath: scope)
     }
 
     var isPath: Bool {
@@ -240,6 +232,8 @@ enum CommandTarget: Codable, Hashable, Sendable {
             return "scoped-cmd:\(commandID)@\(scopePath.rawValue)"
         case .quickAction(let definedAt, let actionID, let anchor):
             return "qa:\(definedAt.rawValue)::\(actionID)@\(anchor.rawValue)"
+        case .template(let path, let scope):
+            return "template:\(path.rawValue.utf8.count):\(path.rawValue)\(scope?.rawValue ?? "")"
         case .launcherPreset(let id):
             return "preset:\(id.uuidString.lowercased())"
         }

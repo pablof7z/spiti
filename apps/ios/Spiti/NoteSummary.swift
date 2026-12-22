@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 #if canImport(UIKit)
 import SwiftUI
@@ -85,9 +86,6 @@ struct NoteSummary: Equatable {
     private static let leadingHeadingPattern = try! NSRegularExpression(
         pattern: #"^[ \t]*#{1,6}(?:[ \t]+|$)"#
     )
-    private static let leadingH1Pattern = try! NSRegularExpression(
-        pattern: #"^[ \t]{0,3}#(?:[ \t]+|$)"#
-    )
     private static let trailingHeadingHashesPattern = try! NSRegularExpression(
         pattern: #"[ \t]+#+[ \t]*$"#
     )
@@ -169,17 +167,17 @@ struct NoteSummary: Equatable {
         return nil
     }
 
-    static func plainLine(from line: Substring) -> String {
+    static func plainLine(from line: Substring, strippingBlockSyntax: Bool = true) -> String {
         var result = String(line).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !result.isEmpty else { return "" }
 
-        if codeFenceDelimiter(in: Substring(result)) != nil {
-            return ""
-        }
-        if matchesEntire(horizontalRulePattern, in: result)
-            || matchesEntire(tableSeparatorPattern, in: result)
-            || matchesEntire(referenceDefPattern, in: result) {
-            return ""
+        if strippingBlockSyntax {
+            if codeFenceDelimiter(in: Substring(result)) != nil
+                || matchesEntire(horizontalRulePattern, in: result)
+                || matchesEntire(tableSeparatorPattern, in: result)
+                || matchesEntire(referenceDefPattern, in: result) {
+                return ""
+            }
         }
 
         let replace: (NSRegularExpression, String) -> Void = { regex, template in
@@ -193,7 +191,7 @@ struct NoteSummary: Equatable {
         guard !result.isEmpty else { return "" }
 
         // Strip nested leading block markers (e.g. `> - [ ] item`, `## Heading ##`).
-        while true {
+        while strippingBlockSyntax {
             let full = NSRange(result.startIndex..., in: result)
             if let headingMatch = leadingHeadingPattern.firstMatch(in: result, range: full) {
                 result = (result as NSString).replacingCharacters(in: headingMatch.range, with: "")
@@ -344,22 +342,20 @@ struct NoteSummary: Equatable {
         return mutable as String
     }
 
-    /// Returns the cleaned title text only when the first non-empty line is an explicit `# ` (H1) heading.
+    /// Identify the first nonempty Markdown line as an H1 and preserve its source and body boundary.
+    static func leadingTitle(in markdown: String) -> (source: String, rest: Substring, rawLine: Substring)? {
+        guard let heading = leadingMarkdownH1(markdown: markdown) else { return nil }
+        let start = String.Index(utf16Offset: Int(heading.startUtf16), in: markdown)
+        let end = String.Index(utf16Offset: Int(heading.endUtf16), in: markdown)
+        let bodyStart = String.Index(utf16Offset: Int(heading.bodyStartUtf16), in: markdown)
+        return (heading.text, markdown[bodyStart...], markdown[start..<end])
+    }
+
+    /// Returns the cleaned text of the note's authored H1.
     static func explicitTitle(from markdown: String) -> String? {
-        var title: String?
-        forEachLine(in: markdown) { rawLine in
-            let trimmed = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { return true }
-            if codeFenceDelimiter(in: rawLine) != nil { return false }
-            let range = NSRange(trimmed.startIndex..., in: trimmed)
-            guard leadingH1Pattern.firstMatch(in: trimmed, range: range) != nil else {
-                return false
-            }
-            let cleaned = plainLine(from: rawLine)
-            title = cleaned.isEmpty ? nil : cleaned
-            return false
-        }
-        return title
+        guard let title = leadingTitle(in: markdown) else { return nil }
+        let cleaned = plainLine(from: Substring(title.source), strippingBlockSyntax: false)
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     init(text: String, pending: Bool, blocked: Bool, showsApproval: Bool) {
