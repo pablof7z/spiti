@@ -19,8 +19,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_commit }}
+      - uses: actions/cache/restore@v4
+        id: notes-peer-package
+        with:
+          path: build/notes-peer/NotesPeer
+          key: recovery-notes-peer-${{ runner.os }}-${{ runner.arch }}-xcode26.5-${{ hashFiles('**/*.rs', '**/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', 'tools/build_notes_peer.py', 'apps/ios/scripts/build-notes-peer*.sh') }}
       - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-ios-macabi
+        if: steps.notes-peer-package.outputs.cache-hit != 'true'
       - run: apps/ios/scripts/build-notes-peer.sh
+        if: steps.notes-peer-package.outputs.cache-hit != 'true'
+      - uses: actions/cache/save@v4
+        if: steps.notes-peer-package.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: build/notes-peer/NotesPeer
+          key: ${{ steps.notes-peer-package.outputs.cache-primary-key }}
       - run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
           runtime="$(xcrun simctl list runtimes available --json | jq -r '[.runtimes[] | select(.isAvailable and (.identifier|contains(".iOS-")))][-1].identifier')"
