@@ -88,7 +88,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -143,11 +142,11 @@ import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.state.WorkspaceUiState
 import io.f7z.spiti.ui.shell.ProfileAvatar
 import io.f7z.spiti.ui.theme.buildSpitiTypography
+import io.f7z.spiti.ui.shell.rememberWorkspaceExternalLinkOpener
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.Normalizer
 import java.util.Locale
-import uniffi.notes_peer.workspaceLinkOpenableUri
 
 private val COLLABORATOR_PALETTE = listOf(
     Color(0xFF4F46E5),
@@ -277,6 +276,7 @@ fun SegmentedNoteEditorScreen(
     }
     val displayedSource = pending ?: markdown
     val doc = remember(displayedSource) { NoteDocument(displayedSource) }
+    val onOpenExternalUrl = rememberWorkspaceExternalLinkOpener()
 
     fun edit(source: String) {
         if (isReadOnly || source == (pending ?: markdown)) return
@@ -1032,6 +1032,7 @@ private fun LiveDocumentContent(
                                     onOpenLightbox = onOpenLightbox,
                                     onOpenNote = onOpenNote,
                                     onOpenTag = onOpenTag,
+                                    onOpenExternalUrl = onOpenExternalUrl,
                                     collaborators = segmentCollaborators,
                                     onEdit = if (!isReadOnly && visible.isEditableProse) {
                                         { focusProse(segment.id, segmentRange) }
@@ -1476,6 +1477,7 @@ fun MarkdownReadContent(
     onOpenLightbox: (assetPath: String, alt: String) -> Unit,
     onOpenNote: (path: String) -> Unit,
     onOpenTag: (tag: String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
     collaborators: List<PresenceInput> = emptyList(),
     onEdit: (() -> Unit)? = null,
     onEditAt: ((Int) -> Unit)? = null,
@@ -1490,7 +1492,6 @@ fun MarkdownReadContent(
 ) {
     val notePaths = remember(notesMap.keys) { WorkspacePath.Catalog(notesMap.keys) }
     val blocks = remember(markdown) { GfmReadParser.parse(markdown) }
-    val uriHandler = LocalUriHandler.current
 
     val content: @Composable () -> Unit = {
         val latestEdit by rememberUpdatedState(onEdit)
@@ -1514,11 +1515,7 @@ fun MarkdownReadContent(
                     onOpenLightbox = onOpenLightbox,
                     onOpenNote = onOpenNote,
                     onOpenTag = onOpenTag,
-                    onOpenExternalUrl = { target ->
-                        workspaceLinkOpenableUri(target)?.let { url ->
-                            runCatching { uriHandler.openUri(url) }
-                        }
-                    },
+                    onOpenExternalUrl = onOpenExternalUrl,
                     collaborators = collaborators,
                     onEditAt = onEditAt,
                     isArchivedNote = isArchivedNote,

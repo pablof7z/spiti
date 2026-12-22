@@ -72,7 +72,8 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
     // MARK: - PluginLinkPresentationProviding
 
     public func linkPresentation(for url: URL, context: any PluginHostContext) -> PluginLinkPresentation? {
-        guard let itemID = Self.extractItemID(from: url) else { return nil }
+        #if canImport(TTS29PlaybackUI)
+        guard case .item(let itemID) = Self.route(from: url) else { return nil }
         let cachedTitle = resolvedCachedTitle(for: itemID)
         if cachedTitle == nil {
             scheduleTitleFetchIfNeeded(for: itemID, context: context)
@@ -82,6 +83,9 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
             subtitle: nil,
             icon: .systemSymbol("waveform")
         )
+        #else
+        return nil
+        #endif
     }
 
     private func resolvedCachedTitle(for itemID: String) -> String? {
@@ -253,20 +257,6 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
     private static func route(from url: URL) -> AppDeepLinkRoute? {
         ItemDeepLink.route(from: normalizeTripleSlashURL(url))
     }
-    #endif
-
-    static func extractItemID(from url: URL) -> String? {
-        #if canImport(TTS29PlaybackUI)
-        guard case .item(let itemID) = route(from: url) else { return nil }
-        return itemID
-        #else
-        guard url.scheme?.lowercased() == "tts29" else { return nil }
-        let normalizedURL = normalizeTripleSlashURL(url)
-        let host = normalizedURL.host?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !host.isEmpty, host.lowercased() != "app" else { return nil }
-        return host
-        #endif
-    }
 
     private static func normalizeTripleSlashURL(_ url: URL) -> URL {
         let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -283,6 +273,7 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
         components.fragment = url.fragment
         return components.url ?? url
     }
+    #endif
 
     // MARK: - PluginPaneProviding
 

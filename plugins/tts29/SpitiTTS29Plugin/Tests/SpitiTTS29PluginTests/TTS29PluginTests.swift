@@ -68,9 +68,13 @@ final class TTS29PluginTests: XCTestCase {
         let webURL = try XCTUnwrap(URL(string: "https://example.com"))
         XCTAssertEqual(plugin.resolveURL(webURL), .unhandled)
         let context = StubHostContext()
+        #if canImport(TTS29PlaybackUI)
         let presentation = try XCTUnwrap(plugin.linkPresentation(for: tripleSlash, context: context))
         XCTAssertEqual(presentation.icon, .systemSymbol("waveform"))
         XCTAssertEqual(presentation.title, "Known title")
+        #else
+        XCTAssertNil(plugin.linkPresentation(for: tripleSlash, context: context))
+        #endif
         XCTAssertNil(plugin.linkPresentation(for: appRoute, context: context))
         XCTAssertNil(plugin.linkPresentation(for: webURL, context: context))
     }

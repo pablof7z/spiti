@@ -1,18 +1,12 @@
-//! Workspace URI recognition, address-entry precedence, and opening validation.
+//! Workspace URI recognition and opening validation.
 
 use crate::property_schema::MEMBER_REFERENCE_SCHEME;
 
-/// These established schemes take precedence over a host-and-port interpretation.
+/// Document-local URI schemes belong to workspace or document handling.
 #[uniffi::export]
-pub fn workspace_link_has_reserved_uri_scheme(target: String) -> bool {
-    uri_scheme(target.trim()).is_some_and(|scheme| {
-        let scheme = scheme.to_ascii_lowercase();
-        is_document_local_scheme(&scheme)
-            || matches!(
-                scheme.as_str(),
-                "http" | "https" | "mailto" | "tel" | "sms" | "ftp" | "ssh"
-            )
-    })
+pub fn workspace_link_has_document_local_scheme(target: String) -> bool {
+    uri_scheme(target.trim())
+        .is_some_and(|scheme| is_document_local_scheme(&scheme.to_ascii_lowercase()))
 }
 
 /// Returns the original URI spelling after validation for platform navigation.

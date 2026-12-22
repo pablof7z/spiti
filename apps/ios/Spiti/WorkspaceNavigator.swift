@@ -429,6 +429,15 @@ struct ResolvedWorkspaceURL: Equatable {
 /// Single execution entry point for opening workspace links across iOS and Mac Catalyst.
 @MainActor
 enum WorkspaceNavigator {
+    nonisolated private static let registeredAppSchemes: Set<String> = {
+        let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] ?? []
+        return Set(types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }.map { $0.lowercased() })
+    }()
+
+    nonisolated static func isRegisteredAppScheme(_ scheme: String) -> Bool {
+        registeredAppSchemes.contains(scheme.lowercased())
+    }
+
     nonisolated static func resolveURL(
         _ address: String,
         inferring browserAddress: WorkspaceWebAddress? = nil,
@@ -459,7 +468,7 @@ enum WorkspaceNavigator {
         pluginHost: SpitiPluginHost
     ) -> ResolvedWorkspaceURL? {
         resolveURL(address, inferring: browserAddress) { url in
-            if let scheme = url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
+            if let scheme = url.scheme, isRegisteredAppScheme(scheme) {
                 return .system
             }
             return pluginHost.resolvePluginURL(url)

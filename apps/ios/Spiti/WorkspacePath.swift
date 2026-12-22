@@ -277,6 +277,18 @@ struct WorkspaceWebAddress: Equatable {
     fileprivate init(url: URL) {
         self.url = url
     }
+
+    static func hasReservedScheme(_ input: String) -> Bool {
+        guard let colon = input.firstIndex(of: ":") else { return false }
+        let scheme = input[..<colon].lowercased()
+        switch scheme {
+        case "http", "https", "mailto", "tel", "sms", "ftp", "ssh":
+            return true
+        default:
+            return WorkspaceNavigator.isRegisteredAppScheme(scheme)
+                || workspaceLinkHasDocumentLocalScheme(target: input)
+        }
+    }
 }
 
 enum OpenableWorkspaceAddress {
@@ -292,20 +304,6 @@ enum OpenableWorkspaceAddress {
         default:
             return .external(url)
         }
-    }
-
-    private static let registeredAppSchemes: Set<String> = {
-        let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] ?? []
-        return Set(types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }.map { $0.lowercased() })
-    }()
-
-    static func isRegisteredAppScheme(_ scheme: String) -> Bool {
-        registeredAppSchemes.contains(scheme.lowercased())
-    }
-
-    static func hasReservedScheme(_ input: String) -> Bool {
-        guard let colon = input.firstIndex(of: ":") else { return false }
-        return isRegisteredAppScheme(String(input[..<colon])) || workspaceLinkHasReservedUriScheme(target: input)
     }
 }
 
@@ -404,7 +402,7 @@ enum WorkspacePath {
     static func bareWebAddress(from input: String) -> WorkspaceWebAddress? {
         guard !input.isEmpty, !input.contains("://"),
               input.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
-              !OpenableWorkspaceAddress.hasReservedScheme(input) else {
+              !WorkspaceWebAddress.hasReservedScheme(input) else {
             return nil
         }
         let authority = input.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
