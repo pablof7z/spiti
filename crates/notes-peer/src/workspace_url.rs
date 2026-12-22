@@ -6,7 +6,7 @@ use crate::property_schema::MEMBER_REFERENCE_SCHEME;
 
 /// Parses a `file://` URI into a local filesystem path.
 pub fn file_uri_to_path(target: &str) -> Option<PathBuf> {
-    let url = url::Url::parse(target.trim()).ok()?;
+    let url = parse_uri_spelling(target.trim())?;
     if url.scheme() != "file" {
         return None;
     }
@@ -54,6 +54,11 @@ pub fn workspace_link_has_document_local_scheme(target: String) -> bool {
 #[uniffi::export]
 pub fn workspace_link_openable_uri(target: String) -> Option<String> {
     let trimmed = target.trim();
+    let url = parse_uri_spelling(trimmed)?;
+    (!is_document_local_scheme(url.scheme())).then(|| trimmed.to_owned())
+}
+
+fn parse_uri_spelling(trimmed: &str) -> Option<url::Url> {
     if trimmed
         .chars()
         .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
@@ -81,7 +86,7 @@ pub fn workspace_link_openable_uri(target: String) -> Option<String> {
         .syntax_violation_callback(Some(&record_violation))
         .parse(trimmed)
         .ok()?;
-    (!invalid_syntax.get() && !is_document_local_scheme(url.scheme())).then(|| trimmed.to_owned())
+    (!invalid_syntax.get()).then_some(url)
 }
 
 fn is_document_local_scheme(scheme: &str) -> bool {
@@ -113,9 +118,20 @@ mod tests {
             file_uri_to_path("  file:///Users/alice/notes  "),
             Some(PathBuf::from("/Users/alice/notes"))
         );
+        assert_eq!(
+            file_uri_to_path("file://localhost/tmp/note%201.md"),
+            Some(PathBuf::from("/tmp/note 1.md"))
+        );
         assert_eq!(file_uri_to_path("https://example.com"), None);
         assert_eq!(file_uri_to_path("spiti://personal/projects"), None);
         assert_eq!(file_uri_to_path("/tmp/not-a-uri"), None);
+        for malformed in [
+            "file:///tmp/bad%escape.md",
+            "file:///tmp/bad name.md",
+            "file:relative.md",
+        ] {
+            assert_eq!(file_uri_to_path(malformed), None, "{malformed}");
+        }
     }
 
     #[test]
