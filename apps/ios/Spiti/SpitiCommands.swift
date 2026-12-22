@@ -407,7 +407,7 @@ final class WorkspaceCommandRouter: ObservableObject {
             ),
             Spec(
                 id: CommandID.searchWorkspace,
-                title: "Search Workspace",
+                title: "Search",
                 description: "Focus workspace search",
                 scope: "window",
                 mode: "ui",
@@ -876,16 +876,10 @@ struct SpitiCommands: Commands {
 
         CommandGroup(after: .textEditing) {
             Divider()
-            Button("Search Workspace…") {
+            Button("Search…") {
                 router.dispatch(.command(id: CommandID.searchWorkspace))
             }
             .hotkeyShortcut(shortcut(for: CommandID.searchWorkspace))
-            .disabled(!capabilities.hasActiveWorkspace)
-
-            Button("Find in All Notes…") {
-                router.dispatch(.command(id: CommandID.findInAllNotes))
-            }
-            .hotkeyShortcut(shortcut(for: CommandID.findInAllNotes))
             .disabled(!capabilities.hasActiveWorkspace)
         }
 
@@ -993,12 +987,6 @@ struct SpitiCommands: Commands {
                 router.dispatch(.command(id: CommandID.goHome))
             }
             .hotkeyShortcut(shortcut(for: CommandID.goHome))
-            .disabled(!capabilities.hasActiveWorkspace)
-
-            Button("Search") {
-                router.dispatch(.command(id: CommandID.goSearch))
-            }
-            .hotkeyShortcut(shortcut(for: CommandID.goSearch))
             .disabled(!capabilities.hasActiveWorkspace)
 
             Divider()

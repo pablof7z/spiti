@@ -868,16 +868,23 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     @MainActor
     private func openSearchScreen(in app: XCUIApplication) {
         if UIDevice.current.userInterfaceIdiom == .pad {
-            let search = app.cells["sidebar-search"]
-            XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
-            search.tap()
+            app.typeKey("f", modifierFlags: [.command, .shift])
         } else {
             let drawerButton = app.buttons["scope-title-button"]
             XCTAssertTrue(drawerButton.waitForExistence(timeout: 10), app.debugDescription)
             drawerButton.tap()
-            let search = app.buttons["sidebar-drawer-search-button"]
-            XCTAssertTrue(search.waitForExistence(timeout: 5), app.debugDescription)
-            search.tap()
+            let launcher = app.buttons["sidebar-drawer-launcher-button"].firstMatch
+            XCTAssertTrue(launcher.waitForExistence(timeout: 5), app.debugDescription)
+            launcher.tap()
+            let input = app.textFields["launcher-input"].firstMatch
+            XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
+            input.typeText("Search")
+            let searchCommand = app.descendants(matching: .any)
+                .matching(identifier: "launcher-row-cmd:action")
+                .matching(NSPredicate(format: "label CONTAINS[c] 'Search'"))
+                .firstMatch
+            XCTAssertTrue(searchCommand.waitForExistence(timeout: 5), app.debugDescription)
+            searchCommand.tap()
         }
     }
 
@@ -1202,10 +1209,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.buttons["nav-back-button"].tap()
         XCTAssertTrue(row.waitForExistence(timeout: 5))
 
-        drawer.tap()
-        let drawerSearch = app.buttons["sidebar-drawer-search-button"]
-        XCTAssertTrue(drawerSearch.waitForExistence(timeout: 5), app.debugDescription)
-        drawerSearch.tap()
+        openSearchScreen(in: app)
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.tap()
@@ -1465,18 +1469,14 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launch()
 
         let homeRow = app.descendants(matching: .any)["sidebar-home"].firstMatch
-        let contactsRow = app.descendants(matching: .any)["sidebar-contacts"].firstMatch
         let searchRow = app.descendants(matching: .any)["sidebar-search"].firstMatch
         XCTAssertTrue(homeRow.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(contactsRow.exists)
-        XCTAssertTrue(searchRow.exists)
+        XCTAssertFalse(searchRow.exists)
         XCTAssertFalse(app.buttons["sidebar-search-button"].exists)
-        XCTAssertLessThan(homeRow.frame.minY, contactsRow.frame.minY)
-        XCTAssertLessThan(contactsRow.frame.minY, searchRow.frame.minY)
         XCTAssertFalse(app.descendants(matching: .any)["sidebar-section-pinned"].exists)
 
-        // Open Search in the main detail pane (not a modal)
-        searchRow.tap()
+        // Open Search via the Search command (⌘⇧F) in the main detail pane (not a modal)
+        openSearchScreen(in: app)
         XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.navigationBars["Search"].buttons["Done"].exists)
         XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
@@ -4044,7 +4044,7 @@ extension BlockWorkspaceWorkflowTests {
         openSearchScreen(in: app)
         if !app.searchFields.firstMatch.exists {
             let searchTrigger = app.buttons.matching(
-                NSPredicate(format: "label == 'Search' AND identifier != 'sidebar-drawer-search-button'")
+                NSPredicate(format: "label == 'Search'")
             ).firstMatch
             if searchTrigger.waitForExistence(timeout: 3) {
                 searchTrigger.tap()

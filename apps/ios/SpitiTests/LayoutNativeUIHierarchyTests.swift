@@ -204,48 +204,35 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         )
     }
 
-    func testOutOfScopeBannerMountsNativeButtons() {
-        let view = OutOfScopeBannerView(
-            layoutName: "Mosaico",
-            suggestedRootTitle: "Spiti",
-            onAddRoot: {},
-            onSwitchToDefault: {}
+    func testSidebarAndDrawerOmitSearchNavigationItems() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-sidebar-no-search-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("README.md", text: "# Home\n")
+        store.edit("projects/mosaico/spec.md", text: "# Spec\n")
+
+        let sidebar = WorkspaceSidebarOutlineView(
+            tree: store.sidebarTree,
+            pinnedItems: [],
+            rootIcon: nil,
+            selection: .constant(.home),
+            expandedNodeIDs: .constant([]),
+            onSelect: { _ in },
+            onOpenPinned: { _ in },
+            onSetPinned: { _, _ in },
+            onCreateNote: { _ in },
+            onDeleteNotes: { _ in },
+            onMoveNode: { _, _, _ in }
         )
-        let (window, host) = mountInWindow(view, size: CGSize(width: 600, height: 80))
+        let (window, host) = mountInWindow(sidebar, size: CGSize(width: 280, height: 600))
         defer { window.isHidden = true }
 
-        let buttons = collectSubviews(ofType: UIButton.self, in: host.view)
-        let ids = Set(buttons.compactMap(\.accessibilityIdentifier))
-        XCTAssertTrue(ids.contains("out-of-scope-add-root"), "OutOfScopeBannerView must mount native Add Root UIButton")
-        XCTAssertTrue(ids.contains("out-of-scope-switch-default"), "OutOfScopeBannerView must mount native Switch to Default UIButton")
-    }
-
-    func testOutOfScopeBannerInSafeAreaInsetStaysCompactAndDoesNotCoverContent() {
-        let view = Color.clear
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                OutOfScopeBannerView(
-                    layoutName: "Health",
-                    suggestedRootTitle: nil,
-                    onAddRoot: {},
-                    onSwitchToDefault: {}
-                )
-            }
-        let (window, host) = mountInWindow(view, size: CGSize(width: 900, height: 800))
-        defer { window.isHidden = true }
-
-        let banners = collectSubviews(ofType: OutOfScopeBannerView.BannerContainerView.self, in: host.view)
-        let banner = try? XCTUnwrap(banners.first)
-        XCTAssertNotNil(banner, "OutOfScopeBannerView must mount inside safeAreaInset")
-        if let banner {
-            XCTAssertGreaterThanOrEqual(banner.bounds.height, 44, "Banner must be at least 44pt tall")
-            XCTAssertLessThanOrEqual(
-                banner.bounds.height,
-                80,
-                "Banner inside safeAreaInset must stay compact instead of expanding to fill the pane (got \(banner.bounds.height)pt)"
-            )
-            XCTAssertEqual(banner.bounds.width, 900, accuracy: 1, "Banner should span the pane width")
-        }
+        let allIDs = Set(collectSubviews(ofType: UIView.self, in: host.view).compactMap(\.accessibilityIdentifier))
+        XCTAssertTrue(allIDs.contains("sidebar-home"), "Full sidebar must still render Home")
+        XCTAssertFalse(allIDs.contains("sidebar-search"), "Full sidebar must not render a Search navigation row")
     }
 
     func testFirstExistingNotePathDescendsIntoPureFolderRoot() {

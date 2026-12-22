@@ -29,7 +29,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
     var onCreateView: ((String) -> Void)? = nil
     var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)? = nil
     var onOpenAppearance: ((String, String) -> Void)? = nil
-    var onOpenSearch: (() -> Void)? = nil
     var onOpenLauncher: (() -> Void)? = nil
     let onOpenSettings: () -> Void
     var activeLayoutID: WorkspaceLayoutID = .default
@@ -381,22 +380,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
         HStack(spacing: 4) {
             WorkspaceDownloadIndicator(download: download)
             Spacer(minLength: 0)
-
-            if let onOpenSearch {
-                Button {
-                    dismissDrawer()
-                    onOpenSearch()
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .font(.body)
-                        .foregroundStyle(Color(.secondaryLabel))
-                        .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Search")
-                .accessibilityIdentifier("sidebar-drawer-search-button")
-            }
 
             if let onOpenLauncher {
                 Button {

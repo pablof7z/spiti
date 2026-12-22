@@ -187,17 +187,6 @@ struct WorkspaceLayoutScope: Equatable, Hashable, Sendable {
         return false
     }
 
-    func suggestedRootToAdd(forOutOfScopePath path: String, in catalog: LogicalPathCatalog) -> String? {
-        if catalog.isFolderReadme(forStorage: path) {
-            return Self.rootScopePath(from: catalog.logicalPath(forStorage: path))
-        }
-        guard let containing = catalog.containingDirectory(forStorage: path),
-              !containing.isRoot else {
-            return nil
-        }
-        return containing.rawValue
-    }
-
     /// Boosts in-layout items ahead of out-of-scope items (or filters strictly to in-layout items)
     /// while preserving the caller's existing relative ranking within each partition.
     func applySearchOrdering<Item>(

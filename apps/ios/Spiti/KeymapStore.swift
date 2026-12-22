@@ -578,13 +578,7 @@ enum CommandRegistry {
             iPadDefault: HotkeyBinding(key: .character("p"), modifiers: .command)
         ),
         BuiltInCommandDefinition(
-            id: CommandID.searchWorkspace, title: "Search Workspace", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("k"), modifiers: .command),
-            iPadDefault: HotkeyBinding(key: .character("k"), modifiers: .command)
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.findInAllNotes, title: "Find in All Notes", subtitle: nil,
+            id: CommandID.searchWorkspace, title: "Search", subtitle: nil,
             scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("f"), modifiers: [.command, .shift]),
             iPadDefault: HotkeyBinding(key: .character("f"), modifiers: [.command, .shift])
@@ -650,12 +644,6 @@ enum CommandRegistry {
             scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: nil,
             iPadDefault: HotkeyBinding(key: .character("1"), modifiers: .command)
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.goSearch, title: "Search", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: nil,
-            iPadDefault: HotkeyBinding(key: .character("3"), modifiers: .command)
         ),
         BuiltInCommandDefinition(
             id: CommandID.calendarToday, title: "Jump to Today", subtitle: "Calendar view",

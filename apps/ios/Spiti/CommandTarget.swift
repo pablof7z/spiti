@@ -26,7 +26,6 @@ enum CommandID {
     // Search & Launcher
     static let launcher = "launcher.open"
     static let searchWorkspace = "workspace.search"
-    static let findInAllNotes = "workspace.find-all"
     static let launcherTogglePin = "launcher.toggle-pin"
     static let launcherRecordHotkey = "launcher.record-hotkey"
     static let launcherSavePreset = "launcher.save-preset"
@@ -39,7 +38,6 @@ enum CommandID {
     static let toggleProperties = "navigation.toggle-properties"
     static let toggleHiddenPaths = "navigation.toggle-hidden-paths"
     static let goHome = "navigation.home"
-    static let goSearch = "navigation.search"
     static let calendarToday = "calendar.today"
 
     // Tabs (Mac)

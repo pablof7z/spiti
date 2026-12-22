@@ -228,8 +228,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
                     onNavigate: { _ in },
                     onNavigateBack: {},
                     onJumpToHierarchy: { _ in },
-                    onOpenTagSearch: { _ in },
-                    onOpenSearch: {}
+                    onOpenTagSearch: { _ in }
                 )
             }
         }
@@ -250,7 +249,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         }
 
         let initialIDs = collectAccessibilityIdentifiers(in: window)
-        XCTAssertTrue(initialIDs.contains("open-search-button"), "Home must show its note toolbar")
+        XCTAssertFalse(initialIDs.contains("open-search-button"), "Toolbar must not mount a Search navigation button")
         XCTAssertTrue(initialIDs.contains("note-actions"), "Home must offer Path Actions")
         XCTAssertFalse(initialIDs.contains("view-filter-button"))
 
@@ -259,7 +258,6 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         let workBoardIDs = collectAccessibilityIdentifiers(in: window)
         XCTAssertTrue(workBoardIDs.contains("view-filter-button"), "Expected ViewDetailView after switching to Work Board, got IDs: \(workBoardIDs)")
         XCTAssertTrue(workBoardIDs.contains("note-actions"), "Work Board must offer Path Actions")
-        XCTAssertFalse(workBoardIDs.contains("open-search-button"), "Home’s note toolbar must disappear when Work Board opens")
         if let titleValue = viewTitleFieldValue(in: window) {
             XCTAssertEqual(titleValue, "Work Board")
         }
@@ -267,7 +265,6 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         // Navigate Work Board -> Home (regression: previously stuck on Work Board!)
         navigate(to: WorkspacePath.rootStoragePath)
         let backHomeIDs = collectAccessibilityIdentifiers(in: window)
-        XCTAssertTrue(backHomeIDs.contains("open-search-button"), "The Home note toolbar must return after leaving Work Board")
         XCTAssertTrue(backHomeIDs.contains("note-actions"), "Home must offer Path Actions after navigating back")
         XCTAssertFalse(backHomeIDs.contains("view-filter-button"), "ViewDetailView must not remain mounted after navigating back to Home")
 
@@ -277,7 +274,6 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         let needsPabloIDs = collectAccessibilityIdentifiers(in: window)
         XCTAssertTrue(needsPabloIDs.contains("view-filter-button"), "Expected ViewDetailView for Needs Pablo, got IDs: \(needsPabloIDs)")
         XCTAssertTrue(needsPabloIDs.contains("note-actions"), "Needs Pablo must offer Path Actions")
-        XCTAssertFalse(needsPabloIDs.contains("open-search-button"), "The note toolbar must stay hidden when switching Views")
         if let titleValue = viewTitleFieldValue(in: window) {
             XCTAssertEqual(titleValue, "Needs Pablo")
         }
@@ -318,7 +314,6 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
                             onNavigateBack: {},
                             onJumpToHierarchy: { _ in },
                             onOpenTagSearch: { _ in },
-                            onOpenSearch: {},
                             isActivePane: driver.leftIsActive
                         )
                     }
@@ -366,7 +361,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
 
         let noteActive = collectAccessibilityIdentifiers(in: window)
         XCTAssertTrue(noteActive.contains("note-actions"), "Active note pane must offer Path Actions")
-        XCTAssertTrue(noteActive.contains("open-search-button"), "Active note pane must offer its Search button")
+        XCTAssertFalse(noteActive.contains("open-search-button"), "Toolbar must not mount a Search navigation button")
         XCTAssertFalse(noteActive.contains("view-filter-button"), "Inactive View pane must hide Filters")
 
         let leftActiveBoldItems = toolbarBarButtonItems(in: window).filter { $0.accessibilityLabel == SegmentedEditorToolbarSpec.boldAccessibilityLabel }
@@ -381,7 +376,6 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         }
 
         let viewActive = collectAccessibilityIdentifiers(in: window)
-        XCTAssertFalse(viewActive.contains("open-search-button"), "Inactive note pane must hide its Search button")
         XCTAssertTrue(viewActive.contains("note-actions"), "Active View pane must offer Path Actions")
         XCTAssertTrue(viewActive.contains("view-filter-button"), "Active View pane must offer Filters")
         let rightActiveBoldItems = toolbarBarButtonItems(in: window).filter { $0.accessibilityLabel == SegmentedEditorToolbarSpec.boldAccessibilityLabel }

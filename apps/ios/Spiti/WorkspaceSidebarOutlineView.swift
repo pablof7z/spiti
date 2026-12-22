@@ -1174,7 +1174,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
     private enum RowID: Hashable {
         case home
-        case search
         case pinned(String)
         case pinnedDropPlaceholder
         case note(String)
@@ -1787,7 +1786,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             return unseenPathsLower.contains(path.lowercased()) ? .direct : .none
         case .note(let id):
             return unseenKindByNodeID[id] ?? .none
-        case .search, .pinnedDropPlaceholder, .collapsedLeaves:
+        case .pinnedDropPlaceholder, .collapsedLeaves:
             return .none
         }
     }
@@ -2056,7 +2055,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             return depthByNodeID[nodeID] ?? 0
         case .collapsedLeaves(let parentKey, _):
             return (depthByNodeID[parentKey] ?? -1) + 1
-        case .home, .search, .pinned, .pinnedDropPlaceholder:
+        case .home, .pinned, .pinnedDropPlaceholder:
             return nil
         }
     }
@@ -2308,15 +2307,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             hasChildren = false
             childCount = 0
             depth = 0
-        case .search:
-            title = "Search"
-            systemImage = "magnifyingglass"
-            icon = nil
-            customIconImage = nil
-            accessibilityID = "sidebar-search"
-            hasChildren = false
-            childCount = 0
-            depth = 0
         case .pinned(let path):
             let entry = pinnedByPath[path]
             let viewSummary = pinnedViewSummariesByPath[path.lowercased()]
@@ -2551,7 +2541,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     return self.depthByNodeID[id] ?? depth
                 case .collapsedLeaves(let parentKey, _):
                     return (self.depthByNodeID[parentKey] ?? -1) + 1
-                case .home, .search, .pinned, .pinnedDropPlaceholder:
+                case .home, .pinned, .pinnedDropPlaceholder:
                     return 0
                 }
             }()
@@ -2884,7 +2874,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         if showsTopSection && (sectionsReset || homeChanged || treeChanged) {
             var topSnapshot = NSDiffableDataSourceSectionSnapshot<RowID>()
             topSnapshot.append([.home])
-            if mode == .fullSidebar { topSnapshot.append([.search]) }
             dataSource.apply(topSnapshot, to: .top, animatingDifferences: false)
         }
 
@@ -3023,8 +3012,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 return .pinned(pinnedPath)
             }
             return .home
-        case .search:
-            return .search
         case .note(let path):
             if let pinnedPath = lastSelectedPinnedPath,
                pinnedPath.caseInsensitiveCompare(path) == .orderedSame,
@@ -3038,7 +3025,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 return .pinned(pinnedMatch)
             }
             return nil
-        case .empty, .newDraft, .web, .pluginPane, .whatsNew, .pendingUpdates, .none:
+        case .empty, .search, .newDraft, .web, .pluginPane, .whatsNew, .pendingUpdates, .none:
             return nil
         }
     }
@@ -3120,10 +3107,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             lastSelectedPinnedPath = nil
             selectionAnchorNoteID = nil
             onSelect?(.home)
-        case .search:
-            lastSelectedPinnedPath = nil
-            selectionAnchorNoteID = nil
-            onSelect?(.search)
         case .pinned(let path):
             lastSelectedPinnedPath = path
             selectionAnchorNoteID = nil
@@ -3349,12 +3332,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         switch itemID {
         case .pinnedDropPlaceholder, .collapsedLeaves:
             return nil
-        case .search:
-            let splitActions = splitMenuActions(for: .search)
-            guard !splitActions.isEmpty else { return nil }
-            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-                UIMenu(children: splitActions)
-            }
         case .pinned(let path):
             guard let entry = pinnedByPath[path] else { return nil }
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
@@ -3607,7 +3584,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             dragItem.localObject = SidebarDragItem.pinned(path)
             return [dragItem]
 
-        case .home, .search, .pinnedDropPlaceholder, .collapsedLeaves:
+        case .home, .pinnedDropPlaceholder, .collapsedLeaves:
             return []
         }
     }
@@ -3717,8 +3694,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             }
             if let itemID = dataSource.itemIdentifier(for: indexPath) {
                 switch itemID {
-                case .search:
-                    return .topNonHome
                 case .home:
                     return .home
                 case .pinned, .pinnedDropPlaceholder:

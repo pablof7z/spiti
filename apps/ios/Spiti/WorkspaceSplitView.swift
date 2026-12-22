@@ -975,40 +975,11 @@ struct WorkspaceSplitView: View {
     }
     #endif
 
-    @ViewBuilder
-    private func outOfScopeBanner(for paneSelection: WorkspaceSidebarSelection?) -> some View {
-        let scope = activeLayoutScope
-        if !scope.isFullVault,
-           let notePath = paneSelection?.activeNotePath,
-           !scope.contains(path: notePath, in: store.pathCatalog) {
-            let suggested = scope.suggestedRootToAdd(forOutOfScopePath: notePath, in: store.pathCatalog)
-            let suggestedTitle: String? = suggested.map { rootPath in
-                WorkspaceSidebarTree.node(forLogicalPath: rootPath, in: store.sidebarTree)?.title
-                    ?? WorkspacePath.displayName(forDirectory: CanonicalLogicalPath(rootPath).relativeDirectoryPath)
-            }
-            OutOfScopeBannerView(
-                layoutName: activeLayoutDefinition.name,
-                suggestedRootTitle: suggestedTitle,
-                onAddRoot: {
-                    if let suggested {
-                        onAddRootToLayout?(suggested, resolvedActiveLayoutID)
-                    }
-                },
-                onSwitchToDefault: {
-                    onSelectLayout?(.default)
-                }
-            )
-        }
-    }
-
     #if targetEnvironment(macCatalyst)
     @ViewBuilder
     private func detailPane(leadingToolbar: EquatableToolbarContent? = nil) -> some View {
         detailPaneNavigationStack {
             detailRootContent
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    outOfScopeBanner(for: selection)
-                }
                 .modifier(
                     MacDetailLeadingToolbarModifier(
                         showsSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
@@ -1031,9 +1002,6 @@ struct WorkspaceSplitView: View {
     private var detailPane: some View {
         detailPaneNavigationStack {
             detailRootContent
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    outOfScopeBanner(for: selection)
-                }
         }
     }
     #endif
@@ -2093,9 +2061,6 @@ struct WorkspaceSplitView: View {
         let showsGenericPaneHeader = isMultiPane && !pane.selection.isWeb
         NavigationStack(path: navPathBinding) {
             macSplitLeafRootContent(pane: pane, isActive: isActive, controller: controller)
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    outOfScopeBanner(for: pane.selection)
-                }
                 .navigationTitle(paneTitle)
                 .navigationBarTitleDisplayMode(.inline)
                 .safeAreaBar(edge: .top, spacing: 0) {

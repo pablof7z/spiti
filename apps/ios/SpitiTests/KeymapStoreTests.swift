@@ -40,6 +40,19 @@ final class KeymapStoreTests: XCTestCase {
         }
     }
 
+    func testSearchCommandDefaultsToCommandShiftFWithoutNavigationDuplicate() {
+        let expected = HotkeyBinding(key: .character("f"), modifiers: [.command, .shift])
+        for isMac in [true, false] {
+            let (defaults, suite) = makeDefaults()
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            let store = KeymapStore(defaults: defaults, isMac: isMac)
+            XCTAssertEqual(store.binding(forCommandID: CommandID.searchWorkspace), expected)
+        }
+        XCTAssertNil(CommandRegistry.definition(for: .command(id: "navigation.search")))
+        XCTAssertNil(CommandRegistry.definition(for: .command(id: "workspace.find-all")))
+    }
+
     func testCustomTargetBindingPersistenceAndCustomShortcutEntries() {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }

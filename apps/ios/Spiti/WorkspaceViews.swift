@@ -907,9 +907,6 @@ struct WorkspaceRootView: View {
                                 in: store.pathCatalog
                             )
                         },
-                        onOpenSearch: {
-                            openSearch(tag: nil, focusField: false)
-                        },
                         onOpenLauncher: {
                             launcherSession.open()
                         },
@@ -1469,7 +1466,6 @@ struct WorkspaceRootView: View {
                         onJumpToHierarchy: handleJumpToHierarchy,
                         onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
                         onOpenTreeSheet: { showingTreeSheet = true },
-                        onOpenSearch: nil,
                         onOpenPluginSettings: openSettings,
                         onViewCreated: { created in
                             compactNavPath = []
@@ -1645,8 +1641,7 @@ struct WorkspaceRootView: View {
                 onNavigateBack: {},
                 onJumpToHierarchy: handleJumpToHierarchy,
                 onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
-                onOpenTreeSheet: { showingTreeSheet = true },
-                onOpenSearch: nil
+                onOpenTreeSheet: { showingTreeSheet = true }
             )
             .id("compact-home")
 
@@ -1695,8 +1690,7 @@ struct WorkspaceRootView: View {
                 onNavigateBack: { navigateSidebar(to: .home) },
                 onJumpToHierarchy: handleJumpToHierarchy,
                 onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
-                onOpenTreeSheet: { showingTreeSheet = true },
-                onOpenSearch: nil
+                onOpenTreeSheet: { showingTreeSheet = true }
             )
 
         case .newDraft(let draft):
@@ -1718,8 +1712,7 @@ struct WorkspaceRootView: View {
                     pendingAutoFocusPath = createdPath
                     navigateSidebar(to: .note(path: createdPath))
                 },
-                onOpenTreeSheet: { showingTreeSheet = true },
-                onOpenSearch: nil
+                onOpenTreeSheet: { showingTreeSheet = true }
             )
             .id("compact-draft-\(draft.id.uuidString)")
         case .web(let urlString):
@@ -2851,9 +2844,9 @@ struct WorkspaceRootView: View {
 
         commands += TemplateChoice.options(from: store.allTemplates).map { makeTemplateCommand($0, scope: nil, destination: activeCreateTarget) }
 
-        addDispatched(CommandID.searchWorkspace, title: "Search Workspace", subtitle: "Find across all notes",
+        addDispatched(CommandID.searchWorkspace, title: "Search", subtitle: "Find across all notes",
             category: .navigation, systemImage: "magnifyingglass",
-            keywords: ["search", "find", "grep", "query"],
+            keywords: ["search", "find", "grep", "query", "workspace"],
             footerVerb: "open")
 
         addDispatched(CommandID.goHome, title: "Go to Home", category: .navigation, systemImage: "house",
@@ -3361,7 +3354,7 @@ struct WorkspaceRootView: View {
                 let request = DocumentBlockRequest(kind)
                 documentBlockRequests.send(request)
                 return request.accepted ? .executed : .unavailable(reason: "Open an editable note to insert a View")
-            case CommandID.searchWorkspace, CommandID.findInAllNotes, CommandID.goSearch:
+            case CommandID.searchWorkspace:
                 openSearch(tag: nil, focusField: true)
                 return .executed
             case CommandID.goHome:
@@ -3756,7 +3749,6 @@ struct WorkspaceDestinationRouter: View {
     let onJumpToHierarchy: (WorkspaceHierarchyTarget) -> Void
     let onOpenTagSearch: (String) -> Void
     var onOpenTreeSheet: (() -> Void)? = nil
-    var onOpenSearch: (() -> Void)? = nil
     var onOpenPluginSettings: (() -> Void)? = nil
     var onViewCreated: ((WorkspaceView) -> Void)? = nil
     @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
@@ -3785,8 +3777,7 @@ struct WorkspaceDestinationRouter: View {
                 onNavigateBack: onNavigateBack,
                 onJumpToHierarchy: onJumpToHierarchy,
                 onOpenTagSearch: onOpenTagSearch,
-                onOpenTreeSheet: onOpenTreeSheet,
-                onOpenSearch: onOpenSearch
+                onOpenTreeSheet: onOpenTreeSheet
             )
             .id(destination)
         case .newDraft(let draft):
@@ -3979,7 +3970,6 @@ struct WorkspaceDocumentScreen: View {
     let onOpenTagSearch: (String) -> Void
     let onDraftCommitted: ((String) -> Void)?
     let onOpenTreeSheet: (() -> Void)?
-    let onOpenSearch: (() -> Void)?
     let isActivePane: Bool
     let sharesWindowInspectorState: Bool
     let onRegisterFlush: ((UUID, @escaping () -> Void) -> Void)?
@@ -4089,7 +4079,6 @@ struct WorkspaceDocumentScreen: View {
         onOpenTagSearch: @escaping (String) -> Void,
         onDraftCommitted: ((String) -> Void)? = nil,
         onOpenTreeSheet: (() -> Void)? = nil,
-        onOpenSearch: (() -> Void)? = nil,
         isActivePane: Bool = true,
         sharesWindowInspectorState: Bool = true,
         onRegisterFlush: ((UUID, @escaping () -> Void) -> Void)? = nil,
@@ -4117,7 +4106,6 @@ struct WorkspaceDocumentScreen: View {
         self.onOpenTagSearch = onOpenTagSearch
         self.onDraftCommitted = onDraftCommitted
         self.onOpenTreeSheet = onOpenTreeSheet
-        self.onOpenSearch = onOpenSearch
         self.isActivePane = isActivePane
         self.sharesWindowInspectorState = sharesWindowInspectorState
         self.onRegisterFlush = onRegisterFlush
@@ -4811,7 +4799,6 @@ struct WorkspaceDocumentScreen: View {
                 pageQuickActions: runQuickAction != nil ? pageQuickActions : [],
                 collaborators: collaborators,
                 colorScheme: colorScheme,
-                showsSearchButton: onOpenSearch != nil && !isEditorFocused && !isDraft,
                 showsDoneButton: !isDraft && (isEditorFocused || (documentIsContact && isEditing)),
                 overflowTarget: overflowTarget,
                 overflowCapabilities: overflowCapabilities,
@@ -4845,7 +4832,6 @@ struct WorkspaceDocumentScreen: View {
                 let data = store.roster?.avatarData(forPeerEndpoint: endpoint, fallbackName: name)
                 return WorkspaceMedia.avatarImage(for: data)
             }
-            toolbarActions.onOpenSearch = onOpenSearch
             toolbarActions.onDone = {
                 editorFlushHandle.flush?()
                 if let activePath {
@@ -5610,7 +5596,6 @@ private struct DocumentToolbarState: Equatable {
     let pageQuickActions: [ResolvedPathQuickAction]
     let collaborators: [DocumentToolbarCollaborator]
     let colorScheme: ColorScheme
-    let showsSearchButton: Bool
     let showsDoneButton: Bool
     let overflowTarget: PathShellTarget?
     let overflowCapabilities: PathCapabilities
@@ -5630,7 +5615,6 @@ private struct DocumentToolbarState: Equatable {
         pageQuickActions: [],
         collaborators: [],
         colorScheme: .light,
-        showsSearchButton: false,
         showsDoneButton: false,
         overflowTarget: nil,
         overflowCapabilities: .none,
@@ -5653,7 +5637,6 @@ private final class DocumentToolbarActionsBox {
     var onOpenTreeSheet: (() -> Void)?
     var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)?
     var avatarForCollaborator: (String, String) -> UIImage? = { _, _ in nil }
-    var onOpenSearch: (() -> Void)?
     var onDone: () -> Void = {}
     var onToggleProperties: () -> Void = {}
     var onTogglePinned: (String, Bool) -> Void = { _, _ in }
@@ -5697,12 +5680,6 @@ private struct DocumentToolbarModifier: ViewModifier {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !state.collaborators.isEmpty {
                         peopleMenu
-                    }
-                    if state.showsSearchButton {
-                        Button(action: { actions.onOpenSearch?() }) {
-                            Label("Search", systemImage: "magnifyingglass")
-                        }
-                        .accessibilityIdentifier("open-search-button")
                     }
                     if state.showsDoneButton {
                         Button("Done") {

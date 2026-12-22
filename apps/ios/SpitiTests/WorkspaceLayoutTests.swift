@@ -216,7 +216,6 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertTrue(scope.contains(path: "projects/mosaico/spec.md", in: catalog))
         XCTAssertTrue(scope.contains(path: "projects/fava/README.md", in: catalog))
         XCTAssertFalse(scope.contains(path: "projects/spiti/README.md", in: catalog))
-        XCTAssertEqual(scope.suggestedRootToAdd(forOutOfScopePath: "projects/spiti/README.md", in: catalog), "/projects/spiti")
 
         let input = ["projects/spiti/README.md", "projects/fava/README.md", "projects/mosaico/spec.md"]
         let boosted = scope.applySearchOrdering(input, pathOf: { $0 }, in: catalog, strictOnly: false)
