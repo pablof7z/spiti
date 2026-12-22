@@ -1274,8 +1274,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "unified-home-showcase"
         app.launch()
 
-        let link = app.cells["Linked note"].firstMatch
+        let link = app.cells.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label == %@", "link-list-row-", "Linked note"
+        )).firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(link.isHittable, app.debugDescription)
         link.tap()
         assertOpenedNote(in: app, containing: "Opens directly from README.")
         let menu = app.buttons["note-actions"].firstMatch
