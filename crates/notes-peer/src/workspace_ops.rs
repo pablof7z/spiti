@@ -89,7 +89,7 @@ pub(crate) fn solely_linked_notes(
         note_reference_targets(body)
             .into_iter()
             .filter_map(
-                |target| match resolver.resolve_workspace_link(&target, from, &assets) {
+                |target| match resolver.resolve_workspace_link(&target, Some(from), &assets) {
                     Some(crate::logical_path::WorkspaceLinkTarget::Note(path)) => Some(path),
                     _ => None,
                 },

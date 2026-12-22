@@ -411,6 +411,7 @@ enum WorkspacePath {
         case .browserLocation:
             guard isLocalHost || hasDot || hasPort else { return nil }
         case .launcher:
+            if host.hasSuffix(".md") && !hasPort { return nil }
             if !isLocalHost && !hasPort && !isIPv4Host(host) {
                 let labels = host.split(separator: ".", omittingEmptySubsequences: false)
                 guard labels.count >= 2, labels.allSatisfy({ !$0.isEmpty }),

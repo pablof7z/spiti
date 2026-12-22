@@ -56,3 +56,4 @@ pub mod view_definition;
 pub mod workspace;
 pub mod workspace_ops;
 pub mod workspace_path;
+pub mod workspace_url;

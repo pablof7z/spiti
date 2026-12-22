@@ -244,7 +244,7 @@ fn rewrite_note_target(
     }
 
     if let Some(target) =
-        pre_move_resolver.resolve_workspace_link(path_part, old_source, live_assets)
+        pre_move_resolver.resolve_workspace_link(path_part, Some(old_source), live_assets)
     {
         match target {
             WorkspaceLinkTarget::External(_) => return None,
@@ -350,7 +350,7 @@ fn rewrite_wikilink_inner(
         return None;
     }
     let Some(WorkspaceLinkTarget::Note(resolved)) =
-        pre_move_resolver.resolve_workspace_link(path_part, old_source, live_assets)
+        pre_move_resolver.resolve_workspace_link(path_part, Some(old_source), live_assets)
     else {
         return None;
     };
@@ -1141,7 +1141,7 @@ fn collect_asset_refs_in_line(
                             out.insert(asset.comparison_key());
                         }
                     } else if let Some(WorkspaceLinkTarget::Attachment { path, .. }) =
-                        resolver.resolve_workspace_link(path_part, from_source, live_assets)
+                        resolver.resolve_workspace_link(path_part, Some(from_source), live_assets)
                     {
                         out.insert(path.comparison_key());
                     }

@@ -6,6 +6,7 @@ use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::workspace_path::{AssetPath, AttachmentKind, WorkspacePath};
+use crate::workspace_url::has_uri_scheme;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorkspaceLinkTarget {
@@ -592,11 +593,11 @@ impl PathResolver {
     }
 
     /// Single unified Markdown link resolver across notes, live attachments, and external URLs.
-    /// Checks external URLs first, then live workspace attachments, then logical/storage notes.
+    /// Absolute URIs do not need a source note. Workspace paths resolve relative to the source.
     pub fn resolve_workspace_link(
         &self,
         raw_target: &str,
-        from_storage: &WorkspacePath,
+        from_storage: Option<&WorkspacePath>,
         live_assets_by_key: &HashMap<String, AssetPath>,
     ) -> Option<WorkspaceLinkTarget> {
         let target = raw_target.trim();
@@ -606,7 +607,7 @@ impl PathResolver {
         if has_uri_scheme(target) {
             return Some(WorkspaceLinkTarget::External(target.to_owned()));
         }
-        let (stack, trailing_slash) = prepare_markdown_target(target, from_storage)?;
+        let (stack, trailing_slash) = prepare_markdown_target(target, from_storage?)?;
 
         if stack.is_empty() {
             let root = LogicalPath::root();
@@ -671,7 +672,7 @@ impl PathResolver {
         from_storage: &WorkspacePath,
     ) -> Option<WorkspacePath> {
         let empty = HashMap::new();
-        match self.resolve_workspace_link(raw_target, from_storage, &empty)? {
+        match self.resolve_workspace_link(raw_target, Some(from_storage), &empty)? {
             WorkspaceLinkTarget::Note(path) => Some(path),
             WorkspaceLinkTarget::External(_) | WorkspaceLinkTarget::Attachment { .. } => None,
         }
@@ -790,64 +791,6 @@ fn compute_info(
         is_folder_readme: false,
         logical_matches_storage_path: false,
     }
-}
-
-/// Recognizes the scheme of an absolute URI without deciding whether it can be opened.
-#[uniffi::export]
-pub fn workspace_link_has_uri_scheme(target: String) -> bool {
-    has_uri_scheme(target.trim())
-}
-
-/// These established schemes take precedence over a host-and-port interpretation.
-#[uniffi::export]
-pub fn workspace_link_has_reserved_uri_scheme(target: String) -> bool {
-    uri_scheme(target.trim()).is_some_and(|scheme| {
-        let scheme = scheme.to_ascii_lowercase();
-        is_document_local_scheme(&scheme)
-            || matches!(
-                scheme.as_str(),
-                "http" | "https" | "mailto" | "tel" | "sms" | "ftp" | "ssh"
-            )
-    })
-}
-
-/// Returns the original URI spelling after validation for platform navigation.
-#[uniffi::export]
-pub fn workspace_link_openable_uri(target: String) -> Option<String> {
-    let trimmed = target.trim();
-    if trimmed
-        .chars()
-        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
-    {
-        return None;
-    }
-    let invalid_syntax = std::cell::Cell::new(false);
-    let record_violation = |violation| {
-        if violation != url::SyntaxViolation::EmbeddedCredentials {
-            invalid_syntax.set(true);
-        }
-    };
-    let url = url::Url::options()
-        .syntax_violation_callback(Some(&record_violation))
-        .parse(trimmed)
-        .ok()?;
-    (!invalid_syntax.get() && !is_document_local_scheme(url.scheme())).then(|| trimmed.to_owned())
-}
-
-fn is_document_local_scheme(scheme: &str) -> bool {
-    matches!(scheme, "about" | "blob" | "data" | "file" | "javascript")
-}
-
-fn has_uri_scheme(target: &str) -> bool {
-    uri_scheme(target).is_some()
-}
-
-fn uri_scheme(target: &str) -> Option<&str> {
-    let (scheme, _) = target.split_once(':')?;
-    let mut bytes = scheme.bytes();
-    (bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')))
-    .then_some(scheme)
 }
 
 fn percent_decode(input: &str) -> String {

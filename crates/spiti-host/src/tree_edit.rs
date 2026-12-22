@@ -2079,7 +2079,7 @@ fn suggest_existing_target(
     if !trimmed.starts_with('/') {
         let rooted = format!("/{trimmed}");
         if let Some(WorkspaceLinkTarget::Note(candidate)) =
-            resolver.resolve_workspace_link(&rooted, from_storage, live_assets_by_key)
+            resolver.resolve_workspace_link(&rooted, Some(from_storage), live_assets_by_key)
             && overlay.get_text(&candidate).is_some()
         {
             return Some(candidate);
@@ -2150,7 +2150,7 @@ fn check_broken_links_in_overlay(
             }
             let resolved = final_resolver.resolve_workspace_link(
                 &link.target_path,
-                &note.path,
+                Some(&note.path),
                 &live_assets_by_key,
             );
             let is_valid = match &resolved {
