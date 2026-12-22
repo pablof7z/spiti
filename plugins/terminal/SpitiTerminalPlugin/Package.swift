@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "SpitiTerminalPlugin",
-    platforms: [.iOS("18.0"), .macCatalyst("18.0")],
+    platforms: [.iOS("17.5"), .macCatalyst("17.5")],
     products: [
         .library(name: "SpitiTerminalPlugin", targets: ["SpitiTerminalPlugin"]),
     ],
