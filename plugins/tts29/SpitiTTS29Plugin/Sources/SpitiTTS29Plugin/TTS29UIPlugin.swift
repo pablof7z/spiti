@@ -4,8 +4,10 @@ import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
-#if targetEnvironment(macCatalyst) && canImport(TTS29PlaybackUI) && canImport(TTS29PlayerBridge)
+#if canImport(TTS29PlaybackUI)
 import TTS29PlaybackUI
+#endif
+#if targetEnvironment(macCatalyst) && canImport(TTS29PlayerBridge)
 import TTS29PlayerBridge
 #endif
 
@@ -24,6 +26,17 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
 
     public init(processState: ProcessState? = nil) {
         self.processState = processState ?? ProcessState()
+    }
+
+    public func resolveURL(_ url: URL) -> PluginURLResolution {
+        #if canImport(TTS29PlaybackUI)
+        guard url.scheme?.lowercased() == ItemDeepLink.scheme else { return .unhandled }
+        guard let route = ItemDeepLink.route(from: url) else { return .invalid }
+        guard case .item(let itemID) = route else { return .system }
+        return resolveItemPane(itemID: itemID)
+        #else
+        return .unhandled
+        #endif
     }
 
     public func makePaneView(
@@ -117,10 +130,7 @@ extension TTS29UIPlugin {
         public init() {}
     }
 
-    public func resolveURL(_ url: URL) -> PluginURLResolution {
-        guard url.scheme?.lowercased() == ItemDeepLink.scheme else { return .unhandled }
-        guard let route = ItemDeepLink.route(from: url) else { return .invalid }
-        guard case .item(let itemID) = route else { return .system }
+    private func resolveItemPane(itemID: String) -> PluginURLResolution {
         let descriptor = PluginPaneDescriptor(
             pluginID: pluginID,
             paneKind: Self.paneKind,
@@ -267,7 +277,7 @@ extension TTS29UIPlugin {
         public init() {}
     }
 
-    public func resolveURL(_ url: URL) -> PluginURLResolution { .unhandled }
+    private func resolveItemPane(itemID: String) -> PluginURLResolution { .system }
 
     private func makePlayerPane(paneID: UUID, itemID: String, context: any PluginHostContext) -> AnyView {
         return AnyView(

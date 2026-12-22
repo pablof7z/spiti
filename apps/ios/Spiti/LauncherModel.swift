@@ -996,9 +996,7 @@ enum LauncherRanker {
 
     static func classifyURL(_ query: String) -> LauncherURLInput? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let web = WorkspacePath.bareWebAddress(from: trimmed, context: .launcher).flatMap { address in
-            address.url.port != nil || address.url.host?.lowercased().hasSuffix(".md") != true ? address : nil
-        }
+        let web = WorkspacePath.bareWebAddress(from: trimmed, context: .launcher)
         guard web != nil || WorkspacePath.isExternalURL(trimmed) else { return nil }
         return LauncherURLInput(text: trimmed, browserAddress: web)
     }

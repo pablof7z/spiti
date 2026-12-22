@@ -259,7 +259,7 @@ fn absolute_uri_scheme_contract_matches_workspace_resolution() {
         let input = case["input"].as_str().unwrap();
         let absolute = case["absolute"].as_bool().unwrap();
         assert_eq!(
-            notes_peer::logical_path::workspace_link_has_uri_scheme(input.to_owned()),
+            notes_peer::workspace_url::workspace_link_has_uri_scheme(input.to_owned()),
             absolute,
             "{input}"
         );
@@ -277,7 +277,7 @@ fn absolute_uri_scheme_contract_matches_workspace_resolution() {
 
 #[test]
 fn absolute_uris_must_be_openable_before_mobile_dispatch() {
-    use notes_peer::logical_path::workspace_link_openable_uri;
+    use notes_peer::workspace_url::workspace_link_openable_uri;
 
     for target in [
         "https://example.org/a",

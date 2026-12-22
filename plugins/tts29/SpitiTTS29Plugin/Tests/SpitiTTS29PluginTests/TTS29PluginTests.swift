@@ -34,7 +34,8 @@ final class TTS29PluginTests: XCTestCase {
         let second = try XCTUnwrap(URL(string: "tts29://xyz-789"))
         let appRoute = try XCTUnwrap(URL(string: "tts29://app/open"))
 
-        #if targetEnvironment(macCatalyst) && canImport(TTS29PlaybackUI) && canImport(TTS29PlayerBridge)
+        #if canImport(TTS29PlaybackUI)
+        #if targetEnvironment(macCatalyst) && canImport(TTS29PlayerBridge)
         for (url, itemID) in [(first, "abc-123"), (second, "xyz-789")] {
             guard case .pane(let pane) = plugin.resolveURL(url) else {
                 return XCTFail("Expected a pane for \(url)")
@@ -45,6 +46,10 @@ final class TTS29PluginTests: XCTestCase {
             let payload = try XCTUnwrap(TTS29PanePayload.decode(from: pane.descriptor.payloadJSON))
             XCTAssertEqual(payload.itemID, itemID)
         }
+        #else
+        XCTAssertEqual(plugin.resolveURL(first), .system)
+        XCTAssertEqual(plugin.resolveURL(second), .system)
+        #endif
         let invalid = try XCTUnwrap(URL(string: "tts29://abc-123/unrecognized"))
         XCTAssertEqual(plugin.resolveURL(invalid), .invalid)
         XCTAssertEqual(plugin.resolveURL(appRoute), .system)
