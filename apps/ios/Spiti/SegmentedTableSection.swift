@@ -13,6 +13,7 @@ struct SegmentedTableSection: View {
     var linkPresentationRevision: Int = 0
     let allowsEditing: Bool
     var sourcePath: String = ""
+    var documentUndoManager: UndoManager? = nil
     let resolveLinkPresentation: (String) -> PluginLinkPresentation?
     let onOpenLink: (String) -> Void
     let onOpenTag: (String) -> Void
@@ -26,7 +27,7 @@ struct SegmentedTableSection: View {
         let col: Int
     }
 
-    @FocusState private var focusedCell: CellID?
+    @State private var focusedCell: CellID?
     @State private var editingCell: CellID?
     @State private var confirmsDelete = false
 
@@ -122,7 +123,7 @@ struct SegmentedTableSection: View {
     private func cellView(row: Int, col: Int, text: String, isHeader: Bool) -> some View {
         let align = col < table.alignments.count ? table.alignments[col] : .left
         let cellID = CellID(row: row, col: col)
-        let font = AppearanceTypography.swiftUIFont(
+        let uiFont = AppearanceTypography.uiFont(
             for: appearance.bodyFont,
             textStyle: .subheadline,
             weight: isHeader ? .bold : .regular,
@@ -133,28 +134,38 @@ struct SegmentedTableSection: View {
 
         Group {
             if isCellEditing {
-                TextField(
-                    isHeader ? "Header" : "",
+                EditorInlineTextField(
                     text: Binding(
                         get: { cellText(row: row, col: col) },
                         set: { updateCell(row: row, col: col, value: $0) }
-                    )
-                )
-                .font(font)
-                .foregroundStyle(.primary)
-                .multilineTextAlignment(textAlignment(for: align))
-                .focused($focusedCell, equals: cellID)
-                .submitLabel(.done)
-                .onSubmit {
-                    if row < table.rows.count - 1 {
-                        let next = CellID(row: row + 1, col: col)
-                        editingCell = next
-                        DispatchQueue.main.async { focusedCell = next }
-                    } else {
-                        editingCell = nil
-                        focusedCell = nil
+                    ),
+                    placeholder: isHeader ? "Header" : "",
+                    font: uiFont,
+                    textColor: .label,
+                    textAlignment: uiTextAlignment(for: align),
+                    returnKeyType: .done,
+                    isFocused: Binding(
+                        get: { focusedCell == cellID },
+                        set: { focused in
+                            if focused {
+                                focusedCell = cellID
+                            } else if focusedCell == cellID {
+                                focusedCell = nil
+                            }
+                        }
+                    ),
+                    documentUndoManager: documentUndoManager,
+                    onSubmit: {
+                        if row < table.rows.count - 1 {
+                            let next = CellID(row: row + 1, col: col)
+                            editingCell = next
+                            focusedCell = next
+                        } else {
+                            editingCell = nil
+                            focusedCell = nil
+                        }
                     }
-                }
+                )
                 .frame(minWidth: 80, maxWidth: .infinity, alignment: frameAlignment(for: align))
             } else {
                 MarkdownInlineTextView(
@@ -358,6 +369,14 @@ struct SegmentedTableSection: View {
         case .left: return .leading
         case .center: return .center
         case .right: return .trailing
+        }
+    }
+
+    private func uiTextAlignment(for align: MarkdownTableAlignment) -> NSTextAlignment {
+        switch align {
+        case .left: return .natural
+        case .center: return .center
+        case .right: return .right
         }
     }
 

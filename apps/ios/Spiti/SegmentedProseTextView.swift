@@ -521,19 +521,7 @@ final class MarkdownInputTextView: UITextView {
     var onDeleteAtStart: (() -> Bool)?
     var onForwardDeleteWhenEmpty: (() -> Bool)?
     var onForwardDeleteAtEnd: (() -> Bool)?
-    var onUndo: (() -> Void)?
-    var onRedo: (() -> Void)?
-    var managesOwnUndo: Bool = true {
-        didSet {
-            if !managesOwnUndo {
-                if sourceUndoManager.isUndoRegistrationEnabled {
-                    sourceUndoManager.disableUndoRegistration()
-                }
-            } else if !isSuppressingNativeUndo && !hasOpenComposition && !sourceUndoManager.isUndoRegistrationEnabled {
-                sourceUndoManager.enableUndoRegistration()
-            }
-        }
-    }
+    weak var documentUndoManager: UndoManager?
     var onArrowUpAtStart: (() -> Bool)?
     var onArrowDownAtEnd: (() -> Bool)?
     var onCodeBackspace: (() -> Bool)?
@@ -557,7 +545,7 @@ final class MarkdownInputTextView: UITextView {
     private var hasOpenComposition = false
     private var isSuppressingNativeUndo = false
 
-    override var undoManager: UndoManager? { sourceUndoManager }
+    override var undoManager: UndoManager? { documentUndoManager ?? sourceUndoManager }
     var isComposing: Bool { settingMarkedText || markedTextRange != nil }
 
     #if targetEnvironment(macCatalyst)
@@ -575,20 +563,20 @@ final class MarkdownInputTextView: UITextView {
     #endif
 
     func beginSuppressingNativeUndo() {
-        guard managesOwnUndo, !isSuppressingNativeUndo else { return }
+        guard documentUndoManager == nil, !isSuppressingNativeUndo else { return }
         isSuppressingNativeUndo = true
         sourceUndoManager.disableUndoRegistration()
     }
 
     func endSuppressingNativeUndo() {
-        guard managesOwnUndo, isSuppressingNativeUndo else { return }
+        guard documentUndoManager == nil, isSuppressingNativeUndo else { return }
         isSuppressingNativeUndo = false
         sourceUndoManager.enableUndoRegistration()
     }
 
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
         if !hasOpenComposition {
-            if managesOwnUndo {
+            if documentUndoManager == nil {
                 sourceUndoManager.disableUndoRegistration()
             }
             hasOpenComposition = true
@@ -609,7 +597,7 @@ final class MarkdownInputTextView: UITextView {
     func finishCompositionIfNeeded(notify: Bool = true) {
         guard hasOpenComposition, !isComposing else { return }
         hasOpenComposition = false
-        if managesOwnUndo {
+        if documentUndoManager == nil {
             sourceUndoManager.enableUndoRegistration()
         }
         if notify { onCompositionEnded?() }
@@ -657,14 +645,6 @@ final class MarkdownInputTextView: UITextView {
                 commands.append(down)
             }
         }
-        if isEditable, !isComposing, !managesOwnUndo {
-            let undoCmd = UIKeyCommand(input: "z", modifierFlags: .command, action: #selector(handleDocumentUndoCommand))
-            undoCmd.wantsPriorityOverSystemBehavior = true
-            commands.append(undoCmd)
-            let redoCmd = UIKeyCommand(input: "z", modifierFlags: [.command, .shift], action: #selector(handleDocumentRedoCommand))
-            redoCmd.wantsPriorityOverSystemBehavior = true
-            commands.append(redoCmd)
-        }
         if isEditable, !isComposing, selectedRange.length == 0 {
             if selectedRange.location == 0 {
                 let backspace = UIKeyCommand(input: UIKeyCommand.inputDelete, modifierFlags: [], action: #selector(handleBackspaceAtStartCommand))
@@ -699,12 +679,6 @@ final class MarkdownInputTextView: UITextView {
            onForwardDeleteWhenEmpty?() == true {
             return
         }
-    }
-    @objc private func handleDocumentUndoCommand() {
-        onUndo?()
-    }
-    @objc private func handleDocumentRedoCommand() {
-        onRedo?()
     }
 
     private func isCaretOnFirstVisualLine() -> Bool {
@@ -939,9 +913,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     let onBackspaceAtStart: () -> Bool
     var onForwardDeleteWhenEmpty: () -> Bool = { false }
     var onForwardDeleteAtEnd: () -> Bool = { false }
-    var managesOwnUndo: Bool = true
-    var onUndo: (() -> Void)? = nil
-    var onRedo: (() -> Void)? = nil
+    var documentUndoManager: UndoManager? = nil
     var onSelectionChanged: ((NSRange) -> Void)? = nil
     var onArrowUpAtStart: () -> Bool = { false }
     var onArrowDownAtEnd: () -> Bool = { false }
@@ -1007,13 +979,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         #if targetEnvironment(macCatalyst)
         tv.disableSystemTextSubstitutions()
         #endif
-        tv.managesOwnUndo = managesOwnUndo
-        tv.onUndo = { [weak coord = context.coordinator] in
-            coord?.parent.onUndo?()
-        }
-        tv.onRedo = { [weak coord = context.coordinator] in
-            coord?.parent.onRedo?()
-        }
+        tv.documentUndoManager = documentUndoManager
         tv.onDeleteAtStart = { [weak coord = context.coordinator] in
             coord?.handleDeleteAtStart() ?? false
         }
@@ -2075,7 +2041,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             }
             let updated = old.replacingCharacters(in: edit.range, with: edit.replacement)
             let priorSelection = sourceSelection
-            if parent.managesOwnUndo, !updated.utf16.elementsEqual(base.utf16), let undo = textView?.undoManager {
+            if parent.documentUndoManager == nil, !updated.utf16.elementsEqual(base.utf16), let undo = textView?.undoManager {
                 let inverseRange = NSRange(location: edit.range.location, length: edit.replacement.utf16.count)
                 let originalText = old.substring(with: edit.range)
                 undo.registerUndo(withTarget: self) { target in
@@ -3368,7 +3334,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         private func finalizeNativeFastEdit(_ fastEdit: PendingNativeFastEdit, in tv: MarkdownInputTextView) {
             let delta = fastEdit.replacement.utf16.count - fastEdit.sourceRange.length
-            if parent.managesOwnUndo, let undo = tv.undoManager {
+            if parent.documentUndoManager == nil, let undo = tv.undoManager {
                 let inverseRange = NSRange(location: fastEdit.sourceRange.location, length: fastEdit.replacement.utf16.count)
                 let originalText = (fastEdit.priorSource as NSString).substring(with: fastEdit.sourceRange)
                 let updated = fastEdit.updatedSource

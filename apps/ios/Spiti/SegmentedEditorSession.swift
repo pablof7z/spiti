@@ -14,6 +14,126 @@ struct SegmentedToolbarState: Equatable {
     var canFormatProse: Bool = false
 }
 
+/// Document-scoped `UndoManager` owned by `SegmentedEditorSession`.
+/// Sealed against external UIKit text-storage registrations and teardown wipes so every
+/// responder inside a note can return `session.undoManager` directly via `UIResponder.undoManager`.
+final class SessionUndoManager: UndoManager {
+    private var sessionMutationDepth = 0
+    private var isSessionMutating: Bool { sessionMutationDepth > 0 }
+
+    var allowsEditing: (() -> Bool)?
+    var hasPendingUndoableEdit: (() -> Bool)?
+    var onWillUndoOrRedo: (() -> Bool)?
+
+    override init() {
+        super.init()
+        groupsByEvent = false
+        levelsOfUndo = 100
+        super.disableUndoRegistration()
+    }
+
+    override var canUndo: Bool {
+        guard allowsEditing?() ?? true else { return false }
+        return (hasPendingUndoableEdit?() ?? false) || super.canUndo
+    }
+
+    override var canRedo: Bool {
+        guard allowsEditing?() ?? true else { return false }
+        guard hasPendingUndoableEdit?() != true else { return false }
+        return super.canRedo
+    }
+
+    override func beginUndoGrouping() {
+        guard isSessionMutating else { return }
+        super.beginUndoGrouping()
+    }
+
+    override func endUndoGrouping() {
+        guard isSessionMutating else { return }
+        super.endUndoGrouping()
+    }
+
+    override func disableUndoRegistration() {
+        guard isSessionMutating else { return }
+        super.disableUndoRegistration()
+    }
+
+    override func enableUndoRegistration() {
+        guard isSessionMutating else { return }
+        super.enableUndoRegistration()
+    }
+
+    override func removeAllActions() {
+        guard isSessionMutating else { return }
+        super.removeAllActions()
+    }
+
+    override func removeAllActions(withTarget target: Any) {
+        guard isSessionMutating else { return }
+        super.removeAllActions(withTarget: target)
+    }
+
+    override func setActionName(_ actionName: String) {
+        guard isSessionMutating else { return }
+        super.setActionName(actionName)
+    }
+
+    override func undo() {
+        guard allowsEditing?() ?? true else { return }
+        if let onWillUndoOrRedo, !onWillUndoOrRedo() {
+            return
+        }
+        guard super.canUndo else { return }
+        super.undo()
+    }
+
+    override func redo() {
+        guard allowsEditing?() ?? true else { return }
+        if let onWillUndoOrRedo, !onWillUndoOrRedo() {
+            return
+        }
+        guard super.canRedo else { return }
+        super.redo()
+    }
+
+    func recordSessionUndo(actionName: String?, _ body: () -> Void) {
+        if sessionMutationDepth == 0 && !super.isUndoRegistrationEnabled {
+            super.enableUndoRegistration()
+        }
+        sessionMutationDepth += 1
+        defer {
+            sessionMutationDepth -= 1
+            if sessionMutationDepth == 0 && super.isUndoRegistrationEnabled {
+                super.disableUndoRegistration()
+            }
+        }
+        super.beginUndoGrouping()
+        body()
+        if let actionName, !actionName.isEmpty {
+            super.setActionName(actionName)
+        }
+        super.endUndoGrouping()
+    }
+
+    func resetSessionHistory() {
+        sessionMutationDepth += 1
+        defer {
+            sessionMutationDepth -= 1
+            if sessionMutationDepth == 0 && super.isUndoRegistrationEnabled {
+                super.disableUndoRegistration()
+            }
+        }
+        super.removeAllActions()
+    }
+
+    /// Pops the top undo group when its handler is a known no-op (e.g. a coalesced
+    /// typing burst that backspaced back to its starting body), without mutating state.
+    func discardTopNoOpGroup() {
+        guard super.canUndo else { return }
+        super.undo()
+    }
+}
+
 /// Single owner of a segmented note's editing state, focus, scoped saves,
 /// quick-note conflict detection, and companion-page synchronization.
 @MainActor
@@ -34,10 +154,47 @@ final class SegmentedEditorSession {
         case none
         case title
         case prose(blockIndex: Int, range: NSRange)
+        case checklistItem(blockIndex: Int, itemIndex: Int)
+        case table(blockIndex: Int)
         case selectedBlock(blockIndex: Int)
         case pluginBlockFocus(blockIndex: Int)
         case gapCursor(GapAnchor)
         case linkListRows(blockIndex: Int, selectedTargets: [String], anchorTarget: String, focusTarget: String)
+    }
+
+    private final class CoalescedTypingEntry {
+        let initialBody: String
+        var expectedBody: String
+        var inverseRange: NSRange
+        var replacement: String
+        let selectionBefore: UndoSelection
+        var selectionAfter: UndoSelection
+        var actionName: String?
+        var timestamp: CFAbsoluteTime
+        let blockIndex: Int
+        var isNoOp: Bool = false
+
+        init(
+            initialBody: String,
+            expectedBody: String,
+            inverseRange: NSRange,
+            replacement: String,
+            selectionBefore: UndoSelection,
+            selectionAfter: UndoSelection,
+            actionName: String?,
+            timestamp: CFAbsoluteTime,
+            blockIndex: Int
+        ) {
+            self.initialBody = initialBody
+            self.expectedBody = expectedBody
+            self.inverseRange = inverseRange
+            self.replacement = replacement
+            self.selectionBefore = selectionBefore
+            self.selectionAfter = selectionAfter
+            self.actionName = actionName
+            self.timestamp = timestamp
+            self.blockIndex = blockIndex
+        }
     }
 
     struct SessionPluginBlockFocusRequest: Equatable {
@@ -335,19 +492,36 @@ final class SegmentedEditorSession {
     @ObservationIgnored private var lastInsertionAnchor: InsertionAnchor? = nil
 
     /// Single document-level undo manager owned exclusively by `SegmentedEditorSession`.
-    /// `groupsByEvent` is disabled so structural block mutations never nest inside UIKit runloop groups.
-    @ObservationIgnored let undoManager: UndoManager = {
-        let manager = UndoManager()
-        manager.groupsByEvent = false
-        manager.levelsOfUndo = 100
-        return manager
-    }()
+    /// Sealed against external UIKit text-storage registrations so every editor responder can delegate to it.
+    @ObservationIgnored let undoManager = SessionUndoManager()
     @ObservationIgnored private var isApplyingUndoRedo = false
-    @ObservationIgnored private var isTypingUndoGroupOpen = false
-    @ObservationIgnored private var lastTypingUndoTime: CFAbsoluteTime = 0
-    @ObservationIgnored private var lastTypingUndoBlockIndex: Int? = nil
+    @ObservationIgnored private var activeCoalescedTypingEntry: CoalescedTypingEntry? = nil
     @ObservationIgnored private var pendingSelectionBeforeTyping: UndoSelection? = nil
     @ObservationIgnored var typingUndoCoalesceInterval: CFTimeInterval = 0.5
+
+    init() {
+        undoManager.allowsEditing = { [weak self] in
+            self?.allowsEditing ?? false
+        }
+        undoManager.hasPendingUndoableEdit = { [weak self] in
+            self?.hasPendingUndoableEdit ?? false
+        }
+        undoManager.onWillUndoOrRedo = { [weak self] in
+            guard let self else { return false }
+            return self.flushPendingPersist()
+        }
+    }
+
+    private var hasPendingUndoableEdit: Bool {
+        guard pendingPersistScope != nil else { return false }
+        let updated = SegmentedDocumentCodec.applyingChanges(
+            from: persistedDocument,
+            to: parsed,
+            in: persistedBody,
+            pluginFenceLanguages: pluginFenceLanguages
+        )
+        return updated != persistedBody
+    }
 
     var quickNoteDraft: String = ""
     var quickNoteBaseline: QuickNoteBaseline?
@@ -455,9 +629,9 @@ final class SegmentedEditorSession {
         pendingPersistTask?.cancel()
         pendingPersistTask = nil
         pendingPersistScope = nil
+        activeCoalescedTypingEntry = nil
         if !preserveBlockIDs {
-            closeOpenTypingUndoGroupIfNeeded()
-            undoManager.removeAllActions()
+            undoManager.resetSessionHistory()
             pendingSelectionBeforeTyping = nil
             lastProseSelectionByBlockID.removeAll()
             lastInsertionAnchor = nil
@@ -491,7 +665,7 @@ final class SegmentedEditorSession {
     /// return a newer merged body than the SwiftUI update that triggered it.
     func receiveExternalBody(_ body: String) {
         guard persistedBody != (storedEditorBody ?? body) else { return }
-        if let scope = pendingPersistScope, !persist(scope: scope) {
+        if pendingPersistScope != nil, !flushPendingPersist() {
             return
         }
         let latest = storedEditorBody ?? body
@@ -565,18 +739,26 @@ final class SegmentedEditorSession {
                 return .prose(blockIndex: idx, range: range)
             }
             return .none
-        case .checklistItem, .table, .linkListEdit, nil:
+        case .checklistItem(let blockID, let itemID):
+            if let blockIdx = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+               case .checklist(_, let items) = parsed.blocks[blockIdx],
+               let itemIdx = items.firstIndex(where: { $0.id == itemID }) {
+                return .checklistItem(blockIndex: blockIdx, itemIndex: itemIdx)
+            }
+            return .none
+        case .table(let blockID):
+            if let blockIdx = parsed.blocks.firstIndex(where: { $0.id == blockID }) {
+                return .table(blockIndex: blockIdx)
+            }
+            return .none
+        case .linkListEdit, nil:
             return .none
         }
     }
 
-    private func closeOpenTypingUndoGroupIfNeeded() {
-        guard isTypingUndoGroupOpen else { return }
-        isTypingUndoGroupOpen = false
-        lastTypingUndoBlockIndex = nil
-        if undoManager.groupingLevel > 0 {
-            undoManager.endUndoGrouping()
-        }
+    func claimEditorResponderIfUnfocused() {
+        guard !isAnyBlockFocused, !pluginClaimedFocus else { return }
+        responderFocusToken &+= 1
     }
 
     private func requestScrollToBlock(_ id: UUID) {
@@ -668,8 +850,31 @@ final class SegmentedEditorSession {
             } else {
                 enterBlock(at: idx, edge: .end)
             }
+        case .checklistItem(let blockIdx, let itemIdx):
+            if blockIdx >= 0, blockIdx < parsed.blocks.count,
+               case .checklist(let blockID, let items) = parsed.blocks[blockIdx],
+               !items.isEmpty {
+                let clampedIdx = max(0, min(itemIdx, items.count - 1))
+                let item = items[clampedIdx]
+                setSelection(.checklistItem(blockID: blockID, itemID: item.id), pruneEmptyProse: false)
+                itemFocusTokens[item.id, default: 0] += 1
+                onRequestActiveField?(.checklistItem(item.id))
+                requestScrollToBlock(blockID)
+            } else if !isAnyBlockFocused {
+                responderFocusToken &+= 1
+            }
+        case .table(let blockIdx):
+            if blockIdx >= 0, blockIdx < parsed.blocks.count,
+               case .table(let blockID, _) = parsed.blocks[blockIdx] {
+                setSelection(.table(blockID: blockID), pruneEmptyProse: false)
+                requestScrollToBlock(blockID)
+            } else if !isAnyBlockFocused {
+                responderFocusToken &+= 1
+            }
         case .none:
-            responderFocusToken &+= 1
+            if !isAnyBlockFocused && !pluginClaimedFocus {
+                responderFocusToken &+= 1
+            }
         }
     }
 
@@ -688,51 +893,95 @@ final class SegmentedEditorSession {
         let originalSlice = (oldBody as NSString).substring(with: diff.range)
 
         if isStructural {
-            closeOpenTypingUndoGroupIfNeeded()
-            undoManager.beginUndoGrouping()
-            undoManager.registerUndo(withTarget: self) { target in
-                target.applyUndoStep(
-                    inverseRange: inverseRange,
-                    expectedBody: newBody,
-                    replacement: originalSlice,
-                    selectionToRestore: selectionBefore,
-                    selectionBeforeUndo: selectionAfter,
-                    actionName: actionName
-                )
+            activeCoalescedTypingEntry = nil
+            undoManager.recordSessionUndo(actionName: actionName) {
+                self.undoManager.registerUndo(withTarget: self) { target in
+                    target.applyUndoStep(
+                        inverseRange: inverseRange,
+                        expectedBody: newBody,
+                        replacement: originalSlice,
+                        selectionToRestore: selectionBefore,
+                        selectionBeforeUndo: selectionAfter,
+                        actionName: actionName
+                    )
+                }
             }
-            if let actionName, !actionName.isEmpty {
-                undoManager.setActionName(actionName)
-            }
-            undoManager.endUndoGrouping()
         } else {
             let now = CFAbsoluteTimeGetCurrent()
             let currentBlockIdx: Int? = {
-                if case .prose(let idx, _) = selectionAfter { return idx }
-                return nil
+                switch selectionAfter {
+                case .prose(let idx, _): return idx
+                case .checklistItem(let idx, _): return idx
+                case .table(let idx): return idx
+                case .title: return -1
+                default: return nil
+                }
             }()
-            let shouldCoalesce = isTypingUndoGroupOpen
-                && currentBlockIdx != nil
-                && currentBlockIdx == lastTypingUndoBlockIndex
-                && (now - lastTypingUndoTime) <= typingUndoCoalesceInterval
-            if !shouldCoalesce {
-                closeOpenTypingUndoGroupIfNeeded()
-                undoManager.beginUndoGrouping()
-                isTypingUndoGroupOpen = true
-                lastTypingUndoBlockIndex = currentBlockIdx
-            }
-            lastTypingUndoTime = now
-            undoManager.registerUndo(withTarget: self) { target in
-                target.applyUndoStep(
-                    inverseRange: inverseRange,
-                    expectedBody: newBody,
-                    replacement: originalSlice,
-                    selectionToRestore: selectionBefore,
-                    selectionBeforeUndo: selectionAfter,
-                    actionName: actionName
+            if let entry = activeCoalescedTypingEntry,
+               let currentBlockIdx,
+               currentBlockIdx == entry.blockIndex,
+               (now - entry.timestamp) <= typingUndoCoalesceInterval {
+                let combined = SourceDifference(from: entry.initialBody, to: newBody)
+                if combined.isEmpty {
+                    entry.isNoOp = true
+                    activeCoalescedTypingEntry = nil
+                    undoManager.discardTopNoOpGroup()
+                    return
+                }
+                entry.expectedBody = newBody
+                entry.inverseRange = NSRange(
+                    location: combined.range.location,
+                    length: (combined.replacement as NSString).length
                 )
+                entry.replacement = (entry.initialBody as NSString).substring(with: combined.range)
+                entry.selectionAfter = selectionAfter
+                entry.timestamp = now
+                if let actionName, !actionName.isEmpty {
+                    entry.actionName = actionName
+                }
+                return
             }
-            if let actionName, !actionName.isEmpty {
-                undoManager.setActionName(actionName)
+
+            activeCoalescedTypingEntry = nil
+            if let currentBlockIdx {
+                let entry = CoalescedTypingEntry(
+                    initialBody: oldBody,
+                    expectedBody: newBody,
+                    inverseRange: inverseRange,
+                    replacement: originalSlice,
+                    selectionBefore: selectionBefore,
+                    selectionAfter: selectionAfter,
+                    actionName: actionName,
+                    timestamp: now,
+                    blockIndex: currentBlockIdx
+                )
+                activeCoalescedTypingEntry = entry
+                undoManager.recordSessionUndo(actionName: actionName) {
+                    self.undoManager.registerUndo(withTarget: self) { target in
+                        guard !entry.isNoOp else { return }
+                        target.applyUndoStep(
+                            inverseRange: entry.inverseRange,
+                            expectedBody: entry.expectedBody,
+                            replacement: entry.replacement,
+                            selectionToRestore: entry.selectionBefore,
+                            selectionBeforeUndo: entry.selectionAfter,
+                            actionName: entry.actionName
+                        )
+                    }
+                }
+            } else {
+                undoManager.recordSessionUndo(actionName: actionName) {
+                    self.undoManager.registerUndo(withTarget: self) { target in
+                        target.applyUndoStep(
+                            inverseRange: inverseRange,
+                            expectedBody: newBody,
+                            replacement: originalSlice,
+                            selectionToRestore: selectionBefore,
+                            selectionBeforeUndo: selectionAfter,
+                            actionName: actionName
+                        )
+                    }
+                }
             }
         }
     }
@@ -746,6 +995,7 @@ final class SegmentedEditorSession {
         actionName: String?
     ) {
         guard allowsEditing else { return }
+        activeCoalescedTypingEntry = nil
         let currentBody = persistedBody
         let shift = SourceDifference(from: expectedBody, to: currentBody)
         guard let relocated = shift.rebase(inverseRange) else { return }
@@ -764,23 +1014,35 @@ final class SegmentedEditorSession {
         isApplyingUndoRedo = true
         let saved = onEdit?(currentBody, restoredBody) ?? true
         isApplyingUndoRedo = false
-        guard saved else { return }
+        guard saved else {
+            // Preserve the popped step on transient save conflict so it is not silently lost.
+            undoManager.recordSessionUndo(actionName: actionName) {
+                self.undoManager.registerUndo(withTarget: self) { target in
+                    target.applyUndoStep(
+                        inverseRange: inverseRange,
+                        expectedBody: expectedBody,
+                        replacement: replacement,
+                        selectionToRestore: selectionToRestore,
+                        selectionBeforeUndo: selectionBeforeUndo,
+                        actionName: actionName
+                    )
+                }
+            }
+            return
+        }
 
-        undoManager.beginUndoGrouping()
-        undoManager.registerUndo(withTarget: self) { target in
-            target.applyUndoStep(
-                inverseRange: redoRange,
-                expectedBody: restoredBody,
-                replacement: redoReplacement,
-                selectionToRestore: selectionBeforeUndo,
-                selectionBeforeUndo: selectionToRestore,
-                actionName: actionName
-            )
+        undoManager.recordSessionUndo(actionName: actionName) {
+            self.undoManager.registerUndo(withTarget: self) { target in
+                target.applyUndoStep(
+                    inverseRange: redoRange,
+                    expectedBody: restoredBody,
+                    replacement: redoReplacement,
+                    selectionToRestore: selectionBeforeUndo,
+                    selectionBeforeUndo: selectionToRestore,
+                    actionName: actionName
+                )
+            }
         }
-        if let actionName, !actionName.isEmpty {
-            undoManager.setActionName(actionName)
-        }
-        undoManager.endUndoGrouping()
 
         persistedBody = restoredBody
         parsed = SegmentedDocumentCodec.parse(
@@ -793,19 +1055,65 @@ final class SegmentedEditorSession {
         adoptSavedEditorBody()
     }
 
+    private func recordLinkedChildUndo(
+        childPath: String,
+        previous: String,
+        updated: String,
+        actionName: String
+    ) {
+        guard !isApplyingUndoRedo, previous != updated else { return }
+        activeCoalescedTypingEntry = nil
+        undoManager.recordSessionUndo(actionName: actionName) {
+            self.undoManager.registerUndo(withTarget: self) { target in
+                target.applyLinkedChildUndoStep(
+                    childPath: childPath,
+                    expected: updated,
+                    restored: previous,
+                    actionName: actionName
+                )
+            }
+        }
+    }
+
+    private func applyLinkedChildUndoStep(
+        childPath: String,
+        expected: String,
+        restored: String,
+        actionName: String
+    ) {
+        guard allowsEditing, let store, store.exists(childPath) else { return }
+        activeCoalescedTypingEntry = nil
+        let current = store.text(for: childPath)
+        let diff = SourceDifference(from: expected, to: restored)
+        guard !diff.isEmpty else { return }
+        let shift = SourceDifference(from: expected, to: current)
+        guard let relocated = shift.rebase(diff.range) else { return }
+        let currentNS = current as NSString
+        guard relocated.location >= 0, NSMaxRange(relocated) <= currentNS.length else { return }
+        let next = currentNS.replacingCharacters(in: relocated, with: diff.replacement)
+        guard next != current else { return }
+
+        isApplyingUndoRedo = true
+        store.edit(childPath, text: next)
+        isApplyingUndoRedo = false
+
+        undoManager.recordSessionUndo(actionName: actionName) {
+            self.undoManager.registerUndo(withTarget: self) { target in
+                target.applyLinkedChildUndoStep(
+                    childPath: childPath,
+                    expected: next,
+                    restored: current,
+                    actionName: actionName
+                )
+            }
+        }
+    }
+
     func undo() {
-        guard allowsEditing else { return }
-        flushPendingPersist()
-        closeOpenTypingUndoGroupIfNeeded()
-        guard undoManager.canUndo else { return }
         undoManager.undo()
     }
 
     func redo() {
-        guard allowsEditing else { return }
-        flushPendingPersist()
-        closeOpenTypingUndoGroupIfNeeded()
-        guard undoManager.canRedo else { return }
         undoManager.redo()
     }
 
@@ -813,34 +1121,35 @@ final class SegmentedEditorSession {
         if pendingPersistScope == nil {
             refreshEditSnapshot()
         }
-        if persistDebounceNanoseconds == 0 {
-            persist(scope: scope)
-            return
-        }
         if pendingPersistScope != .document {
             pendingPersistScope = scope
+        }
+        if persistDebounceNanoseconds == 0 {
+            _ = flushPendingPersist()
+            return
         }
         pendingPersistTask?.cancel()
         let delay = persistDebounceNanoseconds
         pendingPersistTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: delay)
             guard !Task.isCancelled else { return }
-            self?.flushPendingPersist()
+            _ = self?.flushPendingPersist()
         }
     }
 
-    func flushPendingPersist() {
+    @discardableResult
+    func flushPendingPersist() -> Bool {
         pendingPersistTask?.cancel()
         pendingPersistTask = nil
-        guard let scope = pendingPersistScope else { return }
-        persist(scope: scope)
+        guard let scope = pendingPersistScope else { return true }
+        return persist(scope: scope, isStructural: false)
     }
 
     @discardableResult
     func persist(
         scope: PersistenceScope = .document,
         undoActionName: String? = nil,
-        isStructural: Bool = false,
+        isStructural: Bool = true,
         selectionBefore: UndoSelection? = nil,
         selectionAfter: UndoSelection? = nil
     ) -> Bool {
@@ -866,13 +1175,34 @@ final class SegmentedEditorSession {
         selectionAfter: UndoSelection?
     ) -> Bool {
         guard allowsEditing else { return false }
-        let oldBody = persistedBody
         let updated = SegmentedDocumentCodec.applyingChanges(
             from: persistedDocument,
             to: document,
-            in: oldBody,
+            in: persistedBody,
             pluginFenceLanguages: pluginFenceLanguages
         )
+        return commitBody(
+            updated,
+            document: document,
+            undoActionName: undoActionName,
+            isStructural: isStructural,
+            selectionBefore: selectionBefore,
+            selectionAfter: selectionAfter
+        )
+    }
+
+    @discardableResult
+    private func commitBody(
+        _ updated: String,
+        document: SegmentedDocument? = nil,
+        undoActionName: String?,
+        isStructural: Bool = true,
+        selectionBefore: UndoSelection? = nil,
+        selectionAfter: UndoSelection? = nil,
+        animateParse: Bool = false
+    ) -> Bool {
+        guard allowsEditing else { return false }
+        let oldBody = persistedBody
         guard updated != oldBody else {
             pendingSelectionBeforeTyping = nil
             return true
@@ -882,13 +1212,28 @@ final class SegmentedEditorSession {
         let afterSel = selectionAfter ?? captureCurrentSelection()
         pendingSelectionBeforeTyping = nil
 
-        if parsed != document { parsed = document }
-        persistedBody = updated
-        persistedDocument = SegmentedDocumentCodec.parse(
+        let preservedBlocks = document?.blocks ?? parsed.blocks
+        let reparsed = SegmentedDocumentCodec.parse(
             updated,
-            preservingIDsFrom: document.blocks,
+            preservingIDsFrom: preservedBlocks,
             pluginFenceLanguages: pluginFenceLanguages
         )
+        persistedBody = updated
+        persistedDocument = reparsed
+        let applyParsed = {
+            if let document {
+                if self.parsed != document { self.parsed = document }
+            } else {
+                self.parsed = reparsed
+            }
+        }
+        if animateParse {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                applyParsed()
+            }
+        } else {
+            applyParsed()
+        }
         recordUndo(
             from: oldBody,
             to: updated,
@@ -2719,12 +3064,19 @@ final class SegmentedEditorSession {
 
     func toggleItem(blockIndex: Int, itemID: UUID) {
         guard allowsEditing, parsed.blocks.indices.contains(blockIndex) else { return }
-        flushPendingPersist()
+        _ = flushPendingPersist()
         if case .checklist(_, let items) = parsed.blocks[blockIndex],
            let item = items.first(where: { $0.id == itemID }),
            let target = item.linkTarget, !target.isEmpty,
            let store,
-           store.toggleLinkedChecklistNote(target: target, from: path, lineIsChecked: item.isChecked) != nil {
+           let linkedEdit = store.toggleLinkedChecklistNote(target: target, from: path, lineIsChecked: item.isChecked) {
+            recordLinkedChildUndo(
+                childPath: linkedEdit.path,
+                previous: linkedEdit.previous,
+                updated: linkedEdit.updated,
+                actionName: "Toggle Checklist Item"
+            )
+            claimEditorResponderIfUnfocused()
             return
         }
         if let sorted = SegmentedDocumentCodec.togglingAndSortingChecklist(
@@ -2732,17 +3084,16 @@ final class SegmentedEditorSession {
             persistedDocument: persistedDocument,
             itemID: itemID,
             pluginFenceLanguages: pluginFenceLanguages
-        ), onEdit?(persistedBody, sorted) == true {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                loadFromBody(sorted)
-            }
+        ), commitBody(sorted, undoActionName: "Toggle Checklist Item", isStructural: true, animateParse: true) {
+            claimEditorResponderIfUnfocused()
             return
         }
         guard case .checklist(let id, var items) = parsed.blocks[blockIndex],
               let index = items.firstIndex(where: { $0.id == itemID }) else { return }
         items[index].isChecked.toggle()
         parsed.blocks[blockIndex] = .checklist(id: id, items: items)
-        persist(scope: .checklist)
+        persist(scope: .checklist, undoActionName: "Toggle Checklist Item", isStructural: true)
+        claimEditorResponderIfUnfocused()
     }
 
     func updateItemTitle(blockIndex: Int, itemID: UUID, newTitle: String) {
@@ -2760,11 +3111,19 @@ final class SegmentedEditorSession {
            store.exists(childPath) {
             let currentSource = store.text(for: childPath)
             let updatedSource = SegmentedDocumentCodec.updatingLeadingTitle(in: currentSource, to: newTitle)
-            store.edit(childPath, text: updatedSource)
+            if updatedSource != currentSource {
+                store.edit(childPath, text: updatedSource)
+                recordLinkedChildUndo(
+                    childPath: childPath,
+                    previous: currentSource,
+                    updated: updatedSource,
+                    actionName: "Rename Checklist Item"
+                )
+            }
             items[idx].title = newTitle
             parsed.blocks[blockIndex] = .checklist(id: id, items: items)
             if !items[idx].usesWikilink {
-                persist(scope: .checklist)
+                persist(scope: .checklist, undoActionName: "Rename Checklist Item", isStructural: true)
             }
         } else {
             rawInlineEditingItemID = itemID
@@ -2839,12 +3198,21 @@ final class SegmentedEditorSession {
               let childPath = ensureLinkedChildPath(blockIndex: blockIndex, itemID: itemID, dueISODate: iso),
               store.exists(childPath) else { return }
 
+        let before = store.text(for: childPath)
         _ = try? store.setNoteProperty(
             atStoragePath: childPath,
             key: "due",
             value: iso,
             propertyType: .date
         )
+        let after = store.text(for: childPath)
+        recordLinkedChildUndo(
+            childPath: childPath,
+            previous: before,
+            updated: after,
+            actionName: "Change Due Date"
+        )
+        claimEditorResponderIfUnfocused()
     }
 
     func indentItem(blockIndex: Int, itemID: UUID, delta: Int) {
@@ -2864,12 +3232,14 @@ final class SegmentedEditorSession {
 
     func removeBullet(blockID: UUID, source: String, lines: Range<Int>) {
         guard allowsEditing else { return }
-        flushPendingPersist()
+        _ = flushPendingPersist()
         guard let range = sourceRange(for: blockID),
               let updated = SegmentedDocumentCodec.removingProseLines(
                   from: persistedBody, blockRange: range, expectedSource: source, lines: lines
-              ), onEdit?(persistedBody, updated) == true else { return }
-        loadFromBody(updated)
+              ) else { return }
+        if commitBody(updated, undoActionName: "Remove Bullet", isStructural: true) {
+            claimEditorResponderIfUnfocused()
+        }
     }
 
     func deleteItem(blockIndex: Int, itemID: UUID) {
@@ -2883,11 +3253,13 @@ final class SegmentedEditorSession {
             in: persistedBody,
             from: source,
             to: target
-        ), onEdit?(persistedBody, updated) == true else { return }
-        loadFromBody(updated)
+        ) else { return }
+        let actionName = target == nil ? "Delete Checklist Item" : "Reorder Checklist Item"
+        guard commitBody(updated, undoActionName: actionName, isStructural: true) else { return }
         if let focusedItemID, blockIndex(containing: focusedItemID) == nil {
             dismissEditing()
         }
+        claimEditorResponderIfUnfocused()
     }
 
     func openOrCreateItemPage(blockIndex: Int, itemID: UUID) {
@@ -3023,8 +3395,8 @@ final class SegmentedEditorSession {
 
         if path == source, self.store === store {
             // Text undo cannot restore a deleted destination.
-            closeOpenTypingUndoGroupIfNeeded()
-            undoManager.removeAllActions()
+            activeCoalescedTypingEntry = nil
+            undoManager.resetSessionHistory()
             if pendingPersistScope == nil {
                 loadFromBody(saved)
             } else {

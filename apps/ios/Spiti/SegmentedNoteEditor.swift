@@ -108,11 +108,7 @@ struct SegmentedNoteEditor: View {
     @State private var annotationFocus: EditorAnnotationFocus = .none
     @State private var proseBlockFrames: [UUID: CGRect] = [:]
     @State private var proseLocalAnchorRects: [UUID: [EditorAnchorKey: CGRect]] = [:]
-    #if targetEnvironment(macCatalyst)
     @State private var activeField: ActiveField?
-    #else
-    @FocusState private var activeField: ActiveField?
-    #endif
 
     enum ActiveField: Hashable {
         case title
@@ -130,6 +126,127 @@ struct SegmentedNoteEditor: View {
             .frame(height: 3)
             .padding(.horizontal, 20)
             .transition(.opacity)
+    }
+
+    private func handleProseSelectionChanged(
+        blockID: UUID,
+        fallbackText: String,
+        logicalNotePath: String,
+        range: NSRange
+    ) {
+        session.updateProseSelection(blockID: blockID, selection: range)
+        guard let span = session.sourceRange(for: blockID) else { return }
+        let currentText: String
+        if let currentBlock = session.parsed.blocks.first(where: { $0.id == blockID }),
+           case .prose(_, let current) = currentBlock {
+            currentText = current
+        } else {
+            currentText = fallbackText
+        }
+        let ns = currentText as NSString
+        let loc = max(0, min(range.location, ns.length))
+        let len = max(0, min(range.length, ns.length - loc))
+        let selectedText = len > 0 ? ns.substring(with: NSRange(location: loc, length: len)) : ""
+        let fullStart = bodySourceOffsetUTF16 + span.location + loc
+        pluginSelectionBox.latest = PluginEditorSelection(
+            logicalPath: logicalNotePath,
+            utf16SourceRange: fullStart..<(fullStart + len),
+            selectedText: selectedText
+        )
+        if toolbarModeState.activeMode != nil {
+            let hasSel = (len > 0)
+            if toolbarModeState.hasSelection != hasSel {
+                toolbarModeState.hasSelection = hasSel
+            }
+        }
+    }
+
+    private func handleProseSourceSelection(
+        blockID: UUID,
+        fallbackText: String,
+        logicalNotePath: String,
+        selection: Range<Int>?
+    ) {
+        guard (session.focusedProseID == blockID || !allowsEditing),
+              let span = session.sourceRange(for: blockID) else { return }
+        if session.focusedProseID == blockID {
+            onSelectionChange(selection.map { ($0.lowerBound + span.location)..<($0.upperBound + span.location) })
+        }
+        guard !isDraft,
+              let selection,
+              !selection.isEmpty,
+              let activeMode = toolbarModeState.activeMode else { return }
+        let currentText: String
+        if let currentBlock = session.parsed.blocks.first(where: { $0.id == blockID }),
+           case .prose(_, let current) = currentBlock {
+            currentText = current
+        } else {
+            currentText = fallbackText
+        }
+        let ns = currentText as NSString
+        let loc = max(0, min(selection.lowerBound, ns.length))
+        let len = max(0, min(selection.count, ns.length - loc))
+        let selectedText = len > 0 ? ns.substring(with: NSRange(location: loc, length: len)) : ""
+        let fullStart = bodySourceOffsetUTF16 + span.location + loc
+        let settled = PluginEditorSelection(
+            logicalPath: logicalNotePath,
+            utf16SourceRange: fullStart..<(fullStart + len),
+            selectedText: selectedText
+        )
+        pluginSelectionBox.latest = settled
+        store.pluginHost.notifyEditorSelectionSettled(settled, mode: activeMode)
+    }
+
+    private func handlePluginSelectionActions(
+        blockID: UUID,
+        logicalNotePath: String,
+        blockRange: NSRange,
+        selectedText: String
+    ) -> [PluginEditorSelectionAction] {
+        guard !isDraft, let span = session.sourceRange(for: blockID) else { return [] }
+        let fullStart = bodySourceOffsetUTF16 + span.location + blockRange.location
+        let selection = PluginEditorSelection(
+            logicalPath: logicalNotePath,
+            utf16SourceRange: fullStart..<(fullStart + blockRange.length),
+            selectedText: selectedText
+        )
+        pluginSelectionBox.latest = selection
+        return store.pluginHost.editorSelectionActions(for: selection)
+    }
+
+    private func handleLinkListInlineFocusChanged(blockID: UUID, focused: Bool) {
+        if focused {
+            session.flushPendingPersist()
+            session.setSelection(.linkListEdit(blockID: blockID))
+            activeField = nil
+            onFocusChange(true)
+        } else {
+            session.clearSelectionIfMatches(.linkListEdit(blockID: blockID))
+            session.flushPendingPersist()
+            if !session.isAnyBlockFocused && activeField == nil {
+                onFocusChange(false)
+            }
+        }
+    }
+
+    private func handleTableFocusChanged(blockID: UUID, focused: Bool, proxy: ScrollViewProxy) {
+        if focused {
+            session.flushPendingPersist()
+            session.setSelection(.table(blockID: blockID))
+            activeField = nil
+            onFocusChange(true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                withAnimation(.easeOut(duration: 0.25)) {
+                    proxy.scrollTo(blockID, anchor: UnitPoint(x: 0.5, y: 0.35))
+                }
+            }
+        } else {
+            session.clearSelectionIfMatches(.table(blockID: blockID))
+            session.flushPendingPersist()
+            if !session.isAnyBlockFocused && activeField == nil {
+                onFocusChange(false)
+            }
+        }
     }
 
     private func mergedAnchorRects() -> [EditorAnchorKey: CGRect] {
@@ -393,8 +510,7 @@ struct SegmentedNoteEditor: View {
                                 }
 
                                 if allowsEditing {
-                                    #if targetEnvironment(macCatalyst)
-                                    MacPlainTitleTextView(
+                                    NoteTitleTextView(
                                         text: Binding(
                                             get: { session.parsed.title },
                                             set: { session.updateTitle($0) }
@@ -411,6 +527,7 @@ struct SegmentedNoteEditor: View {
                                                 }
                                             }
                                         ),
+                                        documentUndoManager: session.undoManager,
                                         onMoveDown: {
                                             if session.moveFocusFromTitleDown() {
                                                 activeField = nil
@@ -418,16 +535,6 @@ struct SegmentedNoteEditor: View {
                                         }
                                     )
                                     .accessibilityIdentifier("segmented-note-title")
-                                    #else
-                                    TextField("Title", text: Binding(
-                                        get: { session.parsed.title },
-                                        set: { session.updateTitle($0) }
-                                    ), axis: .vertical)
-                                        .font(AppearanceTypography.titleSwiftUIFont(for: appearance))
-                                        .foregroundStyle(.primary)
-                                        .focused($activeField, equals: .title)
-                                        .accessibilityIdentifier("segmented-note-title")
-                                    #endif
                                 } else {
                                     let readTitle = WorkspaceArchiveDisplay.titled(session.parsed.title, isArchived: isArchived)
                                     Text(readTitle.isEmpty ? "Title" : readTitle)
@@ -561,25 +668,28 @@ struct SegmentedNoteEditor: View {
                                     }
                                     return ranges
                                 }()
+                                let proseMarkdownBinding = Binding<String>(
+                                    get: {
+                                        if let currentBlock = session.parsed.blocks.first(where: { $0.id == blockID }),
+                                           case .prose(_, let current) = currentBlock {
+                                            return current
+                                        }
+                                        return text
+                                    },
+                                    set: { newValue in
+                                        session.updateProse(blockID: blockID, text: newValue)
+                                    }
+                                )
+                                let proseActionBinding = Binding<SegmentedProseAction>(
+                                    get: { session.focusedProseID == blockID ? session.proseAction : .none },
+                                    set: { newAction in
+                                        if session.focusedProseID == blockID { session.proseAction = newAction }
+                                    }
+                                )
+                                let proseUndoManager: UndoManager? = session.undoManager
                                 SegmentedProseTextView(
-                                    markdown: Binding(
-                                        get: {
-                                            if let currentBlock = session.parsed.blocks.first(where: { $0.id == blockID }),
-                                               case .prose(_, let current) = currentBlock {
-                                                return current
-                                            }
-                                            return text
-                                        },
-                                        set: { newValue in
-                                            session.updateProse(blockID: blockID, text: newValue)
-                                        }
-                                    ),
-                                    actionTrigger: Binding(
-                                        get: { session.focusedProseID == blockID ? session.proseAction : .none },
-                                        set: { newAction in
-                                            if session.focusedProseID == blockID { session.proseAction = newAction }
-                                        }
-                                    ),
+                                    markdown: proseMarkdownBinding,
+                                    actionTrigger: proseActionBinding,
                                     isEditable: allowsEditing,
                                     accentUIColor: UIColor(accent),
                                     appearance: appearance,
@@ -644,40 +754,14 @@ struct SegmentedNoteEditor: View {
                                     onForwardDeleteAtEnd: {
                                         session.handleProseForwardDeleteAtEnd(blockID: blockID)
                                     },
-                                    managesOwnUndo: false,
-                                    onUndo: {
-                                        session.undo()
-                                    },
-                                    onRedo: {
-                                        session.redo()
-                                    },
+                                    documentUndoManager: proseUndoManager,
                                     onSelectionChanged: { range in
-                                        session.updateProseSelection(blockID: blockID, selection: range)
-                                        if let span = session.sourceRange(for: blockID) {
-                                            let currentText: String
-                                            if let currentBlock = session.parsed.blocks.first(where: { $0.id == blockID }),
-                                               case .prose(_, let current) = currentBlock {
-                                                currentText = current
-                                            } else {
-                                                currentText = text
-                                            }
-                                            let ns = currentText as NSString
-                                            let loc = max(0, min(range.location, ns.length))
-                                            let len = max(0, min(range.length, ns.length - loc))
-                                            let selectedText = len > 0 ? ns.substring(with: NSRange(location: loc, length: len)) : ""
-                                            let fullStart = bodySourceOffsetUTF16 + span.location + loc
-                                            pluginSelectionBox.latest = PluginEditorSelection(
-                                                logicalPath: logicalNotePath,
-                                                utf16SourceRange: fullStart..<(fullStart + len),
-                                                selectedText: selectedText
-                                            )
-                                            if toolbarModeState.activeMode != nil {
-                                                let hasSel = (len > 0)
-                                                if toolbarModeState.hasSelection != hasSel {
-                                                    toolbarModeState.hasSelection = hasSel
-                                                }
-                                            }
-                                        }
+                                        handleProseSelectionChanged(
+                                            blockID: blockID,
+                                            fallbackText: text,
+                                            logicalNotePath: logicalNotePath,
+                                            range: range
+                                        )
                                     },
                                     onArrowUpAtStart: {
                                         session.moveFocusAcrossBlocks(fromProseID: blockID, delta: -1)
@@ -691,35 +775,12 @@ struct SegmentedNoteEditor: View {
                                     requestedSourceSelection: session.focusedProseID == blockID ? session.proseFocusSelection : nil,
                                     roster: store.roster,
                                     onSourceSelection: { selection in
-                                        guard (session.focusedProseID == blockID || !allowsEditing),
-                                              let span = session.sourceRange(for: blockID) else { return }
-                                        if session.focusedProseID == blockID {
-                                            onSelectionChange(selection.map { ($0.lowerBound + span.location)..<($0.upperBound + span.location) })
-                                        }
-                                        if !isDraft,
-                                           let selection,
-                                           !selection.isEmpty,
-                                           let activeMode = toolbarModeState.activeMode {
-                                            let currentText: String
-                                            if let currentBlock = session.parsed.blocks.first(where: { $0.id == blockID }),
-                                               case .prose(_, let current) = currentBlock {
-                                                currentText = current
-                                            } else {
-                                                currentText = text
-                                            }
-                                            let ns = currentText as NSString
-                                            let loc = max(0, min(selection.lowerBound, ns.length))
-                                            let len = max(0, min(selection.count, ns.length - loc))
-                                            let selectedText = len > 0 ? ns.substring(with: NSRange(location: loc, length: len)) : ""
-                                            let fullStart = bodySourceOffsetUTF16 + span.location + loc
-                                            let settled = PluginEditorSelection(
-                                                logicalPath: logicalNotePath,
-                                                utf16SourceRange: fullStart..<(fullStart + len),
-                                                selectedText: selectedText
-                                            )
-                                            pluginSelectionBox.latest = settled
-                                            store.pluginHost.notifyEditorSelectionSettled(settled, mode: activeMode)
-                                        }
+                                        handleProseSourceSelection(
+                                            blockID: blockID,
+                                            fallbackText: text,
+                                            logicalNotePath: logicalNotePath,
+                                            selection: selection
+                                        )
                                     },
                                     autocompleteItems: { trigger in
                                         SegmentedAutocompleteItem.items(for: trigger, store: store, currentPath: path)
@@ -733,15 +794,12 @@ struct SegmentedNoteEditor: View {
                                         )
                                     },
                                     pluginSelectionActions: { blockRange, selectedText in
-                                        guard !isDraft, let span = session.sourceRange(for: blockID) else { return [] }
-                                        let fullStart = bodySourceOffsetUTF16 + span.location + blockRange.location
-                                        let selection = PluginEditorSelection(
-                                            logicalPath: logicalNotePath,
-                                            utf16SourceRange: fullStart..<(fullStart + blockRange.length),
+                                        handlePluginSelectionActions(
+                                            blockID: blockID,
+                                            logicalNotePath: logicalNotePath,
+                                            blockRange: blockRange,
                                             selectedText: selectedText
                                         )
-                                        pluginSelectionBox.latest = selection
-                                        return store.pluginHost.editorSelectionActions(for: selection)
                                     },
                                     anchorMeasurementRanges: blockAnchorRanges,
                                     onAnchorRectsChanged: { rects in
@@ -866,18 +924,7 @@ struct SegmentedNoteEditor: View {
                                         _ = session.moveFocusOutOfLinkList(blockID: blockID, delta: delta)
                                     },
                                     onFocusChange: { focused in
-                                        if focused {
-                                            session.flushPendingPersist()
-                                            session.setSelection(.linkListEdit(blockID: blockID))
-                                            activeField = nil
-                                            onFocusChange(true)
-                                        } else {
-                                            session.clearSelectionIfMatches(.linkListEdit(blockID: blockID))
-                                            session.flushPendingPersist()
-                                            if !session.isAnyBlockFocused && activeField == nil {
-                                                onFocusChange(false)
-                                            }
-                                        }
+                                        handleLinkListInlineFocusChanged(blockID: blockID, focused: focused)
                                     },
                                     onRequestScrollTo: { targetID in
                                         withAnimation(.easeOut(duration: 0.25)) {
@@ -912,6 +959,7 @@ struct SegmentedNoteEditor: View {
                                     linkPresentationRevision: store.pluginHost.linkPresentationInvalidator.revision,
                                     allowsEditing: allowsEditing,
                                     sourcePath: path,
+                                    documentUndoManager: session.undoManager,
                                     resolveLinkPresentation: { target in
                                         store.linkPresentation(for: target, from: path)
                                     },
@@ -926,23 +974,7 @@ struct SegmentedNoteEditor: View {
                                         session.deleteTable(blockID: blockID)
                                     },
                                     onFocusChange: { focused in
-                                        if focused {
-                                            session.flushPendingPersist()
-                                            session.setSelection(.table(blockID: blockID))
-                                            activeField = nil
-                                            onFocusChange(true)
-                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                                                withAnimation(.easeOut(duration: 0.25)) {
-                                                    proxy.scrollTo(blockID, anchor: UnitPoint(x: 0.5, y: 0.35))
-                                                }
-                                            }
-                                        } else {
-                                            session.clearSelectionIfMatches(.table(blockID: blockID))
-                                            session.flushPendingPersist()
-                                            if !session.isAnyBlockFocused && activeField == nil {
-                                                onFocusChange(false)
-                                            }
-                                        }
+                                        handleTableFocusChanged(blockID: blockID, focused: focused, proxy: proxy)
                                     }
                                 )
                                 .id(blockID)
@@ -1198,6 +1230,7 @@ struct SegmentedNoteEditor: View {
                                         onAttach: onAttach
                                     ),
                                     toolbarSuppressionSession: session,
+                                    documentUndoManager: session.undoManager,
                                     onSetDueDate: { session.setDueDate(blockIndex: blockIndex, itemID: $0, date: $1) },
                                     onSelectMention: { session.assignMentionedMember($1, blockIndex: blockIndex, itemID: $0) },
                                     onSetAssignee: { session.setAssignee($1, blockIndex: blockIndex, itemID: $0) },
@@ -1509,9 +1542,7 @@ struct SegmentedNoteEditor: View {
                         onMoveRight: { session.handleResponderMove(direction: .down, axis: .horizontal, extendingSelection: false) },
                         onReturn: { session.handleResponderReturn() },
                         onSelectAll: { session.handleResponderSelectAll() },
-                        onEscape: { session.handleResponderEscape() },
-                        onUndo: { session.undo() },
-                        onRedo: { session.redo() }
+                        onEscape: { session.handleResponderEscape() }
                     )
                     .frame(width: 1, height: 1)
                     .allowsHitTesting(false)
@@ -2327,14 +2358,18 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
     }
 }
 
-#if targetEnvironment(macCatalyst)
-private final class MacPlainTitleInputView: UITextView {
+private final class NoteTitleInputView: UITextView {
     var onMoveDown: (() -> Void)?
+    weak var documentUndoManager: UndoManager?
+
+    override var undoManager: UndoManager? { documentUndoManager ?? super.undoManager }
 
     override func target(forAction action: Selector, withSender sender: Any?) -> Any? {
+        #if targetEnvironment(macCatalyst)
         if action == #selector(UIResponder.showWritingTools(_:)), writingToolsBehavior == .none {
             return nil
         }
+        #endif
         return super.target(forAction: action, withSender: sender)
     }
 
@@ -2356,12 +2391,13 @@ private final class MacPlainTitleInputView: UITextView {
     }
 }
 
-/// Native multi-line title input on Mac Catalyst with all system text substitutions disabled.
-private struct MacPlainTitleTextView: UIViewRepresentable {
+/// Native multi-line title input shared across iOS and Mac Catalyst, delegating undo to the document session.
+private struct NoteTitleTextView: UIViewRepresentable {
     @Binding var text: String
     let placeholder: String
     let font: UIFont
     @Binding var isFocused: Bool
+    var documentUndoManager: UndoManager? = nil
     var onMoveDown: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
@@ -2369,7 +2405,8 @@ private struct MacPlainTitleTextView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UITextView {
-        let tv = MacPlainTitleInputView()
+        let tv = NoteTitleInputView()
+        tv.documentUndoManager = documentUndoManager
         tv.onMoveDown = { [weak coord = context.coordinator] in
             coord?.parent.onMoveDown?()
         }
@@ -2382,6 +2419,7 @@ private struct MacPlainTitleTextView: UIViewRepresentable {
         tv.textColor = .label
         tv.adjustsFontForContentSizeCategory = true
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        #if targetEnvironment(macCatalyst)
         tv.autocorrectionType = .no
         tv.autocapitalizationType = .none
         tv.spellCheckingType = .no
@@ -2391,6 +2429,7 @@ private struct MacPlainTitleTextView: UIViewRepresentable {
         tv.smartInsertDeleteType = .no
         tv.writingToolsBehavior = .none
         tv.mathExpressionCompletionType = .no
+        #endif
         tv.accessibilityIdentifier = "segmented-note-title"
         tv.text = text
 
@@ -2411,6 +2450,9 @@ private struct MacPlainTitleTextView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.parent = self
+        if let titleView = uiView as? NoteTitleInputView {
+            titleView.documentUndoManager = documentUndoManager
+        }
         if uiView.font != font {
             uiView.font = font
             context.coordinator.placeholderLabel?.font = font
@@ -2454,7 +2496,7 @@ private struct MacPlainTitleTextView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
-        var parent: MacPlainTitleTextView
+        var parent: NoteTitleTextView
         weak var placeholderLabel: UILabel?
         var isSyncing = false
         private var lastMeasuredText: String?
@@ -2480,7 +2522,7 @@ private struct MacPlainTitleTextView: UIViewRepresentable {
             cachedHeightByRoundedWidth[Int((width * 2).rounded())] = height
         }
 
-        init(_ parent: MacPlainTitleTextView) {
+        init(_ parent: NoteTitleTextView) {
             self.parent = parent
         }
 
@@ -2505,7 +2547,6 @@ private struct MacPlainTitleTextView: UIViewRepresentable {
         }
     }
 }
-#endif
 
 private struct EditorImageSlotDropDelegate: DropDelegate {
     let allowsEditing: Bool
@@ -2766,8 +2807,6 @@ private struct EditorCommandResponderView: UIViewRepresentable {
     let onReturn: () -> Bool
     let onSelectAll: () -> Bool
     let onEscape: () -> Void
-    let onUndo: () -> Void
-    let onRedo: () -> Void
 
     final class Coordinator {
         var lastFocusToken: Int = 0
@@ -2825,8 +2864,6 @@ private struct EditorCommandResponderView: UIViewRepresentable {
         view.onReturn = onReturn
         view.onSelectAll = onSelectAll
         view.onEscape = onEscape
-        view.onUndo = onUndo
-        view.onRedo = onRedo
     }
 }
 
@@ -2845,8 +2882,6 @@ private final class EditorCommandResponderUIView: UIView, UIKeyInput {
     var onReturn: (() -> Bool)?
     var onSelectAll: (() -> Bool)?
     var onEscape: (() -> Void)?
-    var onUndo: (() -> Void)?
-    var onRedo: (() -> Void)?
 
     override var canBecomeFirstResponder: Bool { isActive }
     override var undoManager: UndoManager? { sessionUndoManager }
@@ -2877,19 +2912,13 @@ private final class EditorCommandResponderUIView: UIView, UIKeyInput {
 
     override var keyCommands: [UIKeyCommand]? {
         guard isActive else { return super.keyCommands }
-        let undo = UIKeyCommand(input: "z", modifierFlags: .command, action: #selector(handleUndo))
-        undo.wantsPriorityOverSystemBehavior = true
-        let redo = UIKeyCommand(input: "z", modifierFlags: [.command, .shift], action: #selector(handleRedo))
-        redo.wantsPriorityOverSystemBehavior = true
         let selectAllCmd = UIKeyCommand(input: "a", modifierFlags: .command, action: #selector(handleSelectAll))
         selectAllCmd.wantsPriorityOverSystemBehavior = true
         let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscape))
         esc.wantsPriorityOverSystemBehavior = true
-        return [undo, redo, selectAllCmd, esc] + (super.keyCommands ?? [])
+        return [selectAllCmd, esc] + (super.keyCommands ?? [])
     }
 
-    @objc private func handleUndo() { onUndo?() }
-    @objc private func handleRedo() { onRedo?() }
     @objc private func handleSelectAll() { _ = onSelectAll?() }
     @objc private func handleEscape() { onEscape?() }
 

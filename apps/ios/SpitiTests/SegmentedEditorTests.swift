@@ -3647,4 +3647,152 @@ final class SegmentedEditorTests: XCTestCase {
             return false
         }, "Expected clickable link with balanced parens in spaced destination: \(balancedNodes)")
     }
+
+    @MainActor
+    func testSessionUndoManagerSealingPendingFlushAndRoundTrip() {
+        let session = SegmentedEditorSession()
+        session.allowsEditing = true
+        session.persistDebounceNanoseconds = 350_000_000
+        var savedBody = "# Note\n\nHello"
+        var allowSave = true
+        session.onEdit = { _, updated in
+            guard allowSave else { return false }
+            savedBody = updated
+            return true
+        }
+        session.loadFromBody(savedBody, preserveBlockIDs: false)
+        guard case .prose(let proseID, _) = session.parsed.blocks[0] else {
+            return XCTFail("Expected prose block")
+        }
+
+        // External UIKit calls must not pollute or wipe SessionUndoManager.
+        let rogueTarget = NSObject()
+        session.undoManager.beginUndoGrouping()
+        session.undoManager.registerUndo(withTarget: rogueTarget) { _ in }
+        session.undoManager.endUndoGrouping()
+        XCTAssertEqual(session.undoManager.groupingLevel, 0)
+        XCTAssertFalse(session.undoManager.canUndo)
+
+        // Debounced edit immediately enables canUndo and disables canRedo.
+        session.focusProseBlock(proseID, at: 5)
+        session.updateProse(blockID: proseID, text: "Hello world")
+        XCTAssertTrue(session.undoManager.canUndo)
+        XCTAssertFalse(session.undoManager.canRedo)
+
+        // Failed flush must abort undo without discarding unflushed parsed text.
+        allowSave = false
+        session.undoManager.undo()
+        if case .prose(_, let currentText) = session.parsed.blocks[0] {
+            XCTAssertEqual(currentText, "Hello world")
+        } else {
+            XCTFail("Expected prose block")
+        }
+
+        // Direct undoManager.undo() (as Mac Catalyst Edit -> Undo invokes) flushes and undoes.
+        allowSave = true
+        session.undoManager.undo()
+        XCTAssertEqual(savedBody, "# Note\n\nHello")
+        XCTAssertEqual(session.undoManager.groupingLevel, 0)
+        XCTAssertFalse(session.undoManager.canUndo)
+        XCTAssertTrue(session.undoManager.canRedo)
+
+        // Redo and undo again confirm full round-trip under sealed registration.
+        session.undoManager.redo()
+        XCTAssertEqual(savedBody, "# Note\n\nHello world")
+        XCTAssertTrue(session.undoManager.canUndo)
+        XCTAssertFalse(session.undoManager.canRedo)
+
+        // External removeAllActions() must be ignored.
+        session.undoManager.removeAllActions()
+        XCTAssertTrue(session.undoManager.canUndo)
+
+        session.undoManager.undo()
+        XCTAssertEqual(savedBody, "# Note\n\nHello")
+    }
+
+    @MainActor
+    func testCoalescedTypingBackspaceToOriginalDiscardsGhostGroup() {
+        let session = SegmentedEditorSession()
+        session.allowsEditing = true
+        session.persistDebounceNanoseconds = 0
+        var savedBody = "# Note\n\nHi"
+        session.onEdit = { _, updated in
+            savedBody = updated
+            return true
+        }
+        session.loadFromBody(savedBody, preserveBlockIDs: false)
+        guard case .prose(let proseID, _) = session.parsed.blocks[0] else {
+            return XCTFail("Expected prose block")
+        }
+
+        // First structural edit: Hi -> Hello
+        session.parsed.blocks[0] = .prose(id: proseID, text: "Hello")
+        XCTAssertTrue(session.persist(scope: .document, undoActionName: "Edit", isStructural: true))
+        XCTAssertEqual(savedBody, "# Note\n\nHello")
+
+        // Typing burst within 0.5s: Hello -> Hello! -> Hello
+        session.focusProseBlock(proseID, at: 5)
+        session.updateProse(blockID: proseID, text: "Hello!")
+        session.updateProse(blockID: proseID, text: "Hello")
+        XCTAssertEqual(savedBody, "# Note\n\nHello")
+
+        // First Cmd+Z must undo "Hi -> Hello" immediately (not swallowed by a ghost group).
+        session.undoManager.undo()
+        XCTAssertEqual(savedBody, "# Note\n\nHi")
+    }
+
+    @MainActor
+    func testMarkdownInputTextViewDelegatesUndoManagerToDocumentSession() {
+        let session = SegmentedEditorSession()
+        let tv = MarkdownInputTextView()
+        XCTAssertFalse(tv.undoManager === session.undoManager)
+        tv.documentUndoManager = session.undoManager
+        XCTAssertTrue(tv.undoManager === session.undoManager)
+        tv.documentUndoManager = nil
+        XCTAssertFalse(tv.undoManager === session.undoManager)
+    }
+
+    @MainActor
+    func testChecklistToggleAndLinkedChecklistToggleUndoThroughSessionUndoManager() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SpitiUndoChecklistTests-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("child.md", text: "---\nchecked: false\n---\n# Child Task\n")
+        store.edit("parent.md", text: "# Parent\n\n- [ ] Plain task\n- [ ] [[child]]\n")
+
+        let session = SegmentedEditorSession()
+        session.store = store
+        session.path = "parent.md"
+        session.allowsEditing = true
+        session.persistDebounceNanoseconds = 0
+        session.onEdit = { _, updated in
+            store.edit("parent.md", text: updated)
+            return true
+        }
+        session.loadFromBody(store.text(for: "parent.md"), preserveBlockIDs: false)
+        guard case .checklist(_, let items) = session.parsed.blocks[0], items.count == 2 else {
+            return XCTFail("Expected checklist block with 2 items")
+        }
+
+        // Plain checklist toggle (sorted path) is undoable via session.undoManager.
+        session.toggleItem(blockIndex: 0, itemID: items[0].id)
+        XCTAssertTrue(store.text(for: "parent.md").contains("- [x] Plain task"))
+        XCTAssertTrue(session.undoManager.canUndo)
+        session.undoManager.undo()
+        XCTAssertTrue(store.text(for: "parent.md").contains("- [ ] Plain task"))
+
+        // Linked checklist toggle mutates child.md and is undoable/redoable via session.undoManager.
+        guard case .checklist(_, let afterItems) = session.parsed.blocks[0],
+              let linked = afterItems.first(where: { $0.linkTarget == "child" }) else {
+            return XCTFail("Expected linked checklist item")
+        }
+        session.toggleItem(blockIndex: 0, itemID: linked.id)
+        XCTAssertTrue(store.text(for: "child.md").contains("checked: true"))
+        XCTAssertTrue(session.undoManager.canUndo)
+        session.undoManager.undo()
+        XCTAssertTrue(store.text(for: "child.md").contains("checked: false"))
+        session.undoManager.redo()
+        XCTAssertTrue(store.text(for: "child.md").contains("checked: true"))
+    }
 }

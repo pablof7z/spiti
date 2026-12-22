@@ -1967,7 +1967,7 @@ private final class LinkListUITextField: UITextField {
         let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscape))
         esc.wantsPriorityOverSystemBehavior = true
         cmds.append(esc)
-        return cmds
+        return cmds + (super.keyCommands ?? [])
     }
 
     @objc private func handleMoveUp() {

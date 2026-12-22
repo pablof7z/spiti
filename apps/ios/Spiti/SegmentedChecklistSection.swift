@@ -14,11 +14,7 @@ struct SegmentedChecklistSection: View {
     let allowsDocumentEditing: Bool
     let focusedItemID: UUID?
     let itemFocusTokens: [UUID: Int]
-    #if targetEnvironment(macCatalyst)
     @Binding var activeField: SegmentedNoteEditor.ActiveField?
-    #else
-    @FocusState.Binding var activeField: SegmentedNoteEditor.ActiveField?
-    #endif
     @Binding var quickNoteDraft: String
     @Binding var revealedSwipeRow: UUID?
     @State private var confirmsRemoval: UUID?
@@ -37,6 +33,7 @@ struct SegmentedChecklistSection: View {
     let onMoveFocus: (UUID, Int) -> Void
     let toolbarActions: SegmentedEditorToolbarActions
     var toolbarSuppressionSession: SegmentedEditorSession? = nil
+    var documentUndoManager: UndoManager? = nil
     let onSetDueDate: (UUID, Date?) -> Void
     let onSelectMention: (UUID, HouseholdMember) -> Void
     let onSetAssignee: (UUID, HouseholdMember?) -> Void
@@ -101,6 +98,7 @@ struct SegmentedChecklistSection: View {
                     onMoveFocus: { onMoveFocus(item.id, $0) },
                     toolbarActions: toolbarActions,
                     toolbarSuppressionSession: toolbarSuppressionSession,
+                    documentUndoManager: documentUndoManager,
                     onSetDueDate: { onSetDueDate(item.id, $0) },
                     onSelectMention: { onSelectMention(item.id, $0) },
                     onSetAssignee: { onSetAssignee(item.id, $0) },
@@ -262,11 +260,7 @@ private struct SegmentedChecklistRow: View {
     let allowsDocumentEditing: Bool
     let isFocused: Bool
     let focusToken: Int
-    #if targetEnvironment(macCatalyst)
     @Binding var activeField: SegmentedNoteEditor.ActiveField?
-    #else
-    @FocusState.Binding var activeField: SegmentedNoteEditor.ActiveField?
-    #endif
     @Binding var quickNoteDraft: String
     @Binding var isShowingDuePicker: Bool
     @Binding var duePickerDate: Date
@@ -280,6 +274,7 @@ private struct SegmentedChecklistRow: View {
     let onMoveFocus: (Int) -> Void
     let toolbarActions: SegmentedEditorToolbarActions
     var toolbarSuppressionSession: SegmentedEditorSession? = nil
+    var documentUndoManager: UndoManager? = nil
     let onSetDueDate: (Date?) -> Void
     let onSelectMention: (HouseholdMember) -> Void
     let onSetAssignee: (HouseholdMember?) -> Void
@@ -381,7 +376,8 @@ private struct SegmentedChecklistRow: View {
                         onBackspaceWhenEmpty: onBackspaceWhenEmpty,
                         onMoveFocus: onMoveFocus,
                         toolbarActions: toolbarActions,
-                        toolbarSuppressionSession: toolbarSuppressionSession
+                        toolbarSuppressionSession: toolbarSuppressionSession,
+                        documentUndoManager: documentUndoManager
                     )
                 }
                 .padding(.top, 10)
@@ -442,10 +438,11 @@ private struct SegmentedChecklistRow: View {
                 }
             }
 
-            #if targetEnvironment(macCatalyst)
-            MacPlainQuickNoteTextField(
+            EditorInlineTextField(
                 text: $quickNoteDraft,
                 placeholder: "Add Note",
+                font: UIFont.preferredFont(forTextStyle: .subheadline),
+                textColor: .secondaryLabel,
                 isFocused: Binding(
                     get: { activeField == .quickNote(item.id) },
                     set: { focused in
@@ -455,16 +452,10 @@ private struct SegmentedChecklistRow: View {
                             activeField = nil
                         }
                     }
-                )
+                ),
+                documentUndoManager: nil
             )
             .padding(.top, 2)
-            #else
-            TextField("Add Note", text: $quickNoteDraft)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .focused($activeField, equals: .quickNote(item.id))
-                .padding(.top, 2)
-            #endif
 
             HStack(spacing: 10) {
                 SegmentedQuickPill(
@@ -854,7 +845,10 @@ private final class BackspaceAwareUITextView: UITextView {
     var onDeleteWhenEmpty: (() -> Void)?
     var onMoveUp: (() -> Void)?
     var onMoveDown: (() -> Void)?
+    weak var documentUndoManager: UndoManager?
     var pendingFocusOnMoveToWindow = false
+
+    override var undoManager: UndoManager? { documentUndoManager ?? super.undoManager }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -941,6 +935,7 @@ private struct ChecklistTitleTextView: UIViewRepresentable {
     let onMoveFocus: (Int) -> Void
     let toolbarActions: SegmentedEditorToolbarActions
     var toolbarSuppressionSession: SegmentedEditorSession? = nil
+    var documentUndoManager: UndoManager? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -948,6 +943,7 @@ private struct ChecklistTitleTextView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UITextView {
         let tv = BackspaceAwareUITextView()
+        tv.documentUndoManager = documentUndoManager
         tv.accessibilityIdentifier = "checklist-title-editor"
         tv.delegate = context.coordinator
         tv.font = AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize)
@@ -1006,6 +1002,9 @@ private struct ChecklistTitleTextView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.parent = self
+        if let backspaceTV = uiView as? BackspaceAwareUITextView {
+            backspaceTV.documentUndoManager = documentUndoManager
+        }
         uiView.isEditable = isEditable
         uiView.isSelectable = isEditable
         uiView.isUserInteractionEnabled = isEditable
@@ -1333,27 +1332,43 @@ private struct RowHorizontalPan: UIGestureRecognizerRepresentable {
     }
 }
 
-#if targetEnvironment(macCatalyst)
-/// Native single-line quick-note input on Mac Catalyst with all system text substitutions disabled.
-private struct MacPlainQuickNoteTextField: UIViewRepresentable {
+private final class DocumentUndoUITextField: UITextField {
+    weak var documentUndoManager: UndoManager?
+
+    override var undoManager: UndoManager? { documentUndoManager ?? super.undoManager }
+}
+
+/// Shared single-line `UITextField` wrapper for inline editor fields (quick-note draft, table cells).
+/// Pass `documentUndoManager: session.undoManager` for document-mutating fields, or `nil` for local drafts.
+struct EditorInlineTextField: UIViewRepresentable {
     @Binding var text: String
     let placeholder: String
+    var font: UIFont = UIFont.preferredFont(forTextStyle: .subheadline)
+    var textColor: UIColor = .label
+    var textAlignment: NSTextAlignment = .natural
+    var returnKeyType: UIReturnKeyType = .default
     @Binding var isFocused: Bool
+    var documentUndoManager: UndoManager? = nil
+    var onSubmit: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
 
     func makeUIView(context: Context) -> UITextField {
-        let tf = UITextField()
+        let tf = DocumentUndoUITextField()
+        tf.documentUndoManager = documentUndoManager
         tf.delegate = context.coordinator
         tf.placeholder = placeholder
-        tf.font = UIFont.preferredFont(forTextStyle: .subheadline)
-        tf.textColor = .secondaryLabel
+        tf.font = font
+        tf.textColor = textColor
+        tf.textAlignment = textAlignment
+        tf.returnKeyType = returnKeyType
         tf.adjustsFontForContentSizeCategory = true
         tf.borderStyle = .none
         tf.backgroundColor = .clear
         tf.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        #if targetEnvironment(macCatalyst)
         tf.autocorrectionType = .no
         tf.autocapitalizationType = .none
         tf.spellCheckingType = .no
@@ -1361,6 +1376,7 @@ private struct MacPlainQuickNoteTextField: UIViewRepresentable {
         tf.smartQuotesType = .no
         tf.smartDashesType = .no
         tf.smartInsertDeleteType = .no
+        #endif
         tf.text = text
         tf.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
         return tf
@@ -1368,6 +1384,13 @@ private struct MacPlainQuickNoteTextField: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITextField, context: Context) {
         context.coordinator.parent = self
+        if let docTF = uiView as? DocumentUndoUITextField {
+            docTF.documentUndoManager = documentUndoManager
+        }
+        if uiView.font != font { uiView.font = font }
+        if uiView.textColor != textColor { uiView.textColor = textColor }
+        if uiView.textAlignment != textAlignment { uiView.textAlignment = textAlignment }
+        if uiView.returnKeyType != returnKeyType { uiView.returnKeyType = returnKeyType }
         if !context.coordinator.isSyncing && uiView.text != text {
             uiView.text = text
         }
@@ -1393,10 +1416,10 @@ private struct MacPlainQuickNoteTextField: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, UITextFieldDelegate {
-        var parent: MacPlainQuickNoteTextField
+        var parent: EditorInlineTextField
         var isSyncing = false
 
-        init(_ parent: MacPlainQuickNoteTextField) {
+        init(_ parent: EditorInlineTextField) {
             self.parent = parent
         }
 
@@ -1412,6 +1435,14 @@ private struct MacPlainQuickNoteTextField: UIViewRepresentable {
             }
         }
 
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            if let onSubmit = parent.onSubmit {
+                onSubmit()
+                return false
+            }
+            return true
+        }
+
         @objc func textDidChange(_ textField: UITextField) {
             isSyncing = true
             parent.text = textField.text ?? ""
@@ -1419,4 +1450,3 @@ private struct MacPlainQuickNoteTextField: UIViewRepresentable {
         }
     }
 }
-#endif
