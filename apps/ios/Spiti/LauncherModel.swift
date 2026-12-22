@@ -47,6 +47,8 @@ enum LauncherTab: Int, CaseIterable, Codable, Identifiable, Hashable, Sendable {
 final class LauncherPinStore {
     private let defaults: UserDefaults
     private let storageKey: String
+    private var cachedData: Data?
+    private var cachedTargets: [CommandTarget] = []
 
     init(namespace: String, defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -54,11 +56,14 @@ final class LauncherPinStore {
     }
 
     func pinnedTargets() -> [CommandTarget] {
-        guard let data = defaults.data(forKey: storageKey),
-              let decoded = try? JSONDecoder().decode([CommandTarget].self, from: data) else {
-            return []
+        let data = defaults.data(forKey: storageKey)
+        if data != cachedData {
+            cachedData = data
+            cachedTargets = data.flatMap {
+                try? JSONDecoder().decode([CommandTarget].self, from: $0)
+            } ?? []
         }
-        return decoded
+        return cachedTargets
     }
 
     func pinnedTargetSet() -> Set<CommandTarget> {
@@ -86,6 +91,8 @@ final class LauncherPinStore {
     private func save(_ targets: [CommandTarget]) {
         guard let data = try? JSONEncoder().encode(targets) else { return }
         defaults.set(data, forKey: storageKey)
+        cachedData = data
+        cachedTargets = targets
     }
 }
 
@@ -110,6 +117,8 @@ final class LauncherHistoryStore {
 
     private let defaults: UserDefaults
     private let storageKey: String
+    private var cachedData: Data?
+    private var cachedEntries: [CommandTarget: LauncherHistoryEntry] = [:]
 
     init(namespace: String, defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -117,16 +126,15 @@ final class LauncherHistoryStore {
     }
 
     func allEntries() -> [CommandTarget: LauncherHistoryEntry] {
-        guard let data = defaults.data(forKey: storageKey),
-              let decoded = try? JSONDecoder().decode([LauncherHistoryEntry].self, from: data) else {
-            return [:]
+        let data = defaults.data(forKey: storageKey)
+        if data != cachedData {
+            cachedData = data
+            let decoded = data.flatMap {
+                try? JSONDecoder().decode([LauncherHistoryEntry].self, from: $0)
+            } ?? []
+            cachedEntries = Dictionary(decoded.map { ($0.target, $0) }, uniquingKeysWith: { _, latest in latest })
         }
-        var map: [CommandTarget: LauncherHistoryEntry] = [:]
-        map.reserveCapacity(decoded.count)
-        for entry in decoded {
-            map[entry.target] = entry
-        }
-        return map
+        return cachedEntries
     }
 
     func recordUse(target: CommandTarget, at date: Date = Date()) {
@@ -143,6 +151,8 @@ final class LauncherHistoryStore {
         let capped = Array(sorted.prefix(Self.maxEntries))
         guard let data = try? JSONEncoder().encode(capped) else { return }
         defaults.set(data, forKey: storageKey)
+        cachedData = data
+        cachedEntries = Dictionary(uniqueKeysWithValues: capped.map { ($0.target, $0) })
     }
 }
 
