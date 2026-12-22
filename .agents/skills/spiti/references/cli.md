@@ -30,21 +30,29 @@ Set `revision` to the `sha256` returned by `prop list`. On conflict, read the cu
 
 ## Apply a batch
 
-Save a JSON object keyed by logical path as `patches.json`. This example creates two notes at unused paths.
+Save a JSON object keyed by logical path as `patches.json`. To create a note
+and link to it from an existing checklist, first read the parent with
+`spiti read /notes/packing --json -g "$group"` and use the returned section ID.
+This example assumes the section ID is `checklist` and the child path is unused.
 
 ```json
 {
-  "/notes/first": {"content": "# First\n"},
-  "/notes/second": {"content": "# Second\n"}
+  "/notes/packing/route": {
+    "content": "# Check the route\n",
+    "add_to": ["/notes/packing/checklist"]
+  }
 }
 ```
 
 ```sh
 spiti apply patches.json --dry-run -g "$group"
 spiti apply patches.json -g "$group"
+spiti read /notes/packing --json -g "$group"
 ```
 
-Inspect the preview and each path's receipt. `apply` also accepts stdin. A blocked patch aborts the batch.
+Inspect the preview and each path's receipt. If the result is unclear, reread
+the child and the parent checklist before submitting another patch. `apply`
+also accepts stdin. A blocked patch aborts the batch.
 
 ## Move or archive a note
 
