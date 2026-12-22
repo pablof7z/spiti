@@ -73,13 +73,6 @@ def install_fake_cargo(bin_dir: pathlib.Path) -> pathlib.Path:
         """#!/usr/bin/env python3
 import os, pathlib, signal, subprocess, sys
 
-if "FAKE_TEST_EXIT" in os.environ:
-    assert sys.argv[1] == "test"
-    deps = pathlib.Path(os.environ["CARGO_TARGET_DIR"]) / "debug" / "deps"
-    deps.mkdir(parents=True, exist_ok=True)
-    (deps / "libnotes_peer-artifact.rlib").write_bytes(b"fixture")
-    raise SystemExit(int(os.environ["FAKE_TEST_EXIT"]))
-
 compiler = r'''import os, pathlib, signal, time
 ready = pathlib.Path(os.environ["FAKE_COMPILER_READY"])
 draining = pathlib.Path(os.environ["FAKE_COMPILER_DRAINING"])
@@ -180,10 +173,7 @@ class NotesPeerStandaloneTests(unittest.TestCase):
             os.close(fd)
 
     def test_signals_retain_build_slot_and_cargo_lock_until_compiler_group_exits(self) -> None:
-        for mode, argv in (
-            ("test", ["--test"]),
-            ("xcframework", [str(self.root / "output")]),
-        ):
+        for mode, argv in (("xcframework", [str(self.root / "output")]),):
             for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
                 with self.subTest(mode=mode, signal=signal.Signals(signum).name):
                     ready = self.root / f"{mode}-{signum}-ready"
@@ -220,38 +210,18 @@ class NotesPeerStandaloneTests(unittest.TestCase):
                             process.kill()
                             process.wait(timeout=5)
 
-    def test_warm_test_admission_requires_matching_successful_cargo_arguments(self) -> None:
-        deps = self.target / "debug" / "deps"
-        deps.mkdir(parents=True)
-        (deps / "libnotes_peer-artifact.rlib").write_bytes(b"legacy artifact")
-        headroom = {"SPITI_NOTES_PEER_TEST_FREE_BYTES": str(50 * GIB)}
-
-        def probe(*args: str) -> subprocess.CompletedProcess[str]:
-            return self.run_wrapper("--dry-run", "--test", *args, env=self.env(**headroom))
-
-        def assert_cold(*args: str) -> None:
-            result = probe(*args)
-            self.assertEqual(result.returncode, 2, result.stderr)
-            self.assertIn("refusing cold notes-peer Cargo test", result.stderr)
-
-        assert_cold()
-        feature_args = ("--no-default-features", "-Fbindgen")
-        success = self.run_wrapper("--test", *feature_args, env=self.env(FAKE_TEST_EXIT="0"))
-        self.assertEqual(success.returncode, 0, success.stderr)
-        warm = probe(*feature_args, "--", "--nocapture")
+    def test_warm_xcframework_admission_needs_all_slices(self) -> None:
+        env = self.env(SPITI_NOTES_PEER_TEST_FREE_BYTES=str(40 * GIB))
+        cold = self.run_wrapper("--dry-run", env=env)
+        self.assertEqual(cold.returncode, 2, cold.stderr)
+        self.assertIn("refusing cold standalone", cold.stderr)
+        for relative in STANDALONE_MODULE.REQUIRED_WARM_XCFRAMEWORK_ARTIFACTS:
+            artifact = self.target / relative
+            artifact.parent.mkdir(parents=True, exist_ok=True)
+            artifact.write_bytes(b"fixture")
+        warm = self.run_wrapper("--dry-run", env=env)
         self.assertEqual(warm.returncode, 0, warm.stderr)
-        for args in ((), ("--no-default-features",), ("--all-features",), ("--features=bindgen",)):
-            with self.subTest(args=args):
-                assert_cold(*args)
-
-        artifact = deps / "libnotes_peer-artifact.rlib"
-        artifact.write_bytes(b"")
-        (deps / "libunrelated_crate-deadbeef.rlib").write_bytes(b"unrelated")
-        assert_cold(*feature_args)
-        failure = self.run_wrapper("--test", env=self.env(FAKE_TEST_EXIT="1"))
-        self.assertEqual(failure.returncode, 1, failure.stderr)
-        assert_cold()
-        assert_cold(*feature_args)
+        self.assertIn("aarch64-apple-ios-macabi", warm.stdout)
 
     def test_cpu_brand_environment_cannot_bypass_m3_detection(self) -> None:
         env = self.env(SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M1 Max")
@@ -260,7 +230,7 @@ class NotesPeerStandaloneTests(unittest.TestCase):
             mock.patch.object(STANDALONE_MODULE, "is_m3_host", return_value=True) as detect,
             mock.patch.object(STANDALONE_MODULE, "enter_build_slot", return_value=73) as enter,
         ):
-            returncode = STANDALONE_MODULE.main(["--dry-run", "--test"])
+            returncode = STANDALONE_MODULE.main(["--dry-run"])
 
         self.assertEqual(returncode, 73)
         detect.assert_called_once_with(None)
@@ -271,27 +241,26 @@ class NotesPeerStandaloneTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             result.stdout.strip(),
-            "DRY-RUN: cargo test --locked -p notes-peer specific_test",
+            f"DRY-RUN: {REPO_ROOT}/tools/bazelw test //crates/notes-peer/... specific_test",
         )
 
-        dry_run, test_mode, _out_dir, test_args = STANDALONE_MODULE.parse_cli(
+        dry_run, out_dir, test_args = STANDALONE_MODULE.parse_cli(
             ["--test", "--", "--dry-run"]
         )
         self.assertFalse(dry_run)
-        self.assertTrue(test_mode)
+        self.assertIsNone(out_dir)
         self.assertEqual(test_args, ["--", "--dry-run"])
 
     def test_relative_xcframework_output_is_resolved_beneath_repository_root(self) -> None:
-        _dry_run, test_mode, out_dir, _test_args = STANDALONE_MODULE.parse_cli(
+        _dry_run, out_dir, _test_args = STANDALONE_MODULE.parse_cli(
             ["relative-output"]
         )
-        self.assertFalse(test_mode)
         self.assertEqual(out_dir, (REPO_ROOT / "relative-output").resolve())
 
     def test_missing_tool_returns_shell_compatible_127_without_traceback(self) -> None:
         missing_bin = self.root / "missing-bin"
         missing_bin.mkdir()
-        result = self.run_wrapper("--test", env=self.env(PATH=str(missing_bin)))
+        result = self.run_wrapper(env=self.env(PATH=str(missing_bin)))
         self.assertEqual(result.returncode, 127)
         self.assertEqual(
             result.stderr.strip(),
@@ -305,7 +274,7 @@ class NotesPeerStandaloneTests(unittest.TestCase):
         lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
         process = subprocess.Popen(
-            self.command("--dry-run", "--test"),
+            self.command("--dry-run"),
             env=self.env(),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -324,7 +293,7 @@ class NotesPeerStandaloneTests(unittest.TestCase):
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
             stdout, stderr = process.communicate(timeout=5)
             self.assertEqual(process.returncode, 0, first_stderr + stderr)
-            self.assertIn("DRY-RUN: cargo test --locked -p notes-peer", stdout)
+            self.assertIn("DRY-RUN: cargo rustc --locked -p notes-peer", stdout)
         finally:
             try:
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)

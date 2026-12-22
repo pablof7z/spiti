@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Canonical M3-admitted entry point for standalone `notes-peer` builds and Cargo tests.
+"""Canonical M3-admitted entry point for standalone `notes-peer` XCFramework builds and Bazel tests.
 
 Usage:
   notes-peer-standalone.py [--dry-run] [out_dir]
-  notes-peer-standalone.py [--dry-run] --test [cargo test args...]
+  notes-peer-standalone.py [--dry-run] --test [Bazel test args...]
 
 Enforces M3 host build-slot admission (`tools/build_slot.py`), target-dir `flock`,
 and 40 GiB warm / 60 GiB cold disk headroom before Cargo starts.
@@ -12,8 +12,6 @@ and 40 GiB warm / 60 GiB cold disk headroom before Cargo starts.
 from __future__ import annotations
 
 import fcntl
-import hashlib
-import json
 import math
 import os
 import pathlib
@@ -36,9 +34,6 @@ REQUIRED_WARM_XCFRAMEWORK_ARTIFACTS = (
     "aarch64-apple-ios-sim/release/libnotes_peer.a",
     "aarch64-apple-ios-macabi/release/libnotes_peer.a",
 )
-WARM_TEST_ARTIFACT_BASENAME = "libnotes_peer"
-WARM_TEST_ARTIFACT_SUFFIXES = (".rlib", ".rmeta", ".dylib", ".a")
-TEST_CACHE_RECEIPT = ".notes-peer-test-cache.json"
 FORWARDED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 
 
@@ -46,7 +41,7 @@ def usage() -> str:
     return (
         "Usage:\n"
         "  build-standalone-xcframework.sh [--dry-run] [out_dir]\n"
-        "  build-standalone-xcframework.sh [--dry-run] --test [cargo test args...]\n"
+        "  build-standalone-xcframework.sh [--dry-run] --test [Bazel test args...]\n"
     )
 
 
@@ -106,67 +101,7 @@ def available_free_bytes(path: pathlib.Path) -> int:
     return shutil.disk_usage(existing_ancestor(path)).free
 
 
-def cargo_args_before_separator(test_args: list[str]) -> list[str]:
-    if "--" in test_args:
-        return test_args[: test_args.index("--")]
-    return test_args
-
-
-def test_args_require_cold_floor(test_args: list[str]) -> bool:
-    for tok in cargo_args_before_separator(test_args):
-        if tok in ("--release", "-r", "--profile", "--target"):
-            return True
-        if tok.startswith("--profile=") or tok.startswith("--target="):
-            return True
-    return False
-
-
-def test_args_override_target_dir(test_args: list[str]) -> bool:
-    for tok in cargo_args_before_separator(test_args):
-        if tok == "--target-dir" or tok.startswith("--target-dir="):
-            return True
-    return False
-
-
-def test_cache_identity(test_args: list[str]) -> str:
-    # Preserve Cargo's option parsing, including every spelling of feature flags.
-    # Arguments after -- select tests inside the already-built binary.
-    manifests = ("Cargo.toml", "Cargo.lock", "crates/notes-peer/Cargo.toml")
-    return json.dumps({
-        "root": str(ROOT),
-        "cargo_args": cargo_args_before_separator(test_args),
-        "manifests": [hashlib.sha256((ROOT / path).read_bytes()).hexdigest() for path in manifests],
-    })
-
-
-def is_warm_target(target_dir: pathlib.Path, test_mode: bool, test_args: list[str]) -> bool:
-    if test_mode:
-        if test_args_require_cold_floor(test_args):
-            return False
-        try:
-            if (target_dir / TEST_CACHE_RECEIPT).read_text() != test_cache_identity(test_args):
-                return False
-        except (OSError, UnicodeError):
-            return False
-        deps_dir = target_dir / "debug" / "deps"
-        if not deps_dir.is_dir():
-            return False
-        try:
-            for entry in os.scandir(deps_dir):
-                owned_name = entry.name.startswith(f"{WARM_TEST_ARTIFACT_BASENAME}-") or any(
-                    entry.name == f"{WARM_TEST_ARTIFACT_BASENAME}{suffix}"
-                    for suffix in WARM_TEST_ARTIFACT_SUFFIXES
-                )
-                if (
-                    entry.is_file()
-                    and owned_name
-                    and entry.name.endswith(WARM_TEST_ARTIFACT_SUFFIXES)
-                    and entry.stat().st_size > 0
-                ):
-                    return True
-        except OSError:
-            return False
-        return False
+def is_warm_target(target_dir: pathlib.Path) -> bool:
     for rel in REQUIRED_WARM_XCFRAMEWORK_ARTIFACTS:
         artifact = target_dir / rel
         try:
@@ -241,15 +176,13 @@ def run_supervised(command: list[str], env: dict[str, str]) -> int:
     return 128 - returncode if returncode < 0 else returncode
 
 
-def check_disk_admission(
-    target_dir: pathlib.Path, test_mode: bool, test_args: list[str], m3: bool
-) -> int:
+def check_disk_admission(target_dir: pathlib.Path, m3: bool) -> int:
     if os.environ.get("SPITI_NOTES_PEER_SKIP_DISK_CHECK", "").strip() in ("1", "true", "yes"):
         return 0
     if not m3:
         return 0
     try:
-        warm = is_warm_target(target_dir, test_mode, test_args)
+        warm = is_warm_target(target_dir)
         required_gb = (
             parse_positive_gb("SPITI_NOTES_PEER_MIN_WARM_FREE_GB", M3_MIN_WARM_FREE_GIB)
             if warm
@@ -263,10 +196,9 @@ def check_disk_admission(
 
     if avail_bytes < required_bytes:
         kind = "warm" if warm else "cold"
-        mode = "notes-peer Cargo test" if test_mode else "standalone NotesPeer XCFramework build"
         avail_gb = avail_bytes / (1024 ** 3)
         print(
-            f"notes-peer-standalone: refusing {kind} {mode} on M3: "
+            f"notes-peer-standalone: refusing {kind} standalone NotesPeer XCFramework build on M3: "
             f"{avail_gb:.1f} GiB free < {required_gb:g} GiB required on {existing_ancestor(target_dir)} "
             "(set SPITI_NOTES_PEER_SKIP_DISK_CHECK=1 to override).",
             file=sys.stderr,
@@ -276,7 +208,7 @@ def check_disk_admission(
     return 0
 
 
-def parse_cli(argv: list[str]) -> tuple[bool, bool, pathlib.Path, list[str]]:
+def parse_cli(argv: list[str]) -> tuple[bool, pathlib.Path | None, list[str]]:
     dry_run = False
     i = 0
     while i < len(argv):
@@ -290,20 +222,10 @@ def parse_cli(argv: list[str]) -> tuple[bool, bool, pathlib.Path, list[str]]:
             continue
         if tok == "--test":
             test_args = argv[i + 1 :]
-            if "--" in test_args:
-                separator = test_args.index("--")
-                cargo_args = test_args[:separator]
-                binary_args = test_args[separator:]
-            else:
-                cargo_args = test_args
-                binary_args = []
-            if "--dry-run" in cargo_args:
+            if test_args[:1] == ["--dry-run"]:
                 dry_run = True
-                cargo_args = [arg for arg in cargo_args if arg != "--dry-run"]
-            test_args = [*cargo_args, *binary_args]
-            if test_args_override_target_dir(test_args):
-                raise ValueError("--target-dir is not allowed under --test; use NOTES_PEER_STANDALONE_CARGO_TARGET_DIR")
-            return dry_run, True, ROOT / "build" / "notes-peer-standalone", test_args
+                test_args = test_args[1:]
+            return dry_run, None, test_args
         if tok.startswith("-"):
             raise ValueError(f"unknown option {tok!r}\n{usage()}")
         # Positional out_dir for XCFramework build mode: reject trailing args (including --test).
@@ -312,8 +234,8 @@ def parse_cli(argv: list[str]) -> tuple[bool, bool, pathlib.Path, list[str]]:
         out_dir = pathlib.Path(tok).expanduser()
         if not out_dir.is_absolute():
             out_dir = ROOT / out_dir
-        return dry_run, False, out_dir.resolve(), []
-    return dry_run, False, ROOT / "build" / "notes-peer-standalone", []
+        return dry_run, out_dir.resolve(), []
+    return dry_run, ROOT / "build" / "notes-peer-standalone", []
 
 
 def run_xcframework_build(out_dir: pathlib.Path, env: dict[str, str], dry_run: bool) -> int:
@@ -406,10 +328,17 @@ def main(
     argv: list[str], *, admitted: bool = False, host_is_m3: bool | None = None
 ) -> int:
     try:
-        dry_run, test_mode, out_dir, test_args = parse_cli(argv)
+        dry_run, out_dir, test_args = parse_cli(argv)
     except ValueError as err:
         print(f"notes-peer-standalone: {err}", file=sys.stderr, flush=True)
         return 2
+
+    if out_dir is None:
+        command = [str(ROOT / "tools" / "bazelw"), "test", "//crates/notes-peer/...", *test_args]
+        if dry_run:
+            print("DRY-RUN:", " ".join(command))
+            return 0
+        os.execv(command[0], command)
 
     # Production always detects the physical host. Tests inject this value through
     # the Python entry point so no environment variable can bypass M3 admission.
@@ -418,10 +347,9 @@ def main(
     # Enter M3 host build-slot first (no env bypass) so waiters queue behind holders
     # that may warm the cache or free space, and disk admission runs under the slot.
     if m3 and not admitted:
-        label = "NotesPeer Standalone Test" if test_mode else "NotesPeer Standalone XCFramework"
         return enter_build_slot(
             pathlib.Path(__file__).resolve(),
-            label,
+            "NotesPeer Standalone XCFramework",
             "SPITI_NOTES_PEER_BUILD_SLOT_BIN",
             argv,
         )
@@ -429,7 +357,7 @@ def main(
     target_dir = default_target_dir()
 
     # Check disk headroom BEFORE creating target_dir.parent on disk.
-    rc = check_disk_admission(target_dir, test_mode, test_args, m3)
+    rc = check_disk_admission(target_dir, m3)
     if rc != 0:
         return rc
 
@@ -448,7 +376,7 @@ def main(
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
 
         # Re-check disk headroom & warm/cold status AFTER acquiring flock to prevent TOCTOU.
-        rc = check_disk_admission(target_dir, test_mode, test_args, m3)
+        rc = check_disk_admission(target_dir, m3)
         if rc != 0:
             return rc
 
@@ -462,20 +390,6 @@ def main(
             cpus = os.cpu_count() or 4
             env["CARGO_BUILD_JOBS"] = str(min(8, max(2, cpus - 4)))
 
-        receipt = target_dir / TEST_CACHE_RECEIPT
-        if test_mode:
-            cmd = ["cargo", "test", "--locked", "-p", "notes-peer", *test_args]
-            if dry_run:
-                print("DRY-RUN:", " ".join(cmd))
-                return 0
-            identity = test_cache_identity(test_args)
-            receipt.unlink(missing_ok=True)
-            result = run_supervised(cmd, env)
-            if result == 0:
-                receipt.write_text(identity)
-            return result
-        if not dry_run:
-            receipt.unlink(missing_ok=True)
         return run_xcframework_build(out_dir, env, dry_run)
     finally:
         try:
