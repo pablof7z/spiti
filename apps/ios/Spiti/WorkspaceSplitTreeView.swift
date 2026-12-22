@@ -551,7 +551,7 @@ final class WorkspaceTabCollectionViewCell: UICollectionViewCell {
         if let iconImage = item.iconImage {
             iconView.isHidden = false
             emojiLabel.isHidden = true
-            iconView.contentMode = .scaleAspectFill
+            iconView.contentMode = .scaleAspectFit
             iconView.layer.cornerRadius = 3
             iconView.clipsToBounds = true
             iconView.image = iconImage

@@ -231,12 +231,16 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         observations = [
             webView.observe(\.url, options: [.new]) { [weak self] view, _ in
                 guard let url = view.url else { return }
+                let isLoading = view.isLoading
                 Task { @MainActor [weak self] in
                     guard let self, let valid = WorkspacePath.webURL(from: url.absoluteString) else { return }
                     if self.currentURL != valid {
                         self.currentURL = valid
                         self.title = nil
                         self.onMetadataChange?(valid, nil)
+                        if !isLoading {
+                            self.refreshFavicon(for: valid)
+                        }
                     }
                 }
             },
@@ -445,6 +449,18 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
             let cleaned = webView.title?.trimmingCharacters(in: .whitespacesAndNewlines)
             title = (cleaned?.isEmpty == false) ? cleaned : nil
             onMetadataChange?(valid, title)
+            refreshFavicon(for: valid)
+        }
+    }
+
+    private func refreshFavicon(for pageURL: URL) {
+        guard !WorkspacePath.isBlankBrowserURL(pageURL) else { return }
+        webView.evaluateJavaScript(WebFaviconStore.faviconDiscoveryScriptSource) { [weak self] result, _ in
+            let candidates = WebFaviconStore.parseDiscoveryPayload(result)
+            Task { @MainActor [weak self] in
+                guard let self, self.currentURL == pageURL else { return }
+                WebFaviconStore.shared.refreshFavicon(for: pageURL, discoveredCandidates: candidates)
+            }
         }
     }
 

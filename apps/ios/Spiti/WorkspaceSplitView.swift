@@ -1669,55 +1669,8 @@ struct WorkspaceSplitView: View {
         return nil
     }
 
-    private func macTabIcon(
-        for selection: WorkspaceSidebarSelection
-    ) -> (systemImage: String, emoji: String?, image: UIImage?, cacheKey: String?) {
-        let _ = store.assetRevisionTick
-        switch selection {
-        case .search:
-            return ("magnifyingglass", nil, nil, nil)
-        case .note(let path):
-            if let view = store.view(at: path) {
-                return (view.systemIcon, view.emojiIcon, nil, view.icon)
-            }
-            let rawIcon = store.linkMetadataEntry(forPath: path)?.icon
-            let img = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon)
-            let emoji = (img == nil && rawIcon.map { !$0.isEmpty && WorkspacePath.attachmentKind(for: $0) != .image } == true) ? rawIcon : nil
-            return ("doc.text", emoji, img, rawIcon)
-        case .newDraft:
-            return ("doc.text", nil, nil, nil)
-        case .web:
-            return ("globe", nil, nil, nil)
-        case .pluginPane(let descriptor):
-            return (descriptor.systemImage, nil, nil, nil)
-        case .empty:
-            return ("doc.text", nil, nil, nil)
-        case .whatsNew:
-            return ("sparkles", nil, nil, nil)
-        case .pendingUpdates:
-            return ("arrow.trianglehead.2.clockwise", nil, nil, nil)
-        }
-    }
-
     @ViewBuilder
     private func macDetailContainer(controller: WorkspaceLayoutController) -> some View {
-        let tabs = controller.tabs
-        let tabItems = tabs.enumerated().map { index, tab in
-            let isActive = tab.id == controller.activeTabID
-            let nextIsActive = (index + 1 < tabs.count) && (tabs[index + 1].id == controller.activeTabID)
-            let isLast = index == tabs.count - 1
-            let resolvedIcon = macTabIcon(for: tab.activePane.selection)
-            return WorkspaceTabStripItem(
-                id: tab.id,
-                title: tab.displayTitle(using: store),
-                systemImage: resolvedIcon.systemImage,
-                emojiIcon: resolvedIcon.emoji,
-                iconImage: resolvedIcon.image,
-                iconCacheKey: resolvedIcon.cacheKey,
-                isActive: isActive,
-                showsTrailingSeparator: !isActive && !nextIsActive && !isLast
-            )
-        }
         let activePane = controller.activePane
         let maxBreadcrumbWidth = macMaxBreadcrumbWidth
         let activeLeadingToolbar = macLeadingToolbarView(
@@ -1793,44 +1746,12 @@ struct WorkspaceSplitView: View {
                     }
                     .safeAreaBar(edge: .top, spacing: 0) {
                         if controller.hasMultipleTabs {
-                            VStack(spacing: 0) {
-                                HStack(spacing: 0) {
-                                    WorkspaceTabStripView(
-                                        items: tabItems,
-                                        onSelectTab: { controller.selectTab(id: $0) },
-                                        onCloseTab: { _ = controller.closeTab(id: $0) },
-                                        onCloseOtherTabs: { controller.closeOtherTabs(keeping: $0) },
-                                        onOpenTabInNewWindow: onOpenInNewWindow.map { handler in
-                                            { tabID in
-                                                guard let tab = controller.tabs.first(where: { $0.id == tabID }) else { return }
-                                                let pane = tab.activePane
-                                                handler(pane.selection, false, pane.webTitle)
-                                            }
-                                        }
-                                    )
-                                    .padding(.leading, 6)
-                                    .padding(.vertical, 2)
-
-                                    Divider()
-                                        .frame(height: 16)
-                                        .padding(.horizontal, 4)
-
-                                    Button {
-                                        controller.createTab(opening: store.defaultSelection)
-                                    } label: {
-                                        Image(systemName: "plus")
-                                            .font(.system(size: 12, weight: .medium))
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: 28, height: 28)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .padding(.trailing, 6)
-                                    .help("New Tab (⌘T)")
-                                    .accessibilityLabel("New Tab")
-                                    .accessibilityIdentifier("workspace-new-tab-button")
-                                }
-                                Divider()
-                            }
+                            MacWorkspaceTabStripBar(
+                                controller: controller,
+                                store: store,
+                                faviconStore: WebFaviconStore.shared,
+                                onOpenInNewWindow: onOpenInNewWindow
+                            )
                         }
                     }
                     .modifier(
@@ -2514,6 +2435,108 @@ struct WorkspaceSplitView: View {
 }
 
 #if targetEnvironment(macCatalyst)
+struct MacWorkspaceTabStripBar: View {
+    @ObservedObject var controller: WorkspaceLayoutController
+    @ObservedObject var store: WorkspaceStore
+    let faviconStore: WebFaviconStore
+    let onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)?
+
+    private func resolvedIcon(
+        for selection: WorkspaceSidebarSelection
+    ) -> (systemImage: String, emoji: String?, image: UIImage?, cacheKey: String?) {
+        let _ = store.assetRevisionTick
+        switch selection {
+        case .search:
+            return ("magnifyingglass", nil, nil, nil)
+        case .note(let path):
+            if let view = store.view(at: path) {
+                return (view.systemIcon, view.emojiIcon, nil, view.icon)
+            }
+            let rawIcon = store.linkMetadataEntry(forPath: path)?.icon
+            let img = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon)
+            let emoji = (img == nil && rawIcon.map { !$0.isEmpty && WorkspacePath.attachmentKind(for: $0) != .image } == true) ? rawIcon : nil
+            return ("doc.text", emoji, img, rawIcon)
+        case .newDraft:
+            return ("doc.text", nil, nil, nil)
+        case .web(let urlString):
+            let _ = faviconStore.revision
+            if let url = WorkspacePath.browserPaneURL(from: urlString),
+               !WorkspacePath.isBlankBrowserURL(url),
+               let favicon = faviconStore.favicon(for: url) {
+                return ("globe", nil, favicon.image, favicon.cacheKey)
+            }
+            return ("globe", nil, nil, nil)
+        case .pluginPane(let descriptor):
+            return (descriptor.systemImage, nil, nil, nil)
+        case .empty:
+            return ("doc.text", nil, nil, nil)
+        case .whatsNew:
+            return ("sparkles", nil, nil, nil)
+        case .pendingUpdates:
+            return ("arrow.trianglehead.2.clockwise", nil, nil, nil)
+        }
+    }
+
+    var body: some View {
+        let tabs = controller.tabs
+        let tabItems = tabs.enumerated().map { index, tab in
+            let isActive = tab.id == controller.activeTabID
+            let nextIsActive = (index + 1 < tabs.count) && (tabs[index + 1].id == controller.activeTabID)
+            let isLast = index == tabs.count - 1
+            let icon = resolvedIcon(for: tab.activePane.selection)
+            return WorkspaceTabStripItem(
+                id: tab.id,
+                title: tab.displayTitle(using: store),
+                systemImage: icon.systemImage,
+                emojiIcon: icon.emoji,
+                iconImage: icon.image,
+                iconCacheKey: icon.cacheKey,
+                isActive: isActive,
+                showsTrailingSeparator: !isActive && !nextIsActive && !isLast
+            )
+        }
+
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                WorkspaceTabStripView(
+                    items: tabItems,
+                    onSelectTab: { controller.selectTab(id: $0) },
+                    onCloseTab: { _ = controller.closeTab(id: $0) },
+                    onCloseOtherTabs: { controller.closeOtherTabs(keeping: $0) },
+                    onOpenTabInNewWindow: onOpenInNewWindow.map { handler in
+                        { tabID in
+                            guard let tab = controller.tabs.first(where: { $0.id == tabID }) else { return }
+                            let pane = tab.activePane
+                            handler(pane.selection, false, pane.webTitle)
+                        }
+                    }
+                )
+                .padding(.leading, 6)
+                .padding(.vertical, 2)
+
+                Divider()
+                    .frame(height: 16)
+                    .padding(.horizontal, 4)
+
+                Button {
+                    controller.createTab(opening: store.defaultSelection)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 6)
+                .help("New Tab (⌘T)")
+                .accessibilityLabel("New Tab")
+                .accessibilityIdentifier("workspace-new-tab-button")
+            }
+            Divider()
+        }
+    }
+}
+
 private struct MacWorkspaceDetailObserver<Content: View>: View {
     @ObservedObject var controller: WorkspaceLayoutController
     let content: (WorkspaceLayoutController) -> Content

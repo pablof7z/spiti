@@ -657,6 +657,243 @@ final class WorkspaceWebLinkTests: XCTestCase {
     }
     #endif
 
+    // MARK: - Webpage Tab Favicon Store & Rendering Tests
+
+    func testFaviconOriginKeyAndCandidateRanking() {
+        XCTAssertEqual(
+            WebFaviconStore.originKey(for: URL(string: "HTTPS://GitHub.com:443/pablof7z/spiti")!),
+            "https://github.com"
+        )
+        XCTAssertEqual(
+            WebFaviconStore.originKey(for: URL(string: "http://localhost:3000/dashboard")!),
+            "http://localhost:3000"
+        )
+        XCTAssertNil(WebFaviconStore.originKey(for: URL(string: WorkspacePath.blankBrowserURLString)!))
+
+        let pageURL = URL(string: "https://example.com/docs/intro")!
+        let candidates: [WebFaviconCandidate] = [
+            WebFaviconCandidate(
+                url: URL(string: "https://example.com/icon.svg")!,
+                rel: "icon",
+                mimeType: "image/svg+xml",
+                sizes: "any"
+            ),
+            WebFaviconCandidate(
+                url: URL(string: "https://example.com/apple-touch-icon.png")!,
+                rel: "apple-touch-icon",
+                mimeType: "image/png",
+                sizes: "180x180"
+            ),
+            WebFaviconCandidate(
+                url: URL(string: "https://example.com/favicon-32.png")!,
+                rel: "icon",
+                mimeType: "image/png",
+                sizes: "32x32"
+            ),
+            WebFaviconCandidate(
+                url: URL(string: "https://example.com/favicon-16.ico")!,
+                rel: "shortcut icon",
+                mimeType: "image/x-icon",
+                sizes: "16x16"
+            ),
+        ]
+
+        let ranked = WebFaviconStore.rankedCandidateURLs(pageURL: pageURL, discovered: candidates)
+        XCTAssertEqual(
+            ranked.map(\.absoluteString),
+            [
+                "https://example.com/favicon-32.png",
+                "https://example.com/favicon-16.ico",
+                "https://example.com/apple-touch-icon.png",
+                "https://example.com/favicon.ico",
+            ]
+        )
+    }
+
+    func testFaviconStoreLoadsFallbackOverridesPerPageAndPersistsToDisk() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-favicon-test-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let defaultPNG = makeSolidPNGData(color: .systemBlue, size: CGSize(width: 32, height: 32))
+        let docsPNG = makeSolidPNGData(color: .systemGreen, size: CGSize(width: 128, height: 128))
+        let requestedURLs = LockedURLArray()
+
+        let store = WebFaviconStore(
+            fetcher: { url in
+                requestedURLs.append(url)
+                if url.absoluteString == "https://example.com/favicon.ico" {
+                    return defaultPNG
+                }
+                if url.absoluteString == "https://example.com/docs-icon.png" {
+                    return docsPNG
+                }
+                return nil
+            },
+            diskCacheDirectory: tempDir
+        )
+
+        let homeURL = URL(string: "https://example.com/")!
+        let docsURL = URL(string: "https://example.com/docs")!
+
+        // Blank browser tab never resolves or fetches a favicon.
+        XCTAssertNil(store.favicon(for: URL(string: WorkspacePath.blankBrowserURLString)!))
+
+        // Initial lookup misses and kicks off background fallback load.
+        XCTAssertNil(store.favicon(for: homeURL))
+        try await waitUntil { store.favicon(for: homeURL) != nil }
+        let initialFavicon = try XCTUnwrap(store.favicon(for: homeURL))
+        XCTAssertTrue(initialFavicon.cacheKey.contains("https://example.com/favicon.ico"))
+        XCTAssertEqual(store.revision, 1)
+
+        // Discovered page-specific <link rel="icon"> overrides the icon for /docs and downscales to <= 64px.
+        store.refreshFavicon(
+            for: docsURL,
+            discoveredCandidates: [
+                WebFaviconCandidate(
+                    url: URL(string: "https://example.com/docs-icon.png")!,
+                    rel: "icon",
+                    mimeType: "image/png",
+                    sizes: "128x128"
+                )
+            ]
+        )
+        try await waitUntil {
+            store.favicon(for: docsURL)?.cacheKey.contains("docs-icon.png") == true
+        }
+        let docsFavicon = try XCTUnwrap(store.favicon(for: docsURL))
+        let cg = try XCTUnwrap(docsFavicon.image.cgImage)
+        XCTAssertLessThanOrEqual(max(cg.width, cg.height), 64)
+
+        // Wait briefly for detached disk write, then verify a fresh store loads from disk without network.
+        try await Task.sleep(for: .milliseconds(150))
+        let networkCallsForColdStore = LockedURLArray()
+        let coldStore = WebFaviconStore(
+            fetcher: { url in
+                networkCallsForColdStore.append(url)
+                return nil
+            },
+            diskCacheDirectory: tempDir
+        )
+        XCTAssertNil(coldStore.favicon(for: homeURL))
+        try await waitUntil { coldStore.favicon(for: homeURL) != nil }
+        XCTAssertEqual(networkCallsForColdStore.snapshot(), [])
+    }
+
+    func testFaviconDataURLDecodingSkipsSVGAndDecodesPNG() throws {
+        let pngData = makeSolidPNGData(color: .systemRed, size: CGSize(width: 24, height: 24))
+        let pngURL = try XCTUnwrap(URL(string: "data:image/png;base64,\(pngData.base64EncodedString())"))
+        let decoded = try XCTUnwrap(WebFaviconStore.decodeDataURL(pngURL))
+        XCTAssertNotNil(WebFaviconStore.decodeFaviconImage(from: decoded))
+
+        let svgURL = try XCTUnwrap(URL(string: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>"))
+        XCTAssertNil(WebFaviconStore.decodeDataURL(svgURL))
+    }
+
+    func testWorkspaceTabCellDisplaysFaviconImageWhenProvided() throws {
+        let pngData = makeSolidPNGData(color: .systemOrange, size: CGSize(width: 32, height: 32))
+        let faviconImage = try XCTUnwrap(WebFaviconStore.decodeFaviconImage(from: pngData))
+
+        let items = [
+            WorkspaceTabStripItem(
+                id: UUID(),
+                title: "Example",
+                systemImage: "globe",
+                iconImage: faviconImage,
+                iconCacheKey: "favicon:https://example.com:https://example.com/favicon.ico",
+                isActive: true
+            ),
+            WorkspaceTabStripItem(
+                id: UUID(),
+                title: "Blank",
+                systemImage: "globe",
+                iconImage: nil,
+                iconCacheKey: nil,
+                isActive: false
+            ),
+        ]
+
+        let view = WorkspaceTabStripView(
+            items: items,
+            onSelectTab: { _ in },
+            onCloseTab: { _ in },
+            onCloseOtherTabs: { _ in }
+        )
+        let host = mountInLiveWindow(view)
+        let cells = descendants(of: host.view, matching: WorkspaceTabCollectionViewCell.self)
+        XCTAssertEqual(cells.count, 2)
+
+        let faviconCell = try XCTUnwrap(cells.first { $0.accessibilityLabel == "Example" })
+        let iconViews = descendants(of: faviconCell, matching: UIImageView.self)
+        XCTAssertTrue(iconViews.contains { $0.image === faviconImage && !$0.isHidden })
+    }
+
+    #if targetEnvironment(macCatalyst)
+    func testMacWorkspaceTabStripBarUpdatesWebTabCellWhenFaviconLoadsAsync() async throws {
+        let pngData = makeSolidPNGData(color: .systemPurple, size: CGSize(width: 32, height: 32))
+        let faviconStore = WebFaviconStore(
+            fetcher: { url in
+                try? await Task.sleep(for: .milliseconds(50))
+                return url.absoluteString == "https://example.com/favicon.ico" ? pngData : nil
+            },
+            diskCacheDirectory: nil
+        )
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-tab-bar-test-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        let store = try WorkspaceStore(rootDirectory: tempDir)
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "README.md"))
+        controller.createTab(opening: .web(url: "https://example.com"))
+
+        let bar = MacWorkspaceTabStripBar(
+            controller: controller,
+            store: store,
+            faviconStore: faviconStore,
+            onOpenInNewWindow: nil
+        )
+        let host = mountInLiveWindow(bar.frame(width: 600, height: 40))
+
+        try await waitUntil {
+            guard let expected = faviconStore.favicon(for: URL(string: "https://example.com")!)?.image else {
+                return false
+            }
+            host.view.layoutIfNeeded()
+            let cells = self.descendants(of: host.view, matching: WorkspaceTabCollectionViewCell.self)
+            return cells.contains { cell in
+                self.descendants(of: cell, matching: UIImageView.self).contains { $0.image === expected && !$0.isHidden }
+            }
+        }
+    }
+    #endif
+
+    private func makeSolidPNGData(color: UIColor, size: CGSize) -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        return renderer.pngData { ctx in
+            color.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+        }
+    }
+
+    private func waitUntil(
+        timeout: Duration = .seconds(2),
+        condition: @escaping @MainActor () -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !condition() {
+            if ContinuousClock.now >= deadline {
+                XCTFail("Timed out waiting for condition")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     // MARK: - Live Window Helpers
 
     private func mountInLiveWindow<V: View>(_ view: V) -> UIHostingController<V> {
@@ -689,5 +926,22 @@ final class WorkspaceWebLinkTests: XCTestCase {
     private func hasDescendant(in root: UIView, predicate: (UIView) -> Bool) -> Bool {
         if predicate(root) { return true }
         return root.subviews.contains { hasDescendant(in: $0, predicate: predicate) }
+    }
+}
+
+private final class LockedURLArray: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [URL] = []
+
+    func append(_ url: URL) {
+        lock.lock()
+        values.append(url)
+        lock.unlock()
+    }
+
+    func snapshot() -> [URL] {
+        lock.lock()
+        defer { lock.unlock() }
+        return values
     }
 }
