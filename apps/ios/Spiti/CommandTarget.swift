@@ -311,6 +311,27 @@ struct LauncherPresetSpec: Codable, Equatable, Hashable, Sendable {
         self.query = query
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case tab, pathScope, query
+    }
+
+    private enum PreviousCodingKeys: String, CodingKey {
+        case scopePath
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        tab = try values.decode(LauncherTab.self, forKey: .tab)
+        query = try values.decode(String.self, forKey: .query)
+        pathScope = try values.decodeIfPresent(LauncherPathScope.self, forKey: .pathScope)
+        if !values.contains(.pathScope) {
+            let previous = try decoder.container(keyedBy: PreviousCodingKeys.self)
+            if let path = try previous.decodeIfPresent(CanonicalLogicalPath.self, forKey: .scopePath) {
+                pathScope = LauncherPathScope(path: path, mode: .subtree)
+            }
+        }
+    }
+
     /// Human-readable summary shared by Launcher rows, Settings rows, and catalog metadata.
     var summarySubtitle: String {
         var parts: [String] = [tab.title]
