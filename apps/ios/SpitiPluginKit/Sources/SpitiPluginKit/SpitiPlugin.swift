@@ -1520,13 +1520,6 @@ public struct PluginURLPane: Equatable, Sendable {
         self.actionTitle = actionTitle
         self.disposition = disposition
     }
-
-    public func hasSameTarget(as other: Self) -> Bool {
-        descriptor.pluginID == other.descriptor.pluginID
-            && descriptor.paneKind == other.descriptor.paneKind
-            && descriptor.payloadJSON == other.descriptor.payloadJSON
-            && disposition == other.disposition
-    }
 }
 
 public enum PluginURLResolution: Equatable, Sendable {
