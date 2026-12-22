@@ -1972,7 +1972,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             switch SmartURLPaste.decidePaste(in: NoteMarkdown(projection.source), selection: sourceSelection, pastedText: text) {
             case .passthrough:
                 return false
-            case .wrapSelection(let edit):
+            case .wrapSelection(let edit), .insertLink(let edit):
                 applyMarkdownEdit(edit)
             case .insertBareURL(let edit, let range, let url):
                 applyMarkdownEdit(edit)

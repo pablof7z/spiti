@@ -488,6 +488,7 @@ enum SmartURLPaste {
     enum PasteDecision: Equatable {
         case wrapSelection(MarkdownEdit)
         case insertBareURL(edit: MarkdownEdit, urlRange: NSRange, url: URL)
+        case insertLink(MarkdownEdit)
         case passthrough
     }
 
@@ -520,6 +521,22 @@ enum SmartURLPaste {
             return nil
         }
         return url
+    }
+
+    static func normalizedHierarchicalURI(from raw: String) -> URL? {
+        if let http = normalizedHTTPURL(from: raw) {
+            return http
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let range = trimmed.range(of: "://"),
+              WorkspacePath.isExternalURL(trimmed) else {
+            return nil
+        }
+        let remainder = trimmed[range.upperBound...]
+        guard !remainder.isEmpty, remainder != "/" else { return nil }
+        return URL(string: trimmed)
     }
 
     static func isPublicFetchableURL(_ url: URL) -> Bool {
@@ -613,7 +630,7 @@ enum SmartURLPaste {
 
     static func decidePaste(in document: NoteMarkdown, selection: NSRange, pastedText: String) -> PasteDecision {
         guard document.contains(selection) else { return .passthrough }
-        guard let url = normalizedHTTPURL(from: pastedText) else { return .passthrough }
+        guard let url = normalizedHierarchicalURI(from: pastedText) else { return .passthrough }
         guard !document.isProtectedForSmartURLPaste(selection) else { return .passthrough }
 
         let urlString = url.absoluteString
@@ -628,7 +645,7 @@ enum SmartURLPaste {
             let core = String(withoutLeading.dropLast(trailingWS.count))
 
             guard !core.isEmpty else { return .passthrough }
-            guard normalizedHTTPURL(from: core) == nil else { return .passthrough }
+            guard normalizedHierarchicalURI(from: core) == nil else { return .passthrough }
 
             let link = formatMarkdownLink(label: core, url: urlString)
             let replacement = leadingWS + link + trailingWS
@@ -641,14 +658,27 @@ enum SmartURLPaste {
             return .wrapSelection(edit)
         }
 
-        let insertedLength = (urlString as NSString).length
-        let urlRange = NSRange(location: selection.location, length: insertedLength)
+        if normalizedHTTPURL(from: urlString) != nil {
+            let insertedLength = (urlString as NSString).length
+            let urlRange = NSRange(location: selection.location, length: insertedLength)
+            let edit = MarkdownEdit(
+                range: selection,
+                replacement: urlString,
+                selection: NSRange(location: selection.location + insertedLength, length: 0)
+            )
+            return .insertBareURL(edit: edit, urlRange: urlRange, url: url)
+        }
+
+        let linked = (!urlString.contains("[") && !urlString.contains("]"))
+            ? "[[\(urlString)]]"
+            : "<\(urlString)>"
+        let insertedLength = (linked as NSString).length
         let edit = MarkdownEdit(
             range: selection,
-            replacement: urlString,
+            replacement: linked,
             selection: NSRange(location: selection.location + insertedLength, length: 0)
         )
-        return .insertBareURL(edit: edit, urlRange: urlRange, url: url)
+        return .insertLink(edit)
     }
 
     static func extractHTMLTitle(from html: String) -> String? {

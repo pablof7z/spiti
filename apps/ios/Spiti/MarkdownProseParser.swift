@@ -1887,8 +1887,9 @@ enum MarkdownProseStyler {
                 if let range, range.length > 0 {
                     excludedForHashtags.append(range)
                     if let target = link.destination {
-                        let label = MarkdownProseParser.restoreWikilinksPlain(in: link.plainText, linksByToken: prepared.linksByToken)
-                        registerLink(range, label: label, target: target)
+                        let rawLabel = MarkdownProseParser.restoreWikilinksPlain(in: link.plainText, linksByToken: prepared.linksByToken)
+                        let effectiveLabel = (rawLabel == target) ? "" : rawLabel
+                        registerLink(range, label: effectiveLabel, target: target)
                     }
                 }
                 return
