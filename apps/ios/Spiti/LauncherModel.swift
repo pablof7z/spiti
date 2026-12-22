@@ -724,6 +724,18 @@ struct LauncherURLAction: Equatable {
         return operations.map { LauncherURLAction(target: target, operation: $0) }
     }
 
+    func matchesSelection(_ other: LauncherURLAction) -> Bool {
+        guard operation == other.operation, target.url == other.target.url else { return false }
+        if case .plugin(let pane) = target.destination,
+           case .plugin(let otherPane) = other.target.destination {
+            return pane.descriptor.pluginID == otherPane.descriptor.pluginID
+                && pane.descriptor.paneKind == otherPane.descriptor.paneKind
+                && pane.descriptor.payloadJSON == otherPane.descriptor.payloadJSON
+                && pane.disposition == otherPane.disposition
+        }
+        return target.destination == other.target.destination
+    }
+
     var title: String {
         switch operation {
         case .openExternally: return String(localized: "Open Externally")

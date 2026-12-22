@@ -1791,7 +1791,7 @@ struct LauncherView: View {
         let submittedPresentation = presentation
         let input = LauncherRanker.resolveInput(submittedPresentation.spec.query, resolveURL: resolveURL)
         guard let target = input.urlTarget,
-              LauncherURLAction.available(for: target).contains(action) else {
+              let currentAction = LauncherURLAction.available(for: target).first(where: action.matchesSelection) else {
             refreshTabs(resetSelection: true)
             return
         }
@@ -1806,7 +1806,7 @@ struct LauncherView: View {
         let requestID = UUID()
         pendingURLOpen = requestID
         urlFeedback = nil
-        onOpenURLAction(action, disposition) { opened in
+        onOpenURLAction(currentAction, disposition) { opened in
             guard pendingURLOpen == requestID else { return }
             pendingURLOpen = nil
             guard presentation == submittedPresentation else { return }

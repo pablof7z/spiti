@@ -1299,7 +1299,7 @@ final class LauncherTests: XCTestCase {
         XCTAssertFalse(workoutItems.contains(where: { $0.urlAction != nil }))
     }
 
-    func testOmniboxProjectsPluginAndSystemActionsAndSuppressesInvalidURLs() {
+    func testOmniboxProjectsPluginAndSystemActionsAndSuppressesInvalidURLs() throws {
         let externalItems = LauncherRanker.rank(tab: .recent, input: LauncherRanker.resolveInput("tel:5551234"), entries: [])
         XCTAssertEqual(externalItems.compactMap { $0.urlAction?.operation }, [.open, .copy])
         XCTAssertEqual(externalItems.first?.urlAction?.target.destination, .system)
@@ -1316,6 +1316,19 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(pluginItems.compactMap { $0.urlAction?.operation }, [.open, .openExternally, .copy])
         XCTAssertEqual(pluginItems.first?.urlAction?.target.destination, .plugin(pane))
         XCTAssertEqual(pluginItems.first?.displayTitle, "Open Item Tab")
+
+        let updatedPane = PluginURLPane(
+            descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "item", payloadJSON: "{}", title: "Resolved title", systemImage: "link"),
+            actionTitle: pane.actionTitle,
+            disposition: pane.disposition
+        )
+        let updated = LauncherRanker.resolveInput("test://update") { address, inferred in
+            WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .pane(updatedPane) }
+        }
+        let updatedTarget = try XCTUnwrap(updated.urlTarget)
+        let initialAction = try XCTUnwrap(pluginItems.first?.urlAction)
+        let updatedAction = try XCTUnwrap(LauncherURLAction.available(for: updatedTarget).first)
+        XCTAssertTrue(initialAction.matchesSelection(updatedAction))
 
         let claimed = LauncherRanker.resolveInput("test:8080") { address, inferred in
             WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .invalid }
