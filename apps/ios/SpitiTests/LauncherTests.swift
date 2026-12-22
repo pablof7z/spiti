@@ -1318,7 +1318,7 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(pluginItems.first?.displayTitle, "Open Item Tab")
 
         let updatedPane = PluginURLPane(
-            descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "item", payloadJSON: "{}", title: "Resolved title", systemImage: "link"),
+            descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "item", payloadJSON: "{ }", title: "Resolved title", systemImage: "link"),
             actionTitle: pane.actionTitle,
             disposition: pane.disposition
         )

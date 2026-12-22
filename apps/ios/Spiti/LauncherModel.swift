@@ -728,7 +728,7 @@ struct LauncherURLAction: Equatable {
         guard operation == other.operation, target.url == other.target.url else { return false }
         if case .plugin(let pane) = target.destination,
            case .plugin(let otherPane) = other.target.destination {
-            return pane.hasSameTarget(as: otherPane)
+            return pane.descriptor.pluginID == otherPane.descriptor.pluginID
         }
         return target.destination == other.target.destination
     }

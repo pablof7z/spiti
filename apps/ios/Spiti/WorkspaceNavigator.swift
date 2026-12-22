@@ -459,10 +459,12 @@ enum WorkspaceNavigator {
         pluginHost: SpitiPluginHost
     ) -> ResolvedWorkspaceURL? {
         resolveURL(address, inferring: browserAddress) { url in
-            if let scheme = url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
+            let resolution = pluginHost.resolvePluginURL(url)
+            if case .unhandled = resolution,
+               let scheme = url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
                 return .system
             }
-            return pluginHost.resolvePluginURL(url)
+            return resolution
         }
     }
 
