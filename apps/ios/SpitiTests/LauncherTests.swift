@@ -1283,6 +1283,62 @@ final class LauncherTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testOmnibarURLActionRowsMountNativeCollectionViewCells() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try WorkspaceStore(rootDirectory: directory)
+        let presentation = LauncherPresentationState(
+            spec: LauncherPresetSpec(tab: .paths, scopePath: nil, query: "https://example.com/path"),
+            querySelection: .end,
+            selectionToken: UUID(),
+            commandPrompt: nil
+        )
+        let host = UIHostingController(rootView: LauncherView(
+            store: store,
+            pinStore: store.launcherPins,
+            historyStore: store.launcherHistory,
+            activeFolder: nil,
+            presentation: .constant(presentation),
+            onOpenNote: { _, _ in XCTFail("Displaying URL actions must not open a note") },
+            onCreateNote: { _ in XCTFail("Displaying URL actions must not create a note") },
+            onOpenURLAction: { _, _, _ in XCTFail("Displaying URL actions must not open the URL") },
+            globalCommandsProvider: { [] },
+            scopedCommandsProvider: { _ in [] },
+            resolveCommandForTarget: { _ in nil },
+            onRunCommand: { _, _, _ in },
+            onRunPromptCommand: { _, _, _ in },
+            onDismiss: {}
+        ))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 600))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        func collections(in view: UIView) -> [UICollectionView] {
+            if let collection = view as? UICollectionView {
+                return [collection] + view.subviews.flatMap(collections)
+            }
+            return view.subviews.flatMap(collections)
+        }
+
+        let deadline = Date().addingTimeInterval(2)
+        var actionList: UICollectionView?
+        repeat {
+            host.view.layoutIfNeeded()
+            actionList = collections(in: host.view).first { collection in
+                collection.visibleCells.count == 3 &&
+                    (0..<collection.numberOfSections).reduce(0) { $0 + collection.numberOfItems(inSection: $1) } == 3
+            }
+            if actionList == nil {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+        } while actionList == nil && Date() < deadline
+
+        let collection = try XCTUnwrap(actionList, "Open, Open Externally and Copy Link must occupy native list cells.")
+        XCTAssertEqual(collection.indexPathsForVisibleItems.count, 3)
+    }
+
     // MARK: - Layer 1 Primitive Performance Benchmarks
 
     private static var benchmarkBuildLabel: String {

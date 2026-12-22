@@ -4149,13 +4149,22 @@ extension BlockWorkspaceWorkflowTests {
             return input
         }
 
+        let invalid = openOmnibar()
+        invalid.typeText("https://")
+        let feedback = app.staticTexts["launcher-url-feedback"].firstMatch
+        XCTAssertTrue(feedback.waitForExistence(timeout: 5), app.debugDescription)
+        invalid.typeText("\n")
+        XCTAssertEqual(invalid.value as? String, "https://")
+        XCTAssertFalse(app.descendants(matching: .any)["launcher-row-url-open"].exists)
+        capture("Omnibar keeps invalid address editable", in: app)
+        app.buttons["Cancel"].firstMatch.tap()
+
         let unhandled = "spiti-ui-review-\(UUID().uuidString.lowercased())://sample"
         let first = openOmnibar()
         first.typeText(unhandled)
         let open = app.descendants(matching: .any)["launcher-row-url-open"].firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 5))
         first.typeText("\n")
-        let feedback = app.staticTexts["launcher-url-feedback"].firstMatch
         XCTAssertTrue(feedback.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertEqual(first.value as? String, unhandled)
         capture("Omnibar retains a declined URL", in: app)
