@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import NotesPeer
 import os
+import SpitiPluginKit
 import UIKit
 
 enum WorkspaceWriteError: LocalizedError, Equatable {
@@ -2590,6 +2591,54 @@ final class WorkspaceStore: ObservableObject {
             return nil
         }
         return image(forNormalizedAssetPath: assetPath)
+    }
+
+    func pluginNoteIcon(forPath path: String, frontmatterIcon: String? = nil) -> PluginNoteIcon? {
+        switch resolvedNoteIcon(forPath: path, frontmatterIcon: frontmatterIcon) {
+        case .text(let value):
+            return .text(value)
+        case .imageAsset(let assetPath):
+            guard let img = image(forNormalizedAssetPath: assetPath) else { return nil }
+            let cacheKey = "\(WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: assetPath))@\(assetRevisionTick)"
+            return .image(cacheKey: cacheKey, image: img)
+        case nil:
+            return nil
+        }
+    }
+
+    func linkPresentation(for target: String, from sourcePath: String) -> PluginLinkPresentation? {
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if !WorkspacePath.isExternalURL(trimmed) {
+            guard let entry = linkedNoteSummary(trimmed, from: sourcePath) else { return nil }
+            let icon = pluginNoteIcon(forPath: entry.path, frontmatterIcon: entry.icon)
+                ?? entry.documentKind.typeSpecificSystemIcon.map(PluginNoteIcon.systemSymbol)
+            let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
+            let subtitle = descriptions.short ?? descriptions.long
+            return PluginLinkPresentation(title: entry.title, subtitle: subtitle, icon: icon)
+        }
+
+        guard let url = URL(string: trimmed) else { return nil }
+        if url.scheme?.lowercased() == "spiti" {
+            let brandIcon = SpitiBrandIcon.linkIcon
+            if let deepLink = SpitiNoteDeepLink(url: url),
+               deepLink.matches(groupID: groupID, groupName: groupName, matchesLocalWhenUnspecified: true),
+               let entry = linkedNoteSummary(deepLink.path, from: sourcePath) {
+                let noteIcon = pluginNoteIcon(forPath: entry.path, frontmatterIcon: entry.icon)
+                    ?? entry.documentKind.typeSpecificSystemIcon.map(PluginNoteIcon.systemSymbol)
+                let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
+                let subtitle = descriptions.short ?? descriptions.long
+                return PluginLinkPresentation(
+                    title: entry.title,
+                    subtitle: subtitle,
+                    icon: noteIcon ?? brandIcon
+                )
+            }
+            return PluginLinkPresentation(title: nil, subtitle: nil, icon: brandIcon)
+        }
+
+        return pluginHost.linkPresentation(for: url)
     }
 
     func hasNoteIcon(forPath path: String, frontmatterIcon: String? = nil) -> Bool {

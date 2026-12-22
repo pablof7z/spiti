@@ -187,6 +187,13 @@ struct LiveSessionRecord {
     group_ids: Vec<String>,
 }
 
+/// Result of dispatching a rendered Mosaico Action prompt over NIP-29.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchActionPromptResult {
+    pub event_id: String,
+    pub dispatched_new_session: bool,
+}
+
 pub struct MosaicoPathProvider {
     client: Arc<MosaicoNip29Client>,
 }
@@ -198,6 +205,182 @@ impl MosaicoPathProvider {
 
     pub fn update_local_config(&self, config: MosaicoLocalConfig) {
         self.client.update_local_config(config);
+    }
+
+    fn publish_session_mention(
+        &self,
+        relay: Option<&str>,
+        group_id: &str,
+        target: &str,
+        target_pk: PublicKey,
+        message: &str,
+    ) -> Result<String, PluginError> {
+        let mention_prefix = format!("@{target}");
+        let body = if message.contains(&mention_prefix) {
+            message.to_string()
+        } else {
+            format!("{mention_prefix} {message}")
+        };
+        let draft = EventBuilder::new()
+            .kind(KIND_CHAT)
+            .set_content(body)
+            .tag(custom_tag("p", [target_pk.to_hex()]));
+        self.client.publish_group_event(relay, group_id, draft)
+    }
+
+    fn dispatch_to_backend_agent(
+        &self,
+        relay: Option<&str>,
+        backend_pk: PublicKey,
+        target: &str,
+        workspace: &str,
+        route_group_id: &str,
+        channel_group_ids: &[String],
+        message: &str,
+    ) -> Result<(String, String), PluginError> {
+        let nonce = LocalSigner::generate().public_key().to_hex();
+        let backend_hex = backend_pk.to_hex();
+        let mut dispatch_draft = EventBuilder::new()
+            .kind(KIND_CHAT)
+            .set_content(format!("Dispatch @{target} in #{workspace}"))
+            .tag(custom_tag("mosaico-op", [MOSAICO_OP_SESSION_DISPATCH]))
+            .tag(custom_tag("p", [backend_hex.as_str()]))
+            .tag(custom_tag("dispatch", [backend_hex.as_str(), target]))
+            .tag(custom_tag("workspace", [workspace]))
+            .tag(custom_tag("dispatch-nonce", [&nonce[..16]]));
+
+        for ch in channel_group_ids {
+            dispatch_draft = dispatch_draft.tag(custom_tag("channel", [ch.as_str()]));
+        }
+
+        // Step 1: publish `session.dispatch.v1` to spawn the session.
+        let dispatch_event_id =
+            self.client
+                .publish_group_event(relay, route_group_id, dispatch_draft)?;
+
+        // Step 2: wait for the spawned session's `kind:30315` ACK (`["e", dispatch_event_id]`),
+        // then send the actual prompt `p`-tagged to that spawned session.
+        let spawned_pubkey = self.client.wait_dispatch_ack(relay, &dispatch_event_id)?;
+        let prompt_draft = EventBuilder::new()
+            .kind(KIND_CHAT)
+            .set_content(message.to_string())
+            .tag(custom_tag("p", [spawned_pubkey.to_hex()]));
+        let prompt_event_id =
+            self.client
+                .publish_group_event(relay, route_group_id, prompt_draft)?;
+
+        Ok((dispatch_event_id, prompt_event_id))
+    }
+
+    fn find_backend_for_agent<'a>(
+        profiles: &'a HashMap<PublicKey, DecodedProfile>,
+        target: &str,
+        workspace_hint: Option<&str>,
+    ) -> Option<&'a DecodedProfile> {
+        profiles
+            .values()
+            .filter(|p| p.is_backend)
+            .find(|p| {
+                p.agents
+                    .iter()
+                    .any(|(slug, _)| slug.eq_ignore_ascii_case(target))
+                    && workspace_hint.is_none_or(|ws| {
+                        p.workspaces.is_empty()
+                            || p.workspaces.iter().any(|w| w.eq_ignore_ascii_case(ws))
+                    })
+            })
+            .or_else(|| {
+                profiles.values().find(|p| {
+                    p.is_backend
+                        && p.agents
+                            .iter()
+                            .any(|(slug, _)| slug.eq_ignore_ascii_case(target))
+                })
+            })
+    }
+
+    /// Dispatches a rendered Mosaico Action prompt to either a live active session
+    /// or a permanent agent (spawning a new session via `session.dispatch.v1`) over NIP-29.
+    pub fn dispatch_action_prompt(
+        &self,
+        target: &str,
+        message: &str,
+        workspace_hint: Option<&str>,
+        relay_override: Option<&str>,
+    ) -> Result<DispatchActionPromptResult, PluginError> {
+        let opts = MosaicoMountOptions {
+            relay: relay_override.map(ToString::to_string),
+            ..MosaicoMountOptions::default()
+        };
+        let channels = self.load_channels(&opts)?;
+        let profiles = self.load_profiles(&opts).unwrap_or_default();
+        let sessions = self
+            .load_sessions(&opts, &profiles, &channels)
+            .unwrap_or_default();
+
+        // 1. If `target` matches an active session handle on the relay, message it directly.
+        if let Some(session) = sessions
+            .iter()
+            .find(|s| s.dto.handle.eq_ignore_ascii_case(target))
+            && let Some(group_id) = session.group_ids.first()
+        {
+            let event_id = self.publish_session_mention(
+                opts.relay.as_deref(),
+                group_id,
+                target,
+                session.pubkey,
+                message,
+            )?;
+            return Ok(DispatchActionPromptResult {
+                event_id,
+                dispatched_new_session: false,
+            });
+        }
+
+        // 2. Otherwise resolve `target` as a permanent agent advertised by a Mosaico backend.
+        let requested_workspace = workspace_hint
+            .map(|w| strip_hash_prefix(w).trim().to_string())
+            .filter(|w| !w.is_empty());
+
+        let backend =
+            Self::find_backend_for_agent(&profiles, target, requested_workspace.as_deref())
+                .ok_or_else(|| {
+                    PluginError::NotFound(format!(
+                        "No active Mosaico session or permanent agent `{target}` found on relay"
+                    ))
+                })?;
+
+        let workspace = requested_workspace
+            .or_else(|| backend.workspaces.first().cloned())
+            .or_else(|| {
+                channels
+                    .first()
+                    .map(|c| strip_hash_prefix(&c.display_path).to_string())
+            })
+            .ok_or_else(|| {
+                PluginError::InvalidAction(format!(
+                    "Cannot determine workspace for permanent agent `{target}`"
+                ))
+            })?;
+
+        let route_group_id = self
+            .resolve_group_id(&workspace, &channels)
+            .unwrap_or_else(|| strip_hash_prefix(&workspace).to_string());
+
+        let (_, prompt_event_id) = self.dispatch_to_backend_agent(
+            opts.relay.as_deref(),
+            backend.pubkey,
+            target,
+            &workspace,
+            &route_group_id,
+            std::slice::from_ref(&route_group_id),
+            message,
+        )?;
+
+        Ok(DispatchActionPromptResult {
+            event_id: prompt_event_id,
+            dispatched_new_session: true,
+        })
     }
 
     /// Discovers all workspaces and channels currently advertised on the relay
@@ -1379,21 +1562,13 @@ impl PathProvider for MosaicoPathProvider {
                     )));
                 };
 
-                let mention_prefix = format!("@{target}");
-                let body = if message.contains(&mention_prefix) {
-                    message.to_string()
-                } else {
-                    format!("{mention_prefix} {message}")
-                };
-
-                let draft = EventBuilder::new()
-                    .kind(KIND_CHAT)
-                    .set_content(body)
-                    .tag(custom_tag("p", [target_pk.to_hex()]));
-
-                let event_id =
-                    self.client
-                        .publish_group_event(opts.relay.as_deref(), &group_id, draft)?;
+                let event_id = self.publish_session_mention(
+                    opts.relay.as_deref(),
+                    &group_id,
+                    target,
+                    target_pk,
+                    message,
+                )?;
                 let updated = self.read(ctx, rel).ok();
                 Ok(ProviderActionResult {
                     ok: true,
@@ -1426,19 +1601,7 @@ impl PathProvider for MosaicoPathProvider {
                 let channels = self.load_channels(&opts)?;
                 let profiles = self.load_profiles(&opts)?;
 
-                let backend = profiles
-                    .values()
-                    .filter(|p| p.is_backend)
-                    .find(|p| {
-                        p.agents.iter().any(|(slug, _)| slug == target)
-                            && (p.workspaces.is_empty()
-                                || p.workspaces.iter().any(|w| w.eq_ignore_ascii_case(workspace)))
-                    })
-                    .or_else(|| {
-                        profiles
-                            .values()
-                            .find(|p| p.is_backend && p.agents.iter().any(|(slug, _)| slug == target))
-                    })
+                let backend = Self::find_backend_for_agent(&profiles, target, Some(workspace))
                     .ok_or_else(|| {
                         PluginError::NotFound(format!(
                             "No Mosaico backend advertising agent `{target}` for workspace `{workspace}`"
@@ -1465,41 +1628,14 @@ impl PathProvider for MosaicoPathProvider {
                     extra_channels.push(route_group_id.clone());
                 }
 
-                let nonce = LocalSigner::generate().public_key().to_hex();
-                let backend_hex = backend.pubkey.to_hex();
-                let mut dispatch_draft = EventBuilder::new()
-                    .kind(KIND_CHAT)
-                    .set_content(format!("Dispatch @{target} in #{workspace}"))
-                    .tag(custom_tag("mosaico-op", [MOSAICO_OP_SESSION_DISPATCH]))
-                    .tag(custom_tag("p", [backend_hex.as_str()]))
-                    .tag(custom_tag("dispatch", [backend_hex.as_str(), target]))
-                    .tag(custom_tag("workspace", [workspace]))
-                    .tag(custom_tag("dispatch-nonce", [&nonce[..16]]));
-
-                for ch in &extra_channels {
-                    dispatch_draft = dispatch_draft.tag(custom_tag("channel", [ch.as_str()]));
-                }
-
-                // Step 1: publish `session.dispatch.v1` to spawn the session.
-                let dispatch_event_id = self.client.publish_group_event(
+                let (dispatch_event_id, prompt_event_id) = self.dispatch_to_backend_agent(
                     opts.relay.as_deref(),
+                    backend.pubkey,
+                    target,
+                    workspace,
                     &route_group_id,
-                    dispatch_draft,
-                )?;
-
-                // Step 2: wait for the spawned session's `kind:30315` ACK (`["e", dispatch_event_id]`),
-                // then send the actual prompt `p`-tagged to that spawned session.
-                let spawned_pubkey = self
-                    .client
-                    .wait_dispatch_ack(opts.relay.as_deref(), &dispatch_event_id)?;
-                let prompt_draft = EventBuilder::new()
-                    .kind(KIND_CHAT)
-                    .set_content(message.to_string())
-                    .tag(custom_tag("p", [spawned_pubkey.to_hex()]));
-                let prompt_event_id = self.client.publish_group_event(
-                    opts.relay.as_deref(),
-                    &route_group_id,
-                    prompt_draft,
+                    &extra_channels,
+                    message,
                 )?;
 
                 Ok(ProviderActionResult {

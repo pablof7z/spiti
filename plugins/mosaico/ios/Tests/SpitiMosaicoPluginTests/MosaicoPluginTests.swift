@@ -306,8 +306,8 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertNotNil(openChannels)
         XCTAssertEqual(openChannels?.title, "Open Channels")
         XCTAssertEqual(openChannels?.dispositionSupport, .allPaneTargets(default: .currentPane))
-        XCTAssertEqual(openChannels?.perform(nil, nil), .handled)
-        XCTAssertEqual(openChannels?.perform(nil, .splitRight), .handled)
+        openChannels?.perform(PluginCommandInvocation(), nil)
+        openChannels?.perform(PluginCommandInvocation(), .splitRight)
         XCTAssertEqual(ctx.openedPaths, ["/projects/spiti/mosaico/channels", "/projects/spiti/mosaico/channels"])
         XCTAssertEqual(ctx.openedDispositions, [nil, .splitRight])
     }
@@ -321,31 +321,65 @@ final class MosaicoPluginTests: XCTestCase {
         let plugin = MosaicoUIPlugin(processState: .init())
         let mountCmd = plugin.launcherCommands(context: ctx).first { $0.id == "mount-view" }
         XCTAssertNotNil(mountCmd)
-        XCTAssertEqual(mountCmd?.acceptsPathInput, true)
+        XCTAssertEqual(mountCmd?.acceptsPathParameter, true)
 
-        // Invoked without a non-existent path -> prompts launcher with current scope + "mosaico"
-        let promptOutcome = mountCmd?.perform(nil, nil)
-        XCTAssertEqual(
-            promptOutcome,
-            .promptLauncher(
-                PluginLauncherPrompt(
-                    scopePath: "/projects/spiti",
-                    query: "mosaico",
-                    selectQuery: true,
-                    verb: "Mount Mosaico View"
-                )
-            )
-        )
+        // Invoked without a path -> does not present sheet
+        mountCmd?.perform(PluginCommandInvocation(), nil)
         XCTAssertEqual(ctx.presentedSheetCount, 0)
 
-        // Invoked with an already-existing path -> also prompts launcher
-        XCTAssertEqual(mountCmd?.perform("/projects/spiti/mosaico", nil), promptOutcome)
+        // Invoked with an already-existing path -> does not present sheet
+        mountCmd?.perform(PluginCommandInvocation(boundArguments: ["path": "/projects/spiti/mosaico"]), nil)
         XCTAssertEqual(ctx.presentedSheetCount, 0)
 
         // Invoked with a non-existent path -> presents native mount editor sheet
-        XCTAssertEqual(mountCmd?.perform("agents", nil), .handled)
+        mountCmd?.perform(PluginCommandInvocation(boundArguments: ["path": "agents"]), nil)
         XCTAssertEqual(ctx.requestedMountScope, "/projects/spiti")
         XCTAssertEqual(ctx.presentedSheetCount, 1)
+    }
+
+    func testMosaicoActionsSettingsAndEditorMountNativeControls() {
+        let ctx = MockMosaicoHostContext()
+        let settingsView = NavigationStack {
+            MosaicoActionsSettingsView(context: ctx)
+        }
+        let host1 = UIHostingController(rootView: settingsView)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 700))
+        window.rootViewController = host1
+        window.makeKeyAndVisible()
+        host1.view.layoutIfNeeded()
+        XCTAssertTrue(
+            collectSubviews(in: host1.view).contains { $0 is UICollectionView || $0 is UITableView },
+            "MosaicoActionsSettingsView must mount native UICollectionView/UITableView Form"
+        )
+
+        let editorView = NavigationStack {
+            MosaicoActionEditorView(
+                action: MosaicoActionDefinition(
+                    id: "expand",
+                    title: "Expand",
+                    prompt: "Read {path}\n{{#selection}}\n> {selection}\n{{/selection}}"
+                ),
+                existingIDs: [],
+                context: ctx,
+                onSave: { _ in }
+            )
+        }
+        let host2 = UIHostingController(rootView: editorView)
+        window.rootViewController = host2
+        host2.view.layoutIfNeeded()
+        XCTAssertTrue(
+            collectSubviews(in: host2.view).contains { $0 is UICollectionView || $0 is UITableView },
+            "MosaicoActionEditorView must mount native UICollectionView/UITableView Form"
+        )
+        XCTAssertTrue(
+            collectSubviews(in: host2.view).contains { $0 is UITextField },
+            "MosaicoActionEditorView must mount native UITextField"
+        )
+        XCTAssertTrue(
+            collectSubviews(in: host2.view).contains { $0 is UITextView },
+            "MosaicoActionEditorView must mount native UITextView for prompt editor"
+        )
+        window.isHidden = true
     }
 
     func testMosaicoMountEditorViewMountsNativeForm() {

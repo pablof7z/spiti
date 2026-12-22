@@ -585,8 +585,9 @@ struct SegmentedNoteEditor: View {
                                     appearance: appearance,
                                     requestFocusToken: session.proseFocusTokens[blockID] ?? 0,
                                     workspaceRevisionTick: store.linkMetadataTick,
-                                    resolveLinkedEntry: { target in
-                                        store.linkedNoteSummary(target, from: path)
+                                    linkPresentationRevision: store.pluginHost.linkPresentationInvalidator.revision,
+                                    resolveLinkPresentation: { target in
+                                        store.linkPresentation(for: target, from: path)
                                     },
                                     onFocusChanged: { focused in
                                         if focused {
@@ -898,10 +899,11 @@ struct SegmentedNoteEditor: View {
                                     roster: store.roster,
                                     storeID: ObjectIdentifier(store),
                                     workspaceRevisionTick: store.linkMetadataTick,
+                                    linkPresentationRevision: store.pluginHost.linkPresentationInvalidator.revision,
                                     allowsEditing: allowsEditing,
                                     sourcePath: path,
-                                    resolveLinkedEntry: { target in
-                                        store.linkedNoteSummary(target, from: path)
+                                    resolveLinkPresentation: { target in
+                                        store.linkPresentation(for: target, from: path)
                                     },
                                     onOpenLink: { target in
                                         onOpenLinkedTarget(target)

@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -47,6 +48,7 @@ struct SegmentedChecklistSection: View {
 
     var body: some View {
         let linkMetadataTick = store.linkMetadataTick
+        let linkPresentationRevision = store.pluginHost.linkPresentationInvalidator.revision
         VStack(spacing: 4) {
             ForEach(items) { item in
                 let isFocused = focusedItemID == item.id && allowsChecklistEditing
@@ -68,6 +70,7 @@ struct SegmentedChecklistSection: View {
                     resolvedLinkedNote: resolvedLinkedNote,
                     parentPath: parentPath,
                     linkMetadataTick: linkMetadataTick,
+                    linkPresentationRevision: linkPresentationRevision,
                     dueDate: due,
                     assignedReference: assignedReference,
                     roster: store.roster,
@@ -86,7 +89,7 @@ struct SegmentedChecklistSection: View {
                         set: { showing in duePickerItemID = showing ? item.id : nil }
                     ),
                     duePickerDate: $duePickerDate,
-                    resolveLinkedEntry: { store.linkedNoteSummary($0, from: parentPath) },
+                    resolveLinkPresentation: { store.linkPresentation(for: $0, from: parentPath) },
                     onToggle: { onToggle(item.id) },
                     onTitleChange: { onTitleChange(item.id, $0) },
                     onFocus: {
@@ -247,6 +250,7 @@ private struct SegmentedChecklistRow: View {
     let resolvedLinkedNote: WorkspaceEntrySummary?
     let parentPath: String
     let linkMetadataTick: Int
+    let linkPresentationRevision: Int
     let dueDate: Date?
     let assignedReference: String?
     let roster: HouseholdRoster?
@@ -267,7 +271,7 @@ private struct SegmentedChecklistRow: View {
     @Binding var isShowingDuePicker: Bool
     @Binding var duePickerDate: Date
 
-    let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
+    let resolveLinkPresentation: (String) -> PluginLinkPresentation?
     let onToggle: () -> Void
     let onTitleChange: (String) -> Void
     let onFocus: () -> Void
@@ -391,7 +395,8 @@ private struct SegmentedChecklistRow: View {
                     storeID: storeID,
                     sourcePath: parentPath,
                     linkMetadataTick: linkMetadataTick,
-                    resolveLinkedEntry: resolveLinkedEntry,
+                    linkPresentationRevision: linkPresentationRevision,
+                    resolveLinkPresentation: resolveLinkPresentation,
                     onOpenLink: onOpenLink,
                     onTapNonLink: allowsChecklistEditing
                         ? onFocus

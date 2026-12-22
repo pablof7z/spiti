@@ -1,0 +1,514 @@
+//! Synced Mosaico Action definitions and logic-less prompt template engine.
+//!
+//! Pure Rust, zero UI or host-filesystem dependencies. Shared by interactive
+//! omnibar execution, Settings preview/inspection (`query_plugin`), and
+//! headless `spiti daemon` hooks (`invoke_note_action`).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use spiti_plugin_api::PluginError;
+
+/// One user-configured Mosaico Action stored in synced group plugin settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MosaicoAction {
+    pub id: String,
+    pub title: String,
+    pub prompt: String,
+}
+
+/// Synced per-group Mosaico settings (`plugins.settings.mosaico` in `.settings.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MosaicoGroupSettings {
+    #[serde(default)]
+    pub actions: Vec<MosaicoAction>,
+}
+
+/// One `{ask:<question>}` interactive input slot extracted from an action's prompt template.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskPromptSpec {
+    /// Deterministic argument key (`ask_0`, `ask_1`, ...).
+    pub key: String,
+    /// Human-readable question text inside `{ask:...}`.
+    pub question: String,
+}
+
+/// Structured inspection response returned to Swift via `query_plugin("inspect_action", ...)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionInspection {
+    pub action: MosaicoAction,
+    pub ask_prompts: Vec<AskPromptSpec>,
+    pub uses_selection: bool,
+}
+
+/// Context used to render a Mosaico Action prompt template.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ActionRenderContext {
+    pub path: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub selection: Option<String>,
+    #[serde(default)]
+    pub selection_offset: Option<usize>,
+    /// Values for `{ask:...}` slots keyed either by `ask_0` / `ask_1` or by exact question text.
+    #[serde(default)]
+    pub inputs: BTreeMap<String, String>,
+}
+
+/// Parses `MosaicoGroupSettings` from optional synced JSON.
+pub fn parse_group_settings(raw: Option<&str>) -> Result<MosaicoGroupSettings, PluginError> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(MosaicoGroupSettings::default());
+    };
+    serde_json::from_str::<MosaicoGroupSettings>(s).map_err(|e| {
+        PluginError::InvalidConfig(format!("invalid Mosaico group settings JSON: {e}"))
+    })
+}
+
+/// Extracts all `{ask:<question>}` slots in template order.
+pub fn extract_ask_prompts(template: &str) -> Vec<AskPromptSpec> {
+    let mut prompts = Vec::new();
+    let mut rest = template;
+    while let Some(start) = rest.find("{ask:") {
+        let after_prefix = &rest[start + 5..];
+        let Some(rel_end) = after_prefix.find('}') else {
+            break;
+        };
+        let question = after_prefix[..rel_end].trim();
+        if !question.is_empty() {
+            let key = format!("ask_{}", prompts.len());
+            prompts.push(AskPromptSpec {
+                key,
+                question: question.to_string(),
+            });
+        }
+        rest = &after_prefix[rel_end + 1..];
+    }
+    prompts
+}
+
+/// Inspects an action's template without rendering it.
+pub fn inspect_action(action: MosaicoAction) -> ActionInspection {
+    let uses_selection = action.prompt.contains("{{#selection}}")
+        || action.prompt.contains("{{^selection}}")
+        || action.prompt.contains("{selection}")
+        || action.prompt.contains("{selection_offset}");
+    let ask_prompts = extract_ask_prompts(&action.prompt);
+    ActionInspection {
+        action,
+        ask_prompts,
+        uses_selection,
+    }
+}
+
+/// Renders a Mosaico Action prompt template with Mustache conditional sections
+/// (`{{#selection}}...{{/selection}}` and `{{^selection}}...{{/selection}}`),
+/// dynamic placeholders (`{path}`, `{group}`, `{selection}`, `{selection_offset}`),
+/// and required `{ask:...}` inputs.
+///
+/// Uses a unified section parser (rejecting unclosed/nested/stray section tags),
+/// stable template-wide `{ask:...}` indexing (matching `extract_ask_prompts`),
+/// and a single-pass substitution scanner so user-provided text can never trigger
+/// double-substitution or template injection.
+pub fn render_action_prompt(
+    template: &str,
+    ctx: &ActionRenderContext,
+) -> Result<String, PluginError> {
+    let selection = ctx
+        .selection
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let has_selection = selection.is_some();
+
+    // 1. Evaluate Mustache logic-less conditional sections in a single pass while
+    //    preserving stable template-wide `ask_N` indices across stripped sections.
+    let section_evaluated = eval_selection_sections(template, has_selection)?;
+
+    // 2. Single-pass placeholder substitution (no re-scanning of substituted values).
+    let selection_display = selection.map(|s| s.replace('\r', "")).unwrap_or_default();
+    let offset_display = ctx
+        .selection_offset
+        .map(|o| o.to_string())
+        .unwrap_or_default();
+    let path_display = ctx.path.trim();
+    let group_display = ctx.group.trim();
+
+    let mut out = String::with_capacity(section_evaluated.len() + 64);
+    let mut rest = section_evaluated.as_str();
+
+    while let Some(brace_idx) = rest.find('{') {
+        out.push_str(&rest[..brace_idx]);
+        let candidate = &rest[brace_idx..];
+
+        if let Some(after) = candidate.strip_prefix("{path}") {
+            out.push_str(path_display);
+            rest = after;
+        } else if let Some(after) = candidate.strip_prefix("{group}") {
+            out.push_str(group_display);
+            rest = after;
+        } else if let Some(after) = candidate.strip_prefix("{selection}") {
+            out.push_str(&selection_display);
+            rest = after;
+        } else if let Some(after) = candidate.strip_prefix("{selection_offset}") {
+            out.push_str(&offset_display);
+            rest = after;
+        } else if let Some(after_prefix) = candidate.strip_prefix("{ask:") {
+            let Some(end) = after_prefix.find('}') else {
+                return Err(PluginError::InvalidAction(
+                    "unclosed `{ask:...}` placeholder in action prompt".to_string(),
+                ));
+            };
+            let raw_inner = &after_prefix[..end];
+            // Check for internal stable index prefix `N:` emitted by `eval_selection_sections`.
+            let (ask_index_opt, question) = if let Some((idx_str, q)) = raw_inner.split_once('\x1F')
+            {
+                (idx_str.parse::<usize>().ok(), q.trim())
+            } else {
+                (None, raw_inner.trim())
+            };
+            if question.is_empty() {
+                // Keep empty `{ask:}` literal to stay consistent with `extract_ask_prompts`.
+                out.push_str(&candidate[..5 + end + 1]);
+                rest = &after_prefix[end + 1..];
+            } else {
+                let ask_index = ask_index_opt.unwrap_or(0);
+                let key = format!("ask_{ask_index}");
+                let value = ctx
+                    .inputs
+                    .get(&key)
+                    .or_else(|| ctx.inputs.get(question))
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        PluginError::InvalidAction(format!(
+                            "missing required input `{key}` (`{question}`) for action prompt"
+                        ))
+                    })?;
+                out.push_str(value);
+                rest = &after_prefix[end + 1..];
+            }
+        } else {
+            out.push('{');
+            rest = &candidate[1..];
+        }
+    }
+    out.push_str(rest);
+
+    Ok(collapse_excess_blank_lines(&out).trim().to_string())
+}
+
+/// Evaluates `{{#selection}}...{{/selection}}` and `{{^selection}}...{{/selection}}` in a single
+/// left-to-right pass, rejecting unclosed, nested, or stray tags, while tagging each non-empty
+/// `{ask:...}` with its stable template-wide index so stripped sections never shift indices.
+fn eval_selection_sections(input: &str, has_selection: bool) -> Result<String, PluginError> {
+    const POS_OPEN: &str = "{{#selection}}";
+    const NEG_OPEN: &str = "{{^selection}}";
+    const CLOSE: &str = "{{/selection}}";
+
+    let mut out = String::with_capacity(input.len() + 32);
+    let mut rest = input;
+    let mut next_ask_index = 0usize;
+
+    fn annotate_asks(
+        segment: &str,
+        keep: bool,
+        next_ask_index: &mut usize,
+        out: &mut String,
+    ) -> Result<(), PluginError> {
+        let mut cursor = segment;
+        while let Some(start) = cursor.find("{ask:") {
+            if keep {
+                out.push_str(&cursor[..start]);
+            }
+            let after_prefix = &cursor[start + 5..];
+            let Some(end) = after_prefix.find('}') else {
+                return Err(PluginError::InvalidAction(
+                    "unclosed `{ask:...}` placeholder in action prompt".to_string(),
+                ));
+            };
+            let question = after_prefix[..end].trim();
+            if question.is_empty() {
+                if keep {
+                    out.push_str(&cursor[start..start + 5 + end + 1]);
+                }
+            } else {
+                let idx = *next_ask_index;
+                *next_ask_index += 1;
+                if keep {
+                    out.push_str(&format!("{{ask:{idx}\x1F{question}}}"));
+                }
+            }
+            cursor = &after_prefix[end + 1..];
+        }
+        if keep {
+            out.push_str(cursor);
+        }
+        Ok(())
+    }
+
+    loop {
+        let next_pos = rest.find(POS_OPEN);
+        let next_neg = rest.find(NEG_OPEN);
+        let next_close = rest.find(CLOSE);
+
+        let earliest = [
+            next_pos.map(|i| (i, 0u8)),
+            next_neg.map(|i| (i, 1u8)),
+            next_close.map(|i| (i, 2u8)),
+        ]
+        .into_iter()
+        .flatten()
+        .min_by_key(|(i, _)| *i);
+
+        let Some((idx, kind)) = earliest else {
+            annotate_asks(rest, true, &mut next_ask_index, &mut out)?;
+            break;
+        };
+
+        annotate_asks(&rest[..idx], true, &mut next_ask_index, &mut out)?;
+
+        if kind == 2 {
+            return Err(PluginError::InvalidAction(
+                "unexpected closing tag `{{/selection}}` without matching opening tag".to_string(),
+            ));
+        }
+
+        let (open_tag, keep) = if kind == 0 {
+            (POS_OPEN, has_selection)
+        } else {
+            (NEG_OPEN, !has_selection)
+        };
+        let after_open = &rest[idx + open_tag.len()..];
+        let Some(close_idx) = after_open.find(CLOSE) else {
+            return Err(PluginError::InvalidAction(format!(
+                "unclosed conditional section `{open_tag}` (missing `{CLOSE}`)"
+            )));
+        };
+        let inner = &after_open[..close_idx];
+        if inner.contains(POS_OPEN) || inner.contains(NEG_OPEN) {
+            return Err(PluginError::InvalidAction(format!(
+                "unclosed or nested conditional section inside `{open_tag}`"
+            )));
+        }
+
+        let trimmed_start = inner.strip_prefix('\n').unwrap_or(inner);
+        let trimmed_inner = trimmed_start.strip_suffix('\n').unwrap_or(trimmed_start);
+        annotate_asks(trimmed_inner, keep, &mut next_ask_index, &mut out)?;
+
+        let after_close = &after_open[close_idx + CLOSE.len()..];
+        rest = if !keep {
+            after_close.strip_prefix('\n').unwrap_or(after_close)
+        } else {
+            after_close
+        };
+    }
+
+    Ok(out)
+}
+
+fn collapse_excess_blank_lines(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut consecutive_newlines = 0usize;
+    for ch in input.chars() {
+        if ch == '\n' {
+            consecutive_newlines += 1;
+            if consecutive_newlines <= 2 {
+                out.push(ch);
+            }
+        } else {
+            consecutive_newlines = 0;
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conditional_selection_omits_block_cleanly_when_empty() {
+        let tpl = "Read {path} and expand related concepts.\n{{#selection}}\n\nSelected text (offset={selection_offset}):\n> {selection}\n{{/selection}}";
+        let without = render_action_prompt(
+            tpl,
+            &ActionRenderContext {
+                path: "/projects/locks".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(without, "Read /projects/locks and expand related concepts.");
+
+        let with = render_action_prompt(
+            tpl,
+            &ActionRenderContext {
+                path: "/projects/locks".into(),
+                selection: Some("Hello world".into()),
+                selection_offset: Some(15),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(with.contains("Selected text (offset=15):"));
+        assert!(with.contains("> Hello world"));
+    }
+
+    #[test]
+    fn ask_prompt_extraction_and_fail_fast_when_missing() {
+        let tpl = "Read {path}, the user wants: {ask:What do you want the agent to do with this?}";
+        let specs = extract_ask_prompts(tpl);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].key, "ask_0");
+        assert_eq!(
+            specs[0].question,
+            "What do you want the agent to do with this?"
+        );
+
+        // Missing input fails fast (critical for headless hooks)
+        let err = render_action_prompt(
+            tpl,
+            &ActionRenderContext {
+                path: "/a/b".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("missing required input"));
+
+        // Supplying ask_0 succeeds
+        let mut inputs = BTreeMap::new();
+        inputs.insert("ask_0".into(), "is this true?".into());
+        let ok = render_action_prompt(
+            tpl,
+            &ActionRenderContext {
+                path: "/a/b".into(),
+                inputs,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(ok, "Read /a/b, the user wants: is this true?");
+    }
+
+    #[test]
+    fn inverted_selection_section_renders_only_when_no_selection() {
+        let tpl = "Read {path}.{{^selection}} Review the whole note.{{/selection}}";
+        let no_sel = render_action_prompt(
+            tpl,
+            &ActionRenderContext {
+                path: "/x".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(no_sel, "Read /x. Review the whole note.");
+
+        let with_sel = render_action_prompt(
+            tpl,
+            &ActionRenderContext {
+                path: "/x".into(),
+                selection: Some("abc".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(with_sel, "Read /x.");
+    }
+
+    #[test]
+    fn extract_ask_prompts_handles_multibyte_utf8_without_panicking() {
+        let tpl = "Read {path} — ¿qué quieres hacer? 🤔 {ask:¿Es cierto…?} and {ask:Next step}";
+        let asks = extract_ask_prompts(tpl);
+        assert_eq!(asks.len(), 2);
+        assert_eq!(asks[0].key, "ask_0");
+        assert_eq!(asks[0].question, "¿Es cierto…?");
+        assert_eq!(asks[1].key, "ask_1");
+        assert_eq!(asks[1].question, "Next step");
+    }
+
+    #[test]
+    fn eval_section_strips_leading_newline_even_without_trailing_newline() {
+        let tpl = "Intro\n{{#selection}}\n> {selection}{{/selection}}";
+        let rendered = render_action_prompt(
+            tpl,
+            &ActionRenderContext {
+                path: "/x".into(),
+                selection: Some("hello".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(rendered, "Intro\n> hello");
+    }
+
+    #[test]
+    fn single_pass_rendering_prevents_placeholder_injection_from_ask_and_selection() {
+        let mut inputs = BTreeMap::new();
+        inputs.insert(
+            "ask_0".into(),
+            "literal {path} and {selection} and {group}".into(),
+        );
+        let tpl = "Path={path} Ask={ask:Question} Sel={selection}";
+        let rendered = render_action_prompt(
+            tpl,
+            &ActionRenderContext {
+                path: "/notes/secret".into(),
+                group: "personal".into(),
+                selection: Some("sel with {path}".into()),
+                inputs,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            rendered,
+            "Path=/notes/secret Ask=literal {path} and {selection} and {group} Sel=sel with {path}"
+        );
+    }
+
+    #[test]
+    fn conditional_ask_indices_stay_stable_and_unclosed_sections_error() {
+        let tpl = "{{#selection}}Sel: {ask:About selection}{{/selection}}{{^selection}}Whole: {ask:About whole}{{/selection}}";
+        let asks = extract_ask_prompts(tpl);
+        assert_eq!(asks.len(), 2);
+        assert_eq!(asks[0].key, "ask_0");
+        assert_eq!(asks[1].key, "ask_1");
+
+        let mut inputs = BTreeMap::new();
+        inputs.insert("ask_0".into(), "answer-for-selection".into());
+        inputs.insert("ask_1".into(), "answer-for-whole".into());
+        let no_sel = render_action_prompt(
+            tpl,
+            &ActionRenderContext {
+                path: "/p".into(),
+                inputs,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(no_sel, "Whole: answer-for-whole");
+
+        // Unclosed `{{#selection}}` followed by valid `{{^selection}}...{{/selection}}` must error.
+        let malformed = "{{#selection}}oops {{^selection}}neg{{/selection}}";
+        assert!(render_action_prompt(malformed, &ActionRenderContext::default()).is_err());
+
+        // Empty `{ask:}` stays literal and does not shift subsequent `ask_0`.
+        let empty_ask_tpl = "Keep {ask:} and {ask:Real}";
+        assert_eq!(extract_ask_prompts(empty_ask_tpl).len(), 1);
+        let mut inputs2 = BTreeMap::new();
+        inputs2.insert("ask_0".into(), "ok".into());
+        let res = render_action_prompt(
+            empty_ask_tpl,
+            &ActionRenderContext {
+                inputs: inputs2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(res, "Keep {ask:} and ok");
+    }
+}

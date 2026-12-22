@@ -45,6 +45,21 @@ public struct MosaicoSettingsView: View {
                 }
             }
 
+            Section {
+                NavigationLink {
+                    MosaicoActionsSettingsView(context: context)
+                } label: {
+                    LabeledContent {
+                        let count = MosaicoActionsStore.loadActions(context: context).count
+                        Text(count == 0 ? "None" : "\(count)")
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        Label("Actions", systemImage: "sparkles")
+                    }
+                }
+                .accessibilityIdentifier("mosaico-settings-actions-link")
+            }
+
             Section("Mounted Paths") {
                 if mounts.isEmpty {
                     Text("No Mosaico paths mounted in this group.")

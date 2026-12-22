@@ -898,6 +898,21 @@ final class MarkdownInputTextView: UITextView {
         if isEditable, let text = UIPasteboard.general.string, onPasteText?(text) == true { return }
         super.paste(sender)
     }
+
+    override func copy(_ sender: Any?) {
+        super.copy(sender)
+        stripObjectReplacementFromPasteboard()
+    }
+
+    override func cut(_ sender: Any?) {
+        super.cut(sender)
+        stripObjectReplacementFromPasteboard()
+    }
+
+    private func stripObjectReplacementFromPasteboard() {
+        guard let copied = UIPasteboard.general.string, copied.contains("\u{FFFC}") else { return }
+        UIPasteboard.general.string = copied.replacingOccurrences(of: "\u{FFFC}", with: "")
+    }
 }
 
 /// Presents native attributed text while persisting scoped edits to its Markdown source.
@@ -909,7 +924,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var appearance: AppearanceSettings = .default
     let requestFocusToken: Int
     let workspaceRevisionTick: Int
-    let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
+    var linkPresentationRevision: Int = 0
+    let resolveLinkPresentation: (String) -> PluginLinkPresentation?
     let onFocusChanged: (Bool) -> Void
     let onActiveStateChanged: (SegmentedProseActiveState) -> Void
     let onOpenLink: (String) -> Void
@@ -1059,6 +1075,14 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tap.delegate = context.coordinator
         tv.addGestureRecognizer(tap)
 
+        #if targetEnvironment(macCatalyst)
+        let hover = UIHoverGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleHover(_:)))
+        tv.addGestureRecognizer(hover)
+        #else
+        let pointer = UIPointerInteraction(delegate: context.coordinator)
+        tv.addInteraction(pointer)
+        #endif
+
         #if !targetEnvironment(macCatalyst)
         let suppressed = toolbarSuppressionSession?.suppressesKeyboardEditingToolbar == true
         tv.inputAccessoryView = suppressed ? nil : context.coordinator.makeNativeKeyboardToolbar()
@@ -1075,6 +1099,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         context.coordinator.textView = tv
         context.coordinator.lastFocusToken = requestFocusToken
         context.coordinator.lastRevisionTick = workspaceRevisionTick
+        context.coordinator.lastLinkPresentationRevision = linkPresentationRevision
         context.coordinator.lastIsEditable = isEditable
         context.coordinator.lastAppearance = appearance
         context.coordinator.lastRosterSignature = WorkspaceMentions.RosterSignature(roster: roster)
@@ -1110,6 +1135,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         let isActivelyEditing = uiView.isFirstResponder
         let markdownChangedExternally = !context.coordinator.lastSyncedMarkdown.utf16.elementsEqual(markdown.utf16)
         let revisionChangedWhileIdle = !isActivelyEditing && context.coordinator.lastRevisionTick != workspaceRevisionTick
+        let linkPresentationChanged = context.coordinator.lastLinkPresentationRevision != linkPresentationRevision
         let editabilityChanged = context.coordinator.lastIsEditable != isEditable
         let appearanceChanged = context.coordinator.lastAppearance != appearance
         let currentRosterSig = WorkspaceMentions.RosterSignature(roster: roster)
@@ -1117,7 +1143,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
         context.coordinator.lastIsEditable = isEditable
         context.coordinator.lastAppearance = appearance
         context.coordinator.lastRosterSignature = currentRosterSig
-        if !context.coordinator.isApplyingInternalEdit && (markdownChangedExternally || revisionChangedWhileIdle || appearanceChanged || rosterChanged) {
+        context.coordinator.lastLinkPresentationRevision = linkPresentationRevision
+        if !context.coordinator.isApplyingInternalEdit && (markdownChangedExternally || revisionChangedWhileIdle || linkPresentationChanged || appearanceChanged || rosterChanged) {
             context.coordinator.lastRevisionTick = workspaceRevisionTick
             context.coordinator.loadMarkdown(markdown, preservingCursor: isActivelyEditing)
         } else {
@@ -1161,7 +1188,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         return CGSize(width: width, height: max(30, height))
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate, UITextDropDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UITextDropDelegate, UIGestureRecognizerDelegate, UIPointerInteractionDelegate {
         var parent: SegmentedProseTextView
         weak var textView: MarkdownInputTextView?
         weak var markerOverlay: CollaboratorMarkerOverlay?
@@ -1175,6 +1202,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
         var lastAppearance: AppearanceSettings = .default
         var lastRosterSignature: WorkspaceMentions.RosterSignature = WorkspaceMentions.RosterSignature(roster: nil)
         var lastRevisionTick: Int = 0
+        var lastLinkPresentationRevision: Int = 0
+        #if targetEnvironment(macCatalyst)
+        private var isHoveringInteractiveLink = false
+        #endif
         var isApplyingInternalEdit = false
         var lastFocusToken: Int = 0
         private var styledLinks: [MarkdownProseStyler.StyledLinkRange] = []
@@ -1398,7 +1429,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 accentColor: parent.accentUIColor,
                 appearance: parent.appearance,
                 activeSourceSelection: activeSelection,
-                roster: parent.roster
+                roster: parent.roster,
+                resolveLinkPresentation: parent.resolveLinkPresentation,
+                traitCollection: textView?.traitCollection ?? .current
             )
         }
 
@@ -1663,7 +1696,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                             isEditing = true
                         }
                         if !Self.pillColorsEqual(currentAttrs[.segmentedPillColor], targetAttrs[.segmentedPillColor])
-                            || !Self.surfaceInfoEqual(currentAttrs[.codeBlockSurface], targetAttrs[.codeBlockSurface]) {
+                            || !Self.surfaceInfoEqual(currentAttrs[.codeBlockSurface], targetAttrs[.codeBlockSurface])
+                            || (currentAttrs[.attachment] as? NSObject) != (targetAttrs[.attachment] as? NSObject) {
                             pillChangedRanges.append(stepRange)
                         }
                         storage.setAttributes(targetAttrs, range: stepRange)
@@ -2210,6 +2244,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func interactiveHit(at point: CGPoint, in tv: UITextView) -> InteractiveHit? {
+            interactiveHitAndRect(at: point, in: tv)?.hit
+        }
+
+        func interactiveHitAndRect(at point: CGPoint, in tv: UITextView) -> (hit: InteractiveHit, rect: CGRect)? {
             var location = point
             location.x -= tv.textContainerInset.left
             location.y -= tv.textContainerInset.top
@@ -2225,18 +2263,82 @@ struct SegmentedProseTextView: UIViewRepresentable {
             )
             let insideGlyph = tv.layoutManager.boundingRect(forGlyphRange: glyph, in: tv.textContainer).contains(location)
             if insideGlyph {
+                func fragmentRect(for charRange: NSRange) -> CGRect {
+                    let fullGlyphs = tv.layoutManager.glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
+                    var hitRect = tv.layoutManager.boundingRect(forGlyphRange: glyph, in: tv.textContainer)
+                    tv.layoutManager.enumerateLineFragments(forGlyphRange: fullGlyphs) { _, _, container, lineGlyphRange, stop in
+                        let clipped = NSIntersectionRange(fullGlyphs, lineGlyphRange)
+                        guard clipped.length > 0 else { return }
+                        let candidate = tv.layoutManager.boundingRect(forGlyphRange: clipped, in: container)
+                        if candidate.contains(location) {
+                            hitRect = candidate
+                            stop.pointee = true
+                        }
+                    }
+                    hitRect.origin.x += tv.textContainerInset.left
+                    hitRect.origin.y += tv.textContainerInset.top
+                    return hitRect
+                }
                 for link in styledLinks where NSLocationInRange(charIndex, link.range) {
-                    return .link(link.target)
+                    return (.link(link.target), fragmentRect(for: link.range))
                 }
                 for tag in styledHashtags where NSLocationInRange(charIndex, tag.range) {
-                    return .hashtag(tag.tag)
+                    return (.hashtag(tag.tag), fragmentRect(for: tag.range))
                 }
             }
             if let lm = tv.layoutManager as? SegmentedPillLayoutManager,
                let deco = lm.hitTestSideTableDecoration(at: charIndex, point: location, in: tv.textContainer) {
-                return .pluginDecoration(pluginID: deco.pluginID, decorationID: deco.id)
+                var r = tv.layoutManager.boundingRect(forGlyphRange: glyph, in: tv.textContainer)
+                r.origin.x += tv.textContainerInset.left
+                r.origin.y += tv.textContainerInset.top
+                return (.pluginDecoration(pluginID: deco.pluginID, decorationID: deco.id), r)
             }
             return nil
+        }
+
+        #if targetEnvironment(macCatalyst)
+        @objc func handleHover(_ gesture: UIHoverGestureRecognizer) {
+            guard let tv = textView else { return }
+            switch gesture.state {
+            case .began, .changed:
+                let point = gesture.location(in: tv)
+                let hoveringInteractive = interactiveHitAndRect(at: point, in: tv) != nil
+                if hoveringInteractive {
+                    isHoveringInteractiveLink = true
+                    MacLinkHoverCursor.set(.pointingHand)
+                } else if isHoveringInteractiveLink {
+                    isHoveringInteractiveLink = false
+                    MacLinkHoverCursor.set(tv.isEditable ? .iBeam : .arrow)
+                }
+            case .ended, .cancelled, .failed:
+                if isHoveringInteractiveLink {
+                    isHoveringInteractiveLink = false
+                    MacLinkHoverCursor.set(.arrow)
+                }
+            default:
+                break
+            }
+        }
+        #endif
+
+        func pointerInteraction(
+            _ interaction: UIPointerInteraction,
+            regionFor request: UIPointerRegionRequest,
+            defaultRegion: UIPointerRegion
+        ) -> UIPointerRegion? {
+            guard let tv = textView,
+                  let hit = interactiveHitAndRect(at: request.location, in: tv) else {
+                return nil
+            }
+            return UIPointerRegion(rect: hit.rect, identifier: "spiti-interactive-link" as NSString)
+        }
+
+        func pointerInteraction(
+            _ interaction: UIPointerInteraction,
+            styleFor region: UIPointerRegion
+        ) -> UIPointerStyle? {
+            let rect = region.rect.insetBy(dx: -3, dy: -2)
+            return UIPointerStyle(shape: .roundedRect(rect, radius: 6))
         }
 
         func textViewShouldBeginEditing(_ textView: UITextView) -> Bool {
@@ -2452,6 +2554,16 @@ struct SegmentedProseTextView: UIViewRepresentable {
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard !isApplyingInternalEdit, pendingNativeFastEdit == nil, self.textView?.isComposing != true else { return }
             let pendingNativeTextChange = textView.textStorage.length != projection.displayText.utf16.count
+            if !pendingNativeTextChange, textView.selectedRange.length == 0 {
+                let loc = textView.selectedRange.location
+                if let link = styledLinks.first(where: {
+                    $0.leadingAttachmentCount > 0 && loc > $0.range.location && loc <= $0.range.location + $0.leadingAttachmentCount
+                }) {
+                    isApplyingInternalEdit = true
+                    textView.selectedRange = NSRange(location: link.range.location, length: 0)
+                    isApplyingInternalEdit = false
+                }
+            }
             if !pendingNativeTextChange {
                 if let sourceCaret,
                    projection.displayRange(forSourceRange: NSRange(location: sourceCaret, length: 0)) != textView.selectedRange {
@@ -3297,7 +3409,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                             sourceRange: NSRange(location: link.sourceRange.location + delta, length: link.sourceRange.length),
                             label: link.label,
                             target: link.target,
-                            usesWikilink: link.usesWikilink
+                            usesWikilink: link.usesWikilink,
+                            leadingAttachmentCount: link.leadingAttachmentCount
                         )
                     }
                 }
@@ -4016,10 +4129,11 @@ extension SegmentedProseTextView {
         accentUIColor: UIColor,
         appearance: AppearanceSettings = .default,
         workspaceRevisionTick: Int = 0,
+        linkPresentationRevision: Int = 0,
         liveMarkers: [LiveCollaboratorMarker] = [],
         liveHighlights: [AuthoredRange] = [],
         roster: HouseholdRoster? = nil,
-        resolveLinkedEntry: @escaping (String) -> WorkspaceEntrySummary? = { _ in nil },
+        resolveLinkPresentation: @escaping (String) -> PluginLinkPresentation? = { _ in nil },
         onOpenLink: @escaping (String) -> Void = { _ in },
         onOpenTag: @escaping (String) -> Void = { _ in }
     ) {
@@ -4030,7 +4144,8 @@ extension SegmentedProseTextView {
         self.appearance = appearance
         self.requestFocusToken = 0
         self.workspaceRevisionTick = workspaceRevisionTick
-        self.resolveLinkedEntry = resolveLinkedEntry
+        self.linkPresentationRevision = linkPresentationRevision
+        self.resolveLinkPresentation = resolveLinkPresentation
         self.onFocusChanged = { _ in }
         self.onActiveStateChanged = { _ in }
         self.onOpenLink = onOpenLink

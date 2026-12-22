@@ -1,8 +1,21 @@
 import Combine
 import Foundation
 import NotesPeer
+import Observation
 import SpitiPluginKit
 import SwiftUI
+
+/// Fine-grained `@Observable` revision holder so SwiftUI link surfaces re-render when
+/// async plugin link presentations arrive without firing `SpitiPluginHost.objectWillChange`.
+@Observable
+@MainActor
+final class LinkPresentationInvalidator {
+    private(set) var revision: Int = 0
+
+    func invalidate() {
+        revision &+= 1
+    }
+}
 
 /// Identifiable sheet wrapper for plugin-presented native SwiftUI views.
 struct IdentifiedPluginSheet: Identifiable {
@@ -32,6 +45,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     @Published private(set) var virtualChildrenByPath: [String: [PluginVirtualNode]] = [:]
     @Published private(set) var noteDataRevision: Int = 0
     @Published private(set) var editorDecorationsRevision: Int = 0
+    let linkPresentationInvalidator = LinkPresentationInvalidator()
 
     enum EditorPaneCommand {
         case scrollToSourceRange(Range<Int>, pulseHighlight: Bool)
@@ -458,6 +472,20 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return .unhandled
     }
 
+    func linkPresentation(for url: URL) -> PluginLinkPresentation? {
+        for plugin in uiPlugins {
+            guard let provider = plugin as? any PluginLinkPresentationProviding else { continue }
+            if let presentation = provider.linkPresentation(for: url, context: self) {
+                return presentation
+            }
+        }
+        return nil
+    }
+
+    func invalidateLinkPresentations() {
+        linkPresentationInvalidator.invalidate()
+    }
+
     func acceptsBlockFocus(language: String, source: String, allowsEditing: Bool) -> Bool {
         let lower = language.lowercased()
         for plugin in uiPlugins {
@@ -538,6 +566,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     struct HostPluginLauncherCommand: Sendable {
         let pluginID: String
+        let pluginDisplayName: String
         let canonicalCommandID: String
         let command: PluginLauncherCommand
     }
@@ -559,7 +588,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             title: prefixedTitle,
             subtitle: cmd.subtitle,
             systemImage: cmd.systemImage,
-            acceptsPathInput: cmd.acceptsPathInput,
+            parameterSummary: cmd.parameterSummary,
+            parameters: cmd.parameters,
             dispositionSupport: cmd.dispositionSupport,
             perform: cmd.perform
         )
@@ -584,6 +614,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 results.append(
                     HostPluginLauncherCommand(
                         pluginID: plugin.pluginID,
+                        pluginDisplayName: plugin.displayName,
                         canonicalCommandID: canonical,
                         command: wrapLauncherCommand(cmd, pluginDisplayName: plugin.displayName)
                     )
@@ -609,6 +640,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 results.append(
                     HostPluginLauncherCommand(
                         pluginID: plugin.pluginID,
+                        pluginDisplayName: plugin.displayName,
                         canonicalCommandID: canonical,
                         command: Self.wrapLauncherCommand(cmd, pluginDisplayName: plugin.displayName)
                     )
@@ -616,6 +648,108 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             }
         }
         return results
+    }
+
+    private func resolveLauncherProvider(
+        canonicalCommandID: String
+    ) -> (provider: any PluginLauncherCommandProviding, localID: String)? {
+        for plugin in uiPlugins {
+            guard let provider = plugin as? any PluginLauncherCommandProviding else { continue }
+            let prefix = "plugin.\(plugin.pluginID)."
+            if canonicalCommandID.hasPrefix(prefix) {
+                let localID = String(canonicalCommandID.dropFirst(prefix.count))
+                return (provider, localID)
+            }
+        }
+        return nil
+    }
+
+    func completeLauncherArgument(
+        canonicalCommandID: String,
+        parameterID: String,
+        query: String,
+        boundArguments: [String: String]
+    ) async -> [PluginCommandCompletion] {
+        guard let resolved = resolveLauncherProvider(canonicalCommandID: canonicalCommandID) else {
+            return []
+        }
+        return await resolved.provider.completeLauncherArgument(
+            commandID: resolved.localID,
+            parameterID: parameterID,
+            query: query,
+            boundArguments: boundArguments,
+            context: self
+        )
+    }
+
+    func dynamicParameters(
+        for canonicalCommandID: String,
+        boundArguments: [String: String]
+    ) async -> [PluginCommandParameter] {
+        guard let resolved = resolveLauncherProvider(canonicalCommandID: canonicalCommandID) else {
+            return []
+        }
+        return await resolved.provider.dynamicParameters(
+            for: resolved.localID,
+            boundArguments: boundArguments,
+            context: self
+        )
+    }
+
+    /// Single shared formatter for parameterized command labels across Launcher pills, pins, recents, and keymaps.
+    func formattedParameterizedTitle(
+        canonicalCommandID: String,
+        fallbackTitle: String,
+        parameterSummary: String?,
+        parameters: [PluginCommandParameter],
+        boundArguments: [String: String],
+        includePluginPrefix: Bool
+    ) -> String {
+        guard let summary = parameterSummary, !summary.isEmpty else { return fallbackTitle }
+        var rendered = summary
+        for param in parameters {
+            let token = "{\(param.id)}"
+            if let value = boundArguments[param.id], !value.isEmpty {
+                let label = displayTitle(
+                    for: canonicalCommandID,
+                    parameterID: param.id,
+                    value: value
+                ) ?? value
+                rendered = rendered.replacingOccurrences(of: token, with: label)
+            }
+        }
+        if includePluginPrefix,
+           let hostCmd = launcherCommands().first(where: { $0.canonicalCommandID == canonicalCommandID }) {
+            let prefix = "\(hostCmd.pluginDisplayName): "
+            return rendered.hasPrefix(prefix) ? rendered : "\(prefix)\(rendered)"
+        }
+        return rendered
+    }
+
+    func displayTitle(
+        for canonicalCommandID: String,
+        parameterID: String,
+        value: String
+    ) -> String? {
+        guard let resolved = resolveLauncherProvider(canonicalCommandID: canonicalCommandID) else {
+            return nil
+        }
+        return resolved.provider.displayTitle(
+            for: resolved.localID,
+            parameterID: parameterID,
+            value: value,
+            context: self
+        )
+    }
+
+    func pluginGroupSettingsJSON(for pluginID: String) -> String? {
+        try? store?.notes.pluginGroupSettingsJson(pluginId: pluginID)
+    }
+
+    func setPluginGroupSettingsJSON(_ settingsJSON: String, for pluginID: String) throws {
+        guard let notes = store?.notes else { return }
+        try notes.setPluginGroupSettingsJson(pluginId: pluginID, settingsJson: settingsJSON)
+        refreshFromStore()
     }
 
     func makeMountEditorView(
@@ -1348,20 +1482,7 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
             return nil
         }
         let entry = store.linkMetadataEntry(forPath: storagePath)
-        switch store.resolvedNoteIcon(forPath: storagePath, frontmatterIcon: entry?.icon) {
-        case .text(let value):
-            return .text(value)
-        case .imageAsset(let assetPath):
-            #if canImport(UIKit)
-            guard let image = store.image(for: assetPath) else { return nil }
-            let cacheKey = "\(WorkspaceMedia.cacheKey(namespace: store.cacheNamespace, assetPath: assetPath))@\(store.assetRevisionTick)"
-            return .image(cacheKey: cacheKey, image: image)
-            #else
-            return nil
-            #endif
-        case nil:
-            return nil
-        }
+        return store.pluginNoteIcon(forPath: storagePath, frontmatterIcon: entry?.icon)
     }
 
     func searchNotes(query: String, limit: Int) -> [PluginNoteSummary] {

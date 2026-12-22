@@ -29,14 +29,17 @@ final class TTS29PluginTests: XCTestCase {
     }
 
     func testResolveURLAddressesIndependentItemsAndLeavesAppRoutesToTheSystem() throws {
-        let plugin = TTS29UIPlugin()
+        let state = TTS29UIPlugin.ProcessState()
+        state.cachedTitlesByItemID["triple-42"] = "Known title"
+        let plugin = TTS29UIPlugin(processState: state)
         let first = try XCTUnwrap(URL(string: "tts29://abc-123"))
         let second = try XCTUnwrap(URL(string: "tts29://xyz-789"))
+        let tripleSlash = try XCTUnwrap(URL(string: "tts29:///triple-42"))
         let appRoute = try XCTUnwrap(URL(string: "tts29://app/open"))
 
         #if canImport(TTS29PlaybackUI)
         #if targetEnvironment(macCatalyst) && canImport(TTS29PlayerBridge)
-        for (url, itemID) in [(first, "abc-123"), (second, "xyz-789")] {
+        for (url, itemID) in [(first, "abc-123"), (second, "xyz-789"), (tripleSlash, "triple-42")] {
             guard case .pane(let pane) = plugin.resolveURL(url) else {
                 return XCTFail("Expected a pane for \(url)")
             }
@@ -45,10 +48,12 @@ final class TTS29PluginTests: XCTestCase {
             XCTAssertEqual(pane.disposition, .newTab)
             let payload = try XCTUnwrap(TTS29PanePayload.decode(from: pane.descriptor.payloadJSON))
             XCTAssertEqual(payload.itemID, itemID)
+            if itemID == "triple-42" { XCTAssertEqual(pane.descriptor.title, "Known title") }
         }
         #else
         XCTAssertEqual(plugin.resolveURL(first), .system)
         XCTAssertEqual(plugin.resolveURL(second), .system)
+        XCTAssertEqual(plugin.resolveURL(tripleSlash), .system)
         #endif
         let invalid = try XCTUnwrap(URL(string: "tts29://abc-123/unrecognized"))
         XCTAssertEqual(plugin.resolveURL(invalid), .invalid)
@@ -56,11 +61,18 @@ final class TTS29PluginTests: XCTestCase {
         #else
         XCTAssertEqual(plugin.resolveURL(first), .unhandled)
         XCTAssertEqual(plugin.resolveURL(second), .unhandled)
+        XCTAssertEqual(plugin.resolveURL(tripleSlash), .unhandled)
         XCTAssertEqual(plugin.resolveURL(appRoute), .unhandled)
         #endif
 
         let webURL = try XCTUnwrap(URL(string: "https://example.com"))
         XCTAssertEqual(plugin.resolveURL(webURL), .unhandled)
+        let context = StubHostContext()
+        let presentation = try XCTUnwrap(plugin.linkPresentation(for: tripleSlash, context: context))
+        XCTAssertEqual(presentation.icon, .systemSymbol("waveform"))
+        XCTAssertEqual(presentation.title, "Known title")
+        XCTAssertNil(plugin.linkPresentation(for: appRoute, context: context))
+        XCTAssertNil(plugin.linkPresentation(for: webURL, context: context))
     }
 
     func testDuplicateDescriptorPreservesPinnedItemID() throws {

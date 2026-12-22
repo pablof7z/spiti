@@ -362,6 +362,9 @@ pub struct PluginNoteActionContext {
     pub logical_path: String,
     pub author: String,
     pub role: String,
+    /// Synced per-group settings JSON for the target plugin (from `.settings.json`), if configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_settings_json: Option<String>,
 }
 
 /// Structured JSON result returned by `SpitiRustPlugin::invoke_note_action`.

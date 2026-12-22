@@ -703,13 +703,16 @@ struct WorkspaceRootView: View {
             }
             commandBridge.pluginDescriptorsHandler = {
                 store.pluginHost.launcherCommands().map { hostCmd in
-                    AppCommandDescriptor(
+                    let schema = Dictionary(
+                        uniqueKeysWithValues: hostCmd.command.parameters.map { ($0.id, "string") }
+                    )
+                    return AppCommandDescriptor(
                         id: hostCmd.canonicalCommandID,
                         title: hostCmd.command.title,
                         description: hostCmd.command.subtitle ?? hostCmd.command.title,
-                        scope: hostCmd.command.acceptsPathInput ? "path" : "window",
+                        scope: hostCmd.command.acceptsPathParameter ? "path" : "window",
                         executionMode: "ui",
-                        inputSchema: hostCmd.command.acceptsPathInput ? ["path": "string"] : [:],
+                        inputSchema: schema,
                         producesOutput: false,
                         available: true,
                         unavailableReason: nil,
@@ -1399,14 +1402,29 @@ struct WorkspaceRootView: View {
                 resolveLauncherCommand(for: target)
             },
             onRunCommand: { command, typedTitle, disposition in
+                let keepsLauncherOpen: Bool = {
+                    if case .launcherPreset = command.target { return true }
+                    if case .command(let id) = command.target,
+                       let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }),
+                       !hostCmd.command.parameters.isEmpty {
+                        return true
+                    }
+                    if case .parameterizedCommand(let id, _) = command.target,
+                       store.pluginHost.launcherCommands().contains(where: { $0.canonicalCommandID == id }) {
+                        // Parameterized plugin commands resolve dynamicParameters asynchronously inside
+                        // runPluginLauncherCommand and dismiss or open composition there.
+                        return true
+                    }
+                    return false
+                }()
                 if usesSidebarNavigation {
-                    if case .launcherPreset = command.target {
+                    if keepsLauncherOpen {
                         command.perform(typedTitle, disposition)
                     } else {
                         launcherSession.dismiss()
                         command.perform(typedTitle, disposition)
                     }
-                } else if case .launcherPreset = command.target {
+                } else if keepsLauncherOpen {
                     command.perform(typedTitle, disposition)
                 } else {
                     pendingLauncherAction = {
@@ -1415,17 +1433,13 @@ struct WorkspaceRootView: View {
                     launcherSession.dismiss()
                 }
             },
-            onRunPromptCommand: { prompt, scopePath, rawQuery in
-                let resolvedInput = CanonicalLogicalPath.resolvedPromptPath(
-                    scopePath: scopePath,
-                    input: rawQuery
-                )?.rawValue
+            onRunComposedCommand: { composition, disposition in
                 if usesSidebarNavigation {
                     launcherSession.dismiss()
-                    _ = dispatchCommandTarget(prompt.target, input: resolvedInput)
+                    executeComposedPluginCommand(composition, disposition: disposition)
                 } else {
                     pendingLauncherAction = {
-                        _ = dispatchCommandTarget(prompt.target, input: resolvedInput)
+                        executeComposedPluginCommand(composition, disposition: disposition)
                     }
                     launcherSession.dismiss()
                 }
@@ -2605,21 +2619,22 @@ struct WorkspaceRootView: View {
             commands += TemplateChoice.options(from: store.allTemplates).map { template in
                 makeTemplateCommand(template, scope: canonicalScope, destination: target)
             }
-            for hostCmd in store.pluginHost.launcherCommands() where hostCmd.command.acceptsPathInput {
+            for hostCmd in store.pluginHost.launcherCommands() where hostCmd.command.acceptsPathParameter {
                 let pluginCmd = hostCmd.command
                 add(hostCmd.canonicalCommandID, title: pluginCmd.title,
                     category: .create, systemImage: pluginCmd.systemImage,
                     keywords: ["plugin", "mount", pluginCmd.title],
                     acceptsTypedTitle: true, footerVerb: "mount",
                     dispositionSupport: pluginCmd.dispositionSupport?.dispositionSupport ?? .none) { typedTitle, disposition in
-                    let resolvedInput: String?
-                    if let raw = typedTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                    var args: [String: String] = [:]
+                    if let pathParam = pluginCmd.parameters.first(where: { $0.kind == .path }),
+                       let raw = typedTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
                         let scope = canonicalScope.isRoot ? nil : canonicalScope
-                        resolvedInput = CanonicalLogicalPath.resolvedPromptPath(scopePath: scope, input: raw)?.rawValue
-                    } else {
-                        resolvedInput = nil
+                        if let resolved = CanonicalLogicalPath.resolvedPromptPath(scopePath: scope, input: raw)?.rawValue {
+                            args[pathParam.id] = resolved
+                        }
                     }
-                    runPluginLauncherCommand(hostCmd, input: resolvedInput, disposition: disposition)
+                    runPluginLauncherCommand(hostCmd, boundArguments: args, disposition: disposition)
                 }
             }
         }
@@ -3118,10 +3133,10 @@ struct WorkspaceRootView: View {
                 hostCmd.canonicalCommandID,
                 title: cmd.title,
                 subtitle: cmd.subtitle,
-                category: cmd.acceptsPathInput ? .create : .navigation,
+                category: cmd.acceptsPathParameter ? .create : .navigation,
                 systemImage: cmd.systemImage,
                 keywords: ["plugin", cmd.title],
-                footerVerb: cmd.dispositionSupport != nil ? "open" : "run",
+                footerVerb: cmd.parameters.isEmpty ? (cmd.dispositionSupport != nil ? "open" : "run") : "compose",
                 dispositionSupport: cmd.dispositionSupport?.dispositionSupport ?? .none,
                 perform: { disposition in
                     _ = dispatchCommandTarget(.command(id: hostCmd.canonicalCommandID), input: nil, disposition: disposition)
@@ -3148,35 +3163,124 @@ struct WorkspaceRootView: View {
         }
     }
 
+    private func formattedParameterizedTitle(
+        hostCmd: SpitiPluginHost.HostPluginLauncherCommand,
+        boundArguments: [String: String]
+    ) -> String {
+        store.pluginHost.formattedParameterizedTitle(
+            canonicalCommandID: hostCmd.canonicalCommandID,
+            fallbackTitle: hostCmd.command.title,
+            parameterSummary: hostCmd.command.parameterSummary,
+            parameters: hostCmd.command.parameters,
+            boundArguments: boundArguments,
+            includePluginPrefix: true
+        )
+    }
+
     private func runPluginLauncherCommand(
         _ hostCmd: SpitiPluginHost.HostPluginLauncherCommand,
-        input: String?,
+        boundArguments: [String: String] = [:],
         disposition: OpenDisposition? = nil
     ) {
         let invokingSceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
-        let outcome = store.pluginHost.withActiveScene(invokingSceneID) {
-            hostCmd.command.perform(input, disposition?.pluginOpenDisposition)
-        }
-        switch outcome {
-        case .handled:
-            break
-        case .promptLauncher(let prompt):
-            let scopePath = prompt.scopePath.map { CanonicalLogicalPath($0) }
-            launcherSession.open(LauncherPresentationState(
-                spec: LauncherPresetSpec(tab: .paths, scopePath: scopePath, query: prompt.query),
-                querySelection: prompt.selectQuery ? .selectAll : .end,
-                selectionToken: UUID(),
-                commandPrompt: LauncherCommandPrompt(
-                    target: .command(id: hostCmd.canonicalCommandID),
-                    title: hostCmd.command.title,
-                    verb: prompt.verb
+        let snapPath = store.pluginHost.selectedLogicalPath
+        let snapSel = store.pluginHost.editor.currentSelection
+        let wasOpen = launcherSession.isOpen
+        let openToken = launcherSession.presentation.selectionToken
+        Task { @MainActor in
+            let dynamic = await store.pluginHost.dynamicParameters(
+                for: hostCmd.canonicalCommandID,
+                boundArguments: boundArguments
+            )
+            // If launched from an open launcher and the user dismissed or replaced it while
+            // dynamicParameters was in flight, abort instead of resurrecting or running stale work.
+            if wasOpen && (!launcherSession.isOpen || launcherSession.presentation.selectionToken != openToken) {
+                return
+            }
+            let allParams = hostCmd.command.parameters + dynamic
+            if let firstUnboundIndex = allParams.firstIndex(where: {
+                (boundArguments[$0.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }) {
+                let activeParam = allParams[firstUnboundIndex]
+                let initialQuery = activeParam.kind == .path ? activeParam.placeholder : ""
+                launcherSession.open(LauncherPresentationState(
+                    spec: LauncherPresetSpec(tab: .commands, scopePath: nil, query: initialQuery),
+                    querySelection: initialQuery.isEmpty ? .end : .selectAll,
+                    selectionToken: UUID(),
+                    composition: LauncherCommandComposition(
+                        canonicalCommandID: hostCmd.canonicalCommandID,
+                        title: hostCmd.command.title,
+                        parameterSummary: hostCmd.command.parameterSummary,
+                        baseParameters: hostCmd.command.parameters,
+                        dynamicParameters: dynamic,
+                        boundArguments: boundArguments,
+                        activeParameterIndex: firstUnboundIndex,
+                        contextLogicalPath: snapPath,
+                        contextSelection: snapSel?.isCollapsed == false ? snapSel : nil
+                    )
+                ))
+                return
+            }
+
+            let invoke = {
+                let invocation = PluginCommandInvocation(
+                    logicalPath: snapPath,
+                    selection: snapSel,
+                    boundArguments: boundArguments
                 )
-            ))
+                store.pluginHost.withActiveScene(invokingSceneID) {
+                    hostCmd.command.perform(invocation, disposition?.pluginOpenDisposition)
+                }
+            }
+            if !usesSidebarNavigation && launcherSession.isOpen {
+                pendingLauncherAction = invoke
+                launcherSession.dismiss()
+            } else {
+                launcherSession.dismiss()
+                invoke()
+            }
+        }
+    }
+
+    private func executeComposedPluginCommand(
+        _ composition: LauncherCommandComposition,
+        disposition: OpenDisposition?
+    ) {
+        guard let hostCmd = store.pluginHost.launcherCommands().first(where: {
+            $0.canonicalCommandID == composition.canonicalCommandID
+        }) else { return }
+        let invokingSceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
+        let invocation = PluginCommandInvocation(
+            logicalPath: composition.contextLogicalPath,
+            selection: composition.contextSelection,
+            boundArguments: composition.boundArguments
+        )
+        store.pluginHost.withActiveScene(invokingSceneID) {
+            hostCmd.command.perform(invocation, disposition?.pluginOpenDisposition)
         }
     }
 
     private func resolveLauncherCommand(for target: CommandTarget) -> LauncherCommand? {
         switch target {
+        case .parameterizedCommand(let id, let boundArguments):
+            guard let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }) else {
+                return nil
+            }
+            let title = formattedParameterizedTitle(hostCmd: hostCmd, boundArguments: boundArguments)
+            return LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    target: target,
+                    title: title,
+                    subtitle: "Runs on active note",
+                    category: .navigation,
+                    systemImage: hostCmd.command.systemImage,
+                    keywords: ["plugin", title] + Array(boundArguments.values),
+                    footerVerb: "run",
+                    dispositionSupport: hostCmd.command.dispositionSupport?.dispositionSupport ?? .none
+                )
+            ) { _, disposition in
+                _ = dispatchCommandTarget(target, input: nil, disposition: disposition)
+            }
         case .scopedCommand(_, let scopePath):
             return buildPathTargetCommands(
                 scope: scopePath,
@@ -3417,7 +3521,12 @@ struct WorkspaceRootView: View {
                     return .executed
                 }
                 if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }) {
-                    runPluginLauncherCommand(hostCmd, input: input, disposition: disposition)
+                    var args: [String: String] = [:]
+                    if let input, !input.isEmpty,
+                       let pathParam = hostCmd.command.parameters.first(where: { $0.kind == .path }) {
+                        args[pathParam.id] = input
+                    }
+                    runPluginLauncherCommand(hostCmd, boundArguments: args, disposition: disposition)
                     return .executed
                 }
                 if let cmd = buildGlobalLauncherCommands().first(where: { $0.target == target }) {
@@ -3428,6 +3537,15 @@ struct WorkspaceRootView: View {
                 showCommandPaletteToast("Command unavailable: \(label)")
                 return .unavailable(reason: label)
             }
+
+        case .parameterizedCommand(let id, let boundArguments):
+            if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }) {
+                runPluginLauncherCommand(hostCmd, boundArguments: boundArguments, disposition: disposition)
+                return .executed
+            }
+            let label = KeymapStore.shared.title(for: target)
+            showCommandPaletteToast("Command unavailable: \(label)")
+            return .unavailable(reason: label)
 
         case .path(let canonicalPath):
             switch store.resolveTarget(forLogicalPath: canonicalPath.rawValue) {
@@ -3448,7 +3566,7 @@ struct WorkspaceRootView: View {
                     spec: LauncherPresetSpec(tab: .paths, scopePath: canonicalPath, query: ""),
                     querySelection: .end,
                     selectionToken: UUID(),
-                    commandPrompt: nil
+                    composition: nil
                 ))
                 return .executed
             case .note, .missing, .storageCollision, .invalidPath:
@@ -3490,7 +3608,7 @@ struct WorkspaceRootView: View {
                 spec: preset.spec,
                 querySelection: .end,
                 selectionToken: UUID(),
-                commandPrompt: nil
+                composition: nil
             ))
             return .executed
         }
@@ -3498,6 +3616,21 @@ struct WorkspaceRootView: View {
 
     private func resolveCatalogInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
         switch target {
+        case .parameterizedCommand(let id, let boundArguments):
+            if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }) {
+                return ResolvedCommandTargetInfo(
+                    title: formattedParameterizedTitle(hostCmd: hostCmd, boundArguments: boundArguments),
+                    subtitle: "Runs on active note",
+                    systemImage: hostCmd.command.systemImage,
+                    isStale: false
+                )
+            }
+            return ResolvedCommandTargetInfo(
+                title: KeymapStore.shared.title(for: target),
+                subtitle: "Plugin unavailable",
+                systemImage: "command",
+                isStale: true
+            )
         case .command(let id):
             if let def = CommandRegistry.definition(for: target) {
                 return ResolvedCommandTargetInfo(title: def.title, subtitle: def.subtitle, systemImage: "command", isStale: false)

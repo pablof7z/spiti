@@ -337,7 +337,8 @@ final class PluginHostTests: XCTestCase {
         )
 
         let commands = store.pluginHost.launcherCommands()
-        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Mount Mosaico View" && $0.command.acceptsPathInput })
+        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Mount Mosaico View" && $0.command.acceptsPathParameter })
+        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Send Action to Agent" && $0.command.parameters.count == 2 })
         XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Open Channels" })
         XCTAssertTrue(store.pluginHost.workspace.pathExists("/projects/spiti/mosaico"))
         XCTAssertFalse(store.pluginHost.workspace.pathExists("/projects/spiti/brand-new-mount"))
@@ -1170,7 +1171,7 @@ final class PluginHostTests: XCTestCase {
                         title: "Bad Action",
                         subtitle: nil,
                         systemImage: "hammer",
-                        perform: { _, _ in .handled }
+                        perform: { _, _ in }
                     )
                 ]
             }
@@ -2342,5 +2343,83 @@ final class PluginHostTests: XCTestCase {
         } else {
             XCTFail("Expected exitFocus(.down) to land in prose below, got \(String(describing: session.selection))")
         }
+    }
+
+    func testLinkPresentationResolvesAuthoredIconsSpitiLinksPluginSchemesAndPlainNotes() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-link-pres-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.saveNote(
+            path: "books.md",
+            markdown: "---\nicon: 📚\nshort-description: Reading list\n---\n# Books\n"
+        )
+        try store.notes.saveNote(
+            path: "plain.md",
+            markdown: "# Plain Note\n"
+        )
+        try store.reload()
+
+        final class StubLinkPlugin: SpitiUIPlugin, PluginLinkPresentationProviding {
+            let pluginID = "stub-link"
+            var resolvedTitle: String? = "Morning Brief"
+            func linkPresentation(for url: URL, context: any PluginHostContext) -> PluginLinkPresentation? {
+                guard url.scheme?.lowercased() == "tts29" else { return nil }
+                return PluginLinkPresentation(title: resolvedTitle, icon: .systemSymbol("waveform"))
+            }
+        }
+
+        let plugin = StubLinkPlugin()
+        let customHost = SpitiPluginHost(store: store, uiPlugins: [plugin])
+        store.pluginHost.attach(store: store)
+
+        // Internal note with explicit emoji icon
+        let books = try XCTUnwrap(store.linkPresentation(for: "books", from: "README.md"))
+        XCTAssertEqual(books.title, "Books")
+        XCTAssertEqual(books.subtitle, "Reading list")
+        XCTAssertEqual(books.icon, .text("📚"))
+
+        // Plain note without explicit icon -> nil icon (no doc.text clutter)
+        let plain = try XCTUnwrap(store.linkPresentation(for: "plain", from: "README.md"))
+        XCTAssertEqual(plain.title, "Plain Note")
+        XCTAssertNil(plain.icon)
+
+        // spiti:// link to missing/other-group note -> Spiti brand icon
+        let spitiPres = try XCTUnwrap(store.linkPresentation(for: "spiti://other/note", from: "README.md"))
+        XCTAssertNil(spitiPres.title)
+        XCTAssertNotNil(spitiPres.icon)
+
+        // Plugin scheme presentation + non-objectWillChange invalidator revision bump
+        let beforeRev = customHost.linkPresentationInvalidator.revision
+        let ttsPres = try XCTUnwrap(customHost.linkPresentation(for: URL(string: "tts29:///item-1")!))
+        XCTAssertEqual(ttsPres.title, "Morning Brief")
+        XCTAssertEqual(ttsPres.icon, .systemSymbol("waveform"))
+        customHost.invalidateLinkPresentations()
+        XCTAssertEqual(customHost.linkPresentationInvalidator.revision, beforeRev + 1)
+
+        // Inline prose styling embeds InlineLinkIconAttachment with value-based equality
+        let styled = MarkdownProseStyler.style(
+            markdown: "Read [[books]] and [[plain]] and [[tts29:///item-1]]",
+            accentColor: .systemOrange,
+            resolveLinkPresentation: { target in
+                if target.hasPrefix("tts29:") {
+                    return customHost.linkPresentation(for: URL(string: target)!)
+                }
+                return store.linkPresentation(for: target, from: "README.md")
+            }
+        )
+        XCTAssertEqual(styled.links.count, 3)
+        XCTAssertEqual(styled.links[0].label, "Books")
+        XCTAssertEqual(styled.links[0].leadingAttachmentCount, 1)
+        XCTAssertEqual(styled.links[1].label, "Plain Note")
+        XCTAssertEqual(styled.links[1].leadingAttachmentCount, 0)
+        XCTAssertEqual(styled.links[2].label, "Morning Brief")
+        XCTAssertEqual(styled.links[2].leadingAttachmentCount, 1)
+        let booksAttachment = styled.attributedText.attribute(.attachment, at: styled.links[0].range.location, effectiveRange: nil) as? InlineLinkIconAttachment
+        XCTAssertEqual(booksAttachment?.icon, .text("📚"))
+        let ttsAttachment = styled.attributedText.attribute(.attachment, at: styled.links[2].range.location, effectiveRange: nil) as? InlineLinkIconAttachment
+        XCTAssertEqual(ttsAttachment?.icon, .systemSymbol("waveform"))
     }
 }

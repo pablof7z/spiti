@@ -6,7 +6,7 @@ use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::workspace_path::{AssetPath, AttachmentKind, WorkspacePath};
-use crate::workspace_url::has_uri_scheme;
+use crate::workspace_url::uri_scheme;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorkspaceLinkTarget {
@@ -604,7 +604,7 @@ impl PathResolver {
         if target.is_empty() {
             return None;
         }
-        if has_uri_scheme(target) {
+        if is_external_url(target) {
             return Some(WorkspaceLinkTarget::External(target.to_owned()));
         }
         let (stack, trailing_slash) = prepare_markdown_target(target, from_storage?)?;
@@ -685,7 +685,7 @@ impl PathResolver {
         live_assets_by_key: &HashMap<String, AssetPath>,
     ) -> Option<AssetPath> {
         let target = raw_target.trim();
-        if target.is_empty() || has_uri_scheme(target) {
+        if target.is_empty() || is_external_url(target) {
             return None;
         }
         let (stack, _) = prepare_markdown_target(target, from_storage)?;
@@ -791,6 +791,11 @@ fn compute_info(
         is_folder_readme: false,
         logical_matches_storage_path: false,
     }
+}
+
+/// Recognizes an absolute URI without deciding whether it can be opened.
+pub fn is_external_url(target: &str) -> bool {
+    uri_scheme(target.trim()).is_some()
 }
 
 fn percent_decode(input: &str) -> String {

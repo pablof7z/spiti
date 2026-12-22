@@ -100,6 +100,25 @@ public final class SpitiMacBridgePlugin: NSObject {
         Self.modifierBitmask(from: NSEvent.modifierFlags)
     }
 
+    @objc(setCursorKind:)
+    public func setCursorKind(_ rawKind: UInt) {
+        let apply = {
+            switch rawKind {
+            case 2:
+                NSCursor.pointingHand.set()
+            case 1:
+                NSCursor.iBeam.set()
+            default:
+                NSCursor.arrow.set()
+            }
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
+
     private static func modifierBitmask(from flags: NSEvent.ModifierFlags) -> UInt {
         var bits: UInt = 0
         if flags.contains(.control) { bits |= 1 << 0 }

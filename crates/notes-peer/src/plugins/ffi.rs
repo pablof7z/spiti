@@ -19,7 +19,8 @@ use crate::logical_path::{LogicalPath, PathResolver};
 use crate::path_scope::PathScope;
 use crate::plugins::config::{
     MountBinding, MountMatcher, MountOptionsUpdate, active_mount_scope, parse_exact_mount_path,
-    parse_group_mounts, parse_group_mounts_from_map, remove_mount_in_root_json,
+    parse_group_mounts, parse_group_mounts_from_map, parse_group_plugin_settings,
+    remove_mount_in_root_json, set_plugin_settings_in_root_json,
     update_mount_options_in_settings_json, upsert_mount_in_root_json,
 };
 use crate::plugins::note_data::LoroPluginNoteStore;
@@ -626,6 +627,47 @@ impl LocalNotes {
             .collect())
     }
 
+    pub fn plugin_group_settings_json(
+        &self,
+        plugin_id: String,
+    ) -> Result<Option<String>, FfiPluginError> {
+        let store = self
+            .store_lock()
+            .map_err(|detail| FfiPluginError::ProviderFailure { detail })?;
+        let own_scope =
+            self.own_scope_locked(&store)
+                .map_err(|error| FfiPluginError::ProviderFailure {
+                    detail: error.to_string(),
+                })?;
+        let settings = Self::path_settings_locked(&store, &own_scope)
+            .map_err(|error| FfiPluginError::ProviderFailure {
+                detail: error.to_string(),
+            })?
+            .into_iter()
+            .collect();
+        let plugin_settings = parse_group_plugin_settings(&settings);
+        Ok(plugin_settings.get(&plugin_id).cloned())
+    }
+
+    pub fn set_plugin_group_settings_json(
+        &self,
+        plugin_id: String,
+        settings_json: String,
+    ) -> Result<(), FfiPluginError> {
+        self.mutate_root_settings_json(
+            |e| FfiPluginError::ProviderFailure {
+                detail: e.to_string(),
+            },
+            |existing| {
+                Ok(set_plugin_settings_in_root_json(
+                    existing,
+                    &plugin_id,
+                    &settings_json,
+                )?)
+            },
+        )
+    }
+
     pub fn upsert_plugin_mount(&self, mount: FfiMountBinding) -> Result<(), FfiPluginError> {
         let binding = MountBinding::try_from(mount)?;
         self.mutate_root_settings_json(
@@ -1155,11 +1197,13 @@ impl LocalNotes {
         let note_store =
             LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path.clone())
                 .with_commit_message(commit_message);
+        let group_settings_json = self.plugin_group_settings_json(plugin_id.clone())?;
         let ctx = PluginNoteActionContext {
             group_id,
             logical_path: canonical_path,
             author,
             role,
+            group_settings_json,
         };
         let action_result = self.plugin_registry().invoke_note_action(
             &plugin_id,

@@ -39,6 +39,8 @@ Enforces architectural and UX invariants learned from repeated corrections:
   35. no-insert-actions-in-note-overflow: do not add block or embed insertion actions (`Insert Todo View…`, `Insert Kanban Column…`, `Insert Inline View…`, `showsInsert*`, `"note-insert-*"`) to `PathOverflowMenu` / note actions `[...]`; register them as `CommandID` commands in `CommandTarget.swift`, `KeymapStore.swift`, `SpitiCommands.swift`, and the Command Palette.
   36. no-dynamic-properties-menu-label: keep the `PathOverflowMenu` Properties item labeled simply `"Properties"` (never `"Hide Properties"` / `"Show Properties"` and never thread `isPropertiesPresented` into `PathOverflowMenu` in `apps/ios/Spiti/PathShell.swift`).
   37. no-unconditional-note-sort-section: scope the Path Settings sidebar Sort section to folders via `PathSettingsSectionItem.folderSidebarSortSection(store:sync:target:)` (never resurrect `noteSortSection(` or instantiate `PathSortContentView(` outside `PathAppearanceSheet.swift`).
+  38. no-per-group-plugin-enablement: compiled plugins are active app-wide (55eab5cd); never re-introduce per-group "Enable ... in this Group" toggles, `enabledInGroup`, `enabledPluginIDs`, `enabledUIPlugins`, `PluginGroupConfig`, `FfiUnavailableReason`, `PluginDefaultSettingsView`, or `PadSettingsView`.
+  39. no-duplicate-nostr-plugin-settings: Nostr relay and signing key settings live exclusively in Settings → Nostr (`apps/ios/Spiti/SettingsView.swift`); never duplicate Nostr fields or read-only Nostr summaries inside plugin Settings views.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -213,6 +215,23 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
             "Sorting is owned by the standalone SortSpec + ItemSorter primitive in apps/ios/Spiti/SortSpec.swift; do not re-introduce parallel sort types (ViewSort, FolderSortSetting, TodoSortOption) or bridge converters.",
             lambda p: True,
         ),
+        (
+            "no-per-group-plugin-enablement",
+            re.compile(
+                r"\b(?:enabledInGroup|enabledPluginIDs|enabledUIPlugins|PluginGroupConfig|FfiUnavailableReason|PluginDefaultSettingsView|PadSettingsView)\b"
+                r"|Enable\s+(?:[A-Za-z0-9_\\() ]+\s+)?in\s+[Tt]his\s+Group"
+            ),
+            "Compiled plugins are active app-wide (55eab5cd); do not re-introduce per-group enablement toggles, PluginGroupConfig, FfiUnavailableReason, PluginDefaultSettingsView, or PadSettingsView. Use synced mounts (PluginMountBinding) for workspace paths and return nil from appSettingsEntry(context:) for zero-config plugins.",
+            lambda p: True,
+        ),
+        (
+            "no-duplicate-nostr-plugin-settings",
+            re.compile(
+                r"SpitiLocalStore\.Keys\.(?:nostrRelay|nostrNsec)|Manage your Nostr relay"
+            ),
+            "Nostr relay and signing key configuration belongs exclusively in Settings → Nostr (apps/ios/Spiti/SettingsView.swift); do not duplicate Nostr fields or read-only Nostr summaries inside plugin Settings views.",
+            lambda p: "plugins" in p.parts and "SettingsView" in p.name,
+        ),
     ]
 
     for swift_file in iter_ios_swift_files(root):
@@ -223,7 +242,17 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
             for rule, regex, guidance, predicate in patterns:
                 if not predicate(swift_file):
                     continue
-                target = code if rule in {"no-frontmatter-filesystem-metadata", "no-parallel-sort-types"} else line
+                target = (
+                    code
+                    if rule
+                    in {
+                        "no-frontmatter-filesystem-metadata",
+                        "no-parallel-sort-types",
+                        "no-per-group-plugin-enablement",
+                        "no-duplicate-nostr-plugin-settings",
+                    }
+                    else line
+                )
                 if regex.search(target):
                     allowed, allow_err = is_allowed(line, rule, today)
                     if allow_err:

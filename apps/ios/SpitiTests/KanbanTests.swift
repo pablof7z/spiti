@@ -1900,7 +1900,7 @@ final class KanbanTests: XCTestCase {
             accentUIColor: .systemBlue,
             requestFocusToken: 0,
             workspaceRevisionTick: 0,
-            resolveLinkedEntry: { _ in nil },
+            resolveLinkPresentation: { _ in nil },
             onFocusChanged: { focused in
                 events.append(focused ? "focus:true" : "focus:false")
             },

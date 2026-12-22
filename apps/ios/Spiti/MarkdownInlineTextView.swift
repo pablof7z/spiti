@@ -1,5 +1,11 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
+
+enum MarkdownInlineRun {
+    case text(AttributedString)
+    case link(icon: PluginNoteIcon?, text: AttributedString, fontPointSize: CGFloat, isStrikethrough: Bool)
+}
 
 @MainActor
 enum MarkdownInlineTextCache {
@@ -13,6 +19,7 @@ enum MarkdownInlineTextCache {
         let accentRGBA: UInt32
         let rosterMembers: [String]
         let linkMetadataTick: Int
+        var linkPresentationRevision: Int = 0
         let storeID: ObjectIdentifier?
         let sourcePath: String
         let hasTagHandler: Bool
@@ -31,10 +38,10 @@ enum MarkdownInlineTextCache {
         return (ri << 24) | (gi << 16) | (bi << 8) | ai
     }
 
-    private static var entries: [Key: AttributedString] = [:]
+    private static var entries: [Key: [MarkdownInlineRun]] = [:]
     private static let maxEntries = 512
 
-    static func attributedString(for key: Key, build: () -> AttributedString) -> AttributedString {
+    static func runs(for key: Key, build: () -> [MarkdownInlineRun]) -> [MarkdownInlineRun] {
         if let cached = entries[key] {
             return cached
         }
@@ -62,7 +69,8 @@ struct MarkdownInlineTextView: View {
     var storeID: ObjectIdentifier? = nil
     let sourcePath: String
     let linkMetadataTick: Int
-    let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
+    var linkPresentationRevision: Int = 0
+    let resolveLinkPresentation: (String) -> PluginLinkPresentation?
     let onOpenLink: (String) -> Void
     var onOpenTag: ((String) -> Void)? = nil
     var onTapNonLink: (() -> Void)? = nil
@@ -82,7 +90,8 @@ struct MarkdownInlineTextView: View {
 
     var body: some View {
         let _ = linkMetadataTick
-        Text(attributedText)
+        let _ = linkPresentationRevision
+        composedText
             .multilineTextAlignment(alignment)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: frameAlignment)
@@ -117,9 +126,9 @@ struct MarkdownInlineTextView: View {
             })
     }
 
-    private var attributedText: AttributedString {
+    private var inlineRuns: [MarkdownInlineRun] {
         let trimmed = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return AttributedString(" ") }
+        guard !trimmed.isEmpty else { return [.text(AttributedString(" "))] }
         let cacheKey = MarkdownInlineTextCache.Key(
             markdown: markdown,
             textStyleRaw: textStyle.rawValue,
@@ -130,16 +139,73 @@ struct MarkdownInlineTextView: View {
             accentRGBA: MarkdownInlineTextCache.rgbaKey(for: accentColor),
             rosterMembers: roster?.choices.map { "\($0.id.uuidString)|\($0.name)" } ?? [],
             linkMetadataTick: linkMetadataTick,
+            linkPresentationRevision: linkPresentationRevision,
             storeID: storeID,
             sourcePath: sourcePath,
             hasTagHandler: onOpenTag != nil
         )
-        return MarkdownInlineTextCache.attributedString(for: cacheKey) {
-            buildAttributedText()
+        return MarkdownInlineTextCache.runs(for: cacheKey) {
+            buildInlineRuns()
         }
     }
 
-    private func buildAttributedText() -> AttributedString {
+    private var composedText: Text {
+        var combined = Text("")
+        for run in inlineRuns {
+            switch run {
+            case .text(let attr):
+                combined = combined + Text(attr)
+            case .link(let icon, let attr, let fontPointSize, let struck):
+                if let iconText = inlineIconText(for: icon, fontPointSize: fontPointSize, isStrikethrough: struck) {
+                    combined = combined + iconText + Text(attr)
+                } else {
+                    combined = combined + Text(attr)
+                }
+            }
+        }
+        return combined
+    }
+
+    private func inlineIconText(
+        for icon: PluginNoteIcon?,
+        fontPointSize: CGFloat,
+        isStrikethrough: Bool
+    ) -> Text? {
+        guard let icon else { return nil }
+        let side = InlineLinkIconAttachment.iconSideLength(forPointSize: fontPointSize)
+        switch icon {
+        case .text:
+            // Emoji icons are embedded directly inside the `.link` AttributedString run.
+            return nil
+        case .systemSymbol(let name):
+            let img = Image(systemName: name)
+            return Text(img)
+                .font(.system(size: max(11, side * 0.78), weight: .medium))
+                .foregroundColor(isStrikethrough ? .secondary : accentColor)
+                + Text("\u{2009}")
+        case .image(_, let rawImage):
+            let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
+            let rounded = renderer.image { _ in
+                let rect = CGRect(x: 0, y: 0, width: side, height: side)
+                let radius = max(2.5, round(side * 0.22))
+                UIBezierPath(roundedRect: rect, cornerRadius: radius).addClip()
+                let imgSize = rawImage.size
+                if imgSize.width > 0, imgSize.height > 0 {
+                    let scale = max(side / imgSize.width, side / imgSize.height)
+                    let w = imgSize.width * scale
+                    let h = imgSize.height * scale
+                    rawImage.draw(in: CGRect(x: (side - w) / 2, y: (side - h) / 2, width: w, height: h))
+                } else {
+                    rawImage.draw(in: rect)
+                }
+            }
+            return Text(Image(uiImage: rounded))
+                .baselineOffset(-2)
+                + Text("\u{2009}")
+        }
+    }
+
+    private func buildInlineRuns() -> [MarkdownInlineRun] {
         let baseFont = AppearanceTypography.uiFont(
             for: appearance.bodyFont,
             textStyle: textStyle,
@@ -162,10 +228,18 @@ struct MarkdownInlineTextView: View {
                 attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
                 attrs[.strikethroughColor] = UIColor.secondaryLabel
             }
-            return AttributedString(NSAttributedString(string: markdown, attributes: attrs))
+            return [.text(AttributedString(NSAttributedString(string: markdown, attributes: attrs)))]
         }
 
-        let result = NSMutableAttributedString()
+        var runs: [MarkdownInlineRun] = []
+        let buffer = NSMutableAttributedString()
+
+        func flushBuffer() {
+            guard buffer.length > 0 else { return }
+            runs.append(.text(AttributedString(buffer)))
+            buffer.setAttributedString(NSAttributedString())
+        }
+
         for inline in inlines {
             switch inline {
             case .text(let s, let traits):
@@ -178,10 +252,10 @@ struct MarkdownInlineTextView: View {
                     attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
                     attrs[.strikethroughColor] = UIColor.secondaryLabel
                 }
-                result.append(NSAttributedString(string: s, attributes: attrs))
+                buffer.append(NSAttributedString(string: s, attributes: attrs))
             case .code(let code):
                 if isStrikethrough {
-                    result.append(NSAttributedString(string: code, attributes: [
+                    buffer.append(NSAttributedString(string: code, attributes: [
                         .font: monoFont,
                         .foregroundColor: UIColor.secondaryLabel,
                         .backgroundColor: UIColor.secondarySystemFill,
@@ -189,29 +263,31 @@ struct MarkdownInlineTextView: View {
                         .strikethroughColor: UIColor.secondaryLabel
                     ]))
                 } else if let parsedColor = CardColorSpec.parseInlineCodeColor(code) {
-                    result.append(NSAttributedString(string: code, attributes: [
+                    buffer.append(NSAttributedString(string: code, attributes: [
                         .font: monoFont,
                         .foregroundColor: parsedColor.contrastingTextUIColor,
                         .backgroundColor: parsedColor.uiColor
                     ]))
                 } else {
-                    result.append(NSAttributedString(string: code, attributes: [
+                    buffer.append(NSAttributedString(string: code, attributes: [
                         .font: monoFont,
                         .foregroundColor: UIColor.label,
                         .backgroundColor: UIColor.secondarySystemFill
                     ]))
                 }
             case .link(let target, let label, let alias, let usesWikilink, let traits):
-                let resolved = resolveLinkedEntry(target)
-                let display: String
-                if usesWikilink {
-                    display = alias ?? resolved?.title ?? label
-                } else {
-                    display = label.isEmpty ? (resolved?.title ?? WorkspacePath.displayName(for: target)) : label
-                }
+                let presentation = resolveLinkPresentation(target)
+                let display = LinkPresentationTitle.resolve(
+                    presentation: presentation,
+                    usesWikilink: usesWikilink,
+                    alias: alias,
+                    label: label,
+                    target: target
+                )
                 let struck = isStrikethrough || traits.contains(.strikethrough)
+                let runFont = fontWithTraits(baseFont, traits: traits)
                 var attrs: [NSAttributedString.Key: Any] = [
-                    .font: fontWithTraits(baseFont, traits: traits),
+                    .font: runFont,
                     .foregroundColor: struck ? UIColor.secondaryLabel : UIColor(accentColor)
                 ]
                 if struck {
@@ -221,7 +297,20 @@ struct MarkdownInlineTextView: View {
                 if let url = Self.encodeURL(scheme: Self.linkScheme, payload: target) {
                     attrs[.link] = url
                 }
-                result.append(NSAttributedString(string: display, attributes: attrs))
+                switch presentation?.icon {
+                case .text(let emoji):
+                    buffer.append(NSAttributedString(string: "\(emoji)\u{2009}\(display)", attributes: attrs))
+                case .systemSymbol, .image:
+                    flushBuffer()
+                    runs.append(.link(
+                        icon: presentation?.icon,
+                        text: AttributedString(NSAttributedString(string: display, attributes: attrs)),
+                        fontPointSize: runFont.pointSize,
+                        isStrikethrough: struck
+                    ))
+                case nil:
+                    buffer.append(NSAttributedString(string: display, attributes: attrs))
+                }
             case .mention(let displayText, let traits):
                 let struck = isStrikethrough || traits.contains(.strikethrough)
                 var attrs: [NSAttributedString.Key: Any] = [
@@ -232,7 +321,7 @@ struct MarkdownInlineTextView: View {
                     attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
                     attrs[.strikethroughColor] = UIColor.secondaryLabel
                 }
-                result.append(NSAttributedString(string: displayText, attributes: attrs))
+                buffer.append(NSAttributedString(string: displayText, attributes: attrs))
             case .hashtag(let tag, let displayText, let traits):
                 let struck = isStrikethrough || traits.contains(.strikethrough)
                 var attrs: [NSAttributedString.Key: Any] = [
@@ -246,7 +335,7 @@ struct MarkdownInlineTextView: View {
                 if onOpenTag != nil, let url = Self.encodeURL(scheme: Self.tagScheme, payload: tag) {
                     attrs[.link] = url
                 }
-                result.append(NSAttributedString(string: displayText, attributes: attrs))
+                buffer.append(NSAttributedString(string: displayText, attributes: attrs))
             case .softBreak:
                 var attrs: [NSAttributedString.Key: Any] = [.font: baseFont]
                 if isStrikethrough {
@@ -254,16 +343,17 @@ struct MarkdownInlineTextView: View {
                     attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
                     attrs[.strikethroughColor] = UIColor.secondaryLabel
                 }
-                result.append(NSAttributedString(string: " ", attributes: attrs))
+                buffer.append(NSAttributedString(string: " ", attributes: attrs))
             case .lineBreak:
                 var attrs: [NSAttributedString.Key: Any] = [.font: baseFont]
                 if isStrikethrough {
                     attrs[.foregroundColor] = UIColor.secondaryLabel
                 }
-                result.append(NSAttributedString(string: "\n", attributes: attrs))
+                buffer.append(NSAttributedString(string: "\n", attributes: attrs))
             }
         }
-        return AttributedString(result)
+        flushBuffer()
+        return runs
     }
 
     private func fontWithTraits(_ base: UIFont, traits: MarkdownInlineTraits) -> UIFont {
@@ -300,7 +390,8 @@ struct ChecklistRowTextView: View {
     var storeID: ObjectIdentifier? = nil
     let sourcePath: String
     let linkMetadataTick: Int
-    let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
+    var linkPresentationRevision: Int = 0
+    let resolveLinkPresentation: (String) -> PluginLinkPresentation?
     let onOpenLink: (String) -> Void
     var onOpenTag: ((String) -> Void)? = nil
     var onTapNonLink: (() -> Void)? = nil
@@ -338,7 +429,8 @@ struct ChecklistRowTextView: View {
                 storeID: storeID,
                 sourcePath: sourcePath,
                 linkMetadataTick: linkMetadataTick,
-                resolveLinkedEntry: resolveLinkedEntry,
+                linkPresentationRevision: linkPresentationRevision,
+                resolveLinkPresentation: resolveLinkPresentation,
                 onOpenLink: onOpenLink,
                 onOpenTag: onOpenTag,
                 onTapNonLink: onTapNonLink

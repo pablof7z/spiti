@@ -259,7 +259,7 @@ fn absolute_uri_scheme_contract_matches_workspace_resolution() {
         let input = case["input"].as_str().unwrap();
         let absolute = case["absolute"].as_bool().unwrap();
         assert_eq!(
-            notes_peer::workspace_url::workspace_link_has_uri_scheme(input.to_owned()),
+            notes_peer::logical_path::is_external_url(input),
             absolute,
             "{input}"
         );
@@ -315,17 +315,30 @@ fn absolute_uris_must_be_openable_before_mobile_dispatch() {
 }
 
 #[test]
-fn tts29_links_resolve_externally_without_a_source_note() {
+fn absolute_links_resolve_externally_with_or_without_a_source_note() {
     let source = wp("README.md");
     let resolver = PathResolver::new(std::slice::from_ref(&source));
-    let target = "tts29://transport-first";
+    for target in [
+        "tts29://transport-first",
+        "tts29:///transport-first",
+        "custom-plugin://item/42",
+        "spiti://personal/books",
+        "mailto:test@example.com",
+    ] {
+        for source in [None, Some(&source)] {
+            assert_eq!(
+                resolver.resolve_workspace_link(target, source, &Default::default()),
+                Some(notes_peer::logical_path::WorkspaceLinkTarget::External(
+                    target.to_owned()
+                )),
+                "expected {target} to resolve externally"
+            );
+        }
+    }
 
-    assert_eq!(
-        resolver.resolve_workspace_link(target, None, &Default::default()),
-        Some(notes_peer::logical_path::WorkspaceLinkTarget::External(
-            target.to_owned()
-        ))
-    );
+    assert!(!notes_peer::logical_path::is_external_url("dir/a:b.md"));
+    assert!(!notes_peer::logical_path::is_external_url("2026:notes"));
+    assert!(!notes_peer::logical_path::is_external_url("books"));
 }
 
 #[test]

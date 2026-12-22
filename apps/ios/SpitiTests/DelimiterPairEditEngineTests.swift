@@ -224,7 +224,7 @@ final class DelimiterPairEditEngineTests: XCTestCase {
                 accentUIColor: .systemBlue,
                 requestFocusToken: 0,
                 workspaceRevisionTick: 0,
-                resolveLinkedEntry: { _ in nil },
+                resolveLinkPresentation: { _ in nil },
                 onFocusChanged: { _ in },
                 onActiveStateChanged: { _ in },
                 onOpenLink: { _ in },

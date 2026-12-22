@@ -70,6 +70,15 @@ final class SpitiMacBridgeLoader {
         let bits = fn(instance, selector)
         return NavigationModifiers(rawValue: Int(bits & 0xF))
     }
+
+    func setCursorKind(_ kind: MacCursorKind) {
+        guard let instance = ensureLoaded() else { return }
+        let selector = NSSelectorFromString("setCursorKind:")
+        guard let imp = instance.method(for: selector) else { return }
+        typealias SetCursorFn = @convention(c) (AnyObject, Selector, UInt) -> Void
+        let fn = unsafeBitCast(imp, to: SetCursorFn.self)
+        fn(instance, selector, kind.rawValue)
+    }
 }
 
 /// Hosts the macOS menu-bar status item and manages `NSApplication.ActivationPolicy`
