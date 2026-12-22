@@ -1327,9 +1327,11 @@ final class AppleCalendarMirrorController {
         switch event {
         case .contentChanged:
             reconcileIfNeeded()
-        case .pathsMoved(let pathMapping):
+        case .pathsMoved(let pathMapping, _):
             coordinator.remapMovedPaths(pathMapping)
             reconcileIfNeeded()
+        case .logicalPathsRemoved, .layoutDeleted:
+            break
         }
     }
 

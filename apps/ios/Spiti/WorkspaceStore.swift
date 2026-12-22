@@ -424,7 +424,9 @@ final class WorkspaceStore: ObservableObject {
 
     enum WorkspaceChangeEvent {
         case contentChanged
-        case pathsMoved([String: String])
+        case pathsMoved(storage: [String: String], logical: [CanonicalLogicalPath: CanonicalLogicalPath])
+        case logicalPathsRemoved([CanonicalLogicalPath])
+        case layoutDeleted(WorkspaceLayoutID)
     }
 
     var didSave: (() -> Void)?
@@ -2934,6 +2936,30 @@ final class WorkspaceStore: ObservableObject {
         }.value
     }
 
+    /// Returns `true` when at least one live, unarchived note exists at or beneath `logicalPath`.
+    func hasLiveLogicalPath(_ logicalPath: CanonicalLogicalPath) -> Bool {
+        if logicalPath.isRoot {
+            return index.entries.contains { !$0.isArchived }
+        }
+        return index.entries.contains { entry in
+            !entry.isArchived
+                && pathCatalog.canonicalLogicalPath(forStorage: entry.path).isEqualOrDescendant(of: logicalPath)
+        }
+    }
+
+    /// Computes the exact non-root logical paths (including any emptied ancestor directories)
+    /// from `candidates` that no longer have any live, unarchived note in this workspace.
+    private func deadLogicalPaths(from candidates: [CanonicalLogicalPath]) -> [CanonicalLogicalPath] {
+        var expanded = Set<CanonicalLogicalPath>()
+        for path in candidates where !path.isRoot {
+            expanded.insert(path)
+            for ancestor in path.ancestors where !ancestor.isRoot {
+                expanded.insert(ancestor)
+            }
+        }
+        return expanded.filter { !hasLiveLogicalPath($0) }
+    }
+
     func linkedNoteDeletion(for target: String) -> LinkedNoteDeletion? {
         guard failedDrafts.isEmpty,
               let base = try? notes.noteEditSnapshot(path: target) else { return nil }
@@ -2944,6 +2970,7 @@ final class WorkspaceStore: ObservableObject {
         _ target: LinkedNoteDeletion, from source: String, base: PeerNoteEditSnapshot, body: String
     ) async throws -> String? {
         guard failedDrafts.isEmpty else { return nil }
+        let removedLogicalPath = pathCatalog.canonicalLogicalPath(forStorage: target.path)
         let updated = NoteDocument(base.markdown).replacingBody(with: body)
         try beforeSave?(updated)
         let notes = notes
@@ -2964,6 +2991,10 @@ final class WorkspaceStore: ObservableObject {
         didSave?()
         do {
             try await reloadAsync()
+            let dead = deadLogicalPaths(from: [removedLogicalPath])
+            if !dead.isEmpty {
+                notifyChangeObservers(.logicalPathsRemoved(dead))
+            }
             return NoteDocument(markdown[source] ?? saved).body
         } catch {
             scheduleReconcileFolder(forceReload: true, notifyExternalEdit: false)
@@ -2986,6 +3017,7 @@ final class WorkspaceStore: ObservableObject {
             resolved.append((path, saved))
         }
         guard !resolved.isEmpty else { return }
+        let removedLogicalPaths = resolved.map { pathCatalog.canonicalLogicalPath(forStorage: $0.path) }
 
         // Catalog tombstones remove the live paths and unreferenced companion assets.
         try notes.deleteNotesWithAssets(paths: resolved.map(\.path))
@@ -3039,6 +3071,10 @@ final class WorkspaceStore: ObservableObject {
         bumpRevisionTick(notifyUI: true)
         notifyMetadataIndexChanged()
         didSave?()
+        let dead = deadLogicalPaths(from: removedLogicalPaths)
+        if !dead.isEmpty {
+            notifyChangeObservers(.logicalPathsRemoved(dead))
+        }
         notifyChangeObservers(.contentChanged)
     }
 
@@ -3471,6 +3507,7 @@ final class WorkspaceStore: ObservableObject {
             sourceNotePath = resolved
         }
 
+        let preMoveCatalog = pathCatalog
         let preMoveFingerprints = latestNoteFingerprints
         let preMoveUnseen = unseenPaths
 
@@ -3528,8 +3565,36 @@ final class WorkspaceStore: ObservableObject {
                 unseenPaths = nextUnseen
             }
         }
+        var logicalMapping: [CanonicalLogicalPath: CanonicalLogicalPath] = [:]
+        for (oldStorage, newStorage) in pathMapping {
+            let oldLogical = preMoveCatalog.canonicalLogicalPath(forStorage: oldStorage)
+            let newLogical = pathCatalog.canonicalLogicalPath(forStorage: newStorage)
+            if oldLogical != newLogical {
+                logicalMapping[oldLogical] = newLogical
+            }
+        }
+        if let sourceDir {
+            let oldDirLogical = CanonicalLogicalPath(storageDirectory: sourceDir)
+            if logicalMapping[oldDirLogical] == nil {
+                let sourcePrefix = sourceDir + "/"
+                let derivedNewDir: String? = pathMapping.compactMap { oldStorage, newStorage -> String? in
+                    guard oldStorage.hasPrefix(sourcePrefix) else { return nil }
+                    let relativeSuffix = String(oldStorage.dropFirst(sourceDir.count))
+                    guard newStorage.hasSuffix(relativeSuffix) else { return nil }
+                    let prefixLen = newStorage.count - relativeSuffix.count
+                    guard prefixLen > 0 else { return nil }
+                    return String(newStorage.prefix(prefixLen))
+                }.first
+                let folderLeaf = (sourceDir as NSString).lastPathComponent
+                let fallbackNewDir = destDir.isEmpty ? folderLeaf : "\(destDir)/\(folderLeaf)"
+                let newDirLogical = CanonicalLogicalPath(storageDirectory: derivedNewDir ?? fallbackNewDir)
+                if oldDirLogical != newDirLogical {
+                    logicalMapping[oldDirLogical] = newDirLogical
+                }
+            }
+        }
         didSave?()
-        notifyChangeObservers(.pathsMoved(pathMapping))
+        notifyChangeObservers(.pathsMoved(storage: pathMapping, logical: logicalMapping))
         return WorkspaceMoveResult(primaryNewPath: moveResult.primaryNewPath, pathMapping: pathMapping)
     }
 
@@ -3740,6 +3805,7 @@ final class WorkspaceStore: ObservableObject {
         guard !id.isDefault else { return }
         try notes.deletePersonLayout(layoutId: id.rawValue)
         try reload()
+        notifyChangeObservers(.layoutDeleted(id))
     }
 
     func addRootPath(_ rawScopePath: String, to layoutID: WorkspaceLayoutID) throws {
@@ -3980,7 +4046,23 @@ final class WorkspaceStore: ObservableObject {
             targetDescription: canonical
         )
         guard updated != original else { return false }
+        let archiveCandidates: [CanonicalLogicalPath]
+        if requestsArchive {
+            let targetLogical = pathCatalog.canonicalLogicalPath(forStorage: canonical)
+            archiveCandidates = index.entries
+                .filter { !$0.isArchived }
+                .map { pathCatalog.canonicalLogicalPath(forStorage: $0.path) }
+                .filter { $0.isEqualOrDescendant(of: targetLogical) }
+        } else {
+            archiveCandidates = []
+        }
         try persistNote(atStoragePath: canonical, markdown: updated, nudgeSync: nudgeSync)
+        if !archiveCandidates.isEmpty {
+            let dead = deadLogicalPaths(from: archiveCandidates)
+            if !dead.isEmpty {
+                notifyChangeObservers(.logicalPathsRemoved(dead))
+            }
+        }
         return true
     }
 
@@ -4056,8 +4138,13 @@ final class WorkspaceStore: ObservableObject {
 
     func deleteViewNote(at rawPath: String) throws {
         guard let path = notePath(rawPath) else { return }
+        let logicalPath = pathCatalog.canonicalLogicalPath(forStorage: path)
         try notes.applyWorkspaceChanges(writes: [], deletes: [path])
         try reload()
+        let dead = deadLogicalPaths(from: [logicalPath])
+        if !dead.isEmpty {
+            notifyChangeObservers(.logicalPathsRemoved(dead))
+        }
     }
 
     func seedDefaultViewNotesIfNeeded() {

@@ -531,6 +531,7 @@ struct WorkspaceRootView: View {
     @State private var layoutEditorPresentation: LayoutEditorPresentation? = nil
     @State private var pendingDeleteLayoutID: WorkspaceLayoutID? = nil
     @State private var showingTreeSheet = false
+    @State private var confirmingResetAllHotkeys = false
     @State private var compactSidebarFocusPath: String? = nil
     @State private var compactNavPath: [WorkspaceDestination] = []
     @State private var splitDetailNavPath: [WorkspaceDestination] = []
@@ -1175,6 +1176,14 @@ struct WorkspaceRootView: View {
             }
         } message: {
             Text("Linked notes will stay in the workspace.")
+        }
+        .alert("Reset All Hotkeys?", isPresented: $confirmingResetAllHotkeys) {
+            Button("Reset All", role: .destructive) {
+                KeymapStore.shared.resetAll()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("All customized keyboard shortcuts and navigation modifiers will be restored to their defaults.")
         }
         .alert(
             "Couldn’t run command",
@@ -1908,7 +1917,6 @@ struct WorkspaceRootView: View {
         _ = layoutController.deleteLayout(id: layoutID)
         onActiveLayoutChanged?(layoutController.activeLayoutID)
         try? store.deleteLayout(id: layoutID)
-        KeymapStore.shared.pruneOverride(for: .command(id: CommandID.switchLayout(id: layoutID)))
         KeymapStore.shared.syncDynamicLayoutCommands(store.layouts)
         sidebarSelection = layoutController.activeSelection
     }
@@ -2889,10 +2897,14 @@ struct WorkspaceRootView: View {
             keywords: ["hidden", "paths", "views", "dotfiles", "show", "hide", "sidebar"])
 
         addDispatched(CommandID.settings, title: "Open Settings", category: .settings, systemImage: "gearshape",
-            keywords: DevicePlatform.supportsHotkeysUI
-                ? ["settings", "preferences", "hotkeys", "sync", "account"]
-                : ["settings", "preferences", "sync", "account"],
+            keywords: ["settings", "preferences", "sync", "account", "editor"],
             footerVerb: "open")
+
+        addDispatched(CommandID.resetAllHotkeys, title: "Reset All Hotkeys",
+            subtitle: "Restore all keyboard shortcuts to defaults",
+            category: .settings, systemImage: "arrow.counterclockwise",
+            keywords: ["reset", "hotkeys", "shortcuts", "keymap", "defaults"],
+            footerVerb: "reset")
 
         if openAddDevice != nil {
             addDispatched(CommandID.addDevice, title: "Add a Device",
@@ -3244,6 +3256,9 @@ struct WorkspaceRootView: View {
                 return .executed
             case CommandID.settings:
                 openSettings()
+                return .executed
+            case CommandID.resetAllHotkeys:
+                confirmingResetAllHotkeys = true
                 return .executed
             case CommandID.addDevice:
                 guard let openAddDevice else { return .unavailable(reason: "Device pairing unavailable") }
@@ -4316,7 +4331,7 @@ struct WorkspaceDocumentScreen: View {
             documentIsVisible = true
             if moveObserverID == nil {
                 moveObserverID = store.addChangeObserver { event in
-                    guard case .pathsMoved(let mapping) = event, let oldPath = activePath,
+                    guard case .pathsMoved(let mapping, _) = event, let oldPath = activePath,
                           let newPath = mapping[oldPath], newPath != oldPath else { return }
                     blockInsertion = nil
                     movedDocumentFrom = oldPath

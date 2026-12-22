@@ -8,7 +8,7 @@ enum HotkeyCaptureResult: Equatable, Sendable {
     case missingModifier
 }
 
-/// Shared conflict model used by both `HotkeysSettingsView` and `LauncherView`.
+/// Shared conflict model used by `LauncherView` hotkey capture.
 struct HotkeyConflictPrompt: Identifiable, Equatable, Sendable {
     let id = UUID()
     let target: CommandTarget
@@ -26,7 +26,7 @@ struct HotkeyConflictPrompt: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Shared UIKit key-capture responder used by both `HotkeysSettingsView` and `LauncherView`.
+/// Shared UIKit key-capture responder used by `LauncherView`.
 /// Captures hardware keyboard chords cleanly while suspending menu shortcuts via `KeymapStore.isRecording`,
 /// and claims `Esc` (`UIKeyCommand.inputEscape` + `cancelOperation(_:)`) so cancelling recording never
 /// dismisses a hosting sheet or `FloatingPaletteOverlay`.
