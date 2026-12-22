@@ -19,7 +19,6 @@ struct PathCapabilities: OptionSet, Hashable, Sendable {
 
 /// Resolved target identity for any path hosted in the detail shell.
 enum PathShellTarget: Equatable, Sendable {
-    case root(path: String)
     case note(path: String, hasSavedDocument: Bool)
     case view(path: String, hasSavedDocument: Bool)
     case virtualPlugin(logicalPath: String, resourceKind: String, available: Bool)
@@ -27,7 +26,7 @@ enum PathShellTarget: Equatable, Sendable {
 
     var actionPath: String? {
         switch self {
-        case .root(let path), .note(let path, _), .view(let path, _):
+        case .note(let path, _), .view(let path, _):
             return path
         case .virtualPlugin(let logicalPath, _, _):
             return logicalPath
@@ -38,8 +37,6 @@ enum PathShellTarget: Equatable, Sendable {
 
     var hasSavedDocument: Bool {
         switch self {
-        case .root:
-            return true
         case .note(_, let hasSaved), .view(_, let hasSaved):
             return hasSaved
         case .virtualPlugin, .draft:
@@ -58,9 +55,6 @@ enum PathShellTarget: Equatable, Sendable {
 enum PathActionPolicy {
     static func capabilities(for target: PathShellTarget, in store: WorkspaceStore) -> PathCapabilities {
         switch target {
-        case .root:
-            return [.inspectProperties, .pin, .settings]
-
         case .note(let path, let hasSavedDocument), .view(let path, let hasSavedDocument):
             var caps: PathCapabilities = [.inspectProperties, .pin, .settings]
             let scopePath = LayeredSettingsResolver.scopePath(forNotePath: path, in: store.pathCatalog)
@@ -71,9 +65,7 @@ enum PathActionPolicy {
                 if store.canArchive(path: path) || store.archivedAncestorPath(for: path) != nil {
                     caps.insert(.archive)
                 }
-                if !WorkspacePath.isRoot(path) {
-                    caps.insert(.delete)
-                }
+                caps.insert(.delete)
             }
             return caps
 
@@ -110,9 +102,6 @@ enum PathActionPolicy {
             default:
                 return .virtualPlugin(logicalPath: path, resourceKind: "", available: false)
             }
-        }
-        if WorkspacePath.isRoot(path) {
-            return .root(path: path)
         }
         let hasSaved = store.exists(path)
         if store.isViewNote(path) {

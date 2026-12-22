@@ -29,7 +29,6 @@ enum SidebarSwitcherLayoutPresentation {
     }
 
     static func headerIcon(
-        rootIcon: String?,
         layouts: [WorkspaceLayoutDefinition],
         activeLayoutID: WorkspaceLayoutID,
         hasSelectHandler: Bool = true
@@ -39,7 +38,7 @@ enum SidebarSwitcherLayoutPresentation {
            !activeLayout.id.isDefault {
             return activeLayout.icon
         }
-        return rootIcon
+        return nil
     }
 
     static func displayLabel(for layout: WorkspaceLayoutDefinition) -> String {
@@ -86,10 +85,8 @@ struct SidebarGroupSwitcherView: View {
     }
 
     let groupTitle: String
-    let rootIcon: String?
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
-    let hasUnreadRoot: Bool
     var style: Style = .compactDrawer
     let accessibilityID: String
     var layouts: [WorkspaceLayoutDefinition] = []
@@ -120,7 +117,6 @@ struct SidebarGroupSwitcherView: View {
 
     private var headerIcon: String? {
         SidebarSwitcherLayoutPresentation.headerIcon(
-            rootIcon: rootIcon,
             layouts: layouts,
             activeLayoutID: activeLayoutID,
             hasSelectHandler: onSelectLayout != nil
@@ -145,7 +141,6 @@ struct SidebarGroupSwitcherView: View {
                     content: {
                         SidebarGroupSwitcherDropdownCard(
                             groupTitle: groupTitle,
-                            rootIcon: rootIcon,
                             joinedGroups: joinedGroups,
                             activeGroupLocation: activeGroupLocation,
                             customLayouts: onSelectLayout != nil ? customLayouts : [],
@@ -197,7 +192,6 @@ struct SidebarGroupSwitcherView: View {
                 )
             )
             .accessibilityLabel(headerTitle)
-            .accessibilityValue(hasUnreadRoot ? "Unread changes" : "")
             .accessibilityHint("Shows your layouts and workspaces")
             .accessibilityIdentifier(accessibilityID)
 
@@ -230,12 +224,6 @@ struct SidebarGroupSwitcherView: View {
                     .foregroundStyle(Color(.label))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                if hasUnreadRoot {
-                    Circle()
-                        .fill(Color.spitiAccent)
-                        .frame(width: 9, height: 9)
-                        .accessibilityHidden(true)
-                }
                 Image(systemName: "chevron.down")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Color(.secondaryLabel))
@@ -268,12 +256,6 @@ struct SidebarGroupSwitcherView: View {
                     .foregroundStyle(Color(.label))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                if hasUnreadRoot {
-                    Circle()
-                        .fill(Color.spitiAccent)
-                        .frame(width: 8, height: 8)
-                        .accessibilityHidden(true)
-                }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Color(.secondaryLabel))
@@ -304,7 +286,6 @@ struct SidebarGroupSwitcherView: View {
 
 private struct SidebarGroupSwitcherDropdownCard: View {
     let groupTitle: String
-    let rootIcon: String?
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
     let customLayouts: [WorkspaceLayoutDefinition]
@@ -442,12 +423,6 @@ private struct SidebarGroupSwitcherDropdownCard: View {
         let isHovered = hoveredRowID == rowID
         return Button(action: onSelectDefaultLayout) {
             HStack(alignment: .center, spacing: 10) {
-                if let rootIcon, !rootIcon.isEmpty, WorkspacePath.attachmentKind(for: rootIcon) != .image {
-                    Text(rootIcon)
-                        .font(.body)
-                        .frame(width: 20, alignment: .center)
-                        .accessibilityHidden(true)
-                }
                 Text(groupTitle)
                     .font(.body.weight(.medium))
                     .foregroundStyle(Color(.label))
@@ -495,15 +470,7 @@ private struct SidebarGroupSwitcherDropdownCard: View {
             onSelectGroup(entry)
         } label: {
             HStack(alignment: .center, spacing: 10) {
-                if isActiveGroup,
-                   let rootIcon,
-                   !rootIcon.isEmpty,
-                   WorkspacePath.attachmentKind(for: rootIcon) != .image {
-                    Text(rootIcon)
-                        .font(.body)
-                        .frame(width: 20, alignment: .center)
-                        .accessibilityHidden(true)
-                } else if entry.isLocalOnly {
+                if entry.isLocalOnly {
                     Image(systemName: "folder")
                         .font(.subheadline)
                         .foregroundStyle(Color(.secondaryLabel))

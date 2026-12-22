@@ -186,7 +186,7 @@ final class MacRestartCoordinatorTests: XCTestCase {
     }
 
     func testTransientWhatsNewTabIsExcludedFromPersistedLayoutSnapshot() {
-        let controller = WorkspaceLayoutController(layoutStore: nil, initialSelection: .home)
+        let controller = WorkspaceLayoutController(layoutStore: nil, initialSelection: .note(path: "home.md"))
         let homeTabID = controller.activeTabID
 
         controller.createTab(opening: .whatsNew(markdown: "# What Changed\n\n## Test"))

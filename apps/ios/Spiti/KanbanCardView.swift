@@ -81,11 +81,7 @@ struct KanbanCardView: View {
             #if targetEnvironment(macCatalyst)
             if let openInNewWindow {
                 Button {
-                    let target: WorkspaceSidebarSelection =
-                        WorkspacePath.isRoot(entry.path)
-                        ? .home
-                        : .note(path: entry.path)
-                    openInNewWindow(target)
+                    openInNewWindow(.note(path: entry.path))
                 } label: {
                     Label("Open in New Window", systemImage: "macwindow.badge.plus")
                 }
@@ -185,11 +181,7 @@ struct KanbanChildRowView: View {
             #if targetEnvironment(macCatalyst)
             if let openInNewWindow {
                 Button {
-                    let target: WorkspaceSidebarSelection =
-                        WorkspacePath.isRoot(child.entry.path)
-                        ? .home
-                        : .note(path: child.entry.path)
-                    openInNewWindow(target)
+                    openInNewWindow(.note(path: child.entry.path))
                 } label: {
                     Label("Open in New Window", systemImage: "macwindow.badge.plus")
                 }

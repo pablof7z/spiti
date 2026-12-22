@@ -137,7 +137,7 @@ final class PathMetadataTests: XCTestCase {
         # Task
         """
         store.edit(path, text: text)
-        let landing = "Work/" + WorkspacePath.rootStoragePath
+        let landing = "Work/README.md"
         store.edit(landing, text: text)
         try store.notes.setPathSettings(
             path: "/Work",

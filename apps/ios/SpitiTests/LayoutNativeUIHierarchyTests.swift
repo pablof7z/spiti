@@ -49,7 +49,6 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         )
         XCTAssertEqual(
             SidebarSwitcherLayoutPresentation.headerIcon(
-                rootIcon: "🏠",
                 layouts: layouts,
                 activeLayoutID: mosaicoID
             ),
@@ -57,10 +56,8 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         )
         let view = SidebarGroupSwitcherView(
             groupTitle: "Personal",
-            rootIcon: "🏠",
             joinedGroups: [],
             activeGroupLocation: .localFolder("/tmp/personal"),
-            hasUnreadRoot: false,
             style: .macHeader,
             accessibilityID: "test-switcher",
             layouts: layouts,
@@ -116,7 +113,6 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         let view = WorkspaceSidebarOutlineView(
             tree: [rootA, rootB],
             pinnedItems: [],
-            rootIcon: nil,
             selection: .constant(nil),
             expandedNodeIDs: .constant([]),
             isMultiRoot: true,
@@ -180,7 +176,6 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         let view = WorkspaceSidebarOutlineView(
             tree: [],
             pinnedItems: [],
-            rootIcon: nil,
             selection: .constant(nil),
             expandedNodeIDs: .constant([]),
             isMultiRoot: true,
@@ -211,14 +206,13 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.edit("README.md", text: "# Home\n")
+        store.edit("home.md", text: "# Home\n")
         store.edit("projects/mosaico/spec.md", text: "# Spec\n")
 
         let sidebar = WorkspaceSidebarOutlineView(
             tree: store.sidebarTree,
             pinnedItems: [],
-            rootIcon: nil,
-            selection: .constant(.home),
+            selection: .constant(.note(path: "home.md")),
             expandedNodeIDs: .constant([]),
             onSelect: { _ in },
             onOpenPinned: { _ in },
@@ -231,7 +225,8 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         defer { window.isHidden = true }
 
         let allIDs = Set(collectSubviews(ofType: UIView.self, in: host.view).compactMap(\.accessibilityIdentifier))
-        XCTAssertTrue(allIDs.contains("sidebar-home"), "Full sidebar must still render Home")
+        XCTAssertTrue(allIDs.contains("sidebar-note-home.md"), "Full sidebar must render top-level Home note in the forest")
+        XCTAssertFalse(allIDs.contains("sidebar-home"), "Full sidebar must not render legacy synthetic Home row")
         XCTAssertFalse(allIDs.contains("sidebar-search"), "Full sidebar must not render a Search navigation row")
     }
 
@@ -273,5 +268,190 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         )
         let firstNote = WorkspaceSidebarTree.firstExistingNotePath(in: projected.nodes, catalog: catalog)
         XCTAssertEqual(firstNote, "books/atomic-habits.md")
+    }
+
+    func testUnhoistedSidebarRendersFlatDepthOneNotesWithoutDisclosureCarets() throws {
+        let booksChild = WorkspaceSidebarNode(
+            id: "books/tools.md",
+            title: "Tools for conviviality",
+            notePath: "books/tools.md",
+            logicalPath: "/books/tools",
+            childDirectory: "books/tools",
+            isDirectory: false,
+            iconKind: .document,
+            icon: nil,
+            children: nil
+        )
+        let tree: [WorkspaceSidebarNode] = [
+            WorkspaceSidebarNode(
+                id: "home.md",
+                title: "Home",
+                notePath: "home.md",
+                logicalPath: "/home",
+                childDirectory: "home",
+                isDirectory: false,
+                iconKind: .document,
+                icon: nil,
+                children: nil
+            ),
+            WorkspaceSidebarNode(
+                id: "books.md",
+                title: "Books",
+                notePath: "books.md",
+                logicalPath: "/books",
+                childDirectory: "books",
+                isDirectory: true,
+                iconKind: .folder,
+                icon: nil,
+                children: [booksChild]
+            ),
+        ]
+
+        let view = WorkspaceSidebarOutlineView(
+            groupTitle: "Personal",
+            tree: tree,
+            pinnedItems: [],
+            selection: .constant(.note(path: "home.md")),
+            expandedNodeIDs: .constant(["books.md"]),
+            hoistRootPath: nil,
+            onSelect: { _ in },
+            onOpenPinned: { _ in },
+            onSetPinned: { _, _ in },
+            onCreateNote: { _ in },
+            onDeleteNotes: { _ in },
+            onMoveNode: { _, _, _ in }
+        )
+        let (window, host) = mountInWindow(view, size: CGSize(width: 280, height: 520))
+        defer { window.isHidden = true }
+
+        let collections = collectSubviews(ofType: UICollectionView.self, in: host.view)
+        let cells = collectSubviews(ofType: UICollectionViewListCell.self, in: host.view)
+        XCTAssertFalse(collections.isEmpty, "Sidebar must mount a real UICollectionView")
+        XCTAssertFalse(cells.isEmpty, "Sidebar must render native UICollectionViewListCell rows")
+
+        let controller = try XCTUnwrap(
+            collectViewControllers(in: host).compactMap { $0 as? WorkspaceSidebarOutlineController }.first
+        )
+        XCTAssertEqual(
+            controller.visibleNoteRowPathsForTesting,
+            ["home.md", "books.md"],
+            "Unhoisted forest sidebar must render strictly depth-1 top-level pages with no nested children"
+        )
+        let disclosureButtons = collectSubviews(ofType: UIButton.self, in: host.view).filter {
+            $0.accessibilityIdentifier?.hasPrefix("sidebar-disclosure-") == true
+        }
+        XCTAssertTrue(
+            disclosureButtons.isEmpty,
+            "Flat depth-1 sidebar at rest must not render disclosure triangles"
+        )
+    }
+
+    func testHoistedSidebarRendersNativeBreadcrumbHeaderAndChildTree() throws {
+        let subChild = WorkspaceSidebarNode(
+            id: "books/reading/tools.md",
+            title: "Tools for conviviality",
+            notePath: "books/reading/tools.md",
+            logicalPath: "/books/reading/tools",
+            childDirectory: "books/reading/tools",
+            isDirectory: false,
+            iconKind: .document,
+            icon: nil,
+            children: nil
+        )
+        let readingFolder = WorkspaceSidebarNode(
+            id: "books/reading.md",
+            title: "Reading",
+            notePath: "books/reading.md",
+            logicalPath: "/books/reading",
+            childDirectory: "books/reading",
+            isDirectory: true,
+            iconKind: .folder,
+            icon: nil,
+            children: [subChild]
+        )
+        let journal = WorkspaceSidebarNode(
+            id: "books/journal.md",
+            title: "Journal",
+            notePath: "books/journal.md",
+            logicalPath: "/books/journal",
+            childDirectory: "books/journal",
+            isDirectory: false,
+            iconKind: .document,
+            icon: nil,
+            children: nil
+        )
+        let tree: [WorkspaceSidebarNode] = [
+            WorkspaceSidebarNode(
+                id: "home.md",
+                title: "Home",
+                notePath: "home.md",
+                logicalPath: "/home",
+                childDirectory: "home",
+                isDirectory: false,
+                iconKind: .document,
+                icon: nil,
+                children: nil
+            ),
+            WorkspaceSidebarNode(
+                id: "books.md",
+                title: "Books",
+                notePath: "books.md",
+                logicalPath: "/books",
+                childDirectory: "books",
+                isDirectory: true,
+                iconKind: .folder,
+                icon: "📚",
+                children: [journal, readingFolder]
+            ),
+        ]
+
+        var deHoistTargets: [String?] = []
+        var selectedTargets: [WorkspaceSidebarSelection] = []
+        let view = WorkspaceSidebarOutlineView(
+            groupTitle: "Personal",
+            tree: tree,
+            pinnedItems: [],
+            selection: .constant(.note(path: "books/reading/tools.md")),
+            expandedNodeIDs: .constant(["books/reading.md"]),
+            hoistRootPath: "books.md",
+            onSelectHoistRoot: { deHoistTargets.append($0) },
+            onSelect: { selectedTargets.append($0) },
+            onOpenPinned: { _ in },
+            onSetPinned: { _, _ in },
+            onCreateNote: { _ in },
+            onDeleteNotes: { _ in },
+            onMoveNode: { _, _, _ in }
+        )
+        let (window, host) = mountInWindow(view, size: CGSize(width: 280, height: 520))
+        defer { window.isHidden = true }
+
+        let controller = try XCTUnwrap(
+            collectViewControllers(in: host).compactMap { $0 as? WorkspaceSidebarOutlineController }.first
+        )
+        XCTAssertEqual(
+            controller.visibleNoteRowPathsForTesting,
+            ["books/journal.md", "books/reading.md", "books/reading/tools.md"],
+            "Hoisted sidebar must render container children at depth 0 without a redundant Books row"
+        )
+
+        let headerCell = try XCTUnwrap(controller.notesSectionHeaderCellForTesting)
+        let headerButtons = collectSubviews(ofType: UIButton.self, in: headerCell)
+        let groupButton = try XCTUnwrap(
+            headerButtons.first(where: { $0.accessibilityIdentifier == "sidebar-hoist-breadcrumb-root" }),
+            "Hoisted header must contain a native UIButton for the group breadcrumb"
+        )
+        XCTAssertEqual(groupButton.accessibilityLabel, "Personal")
+
+        let containerButton = try XCTUnwrap(
+            headerButtons.first(where: { $0.accessibilityIdentifier == "sidebar-hoist-root-books.md" }),
+            "Hoisted header must contain a native UIButton for the hoisted container"
+        )
+        XCTAssertEqual(containerButton.accessibilityLabel, "Books")
+
+        groupButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(deHoistTargets, [nil], "Tapping group breadcrumb must trigger de-hoist")
+
+        containerButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(selectedTargets, [.note(path: "books.md")], "Tapping container breadcrumb must open container note")
     }
 }

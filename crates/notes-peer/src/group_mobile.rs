@@ -1119,25 +1119,20 @@ impl ScopeSnapshot {
             return Ok(Vec::new());
         };
         let present = storage.present_note_rooms()?;
-        let mut rooms = index
-            .active_notes
-            .iter()
-            .filter(|(_, wp)| {
-                self.effective_scope
-                    .matches_workspace_path(wp, &index.resolver)
-            })
-            .map(|(id, wp)| {
-                let room = format!("note/{id}");
-                let available = present.contains(&room);
-                let is_home = wp.as_str().eq_ignore_ascii_case("README.md");
-                (available, !is_home, room)
-            })
-            .collect::<Vec<_>>();
-        rooms.sort_by_key(|(available, not_home, room)| (*available, *not_home, room.clone()));
-        Ok(rooms
-            .into_iter()
-            .map(|(available, _, room)| (available, room))
-            .collect())
+        let start_key = crate::start_page::resolve_store_start_page_storage_path(storage)
+            .ok()
+            .flatten()
+            .map(|wp| wp.comparison_key());
+        let in_scope = index.active_notes.iter().filter_map(|(id, wp)| {
+            self.effective_scope
+                .matches_workspace_path(wp, &index.resolver)
+                .then_some((*id, wp))
+        });
+        Ok(crate::start_page::prioritize_note_rooms(
+            in_scope,
+            &present,
+            start_key.as_deref(),
+        ))
     }
 }
 

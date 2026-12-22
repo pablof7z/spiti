@@ -314,7 +314,7 @@ struct WorkspaceResolvedNoteTarget {
     let path: String
 
     var selection: WorkspaceSidebarSelection {
-        WorkspacePath.isRoot(path) ? .home : .note(path: path)
+        .note(path: path)
     }
 }
 
@@ -573,7 +573,7 @@ enum WorkspaceNavigator {
         if let openLinkInSplit {
             let modifiers = MacKeyModifiers.consumeCurrent()
             let targetSelection: WorkspaceSidebarSelection =
-                WorkspacePath.isRoot(path) ? .home : .note(path: path)
+                .note(path: path)
             let disposition = WorkspaceNavigationPolicy.resolve(
                 selection: targetSelection,
                 surface: .kanban,

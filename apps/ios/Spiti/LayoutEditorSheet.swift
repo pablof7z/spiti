@@ -126,7 +126,6 @@ struct LayoutEditorSheet: View {
                         mode: .pathMultiPicker,
                         tree: sidebarTree,
                         pinnedItems: [],
-                        rootIcon: nil,
                         folderIconImage: folderIconImage,
                         noteIconImage: noteIconImage,
                         selection: .constant(nil),

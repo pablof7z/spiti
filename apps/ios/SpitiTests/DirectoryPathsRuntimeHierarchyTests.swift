@@ -238,7 +238,6 @@ final class DirectoryPathsRuntimeHierarchyTests: XCTestCase {
         let screen = NavigationStack {
             WorkspaceDocumentScreen(
                 path: productPath,
-                isRoot: false,
                 autoFocus: false,
                 store: store,
                 sync: sync,

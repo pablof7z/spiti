@@ -462,7 +462,6 @@ struct WorkspaceIndex {
                 summary.frontmatterProperties["checked"] = rustChecked ? "true" : "false"
             }
             summary.isDirectlyArchived = document.isArchived
-                && !WorkspacePath.isRoot(path)
             let previewBody = pageMetadata.blocks.filter { !$0.isChecklist }.map(\.rawText).joined(separator: "\n")
             let explicitTitle: String?
             if let first = pageMetadata.blocks.first(where: { !$0.rawText.trimmingCharacters(in: .whitespaces).isEmpty }),
@@ -1088,7 +1087,7 @@ struct WorkspaceLinkMetadataIndex {
                         icon: document.icon,
                         documentKind: document.documentKind,
                         isPinned: document.isPinned,
-                        isDirectlyArchived: document.isArchived && !WorkspacePath.isRoot(path),
+                        isDirectlyArchived: document.isArchived,
                         shortDescription: descriptions.short,
                         description: descriptions.long,
                         userProperties: Dictionary(

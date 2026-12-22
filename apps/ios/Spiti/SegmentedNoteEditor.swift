@@ -276,7 +276,7 @@ struct SegmentedNoteEditor: View {
         guard WorkspacePath.parentDirectory(of: previousPath) == WorkspacePath.parentDirectory(of: newPath) else {
             return false
         }
-        return !WorkspacePath.isRoot(newPath) && !store.pathCatalog.isFolderReadme(forStorage: newPath)
+        return !store.pathCatalog.isFolderReadme(forStorage: newPath)
     }
 
     private func syncSessionContext() {
@@ -466,7 +466,7 @@ struct SegmentedNoteEditor: View {
                                 roster: roster,
                                 isContact: isContact,
                                 isReadOnly: !allowsEditing,
-                                allowsArchiving: !WorkspacePath.isRoot(path),
+                                allowsArchiving: true,
                                 workspacePropertyKeys: workspacePropertyKeys,
                                 hiddenEditablePropertyKeys: store.pluginHost.pluginOwnedPropertyKeys,
                                 propertyRegistry: store.propertyRegistry,

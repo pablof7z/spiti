@@ -87,9 +87,13 @@ final class WorkspaceLayoutTests: XCTestCase {
         let afterMove = try XCTUnwrap(layoutStore.load(layoutID: mosaicoID))
         XCTAssertEqual(afterMove.tabs[0].toWorkspaceTab().activePane.selection, .note(path: "archive/mosaico/spec.md"))
 
-        layoutStore.handleDeletedNotes(["archive/mosaico/spec.md"], excludingLayoutID: .default)
+        layoutStore.handleDeletedNotes(
+            ["archive/mosaico/spec.md"],
+            fallbackSelection: .note(path: "home.md"),
+            excludingLayoutID: .default
+        )
         let afterDelete = try XCTUnwrap(layoutStore.load(layoutID: mosaicoID))
-        XCTAssertEqual(afterDelete.tabs[0].toWorkspaceTab().activePane.selection, .home)
+        XCTAssertEqual(afterDelete.tabs[0].toWorkspaceTab().activePane.selection, .note(path: "home.md"))
     }
 
     func testControllerSwitchDetachesWithoutClosingPanesAndDeleteReapsActiveAndInactiveLeafIDs() throws {
@@ -322,9 +326,9 @@ final class WorkspaceLayoutTests: XCTestCase {
         // Closing again returns to empty; createTab / createBackgroundTab / split(opening:) reuse the empty slot.
         XCTAssertTrue(controller.closeActivePaneOrTab())
         XCTAssertEqual(controller.activeSelection, .empty)
-        controller.createTab(opening: .home)
+        controller.createTab(opening: .note(path: "home.md"))
         XCTAssertEqual(controller.tabs.count, 1, "Creating a tab from empty must reuse the empty slot")
-        XCTAssertEqual(controller.activeSelection, .home)
+        XCTAssertEqual(controller.activeSelection, .note(path: "home.md"))
 
         XCTAssertTrue(controller.closeActivePaneOrTab())
         XCTAssertEqual(controller.activeSelection, .empty)

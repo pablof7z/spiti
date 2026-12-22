@@ -1,25 +1,23 @@
 import Foundation
 
 struct WorkspaceScope: Equatable, Hashable {
-    static let home = WorkspaceScope(rootPath: WorkspacePath.rootStoragePath)
+    static let home = WorkspaceScope(rootPath: "")
 
     let rootPath: String
 
     init(rootPath: String) {
         let trimmed = rootPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty || WorkspacePath.isRoot(trimmed) {
-            self.rootPath = WorkspacePath.rootStoragePath
+        if trimmed.isEmpty || trimmed == WorkspacePath.rootLogicalPath {
+            self.rootPath = ""
         } else if let normalized = WorkspacePath.normalize(trimmed) {
-            self.rootPath = WorkspacePath.isRoot(normalized)
-                ? WorkspacePath.rootStoragePath
-                : normalized
+            self.rootPath = normalized
         } else {
-            self.rootPath = WorkspacePath.rootStoragePath
+            self.rootPath = ""
         }
     }
 
     var isHome: Bool {
-        WorkspacePath.isRoot(rootPath)
+        rootPath.isEmpty
     }
 
     func contains(path: String, in catalog: LogicalPathCatalog) -> Bool {
@@ -32,11 +30,11 @@ struct WorkspaceScope: Equatable, Hashable {
         in index: WorkspaceIndex,
         textForPath: (String) -> String
     ) -> (title: String, isFilenameFallback: Bool) {
+        if isHome {
+            return ("Notes", false)
+        }
         let body = NoteDocument(textForPath(rootPath)).body
         let summary = NoteSummary(text: body, pending: false, blocked: false, showsApproval: false)
-        if isHome {
-            return (summary.isUntitled ? "Home" : summary.title, false)
-        }
         if !summary.isUntitled {
             return (summary.title, false)
         }
@@ -46,8 +44,7 @@ struct WorkspaceScope: Equatable, Hashable {
 
     func relativeBreadcrumb(for path: String, in index: WorkspaceIndex) -> String? {
         let candidate = WorkspacePath.normalize(path) ?? path
-        if candidate.caseInsensitiveCompare(rootPath) == .orderedSame
-            || WorkspacePath.isRoot(candidate) {
+        if !rootPath.isEmpty && candidate.caseInsensitiveCompare(rootPath) == .orderedSame {
             return nil
         }
 

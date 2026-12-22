@@ -313,19 +313,29 @@ pub fn canonical_tree_path(path: &WorkspacePath) -> String {
     resolver.logical_for_storage(path).as_str().to_owned()
 }
 
-fn stem_from_target(target: &str) -> String {
+fn stem_from_resolved_or_target(
+    resolved_path: Option<&WorkspacePath>,
+    target: &str,
+    resolver: Option<&PathResolver>,
+) -> String {
+    if let Some(wp) = resolved_path {
+        let lp = resolver.map_or_else(
+            || {
+                let single = PathResolver::new(std::iter::once(wp));
+                single.logical_for_storage(wp)
+            },
+            |r| r.logical_for_storage(wp),
+        );
+        if let Some(leaf) = lp.leaf() {
+            return slugify_label(leaf);
+        }
+    }
     let trimmed = target.trim().trim_matches('/');
-    let (dir, leaf) = trimmed.rsplit_once('/').unwrap_or(("", trimmed));
-    let stem = if leaf.eq_ignore_ascii_case("README.md") || leaf.eq_ignore_ascii_case("README") {
-        dir.rsplit('/')
-            .next()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("home")
-    } else {
-        leaf.strip_suffix(".md")
-            .or_else(|| leaf.strip_suffix(".MD"))
-            .unwrap_or(leaf)
-    };
+    let (_, leaf) = trimmed.rsplit_once('/').unwrap_or(("", trimmed));
+    let stem = leaf
+        .strip_suffix(".md")
+        .or_else(|| leaf.strip_suffix(".MD"))
+        .unwrap_or(leaf);
     slugify_label(stem)
 }
 
@@ -673,14 +683,16 @@ where
     if let Some(child_path) = &item.resolved_path {
         let loaded_child = match read_child(child_path) {
             Ok(Some(md)) => Some((child_path.clone(), md)),
-            Ok(None) if !child_path.is_readme() => {
-                WorkspacePath::readme_for_dir(&child_path.companion_dir())
-                    .ok()
-                    .and_then(|readme_path| {
-                        read_child(&readme_path)
+            Ok(None) => {
+                let child_lp = resolver.logical_for_storage(child_path);
+                resolver
+                    .resolve_existing(&child_lp)
+                    .filter(|p| p != child_path)
+                    .and_then(|alt_path| {
+                        read_child(&alt_path)
                             .ok()
                             .flatten()
-                            .map(|md| (readme_path, md))
+                            .map(|md| (alt_path, md))
                     })
             }
             _ => None,
@@ -796,21 +808,25 @@ fn parse_item_tree(
                 .as_deref()
                 .and_then(|t| resolve_link_target_with_resolver(source, t, resolver));
             let title = label.unwrap_or_else(|| {
+                if let Some(wp) = &resolved_path {
+                    let lp = resolver.map_or_else(
+                        || {
+                            let single = PathResolver::new(std::iter::once(wp));
+                            single.logical_for_storage(wp)
+                        },
+                        |r| r.logical_for_storage(wp),
+                    );
+                    if let Some(leaf) = lp.leaf() {
+                        return leaf.replace('-', " ");
+                    }
+                }
                 if let Some(target) = &linked_target {
                     let trimmed = target.trim().trim_matches('/');
-                    let (dir, leaf) = trimmed.rsplit_once('/').unwrap_or(("", trimmed));
-                    let stem = if leaf.eq_ignore_ascii_case("README.md")
-                        || leaf.eq_ignore_ascii_case("README")
-                    {
-                        dir.rsplit('/')
-                            .next()
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or("/")
-                    } else {
-                        leaf.strip_suffix(".md")
-                            .or_else(|| leaf.strip_suffix(".MD"))
-                            .unwrap_or(leaf)
-                    };
+                    let (_, leaf) = trimmed.rsplit_once('/').unwrap_or(("", trimmed));
+                    let stem = leaf
+                        .strip_suffix(".md")
+                        .or_else(|| leaf.strip_suffix(".MD"))
+                        .unwrap_or(leaf);
                     stem.replace('-', " ")
                 } else {
                     text.trim().to_owned()
@@ -818,7 +834,7 @@ fn parse_item_tree(
             });
             let base_slug = linked_target
                 .as_deref()
-                .map(stem_from_target)
+                .map(|t| stem_from_resolved_or_target(resolved_path.as_ref(), t, resolver))
                 .unwrap_or_else(|| slugify_label(&title));
 
             // Parse nested child items if any exist within (i+1)..branch_end.
@@ -1078,16 +1094,11 @@ fn companion_dir_with_keys(
     parent: &WorkspacePath,
     existing_keys: &std::collections::HashSet<String>,
 ) -> String {
-    let raw = parent.as_str();
-    if parent.is_readme() && !raw.eq_ignore_ascii_case("README.md") {
-        let dir = parent.parent_dir();
-        if let Ok(sibling) = WorkspacePath::parse(&format!("{dir}.md"))
-            && existing_keys.contains(&sibling.comparison_key())
-        {
-            let leaf = raw.rsplit_once('/').map_or(raw, |(_, l)| l);
-            let leaf_stem = &leaf[..leaf.len() - 3];
-            return format!("{dir}/{leaf_stem}");
-        }
-    }
-    parent.companion_dir()
+    let paths: Vec<WorkspacePath> = existing_keys
+        .iter()
+        .filter_map(|k| WorkspacePath::parse(k).ok())
+        .chain(std::iter::once(parent.clone()))
+        .collect();
+    let resolver = PathResolver::new(&paths);
+    resolver.companion_dir_for_storage(parent).to_owned()
 }

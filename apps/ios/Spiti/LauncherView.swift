@@ -1752,7 +1752,9 @@ struct LauncherView: View {
             } else if dir.isEmpty {
                 historyStore.recordUse(target: .path(.root))
                 isSearchFocused = false
-                onOpenNote(WorkspacePath.rootStoragePath, resolvedDisposition)
+                if let startPath = store.resolvedStartPageStoragePath {
+                    onOpenNote(startPath, resolvedDisposition)
+                }
             } else {
                 clearMacKeyModifiers()
                 historyStore.recordUse(target: .logicalPath(dir))

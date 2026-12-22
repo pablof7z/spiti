@@ -711,8 +711,7 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
             .into_owned(),
     )
     .unwrap();
-    peer.save_note("README.md".into(), "# Home\n".into())
-        .unwrap();
+    peer.save_note("home.md".into(), "# Home\n".into()).unwrap();
     peer.save_note(
         "projects/spiti/README.md".into(),
         "---\nstatus: active\n---\n# Spiti\n\n## Tasks\n- [ ] Hide README in CLI\n".into(),
@@ -736,7 +735,7 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
     let lines: Vec<&str> = list_plain.lines().collect();
     assert_eq!(
         lines,
-        vec!["/", "/projects/spiti", "/projects/spiti/plans/unified",]
+        vec!["/home", "/projects/spiti", "/projects/spiti/plans/unified",]
     );
 
     // 3. Solo `projects/spiti/README.md` resolves as `/projects/spiti`; `.md` & `README.md` fail with hints.

@@ -53,13 +53,17 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
 
         let tree = WorkspaceSidebarTree.build(from: entries)
 
-        XCTAssertEqual(tree.map(\.title), ["CRM Notes", "Projects", "Something else"])
+        XCTAssertEqual(tree.map(\.title), ["CRM Notes", "Household Home", "Projects", "Something else"])
 
         let crmFolder = tree[0]
         XCTAssertTrue(crmFolder.isDirectory)
         XCTAssertEqual(crmFolder.notePath, "crm/README.md")
 
-        let projects = tree[1]
+        let homeNote = tree[1]
+        XCTAssertFalse(homeNote.isDirectory)
+        XCTAssertEqual(homeNote.notePath, "README.md")
+
+        let projects = tree[2]
         XCTAssertTrue(projects.isDirectory)
         XCTAssertEqual(projects.notePath, "projects/README.md")
         XCTAssertEqual(projects.childDirectory, "projects")
@@ -67,7 +71,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertEqual(projects.children?.first?.notePath, "projects/project-1.md")
         XCTAssertNil(projects.children?.first?.children)
 
-        let somethingElse = tree[2]
+        let somethingElse = tree[3]
         XCTAssertFalse(somethingElse.isDirectory)
         XCTAssertEqual(somethingElse.notePath, "something-else.md")
         XCTAssertEqual(somethingElse.childDirectory, "something-else")
@@ -163,22 +167,23 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         ]
         let index = WorkspaceIndex(entries: entries, allTags: [], contactTags: [])
 
-        // Root README has neither parents nor siblings
-        let rootHierarchy = WorkspaceSidebarTree.navigationHierarchy(
+        // Top-level peer notes have no parent and list other top-level notes as siblings
+        let homeHierarchy = WorkspaceSidebarTree.navigationHierarchy(
             forPath: "README.md",
             draftDirectory: nil,
             in: index
         )
-        XCTAssertTrue(rootHierarchy.isEmpty)
+        XCTAssertTrue(homeHierarchy.parents.isEmpty)
+        XCTAssertEqual(homeHierarchy.siblings.map(\.title), ["House construction", "Household Home", "Kitchen renovation"])
 
-        // Top-level note omits the group root from parents and lists other top-level notes as siblings
+        // Top-level note has no parent and lists all peer top-level notes as siblings
         let topHierarchy = WorkspaceSidebarTree.navigationHierarchy(
             forPath: "3.md",
             draftDirectory: nil,
             in: index
         )
         XCTAssertTrue(topHierarchy.parents.isEmpty)
-        XCTAssertEqual(topHierarchy.siblings.map(\.title), ["House construction", "Kitchen renovation"])
+        XCTAssertEqual(topHierarchy.siblings.map(\.title), ["House construction", "Household Home", "Kitchen renovation"])
         XCTAssertEqual(topHierarchy.siblings.filter(\.isCurrent).map(\.target), [.note(path: "3.md")])
 
         // Only child suppresses siblings section while keeping non-root parents
@@ -506,23 +511,23 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         let controller = WorkspaceSidebarOutlineController()
         controller.loadViewIfNeeded()
         controller.view.frame = CGRect(x: 0, y: 0, width: 260, height: 700)
-        controller.update(tree: tree, pinnedItems: [], rootIcon: nil, selection: .home, expandedNodeIDs: [])
+        controller.update(tree: tree, pinnedItems: [], selection: .note(path: "home.md"), expandedNodeIDs: [])
         controller.view.layoutIfNeeded()
 
         let collectionView = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UICollectionView }.first)
-        XCTAssertEqual(collectionView.numberOfSections, 2)
-        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 2)
+        XCTAssertEqual(collectionView.numberOfSections, 1)
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 0), 2)
 
-        controller.update(tree: tree, pinnedItems: [pinnedEntry], rootIcon: nil, selection: .home, expandedNodeIDs: [])
-        controller.view.layoutIfNeeded()
-        XCTAssertEqual(collectionView.numberOfSections, 3)
-        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 1)
-        XCTAssertEqual(collectionView.numberOfItems(inSection: 2), 2)
-
-        controller.update(tree: tree, pinnedItems: [], rootIcon: nil, selection: .home, expandedNodeIDs: [])
+        controller.update(tree: tree, pinnedItems: [pinnedEntry], selection: .note(path: "home.md"), expandedNodeIDs: [])
         controller.view.layoutIfNeeded()
         XCTAssertEqual(collectionView.numberOfSections, 2)
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 0), 1)
         XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 2)
+
+        controller.update(tree: tree, pinnedItems: [], selection: .note(path: "home.md"), expandedNodeIDs: [])
+        controller.view.layoutIfNeeded()
+        XCTAssertEqual(collectionView.numberOfSections, 1)
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 0), 2)
     }
 
     func testChecklistChildrenOmitDefaultSidebarIconsUnlessExplicitIconIsSet() throws {
@@ -628,30 +633,34 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         let controller = WorkspaceSidebarOutlineController()
         controller.loadViewIfNeeded()
         controller.view.frame = CGRect(x: 0, y: 0, width: 260, height: 700)
-        var expanded: Set<String> = ["projects/README.md", "projects/checklist.md"]
+        var expanded: Set<String> = ["projects/checklist.md"]
         controller.onExpandedChange = { expanded = $0 }
-        controller.update(tree: tree, pinnedItems: [], rootIcon: nil, selection: .home, expandedNodeIDs: expanded)
+        let hoistedProjects = try XCTUnwrap(
+            WorkspaceSidebarTree.topLevelHoistContainer(forNotePath: "projects/README.md", in: tree)
+        )
+        controller.update(
+            tree: tree,
+            pinnedItems: [],
+            selection: .note(path: "projects/README.md"),
+            expandedNodeIDs: expanded,
+            hoistRootPath: hoistedProjects.notePath
+        )
         controller.view.layoutIfNeeded()
 
         let collectionView = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UICollectionView }.first)
-        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 4)
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 0), 3)
 
-        let projectsCell = try XCTUnwrap(
-            collectionView.cellForItem(at: IndexPath(item: 0, section: 1)) as? WorkspaceSidebarTreeCell
-        )
         let checklistCell = try XCTUnwrap(
-            collectionView.cellForItem(at: IndexPath(item: 1, section: 1)) as? WorkspaceSidebarTreeCell
+            collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? WorkspaceSidebarTreeCell
         )
         let iconChildCell = try XCTUnwrap(
-            collectionView.cellForItem(at: IndexPath(item: 2, section: 1)) as? WorkspaceSidebarTreeCell
+            collectionView.cellForItem(at: IndexPath(item: 1, section: 0)) as? WorkspaceSidebarTreeCell
         )
         let plainChildCell = try XCTUnwrap(
-            collectionView.cellForItem(at: IndexPath(item: 3, section: 1)) as? WorkspaceSidebarTreeCell
+            collectionView.cellForItem(at: IndexPath(item: 2, section: 0)) as? WorkspaceSidebarTreeCell
         )
 
         // Trailing carets appear only on items that have children
-        XCTAssertTrue(projectsCell.hasTrailingDisclosureCaret)
-        XCTAssertEqual(projectsCell.accessories.count, 1)
         XCTAssertTrue(checklistCell.hasTrailingDisclosureCaret)
         XCTAssertEqual(checklistCell.accessories.count, 1)
         XCTAssertFalse(iconChildCell.hasTrailingDisclosureCaret)
@@ -665,32 +674,28 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         checklistCaret.sendActions(for: .touchUpInside)
         controller.view.layoutIfNeeded()
         XCTAssertFalse(expanded.contains("projects/checklist.md"))
-        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 2)
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 0), 1)
 
         checklistCaret.sendActions(for: .touchUpInside)
         controller.view.layoutIfNeeded()
         XCTAssertTrue(expanded.contains("projects/checklist.md"))
-        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 4)
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 0), 3)
 
         // Re-fetch cells after collapse/re-expand (UICollectionView may recycle cells in any order)
-        let refreshedProjectsCell = try XCTUnwrap(
-            collectionView.cellForItem(at: IndexPath(item: 0, section: 1)) as? WorkspaceSidebarTreeCell
-        )
         let refreshedChecklistCell = try XCTUnwrap(
-            collectionView.cellForItem(at: IndexPath(item: 1, section: 1)) as? WorkspaceSidebarTreeCell
+            collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? WorkspaceSidebarTreeCell
         )
         let refreshedIconChildCell = try XCTUnwrap(
-            collectionView.cellForItem(at: IndexPath(item: 2, section: 1)) as? WorkspaceSidebarTreeCell
+            collectionView.cellForItem(at: IndexPath(item: 1, section: 0)) as? WorkspaceSidebarTreeCell
         )
         let refreshedPlainChildCell = try XCTUnwrap(
-            collectionView.cellForItem(at: IndexPath(item: 3, section: 1)) as? WorkspaceSidebarTreeCell
+            collectionView.cellForItem(at: IndexPath(item: 2, section: 0)) as? WorkspaceSidebarTreeCell
         )
 
-        // Vertical guide depth matches tree depth
-        XCTAssertEqual(refreshedProjectsCell.treeGuideDepth, 0)
-        XCTAssertEqual(refreshedChecklistCell.treeGuideDepth, 1)
-        XCTAssertEqual(refreshedIconChildCell.treeGuideDepth, 2)
-        XCTAssertEqual(refreshedPlainChildCell.treeGuideDepth, 2)
+        // Vertical guide depth matches hoisted tree depth
+        XCTAssertEqual(refreshedChecklistCell.treeGuideDepth, 0)
+        XCTAssertEqual(refreshedIconChildCell.treeGuideDepth, 1)
+        XCTAssertEqual(refreshedPlainChildCell.treeGuideDepth, 1)
 
         // Checklist child without explicit icon renders no image; explicit icon still renders
         let checklistConfig = try XCTUnwrap(refreshedChecklistCell.contentConfiguration as? UIListContentConfiguration)
@@ -701,29 +706,29 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertNotNil(iconChildConfig.image)
         XCTAssertNil(plainChildConfig.image)
 
-        let homeCell = try XCTUnwrap(
-            collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? WorkspaceSidebarTreeCell
+        // Tapping a collapsed parent in a hoisted tree expands it; tapping an already-selected parent collapses it
+        expanded = []
+        controller.update(
+            tree: tree,
+            pinnedItems: [],
+            selection: .note(path: "projects/README.md"),
+            expandedNodeIDs: expanded,
+            hoistRootPath: hoistedProjects.notePath
         )
-        let homeConfig = try XCTUnwrap(homeCell.contentConfiguration as? UIListContentConfiguration)
-        XCTAssertEqual(homeConfig.imageProperties.tintColor, homeConfig.textProperties.color)
-        XCTAssertNotEqual(homeConfig.imageProperties.tintColor, UIColor.spitiAccent)
-
-        // Tapping a collapsed parent expands it; tapping an already-selected parent collapses it
-        controller.update(tree: tree, pinnedItems: [], rootIcon: nil, selection: .home, expandedNodeIDs: [])
         controller.view.layoutIfNeeded()
-        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 1)
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 0), 1)
 
-        controller.collectionView(collectionView, didSelectItemAt: IndexPath(item: 0, section: 1))
+        controller.collectionView(collectionView, didSelectItemAt: IndexPath(item: 0, section: 0))
         controller.view.layoutIfNeeded()
-        XCTAssertTrue(expanded.contains("projects/README.md"))
-        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 2)
+        XCTAssertTrue(expanded.contains("projects/checklist.md"))
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 0), 3)
 
-        let shouldDeselect = controller.collectionView(collectionView, shouldDeselectItemAt: IndexPath(item: 0, section: 1))
+        let shouldDeselect = controller.collectionView(collectionView, shouldDeselectItemAt: IndexPath(item: 0, section: 0))
         XCTAssertFalse(shouldDeselect)
-        controller.handleTapOnAlreadySelectedNoteForTesting(nodeID: "projects/README.md")
+        controller.handleTapOnAlreadySelectedNoteForTesting(nodeID: "projects/checklist.md")
         controller.view.layoutIfNeeded()
-        XCTAssertFalse(expanded.contains("projects/README.md"))
-        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 1)
+        XCTAssertFalse(expanded.contains("projects/checklist.md"))
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 0), 1)
     }
 
     func testSidebarTreeGuideGeometryMergesConsecutiveChildrenIntoContinuousBars() {
@@ -831,19 +836,17 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             tree: [parent],
             pinnedViewSummariesByPath: summariesByPath,
             pinnedItems: pinnedEntries,
-            rootIcon: nil,
-            selection: .home,
+            selection: .note(path: "home.md"),
             expandedNodeIDs: []
         )
 
         let collectionView = controller.view.subviews.compactMap { $0 as? UICollectionView }.first
         XCTAssertNotNil(collectionView)
         XCTAssertEqual(collectionView?.allowsMultipleSelection, false)
-        // Sections: top (Home), views (Todos, Calendar, Contacts), notes (Projects)
-        XCTAssertEqual(collectionView?.numberOfSections, 3)
-        XCTAssertEqual(collectionView?.numberOfItems(inSection: 0), 1)
-        XCTAssertEqual(collectionView?.numberOfItems(inSection: 1), 3)
-        XCTAssertEqual(collectionView?.numberOfItems(inSection: 2), 1)
+        // Sections: Pinned (Todos, Calendar, Contacts), Notes (Projects)
+        XCTAssertEqual(collectionView?.numberOfSections, 2)
+        XCTAssertEqual(collectionView?.numberOfItems(inSection: 0), 3)
+        XCTAssertEqual(collectionView?.numberOfItems(inSection: 1), 1)
     }
 
     func testFilteredMatchesFolderAbbreviationsWithQuickOpenFuzzyMatcher() {
@@ -901,7 +904,6 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             tree: [],
             pinnedViewSummariesByPath: summariesByPath,
             pinnedItems: pinnedEntries,
-            rootIcon: nil,
             selection: .note(path: firstViewPath),
             expandedNodeIDs: []
         )
@@ -1226,9 +1228,9 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             iconKind: .folder,
             icon: nil,
             updatedAt: now,
-            children: [child1]
+            children: fillerNodes + [child1]
         )
-        fillerNodes.append(projects)
+        let rootNodes = [projects]
 
         let controller = WorkspaceSidebarOutlineController()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 300))
@@ -1238,18 +1240,22 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
 
         let ancestors = WorkspaceSidebarTree.ancestorIDs(
             forNotePath: targetLeaf.notePath,
-            in: fillerNodes
+            in: rootNodes
         )
         XCTAssertEqual(ancestors, [projects.id, child1.id])
 
+        let hoistContext = WorkspaceSidebarTree.topLevelHoistContainer(
+            forNotePath: targetLeaf.notePath,
+            in: rootNodes
+        )
         controller.update(
             mode: .compactDrawer,
-            tree: fillerNodes,
+            tree: rootNodes,
             pinnedItems: [],
-            rootIcon: nil,
             selection: .note(path: targetLeaf.notePath),
             expandedNodeIDs: ancestors,
-            scrollToSelectionToken: 1
+            scrollToSelectionToken: 1,
+            hoistRootPath: hoistContext?.notePath
         )
         controller.view.layoutIfNeeded()
 
@@ -1272,7 +1278,6 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             mode: .compactDrawer,
             tree: fillerNodes,
             pinnedItems: [],
-            rootIcon: nil,
             selection: .note(path: "virtual/unlisted-page.md"),
             expandedNodeIDs: ancestors,
             scrollToSelectionToken: 2
@@ -1297,16 +1302,14 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
 
     private func makeNestedHoistFixtureTree() -> [WorkspaceSidebarNode] {
         let entries = [
-            makeHoistEntry(path: "README.md", title: "Home"),
-            makeHoistEntry(path: "1/README.md", title: "One", isPinned: true),
-            makeHoistEntry(path: "1/sibling.md", title: "Sibling In One"),
-            makeHoistEntry(path: "1/2/README.md", title: "Two", isPinned: true),
-            makeHoistEntry(path: "1/2/3.md", title: "Three"),
-            makeHoistEntry(path: "1/2/3/4.md", title: "Four"),
-            makeHoistEntry(path: "1/2/other.md", title: "Other In Two"),
-            makeHoistEntry(path: "other/README.md", title: "Other Project"),
-            makeHoistEntry(path: "other/doc.md", title: "Other Doc"),
-            makeHoistEntry(path: "solo-leaf.md", title: "Solo Pinned Leaf", isPinned: true),
+            makeHoistEntry(path: "home.md", title: "Home"),
+            makeHoistEntry(path: "books/README.md", title: "Books"),
+            makeHoistEntry(path: "books/journal.md", title: "Journal"),
+            makeHoistEntry(path: "books/reading/README.md", title: "Reading"),
+            makeHoistEntry(path: "books/reading/tools.md", title: "Tools for conviviality"),
+            makeHoistEntry(path: "projects/README.md", title: "Projects"),
+            makeHoistEntry(path: "projects/spiti.md", title: "Spiti"),
+            makeHoistEntry(path: "solo-leaf.md", title: "Solo Leaf", isPinned: true),
         ]
         return WorkspaceSidebarTree.build(from: entries)
     }
@@ -1322,144 +1325,121 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         return result
     }
 
-    func testLongestPrefixPinnedContainerMatchesDeepestPinnedAncestorAndExcludesLeaves() throws {
+    func testTopLevelHoistContainerMatchesAnyTopLevelContainerAndExcludesLeaves() throws {
         let tree = makeNestedHoistFixtureTree()
-        let pinned: Set<String> = [
-            "1/readme.md",
-            "1/2/readme.md",
-            "solo-leaf.md",
-            "1/2/other.md",
-        ]
 
-        let matchDeep = WorkspaceSidebarTree.longestPrefixPinnedContainer(
-            forNotePath: "1/2/3.md",
-            in: tree,
-            pinnedPathsLower: pinned
+        let matchContainerSelf = WorkspaceSidebarTree.topLevelHoistContainer(
+            forNotePath: "books/README.md",
+            in: tree
         )
-        XCTAssertEqual(matchDeep?.notePath, "1/2/README.md")
+        XCTAssertEqual(matchContainerSelf?.notePath, "books/README.md")
 
-        let matchDeeper = WorkspaceSidebarTree.longestPrefixPinnedContainer(
-            forNotePath: "1/2/3/4.md",
-            in: tree,
-            pinnedPathsLower: pinned
+        let matchDeep = WorkspaceSidebarTree.topLevelHoistContainer(
+            forNotePath: "books/reading/tools.md",
+            in: tree
         )
-        XCTAssertEqual(matchDeeper?.notePath, "1/2/README.md")
+        XCTAssertEqual(matchDeep?.notePath, "books/README.md")
 
-        let matchPinnedLeafInContainer = WorkspaceSidebarTree.longestPrefixPinnedContainer(
-            forNotePath: "1/2/other.md",
-            in: tree,
-            pinnedPathsLower: pinned
+        let matchOtherContainer = WorkspaceSidebarTree.topLevelHoistContainer(
+            forNotePath: "projects/spiti.md",
+            in: tree
         )
-        XCTAssertEqual(matchPinnedLeafInContainer?.notePath, "1/2/README.md")
-
-        let matchOuter = WorkspaceSidebarTree.longestPrefixPinnedContainer(
-            forNotePath: "1/sibling.md",
-            in: tree,
-            pinnedPathsLower: pinned
-        )
-        XCTAssertEqual(matchOuter?.notePath, "1/README.md")
+        XCTAssertEqual(matchOtherContainer?.notePath, "projects/README.md")
 
         XCTAssertNil(
-            WorkspaceSidebarTree.longestPrefixPinnedContainer(
+            WorkspaceSidebarTree.topLevelHoistContainer(
+                forNotePath: "home.md",
+                in: tree
+            )
+        )
+        XCTAssertNil(
+            WorkspaceSidebarTree.topLevelHoistContainer(
                 forNotePath: "solo-leaf.md",
-                in: tree,
-                pinnedPathsLower: pinned
+                in: tree
             )
         )
 
-        XCTAssertNil(
-            WorkspaceSidebarTree.longestPrefixPinnedContainer(
-                forNotePath: "other/doc.md",
+        let context = try XCTUnwrap(
+            WorkspaceSidebarTree.hoistContext(
+                forRootNotePath: "books/README.md",
                 in: tree,
-                pinnedPathsLower: pinned
+                groupTitle: "Personal"
             )
         )
-
-        let context = try XCTUnwrap(WorkspaceSidebarTree.hoistContext(forRootNotePath: "1/2/README.md", in: tree))
-        XCTAssertEqual(context.breadcrumbs.map(\.title), ["Home", "One", "Two"])
-        XCTAssertEqual(context.breadcrumbs.map(\.notePath), [nil, "1/README.md", "1/2/README.md"])
-        XCTAssertEqual(context.children.map(\.notePath), ["1/2/other.md", "1/2/3.md"])
+        XCTAssertEqual(context.groupTitle, "Personal")
+        XCTAssertEqual(context.rootNode.notePath, "books/README.md")
+        XCTAssertEqual(context.children.map(\.notePath), ["books/journal.md", "books/reading/README.md"])
     }
 
-    func testHoistFollowsNavigationOutOfPinnedContainer() {
+    func testHoistFollowsNavigationAcrossTopLevelContainersAndDeHoistsOnLeaves() {
         let tree = makeNestedHoistFixtureTree()
-        let pinned: Set<String> = ["1/readme.md", "1/2/readme.md", "solo-leaf.md"]
         var state = WorkspaceSidebarHoistState()
 
-        state.applyNavigation(selection: .note(path: "1/2/README.md"), origin: .sidebar, tree: tree, pinnedPathsLower: pinned)
-        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
+        state.applyNavigation(selection: .note(path: "books/README.md"), origin: .sidebar, tree: tree)
+        XCTAssertEqual(state.hoistRootPath, "books/README.md")
 
-        state.applyNavigation(selection: .note(path: "1/2/3.md"), origin: .detailNavigation, tree: tree, pinnedPathsLower: pinned)
-        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
+        state.applyNavigation(selection: .note(path: "books/reading/tools.md"), origin: .detailNavigation, tree: tree)
+        XCTAssertEqual(state.hoistRootPath, "books/README.md")
 
-        state.applyNavigation(selection: .note(path: "1/sibling.md"), origin: .detailNavigation, tree: tree, pinnedPathsLower: pinned)
-        XCTAssertEqual(state.hoistRootPath, "1/README.md")
+        state.applyNavigation(selection: .note(path: "projects/spiti.md"), origin: .detailNavigation, tree: tree)
+        XCTAssertEqual(state.hoistRootPath, "projects/README.md")
 
-        state.applyNavigation(selection: .note(path: "other/doc.md"), origin: .detailNavigation, tree: tree, pinnedPathsLower: pinned)
+        state.applyNavigation(selection: .note(path: "home.md"), origin: .detailNavigation, tree: tree)
         XCTAssertNil(state.hoistRootPath)
 
-        state.applyNavigation(selection: .note(path: "1/2/3.md"), origin: .detailNavigation, tree: tree, pinnedPathsLower: pinned)
-        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
+        state.applyNavigation(selection: .note(path: "books/reading/tools.md"), origin: .detailNavigation, tree: tree)
+        XCTAssertEqual(state.hoistRootPath, "books/README.md")
 
-        state.applyNavigation(selection: .note(path: "solo-leaf.md"), origin: .sidebar, tree: tree, pinnedPathsLower: pinned)
+        state.applyNavigation(selection: .note(path: "solo-leaf.md"), origin: .sidebar, tree: tree)
         XCTAssertNil(state.hoistRootPath)
     }
 
-    func testHoistStateMachineHandlesBreadcrumbDeHoistHysteresisAndUnpinFallback() {
+    func testHoistStateMachineHandlesGroupBreadcrumbDeHoistHysteresisAndEmptyContainerReconcile() {
         let tree = makeNestedHoistFixtureTree()
-        let pinned: Set<String> = ["1/readme.md", "1/2/readme.md", "solo-leaf.md"]
         var state = WorkspaceSidebarHoistState()
 
-        state.applyNavigation(selection: .note(path: "1/2/3.md"), origin: .sidebar, tree: tree, pinnedPathsLower: pinned)
-        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
+        state.applyNavigation(selection: .note(path: "books/reading/tools.md"), origin: .detailNavigation, tree: tree)
+        XCTAssertEqual(state.hoistRootPath, "books/README.md")
 
-        state.applyNavigation(selection: .note(path: "1/2/3.md"), origin: .breadcrumbOverride("1/README.md"), tree: tree, pinnedPathsLower: pinned)
-        XCTAssertEqual(state.hoistRootPath, "1/README.md")
-
-        state.applyNavigation(selection: .note(path: "1/2/3.md"), origin: .detailNavigation, tree: tree, pinnedPathsLower: pinned)
-        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
-
-        state.applyNavigation(selection: .note(path: "1/2/3.md"), origin: .breadcrumbOverride(nil), tree: tree, pinnedPathsLower: pinned)
-        XCTAssertNil(state.hoistRootPath)
-        state.applyNavigation(selection: .note(path: "1/2/3/4.md"), origin: .detailNavigation, tree: tree, pinnedPathsLower: pinned)
+        // Tap <Group Name> in breadcrumb to de-hoist back to flat forest.
+        state.applyNavigation(selection: .note(path: "books/reading/tools.md"), origin: .breadcrumbOverride(nil), tree: tree)
         XCTAssertNil(state.hoistRootPath)
 
-        state.applyNavigation(selection: .note(path: "1/2/3.md"), origin: .sidebar, tree: tree, pinnedPathsLower: pinned)
-        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
+        // Passive detail navigation inside the same container stays unhoisted.
+        state.applyNavigation(selection: .note(path: "books/journal.md"), origin: .detailNavigation, tree: tree)
+        XCTAssertNil(state.hoistRootPath)
 
-        state.reconcile(tree: tree, pinnedPathsLower: ["1/readme.md"], currentSelectionNotePath: "1/2/3.md")
-        XCTAssertEqual(state.hoistRootPath, "1/README.md")
+        // Jumping to a different top-level container re-hoists to it.
+        state.applyNavigation(selection: .note(path: "projects/spiti.md"), origin: .detailNavigation, tree: tree)
+        XCTAssertEqual(state.hoistRootPath, "projects/README.md")
 
-        state.reconcile(tree: tree, pinnedPathsLower: [], currentSelectionNotePath: "1/2/3.md")
+        // Re-entering Books from sidebar clears suppression and hoists Books.
+        state.applyNavigation(selection: .note(path: "books/README.md"), origin: .sidebar, tree: tree)
+        XCTAssertEqual(state.hoistRootPath, "books/README.md")
+
+        // If all children of Books are deleted, reconcile gracefully de-hoists.
+        let emptyBooksTree = WorkspaceSidebarTree.build(from: [
+            makeHoistEntry(path: "home.md", title: "Home"),
+            makeHoistEntry(path: "books/README.md", title: "Books"),
+        ])
+        state.reconcile(tree: emptyBooksTree, currentSelectionNotePath: "books/README.md")
         XCTAssertNil(state.hoistRootPath)
     }
 
-    func testDropOntoNotesEmptyAreaRoutesIntoHoistedRootWhileHomeMovesToVaultRoot() throws {
+    func testDropOntoNotesEmptyAreaRoutesIntoHoistedRoot() throws {
         let tree = makeNestedHoistFixtureTree()
-        let deepNode = try XCTUnwrap(WorkspaceSidebarTree.node(forNotePath: "1/2/3/4.md", in: tree))
+        let deepNode = try XCTUnwrap(WorkspaceSidebarTree.node(forNotePath: "books/reading/tools.md", in: tree))
 
         let emptyAreaDecision = WorkspaceSidebarDropLogic.decide(
             payload: .notes([deepNode]),
             target: .notesEmptyArea,
-            pinnedPathsLower: ["1/2/readme.md"],
-            notesRootDirectory: "1/2",
-            notesRootNodeID: "1/2/README.md"
+            pinnedPathsLower: [],
+            notesRootDirectory: "books",
+            notesRootNodeID: "books/README.md"
         )
         XCTAssertEqual(
             emptyAreaDecision,
-            .move(node: deepNode, toDirectory: "1/2", targetNodeID: "1/2/README.md")
-        )
-
-        let homeDecision = WorkspaceSidebarDropLogic.decide(
-            payload: .notes([deepNode]),
-            target: .home,
-            pinnedPathsLower: ["1/2/readme.md"],
-            notesRootDirectory: "1/2",
-            notesRootNodeID: "1/2/README.md"
-        )
-        XCTAssertEqual(
-            homeDecision,
-            .move(node: deepNode, toDirectory: "", targetNodeID: nil)
+            .move(node: deepNode, toDirectory: "books", targetNodeID: "books/README.md")
         )
     }
 
@@ -1467,8 +1447,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
     func testSidebarOutlineHoistsSubtreeRebasesDepthsAndWiresBreadcrumbButtons() throws {
         let tree = makeNestedHoistFixtureTree()
         let pinnedEntries = [
-            makeHoistEntry(path: "1/README.md", title: "One", isPinned: true),
-            makeHoistEntry(path: "1/2/README.md", title: "Two", isPinned: true),
+            makeHoistEntry(path: "solo-leaf.md", title: "Solo Leaf", isPinned: true),
         ]
 
         let controller = WorkspaceSidebarOutlineController()
@@ -1483,29 +1462,32 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         defer { window.isHidden = true }
 
         controller.update(
+            groupTitle: "Personal",
             tree: tree,
             pinnedItems: pinnedEntries,
-            rootIcon: nil,
-            selection: .note(path: "1/2/3/4.md"),
-            expandedNodeIDs: ["1/2/3.md"],
-            hoistRootPath: "1/2/README.md"
+            selection: .note(path: "books/reading/tools.md"),
+            expandedNodeIDs: ["books/reading/README.md"],
+            hoistRootPath: "books/README.md"
         )
         controller.view.layoutIfNeeded()
 
         let collectionView = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UICollectionView }.first)
         collectionView.layoutIfNeeded()
 
-        XCTAssertEqual(controller.visibleNoteRowPathsForTesting, ["1/2/other.md", "1/2/3.md", "1/2/3/4.md"])
+        XCTAssertEqual(
+            controller.visibleNoteRowPathsForTesting,
+            ["books/journal.md", "books/reading/README.md", "books/reading/tools.md"]
+        )
 
-        let notesSection = 2
-        let threeCell = try XCTUnwrap(
+        let notesSection = 1
+        let readingCell = try XCTUnwrap(
             collectionView.cellForItem(at: IndexPath(item: 1, section: notesSection)) as? WorkspaceSidebarTreeCell
         )
-        let fourCell = try XCTUnwrap(
+        let toolsCell = try XCTUnwrap(
             collectionView.cellForItem(at: IndexPath(item: 2, section: notesSection)) as? WorkspaceSidebarTreeCell
         )
-        XCTAssertEqual(threeCell.treeGuideDepth, 0)
-        XCTAssertEqual(fourCell.treeGuideDepth, 1)
+        XCTAssertEqual(readingCell.treeGuideDepth, 0)
+        XCTAssertEqual(toolsCell.treeGuideDepth, 1)
 
         let headerCell = try XCTUnwrap(controller.notesSectionHeaderCellForTesting)
         let buttons = collectButtons(in: headerCell)
@@ -1517,26 +1499,15 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             uniquingKeysWith: { first, _ in first }
         )
 
-        XCTAssertNil(buttonByID["sidebar-hoist-crumb-home"], "Hoisted sidebar header must not render ancestor breadcrumbs")
-        XCTAssertNil(buttonByID["sidebar-hoist-crumb-1/README.md"], "Hoisted sidebar header must not render parent breadcrumbs")
-        let hoistedRootButton = try XCTUnwrap(buttonByID["sidebar-hoist-root-1/2/README.md"])
-        XCTAssertEqual(hoistedRootButton.accessibilityLabel, "Two")
+        let groupButton = try XCTUnwrap(buttonByID["sidebar-hoist-breadcrumb-root"])
+        XCTAssertEqual(groupButton.accessibilityLabel, "Personal")
+        groupButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(selectedHoistRoots, [nil])
 
+        let hoistedRootButton = try XCTUnwrap(buttonByID["sidebar-hoist-root-books/README.md"])
+        XCTAssertEqual(hoistedRootButton.accessibilityLabel, "Books")
         hoistedRootButton.sendActions(for: .touchUpInside)
-
-        XCTAssertTrue(selectedHoistRoots.isEmpty)
-        XCTAssertEqual(openedSelections, [.note(path: "1/2/README.md")])
-
-        controller.update(
-            tree: tree,
-            pinnedItems: pinnedEntries,
-            rootIcon: nil,
-            selection: .note(path: "1/2/README.md"),
-            expandedNodeIDs: [],
-            hoistRootPath: "1/2/README.md"
-        )
-        collectionView.layoutIfNeeded()
-        XCTAssertEqual(collectionView.indexPathsForSelectedItems, [IndexPath(item: 1, section: 1)])
+        XCTAssertEqual(openedSelections, [.note(path: "books/README.md")])
     }
 }
 
@@ -1638,7 +1609,6 @@ final class FolderSortRegressionTests: XCTestCase {
         let screen = NavigationStack {
             WorkspaceDocumentScreen(
                 path: "README.md",
-                isRoot: true,
                 autoFocus: false,
                 store: store,
                 sync: sync,
@@ -1808,7 +1778,6 @@ final class FolderSortRegressionTests: XCTestCase {
         let screen = NavigationStack {
             WorkspaceDocumentScreen(
                 path: "work/sub.md",
-                isRoot: false,
                 autoFocus: false,
                 store: store,
                 sync: sync,
@@ -1869,8 +1838,7 @@ final class FolderSortRegressionTests: XCTestCase {
         controller.update(
             tree: [parent],
             pinnedItems: [],
-            rootIcon: nil,
-            selection: .home,
+            selection: .note(path: "home.md"),
             expandedNodeIDs: ["projects/README.md"]
         )
         controller.view.layoutIfNeeded()

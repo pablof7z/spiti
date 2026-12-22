@@ -227,7 +227,7 @@ final class WorkspaceWebLinkTests: XCTestCase {
 
     func testLayoutControllerEvictsClosedWebPaneAndResetsSingleWebPaneToHome() {
         let pool = WorkspaceWebViewPool()
-        let controller = WorkspaceLayoutController(initialSelection: .home)
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "home.md"))
         controller.onPanesClosed = { ids in
             pool.evict(paneIDs: ids)
         }
@@ -241,7 +241,7 @@ final class WorkspaceWebLinkTests: XCTestCase {
         // Closing the web split pane evicts its pooled WKWebView
         XCTAssertTrue(controller.closeActivePaneOrTab())
         XCTAssertNil(pool.existingSession(for: webPaneID))
-        XCTAssertEqual(controller.activeSelection, .home)
+        XCTAssertEqual(controller.activeSelection, .note(path: "home.md"))
 
         // Single tab + single web pane: Cmd+W clears to .empty, clears history, and evicts pool
         controller.navigateActivePane(to: .web(url: webURL.absoluteString))
@@ -256,7 +256,7 @@ final class WorkspaceWebLinkTests: XCTestCase {
 
     func testWebViewPoolPublishesNavigationRevisionAndClearsStaleTitleOnRedirect() {
         let pool = WorkspaceWebViewPool()
-        let controller = WorkspaceLayoutController(initialSelection: .home)
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "home.md"))
         let urlA = URL(string: "https://example.com/a")!
         let urlB = URL(string: "https://example.com/b")!
 
@@ -503,7 +503,7 @@ final class WorkspaceWebLinkTests: XCTestCase {
             WorkspacePath.blankBrowserURL
         )
 
-        let controller = WorkspaceLayoutController(initialSelection: .home)
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "home.md"))
         controller.createTab(opening: .web(url: WorkspacePath.blankBrowserURLString))
         XCTAssertTrue(controller.activeSelection.isWeb)
         XCTAssertEqual(controller.activeSelection.webURLString, WorkspacePath.blankBrowserURLString)

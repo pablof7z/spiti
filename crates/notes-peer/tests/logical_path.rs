@@ -44,7 +44,7 @@ fn logical_path_parsing_and_create_targets() {
     assert!(!lp("/projects/workout").ends_with_md_extension());
     assert!(!lp("/").ends_with_md_extension());
 
-    assert_eq!(lp("/").storage_path_for_create().unwrap(), wp("README.md"));
+    assert!(lp("/").storage_path_for_create().is_err());
     assert_eq!(
         lp("/path1").storage_path_for_create().unwrap(),
         wp("path1.md")
@@ -85,7 +85,10 @@ fn solo_readme_maps_to_parent_and_bijection_holds() {
     let existing = vec![wp("README.md"), wp("path1/README.md"), wp("path1/child.md")];
     let resolver = PathResolver::new(&existing);
 
-    assert_eq!(resolver.logical_for_storage(&wp("README.md")), lp("/"));
+    assert_eq!(
+        resolver.logical_for_storage(&wp("README.md")),
+        lp("/README")
+    );
     assert_eq!(
         resolver.logical_for_storage(&wp("path1/README.md")),
         lp("/path1")
@@ -95,7 +98,7 @@ fn solo_readme_maps_to_parent_and_bijection_holds() {
         lp("/path1/child")
     );
 
-    assert!(resolver.is_folder_readme(&wp("README.md")));
+    assert!(!resolver.is_folder_readme(&wp("README.md")));
     assert!(resolver.is_folder_readme(&wp("path1/README.md")));
     assert!(!resolver.is_folder_readme(&wp("path1/child.md")));
     assert_eq!(
@@ -103,14 +106,18 @@ fn solo_readme_maps_to_parent_and_bijection_holds() {
         "path1"
     );
 
-    // Bijection: /path1 resolves to path1/README.md, while /path1/README and /README do NOT alias.
-    assert_eq!(resolver.resolve_existing(&lp("/")), Some(wp("README.md")));
+    // Bijection: /path1 resolves to path1/README.md, root README.md is an ordinary peer /README,
+    // and "/" is the forest namespace (not a note).
+    assert_eq!(resolver.resolve_existing(&lp("/")), None);
+    assert_eq!(
+        resolver.resolve_existing(&lp("/README")),
+        Some(wp("README.md"))
+    );
     assert_eq!(
         resolver.resolve_existing(&lp("/path1")),
         Some(wp("path1/README.md"))
     );
     assert_eq!(resolver.resolve_existing(&lp("/path1/README")), None);
-    assert_eq!(resolver.resolve_existing(&lp("/README")), None);
 
     // Hints for missing .md / README paths.
     assert_eq!(
@@ -123,7 +130,7 @@ fn solo_readme_maps_to_parent_and_bijection_holds() {
     );
     assert_eq!(
         resolver.suggest_hint_for_missing(&lp("/README.md")),
-        Some(lp("/"))
+        Some(lp("/README"))
     );
     assert_eq!(
         resolver.suggest_hint_for_missing(&lp("/path1/child.md")),

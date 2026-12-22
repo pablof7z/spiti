@@ -57,14 +57,14 @@ enum SpitiReviewFixtures {
         if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_COLLABORATOR"] == "1" {
             pool.onSessionCreated = { session in
                 let coordinator = session.coordinator
-                let body = NoteDocument(coordinator.store.text(for: WorkspacePath.rootStoragePath)).body
+                let body = NoteDocument(coordinator.store.text(for: "home.md")).body
                 let ns = body as NSString
                 let target = ns.range(of: "Flight ticket")
                 let range = target.location != NSNotFound
                     ? target.location..<NSMaxRange(target)
                     : 0..<min(6, ns.length)
                 coordinator.setReviewLivePresence(
-                    path: WorkspacePath.rootStoragePath,
+                    path: "home.md",
                     markers: [
                         LiveCollaboratorMarker(
                             endpoint: "review-marina",
@@ -206,7 +206,7 @@ enum SpitiReviewFixtures {
         if let photo = makeEdgeMarkedPhotoJPEG(size: CGSize(width: 320, height: 240)) {
             seedAsset(photo, at: "assets/shared-photo.jpg", in: athensStore)
         }
-        athensStore.edit(WorkspacePath.rootStoragePath, text: """
+        athensStore.edit("home.md", text: """
         # Athens Home Hub
         Main family workspace. #athens
         - [ ] Water balcony plants
@@ -229,7 +229,7 @@ enum SpitiReviewFixtures {
         if let photo = makeSamplePhotoJPEG() {
             seedAsset(photo, at: "assets/shared-photo.jpg", in: cabinStore)
         }
-        cabinStore.edit(WorkspacePath.rootStoragePath, text: """
+        cabinStore.edit("home.md", text: """
         # Island Cabin Hub
         Summer retreat notes. #cabin
         - [ ] Book ferry tickets
@@ -267,7 +267,7 @@ enum SpitiReviewFixtures {
 
         switch scenario {
         case .wysiwygMarkdown:
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             # Move to Platy Gialos
 
             ## Moving day
@@ -286,7 +286,7 @@ enum SpitiReviewFixtures {
                 Household notes for **item \(idx)** with [Ref \(idx)](projects/ref-\(idx).md), [[daily/page-\(idx).md|Page \(idx)]], and #tag\(idx % 7) in normal prose.
                 """
             }.joined(separator: "\n\n")
-            store.edit(WorkspacePath.rootStoragePath, text: "# Household Perf Workspace\n\n" + richDoc + "\n")
+            store.edit("home.md", text: "# Household Perf Workspace\n\n" + richDoc + "\n")
             let seedCount = Int(ProcessInfo.processInfo.environment["SPITI_PERF_SEED_NOTES"] ?? "200") ?? 200
             let folders = ["projects", "daily", "trips", "contacts"]
             for i in 0..<max(0, seedCount) {
@@ -350,7 +350,7 @@ enum SpitiReviewFixtures {
             }.joined(separator: "\n\n")
 
             store.edit(
-                WorkspacePath.rootStoragePath,
+                "home.md",
                 text: """
                 # Household Link-List Perf Workspace
 
@@ -387,7 +387,7 @@ enum SpitiReviewFixtures {
             }
 
         case .gfmShowcase:
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             # Weekly Kitchen Plan
 
             Check **bold**, *italic*, ***bold italic***, `inline code`, ~~old~~, [[pantry.md|Pantry List]], and #kitchen.
@@ -414,7 +414,7 @@ enum SpitiReviewFixtures {
             store.edit("pantry.md", text: "# Pantry List\n\nDry goods and dairy inventory.\n")
 
         case .checklistQuickAdd:
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             # Household Home
             [Packing list](packing.md)
             - [ ] Check the weather
@@ -428,7 +428,7 @@ enum SpitiReviewFixtures {
             """)
 
         case .checklistInlineLinks:
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             # Action Items (Priority Order)
 
             - [ ] [Decouple Store from Nip29View & Split Domain Repos](projects/mosaico/audit/decouple-store.md) — P0 refactor
@@ -443,7 +443,7 @@ enum SpitiReviewFixtures {
             """)
 
         case .todoHierarchy:
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             # Projects
             - [ ] [Research](research.md)
             - [ ] Another task
@@ -461,7 +461,7 @@ enum SpitiReviewFixtures {
             let tomorrow = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: now) ?? now)
             let yesterday = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: -1, to: now) ?? now)
 
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             ---
             icon: "🏡"
             ---
@@ -497,11 +497,11 @@ enum SpitiReviewFixtures {
 
             // Distinct recency timestamps: Maria (newest) > README (middle) > Kitchen (oldest)
             store.setReviewModifiedAt(now.addingTimeInterval(-3600 * 48), for: "projects/kitchen.md")
-            store.setReviewModifiedAt(now.addingTimeInterval(-3600 * 6), for: WorkspacePath.rootStoragePath)
+            store.setReviewModifiedAt(now.addingTimeInterval(-3600 * 6), for: "home.md")
             store.setReviewModifiedAt(now.addingTimeInterval(-120), for: "contacts/maria-garcia.md")
 
         case .templates:
-            store.edit(WorkspacePath.rootStoragePath, text: "# Home\n\nTemplate review workspace.\n")
+            store.edit("home.md", text: "# Home\n\nTemplate review workspace.\n")
             store.edit("templates/meeting.md", text: """
             ---
             type: template
@@ -523,7 +523,7 @@ enum SpitiReviewFixtures {
         case .sidebarShowcase:
             let calendar = Calendar.current
             let tomorrow = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date())
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             Household Home
             Welcome to Spiti+ on Mac. #home
             - [ ] Book summer ferry
@@ -579,7 +579,7 @@ enum SpitiReviewFixtures {
             """)
 
         case .pinnedHoistShowcase:
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             ---
             icon: 🧭
             ---
@@ -649,7 +649,7 @@ enum SpitiReviewFixtures {
             try? store.setPinned(true, path: "views/short-title.md", in: .default)
 
         case .linkedNoteRendering:
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             # Renovation
 
             #hashtag1 #hashtag2 #hashtag1
@@ -681,7 +681,7 @@ enum SpitiReviewFixtures {
             if let iconData = makeSampleAvatarJPEG() {
                 seedAsset(iconData, at: "projects/spiti/icon.jpg", in: store)
             }
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             # Projects
 
             Browse active projects, tools and infrastructure.
@@ -738,7 +738,7 @@ enum SpitiReviewFixtures {
 
         case .inlinedViewsShowcase:
             store.seedDefaultViewNotesIfNeeded()
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             # Weekly Hub
 
             Active household tasks stay live right inside our weekly note.
@@ -798,7 +798,7 @@ enum SpitiReviewFixtures {
             """)
 
         case .inlineNotesViewShowcase:
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             # Project Overview
 
             Notes for the current workstream.
@@ -824,7 +824,7 @@ enum SpitiReviewFixtures {
                     seedAsset(data, at: "assets/\(name).jpg", in: store)
                 }
             }
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             # Photo review
 
             ![Tall photo](assets/tall.jpg)
@@ -845,7 +845,7 @@ enum SpitiReviewFixtures {
             let tomorrow = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date())
             let inThreeDays = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 3, to: Date()) ?? Date())
 
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             Household Home
             Need to buy: #home
             - [ ] Shampoo
@@ -891,7 +891,7 @@ enum SpitiReviewFixtures {
             let now = Date()
             let inTenDays = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 10, to: now) ?? now)
 
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             # Household
             - [Deliveries and errands](deliveries-and-errands.md) · current pickups and shopping
 
@@ -936,7 +936,7 @@ enum SpitiReviewFixtures {
             let tomorrow = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: now) ?? now)
             let inThreeDays = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 3, to: now) ?? now)
 
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             # Household Home
             Quick hub #home
             * [Linked note](3.md)
@@ -992,7 +992,7 @@ enum SpitiReviewFixtures {
             let tomorrowISO = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: now) ?? now, calendar: calendar)
             let inThreeDaysISO = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 3, to: now) ?? now, calendar: calendar)
 
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             # Household Home
             """)
             store.edit("events/family-dinner.md", text: """
@@ -1036,7 +1036,7 @@ enum SpitiReviewFixtures {
             """)
 
         case .titleProperties:
-            store.edit(WorkspacePath.rootStoragePath, text: """
+            store.edit("home.md", text: """
             ---
             Phase: implementation
             status: open
@@ -1084,7 +1084,7 @@ enum SpitiReviewFixtures {
             - [ ] Confirm Maria for Thursday at 10am
             - [ ] Pick up extra coffee beans
             """
-            store.edit(WorkspacePath.rootStoragePath, text: v3)
+            store.edit("home.md", text: v3)
             let alexID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
             let caseyID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
             store.setReviewChanges([
@@ -1130,7 +1130,7 @@ enum SpitiReviewFixtures {
                     addedLines: 8,
                     removedLines: 0
                 ),
-            ], for: WorkspacePath.rootStoragePath)
+            ], for: "home.md")
 
         case .padShowcase:
             let homeMarkdown = """
@@ -1164,7 +1164,7 @@ enum SpitiReviewFixtures {
 
             Below the fold highlighted target passage for scrolled tap testing.
             """
-            store.edit(WorkspacePath.rootStoragePath, text: homeMarkdown)
+            store.edit("home.md", text: homeMarkdown)
             try? store.notes.saveNote(path: "tests/pad-tests/test-1.md", markdown: testMarkdown)
             try? store.reload()
             let ns = testMarkdown as NSString

@@ -120,7 +120,7 @@ fn has_sibling_note_for_dir_in_tx(tx: &Transaction<'_>, dir: &str) -> Result<boo
 }
 
 fn companion_dir_for_storage_in_tx(tx: &Transaction<'_>, wp: &WorkspacePath) -> Result<String> {
-    if wp.is_readme() && !wp.parent_dir().is_empty() {
+    if wp.is_subfolder_readme() {
         let parent_dir = wp.parent_dir();
         if has_sibling_note_for_dir_in_tx(tx, parent_dir)? {
             return Ok(format!("{parent_dir}/README"));

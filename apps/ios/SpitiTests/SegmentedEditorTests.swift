@@ -2788,7 +2788,6 @@ final class SegmentedEditorTests: XCTestCase {
         let screen = NavigationStack {
             WorkspaceDocumentScreen(
                 path: "projects/README.md",
-                isRoot: false,
                 autoFocus: false,
                 store: store,
                 sync: sync,
@@ -2923,7 +2922,6 @@ final class SegmentedEditorTests: XCTestCase {
         let screen = NavigationStack {
             WorkspaceDocumentScreen(
                 path: "hub.md",
-                isRoot: false,
                 autoFocus: false,
                 showsBackButton: false,
                 store: store,
@@ -3178,7 +3176,7 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(UIReviewScenario(rawValue: "typing-perf-linklist"), .typingPerfLinklist)
         XCTAssertGreaterThanOrEqual(store.paths.count, 219)
 
-        let rootText = store.text(for: WorkspacePath.rootStoragePath)
+        let rootText = store.text(for: "home.md")
         let doc = NoteDocument(rootText)
         XCTAssertGreaterThanOrEqual(doc.body.utf16.count, 8000)
 
@@ -3191,7 +3189,7 @@ final class SegmentedEditorTests: XCTestCase {
         }
 
         let unlinked = store.index.directoryCards(
-            forDocumentPath: WorkspacePath.rootStoragePath,
+            forDocumentPath: "home.md",
             excludingLinkedInBody: doc.body
         )
         XCTAssertEqual(unlinked.count, 8)

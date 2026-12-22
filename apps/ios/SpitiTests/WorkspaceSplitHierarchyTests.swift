@@ -29,7 +29,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
     }
 
     func testSinglePaneHasOneNavigationBarAndZeroTabStripCollectionViews() {
-        let pane = WorkspacePaneState(selection: .home)
+        let pane = WorkspacePaneState(selection: .note(path: "home.md"))
         let view = WorkspaceSplitTreeView(
             node: .leaf(pane),
             activePaneID: pane.id,
@@ -56,7 +56,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
     }
 
     func testMultiPaneSplitTreeMountsRealNavigationBarsAndNativeDividerHandle() {
-        let controller = WorkspaceLayoutController(initialSelection: .home)
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "home.md"))
         XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "a.md")))
         XCTAssertTrue(controller.splitActivePane(axis: .horizontal, opening: .note(path: "b.md")))
 
@@ -127,7 +127,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
     }
 
     func testSiblingPanePreservesStructuralIdentityWhenActivePaneUpdates() {
-        let controller = WorkspaceLayoutController(initialSelection: .home)
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "home.md"))
         let firstPaneID = controller.activePaneID
         XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "b.md")))
         let secondPaneID = controller.activePaneID
@@ -210,7 +210,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
 
         let store = try WorkspaceStore(rootDirectory: dir)
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
-        store.edit(WorkspacePath.rootStoragePath, text: "# Home Landing Note\n\nWelcome home.")
+        store.edit("home.md", text: "# Home Landing Note\n\nWelcome home.")
         let workBoard = WorkspaceView(id: "views/work-board.md", title: "Work Board", viewAs: .kanban)
         try store.saveViewNote(workBoard, at: workBoard.id)
         let needsPablo = WorkspaceView(id: "views/needs-pablo.md", title: "Needs Pablo", viewAs: .notes)
@@ -220,7 +220,6 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
             NavigationStack {
                 WorkspaceDocumentScreen(
                     path: path,
-                    isRoot: path == WorkspacePath.rootStoragePath,
                     autoFocus: false,
                     showsBackButton: false,
                     store: store,
@@ -234,7 +233,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         }
 
         let (window, host) = hostView(
-            makeScreen(path: WorkspacePath.rootStoragePath),
+            makeScreen(path: "home.md"),
             size: CGSize(width: 900, height: 700)
         )
         defer { window.isHidden = true }
@@ -263,7 +262,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         }
 
         // Navigate Work Board -> Home (regression: previously stuck on Work Board!)
-        navigate(to: WorkspacePath.rootStoragePath)
+        navigate(to: "home.md")
         let backHomeIDs = collectAccessibilityIdentifiers(in: window)
         XCTAssertTrue(backHomeIDs.contains("note-actions"), "Home must offer Path Actions after navigating back")
         XCTAssertFalse(backHomeIDs.contains("view-filter-button"), "ViewDetailView must not remain mounted after navigating back to Home")
@@ -305,7 +304,6 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
                     NavigationStack {
                         WorkspaceDocumentScreen(
                             path: "left.md",
-                            isRoot: false,
                             autoFocus: false,
                             showsBackButton: false,
                             store: store,
@@ -322,7 +320,6 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
                     NavigationStack {
                         WorkspaceDocumentScreen(
                             path: rightPath,
-                            isRoot: false,
                             autoFocus: false,
                             showsBackButton: false,
                             store: store,
@@ -436,8 +433,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
                         NavigationStack {
                             WorkspaceDocumentScreen(
                                 path: pane.selection.activeNotePath,
-                                isRoot: false,
-                                autoFocus: false,
+                                    autoFocus: false,
                                 showsBackButton: false,
                                 store: store,
                                 sync: sync,

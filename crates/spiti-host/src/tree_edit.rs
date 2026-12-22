@@ -361,13 +361,14 @@ impl WorkspaceOverlay {
     }
 
     fn resolve_linked_child(&self, candidate: &WorkspacePath) -> WorkspacePath {
-        if self.get_text(candidate).is_some() || candidate.is_readme() {
+        if self.get_text(candidate).is_some() {
             return candidate.clone();
         }
-        if let Ok(readme) = WorkspacePath::readme_for_dir(&candidate.companion_dir())
-            && self.get_text(&readme).is_some()
+        let resolver = self.path_resolver();
+        if let Ok(lp) = LogicalPath::parse(&candidate.companion_dir())
+            && let Some(existing) = resolver.resolve_existing(&lp)
         {
-            return readme;
+            return existing;
         }
         candidate.clone()
     }
@@ -448,24 +449,13 @@ impl WorkspaceOverlay {
             return ResolvedTarget::ExistingNote(moved_storage);
         }
 
-        // Workspace root (`/`): create `README.md` if missing.
+        // Workspace root (`/`): forest namespace, not an editable note.
         if logical.is_root() {
-            if patch.delete == Some(true) {
-                return ResolvedTarget::Blocked {
-                    path: "/".to_owned(),
-                    status: "not_found",
-                    message: "note \"/\" does not exist".into(),
-                    candidates: None,
-                };
-            }
-            return match WorkspacePath::parse("README.md") {
-                Ok(root) => ResolvedTarget::CreateNote(root),
-                Err(err) => ResolvedTarget::Blocked {
-                    path: "/".to_owned(),
-                    status: "forbidden_path",
-                    message: err.to_string(),
-                    candidates: None,
-                },
+            return ResolvedTarget::Blocked {
+                path: "/".to_owned(),
+                status: "forbidden_path",
+                message: "workspace root \"/\" is a forest namespace, not a note; target a page such as \"/home\"".into(),
+                candidates: None,
             };
         }
 
@@ -2310,15 +2300,6 @@ fn stage_move(
     force: &ForceFlags,
 ) -> Result<std::result::Result<StagedMoveOutcome, TreeEditResult>> {
     let pre_move_resolver = overlay.path_resolver();
-    if src_storage.as_str().eq_ignore_ascii_case("README.md") {
-        return Ok(Err(TreeEditResult {
-            path: "/".into(),
-            status: "forbidden_path".into(),
-            change_id: None,
-            message: Some("cannot move the workspace root note".into()),
-            candidates: None,
-        }));
-    }
 
     let (dst_logical, _dst_resolved) =
         match resolve_for_write_checked(dst_raw, &pre_move_resolver, force) {

@@ -121,7 +121,11 @@ final class WorkspaceLayoutStore {
     }
 
     /// Reconciles deleted note paths across all persisted layout snapshots on disk.
-    func handleDeletedNotes(_ deletedPaths: Set<String>, excludingLayoutID: WorkspaceLayoutID? = nil) {
+    func handleDeletedNotes(
+        _ deletedPaths: Set<String>,
+        fallbackSelection: WorkspaceSidebarSelection = .empty,
+        excludingLayoutID: WorkspaceLayoutID? = nil
+    ) {
         guard !deletedPaths.isEmpty else { return }
         let lowerDeleted = Set(deletedPaths.map { $0.lowercased() })
         reconcilePersistedSnapshots(excludingLayoutID: excludingLayoutID) { id, selection, webTitle, changed in
@@ -129,7 +133,7 @@ final class WorkspaceLayoutStore {
                 return .leaf(id: id, selection: selection, webTitle: webTitle)
             }
             changed = true
-            return .leaf(id: id, selection: .home, webTitle: nil)
+            return .leaf(id: id, selection: fallbackSelection, webTitle: nil)
         }
     }
 

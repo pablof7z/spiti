@@ -422,9 +422,8 @@ final class PathQuickActionsTests: XCTestCase {
             mode: .fullSidebar,
             tree: [projectsRoot],
             pinnedItems: [],
-            rootIcon: nil,
             quickActionsRevisionTick: 1,
-            selection: .home,
+            selection: .note(path: "home.md"),
             expandedNodeIDs: ["projects/README.md"]
         )
         controller.view.layoutIfNeeded()

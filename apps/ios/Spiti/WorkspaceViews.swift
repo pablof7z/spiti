@@ -535,8 +535,8 @@ struct WorkspaceRootView: View {
     @State private var compactSidebarFocusPath: String? = nil
     @State private var compactNavPath: [WorkspaceDestination] = []
     @State private var splitDetailNavPath: [WorkspaceDestination] = []
-    @State private var sidebarSelection: WorkspaceSidebarSelection? = .home
-    @State private var sidebarHistory: [WorkspaceHistoryEntry] = [WorkspaceHistoryEntry(selection: .home)]
+    @State private var sidebarSelection: WorkspaceSidebarSelection? = nil
+    @State private var sidebarHistory: [WorkspaceHistoryEntry] = []
     @State private var sidebarHistoryIndex = 0
     @State private var isNavigatingSidebarHistory = false
     @State private var pendingAutoFocusPath: String?
@@ -624,12 +624,12 @@ struct WorkspaceRootView: View {
 
     private var compactDrawerSelection: WorkspaceSidebarSelection {
         if let focusPath = compactSidebarFocusPath {
-            return WorkspacePath.isRoot(focusPath) ? .home : .note(path: focusPath)
+            return .note(path: focusPath)
         }
         if let last = compactNavPath.last {
             switch last {
             case .file(let path, _, _):
-                return WorkspacePath.isRoot(path) ? .home : .note(path: path)
+                return .note(path: path)
             case .newDraft(let draft):
                 return .newDraft(draft)
             case .search:
@@ -638,7 +638,7 @@ struct WorkspaceRootView: View {
                 return .web(url: url)
             }
         }
-        return sidebarSelection ?? .home
+        return sidebarSelection ?? (store.defaultSelection)
     }
 
     private var activeNewNoteDirectory: String {
@@ -652,12 +652,12 @@ struct WorkspaceRootView: View {
                 return ""
             }
         }
-        switch sidebarSelection ?? .home {
+        switch sidebarSelection ?? (store.defaultSelection) {
         case .note(let path):
             return store.pathCatalog.companionDirectory(forStorage: path)
         case .newDraft(let draft):
             return draft.directory
-        case .empty, .home, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
+        case .empty, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
             return ""
         }
     }
@@ -759,7 +759,9 @@ struct WorkspaceRootView: View {
             compactNavigationBox.onOpenPath = { logicalPath, _ in
                 switch store.resolveTarget(forLogicalPath: logicalPath) {
                 case .root:
-                    compactNavPath.append(.file(path: WorkspacePath.rootStoragePath, autoFocus: false))
+                    if let startPath = store.resolvedStartPageStoragePath {
+                        compactNavPath.append(.file(path: startPath, autoFocus: false))
+                    }
                 case .virtualPlugin(let path):
                     compactNavPath.append(.file(path: path, autoFocus: false))
                 case .note(let storagePath, _):
@@ -1167,7 +1169,7 @@ struct WorkspaceRootView: View {
                     }
                     if case .note(let activePath) = sidebarSelection,
                        activePath.caseInsensitiveCompare(path) == .orderedSame {
-                        sidebarSelection = .home
+                        sidebarSelection = store.defaultSelection
                     }
                     if !usesSidebarNavigation, !compactNavPath.isEmpty {
                         compactNavPath.removeLast()
@@ -1281,7 +1283,7 @@ struct WorkspaceRootView: View {
                     commandPalettePageSettingsPath = nil
                 }
             )
-        case .root, .note, .draft:
+        case .note, .draft:
             let title = NoteSummary.explicitTitle(from: store.text(for: path))
                 ?? WorkspacePath.displayName(for: path)
             let target = LayeredSettingsResolver.target(forNotePath: path, title: title, in: store.pathCatalog)
@@ -1448,7 +1450,7 @@ struct WorkspaceRootView: View {
 
     @ViewBuilder
     private var compactUnifiedView: some View {
-        let current = sidebarSelection ?? .home
+        let current = sidebarSelection ?? (store.defaultSelection)
         NavigationStack(path: $compactNavPath) {
             compactRootDestination(for: current)
                 .navigationDestination(for: WorkspaceDestination.self) { destination in
@@ -1515,11 +1517,9 @@ struct WorkspaceRootView: View {
                 ? pushedPath
                 : store.pathCatalog.logicalPath(forStorage: pushedPath)
         }
-        let activeSelection = sidebarSelection ?? .home
+        let activeSelection = sidebarSelection ?? (store.defaultSelection)
         #endif
         switch activeSelection {
-        case .home:
-            return WorkspacePath.rootLogicalPath
         case .note(let path):
             if store.pluginHost.isKnownVirtualOrUnavailablePath(path) {
                 return path
@@ -1534,7 +1534,7 @@ struct WorkspaceRootView: View {
         let target: WorkspaceSidebarSelection
         switch store.resolveTarget(forLogicalPath: logicalPath) {
         case .root:
-            target = .home
+            target = store.defaultSelection
         case .virtualPlugin(let path):
             target = .note(path: path)
         case .note(let storagePath, _):
@@ -1629,22 +1629,6 @@ struct WorkspaceRootView: View {
     @ViewBuilder
     private func compactRootDestination(for selection: WorkspaceSidebarSelection) -> some View {
         switch selection {
-        case .home:
-            WorkspaceDocumentScreen(
-                path: WorkspacePath.rootStoragePath,
-                isRoot: true,
-                autoFocus: pendingAutoFocusPath == WorkspacePath.rootStoragePath,
-                showsBackButton: false,
-                store: store,
-                sync: sync,
-                onNavigate: { compactNavPath.append($0) },
-                onNavigateBack: {},
-                onJumpToHierarchy: handleJumpToHierarchy,
-                onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
-                onOpenTreeSheet: { showingTreeSheet = true }
-            )
-            .id("compact-home")
-
         case .search:
             WorkspaceSearchView(
                 store: store,
@@ -1681,13 +1665,12 @@ struct WorkspaceRootView: View {
         case .note(let path):
             WorkspaceDocumentScreen(
                 path: path,
-                isRoot: WorkspacePath.isRoot(path),
                 autoFocus: pendingAutoFocusPath == path,
                 showsBackButton: false,
                 store: store,
                 sync: sync,
                 onNavigate: { compactNavPath.append($0) },
-                onNavigateBack: { navigateSidebar(to: .home) },
+                onNavigateBack: { navigateSidebar(to: store.defaultSelection) },
                 onJumpToHierarchy: handleJumpToHierarchy,
                 onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
                 onOpenTreeSheet: { showingTreeSheet = true }
@@ -1697,14 +1680,13 @@ struct WorkspaceRootView: View {
             WorkspaceDocumentScreen(
                 path: nil,
                 draft: draft,
-                isRoot: false,
                 autoFocus: true,
                 showsBackButton: false,
                 store: store,
                 sync: sync,
                 onNavigate: { compactNavPath.append($0) },
                 onNavigateBack: {
-                    navigateSidebar(to: .home)
+                    navigateSidebar(to: store.defaultSelection)
                 },
                 onJumpToHierarchy: handleJumpToHierarchy,
                 onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
@@ -1745,7 +1727,14 @@ struct WorkspaceRootView: View {
                 pluginID: descriptor.pluginID,
                 logicalPath: descriptor.title
             )
-        case .empty, .whatsNew, .pendingUpdates:
+        case .empty:
+            ContentUnavailableView(
+                "No Notes Yet",
+                systemImage: "doc.text",
+                description: Text("Create a note to get started.")
+            )
+            .accessibilityIdentifier("empty-workspace-view")
+        case .whatsNew, .pendingUpdates:
             EmptyView()
         }
     }
@@ -1808,7 +1797,7 @@ struct WorkspaceRootView: View {
     }
 
     private var activeQuickOpenFolder: String? {
-        guard let path = (sidebarSelection ?? .home).activeNotePath else { return nil }
+        guard let path = (sidebarSelection ?? (store.defaultSelection)).activeNotePath else { return nil }
         let dir = WorkspacePath.parentDirectory(of: path)
         return dir.isEmpty ? nil : dir
     }
@@ -1894,7 +1883,7 @@ struct WorkspaceRootView: View {
         }
         let fallbackSelection: WorkspaceSidebarSelection = {
             let def = store.layout(id: resolvedTarget)
-            guard !def.rootPaths.isEmpty else { return .home }
+            guard !def.rootPaths.isEmpty else { return store.defaultSelection }
             let projected = WorkspaceSidebarTree.project(
                 tree: store.sidebarTree,
                 rootPaths: def.rootPaths,
@@ -1910,7 +1899,7 @@ struct WorkspaceRootView: View {
                let storagePath = store.pathCatalog.resolveStoragePath(forLogical: firstRoot) {
                 return .note(path: storagePath)
             }
-            return .home
+            return store.defaultSelection
         }()
         layoutController.switchLayout(to: resolvedTarget, fallbackSelection: fallbackSelection)
         onActiveLayoutChanged?(layoutController.activeLayoutID)
@@ -1939,9 +1928,7 @@ struct WorkspaceRootView: View {
     }
 
     private func openEntry(_ selectedPath: String, autoFocus: Bool = false, disposition: OpenDisposition? = nil) {
-        let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(selectedPath)
-            ? .home
-            : .note(path: selectedPath)
+        let target: WorkspaceSidebarSelection = .note(path: selectedPath)
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {
             let resolvedDisposition: OpenDisposition
@@ -2066,7 +2053,7 @@ struct WorkspaceRootView: View {
     private var macNewTabAction: (() -> Void)? {
         #if targetEnvironment(macCatalyst)
         {
-            layoutController.createTab(opening: .home)
+            layoutController.createTab(opening: store.defaultSelection)
             sidebarSelection = layoutController.activeSelection
         }
         #else
@@ -2283,11 +2270,12 @@ struct WorkspaceRootView: View {
             let entry = sidebarHistory[sidebarHistoryIndex]
             sidebarSelection = entry.selection
             isNavigatingSidebarHistory = false
-        } else if sidebarSelection != .home {
+        } else if sidebarSelection != (store.defaultSelection) {
+            let fallback = store.defaultSelection
             isNavigatingSidebarHistory = true
-            sidebarHistory = [WorkspaceHistoryEntry(selection: .home)]
+            sidebarHistory = [WorkspaceHistoryEntry(selection: fallback)]
             sidebarHistoryIndex = 0
-            sidebarSelection = .home
+            sidebarSelection = fallback
             isNavigatingSidebarHistory = false
         }
         #endif
@@ -2328,9 +2316,7 @@ struct WorkspaceRootView: View {
                     return nil
                 }
             }
-            switch sidebarSelection ?? .home {
-            case .home:
-                return store.exists(WorkspacePath.rootStoragePath) ? WorkspacePath.rootStoragePath : nil
+            switch sidebarSelection ?? (store.defaultSelection) {
             case .note(let path):
                 return store.exists(path) ? path : nil
             case .empty, .newDraft, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
@@ -2351,12 +2337,10 @@ struct WorkspaceRootView: View {
         #if targetEnvironment(macCatalyst)
         currentSelection = layoutController.activeSelection
         #else
-        currentSelection = sidebarSelection ?? .home
+        currentSelection = sidebarSelection ?? (store.defaultSelection)
         #endif
 
         switch currentSelection {
-        case .home:
-            return store.exists(WorkspacePath.rootStoragePath) ? WorkspacePath.rootStoragePath : nil
         case .note(let path):
             return store.exists(path) ? path : nil
         case .empty, .newDraft, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
@@ -2370,7 +2354,7 @@ struct WorkspaceRootView: View {
                 if case .newDraft = last { return true }
                 return false
             }
-            if case .newDraft = (sidebarSelection ?? .home) { return true }
+            if case .newDraft = (sidebarSelection ?? (store.defaultSelection)) { return true }
             return false
         }
         if let last = splitDetailNavPath.last {
@@ -2381,7 +2365,7 @@ struct WorkspaceRootView: View {
         #if targetEnvironment(macCatalyst)
         currentSelection = layoutController.activeSelection
         #else
-        currentSelection = sidebarSelection ?? .home
+        currentSelection = sidebarSelection ?? (store.defaultSelection)
         #endif
         if case .newDraft = currentSelection { return true }
         return false
@@ -2698,11 +2682,9 @@ struct WorkspaceRootView: View {
                 }
             }
 
-            if !WorkspacePath.isRoot(notePath) {
-                add("delete-note", title: "Delete Note", category: .note, systemImage: "trash",
-                    keywords: ["delete", "remove", "trash"], isDestructive: true, footerVerb: "delete") { _, _ in
-                    commandPaletteDeletePath = notePath
-                }
+            add("delete-note", title: "Delete Note", category: .note, systemImage: "trash",
+                keywords: ["delete", "remove", "trash"], isDestructive: true, footerVerb: "delete") { _, _ in
+                commandPaletteDeletePath = notePath
             }
         }
 
@@ -3358,7 +3340,9 @@ struct WorkspaceRootView: View {
                 openSearch(tag: nil, focusField: true)
                 return .executed
             case CommandID.goHome:
-                openEntry(WorkspacePath.rootStoragePath, disposition: disposition)
+                if let startPath = store.resolvedStartPageStoragePath {
+                    openEntry(startPath, disposition: disposition)
+                }
                 return .executed
             case CommandID.settings:
                 openSettings()
@@ -3548,7 +3532,9 @@ struct WorkspaceRootView: View {
                 return .executed
             case .root:
                 launcherSession.dismiss()
-                openEntry(WorkspacePath.rootStoragePath, disposition: disposition)
+                if let startPath = store.resolvedStartPageStoragePath {
+                    openEntry(startPath, disposition: disposition)
+                }
                 return .executed
             case .virtualPlugin(let logicalPath):
                 launcherSession.dismiss()
@@ -3769,7 +3755,6 @@ struct WorkspaceDestinationRouter: View {
             WorkspaceDocumentScreen(
                 path: path,
                 pendingSubNote: pendingSubNote,
-                isRoot: false,
                 autoFocus: autoFocus,
                 store: store,
                 sync: sync,
@@ -3784,7 +3769,6 @@ struct WorkspaceDestinationRouter: View {
             WorkspaceDocumentScreen(
                 path: nil,
                 draft: draft,
-                isRoot: false,
                 autoFocus: true,
                 store: store,
                 sync: sync,
@@ -3896,8 +3880,7 @@ enum NoteArchiveMenuAction: Equatable {
         isDirectlyArchived: Bool,
         archivedAncestorPath: String?
     ) -> NoteArchiveMenuAction {
-        guard hasSavedDocument,
-              !WorkspacePath.isRoot(path) else {
+        guard hasSavedDocument else {
             return .none
         }
         if isDirectlyArchived {
@@ -3959,7 +3942,6 @@ struct WorkspaceDocumentScreen: View {
     let initialPath: String?
     let draft: NewNoteDraft?
     let pendingSubNote: PendingSubNote?
-    let isRoot: Bool
     let autoFocus: Bool
     let showsBackButton: Bool
     @ObservedObject var store: WorkspaceStore
@@ -4068,7 +4050,6 @@ struct WorkspaceDocumentScreen: View {
         path: String?,
         draft: NewNoteDraft? = nil,
         pendingSubNote: PendingSubNote? = nil,
-        isRoot: Bool,
         autoFocus: Bool,
         showsBackButton: Bool = true,
         store: WorkspaceStore,
@@ -4090,9 +4071,8 @@ struct WorkspaceDocumentScreen: View {
         self.initialPath = path
         self.draft = draft
         self.pendingSubNote = pendingSubNote
-        self.isRoot = isRoot
         #if DEBUG
-        let effectiveAutoFocus = autoFocus || (ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_SCENARIO"] == "typing-perf-large" && isRoot)
+        let effectiveAutoFocus = autoFocus || (ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_SCENARIO"] == "typing-perf-large" && path == store.resolvedStartPageStoragePath)
         #else
         let effectiveAutoFocus = autoFocus
         #endif
@@ -4313,7 +4293,7 @@ struct WorkspaceDocumentScreen: View {
 
     private func navTitle(for summary: NoteSummary, isContact: Bool) -> String {
         guard let path = activePath ?? initialPath else { return draft?.displayTitle ?? "New Note" }
-        if isRoot || isContact {
+        if isContact {
             if !summary.isUntitled {
                 return summary.title.count > 24 ? String(summary.title.prefix(23)) + "…" : summary.title
             }
@@ -4350,7 +4330,7 @@ struct WorkspaceDocumentScreen: View {
 
     var body: some View {
         #if DEBUG && targetEnvironment(simulator)
-        let _ = IdleRenderReview.record(isRoot ? "home" : "note")
+        let _ = IdleRenderReview.record("note")
         #endif
         let _ = store.revisionTick
         let assetTick = store.assetRevisionTick
@@ -4383,7 +4363,7 @@ struct WorkspaceDocumentScreen: View {
                         path: effectivePath,
                         source: document.propertiesSource,
                         isContact: documentIsContact,
-                        allowsArchiving: !WorkspacePath.isRoot(effectivePath),
+                        allowsArchiving: true,
                         pageIcon: document.icon,
                         pageIconImage: pageIconImage,
                         onSaveIcon: handleIconSave,
@@ -4415,10 +4395,12 @@ struct WorkspaceDocumentScreen: View {
                         ))
                     },
                     onJumpToHome: {
-                        onJumpToHierarchy(.note(path: WorkspacePath.rootStoragePath))
+                        if let startPath = store.resolvedStartPageStoragePath {
+                            onJumpToHierarchy(.note(path: startPath))
+                        }
                     },
                     onOpenTagSearch: onOpenTagSearch,
-                    onOpenTreeSheet: (isRoot || !showsBackButton) ? onOpenTreeSheet : nil,
+                    onOpenTreeSheet: !showsBackButton ? onOpenTreeSheet : nil,
                     onNavigate: onNavigate,
                     usesInspectorSidebar: usesInspectorSidebar,
                     onToggleProperties: togglePropertiesInspector,
@@ -4439,7 +4421,7 @@ struct WorkspaceDocumentScreen: View {
                 storagePath: effectivePath,
                 source: document.propertiesSource,
                 isContact: documentIsContact,
-                allowsArchiving: !WorkspacePath.isRoot(effectivePath),
+                allowsArchiving: true,
                 pageIcon: document.icon,
                 pageIconImage: pageIconImage,
                 isSheetPresentation: true,
@@ -4507,7 +4489,7 @@ struct WorkspaceDocumentScreen: View {
                 let target = PathActionPolicy.target(for: targetPath, in: store)
                 guard PathActionPolicy.authorize(.delete, for: target, in: store) else { return }
                 performNoteAction { try store.softDelete(targetPath) }
-                if !isRoot && targetPath == activePath {
+                if targetPath == activePath {
                     onNavigateBack()
                 }
             }
@@ -4715,7 +4697,7 @@ struct WorkspaceDocumentScreen: View {
             guard isActivePane else {
                 return DocumentToolbarState.inactive
             }
-            let hierarchy: WorkspaceNavigationHierarchy? = (!isRoot && showsBackButton)
+            let hierarchy: WorkspaceNavigationHierarchy? = showsBackButton
                 ? WorkspaceSidebarTree.navigationHierarchy(
                     forPath: activePath,
                     draftDirectory: draftDirectory,
@@ -4766,9 +4748,7 @@ struct WorkspaceDocumentScreen: View {
             let archivedAncestorPath: String?
             let showsContactEdit: Bool
             if let path = activePath {
-                let shellTarget: PathShellTarget = WorkspacePath.isRoot(path)
-                    ? .root(path: path)
-                    : .note(path: path, hasSavedDocument: hasSavedDocument)
+                let shellTarget: PathShellTarget = .note(path: path, hasSavedDocument: hasSavedDocument)
                 overflowTarget = shellTarget
                 overflowCapabilities = PathActionPolicy.capabilities(for: shellTarget, in: store)
                 isPinned = store.isPinned(path: path, in: activeWorkspaceLayoutID)
@@ -4792,8 +4772,8 @@ struct WorkspaceDocumentScreen: View {
             }
             return DocumentToolbarState(
                 isActivePane: true,
-                showsBackHierarchyButton: !isRoot && showsBackButton,
-                showsTreeSheetButton: (isRoot || !showsBackButton) && onOpenTreeSheet != nil,
+                showsBackHierarchyButton: showsBackButton,
+                showsTreeSheetButton: !showsBackButton && onOpenTreeSheet != nil,
                 showsBackButton: showsBackButton,
                 hierarchy: hierarchy,
                 pageQuickActions: runQuickAction != nil ? pageQuickActions : [],
@@ -4905,7 +4885,7 @@ struct WorkspaceDocumentScreen: View {
             VStack(spacing: 0) {
                 if saveFailed {
                     saveFailureBanner
-                } else if isRoot && (store.folderUnavailable || sync.status == .approvalRequired) {
+                } else if store.folderUnavailable || sync.status == .approvalRequired {
                     Label(store.folderUnavailable
                           ? "Notes folder unavailable. Reconnect it or choose a folder in Settings."
                           : "Sharing paused. Leave this group in Settings to join again.",
@@ -4948,10 +4928,10 @@ struct WorkspaceDocumentScreen: View {
             )
             : "")
         .navigationBarTitleDisplayMode(usesNativeLargeTitle ? .large : .inline)
-        .navigationBarBackButtonHidden(!isRoot && showsBackButton)
+        .navigationBarBackButtonHidden(showsBackButton)
         #if !targetEnvironment(macCatalyst)
         .background {
-            if !isRoot && showsBackButton {
+            if showsBackButton {
                 WorkspaceInteractiveBack()
             }
         }
@@ -5103,7 +5083,7 @@ struct WorkspaceDocumentScreen: View {
                 }
             case .deleted(let path):
                 sync.hideNote(path)
-                if !isRoot { onNavigateBack() }
+                onNavigateBack()
             case .none:
                 break
             }

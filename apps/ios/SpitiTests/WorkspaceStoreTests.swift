@@ -174,7 +174,7 @@ final class WorkspaceStoreTests: XCTestCase {
             profileStore: privateStore.profileStore
         )
         XCTAssertEqual(store.displayName, "Alex")
-        XCTAssertEqual(store.text(for: "README.md"), "Home\n* packing")
+        XCTAssertEqual(store.text(for: "home.md"), "Home\n* packing")
         XCTAssertEqual(store.text(for: "trips/athens.md"), "First plan")
         XCTAssertFalse(store.exists("private.md"))
 
@@ -186,10 +186,11 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: folderURL.appendingPathComponent("workspace.sqlite").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: customState.appendingPathComponent("workspace.sqlite").path))
 
-        let packing = MarkdownBlocks.parse(store.text(for: "README.md"))[1]
-        store.promotePendingSubNote(parentPath: "README.md", block: packing,
+        let homeURL = folderURL.appendingPathComponent("home.md")
+        let packing = MarkdownBlocks.parse(store.text(for: "home.md"))[1]
+        store.promotePendingSubNote(parentPath: "home.md", block: packing,
                                     targetPath: "packing.md", initialText: "Pack bags")
-        XCTAssertEqual(try String(contentsOf: readme, encoding: .utf8), "Home\n* [packing](packing.md)")
+        XCTAssertEqual(try String(contentsOf: homeURL, encoding: .utf8), "Home\n* [packing](packing.md)")
         let packingOnDisk = try String(contentsOf: folderURL.appendingPathComponent("packing.md"), encoding: .utf8)
         XCTAssertEqual(NoteDocument(packingOnDisk).body, "Pack bags")
         XCTAssertFalse(packingOnDisk.contains("Created by"))
@@ -212,12 +213,12 @@ final class WorkspaceStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let folderURL = root.appendingPathComponent("watched-notes")
         try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
-        let readme = folderURL.appendingPathComponent("README.md")
-        try Data("# Initial\nLine 1\n".utf8).write(to: readme)
+        let homeFile = folderURL.appendingPathComponent("home.md")
+        try Data("# Initial\nLine 1\n".utf8).write(to: homeFile)
 
         let folder = try NotesFolder(url: folderURL, requiresSecurityAccess: false)
         let store = try WorkspaceStore(rootDirectory: root.appendingPathComponent("state"), folder: folder)
-        XCTAssertEqual(store.text(for: "README.md"), "# Initial\nLine 1\n")
+        XCTAssertEqual(store.text(for: "home.md"), "# Initial\nLine 1\n")
 
         var reconcileCount = 0
         store.didReconcileExternalEdit = {
@@ -228,13 +229,13 @@ final class WorkspaceStoreTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
 
         // 1. Atomic external edit (as performed by vim/VS Code/macOS editors)
-        try Data("# Initial\nEdited externally\n".utf8).write(to: readme, options: .atomic)
+        try Data("# Initial\nEdited externally\n".utf8).write(to: homeFile, options: .atomic)
 
         let deadline1 = Date().addingTimeInterval(3.0)
-        while store.text(for: "README.md") != "# Initial\nEdited externally\n", Date() < deadline1 {
+        while store.text(for: "home.md") != "# Initial\nEdited externally\n", Date() < deadline1 {
             try await Task.sleep(for: .milliseconds(50))
         }
-        XCTAssertEqual(store.text(for: "README.md"), "# Initial\nEdited externally\n")
+        XCTAssertEqual(store.text(for: "home.md"), "# Initial\nEdited externally\n")
         XCTAssertGreaterThanOrEqual(reconcileCount, 1)
 
         // 2. Newly created subdirectory + nested .md file
@@ -255,20 +256,20 @@ final class WorkspaceStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let folderURL = root.appendingPathComponent("notes")
         try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
-        let note = folderURL.appendingPathComponent("README.md")
+        let note = folderURL.appendingPathComponent("home.md")
         try Data("Title\n\nBody\n".utf8).write(to: note)
         let link = folderURL.appendingPathComponent("outside")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root)
 
         let folder = try NotesFolder(url: folderURL, requiresSecurityAccess: false)
         let store = try WorkspaceStore(rootDirectory: root.appendingPathComponent("private"), folder: folder)
-        XCTAssertEqual(store.paths, ["README.md"])
+        XCTAssertEqual(store.paths, ["home.md"])
 
         // Concurrent external edit + in-app edit merges via CRDT instead of failing.
         try Data("Title\n\nBody\nFrom external editor\n".utf8).write(to: note, options: .atomic)
-        store.edit("README.md", text: "Title (app)\n\nBody\n")
-        XCTAssertFalse(store.didFailSave("README.md"))
-        let merged = store.text(for: "README.md")
+        store.edit("home.md", text: "Title (app)\n\nBody\n")
+        XCTAssertFalse(store.didFailSave("home.md"))
+        let merged = store.text(for: "home.md")
         XCTAssertTrue(merged.contains("Title (app)"), "Merged text should retain in-app edit: \(merged)")
         XCTAssertTrue(merged.contains("From external editor"), "Merged text should retain external edit: \(merged)")
         XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), merged)
@@ -284,13 +285,13 @@ final class WorkspaceStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.edit("README.md", text: "Home\n* project1")
+        store.edit("home.md", text: "Home\n* project1")
 
-        let blocks = MarkdownBlocks.parse(store.text(for: "README.md"))
-        let draft = PendingSubNote(parentPath: "README.md", block: blocks[1])
+        let blocks = MarkdownBlocks.parse(store.text(for: "home.md"))
+        let draft = PendingSubNote(parentPath: "home.md", block: blocks[1])
         let target = store.proposedSubNotePath(for: draft)
-        XCTAssertEqual(target, "project1.md")
-        XCTAssertEqual(store.text(for: "README.md"), "Home\n* project1")
+        XCTAssertEqual(target, "home/project1.md")
+        XCTAssertEqual(store.text(for: "home.md"), "Home\n* project1")
         XCTAssertFalse(store.exists(target))
 
         store.promotePendingSubNote(
@@ -300,20 +301,20 @@ final class WorkspaceStoreTests: XCTestCase {
             initialText: "Project 1\n* budget"
         )
 
-        XCTAssertTrue(store.exists("project1.md"))
-        XCTAssertEqual(store.text(for: "README.md"), "Home\n* [project1](project1.md)")
+        XCTAssertTrue(store.exists("home/project1.md"))
+        XCTAssertEqual(store.text(for: "home.md"), "Home\n* [project1](home/project1.md)")
 
-        // Now drill into * budget inside project1.md -> creates project1/budget.md without moving project1.md!
-        let childBlocks = MarkdownBlocks.parse(store.text(for: "project1.md"))
+        // Now drill into * budget inside home/project1.md -> creates home/project1/budget.md without moving home/project1.md!
+        let childBlocks = MarkdownBlocks.parse(store.text(for: "home/project1.md"))
         store.promotePendingSubNote(
-            parentPath: "project1.md",
+            parentPath: "home/project1.md",
             block: childBlocks[1],
-            targetPath: "project1/budget.md",
+            targetPath: "home/project1/budget.md",
             initialText: "Budget\n$500"
         )
-        XCTAssertTrue(store.exists("project1.md"))
-        XCTAssertTrue(store.exists("project1/budget.md"))
-        XCTAssertEqual(store.text(for: "project1.md"), "Project 1\n* [budget](project1/budget.md)")
+        XCTAssertTrue(store.exists("home/project1.md"))
+        XCTAssertTrue(store.exists("home/project1/budget.md"))
+        XCTAssertEqual(store.text(for: "home/project1.md"), "Project 1\n* [budget](project1/budget.md)")
     }
 
     func testFailedSaveKeepsDraftAndRetryPersistsIt() throws {
@@ -323,15 +324,15 @@ final class WorkspaceStoreTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: directory) { _ in
             if storageFull { throw CocoaError(.fileWriteOutOfSpace) }
         }
-        store.edit("README.md", text: "Offline draft")
-        XCTAssertTrue(store.didFailSave("README.md"))
-        XCTAssertEqual(store.text(for: "README.md"), "Offline draft")
-        XCTAssertFalse(try WorkspaceStore(rootDirectory: directory).exists("README.md"))
+        store.edit("home.md", text: "Offline draft")
+        XCTAssertTrue(store.didFailSave("home.md"))
+        XCTAssertEqual(store.text(for: "home.md"), "Offline draft")
+        XCTAssertFalse(try WorkspaceStore(rootDirectory: directory).exists("home.md"))
         storageFull = false
-        store.retrySave("README.md")
+        store.retrySave("home.md")
         let reopened = try WorkspaceStore(rootDirectory: directory)
-        XCTAssertEqual(reopened.text(for: "README.md"), "Offline draft")
-        XCTAssertTrue(reopened.isPending("README.md"))
+        XCTAssertEqual(reopened.text(for: "home.md"), "Offline draft")
+        XCTAssertTrue(reopened.isPending("home.md"))
     }
 
     private func writeInPlace(_ content: String, to url: URL) throws {
@@ -553,11 +554,11 @@ final class WorkspaceStoreTests: XCTestCase {
         // Switch the same workspace state to a brand-new empty custom folder.
         let folderB = try NotesFolder(url: folderBURL, requiresSecurityAccess: false)
         let storeB = try WorkspaceStore(rootDirectory: stateDir, folder: folderB)
-        XCTAssertEqual(storeB.text(for: "README.md"), "# Home\nPreserved across folder switch\n")
+        XCTAssertEqual(storeB.text(for: "home.md"), "# Home\nPreserved across folder switch\n")
         XCTAssertEqual(storeB.text(for: "projects/kitchen.md"), "# Kitchen\n- [ ] Tiles\n")
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(storeB.localAssetURL(for: "assets/photo.jpg"))), assetBytes)
         XCTAssertEqual(
-            try String(contentsOf: folderBURL.appendingPathComponent("README.md"), encoding: .utf8),
+            try String(contentsOf: folderBURL.appendingPathComponent("home.md"), encoding: .utf8),
             "# Home\nPreserved across folder switch\n"
         )
         XCTAssertEqual(
@@ -572,11 +573,11 @@ final class WorkspaceStoreTests: XCTestCase {
         // Switch back to default app storage (folder: nil -> stateDir/notes) and verify projection too.
         let appStore = try WorkspaceStore(rootDirectory: stateDir, folder: nil)
         let appNotesURL = stateDir.appendingPathComponent("notes", isDirectory: true)
-        XCTAssertEqual(appStore.text(for: "README.md"), "# Home\nPreserved across folder switch\n")
+        XCTAssertEqual(appStore.text(for: "home.md"), "# Home\nPreserved across folder switch\n")
         XCTAssertEqual(appStore.text(for: "projects/kitchen.md"), "# Kitchen\n- [ ] Tiles\n")
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(appStore.localAssetURL(for: "assets/photo.jpg"))), assetBytes)
         XCTAssertEqual(
-            try String(contentsOf: appNotesURL.appendingPathComponent("README.md"), encoding: .utf8),
+            try String(contentsOf: appNotesURL.appendingPathComponent("home.md"), encoding: .utf8),
             "# Home\nPreserved across folder switch\n"
         )
         XCTAssertEqual(
@@ -1076,7 +1077,7 @@ final class WorkspaceStoreTests: XCTestCase {
         ]
         let catalog = LogicalPathCatalog(storagePaths: storagePaths)
 
-        XCTAssertEqual(catalog.logicalPath(forStorage: "README.md"), "/")
+        XCTAssertEqual(catalog.logicalPath(forStorage: "README.md"), "/README")
         XCTAssertEqual(catalog.logicalPath(forStorage: "solo/README.md"), "/solo")
         XCTAssertEqual(catalog.logicalPath(forStorage: "both.md"), "/both")
         XCTAssertEqual(catalog.logicalPath(forStorage: "both/README.md"), "/both/README")
@@ -1575,5 +1576,35 @@ final class WorkspaceStoreTests: XCTestCase {
             ).value
             XCTAssertEqual(sig.isHidden(scopePath: path), expected, "Mismatch for \(path)")
         }
+    }
+
+    @MainActor
+    func testStartPageDefaultsToHomePersistsCustomStartPageAndFallsBackWhenMissing() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-start-page-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.createGroup(name: "Personal", displayName: "Pablo", localFixture: true)
+        store.seedStarterHomeIfEmpty(groupName: "Personal")
+        try store.reload()
+
+        XCTAssertEqual(store.startPageLogicalPath, "/home")
+        XCTAssertEqual(store.resolvedStartPageStoragePath, "home.md")
+
+        try store.persistNote(atStoragePath: "dashboard.md", markdown: "# Dashboard\n")
+        try store.setStartPage(logicalPath: "/dashboard")
+        XCTAssertEqual(store.startPageLogicalPath, "/dashboard")
+        XCTAssertEqual(store.resolvedStartPageStoragePath, "dashboard.md")
+
+        // Deleting the configured start page falls back cleanly to /home.
+        try store.softDelete(["dashboard.md"])
+        XCTAssertEqual(store.resolvedStartPageStoragePath, "home.md")
+
+        // Deleting /home falls back cleanly to the first remaining top-level page.
+        try store.persistNote(atStoragePath: "books.md", markdown: "# Books\n")
+        try store.softDelete(["home.md"])
+        XCTAssertEqual(store.resolvedStartPageStoragePath, "books.md")
     }
 }

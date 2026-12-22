@@ -154,7 +154,6 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
             tree: [folder],
             pinnedViewSummariesByPath: [contactsView.id.lowercased(): pinnedSummary],
             pinnedItems: [contactsEntry],
-            rootIcon: nil,
             unseenPaths: ["path1/path2/path3.md", "path1/other.md", "README.md"],
             selection: nil,
             expandedNodeIDs: []
@@ -203,7 +202,6 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
             tree: [folder],
             pinnedViewSummariesByPath: [contactsView.id.lowercased(): pinnedSummary],
             pinnedItems: [contactsEntry],
-            rootIcon: nil,
             unseenPaths: ["path1/path2/path3.md", "path1/other.md", "README.md"],
             selection: nil,
             expandedNodeIDs: ["dir:path1"]
@@ -314,8 +312,7 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
                 mode: .fullSidebar,
                 tree: tree,
                 pinnedItems: [],
-                rootIcon: nil,
-                unseenPaths: unseen,
+                    unseenPaths: unseen,
                 selection: nil,
                 expandedNodeIDs: expanded
             )

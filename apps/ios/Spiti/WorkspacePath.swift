@@ -217,15 +217,8 @@ struct LogicalPathCatalog {
         return logical == "/" ? "" : String(logical.dropFirst())
     }
 
-    func isRoot(storagePath: String) -> Bool {
-        logicalPath(forStorage: storagePath) == WorkspacePath.rootLogicalPath
-    }
-
     func isFolderReadme(forStorage storagePath: String) -> Bool {
-        if let entry = byLowerStorage[logicalPathComparisonKey(path: storagePath)] {
-            return entry.isFolderReadme
-        }
-        return WorkspacePath.isReadme(storagePath)
+        byLowerStorage[logicalPathComparisonKey(path: storagePath)]?.isFolderReadme ?? false
     }
 
     func resolveStoragePath(for path: CanonicalLogicalPath) -> String? {
@@ -261,6 +254,19 @@ struct LogicalPathCatalog {
             return nil
         }
         return storagePath
+    }
+
+    func resolveChecklistLink(_ rawTarget: String, from sourceStoragePath: String) -> String? {
+        if let direct = resolveNoteLink(rawTarget, from: sourceStoragePath),
+           byLowerStorage[logicalPathComparisonKey(path: direct)] != nil {
+            return direct
+        }
+        guard !rawTarget.contains("/") else { return nil }
+        let companionDir = companionDirectory(forStorage: sourceStoragePath)
+        guard !companionDir.isEmpty else { return nil }
+        let trimmed = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stem = trimmed.lowercased().hasSuffix(".md") ? String(trimmed.dropLast(3)) : trimmed
+        return resolveStoragePath(forLogical: "/\(companionDir)/\(stem)")
     }
 
     func resolveEmbedAsset(_ rawTarget: String, from sourceStoragePath: String) -> String? {
@@ -342,17 +348,8 @@ enum OpenableWorkspaceAddress {
 
 enum WorkspacePath {
     static let rootLogicalPath = "/"
-    static let rootStoragePath = "README.md"
     static let blankBrowserURLString = "about:blank"
     static let blankBrowserURL = URL(string: blankBrowserURLString)!
-
-    static func isRoot(_ path: String) -> Bool {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed == rootLogicalPath {
-            return true
-        }
-        return trimmed.caseInsensitiveCompare(rootStoragePath) == .orderedSame
-    }
 
     static func normalize(_ input: String) -> String? {
         normalizeNotePath(path: input)
@@ -368,11 +365,6 @@ enum WorkspacePath {
 
     static func markdownDestination(for relativePath: String) -> String {
         formatMarkdownDestination(relativePath: relativePath)
-    }
-
-    fileprivate static func isReadme(_ path: String) -> Bool {
-        let last = path.split(separator: "/").last.map(String.init) ?? path
-        return last.caseInsensitiveCompare("README.md") == .orderedSame
     }
 
     static func isRelativeFilterPath(_ operand: String) -> Bool {
@@ -458,17 +450,13 @@ enum WorkspacePath {
     )
 
     static func displayName(for path: String) -> String {
-        if isRoot(path) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == rootLogicalPath {
             return "Notes"
         }
-        let parts = path.split(separator: "/").map(String.init)
-        let stem: String
-        if isReadme(path), parts.count >= 2 {
-            stem = parts[parts.count - 2]
-        } else {
-            let last = parts.last ?? path
-            stem = last.lowercased().hasSuffix(".md") ? String(last.dropLast(3)) : last
-        }
+        let parts = trimmed.split(separator: "/").map(String.init)
+        let last = parts.last ?? trimmed
+        let stem = last.lowercased().hasSuffix(".md") ? String(last.dropLast(3)) : last
         return formatDisplayStem(stem)
     }
 
@@ -503,12 +491,11 @@ enum WorkspacePath {
     /// Basename including extension (e.g. `projects/untitled.md` -> `untitled.md`).
     static func fileName(for path: String) -> String {
         let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !trimmed.isEmpty else { return rootStoragePath }
+        guard !trimmed.isEmpty else { return "" }
         return trimmed.split(separator: "/").last.map(String.init) ?? trimmed
     }
 
-    /// Logical parent container directory (e.g. `trips/athens/hotels.md` -> `"trips/athens"`,
-    /// `trips/README.md` -> `""`, `README.md` -> `""`).
+    /// Logical parent container directory (e.g. `trips/athens/hotels.md` -> `"trips/athens"`).
     static func parentContainerDirectory(for path: String, in catalog: LogicalPathCatalog) -> String {
         catalog.containingDirectory(forStorage: path)?.relativeDirectoryPath ?? ""
     }
@@ -516,7 +503,7 @@ enum WorkspacePath {
     static func fileStem(for path: String, in catalog: LogicalPathCatalog) -> String {
         let logical = catalog.logicalPath(forStorage: path)
         if logical == "/" {
-            return "README"
+            return ""
         }
         return logical.split(separator: "/").last.map(String.init) ?? String(logical.dropFirst())
     }

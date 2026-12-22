@@ -487,53 +487,10 @@ pub fn move_note_tree(
         }
     }
 
-    // Rewrite links in moved and unmoved notes.
-    let mut note_writes = BTreeMap::<String, String>::new();
-    let moved_old_keys: HashSet<String> = note_mapping.keys().map(|k| key_fold(k)).collect();
-    for (old_p, new_p) in &note_mapping {
-        let old_wp = WorkspacePath::parse(old_p)?;
-        let new_wp = WorkspacePath::parse(new_p)?;
-        let original = all_notes.get(old_p).map(String::as_str).unwrap_or_default();
-        let rewritten = rewrite_links_for_move(
-            original,
-            &old_wp,
-            &new_wp,
-            &moved_note_wps,
-            &moved_asset_wps,
-            &live_assets,
-            &pre_resolver,
-            &post_resolver,
-        );
-        note_writes.insert(new_p.clone(), rewritten);
-    }
-    for (other_p, original) in &all_notes {
-        if moved_old_keys.contains(&key_fold(other_p)) {
-            continue;
-        }
-        let wp = WorkspacePath::parse(other_p)?;
-        if !scope.is_unrestricted() && !scope.matches_workspace_path(&wp, &pre_resolver) {
-            continue;
-        }
-        let rewritten = rewrite_links_for_move(
-            original,
-            &wp,
-            &wp,
-            &moved_note_wps,
-            &moved_asset_wps,
-            &live_assets,
-            &pre_resolver,
-            &post_resolver,
-        );
-        if rewritten != *original {
-            note_writes.insert(other_p.clone(), rewritten);
-        }
-    }
-
     // Apply note catalog in-place moves/updates (preserving note UUID, history, and `created_by`).
     let catalog_doc = store.load(CATALOG_ROOM)?;
     let catalog = Catalog::load(&catalog_doc.document)?;
     let claims = catalog.claims();
-    let mut note_checkpoints = Vec::new();
     let mut deleted_note_rooms = Vec::new();
     for (old_p, new_p) in &note_mapping {
         let key = key_fold(old_p);
@@ -548,8 +505,102 @@ pub fn move_note_tree(
             }
         }
     }
+
+    rewrite_moved_note_links_and_save(
+        store,
+        folder,
+        &catalog_doc,
+        &all_notes,
+        &note_mapping,
+        &moved_note_wps,
+        &moved_asset_wps,
+        &live_assets,
+        &pre_resolver,
+        &post_resolver,
+        scope,
+        &deleted_note_rooms,
+        dir_mapping.as_ref().map(|(s, d)| (s.as_str(), d.as_str())),
+    )?;
+
+    // Apply companion-directory asset moves via the shared relocate_assets primitive.
+    let moved_asset_pairs: Vec<(AssetPath, AssetPath)> = asset_mapping
+        .iter()
+        .filter_map(|(old_a, new_a)| {
+            Some((AssetPath::parse(old_a).ok()?, AssetPath::parse(new_a).ok()?))
+        })
+        .collect();
+    relocate_assets(store, folder, &moved_asset_pairs)?;
+
+    Ok(WorkspaceMoveOutcome {
+        primary_new_path,
+        note_mapping,
+        asset_mapping,
+    })
+}
+
+/// Rewrites relative/wikilink references across moved and unmoved notes, persists the updated
+/// note checkpoints alongside `catalog_doc`, reconciles root `.settings.json` layout and
+/// `start_page` references, and updates the optional folder projection.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rewrite_moved_note_links_and_save(
+    store: &mut CheckpointStore,
+    folder: Option<&MarkdownRoot>,
+    catalog_doc: &crate::checkpoint::RoomCheckpoint,
+    all_notes: &BTreeMap<String, String>,
+    note_mapping: &BTreeMap<String, String>,
+    moved_note_wps: &HashMap<String, WorkspacePath>,
+    moved_asset_wps: &HashMap<String, AssetPath>,
+    live_assets: &HashMap<String, AssetPath>,
+    pre_resolver: &PathResolver,
+    post_resolver: &PathResolver,
+    scope: &PathScope,
+    deleted_note_rooms: &[(String, WorkspacePath)],
+    dir_mapping: Option<(&str, &str)>,
+) -> Result<()> {
+    let mut note_writes = BTreeMap::<String, String>::new();
+    let moved_old_keys: HashSet<String> = note_mapping.keys().map(|k| key_fold(k)).collect();
+    for (old_p, new_p) in note_mapping {
+        let old_wp = WorkspacePath::parse(old_p)?;
+        let new_wp = WorkspacePath::parse(new_p)?;
+        let original = all_notes.get(old_p).map(String::as_str).unwrap_or_default();
+        let rewritten = rewrite_links_for_move(
+            original,
+            &old_wp,
+            &new_wp,
+            moved_note_wps,
+            moved_asset_wps,
+            live_assets,
+            pre_resolver,
+            post_resolver,
+        );
+        note_writes.insert(new_p.clone(), rewritten);
+    }
+    for (other_p, original) in all_notes {
+        if moved_old_keys.contains(&key_fold(other_p)) {
+            continue;
+        }
+        let wp = WorkspacePath::parse(other_p)?;
+        if !scope.is_unrestricted() && !scope.matches_workspace_path(&wp, pre_resolver) {
+            continue;
+        }
+        let rewritten = rewrite_links_for_move(
+            original,
+            &wp,
+            &wp,
+            moved_note_wps,
+            moved_asset_wps,
+            live_assets,
+            pre_resolver,
+            post_resolver,
+        );
+        if rewritten != *original {
+            note_writes.insert(other_p.clone(), rewritten);
+        }
+    }
+
     let refreshed_catalog = Catalog::load(&catalog_doc.document)?;
     let refreshed_claims = refreshed_catalog.claims();
+    let mut note_checkpoints = Vec::new();
     for (path_str, markdown) in &note_writes {
         let wp = WorkspacePath::parse(path_str)?;
         let id = if let Some(existing) = refreshed_claims
@@ -576,39 +627,35 @@ pub fn move_note_tree(
         for (room, cp) in &note_checkpoints {
             batch.push((room.as_str(), cp));
         }
-        batch.push((CATALOG_ROOM, &catalog_doc));
+        batch.push((CATALOG_ROOM, catalog_doc));
         store.save_all(&batch)?;
     }
 
-    // Apply companion-directory asset moves via the shared relocate_assets primitive.
-    let moved_asset_pairs: Vec<(AssetPath, AssetPath)> = asset_mapping
-        .iter()
-        .filter_map(|(old_a, new_a)| {
-            Some((AssetPath::parse(old_a).ok()?, AssetPath::parse(new_a).ok()?))
-        })
-        .collect();
-    relocate_assets(store, folder, &moved_asset_pairs)?;
-
     if scope.is_unrestricted() {
-        let _ = reconcile_root_settings_layouts(store, folder, |root| {
-            let dm = dir_mapping.as_ref().map(|(s, d)| (s.as_str(), d.as_str()));
-            crate::layouts::reconcile_moved_paths(root, &note_mapping, dm)
+        let post_paths: Vec<WorkspacePath> = refreshed_catalog.entries().map(|e| e.path).collect();
+        let refreshed_post_resolver = PathResolver::new(&post_paths);
+        let _ = update_root_settings(store, folder, false, |root| {
+            let layouts_changed =
+                crate::layouts::reconcile_moved_paths(root, note_mapping, dir_mapping);
+            let start_changed = crate::start_page::reconcile_moved_start_page(
+                root,
+                pre_resolver,
+                &refreshed_post_resolver,
+                note_mapping,
+            );
+            layouts_changed || start_changed
         });
     }
 
     if let Some(files) = folder {
         let mut projection = FolderProjection::new(store, files);
         for (room, path) in deleted_note_rooms {
-            let _ = projection.remove_deleted_note(&room, &path);
+            let _ = projection.remove_deleted_note(room, path);
         }
         let _ = FolderProjection::new(store, files).reconcile_notes();
     }
 
-    Ok(WorkspaceMoveOutcome {
-        primary_new_path,
-        note_mapping,
-        asset_mapping,
-    })
+    Ok(())
 }
 
 pub(crate) struct DeletedNoteAssets {
@@ -779,7 +826,7 @@ pub fn delete_notes_with_assets(
             .map(|k| key_fold(k))
             .filter(|k| !delete_note_keys.contains(k))
             .collect();
-        let _ = reconcile_root_settings_layouts(store, folder, |root| {
+        let _ = update_root_settings(store, folder, false, |root| {
             crate::layouts::reconcile_deleted_paths(root, &delete_note_keys, &remaining_note_keys)
         });
     }
@@ -920,18 +967,16 @@ pub(crate) fn reconcile_deleted_layout_paths(
     if delete_note_keys.is_empty() {
         return Ok(());
     }
-    reconcile_root_settings_layouts(store, folder, |root| {
+    update_root_settings(store, folder, false, |root| {
         crate::layouts::reconcile_deleted_paths(root, &delete_note_keys, &remaining_note_keys)
     })
 }
 
-fn reconcile_root_settings_layouts(
-    store: &mut CheckpointStore,
-    folder: Option<&MarkdownRoot>,
-    mutate: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> bool,
-) -> Result<()> {
+pub(crate) fn read_root_settings(
+    store: &CheckpointStore,
+) -> Result<Option<serde_json::Map<String, serde_json::Value>>> {
     if !store.contains(SETTINGS_ROOM)? {
-        return Ok(());
+        return Ok(None);
     }
     let root_path = SettingsPath::from_scope_path("/")?;
     let catalog_doc = store.load(SETTINGS_ROOM)?;
@@ -941,9 +986,23 @@ fn reconcile_root_settings_layouts(
         .filter(|entry| entry.path.comparison_key() == root_path.comparison_key())
         .collect();
     if matching.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-    let mut root_map = read_settings_claims(store, &matching, false)?;
+    Ok(Some(read_settings_claims(store, &matching, false)?))
+}
+
+pub(crate) fn update_root_settings(
+    store: &mut CheckpointStore,
+    folder: Option<&MarkdownRoot>,
+    create_if_missing: bool,
+    mutate: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> bool,
+) -> Result<()> {
+    let root_path = SettingsPath::from_scope_path("/")?;
+    let mut root_map = match read_root_settings(store)? {
+        Some(map) => map,
+        None if create_if_missing => serde_json::Map::new(),
+        None => return Ok(()),
+    };
     if !mutate(&mut root_map) {
         return Ok(());
     }

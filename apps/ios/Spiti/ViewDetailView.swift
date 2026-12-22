@@ -1672,7 +1672,7 @@ struct NotesResultList: View {
     @ObservedObject var store: WorkspaceStore
     var sync: WorkspaceSyncCoordinator?
     let view: WorkspaceView
-    var hostPath = WorkspacePath.rootStoragePath
+    var hostPath = ""
     var dimmedTargets: Set<String> = []
     var rowAccessibilityIDPrefix = "view-note-"
     let onOpenPage: (String) -> Void

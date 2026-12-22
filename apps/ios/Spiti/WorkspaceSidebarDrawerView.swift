@@ -89,7 +89,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
             rootPaths: activeLayout.rootPaths,
             hoistState: hoistState
         )
-        let rootIcon = store.rootNoteIcon
 
         GeometryReader { geo in
             let drawerWidth = min(max(geo.size.width * 0.84, 280), 330)
@@ -113,10 +112,10 @@ struct WorkspaceSidebarDrawerOverlay: View {
 
                 WorkspaceSidebarOutlineView(
                     mode: .compactDrawer,
+                    groupTitle: groupTitle,
                     tree: projection.nodes,
                     pinnedViewSummariesByPath: store.sidebarPinnedViewSummariesByPath,
                     pinnedItems: store.pinnedEntries(for: activeLayoutID),
-                    rootIcon: rootIcon,
                     assetRevisionTick: store.assetRevisionTick,
                     quickActionsRevisionTick: store.quickActionsRevisionTick,
                     unseenPaths: store.activeUnseenPaths,
@@ -146,11 +145,9 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         hoistState.applyNavigation(
                             selection: currentSelection,
                             origin: .breadcrumbOverride(targetRootPath),
-                            tree: tree,
-                            pinnedPathsLower: pinnedPathsLower
+                            tree: tree
                         )
-                        if let notePath = currentSelection.activeNotePath,
-                           !WorkspacePath.isRoot(notePath) {
+                        if let notePath = currentSelection.activeNotePath {
                             let ancestors = WorkspaceSidebarTree.ancestorIDs(
                                 forNotePath: notePath,
                                 in: tree
@@ -163,22 +160,18 @@ struct WorkspaceSidebarDrawerOverlay: View {
                             hoistState.applyNavigation(
                                 selection: target,
                                 origin: .sidebar,
-                                tree: tree,
-                                pinnedPathsLower: pinnedPathsLower
+                                tree: tree
                             )
                         }
                         onSelectDestination(target)
                     },
                     onOpenPinned: { entry in
-                        let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(entry.path)
-                            ? .home
-                            : .note(path: entry.path)
+                        let target: WorkspaceSidebarSelection = .note(path: entry.path)
                         if !projection.isMultiRoot {
                             hoistState.applyNavigation(
                                 selection: target,
                                 origin: .sidebar,
-                                tree: tree,
-                                pinnedPathsLower: pinnedPathsLower
+                                tree: tree
                             )
                         }
                         onSelectDestination(target)
@@ -229,7 +222,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                 .ignoresSafeArea()
                 .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
                 .safeAreaBar(edge: .top, spacing: 0) {
-                    drawerHeader(rootIcon: rootIcon)
+                    drawerHeader()
                         .padding(.top, 4)
                         .padding(.bottom, 2)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topBarHeight = $0 }
@@ -289,8 +282,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         from: nil,
                         for: nil
                     )
-                    if let notePath = currentSelection.activeNotePath,
-                       !WorkspacePath.isRoot(notePath) {
+                    if let notePath = currentSelection.activeNotePath {
                         let ancestors = WorkspaceSidebarTree.ancestorIDs(
                             forNotePath: notePath,
                             in: tree
@@ -299,14 +291,12 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     }
                     hoistState.reconcile(
                         tree: tree,
-                        pinnedPathsLower: pinnedPathsLower,
                         currentSelectionNotePath: currentSelection.activeNotePath
                     )
                     hoistState.applyNavigation(
                         selection: currentSelection,
                         origin: .detailNavigation,
-                        tree: tree,
-                        pinnedPathsLower: pinnedPathsLower
+                        tree: tree
                     )
                     scrollToSelectionToken += 1
                 }
@@ -317,7 +307,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
             .onChange(of: store.revisionTick) { _, _ in
                 hoistState.reconcile(
                     tree: store.sidebarTree,
-                    pinnedPathsLower: pinnedPathsLower,
                     currentSelectionNotePath: currentSelection.activeNotePath
                 )
             }
@@ -359,14 +348,11 @@ struct WorkspaceSidebarDrawerOverlay: View {
         }
     }
 
-    private func drawerHeader(rootIcon: String?) -> some View {
-        let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootStoragePath.lowercased())
+    private func drawerHeader() -> some View {
         return SidebarGroupSwitcherView(
             groupTitle: groupTitle,
-            rootIcon: rootIcon,
             joinedGroups: joinedGroups,
             activeGroupLocation: activeGroupLocation,
-            hasUnreadRoot: isRootUnseen,
             accessibilityID: "sidebar-drawer-header",
             layouts: store.layouts,
             activeLayoutID: activeLayoutID,
@@ -418,7 +404,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
             let deletedLower = Set(paths.map { $0.lowercased() })
             if let activePath = currentSelection.activeNotePath,
                deletedLower.contains(activePath.lowercased()) {
-                onSelectDestination(.home)
+                onSelectDestination(store.defaultSelection)
             }
         } catch {
             deleteErrorMessage = error.localizedDescription

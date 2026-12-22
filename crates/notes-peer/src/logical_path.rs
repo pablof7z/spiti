@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::UnicodeNormalization;
 
@@ -179,16 +179,16 @@ impl LogicalPath {
 
     /// Canonical storage path used when creating a brand new note at this logical address.
     ///
-    /// - `"/"` -> `"README.md"`
+    /// - `"/"` -> error (workspace root is a forest namespace, not a note)
     /// - `"/path1"` -> `"path1.md"` (never `"path1/README.md"`)
     /// - `"/path1/path2"` -> `"path1/path2.md"`
     /// - `"/projects/workout.md"` -> `"projects/workout.md.md"`
     pub fn storage_path_for_create(&self) -> Result<WorkspacePath> {
-        if self.is_root() {
-            WorkspacePath::parse("README.md")
-        } else {
-            WorkspacePath::parse(&format!("{}.md", self.inner()))
-        }
+        ensure!(
+            !self.is_root(),
+            "workspace root \"/\" is a forest namespace, not a note"
+        );
+        WorkspacePath::parse(&format!("{}.md", self.inner()))
     }
 }
 
@@ -610,11 +610,7 @@ impl PathResolver {
         let (stack, trailing_slash) = prepare_markdown_target(target, from_storage?)?;
 
         if stack.is_empty() {
-            let root = LogicalPath::root();
-            let note = self
-                .resolve_existing(&root)
-                .or_else(|| WorkspacePath::parse("README.md").ok())?;
-            return Some(WorkspaceLinkTarget::Note(note));
+            return None;
         }
 
         let joined = stack.join("/");
@@ -744,17 +740,7 @@ fn compute_info(
     storage_by_key: &HashMap<String, WorkspacePath>,
 ) -> LogicalPathInfo {
     let raw = storage.as_str();
-    if raw.eq_ignore_ascii_case("README.md") {
-        return LogicalPathInfo {
-            storage_path: storage.clone(),
-            logical_path: LogicalPath::root(),
-            companion_dir: String::new(),
-            is_folder_readme: true,
-            logical_matches_storage_path: false,
-        };
-    }
-
-    if storage.is_readme() {
+    if storage.is_subfolder_readme() {
         let dir = storage.parent_dir();
         let sibling_exists = WorkspacePath::parse(&format!("{dir}.md"))
             .ok()

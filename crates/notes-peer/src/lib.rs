@@ -50,6 +50,7 @@ pub use spiti_plugin_api;
 pub mod search_index;
 mod search_types;
 pub mod session;
+pub mod start_page;
 pub mod transport;
 uniffi::setup_scaffolding!();
 pub mod view_definition;
