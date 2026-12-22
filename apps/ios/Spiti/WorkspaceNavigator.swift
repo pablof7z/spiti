@@ -58,13 +58,7 @@ enum NavigationModifierAction: String, Codable, CaseIterable, Identifiable, Hash
     }
 
     var feedforwardSuffix: String {
-        switch self {
-        case .backgroundTab: return "in Background Tab"
-        case .newTab: return "in New Tab"
-        case .splitRight: return "in Split Right"
-        case .splitBelow: return "in Split Below"
-        case .newWindow: return "in New Window"
-        }
+        disposition.presentation(surface: .launcher, support: .allPaneTargets()).feedforwardSuffix ?? ""
     }
 
     var defaultModifiers: NavigationModifiers? {
@@ -258,15 +252,77 @@ enum WorkspaceNavigationPolicy {
         guard !modifiers.isEmpty else { return nil }
         guard case .navigable(_, let supported) = support else { return nil }
         if let action = modifierMap.action(for: modifiers) {
-            return supported.contains(action.disposition) ? action.feedforwardSuffix : nil
+            guard supported.contains(action.disposition) else { return nil }
+            return action.disposition.presentation(surface: surface, support: support).feedforwardSuffix
         }
         if supported.contains(.externalApp),
            modifiers == .option,
            modifierMap.action(for: .option) == nil {
-            return surface == .webPane ? "in Browser" : "in App"
+            let flipped: OpenDisposition = surface == .webPane ? .externalApp : .currentPane
+            return flipped.presentation(surface: surface, support: support).feedforwardSuffix
         }
         return nil
     }
+
+    @MainActor
+    static func resolveCurrentMacClick(
+        support: DispositionSupport,
+        surface: NavigationSurface,
+        trackedModifiers: NavigationModifiers = [],
+        excludedModifiers: Set<NavigationModifiers> = [],
+        hoverPreview: NavigationHoverPreviewController? = nil,
+        modifierMap: NavigationModifierMap? = nil
+    ) -> OpenDisposition {
+        let effectiveMap = modifierMap ?? KeymapStore.shared.navigationModifiers
+        #if targetEnvironment(macCatalyst)
+        hoverPreview?.clear()
+        let modifiers = trackedModifiers
+            .union(MacKeyModifiers.consumeCurrent())
+            .union(MacKeyModifiers.currentHardwareModifiers())
+        let effectiveModifiers = excludedModifiers.contains(modifiers) ? [] : modifiers
+        return resolve(
+            support: support,
+            surface: surface,
+            modifiers: effectiveModifiers,
+            modifierMap: effectiveMap
+        )
+        #else
+        return resolve(support: support, surface: surface, modifierMap: effectiveMap)
+        #endif
+    }
+
+    static func hoverPreview(
+        for target: NavigationHoverTarget,
+        modifiers: NavigationModifiers,
+        modifierMap: NavigationModifierMap = .defaults
+    ) -> NavigationHoverPreview? {
+        guard case .navigable(let defaultDisposition, _) = target.support else { return nil }
+        if !modifiers.isEmpty && target.excludedModifiers.contains(modifiers) {
+            return nil
+        }
+        let resolved = resolve(
+            support: target.support,
+            surface: target.surface,
+            modifiers: modifiers,
+            modifierMap: modifierMap
+        )
+        if target.visibility == .modifiersOnly && (modifiers.isEmpty || resolved == defaultDisposition) {
+            return nil
+        }
+        return NavigationHoverPreview(
+            presentation: resolved.presentation(surface: target.surface, support: target.support),
+            destinationLabel: target.destinationLabel,
+            disposition: resolved
+        )
+    }
+}
+
+/// Shared pure presentation metadata for an `OpenDisposition`.
+/// Single source of truth for hover previews, Launcher/switcher feedforward, and context menus.
+struct OpenDispositionPresentation: Equatable, Hashable, Sendable {
+    let actionTitle: String
+    let feedforwardSuffix: String?
+    let systemImage: String
 }
 
 /// Canonical disposition for opening any navigation target across Spiti+.
@@ -278,6 +334,332 @@ enum OpenDisposition: Equatable, Hashable, Sendable {
     case backgroundTab
     case newWindow
     case externalApp
+
+    func presentation(surface: NavigationSurface, support: DispositionSupport) -> OpenDispositionPresentation {
+        switch self {
+        case .currentPane:
+            if case .navigable(_, let supported) = support,
+               supported.contains(.externalApp),
+               surface != .webPane {
+                return OpenDispositionPresentation(
+                    actionTitle: "Open in App",
+                    feedforwardSuffix: "in App",
+                    systemImage: "macwindow"
+                )
+            }
+            return OpenDispositionPresentation(
+                actionTitle: "Open",
+                feedforwardSuffix: nil,
+                systemImage: "arrow.right.circle"
+            )
+        case .split(.right):
+            return OpenDispositionPresentation(
+                actionTitle: "Open in Split Right",
+                feedforwardSuffix: "in Split Right",
+                systemImage: "rectangle.split.2x1"
+            )
+        case .split(.left):
+            return OpenDispositionPresentation(
+                actionTitle: "Open in Split Left",
+                feedforwardSuffix: "in Split Left",
+                systemImage: "rectangle.split.2x1"
+            )
+        case .split(.down):
+            return OpenDispositionPresentation(
+                actionTitle: "Open in Split Below",
+                feedforwardSuffix: "in Split Below",
+                systemImage: "rectangle.split.1x2"
+            )
+        case .split(.up):
+            return OpenDispositionPresentation(
+                actionTitle: "Open in Split Above",
+                feedforwardSuffix: "in Split Above",
+                systemImage: "rectangle.split.1x2"
+            )
+        case .newTab:
+            return OpenDispositionPresentation(
+                actionTitle: "Open in New Tab",
+                feedforwardSuffix: "in New Tab",
+                systemImage: "plus.rectangle.on.rectangle"
+            )
+        case .backgroundTab:
+            return OpenDispositionPresentation(
+                actionTitle: "Open in Background Tab",
+                feedforwardSuffix: "in Background Tab",
+                systemImage: "rectangle.stack.badge.plus"
+            )
+        case .newWindow:
+            return OpenDispositionPresentation(
+                actionTitle: "Open in New Window",
+                feedforwardSuffix: "in New Window",
+                systemImage: "macwindow.badge.plus"
+            )
+        case .externalApp:
+            return OpenDispositionPresentation(
+                actionTitle: "Open in Browser",
+                feedforwardSuffix: "in Browser",
+                systemImage: "safari"
+            )
+        }
+    }
+}
+
+/// Controls whether a hovered navigation target shows the preview pill on plain hover
+/// or only when held modifiers resolve to a non-default disposition.
+enum NavigationHoverVisibility: Equatable, Hashable, Sendable {
+    case always
+    case modifiersOnly
+}
+
+/// Immutable description of a hovered navigation target.
+/// Construct exclusively via canonical boundary factories so path formatting and link
+/// classification stay inside `WorkspaceNavigator` / `LogicalPathCatalog`.
+struct NavigationHoverTarget: Equatable, Hashable, Sendable {
+    let id: String
+    let destinationLabel: String
+    let support: DispositionSupport
+    let surface: NavigationSurface
+    let visibility: NavigationHoverVisibility
+    let excludedModifiers: Set<NavigationModifiers>
+
+    fileprivate init(
+        id: String,
+        destinationLabel: String,
+        support: DispositionSupport,
+        surface: NavigationSurface,
+        visibility: NavigationHoverVisibility,
+        excludedModifiers: Set<NavigationModifiers> = []
+    ) {
+        self.id = id
+        self.destinationLabel = destinationLabel
+        self.support = support
+        self.surface = surface
+        self.visibility = visibility
+        self.excludedModifiers = excludedModifiers
+    }
+
+    static func note(
+        id: String,
+        storagePath: String,
+        catalog: LogicalPathCatalog,
+        surface: NavigationSurface,
+        defaultDisposition: OpenDisposition = .currentPane,
+        visibility: NavigationHoverVisibility,
+        excludedModifiers: Set<NavigationModifiers> = []
+    ) -> NavigationHoverTarget {
+        let label = WorkspacePath.isRoot(storagePath) ? "Home" : catalog.logicalPath(forStorage: storagePath)
+        return NavigationHoverTarget(
+            id: id,
+            destinationLabel: label,
+            support: .allPaneTargets(default: defaultDisposition),
+            surface: surface,
+            visibility: visibility,
+            excludedModifiers: excludedModifiers
+        )
+    }
+
+    static func webURL(
+        id: String,
+        url: URL,
+        surface: NavigationSurface,
+        visibility: NavigationHoverVisibility = .always,
+        excludedModifiers: Set<NavigationModifiers> = []
+    ) -> NavigationHoverTarget {
+        NavigationHoverTarget(
+            id: id,
+            destinationLabel: url.absoluteString,
+            support: .webLink(surface: surface),
+            surface: surface,
+            visibility: visibility,
+            excludedModifiers: excludedModifiers
+        )
+    }
+
+    static func externalURL(
+        id: String,
+        url: URL,
+        surface: NavigationSurface,
+        visibility: NavigationHoverVisibility = .always,
+        excludedModifiers: Set<NavigationModifiers> = []
+    ) -> NavigationHoverTarget {
+        NavigationHoverTarget(
+            id: id,
+            destinationLabel: url.absoluteString,
+            support: .navigable(default: .externalApp, supported: [.externalApp]),
+            surface: surface,
+            visibility: visibility,
+            excludedModifiers: excludedModifiers
+        )
+    }
+
+    @MainActor
+    static func workspaceLink(
+        id: String,
+        rawTarget: String,
+        from sourcePath: String,
+        store: WorkspaceStore,
+        surface: NavigationSurface,
+        visibility: NavigationHoverVisibility = .always,
+        excludedModifiers: Set<NavigationModifiers> = []
+    ) -> NavigationHoverTarget {
+        switch WorkspaceNavigator.classifyWorkspaceLink(rawTarget, from: sourcePath, store: store) {
+        case .note(let storagePath):
+            return .note(
+                id: id,
+                storagePath: storagePath,
+                catalog: store.pathCatalog,
+                surface: surface,
+                visibility: visibility,
+                excludedModifiers: excludedModifiers
+            )
+        case .webURL(let url):
+            return .webURL(
+                id: id,
+                url: url,
+                surface: surface,
+                visibility: visibility,
+                excludedModifiers: excludedModifiers
+            )
+        case .externalURL(let url):
+            return .externalURL(
+                id: id,
+                url: url,
+                surface: surface,
+                visibility: visibility,
+                excludedModifiers: excludedModifiers
+            )
+        case .attachment(_, let displayName):
+            return NavigationHoverTarget(
+                id: id,
+                destinationLabel: displayName,
+                support: .navigable(default: .externalApp, supported: [.externalApp]),
+                surface: surface,
+                visibility: visibility,
+                excludedModifiers: excludedModifiers
+            )
+        case nil:
+            let trimmed = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+            return NavigationHoverTarget(
+                id: id,
+                destinationLabel: trimmed.isEmpty ? rawTarget : trimmed,
+                support: .allPaneTargets(),
+                surface: surface,
+                visibility: visibility,
+                excludedModifiers: excludedModifiers
+            )
+        }
+    }
+
+    static func sidebarSelection(
+        id: String,
+        selection: WorkspaceSidebarSelection,
+        catalog: LogicalPathCatalog,
+        surface: NavigationSurface,
+        visibility: NavigationHoverVisibility = .modifiersOnly,
+        excludedModifiers: Set<NavigationModifiers> = []
+    ) -> NavigationHoverTarget {
+        switch selection {
+        case .search:
+            return NavigationHoverTarget(
+                id: id,
+                destinationLabel: "Search",
+                support: .allPaneTargets(),
+                surface: surface,
+                visibility: visibility,
+                excludedModifiers: excludedModifiers
+            )
+        case .note(let path):
+            return .note(
+                id: id,
+                storagePath: path,
+                catalog: catalog,
+                surface: surface,
+                visibility: visibility,
+                excludedModifiers: excludedModifiers
+            )
+        case .newDraft(let draft):
+            return NavigationHoverTarget(
+                id: id,
+                destinationLabel: draft.displayTitle,
+                support: .allPaneTargets(),
+                surface: surface,
+                visibility: visibility,
+                excludedModifiers: excludedModifiers
+            )
+        case .web(let urlString):
+            return NavigationHoverTarget(
+                id: id,
+                destinationLabel: urlString,
+                support: .webLink(surface: surface),
+                surface: surface,
+                visibility: visibility,
+                excludedModifiers: excludedModifiers
+            )
+        case .pluginPane(let descriptor):
+            return NavigationHoverTarget(
+                id: id,
+                destinationLabel: descriptor.title,
+                support: .allPaneTargets(),
+                surface: surface,
+                visibility: visibility,
+                excludedModifiers: excludedModifiers
+            )
+        case .whatsNew:
+            return NavigationHoverTarget(
+                id: id,
+                destinationLabel: "What's New",
+                support: .allPaneTargets(),
+                surface: surface,
+                visibility: visibility,
+                excludedModifiers: excludedModifiers
+            )
+        case .pendingUpdates:
+            return NavigationHoverTarget(
+                id: id,
+                destinationLabel: "Pending Updates",
+                support: .allPaneTargets(),
+                surface: surface,
+                visibility: visibility,
+                excludedModifiers: excludedModifiers
+            )
+        case .empty:
+            return NavigationHoverTarget(
+                id: id,
+                destinationLabel: "",
+                support: .none,
+                surface: surface,
+                visibility: visibility,
+                excludedModifiers: excludedModifiers
+            )
+        }
+    }
+}
+
+/// Pure presentation model produced by `WorkspaceNavigationPolicy.hoverPreview(...)`.
+struct NavigationHoverPreview: Equatable, Hashable, Sendable {
+    let presentation: OpenDispositionPresentation
+    let destinationLabel: String
+    let disposition: OpenDisposition
+}
+
+/// Pure classification result shared by `WorkspaceNavigator.openWorkspaceLink` and
+/// `NavigationHoverTarget.workspaceLink`.
+enum WorkspaceClassifiedLink: Equatable, Sendable {
+    case webURL(URL)
+    case externalURL(URL)
+    case note(storagePath: String)
+    case attachment(assetPath: String, displayName: String)
+
+    func dispositionSupport(for surface: NavigationSurface) -> DispositionSupport {
+        switch self {
+        case .note:
+            return .allPaneTargets()
+        case .webURL:
+            return .webLink(surface: surface)
+        case .externalURL, .attachment:
+            return .navigable(default: .externalApp, supported: [.externalApp])
+        }
+    }
 }
 
 extension KanbanNoteOpenTarget {
@@ -498,27 +880,66 @@ enum WorkspaceNavigator {
         }
     }
 
+    static func classifyWorkspaceLink(
+        _ target: String,
+        from sourcePath: String,
+        store: WorkspaceStore
+    ) -> WorkspaceClassifiedLink? {
+        if let webURL = WorkspacePath.webURL(from: target) {
+            return .webURL(webURL)
+        }
+        if WorkspacePath.isExternalURL(target), let url = URL(string: target) {
+            return .externalURL(url)
+        }
+        guard let link = store.pathCatalog.resolveWorkspaceLink(target, from: sourcePath) else { return nil }
+        switch link {
+        case .external(let rawURL):
+            if let webURL = WorkspacePath.webURL(from: rawURL) {
+                return .webURL(webURL)
+            }
+            guard let url = URL(string: rawURL) else { return nil }
+            return .externalURL(url)
+        case .note(let resolved):
+            return .note(storagePath: resolved)
+        case .attachment(let assetPath, _):
+            let displayName = URL(fileURLWithPath: assetPath).lastPathComponent
+            return .attachment(assetPath: assetPath, displayName: displayName.isEmpty ? assetPath : displayName)
+        }
+    }
+
     static func openExternalURL(
         _ url: URL,
         surface: NavigationSurface = .note,
+        disposition: OpenDisposition? = nil,
         openURL: OpenURLAction,
         openWebLink: ((URL, OpenDisposition) -> Void)? = nil
     ) {
         guard let resolved = resolveURL(url.absoluteString) else { return }
         openResolvedURL(resolved, openURL: openURL, openBrowser: { webURL in
-            openBrowserLink(webURL, surface: surface, openWebLink: openWebLink)
+            openBrowserLink(webURL, surface: surface, disposition: disposition, openWebLink: openWebLink)
         })
     }
 
     private static func openBrowserLink(
         _ url: URL,
         surface: NavigationSurface,
+        disposition: OpenDisposition? = nil,
         openWebLink: ((URL, OpenDisposition) -> Void)?,
         override: ((URL) -> Bool)? = nil
     ) -> Bool {
         if override?(url) == true { return true }
         #if targetEnvironment(macCatalyst)
-        return handleModifiedWebURLClick(url, surface: surface, openWebLink: openWebLink)
+        if let webURL = WorkspacePath.webURL(from: url.absoluteString), let openWebLink {
+            let resolved = disposition ?? WorkspaceNavigationPolicy.resolveCurrentMacClick(
+                support: .webLink(surface: surface),
+                surface: surface
+            )
+            if resolved != .externalApp {
+                openWebLink(webURL, resolved)
+                return true
+            }
+        }
+        return false
         #else
         return false
         #endif
@@ -529,24 +950,48 @@ enum WorkspaceNavigator {
         from sourcePath: String,
         store: WorkspaceStore,
         surface: NavigationSurface = .note,
+        disposition: OpenDisposition? = nil,
         openURL: OpenURLAction,
         openWebLink: ((URL, OpenDisposition) -> Void)? = nil,
         onOpenWebURL: ((URL) -> Bool)? = nil,
-        onOpenNote: (String) -> Void,
+        onOpenNote: (String, OpenDisposition) -> Void,
         onOpenAttachment: ((URL) -> Void)? = nil,
         onMissingAttachment: (() -> Void)? = nil
     ) {
-        guard let link = store.pathCatalog.resolveWorkspaceLink(target, from: sourcePath) else { return }
-        switch link {
-        case .external(let rawURL):
-            guard let resolved = resolveURL(rawURL, pluginHost: store.pluginHost) else { return }
-            openResolvedURL(resolved, openURL: openURL, openBrowser: { webURL in
-                openBrowserLink(webURL, surface: surface, openWebLink: openWebLink, override: onOpenWebURL)
+        guard let classified = classifyWorkspaceLink(target, from: sourcePath, store: store) else { return }
+        let resolvedDisposition = disposition ?? WorkspaceNavigationPolicy.resolveCurrentMacClick(
+            support: classified.dispositionSupport(for: surface),
+            surface: surface
+        )
+        switch classified {
+        case .webURL(let webURL):
+            guard let resolved = resolveURL(webURL.absoluteString, pluginHost: store.pluginHost) else { return }
+            openResolvedURL(resolved, openURL: openURL, openBrowser: { browserURL in
+                openBrowserLink(
+                    browserURL,
+                    surface: surface,
+                    disposition: resolvedDisposition,
+                    openWebLink: openWebLink,
+                    override: onOpenWebURL
+                )
+            }, openPluginPane: { pane in
+                store.pluginHost.navigation.openPluginPane(pane.descriptor, disposition: pane.disposition)
+            })
+        case .externalURL(let url):
+            guard let resolved = resolveURL(url.absoluteString, pluginHost: store.pluginHost) else { return }
+            openResolvedURL(resolved, openURL: openURL, openBrowser: { browserURL in
+                openBrowserLink(
+                    browserURL,
+                    surface: surface,
+                    disposition: resolvedDisposition,
+                    openWebLink: openWebLink,
+                    override: onOpenWebURL
+                )
             }, openPluginPane: { pane in
                 store.pluginHost.navigation.openPluginPane(pane.descriptor, disposition: pane.disposition)
             })
         case .note(let resolved):
-            onOpenNote(resolved)
+            onOpenNote(resolved, resolvedDisposition)
         case .attachment(let assetPath, _):
             if let localURL = store.localAssetURL(for: assetPath) {
                 if let onOpenAttachment {
@@ -560,32 +1005,19 @@ enum WorkspaceNavigator {
         }
     }
 
-    /// Opens a Kanban card or nested child note using the board's configured `openTarget`
-    /// while preserving keyboard modifier overrides (`⌘`, `⇧`, `⌘⇧`, `⌘⌥`) on Mac Catalyst
-    /// and degrading cleanly to native `onOpenPage` on iOS/iPadOS.
+    /// Opens a Kanban card or nested child note using an explicitly resolved `OpenDisposition`
+    /// on Mac Catalyst and degrading cleanly to native `onOpenPage` on iOS/iPadOS.
     static func openKanbanCardNote(
         path: String,
-        openTarget: KanbanNoteOpenTarget,
+        disposition: OpenDisposition,
         openLinkInSplit: ((_ target: String, _ disposition: OpenDisposition) -> Void)? = nil,
         onOpenPage: (String) -> Void
     ) {
         #if targetEnvironment(macCatalyst)
-        if let openLinkInSplit {
-            let modifiers = MacKeyModifiers.consumeCurrent()
-            let targetSelection: WorkspaceSidebarSelection =
-                .note(path: path)
-            let disposition = WorkspaceNavigationPolicy.resolve(
-                selection: targetSelection,
-                surface: .kanban,
-                modifiers: modifiers,
-                modifierMap: KeymapStore.shared.navigationModifiers,
-                defaultDisposition: openTarget.openDisposition
-            )
-            if disposition != .currentPane {
-                let rootTarget = path.hasPrefix("/") ? path : "/\(path)"
-                openLinkInSplit(rootTarget, disposition)
-                return
-            }
+        if let openLinkInSplit, disposition != .currentPane {
+            let rootTarget = path.hasPrefix("/") ? path : "/\(path)"
+            openLinkInSplit(rootTarget, disposition)
+            return
         }
         #endif
         onOpenPage(path)
@@ -653,45 +1085,34 @@ extension WorkspaceNavigator {
         }
     }
 
-    /// Resolves current Mac modifiers for a web link opened from a non-web surface (notes, contacts, properties).
-    /// Returns true if handled in-app, false if the caller should fall through to the external default browser.
-    @discardableResult
-    static func handleModifiedWebURLClick(
-        _ url: URL,
-        surface: NavigationSurface,
-        openWebLink: ((URL, OpenDisposition) -> Void)?
-    ) -> Bool {
-        guard let openWebLink else { return false }
-        let modifiers = MacKeyModifiers.consumeCurrent()
-        let disposition = WorkspaceNavigationPolicy.resolve(
-            selection: .web(url: url.absoluteString),
-            surface: surface,
-            modifiers: modifiers,
-            modifierMap: KeymapStore.shared.navigationModifiers
-        )
-        guard disposition != .externalApp else { return false }
-        openWebLink(url, disposition)
-        return true
+    static func openDispositionContextActions(
+        dispositions: [OpenDisposition],
+        surface: NavigationSurface = .note,
+        support: DispositionSupport = .allPaneTargets(),
+        handler: @escaping (OpenDisposition) -> Void
+    ) -> [UIMenuElement] {
+        dispositions.map { disposition in
+            let presentation = disposition.presentation(surface: surface, support: support)
+            return UIAction(
+                title: presentation.actionTitle,
+                image: UIImage(systemName: presentation.systemImage)
+            ) { _ in
+                handler(disposition)
+            }
+        }
     }
 
     static func workspaceNoteContextActions<Target>(
         target: Target,
         openLinkInSplit: @escaping (Target, OpenDisposition) -> Void
     ) -> [UIMenuElement] {
-        [
-            UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
-                openLinkInSplit(target, .split(.right))
-            },
-            UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
-                openLinkInSplit(target, .split(.down))
-            },
-            UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
-                openLinkInSplit(target, .newTab)
-            },
-            UIAction(title: "Open in New Window", image: UIImage(systemName: "macwindow.badge.plus")) { _ in
-                openLinkInSplit(target, .newWindow)
-            },
-        ]
+        openDispositionContextActions(
+            dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+            surface: .note,
+            support: .allPaneTargets()
+        ) { disposition in
+            openLinkInSplit(target, disposition)
+        }
     }
 }
 

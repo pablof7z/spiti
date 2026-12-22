@@ -22,7 +22,7 @@ struct SegmentedLinkListSection: View {
     var onChangeCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
     var onToggleExpanded: (() -> Void)? = nil
 
-    let onOpenLink: (String) -> Void
+    let onOpenLink: (String, OpenDisposition?) -> Void
     let onAddItem: (SegmentedLinkListItem) -> Void
     let onCreateNoteForTitle: (String) -> String?
     let onUpdateItem: (SegmentedLinkListItem) -> Void
@@ -479,7 +479,7 @@ final class SegmentedLinkListController {
     @ObservationIgnored var selectedRowIDs: Set<UUID> = []
     @ObservationIgnored var hasAnyIcon: Bool = false
     @ObservationIgnored var blockID: UUID = UUID()
-    @ObservationIgnored var onOpenLink: (String) -> Void = { _ in }
+    @ObservationIgnored var onOpenLink: (String, OpenDisposition?) -> Void = { _, _ in }
     @ObservationIgnored var onAddItem: (SegmentedLinkListItem) -> Void = { _ in }
     @ObservationIgnored var onCreateNoteForTitle: (String) -> String? = { _ in nil }
     @ObservationIgnored var onUpdateItem: (SegmentedLinkListItem) -> Void = { _ in }
@@ -982,6 +982,9 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
     let linkMetadataTick: Int
     let linkPresentationRevision: Int
     let isAccessibilitySize: Bool
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.navigationHoverPreview) private var hoverPreview
+    #endif
 
     func makeCoordinator() -> Coordinator {
         Coordinator(controller: controller)
@@ -1017,6 +1020,9 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         context.coordinator.modifierTracker = modifierTracker
 
         context.coordinator.collectionView = collectionView
+        #if targetEnvironment(macCatalyst)
+        context.coordinator.hoverPreview = hoverPreview
+        #endif
         context.coordinator.configureDataSource(for: collectionView)
         controller.onLayoutInvalidationNeeded = { [weak collectionView] in
             DispatchQueue.main.async {
@@ -1044,6 +1050,10 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: SelfSizingLinkListCollectionView, coordinator: Coordinator) {
+        #if targetEnvironment(macCatalyst)
+        coordinator.hoverBridge?.detach()
+        coordinator.hoverBridge = nil
+        #endif
         SelfSizingLinkListCollectionView.recordDismantleUIView()
     }
 
@@ -1051,6 +1061,9 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         collectionView.allowsMultipleSelection = allowsEditing
         collectionView.dragInteractionEnabled = allowsReordering
         context.coordinator.controller = controller
+        #if targetEnvironment(macCatalyst)
+        context.coordinator.hoverPreview = hoverPreview
+        #endif
         controller.onLayoutInvalidationNeeded = { [weak collectionView] in
             DispatchQueue.main.async {
                 guard let collectionView else { return }
@@ -1093,6 +1106,10 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         var controller: SegmentedLinkListController
         weak var collectionView: SelfSizingLinkListCollectionView?
         weak var modifierTracker: LinkListModifierTrackingGestureRecognizer?
+        #if targetEnvironment(macCatalyst)
+        weak var hoverPreview: NavigationHoverPreviewController?
+        var hoverBridge: CollectionViewHoverBridge?
+        #endif
         var visibleItems: [SegmentedLinkListItem] = []
         var selectedRowIDs: Set<UUID> = []
         var appearance: AppearanceSettings = .default
@@ -1115,6 +1132,41 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         }
 
         func configureDataSource(for collectionView: UICollectionView) {
+            #if targetEnvironment(macCatalyst)
+            let bridgeID = ObjectIdentifier(self)
+            hoverBridge?.detach()
+            hoverBridge = CollectionViewHoverBridge(
+                collectionView: collectionView,
+                resolveTarget: { [weak self] indexPath in
+                    guard let self,
+                          let store = controller.store,
+                          let itemID = dataSource?.itemIdentifier(for: indexPath),
+                          controller.editingItemID != itemID,
+                          let item = visibleItems.first(where: { $0.id == itemID }) else { return nil }
+                    if allowsEditing && (controller.isNoteActivelyEditing || controller.isListFocused || !selectedRowIDs.isEmpty) {
+                        return nil
+                    }
+                    let excluded: Set<NavigationModifiers> = allowsEditing ? [[.shift], [.command]] : []
+                    return NavigationHoverTarget.workspaceLink(
+                        id: "link-list-\(bridgeID)-\(itemID)",
+                        rawTarget: item.target,
+                        from: controller.parentPath,
+                        store: store,
+                        surface: .note,
+                        visibility: .always,
+                        excludedModifiers: excluded
+                    )
+                },
+                onHoverTargetChange: { [weak self] target, previousID in
+                    guard let self else { return }
+                    if let target {
+                        hoverPreview?.beginHover(target)
+                    } else if let previousID {
+                        hoverPreview?.endHover(id: previousID)
+                    }
+                }
+            )
+            #endif
             let displayRegistration = UICollectionView.CellRegistration<LinkListDisplayCell, UUID> { [weak self] cell, _, itemID in
                 guard let self,
                       let item = self.visibleItems.first(where: { $0.id == itemID }) else { return }
@@ -1276,14 +1328,15 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             guard let itemID = dataSource?.itemIdentifier(for: indexPath),
                   controller.editingItemID != itemID,
                   let item = visibleItems.first(where: { $0.id == itemID }) else { return }
-            let modifiers = modifierTracker?.lastModifierFlags ?? []
+            let rawModifiers = modifierTracker?.lastModifierFlags ?? []
+            let navModifiers = NavigationModifiers(uiKeyModifierFlags: rawModifiers)
             if allowsEditing {
-                if modifiers.contains(.shift) {
+                if navModifiers == [.shift] {
                     controller.onExtendRowSelection(itemID)
                     syncCollectionViewSelection(collectionView)
                     return
                 }
-                if modifiers.contains(.command) {
+                if navModifiers == [.command] {
                     controller.onToggleRowSelection(itemID)
                     syncCollectionViewSelection(collectionView)
                     return
@@ -1296,12 +1349,34 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             }
 
             collectionView.deselectItem(at: indexPath, animated: true)
+            #if targetEnvironment(macCatalyst)
+            hoverBridge?.clearHover()
+            hoverPreview?.clear()
+            #endif
             if allowsEditing && (controller.isNoteActivelyEditing || controller.isListFocused) {
                 let resolved = entry(for: item)
                 let title = controller.displayTitle(for: item, resolved: resolved)
                 controller.beginInlineEdit(for: item, currentTitle: title, tapPoint: nil)
             } else {
-                controller.onOpenLink(item.target)
+                #if targetEnvironment(macCatalyst)
+                let disposition: OpenDisposition? = {
+                    guard let store = controller.store else { return nil }
+                    let excluded: Set<NavigationModifiers> = allowsEditing ? [[.shift], [.command]] : []
+                    let support = WorkspaceNavigator
+                        .classifyWorkspaceLink(item.target, from: controller.parentPath, store: store)?
+                        .dispositionSupport(for: .note) ?? .allPaneTargets()
+                    return WorkspaceNavigationPolicy.resolveCurrentMacClick(
+                        support: support,
+                        surface: .note,
+                        trackedModifiers: navModifiers,
+                        excludedModifiers: excluded,
+                        hoverPreview: hoverPreview
+                    )
+                }()
+                controller.onOpenLink(item.target, disposition)
+                #else
+                controller.onOpenLink(item.target, nil)
+                #endif
             }
         }
 
@@ -1400,22 +1475,17 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
 
                 var openActions: [UIMenuElement] = [
                     UIAction(title: "Open", image: UIImage(systemName: isExternal ? "arrow.up.right" : "doc.text")) { _ in
-                        self.controller.onOpenLink(item.target)
+                        self.controller.onOpenLink(item.target, .currentPane)
                     }
                 ]
                 #if targetEnvironment(macCatalyst)
                 if let url = WorkspacePath.webURL(from: item.target), let openWebLink = self.controller.openWebLink {
-                    openActions.append(UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
-                        openWebLink(url, .split(.right))
-                    })
-                    openActions.append(UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
-                        openWebLink(url, .newTab)
-                    })
-                    openActions.append(UIAction(title: "Open in New Window", image: UIImage(systemName: "macwindow.badge.plus")) { _ in
-                        openWebLink(url, .newWindow)
-                    })
-                    openActions.append(UIAction(title: "Open in Browser", image: UIImage(systemName: "safari")) { _ in
-                        openWebLink(url, .externalApp)
+                    openActions.append(contentsOf: WorkspaceNavigator.openDispositionContextActions(
+                        dispositions: [.split(.right), .newTab, .newWindow, .externalApp],
+                        surface: .note,
+                        support: .webLink(surface: .note)
+                    ) { disposition in
+                        openWebLink(url, disposition)
                     })
                 } else if !isExternal, let openLinkInSplit = self.controller.openLinkInSplit {
                     openActions.append(contentsOf: WorkspaceNavigator.workspaceNoteContextActions(
@@ -1763,7 +1833,7 @@ private struct SegmentedLinkListEditCellView: View {
                 Button {
                     let target = item.target
                     controller.endAllEditing()
-                    controller.onOpenLink(target)
+                    controller.onOpenLink(target, nil)
                 } label: {
                     Image(systemName: isExternal ? "arrow.up.right" : "chevron.right")
                         .font(.caption.weight(.semibold))

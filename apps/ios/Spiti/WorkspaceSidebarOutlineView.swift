@@ -48,10 +48,12 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var onMarkSeen: (([String]) -> Void)? = nil
     var onOpenAppearance: ((String, String) -> Void)? = nil
     var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)? = nil
-    var onOpenInSplit: ((WorkspaceSidebarSelection, SplitAxis) -> Void)? = nil
-    var onOpenInNewTab: ((WorkspaceSidebarSelection) -> Void)? = nil
-    var onOpenInNewWindow: ((WorkspaceSidebarSelection) -> Void)? = nil
+    var onOpenWithDisposition: ((WorkspaceSidebarSelection, OpenDisposition) -> Void)? = nil
+    var pathCatalog: LogicalPathCatalog? = nil
     var extraContentInsets: UIEdgeInsets = .zero
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.navigationHoverPreview) private var hoverPreview
+    #endif
 
     func makeUIViewController(context: Context) -> WorkspaceSidebarOutlineController {
         let controller = WorkspaceSidebarOutlineController()
@@ -68,9 +70,11 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onMarkSeen = onMarkSeen
         controller.onOpenAppearance = onOpenAppearance
         controller.onRunQuickAction = onRunQuickAction
-        controller.onOpenInSplit = onOpenInSplit
-        controller.onOpenInNewTab = onOpenInNewTab
-        controller.onOpenInNewWindow = onOpenInNewWindow
+        controller.onOpenWithDisposition = onOpenWithDisposition
+        controller.pathCatalog = pathCatalog
+        #if targetEnvironment(macCatalyst)
+        controller.hoverPreview = hoverPreview
+        #endif
         controller.onAddRootsForEmptyLayout = onAddRootsForEmptyLayout
         controller.onSwitchToDefaultLayout = onSwitchToDefaultLayout
         controller.onAddFolderToLayout = onAddFolderToLayout
@@ -122,9 +126,11 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onMarkSeen = onMarkSeen
         controller.onOpenAppearance = onOpenAppearance
         controller.onRunQuickAction = onRunQuickAction
-        controller.onOpenInSplit = onOpenInSplit
-        controller.onOpenInNewTab = onOpenInNewTab
-        controller.onOpenInNewWindow = onOpenInNewWindow
+        controller.onOpenWithDisposition = onOpenWithDisposition
+        controller.pathCatalog = pathCatalog
+        #if targetEnvironment(macCatalyst)
+        controller.hoverPreview = hoverPreview
+        #endif
         controller.onAddRootsForEmptyLayout = onAddRootsForEmptyLayout
         controller.onSwitchToDefaultLayout = onSwitchToDefaultLayout
         controller.onAddFolderToLayout = onAddFolderToLayout
@@ -1260,51 +1266,26 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     var onMarkSeen: (([String]) -> Void)?
     var onOpenAppearance: ((String, String) -> Void)?
     var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)?
-    var onOpenInSplit: ((WorkspaceSidebarSelection, SplitAxis) -> Void)?
-    var onOpenInNewTab: ((WorkspaceSidebarSelection) -> Void)?
-    var onOpenInNewWindow: ((WorkspaceSidebarSelection) -> Void)?
+    var onOpenWithDisposition: ((WorkspaceSidebarSelection, OpenDisposition) -> Void)?
+    var pathCatalog: LogicalPathCatalog?
+    #if targetEnvironment(macCatalyst)
+    weak var hoverPreview: NavigationHoverPreviewController?
+    private var hoverBridge: CollectionViewHoverBridge?
+    #endif
 
-    func splitMenuActions(for target: WorkspaceSidebarSelection) -> [UIAction] {
-        var actions: [UIAction] = []
-        if let onOpenInSplit {
-            actions.append(
-                UIAction(
-                    title: "Open in Split Right",
-                    image: UIImage(systemName: "rectangle.split.2x1")
-                ) { _ in
-                    onOpenInSplit(target, .vertical)
-                }
-            )
-            actions.append(
-                UIAction(
-                    title: "Open in Split Below",
-                    image: UIImage(systemName: "rectangle.split.1x2")
-                ) { _ in
-                    onOpenInSplit(target, .horizontal)
-                }
-            )
+    func splitMenuActions(for target: WorkspaceSidebarSelection) -> [UIMenuElement] {
+        guard let onOpenWithDisposition else { return [] }
+        #if targetEnvironment(macCatalyst)
+        return WorkspaceNavigator.openDispositionContextActions(
+            dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+            surface: .sidebar,
+            support: .allPaneTargets()
+        ) { disposition in
+            onOpenWithDisposition(target, disposition)
         }
-        if let onOpenInNewTab {
-            actions.append(
-                UIAction(
-                    title: "Open in New Tab",
-                    image: UIImage(systemName: "plus.rectangle.on.rectangle")
-                ) { _ in
-                    onOpenInNewTab(target)
-                }
-            )
-        }
-        if let onOpenInNewWindow {
-            actions.append(
-                UIAction(
-                    title: "Open in New Window",
-                    image: UIImage(systemName: "macwindow.badge.plus")
-                ) { _ in
-                    onOpenInNewWindow(target)
-                }
-            )
-        }
-        return actions
+        #else
+        return []
+        #endif
     }
 
     private var collectionView: SidebarTreeCollectionView!
@@ -1496,7 +1477,15 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             switch itemID {
             case .note(let id):
                 if let node = nodeByID[id] {
-                    onSelect?(.note(path: node.notePath))
+                    #if targetEnvironment(macCatalyst)
+                let noteSel: WorkspaceSidebarSelection = .note(path: node.notePath)
+                let disposition = resolvedSidebarDisposition(for: itemID)
+                if disposition != .currentPane, let onOpenWithDisposition {
+                    onOpenWithDisposition(noteSel, disposition)
+                    return
+                }
+                #endif
+                onSelect?(.note(path: node.notePath))
                 }
             case .pinned(let path):
                 if let entry = pinnedByPath[path] {
@@ -2048,6 +2037,28 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         collectionView.bottomEdgeEffect.style = .soft
         collectionView.addGestureRecognizer(modifierTracker)
         collectionView.addGestureRecognizer(reselectTapRecognizer)
+        #if targetEnvironment(macCatalyst)
+        if mode == .fullSidebar {
+            let bridgeID = ObjectIdentifier(self)
+            hoverBridge = CollectionViewHoverBridge(
+                collectionView: collectionView,
+                resolveTarget: { [weak self] indexPath in
+                    guard let self,
+                          let catalog = pathCatalog,
+                          let itemID = dataSource?.itemIdentifier(for: indexPath) else { return nil }
+                    return hoverTarget(for: itemID, bridgeID: bridgeID, catalog: catalog)
+                },
+                onHoverTargetChange: { [weak self] target, previousID in
+                    guard let self else { return }
+                    if let target {
+                        hoverPreview?.beginHover(target)
+                    } else if let previousID {
+                        hoverPreview?.endHover(id: previousID)
+                    }
+                }
+            )
+        }
+        #endif
         collectionView.addSubview(treeGuidesOverlay)
         collectionView.onLayoutDidUpdate = { [weak self] in
             self?.updateTreeGuidesOverlay()
@@ -3086,7 +3097,57 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         updateTreeGuidesOverlay()
     }
 
+    #if targetEnvironment(macCatalyst)
+    private func hoverTarget(
+        for itemID: RowID,
+        bridgeID: ObjectIdentifier,
+        catalog: LogicalPathCatalog
+    ) -> NavigationHoverTarget? {
+        switch itemID {
+        case .pinned(let path):
+            return .sidebarSelection(
+                id: "sidebar-\(bridgeID)-pinned-\(path)",
+                selection: .note(path: path),
+                catalog: catalog,
+                surface: .pinned,
+                visibility: .modifiersOnly
+            )
+        case .note(let id):
+            guard let node = nodeByID[id] else { return nil }
+            return .sidebarSelection(
+                id: "sidebar-\(bridgeID)-note-\(id)",
+                selection: .note(path: node.notePath),
+                catalog: catalog,
+                surface: .sidebar,
+                visibility: .modifiersOnly,
+                excludedModifiers: [[.shift], [.command]]
+            )
+        case .pinnedDropPlaceholder, .collapsedLeaves:
+            return nil
+        }
+    }
+
+    private func resolvedSidebarDisposition(for itemID: RowID) -> OpenDisposition {
+        let tracked = NavigationModifiers(uiKeyModifierFlags: modifierTracker.latestModifierFlags)
+        guard let catalog = pathCatalog,
+              let target = hoverTarget(for: itemID, bridgeID: ObjectIdentifier(self), catalog: catalog) else {
+            return .currentPane
+        }
+        return WorkspaceNavigationPolicy.resolveCurrentMacClick(
+            support: target.support,
+            surface: target.surface,
+            trackedModifiers: tracked,
+            excludedModifiers: target.excludedModifiers,
+            hoverPreview: hoverPreview
+        )
+    }
+    #endif
+
     private func selectSingleRow(at indexPath: IndexPath, itemID: RowID) {
+        #if targetEnvironment(macCatalyst)
+        hoverBridge?.clearHover()
+        hoverPreview?.clear()
+        #endif
         multiSelectedNoteIDs.removeAll()
         isApplyingProgrammaticState = true
         for existing in collectionView.indexPathsForSelectedItems ?? [] where existing != indexPath {
@@ -3101,6 +3162,14 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             lastSelectedPinnedPath = path
             selectionAnchorNoteID = nil
             if let entry = pinnedByPath[path] {
+                #if targetEnvironment(macCatalyst)
+                let sel: WorkspaceSidebarSelection = .note(path: entry.path)
+                let disposition = resolvedSidebarDisposition(for: itemID)
+                if disposition != .currentPane, let onOpenWithDisposition {
+                    onOpenWithDisposition(sel, disposition)
+                    return
+                }
+                #endif
                 onOpenPinned?(entry)
             }
         case .pinnedDropPlaceholder:
@@ -3134,6 +3203,14 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         cell.setNeedsUpdateConfiguration()
                     }
                 }
+                #if targetEnvironment(macCatalyst)
+                let noteSel: WorkspaceSidebarSelection = .note(path: node.notePath)
+                let disposition = resolvedSidebarDisposition(for: itemID)
+                if disposition != .currentPane, let onOpenWithDisposition {
+                    onOpenWithDisposition(noteSel, disposition)
+                    return
+                }
+                #endif
                 onSelect?(.note(path: node.notePath))
             }
         }
@@ -3246,16 +3323,15 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             }
             return
         }
-        let modifiers = modifierTracker.latestModifierFlags
-        let isShift = modifiers.contains(.shift)
-        let isCommand = modifiers.contains(.command)
+        let rawModifiers = modifierTracker.latestModifierFlags
+        let navModifiers = NavigationModifiers(uiKeyModifierFlags: rawModifiers)
 
         if case .note(let id) = itemID {
-            if isShift {
+            if navModifiers == [.shift] {
                 handleShiftSelection(to: indexPath, targetNoteID: id)
                 return
             }
-            if isCommand {
+            if navModifiers == [.command] {
                 var updated = currentMultiSelectedNoteIDs()
                 updated.insert(id)
                 selectionAnchorNoteID = id

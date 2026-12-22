@@ -1127,6 +1127,7 @@ struct ViewResultsView<FilterBar: View>: View {
     var emptyNotesTitle: String = "No Matching Notes"
     var emptyNotesSearchText: String? = nil
     var noteRowAccessibilityIDPrefix: String = "view-note-"
+    var navigationSurface: NavigationSurface = .view
     let onOpenPage: (String) -> Void
     var onOpenSubNote: ((PendingSubNote) -> Void)? = nil
     var onJumpToHome: () -> Void = {}
@@ -1206,6 +1207,7 @@ struct ViewResultsView<FilterBar: View>: View {
             KanbanBoardView(
                 board: evaluation.kanbanBoard ?? .empty,
                 explicitColumns: activeView.effectiveKanbanConfig.columns.filter { !$0.isFallback },
+                pathCatalog: store.pathCatalog,
                 editableTitle: editableTitle,
                 showsFilterBar: showsFilterBar,
                 hasActiveFilters: hasActiveFilters,
@@ -1310,6 +1312,7 @@ struct ViewResultsView<FilterBar: View>: View {
                         view: activeView,
                         dimmedTargets: resolved.nonMatchingEntryPaths,
                         rowAccessibilityIDPrefix: noteRowAccessibilityIDPrefix,
+                        surface: navigationSurface,
                         onOpenPage: onOpenPage
                     )
                     .padding(.bottom, 16)
@@ -1675,6 +1678,7 @@ struct NotesResultList: View {
     var hostPath = ""
     var dimmedTargets: Set<String> = []
     var rowAccessibilityIDPrefix = "view-note-"
+    var surface: NavigationSurface = .view
     let onOpenPage: (String) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -1701,7 +1705,18 @@ struct NotesResultList: View {
         ReadOnlyLinkList(
             rows: rows, appearance: store.resolvedAppearance(forNotePath: hostPath).effective,
             hasAnyIcon: hasAnyIcon, isAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
-            onOpen: onOpenPage, contextActions: contextActions
+            pathCatalog: store.pathCatalog,
+            surface: surface,
+            onOpen: { path, disposition in
+                #if targetEnvironment(macCatalyst)
+                if disposition != .currentPane, let openResolvedNote {
+                    openResolvedNote(WorkspaceResolvedNoteTarget(path: path), disposition)
+                    return
+                }
+                #endif
+                onOpenPage(path)
+            },
+            contextActions: contextActions
         )
     }
 

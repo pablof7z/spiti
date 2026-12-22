@@ -355,7 +355,7 @@ struct ContactDetailView: View {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private func openWeb(_ url: URL) {
+    private func openWeb(_ url: URL, disposition: OpenDisposition? = nil) {
         #if targetEnvironment(macCatalyst)
         let webLinkHandler = openWebLink
         #else
@@ -364,6 +364,7 @@ struct ContactDetailView: View {
         WorkspaceNavigator.openExternalURL(
             url,
             surface: .view,
+            disposition: disposition,
             openURL: openURL,
             openWebLink: webLinkHandler
         )
@@ -519,8 +520,15 @@ struct ContactDetailView: View {
                 }
 
                 if let website, let webURL = ContactMessagingURL.web(website) {
-                    Button {
-                        openWeb(webURL)
+                    NavigationTargetButton(
+                        target: .webURL(
+                            id: "contact-quick-web-\(webURL.absoluteString)",
+                            url: webURL,
+                            surface: .view,
+                            visibility: .always
+                        )
+                    ) { disposition in
+                        openWeb(webURL, disposition: disposition)
                     } label: {
                         contactActionTile(title: "Website", systemImage: "globe")
                     }
@@ -611,12 +619,23 @@ struct ContactDetailView: View {
                 }
                 .buttonStyle(.plain)
             case .web(let website):
-                Button {
-                    if let url = ContactMessagingURL.web(website) { openWeb(url) }
-                } label: {
+                if let url = ContactMessagingURL.web(website) {
+                    NavigationTargetButton(
+                        target: .webURL(
+                            id: "contact-field-\(field.id)-\(url.absoluteString)",
+                            url: url,
+                            surface: .view,
+                            visibility: .always
+                        )
+                    ) { disposition in
+                        openWeb(url, disposition: disposition)
+                    } label: {
+                        content
+                    }
+                    .buttonStyle(.plain)
+                } else {
                     content
                 }
-                .buttonStyle(.plain)
             }
         }
         .contextMenu {

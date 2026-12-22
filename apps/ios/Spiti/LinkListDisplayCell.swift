@@ -636,8 +636,12 @@ struct ReadOnlyLinkList: UIViewRepresentable {
     let appearance: AppearanceSettings
     let hasAnyIcon: Bool
     let isAccessibilitySize: Bool
-    let onOpen: (String) -> Void
+    let pathCatalog: LogicalPathCatalog
+    var surface: NavigationSurface = .view
+    let onOpen: (String, OpenDisposition) -> Void
     let contextActions: (String) -> [UIMenuElement]
+
+    @Environment(\.navigationHoverPreview) private var hoverPreview
 
     func makeCoordinator() -> Coordinator { Coordinator(list: self) }
 
@@ -653,6 +657,7 @@ struct ReadOnlyLinkList: UIViewRepresentable {
         })
         let collection = SelfSizingLinkListCollectionView.makeConfigured(layout: layout)
         collection.delegate = coordinator
+        coordinator.hoverPreview = hoverPreview
         coordinator.attach(to: collection)
         coordinator.update(self, collection: collection)
         SelfSizingLinkListCollectionView.recordMakeUIView()
@@ -660,10 +665,14 @@ struct ReadOnlyLinkList: UIViewRepresentable {
     }
 
     func updateUIView(_ collection: SelfSizingLinkListCollectionView, context: Context) {
+        context.coordinator.hoverPreview = hoverPreview
         context.coordinator.update(self, collection: collection)
     }
 
     static func dismantleUIView(_ collection: SelfSizingLinkListCollectionView, coordinator: Coordinator) {
+        #if targetEnvironment(macCatalyst)
+        coordinator.detachHoverBridge()
+        #endif
         SelfSizingLinkListCollectionView.recordDismantleUIView()
     }
 
@@ -676,8 +685,12 @@ struct ReadOnlyLinkList: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, UICollectionViewDelegate {
         var list: ReadOnlyLinkList
+        weak var hoverPreview: NavigationHoverPreviewController?
         private var byID: [String: Row] = [:]
         private var source: UICollectionViewDiffableDataSource<Int, String>?
+        #if targetEnvironment(macCatalyst)
+        private var hoverBridge: CollectionViewHoverBridge?
+        #endif
 
         init(list: ReadOnlyLinkList) { self.list = list }
 
@@ -689,7 +702,40 @@ struct ReadOnlyLinkList: UIViewRepresentable {
             source = UICollectionViewDiffableDataSource(collectionView: collection) { collection, indexPath, id in
                 collection.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: id)
             }
+            #if targetEnvironment(macCatalyst)
+            let bridgeID = ObjectIdentifier(self)
+            hoverBridge = CollectionViewHoverBridge(
+                collectionView: collection,
+                resolveTarget: { [weak self] indexPath in
+                    guard let self,
+                          let id = source?.itemIdentifier(for: indexPath),
+                          let row = byID[id] else { return nil }
+                    return NavigationHoverTarget.note(
+                        id: "readonly-link-list-\(bridgeID)-\(row.id)",
+                        storagePath: row.path,
+                        catalog: list.pathCatalog,
+                        surface: list.surface,
+                        visibility: .modifiersOnly
+                    )
+                },
+                onHoverTargetChange: { [weak self] target, previousID in
+                    guard let self else { return }
+                    if let target {
+                        hoverPreview?.beginHover(target)
+                    } else if let previousID {
+                        hoverPreview?.endHover(id: previousID)
+                    }
+                }
+            )
+            #endif
         }
+
+        #if targetEnvironment(macCatalyst)
+        func detachHoverBridge() {
+            hoverBridge?.detach()
+            hoverBridge = nil
+        }
+        #endif
 
         func update(_ next: ReadOnlyLinkList, collection: SelfSizingLinkListCollectionView) {
             let presentationChanged = list.appearance != next.appearance
@@ -715,7 +761,15 @@ struct ReadOnlyLinkList: UIViewRepresentable {
         func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
             collectionView.deselectItem(at: indexPath, animated: true)
             guard let id = source?.itemIdentifier(for: indexPath), let row = byID[id] else { return }
-            list.onOpen(row.path)
+            #if targetEnvironment(macCatalyst)
+            hoverBridge?.clearHover()
+            #endif
+            let disposition = WorkspaceNavigationPolicy.resolveCurrentMacClick(
+                support: .allPaneTargets(),
+                surface: list.surface,
+                hoverPreview: hoverPreview
+            )
+            list.onOpen(row.path, disposition)
         }
 
         func collectionView(

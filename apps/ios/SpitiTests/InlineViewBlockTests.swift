@@ -180,7 +180,8 @@ final class InlineViewBlockTests: XCTestCase {
         unreadRow.notesMetadata = store.notesRowMetadata(for: entry, selection: [.unread], isUnread: true)
         let unreadList = ReadOnlyLinkList(
             rows: [.init(path: entry.path, display: unreadRow)], appearance: .default,
-            hasAnyIcon: false, isAccessibilitySize: false, onOpen: { _ in }, contextActions: { _ in [] }
+            hasAnyIcon: false, isAccessibilitySize: false, pathCatalog: store.pathCatalog,
+            onOpen: { _, _ in }, contextActions: { _ in [] }
         )
         let unreadHost = UIHostingController(rootView: unreadList)
         window.rootViewController = unreadHost
@@ -220,7 +221,8 @@ final class InlineViewBlockTests: XCTestCase {
             appearance: .default,
             hasAnyIcon: false,
             isAccessibilitySize: false,
-            onOpen: { _ in },
+            pathCatalog: store.pathCatalog,
+            onOpen: { _, _ in },
             contextActions: { _ in [] }
         )
         let host = UIHostingController(rootView: list)

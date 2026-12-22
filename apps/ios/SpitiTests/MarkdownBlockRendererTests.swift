@@ -177,7 +177,7 @@ final class MarkdownBlockRendererTests: XCTestCase {
                         icon: entry.icon.map(PluginNoteIcon.text)
                     )
                 },
-                onOpenLink: { _ in }
+                onOpenLink: { _, _ in }
             )
         )
 

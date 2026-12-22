@@ -11,7 +11,7 @@ struct SegmentedCardsSection: View {
     let accentColor: Color
     let allowsEditing: Bool
 
-    let onOpenLink: (String) -> Void
+    let onOpenLink: (String, OpenDisposition?) -> Void
     let onUpdateRawCode: (String) -> Void
     var onDelete: (() -> Void)? = nil
 
@@ -29,6 +29,16 @@ struct SegmentedCardsSection: View {
                         accentColor: accentColor,
                         resolveLinkPresentation: { target in
                             store.linkPresentation(for: target, from: parentPath)
+                        },
+                        resolveHoverTarget: { id, target in
+                            NavigationHoverTarget.workspaceLink(
+                                id: id,
+                                rawTarget: target,
+                                from: parentPath,
+                                store: store,
+                                surface: .note,
+                                visibility: .always
+                            )
                         },
                         onOpenLink: onOpenLink
                     )

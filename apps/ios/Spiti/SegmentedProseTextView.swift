@@ -958,8 +958,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var anchorMeasurementRanges: [EditorAnchorKey: Range<Int>] = [:]
     var onAnchorRectsChanged: (([EditorAnchorKey: CGRect]) -> Void)? = nil
     var toolbarSuppressionSession: SegmentedEditorSession? = nil
+    var resolveHoverTarget: ((String, String) -> NavigationHoverTarget)? = nil
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
+    @Environment(\.navigationHoverPreview) private var hoverPreview
     #endif
 
     static func bulletLinkDescriptions(for entry: WorkspaceEntrySummary?) -> (short: String?, long: String?) {
@@ -1078,6 +1080,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         #if targetEnvironment(macCatalyst)
         let hover = UIHoverGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleHover(_:)))
         tv.addGestureRecognizer(hover)
+        context.coordinator.hoverPreview = hoverPreview
         #else
         let pointer = UIPointerInteraction(delegate: context.coordinator)
         tv.addInteraction(pointer)
@@ -1120,6 +1123,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.parent = self
+        #if targetEnvironment(macCatalyst)
+        context.coordinator.hoverPreview = hoverPreview
+        #endif
         if uiView.isEditable != isEditable {
             uiView.isEditable = isEditable
         }
@@ -2298,23 +2304,41 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         #if targetEnvironment(macCatalyst)
         @objc func handleHover(_ gesture: UIHoverGestureRecognizer) {
-            guard let tv = textView else { return }
+            guard let tv = textView else {
+                clearActiveLinkHover()
+                return
+            }
             switch gesture.state {
             case .began, .changed:
                 let point = gesture.location(in: tv)
-                let hoveringInteractive = interactiveHitAndRect(at: point, in: tv) != nil
-                if hoveringInteractive {
+                let hitResult = interactiveHitAndRect(at: point, in: tv)
+                if let hit = hitResult?.hit {
                     isHoveringInteractiveLink = true
                     MacLinkHoverCursor.set(.pointingHand)
-                } else if isHoveringInteractiveLink {
-                    isHoveringInteractiveLink = false
-                    MacLinkHoverCursor.set(tv.isEditable ? .iBeam : .arrow)
+                    if case .link(let rawTarget) = hit {
+                        let hoverID = "prose-link-\(ObjectIdentifier(self))-\(rawTarget)"
+                        if activeLinkHoverID != hoverID {
+                            activeLinkHoverID = hoverID
+                            if let target = parent.resolveHoverTarget?(hoverID, rawTarget) {
+                                hoverPreview?.beginHover(target)
+                            }
+                        }
+                    } else {
+                        clearActiveLinkHover()
+                    }
+                } else {
+                    if isHoveringInteractiveLink {
+                        isHoveringInteractiveLink = false
+                        MacLinkHoverCursor.set(tv.isEditable ? .iBeam : .arrow)
+                    }
+                    clearActiveLinkHover()
                 }
             case .ended, .cancelled, .failed:
                 if isHoveringInteractiveLink {
                     isHoveringInteractiveLink = false
                     MacLinkHoverCursor.set(.arrow)
                 }
+                clearActiveLinkHover()
             default:
                 break
             }
@@ -2365,6 +2389,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
             if tv.isFirstResponder {
                 tv.resignFirstResponder()
             }
+            #if targetEnvironment(macCatalyst)
+            clearActiveLinkHover()
+            hoverPreview?.clear()
+            #endif
             switch hit {
             case .link(let target):
                 parent.onOpenLink(target)
@@ -2374,6 +2402,17 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 parent.onTapPluginDecoration?(pluginID, decorationID)
             }
         }
+
+        #if targetEnvironment(macCatalyst)
+        weak var hoverPreview: NavigationHoverPreviewController?
+        private var activeLinkHoverID: String?
+
+        func clearActiveLinkHover() {
+            guard let id = activeLinkHoverID else { return }
+            activeLinkHoverID = nil
+            hoverPreview?.endHover(id: id)
+        }
+        #endif
 
         func textView(
             _ textView: UITextView,
@@ -2420,40 +2459,23 @@ struct SegmentedProseTextView: UIViewRepresentable {
             #if targetEnvironment(macCatalyst)
             if let openLinkInSplit = parent.openLinkInSplit {
                 if let webURL = WorkspacePath.webURL(from: link.target) {
-                    let webActions = [
-                        UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
-                            openLinkInSplit(webURL.absoluteString, .split(.right))
-                        },
-                        UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
-                            openLinkInSplit(webURL.absoluteString, .split(.down))
-                        },
-                        UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
-                            openLinkInSplit(webURL.absoluteString, .newTab)
-                        },
-                        UIAction(title: "Open in New Window", image: UIImage(systemName: "macwindow.badge.plus")) { _ in
-                            openLinkInSplit(webURL.absoluteString, .newWindow)
-                        },
-                        UIAction(title: "Open in Default Browser", image: UIImage(systemName: "safari")) { _ in
-                            openLinkInSplit(webURL.absoluteString, .externalApp)
-                        },
-                    ]
+                    let webActions = WorkspaceNavigator.openDispositionContextActions(
+                        dispositions: [.split(.right), .split(.down), .newTab, .newWindow, .externalApp],
+                        surface: .note,
+                        support: .webLink(surface: .note)
+                    ) { disposition in
+                        openLinkInSplit(webURL.absoluteString, disposition)
+                    }
                     return UIMenu(children: pluginMenuElements + [UIMenu(options: .displayInline, children: webActions)] + suggestedActions + [editAction])
                 } else if !WorkspacePath.isExternalURL(link.target),
                           !link.target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("file:") {
-                    let noteActions = [
-                        UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
-                            openLinkInSplit(link.target, .split(.right))
-                        },
-                        UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
-                            openLinkInSplit(link.target, .split(.down))
-                        },
-                        UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
-                            openLinkInSplit(link.target, .newTab)
-                        },
-                        UIAction(title: "Open in New Window", image: UIImage(systemName: "macwindow.badge.plus")) { _ in
-                            openLinkInSplit(link.target, .newWindow)
-                        },
-                    ]
+                    let noteActions = WorkspaceNavigator.openDispositionContextActions(
+                        dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+                        surface: .note,
+                        support: .allPaneTargets()
+                    ) { disposition in
+                        openLinkInSplit(link.target, disposition)
+                    }
                     return UIMenu(children: pluginMenuElements + [UIMenu(options: .displayInline, children: noteActions)] + suggestedActions + [editAction])
                 }
             }

@@ -27,7 +27,8 @@ struct KanbanCardView: View {
     let currentColumnID: String
     let moveTargets: [KanbanColumn]
     let assigneeLabel: String?
-    let onOpen: () -> Void
+    let hoverTarget: NavigationHoverTarget
+    let onOpen: (OpenDisposition) -> Void
     let onMove: (KanbanColumn) -> Void
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenInNewWindow) private var openInNewWindow
@@ -38,7 +39,7 @@ struct KanbanCardView: View {
     }
 
     var body: some View {
-        Button(action: onOpen) {
+        NavigationTargetButton(target: hoverTarget, action: onOpen) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if let icon = entry.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
@@ -73,7 +74,7 @@ struct KanbanCardView: View {
         .padding(.vertical, 4)
         .contextMenu {
             Button {
-                onOpen()
+                onOpen(WorkspaceNavigationPolicy.resolve(support: hoverTarget.support, surface: hoverTarget.surface))
             } label: {
                 Label("Open Note", systemImage: "doc.text")
             }
@@ -139,7 +140,8 @@ struct KanbanChildRowView: View {
     let child: KanbanChildCardItem
     let parentPath: String
     let isCompactIndented: Bool
-    let onOpen: () -> Void
+    let hoverTarget: NavigationHoverTarget
+    let onOpen: (OpenDisposition) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if targetEnvironment(macCatalyst)
@@ -147,7 +149,7 @@ struct KanbanChildRowView: View {
     #endif
 
     var body: some View {
-        Button(action: onOpen) {
+        NavigationTargetButton(target: hoverTarget, action: onOpen) {
             Group {
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 4) {
@@ -175,7 +177,9 @@ struct KanbanChildRowView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button(action: onOpen) {
+            Button {
+                onOpen(WorkspaceNavigationPolicy.resolve(support: hoverTarget.support, surface: hoverTarget.surface))
+            } label: {
                 Label("Open Note", systemImage: "doc.text")
             }
             #if targetEnvironment(macCatalyst)

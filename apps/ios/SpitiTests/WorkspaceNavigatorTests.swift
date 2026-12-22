@@ -28,7 +28,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
                 return .handled
             },
             openWebLink: { _, _ in XCTFail("Expected an app handoff") },
-            onOpenNote: { _ in XCTFail("Expected an app handoff") }
+            onOpenNote: { _, _ in XCTFail("Expected an app handoff") }
         )
 
         XCTAssertEqual(openedURL?.absoluteString, target)

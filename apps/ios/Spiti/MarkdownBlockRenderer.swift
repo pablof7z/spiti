@@ -7,7 +7,8 @@ struct MarkdownBlockRenderContext {
     let appearance: AppearanceSettings
     let accentColor: Color
     let resolveLinkPresentation: (String) -> PluginLinkPresentation?
-    let onOpenLink: (String) -> Void
+    var resolveHoverTarget: ((String, String) -> NavigationHoverTarget)? = nil
+    let onOpenLink: (String, OpenDisposition?) -> Void
 }
 
 /// Registry mapping fenced code block language tags to declarative rendered payloads.
@@ -693,43 +694,41 @@ struct MarkdownCardsGridView: View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
             ForEach(Array(spec.items.enumerated()), id: \.offset) { index, item in
                 let resolved = resolveCard(item, index: index)
-                Button {
-                    context.onOpenLink(resolved.target)
-                } label: {
-                    MarkdownLinkCard(card: resolved, appearance: context.appearance, colorScheme: colorScheme)
+                let hoverTarget = context.resolveHoverTarget?("cards-grid-\(index)-\(resolved.target)", resolved.target)
+                Group {
+                    if let hoverTarget {
+                        NavigationTargetButton(target: hoverTarget) { disposition in
+                            context.onOpenLink(resolved.target, disposition)
+                        } label: {
+                            MarkdownLinkCard(card: resolved, appearance: context.appearance, colorScheme: colorScheme)
+                        }
+                    } else {
+                        Button {
+                            context.onOpenLink(resolved.target, nil)
+                        } label: {
+                            MarkdownLinkCard(card: resolved, appearance: context.appearance, colorScheme: colorScheme)
+                        }
+                    }
                 }
                 .buttonStyle(.plain)
                 #if targetEnvironment(macCatalyst)
                 .contextMenu {
                     if let openLinkInSplit {
                         if let webURL = WorkspacePath.webURL(from: resolved.target) {
-                            Button("Open in Split Right", systemImage: "rectangle.split.2x1") {
-                                openLinkInSplit(webURL.absoluteString, .split(.right))
-                            }
-                            Button("Open in Split Below", systemImage: "rectangle.split.1x2") {
-                                openLinkInSplit(webURL.absoluteString, .split(.down))
-                            }
-                            Button("Open in New Tab", systemImage: "plus.rectangle.on.rectangle") {
-                                openLinkInSplit(webURL.absoluteString, .newTab)
-                            }
-                            Button("Open in New Window", systemImage: "macwindow.badge.plus") {
-                                openLinkInSplit(webURL.absoluteString, .newWindow)
-                            }
-                            Button("Open in Default Browser", systemImage: "safari") {
-                                openLinkInSplit(webURL.absoluteString, .externalApp)
+                            OpenDispositionContextMenuButtons(
+                                dispositions: [.split(.right), .split(.down), .newTab, .newWindow, .externalApp],
+                                surface: .note,
+                                support: .webLink(surface: .note)
+                            ) { disposition in
+                                openLinkInSplit(webURL.absoluteString, disposition)
                             }
                         } else if !resolved.isExternal {
-                            Button("Open in Split Right", systemImage: "rectangle.split.2x1") {
-                                openLinkInSplit(resolved.target, .split(.right))
-                            }
-                            Button("Open in Split Below", systemImage: "rectangle.split.1x2") {
-                                openLinkInSplit(resolved.target, .split(.down))
-                            }
-                            Button("Open in New Tab", systemImage: "plus.rectangle.on.rectangle") {
-                                openLinkInSplit(resolved.target, .newTab)
-                            }
-                            Button("Open in New Window", systemImage: "macwindow.badge.plus") {
-                                openLinkInSplit(resolved.target, .newWindow)
+                            OpenDispositionContextMenuButtons(
+                                dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+                                surface: .note,
+                                support: .allPaneTargets()
+                            ) { disposition in
+                                openLinkInSplit(resolved.target, disposition)
                             }
                         }
                     }

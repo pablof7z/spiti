@@ -103,6 +103,7 @@ struct WorkspaceSplitView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @AppStorage("spiti.notePropertiesInspectorOpen") private var persistedInspectorOpen = false
     @State private var propertiesInspector = WorkspacePropertiesInspectorController()
+    @State private var hoverPreviewController = NavigationHoverPreviewController()
     @State private var expandedNodeIDs: Set<String> = []
     @State private var hoistState = WorkspaceSidebarHoistState()
     @State private var pendingSidebarNavigationTarget: WorkspaceSidebarSelection?
@@ -164,6 +165,9 @@ struct WorkspaceSplitView: View {
                         )
                 } detail: {
                     splitDetailContent
+                        #if targetEnvironment(macCatalyst)
+                        .navigationHoverPreviewHost(controller: hoverPreviewController, containerSize: macSplitContainerSize)
+                        #endif
                         .inspector(isPresented: inspectorPresentedBinding()) {
                             propertiesInspectorContent
                         }
@@ -171,10 +175,17 @@ struct WorkspaceSplitView: View {
                 .navigationSplitViewStyle(.balanced)
             } else {
                 splitDetailContent
+                    #if targetEnvironment(macCatalyst)
+                    .navigationHoverPreviewHost(controller: hoverPreviewController, containerSize: macSplitContainerSize)
+                    #endif
             }
         }
         .environment(propertiesInspector)
+        .environment(\.navigationHoverPreview, hoverPreviewController)
         .onChange(of: selection) { _, newValue in
+            #if targetEnvironment(macCatalyst)
+            hoverPreviewController.clear()
+            #endif
             detailNavPath = []
             if showsSidebar {
                 let handledBySidebar = pendingSidebarNavigationTarget == newValue
@@ -229,6 +240,12 @@ struct WorkspaceSplitView: View {
             if showsSidebar {
                 hookErrorMonitor.stop()
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            hoverPreviewController.clear()
+        }
+        .onChange(of: layoutController?.activeTabID) { _, _ in
+            hoverPreviewController.clear()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             if showsSidebar {
@@ -461,9 +478,6 @@ struct WorkspaceSplitView: View {
                 expandAncestorsIfNeeded(for: selection, in: tree)
             },
             onSelect: { target in
-                #if targetEnvironment(macCatalyst)
-                if handleMacModifiedOpen(target: target, sourcePaneID: nil) { return }
-                #endif
                 pendingSidebarNavigationTarget = selection == target ? nil : target
                 hoistState.applyNavigation(
                     selection: target,
@@ -474,9 +488,6 @@ struct WorkspaceSplitView: View {
             },
             onOpenPinned: { entry in
                 let target: WorkspaceSidebarSelection = .note(path: entry.path)
-                #if targetEnvironment(macCatalyst)
-                if handleMacModifiedOpen(target: target, sourcePaneID: nil) { return }
-                #endif
                 pendingSidebarNavigationTarget = selection == target ? nil : target
                 hoistState.applyNavigation(
                     selection: target,
@@ -515,39 +526,17 @@ struct WorkspaceSplitView: View {
                     handler(resolved, nil)
                 }
             },
-            onOpenInSplit: layoutController.map { controller in
-                { target, axis in
-                    #if targetEnvironment(macCatalyst)
-                    WorkspaceNavigator.execute(
-                        selection: target,
-                        disposition: .split(axis == .vertical ? .right : .down),
-                        sourcePaneID: nil,
-                        controller: controller,
-                        availableSize: macSplitContainerSize,
-                        openExternalURL: { openURL($0) },
-                        openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
-                    )
-                    #else
-                    controller.splitActivePane(axis: axis, opening: target, availableSize: nil)
-                    #endif
-                }
-            },
-            onOpenInNewTab: layoutController.map { controller in
-                { target in
-                    controller.createTab(opening: target)
-                }
-            },
-            onOpenInNewWindow: {
+            onOpenWithDisposition: {
                 #if targetEnvironment(macCatalyst)
-                return onOpenInNewWindow.map { handler in
-                    { target in
-                        handler(target, false, nil)
-                    }
+                guard let controller = layoutController else { return nil }
+                return { target, disposition in
+                    handleMacOpenSelection(target, disposition: disposition, sourcePaneID: nil, controller: controller)
                 }
                 #else
                 return nil
                 #endif
             }(),
+            pathCatalog: store.pathCatalog,
             extraContentInsets: extraInsets
         )
 
@@ -677,7 +666,8 @@ struct WorkspaceSplitView: View {
         let iconImage: UIImage?
         let systemImage: String?
         let hidesTitle: Bool
-        let open: (() -> Void)?
+        let hoverTarget: NavigationHoverTarget?
+        let open: ((OpenDisposition) -> Void)?
 
         init(
             title: String,
@@ -685,13 +675,15 @@ struct WorkspaceSplitView: View {
             iconImage: UIImage? = nil,
             systemImage: String? = nil,
             hidesTitle: Bool = false,
-            open: (() -> Void)? = nil
+            hoverTarget: NavigationHoverTarget? = nil,
+            open: ((OpenDisposition) -> Void)? = nil
         ) {
             self.title = title
             self.icon = icon
             self.iconImage = iconImage
             self.systemImage = systemImage
             self.hidesTitle = hidesTitle
+            self.hoverTarget = hoverTarget
             self.open = open
         }
     }
@@ -731,9 +723,9 @@ struct WorkspaceSplitView: View {
 
     private func buildMacBreadcrumbs(
         for destination: WorkspaceDestination,
-        onOpenHome: @escaping () -> Void,
-        onOpenParent: @escaping (WorkspaceHierarchyTarget) -> Void,
-        onOpenPath: @escaping (String) -> Void
+        onOpenHome: @escaping (OpenDisposition) -> Void,
+        onOpenParent: @escaping (WorkspaceHierarchyTarget, OpenDisposition) -> Void,
+        onOpenPath: @escaping (String, OpenDisposition) -> Void
     ) -> [MacBreadcrumb]? {
         let path: String?
         let draftDirectory: String?
@@ -781,6 +773,13 @@ struct WorkspaceSplitView: View {
                 iconImage: nil,
                 systemImage: "house",
                 hidesTitle: true,
+                hoverTarget: .sidebarSelection(
+                    id: "breadcrumb-home",
+                    selection: store.defaultSelection,
+                    catalog: store.pathCatalog,
+                    surface: .breadcrumb,
+                    visibility: .modifiersOnly
+                ),
                 open: onOpenHome
             ))
         }
@@ -791,8 +790,35 @@ struct WorkspaceSplitView: View {
                 }
                 return nil
             }()
-            return MacBreadcrumb(title: parent.title, icon: parent.icon, iconImage: parentImage) {
-                onOpenParent(parent.target)
+            let parentHoverTarget: NavigationHoverTarget? = {
+                switch parent.target {
+                case .note(let parentPath):
+                    return .note(
+                        id: "breadcrumb-parent-\(parentPath)",
+                        storagePath: parentPath,
+                        catalog: store.pathCatalog,
+                        surface: .breadcrumb,
+                        visibility: .modifiersOnly
+                    )
+                case .contactsRoot:
+                    return contactsViewPath.map {
+                        .note(
+                            id: "breadcrumb-contacts-\($0)",
+                            storagePath: $0,
+                            catalog: store.pathCatalog,
+                            surface: .breadcrumb,
+                            visibility: .modifiersOnly
+                        )
+                    }
+                }
+            }()
+            return MacBreadcrumb(
+                title: parent.title,
+                icon: parent.icon,
+                iconImage: parentImage,
+                hoverTarget: parentHoverTarget
+            ) { disposition in
+                onOpenParent(parent.target, disposition)
             }
         }
         if let draftTitle {
@@ -805,8 +831,19 @@ struct WorkspaceSplitView: View {
             let title = WorkspaceArchiveDisplay.titled(rawTitle, isArchived: entry?.isArchived ?? false)
             let icon = currentSibling?.icon ?? entry?.icon
             let iconImage = store.noteIconImage(forPath: path, frontmatterIcon: icon)
-            crumbs.append(MacBreadcrumb(title: title, icon: icon, iconImage: iconImage) {
-                onOpenPath(path)
+            crumbs.append(MacBreadcrumb(
+                title: title,
+                icon: icon,
+                iconImage: iconImage,
+                hoverTarget: .note(
+                    id: "breadcrumb-current-\(path)",
+                    storagePath: path,
+                    catalog: store.pathCatalog,
+                    surface: .breadcrumb,
+                    visibility: .modifiersOnly
+                )
+            ) { disposition in
+                onOpenPath(path, disposition)
             })
         }
         return crumbs.isEmpty ? nil : crumbs
@@ -825,15 +862,52 @@ struct WorkspaceSplitView: View {
         guard let destination,
               let crumbs = buildMacBreadcrumbs(
                   for: destination,
-                  onOpenHome: {
+                  onOpenHome: { disposition in
+                      if disposition != .currentPane, let layoutController {
+                          handleMacOpenSelection(store.defaultSelection, disposition: disposition, sourcePaneID: nil, controller: layoutController)
+                          return
+                      }
                       detailNavPath = []
                       selection = store.defaultSelection
                   },
-                  onOpenParent: { target in
+                  onOpenParent: { target, disposition in
+                      if disposition != .currentPane, let layoutController {
+                          switch target {
+                          case .note(let parentPath):
+                              handleMacResolvedNoteOpen(
+                                  WorkspaceResolvedNoteTarget(path: parentPath),
+                                  disposition: disposition,
+                                  sourcePaneID: nil,
+                                  controller: layoutController
+                              )
+                              return
+                          case .contactsRoot:
+                              if let contactsViewPath {
+                                  handleMacResolvedNoteOpen(
+                                      WorkspaceResolvedNoteTarget(path: contactsViewPath),
+                                      disposition: disposition,
+                                      sourcePaneID: nil,
+                                      controller: layoutController
+                                  )
+                                  return
+                              }
+                          }
+                      }
                       detailNavPath = []
                       handleJumpToHierarchy(target)
                   },
-                  onOpenPath: { onOpenEntry($0) }
+                  onOpenPath: { path, disposition in
+                      if disposition != .currentPane, let layoutController {
+                          handleMacResolvedNoteOpen(
+                              WorkspaceResolvedNoteTarget(path: path),
+                              disposition: disposition,
+                              sourcePaneID: nil,
+                              controller: layoutController
+                          )
+                          return
+                      }
+                      onOpenEntry(path)
+                  }
               )
         else {
             return nil
@@ -916,14 +990,24 @@ struct WorkspaceSplitView: View {
                 let crumb = breadcrumbs[index]
                 let isCurrent = (index == breadcrumbs.count - 1)
                 if !isCurrent, let open = crumb.open {
-                    breadcrumbLabel(crumb, isCurrent: false)
-                        .contentShape(Rectangle())
-                        .onTapGesture(perform: open)
-                        .help(crumb.title)
-                        .accessibilityLabel(crumb.title)
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { open() }
-                        .layoutPriority(0)
+                    Group {
+                        if let hoverTarget = crumb.hoverTarget {
+                            NavigationTargetButton(target: hoverTarget, action: open) {
+                                breadcrumbLabel(crumb, isCurrent: false)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Button {
+                                open(.currentPane)
+                            } label: {
+                                breadcrumbLabel(crumb, isCurrent: false)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .help(crumb.title)
+                    .accessibilityLabel(crumb.title)
+                    .layoutPriority(0)
                 } else {
                     breadcrumbLabel(crumb, isCurrent: isCurrent)
                         .layoutPriority(1)
@@ -1378,21 +1462,6 @@ struct WorkspaceSplitView: View {
     }
 
     private func handleDocumentNavigate(_ destination: WorkspaceDestination) {
-        #if targetEnvironment(macCatalyst)
-        let modifiedTarget: WorkspaceSidebarSelection = {
-            switch destination {
-            case .file(let path, _, _):
-                return .note(path: path)
-            case .newDraft(let draft):
-                return .newDraft(draft)
-            case .search:
-                return .search
-            case .web(_, let url):
-                return .web(url: url)
-            }
-        }()
-        if handleMacModifiedOpen(target: modifiedTarget, sourcePaneID: nil) { return }
-        #endif
         switch destination {
         case .file(_, _, .some):
             detailNavPath.append(destination)
@@ -1466,10 +1535,6 @@ struct WorkspaceSplitView: View {
     }
 
     private func handleEntryOpen(_ path: String) {
-        #if targetEnvironment(macCatalyst)
-        let target: WorkspaceSidebarSelection = .note(path: path)
-        if handleMacModifiedOpen(target: target, sourcePaneID: nil) { return }
-        #endif
         onOpenEntry(path)
     }
 
@@ -1507,28 +1572,29 @@ struct WorkspaceSplitView: View {
             from: fromPath,
             store: store,
             surface: .note,
+            disposition: disposition,
             openURL: openURL,
             onOpenWebURL: { webURL in
                 handleMacOpenWebLink(url: webURL, disposition: disposition, sourcePaneID: sourcePaneID)
                 return true
             },
-            onOpenNote: { resolved in
+            onOpenNote: { resolved, resolvedDisposition in
                 handleMacResolvedNoteOpen(
-                    WorkspaceResolvedNoteTarget(path: resolved), disposition: disposition,
+                    WorkspaceResolvedNoteTarget(path: resolved), disposition: resolvedDisposition,
                     sourcePaneID: sourcePaneID, controller: controller
                 )
             }
         )
     }
 
-    private func handleMacResolvedNoteOpen(
-        _ target: WorkspaceResolvedNoteTarget,
+    private func handleMacOpenSelection(
+        _ selection: WorkspaceSidebarSelection,
         disposition: OpenDisposition,
         sourcePaneID: UUID?,
         controller: WorkspaceLayoutController
     ) {
         WorkspaceNavigator.execute(
-            selection: target.selection,
+            selection: selection,
             disposition: disposition,
             sourcePaneID: sourcePaneID,
             controller: controller,
@@ -1538,28 +1604,13 @@ struct WorkspaceSplitView: View {
         )
     }
 
-    private func handleMacModifiedOpen(
-        target: WorkspaceSidebarSelection,
-        sourcePaneID: UUID?
-    ) -> Bool {
-        guard let layoutController else { return false }
-        let modifiers = MacKeyModifiers.consumeCurrent()
-        let disposition = WorkspaceNavigationPolicy.resolve(
-            selection: target,
-            surface: .note,
-            modifiers: modifiers,
-            modifierMap: KeymapStore.shared.navigationModifiers
-        )
-        guard disposition != .currentPane else { return false }
-        return WorkspaceNavigator.execute(
-            selection: target,
-            disposition: disposition,
-            sourcePaneID: sourcePaneID,
-            controller: layoutController,
-            availableSize: macSplitContainerSize,
-            openExternalURL: { openURL($0) },
-            openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
-        )
+    private func handleMacResolvedNoteOpen(
+        _ target: WorkspaceResolvedNoteTarget,
+        disposition: OpenDisposition,
+        sourcePaneID: UUID?,
+        controller: WorkspaceLayoutController
+    ) {
+        handleMacOpenSelection(target.selection, disposition: disposition, sourcePaneID: sourcePaneID, controller: controller)
     }
 
     private func toggleMacSidebar() {
@@ -1826,10 +1877,6 @@ struct WorkspaceSplitView: View {
                 store: store,
                 sync: sync,
                 onNavigate: { next in
-                    if case .file(let path, _, _) = next {
-                        let target: WorkspaceSidebarSelection = .note(path: path)
-                        if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
-                    }
                     controller.updatePane(id: pane.id) { $0.detailNavPath.append(next) }
                 },
                 onNavigateBack: {
@@ -1932,20 +1979,51 @@ struct WorkspaceSplitView: View {
     ) -> [MacBreadcrumb]? {
         buildMacBreadcrumbs(
             for: destination,
-            onOpenHome: {
+            onOpenHome: { disposition in
+                if disposition != .currentPane {
+                    handleMacOpenSelection(store.defaultSelection, disposition: disposition, sourcePaneID: paneID, controller: controller)
+                    return
+                }
                 controller.navigatePane(id: paneID, to: store.defaultSelection)
             },
-            onOpenParent: { target in
+            onOpenParent: { target, disposition in
                 switch target {
                 case .note(let parentPath):
+                    if disposition != .currentPane {
+                        handleMacResolvedNoteOpen(
+                            WorkspaceResolvedNoteTarget(path: parentPath),
+                            disposition: disposition,
+                            sourcePaneID: paneID,
+                            controller: controller
+                        )
+                        return
+                    }
                     controller.navigatePane(id: paneID, to: .note(path: parentPath))
                 case .contactsRoot:
                     if let contactsViewPath {
+                        if disposition != .currentPane {
+                            handleMacResolvedNoteOpen(
+                                WorkspaceResolvedNoteTarget(path: contactsViewPath),
+                                disposition: disposition,
+                                sourcePaneID: paneID,
+                                controller: controller
+                            )
+                            return
+                        }
                         controller.navigatePane(id: paneID, to: .note(path: contactsViewPath))
                     }
                 }
             },
-            onOpenPath: { path in
+            onOpenPath: { path, disposition in
+                if disposition != .currentPane {
+                    handleMacResolvedNoteOpen(
+                        WorkspaceResolvedNoteTarget(path: path),
+                        disposition: disposition,
+                        sourcePaneID: paneID,
+                        controller: controller
+                    )
+                    return
+                }
                 controller.navigatePane(id: paneID, to: .note(path: path))
             }
         )
@@ -2029,10 +2107,6 @@ struct WorkspaceSplitView: View {
                         sync: sync,
                         onNavigate: { next in
                             controller.focusPane(id: pane.id)
-                            if case .file(let path, _, _) = next {
-                                let target: WorkspaceSidebarSelection = .note(path: path)
-                                if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
-                            }
                             controller.updatePane(id: pane.id) { $0.detailNavPath.append(next) }
                         },
                         onNavigateBack: {
@@ -2121,19 +2195,6 @@ struct WorkspaceSplitView: View {
                 store: store,
                 sync: sync,
                 onNavigate: { destination in
-                    let modifiedTarget: WorkspaceSidebarSelection = {
-                        switch destination {
-                        case .file(let path, _, _):
-                            return .note(path: path)
-                        case .newDraft(let draft):
-                            return .newDraft(draft)
-                        case .search:
-                            return .search
-                        case .web(_, let url):
-                            return .web(url: url)
-                        }
-                    }()
-                    if handleMacModifiedOpen(target: modifiedTarget, sourcePaneID: pane.id) { return }
                     controller.focusPane(id: pane.id)
                     switch destination {
                     case .file(_, _, .some):
@@ -2216,7 +2277,6 @@ struct WorkspaceSplitView: View {
                 layoutName: activeLayoutDefinition.name,
                 onSelectPath: { path in
                     let target: WorkspaceSidebarSelection = .note(path: path)
-                    if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
                     controller.navigatePane(id: pane.id, to: target)
                 },
                 onViewCreated: { created in

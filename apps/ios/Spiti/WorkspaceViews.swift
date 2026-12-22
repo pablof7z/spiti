@@ -4039,6 +4039,7 @@ struct WorkspaceDocumentScreen: View {
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenInNewWindow) private var openInNewWindow
     @Environment(\.workspaceOpenWebLink) private var openWebLink
+    @Environment(\.workspaceOpenResolvedNote) private var openResolvedNote
     @Environment(\.workspaceWindowSceneID) private var windowSceneID
     #endif
     @Environment(\.colorScheme) private var colorScheme
@@ -4864,7 +4865,7 @@ struct WorkspaceDocumentScreen: View {
                     pageIconImage: pageIconImage,
                     liveMarkers: sync.liveMarkers,
                     liveHighlights: sync.liveHighlights,
-                    onOpenLinkedTarget: handleOpenLinkedTarget,
+                    onOpenLinkedTarget: { handleOpenLinkedTarget($0, disposition: nil) },
                     onOpenTag: onOpenTagSearch,
                     onRequestEdit: {
                         isEditing = true
@@ -5173,7 +5174,7 @@ struct WorkspaceDocumentScreen: View {
                 handleBodyEdit(body, base: base, snapshot: snapshot)
                 return true
             },
-            onOpenLinkedTarget: handleOpenLinkedTarget,
+            onOpenLinkedTarget: { handleOpenLinkedTarget($0, disposition: $1) },
             onOpenWorkspacePage: { targetPath in
                 onNavigate(.file(path: targetPath, autoFocus: false))
             },
@@ -5474,7 +5475,7 @@ struct WorkspaceDocumentScreen: View {
         onNavigate(.file(path: store.proposedSubNotePath(for: draft), autoFocus: true, pendingSubNote: draft))
     }
 
-    private func handleOpenLinkedTarget(_ target: String) {
+    private func handleOpenLinkedTarget(_ target: String, disposition: OpenDisposition? = nil) {
         #if targetEnvironment(macCatalyst)
         let webHandler = openWebLink
         #else
@@ -5485,9 +5486,16 @@ struct WorkspaceDocumentScreen: View {
             from: effectivePath,
             store: store,
             surface: .note,
+            disposition: disposition,
             openURL: openURL,
             openWebLink: webHandler,
-            onOpenNote: { resolved in
+            onOpenNote: { resolved, resolvedDisposition in
+                #if targetEnvironment(macCatalyst)
+                if resolvedDisposition != .currentPane, let openResolvedNote {
+                    openResolvedNote(WorkspaceResolvedNoteTarget(path: resolved), resolvedDisposition)
+                    return
+                }
+                #endif
                 let exists = store.exists(resolved)
                 let isSynthesizedDirectory = !exists && !store.directoryCards(
                     forDocumentPath: resolved,

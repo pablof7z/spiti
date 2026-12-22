@@ -106,6 +106,7 @@ struct SegmentedInlineViewSection: View {
     @Environment(\.openURL) private var openURL
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
+    @Environment(\.workspaceOpenResolvedNote) private var openResolvedNote
     @Environment(\.workspaceOpenWebLink) private var openWebLink
     #endif
 
@@ -578,17 +579,12 @@ struct SegmentedInlineViewSection: View {
                 let targetPath = row.linkedNote?.path ?? item.pagePath
                 let rootTarget = targetPath.hasPrefix("/") ? targetPath : "/\(targetPath)"
                 Divider()
-                Button("Open in Split Right", systemImage: "rectangle.split.2x1") {
-                    openLinkInSplit(rootTarget, .split(.right))
-                }
-                Button("Open in Split Below", systemImage: "rectangle.split.1x2") {
-                    openLinkInSplit(rootTarget, .split(.down))
-                }
-                Button("Open in New Tab", systemImage: "plus.rectangle.on.rectangle") {
-                    openLinkInSplit(rootTarget, .newTab)
-                }
-                Button("Open in New Window", systemImage: "macwindow.badge.plus") {
-                    openLinkInSplit(rootTarget, .newWindow)
+                OpenDispositionContextMenuButtons(
+                    dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+                    surface: .note,
+                    support: .allPaneTargets()
+                ) { disposition in
+                    openLinkInSplit(rootTarget, disposition)
                 }
             }
             #endif
@@ -684,7 +680,15 @@ struct SegmentedInlineViewSection: View {
             surface: .note,
             openURL: openURL,
             openWebLink: webLinkHandler,
-            onOpenNote: onOpenPage
+            onOpenNote: { resolved, disposition in
+                #if targetEnvironment(macCatalyst)
+                if disposition != .currentPane, let openResolvedNote {
+                    openResolvedNote(WorkspaceResolvedNoteTarget(path: resolved), disposition)
+                    return
+                }
+                #endif
+                onOpenPage(resolved)
+            }
         )
     }
 

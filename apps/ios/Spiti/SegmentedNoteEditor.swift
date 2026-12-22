@@ -49,7 +49,7 @@ struct SegmentedNoteEditor: View {
     let imageProvider: (String) -> UIImage?
 
     let onEdit: (_ original: String, _ updated: String, _ snapshot: PeerNoteEditSnapshot?) -> Bool
-    let onOpenLinkedTarget: (String) -> Void
+    let onOpenLinkedTarget: (String, OpenDisposition?) -> Void
     var onOpenWorkspacePage: ((String) -> Void)? = nil
     let onOpenCreatedPage: (String) -> Void
     let onOpenPendingSubNote: (MarkdownBlock) -> Void
@@ -74,7 +74,7 @@ struct SegmentedNoteEditor: View {
         if let onOpenWorkspacePage {
             onOpenWorkspacePage(target)
         } else {
-            onOpenLinkedTarget(target.hasPrefix("/") ? target : "/" + target)
+            onOpenLinkedTarget(target.hasPrefix("/") ? target : "/" + target, nil)
         }
     }
 
@@ -308,7 +308,7 @@ struct SegmentedNoteEditor: View {
             onEdit(original, updated, session?.snapshotForEdit())
         }
         session.onHideProperties = onHideProperties
-        session.onOpenLinkedTarget = onOpenLinkedTarget
+        session.onOpenLinkedTarget = { target in onOpenLinkedTarget(target, nil) }
         session.onOpenPendingSubNote = onOpenPendingSubNote
         session.onDismissKeyboard = onDismissKeyboard
         session.onRequestActiveField = { field in
@@ -609,7 +609,7 @@ struct SegmentedNoteEditor: View {
                                         }
                                     },
                                     onOpenLink: { target in
-                                        onOpenLinkedTarget(target)
+                                        onOpenLinkedTarget(target, nil)
                                     },
                                     onOpenTag: onOpenTag,
                                     onPromoteLine: { title in
@@ -753,7 +753,17 @@ struct SegmentedNoteEditor: View {
                                             proseLocalAnchorRects[blockID] = rects
                                         }
                                     },
-                                    toolbarSuppressionSession: session
+                                    toolbarSuppressionSession: session,
+                                    resolveHoverTarget: { hoverID, rawTarget in
+                                        NavigationHoverTarget.workspaceLink(
+                                            id: hoverID,
+                                            rawTarget: rawTarget,
+                                            from: path,
+                                            store: store,
+                                            surface: .note,
+                                            visibility: .always
+                                        )
+                                    }
                                 )
                                 .onGeometryChange(for: CGRect.self) { proxy in
                                     let frame = proxy.frame(in: .named("segmented-editor-content"))
@@ -795,8 +805,8 @@ struct SegmentedNoteEditor: View {
                                     onToggleExpanded: {
                                         session.toggleLinkListExpanded(blockID: blockID)
                                     },
-                                    onOpenLink: { target in
-                                        onOpenLinkedTarget(target)
+                                    onOpenLink: { target, disposition in
+                                        onOpenLinkedTarget(target, disposition)
                                     },
                                     onAddItem: { newItem in
                                         session.addLinkListItem(blockID: blockID, item: newItem)
@@ -906,7 +916,7 @@ struct SegmentedNoteEditor: View {
                                         store.linkPresentation(for: target, from: path)
                                     },
                                     onOpenLink: { target in
-                                        onOpenLinkedTarget(target)
+                                        onOpenLinkedTarget(target, nil)
                                     },
                                     onOpenTag: onOpenTag,
                                     onUpdate: { updatedTable, debounced in
@@ -958,8 +968,8 @@ struct SegmentedNoteEditor: View {
                                     appearance: appearance,
                                     accentColor: accent,
                                     allowsEditing: allowsEditing,
-                                    onOpenLink: { target in
-                                        onOpenLinkedTarget(target)
+                                    onOpenLink: { target, disposition in
+                                        onOpenLinkedTarget(target, disposition)
                                     },
                                     onUpdateRawCode: { updatedRaw in
                                         session.updateCardsBlock(blockID: blockID, rawCode: updatedRaw)
@@ -1115,7 +1125,7 @@ struct SegmentedNoteEditor: View {
                                             onOpenWorkspacePage(targetPath)
                                         } else {
                                             let rootTarget = targetPath.hasPrefix("/") ? targetPath : "/\(targetPath)"
-                                            onOpenLinkedTarget(rootTarget)
+                                            onOpenLinkedTarget(rootTarget, nil)
                                         }
                                     },
                                     onUpdateRawCode: { updatedRaw in
@@ -1196,7 +1206,7 @@ struct SegmentedNoteEditor: View {
                                     onDelete: { session.deleteItem(blockIndex: blockIndex, itemID: $0) },
                                     onOpenItemPage: { session.openOrCreateItemPage(blockIndex: blockIndex, itemID: $0) },
                                     onOpenLink: { target in
-                                        onOpenLinkedTarget(target)
+                                        onOpenLinkedTarget(target, nil)
                                     }
                                 )
                                 .id(blockID)
