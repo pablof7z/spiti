@@ -816,6 +816,7 @@ struct FolderSortMenuButton: View {
             .foregroundStyle(Color(.tertiaryLabel))
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
+            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
