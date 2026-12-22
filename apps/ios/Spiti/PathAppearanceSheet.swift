@@ -193,8 +193,9 @@ struct PathSettingsSheet: View {
                     Section {
                         ForEach(contributedSections) { section in
                             NavigationLink(value: section.id) {
-                                sidebarRowLabel(for: section, badgeSize: 24)
+                                sidebarRowLabel(for: section, badgeSize: SettingsSidebarMetrics.iconBadgeSize)
                             }
+                            .settingsSidebarRowInsets()
                             .accessibilityIdentifier(section.accessibilityIdentifier)
                         }
                     }
@@ -202,13 +203,15 @@ struct PathSettingsSheet: View {
                 Section {
                     ForEach(hostSections) { section in
                         NavigationLink(value: section.id) {
-                            sidebarRowLabel(for: section, badgeSize: 24)
+                            sidebarRowLabel(for: section, badgeSize: SettingsSidebarMetrics.iconBadgeSize)
                         }
+                        .settingsSidebarRowInsets()
                         .accessibilityIdentifier(section.accessibilityIdentifier)
                     }
                 }
             }
             .listStyle(.sidebar)
+            .settingsSidebarRowHeight()
             .tint(Color(.secondarySystemFill))
             .toolbar(removing: .sidebarToggle)
             .navigationSplitViewColumnWidth(min: 210, ideal: 230, max: 270)
@@ -295,7 +298,7 @@ struct PathSettingsSheet: View {
     }
 
     private func sidebarRowLabel(for section: PathSettingsSectionItem, badgeSize: CGFloat) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: SettingsSidebarMetrics.rowSpacing) {
             SettingsIconBadge(systemImage: section.systemImage, color: section.iconColor, size: badgeSize)
             Text(section.title)
                 .foregroundStyle(Color(.label))

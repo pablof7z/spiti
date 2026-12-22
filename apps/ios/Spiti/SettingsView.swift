@@ -96,7 +96,7 @@ struct SettingsView: View {
             List(selection: $selection) {
                 Section {
                     NavigationLink(value: SettingsDestination.profile) {
-                        HStack(spacing: 10) {
+                        HStack(spacing: SettingsSidebarMetrics.rowSpacing) {
                             MemberAvatarView(
                                 name: effectiveDisplayName,
                                 avatarData: store.avatarData,
@@ -114,14 +114,19 @@ struct SettingsView: View {
                         }
                         .padding(.vertical, 3)
                     }
+                    .settingsSidebarRowInsets()
                     .accessibilityIdentifier("settings-profile-row")
                 }
 
                 Section {
                     if sync.sharingEnabled {
                         NavigationLink(value: SettingsDestination.groups) {
-                            HStack(spacing: 10) {
-                                SettingsIconBadge(systemImage: "house.fill", color: Color(.secondaryLabel), size: 24)
+                            HStack(spacing: SettingsSidebarMetrics.rowSpacing) {
+                                SettingsIconBadge(
+                                    systemImage: "house.fill",
+                                    color: Color(.secondaryLabel),
+                                    size: SettingsSidebarMetrics.iconBadgeSize
+                                )
                                 Text("Workspaces")
                                     .foregroundStyle(Color(.label))
                                 Spacer(minLength: 8)
@@ -131,69 +136,101 @@ struct SettingsView: View {
                                     .lineLimit(1)
                             }
                         }
+                        .settingsSidebarRowInsets()
                         .accessibilityIdentifier("settings-groups-row")
                     }
 
                     NavigationLink(value: SettingsDestination.editor) {
-                        HStack(spacing: 10) {
-                            SettingsIconBadge(systemImage: "square.and.pencil", color: .purple, size: 24)
+                        HStack(spacing: SettingsSidebarMetrics.rowSpacing) {
+                            SettingsIconBadge(
+                                systemImage: "square.and.pencil",
+                                color: .purple,
+                                size: SettingsSidebarMetrics.iconBadgeSize
+                            )
                             Text("Editor")
                                 .foregroundStyle(Color(.label))
                         }
                     }
+                    .settingsSidebarRowInsets()
                     .accessibilityIdentifier("settings-editor-row")
 
                     if DevicePlatform.isMac {
                         NavigationLink(value: SettingsDestination.storage) {
-                            HStack(spacing: 10) {
-                                SettingsIconBadge(systemImage: "folder.fill", color: .orange, size: 24)
+                            HStack(spacing: SettingsSidebarMetrics.rowSpacing) {
+                                SettingsIconBadge(
+                                    systemImage: "folder.fill",
+                                    color: .orange,
+                                    size: SettingsSidebarMetrics.iconBadgeSize
+                                )
                                 Text("Storage")
                                     .foregroundStyle(Color(.label))
                             }
                         }
+                        .settingsSidebarRowInsets()
                         .accessibilityIdentifier("settings-storage-row")
 
                         NavigationLink(value: SettingsDestination.hooks) {
-                            HStack(spacing: 10) {
-                                SettingsIconBadge(systemImage: "bolt.horizontal.fill", color: .teal, size: 24)
+                            HStack(spacing: SettingsSidebarMetrics.rowSpacing) {
+                                SettingsIconBadge(
+                                    systemImage: "bolt.horizontal.fill",
+                                    color: .teal,
+                                    size: SettingsSidebarMetrics.iconBadgeSize
+                                )
                                 Text("Hooks")
                                     .foregroundStyle(Color(.label))
                             }
                         }
+                        .settingsSidebarRowInsets()
                         .accessibilityIdentifier("settings-hooks-row")
                     }
 
                     NavigationLink(value: SettingsDestination.nostr) {
-                        HStack(spacing: 10) {
-                            SettingsIconBadge(systemImage: "key.fill", color: .purple, size: 24)
+                        HStack(spacing: SettingsSidebarMetrics.rowSpacing) {
+                            SettingsIconBadge(
+                                systemImage: "key.fill",
+                                color: .purple,
+                                size: SettingsSidebarMetrics.iconBadgeSize
+                            )
                             Text("Nostr")
                                 .foregroundStyle(Color(.label))
                         }
                     }
+                    .settingsSidebarRowInsets()
                     .accessibilityIdentifier("settings-nostr-row")
 
                     ForEach(store.pluginHost.appSettingsEntries()) { entry in
                         NavigationLink(value: SettingsDestination.plugin(entry.id)) {
-                            HStack(spacing: 10) {
-                                SettingsIconBadge(systemImage: entry.systemImage, color: entry.badgeTint, size: 24)
+                            HStack(spacing: SettingsSidebarMetrics.rowSpacing) {
+                                SettingsIconBadge(
+                                    systemImage: entry.systemImage,
+                                    color: entry.badgeTint,
+                                    size: SettingsSidebarMetrics.iconBadgeSize
+                                )
                                 Text(entry.title)
                                     .foregroundStyle(Color(.label))
                             }
                         }
+                        .settingsSidebarRowInsets()
                         .accessibilityIdentifier("settings-plugin-\(entry.id)-row")
                     }
 
                     NavigationLink(value: SettingsDestination.advanced) {
-                        HStack(spacing: 10) {
-                            SettingsIconBadge(systemImage: "gearshape.2.fill", color: Color(.secondaryLabel), size: 24)
+                        HStack(spacing: SettingsSidebarMetrics.rowSpacing) {
+                            SettingsIconBadge(
+                                systemImage: "gearshape.2.fill",
+                                color: Color(.secondaryLabel),
+                                size: SettingsSidebarMetrics.iconBadgeSize
+                            )
                             Text("Advanced")
                                 .foregroundStyle(Color(.label))
                         }
                     }
+                    .settingsSidebarRowInsets()
                     .accessibilityIdentifier("settings-advanced-row")
                 }
             }
             .listStyle(.sidebar)
+            .settingsSidebarRowHeight()
             .tint(Color(.secondarySystemFill))
             .toolbar(removing: .sidebarToggle)
             .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 280)
@@ -2213,6 +2250,44 @@ struct GroupPropertiesSettingsView: View {
 
 // MARK: - Shared Badges & Folder Picker
 
+enum SettingsSidebarMetrics {
+    static var iconBadgeSize: CGFloat {
+        DevicePlatform.isMac ? 20 : 24
+    }
+
+    static var rowSpacing: CGFloat {
+        DevicePlatform.isMac ? 8 : 10
+    }
+
+    static var minRowHeight: CGFloat? {
+        DevicePlatform.isMac ? 32 : nil
+    }
+
+    static var rowInsets: EdgeInsets? {
+        DevicePlatform.isMac ? EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8) : nil
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func settingsSidebarRowInsets() -> some View {
+        if let insets = SettingsSidebarMetrics.rowInsets {
+            listRowInsets(insets)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func settingsSidebarRowHeight() -> some View {
+        if let minHeight = SettingsSidebarMetrics.minRowHeight {
+            environment(\.defaultMinListRowHeight, minHeight)
+        } else {
+            self
+        }
+    }
+}
+
 struct SettingsIconBadge: View {
     let systemImage: String
     let color: Color
@@ -2220,7 +2295,8 @@ struct SettingsIconBadge: View {
     @ScaledMetric(relativeTo: .body) private var scaledDelta: CGFloat = 0
 
     private var clampedSize: CGFloat {
-        min(max(size + scaledDelta, 24), 40)
+        let floor = min(size, 24)
+        return min(max(size + scaledDelta, floor), 40)
     }
 
     var body: some View {

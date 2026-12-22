@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import XCTest
 import NotesPeer
@@ -241,6 +242,96 @@ final class SettingsTests: XCTestCase {
         let reloaded = try WorkspaceStore(rootDirectory: dir)
         XCTAssertNil(reloaded.localSettings.groupPaths[groupA.uuidString])
         XCTAssertNotNil(reloaded.localSettings.groupPaths[groupB.uuidString])
+    }
+
+    func testMacSettingsSidebarRowsUseCompactMetrics() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: true)
+        try sync.createGroup(name: "Personal", displayName: "Pablo")
+
+        let view = SettingsView(
+            store: store,
+            sync: sync,
+            joinedGroups: [],
+            activeGroupLocation: nil,
+            changeFolder: { _ in },
+            switchGroup: { _ in },
+            createGroup: { _, _ in },
+            joinGroup: { _ in },
+            leaveGroup: { _ in },
+            pairingCoordinator: DevicePairingCoordinator(storageDirectory: dir),
+            acceptPairingLink: { _ in 0 }
+        )
+
+        let controller = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 840, height: 640))
+        window.overrideUserInterfaceStyle = .dark
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        let deadline = Date().addingTimeInterval(0.6)
+        while Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+            window.layoutIfNeeded()
+        }
+
+        var collectionViews: [UICollectionView] = []
+        var stack: [UIView] = [controller.view]
+        while let current = stack.popLast() {
+            if let cv = current as? UICollectionView {
+                collectionViews.append(cv)
+            }
+            stack.append(contentsOf: current.subviews)
+        }
+
+        // Pick the sidebar collection view (the narrowest one with >= 2 sections).
+        let sidebarCV = try XCTUnwrap(
+            collectionViews
+                .filter { $0.numberOfSections >= 2 }
+                .min(by: { $0.bounds.width < $1.bounds.width }),
+            "Expected Settings sidebar UICollectionView with >= 2 sections"
+        )
+
+        let section1Count = sidebarCV.numberOfItems(inSection: 1)
+        XCTAssertGreaterThanOrEqual(section1Count, 3)
+
+        var frames: [CGRect] = []
+        for item in 0..<section1Count {
+            let indexPath = IndexPath(item: item, section: 1)
+            if let attrs = sidebarCV.layoutAttributesForItem(at: indexPath) {
+                frames.append(attrs.frame)
+            }
+        }
+        XCTAssertGreaterThanOrEqual(frames.count, 3)
+
+        let heights = frames.map(\.height)
+        let pitches = zip(frames, frames.dropFirst()).map { $1.midY - $0.midY }
+
+        #if targetEnvironment(macCatalyst)
+        XCTAssertEqual(SettingsSidebarMetrics.iconBadgeSize, 20)
+        XCTAssertEqual(SettingsSidebarMetrics.rowSpacing, 8)
+        for height in heights {
+            XCTAssertLessThanOrEqual(
+                height,
+                34,
+                "Mac Settings sidebar row height \(height)pt should be compact (~30-32pt, matching macOS System Settings)"
+            )
+        }
+        for pitch in pitches {
+            XCTAssertLessThanOrEqual(
+                pitch,
+                34,
+                "Mac Settings sidebar row pitch \(pitch)pt should be compact (~30-32pt, matching macOS System Settings)"
+            )
+        }
+        #else
+        XCTAssertEqual(SettingsSidebarMetrics.iconBadgeSize, 24)
+        XCTAssertEqual(SettingsSidebarMetrics.rowSpacing, 10)
+        #endif
     }
 
     private func makeRectImage(size: CGSize, color: UIColor) -> UIImage {
