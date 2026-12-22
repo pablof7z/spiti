@@ -325,7 +325,7 @@ enum WorkspacePath {
     }
 
     static func isExternalURL(_ target: String) -> Bool {
-        workspaceLinkHasUriScheme(target: target)
+        target.contains(":") && workspaceLinkHasUriScheme(target: target)
     }
 
     /// Returns a validated `http` or `https` URL with a non-empty host.
@@ -375,7 +375,8 @@ enum WorkspacePath {
     /// The browser location field expects a host. The launcher also accepts explicit URI schemes.
     static func bareWebURL(from input: String, context: WebAddressContext) -> URL? {
         guard !input.isEmpty, !input.contains("://"),
-              input.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+              input.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              !(input.contains(":") && workspaceLinkHasReservedUriScheme(target: input)) else {
             return nil
         }
         let authority = input.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
@@ -394,10 +395,7 @@ enum WorkspacePath {
         switch context {
         case .browserLocation:
             guard isLocalHost || hasDot || hasPort else { return nil }
-            if isExternalURL(input), !workspaceLinkAllowsOpening(target: input) { return nil }
         case .launcher:
-            if host.hasSuffix(".md") && !hasPort { return nil }
-            if isExternalURL(input), !(hasPort && (isLocalHost || hasDot)) { return nil }
             if !isLocalHost && !hasPort && !isIPv4Host(host) {
                 let labels = host.split(separator: ".", omittingEmptySubsequences: false)
                 guard labels.count >= 2, labels.allSatisfy({ !$0.isEmpty }),

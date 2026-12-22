@@ -147,7 +147,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.Normalizer
 import java.util.Locale
-import uniffi.notes_peer.workspaceLinkAllowsOpening
+import uniffi.notes_peer.workspaceLinkOpenableUri
 
 private val COLLABORATOR_PALETTE = listOf(
     Color(0xFF4F46E5),
@@ -1515,8 +1515,7 @@ fun MarkdownReadContent(
                     onOpenNote = onOpenNote,
                     onOpenTag = onOpenTag,
                     onOpenExternalUrl = { target ->
-                        val url = target.trim()
-                        if (workspaceLinkAllowsOpening(url)) {
+                        workspaceLinkOpenableUri(target)?.let { url ->
                             runCatching { uriHandler.openUri(url) }
                         }
                     },

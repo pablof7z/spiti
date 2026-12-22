@@ -57,6 +57,7 @@ final class WorkspaceWebLinkTests: XCTestCase {
             WorkspacePath.navigableWebURL(from: "devbox:8080/status")?.absoluteString,
             "https://devbox:8080/status"
         )
+        XCTAssertNil(WorkspacePath.navigableWebURL(from: "tel:1234"))
         XCTAssertEqual(
             WorkspacePath.navigableWebURL(from: "https://example.com/a?b=1")?.absoluteString,
             "https://example.com/a?b=1"

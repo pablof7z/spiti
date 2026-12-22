@@ -187,7 +187,7 @@ enum DispositionSupport: Equatable, Hashable, Sendable {
         supported: [.currentPane, .newWindow]
     )
 
-    static func webLink(surface: NavigationSurface) -> DispositionSupport {
+    static func webLink(surface: NavigationSurface, defaultDisposition: OpenDisposition? = nil) -> DispositionSupport {
         let defaultDisp: OpenDisposition
         switch surface {
         case .webPane: defaultDisp = .currentPane
@@ -195,7 +195,7 @@ enum DispositionSupport: Equatable, Hashable, Sendable {
         default: defaultDisp = .externalApp
         }
         return .navigable(
-            default: defaultDisp,
+            default: defaultDisposition ?? defaultDisp,
             supported: [.currentPane, .backgroundTab, .newTab, .split(.right), .split(.down), .newWindow, .externalApp]
         )
     }
@@ -238,17 +238,9 @@ enum WorkspaceNavigationPolicy {
         explicitDisposition: OpenDisposition? = nil,
         defaultDisposition: OpenDisposition? = nil
     ) -> OpenDisposition {
-        let isExternalWebLink = selection.externalWebURL != nil
-        let support: DispositionSupport
-        if isExternalWebLink {
-            let effectiveDefault = defaultDisposition ?? (surface == .webPane ? .currentPane : .externalApp)
-            support = .navigable(
-                default: effectiveDefault,
-                supported: [.currentPane, .backgroundTab, .newTab, .split(.right), .split(.down), .newWindow, .externalApp]
-            )
-        } else {
-            support = .allPaneTargets(default: defaultDisposition ?? .currentPane)
-        }
+        let support: DispositionSupport = selection.externalWebURL != nil
+            ? .webLink(surface: surface, defaultDisposition: defaultDisposition)
+            : .allPaneTargets(default: defaultDisposition ?? .currentPane)
         return resolve(
             support: support,
             surface: surface,
@@ -422,35 +414,42 @@ struct ResolvedWorkspaceURL: Equatable {
         case browser
         case plugin(PluginURLPane)
         case system
-        case invalid
     }
 
     let url: URL
     let destination: Destination
+
+    fileprivate init(url: URL, destination: Destination) {
+        self.url = url
+        self.destination = destination
+    }
 }
 
 /// Single execution entry point for opening workspace links across iOS and Mac Catalyst.
 @MainActor
 enum WorkspaceNavigator {
     nonisolated static func resolveURL(
-        _ url: URL,
-        pluginResolution: () -> PluginURLResolution = { .unhandled }
-    ) -> ResolvedWorkspaceURL {
-        guard workspaceLinkAllowsOpening(target: url.absoluteString) else {
-            return ResolvedWorkspaceURL(url: url, destination: .invalid)
-        }
+        _ address: String,
+        pluginResolution: (URL) -> PluginURLResolution = { _ in .unhandled }
+    ) -> ResolvedWorkspaceURL? {
+        guard let address = workspaceLinkOpenableUri(target: address),
+              let url = URL(string: address, encodingInvalidCharacters: false) else { return nil }
         let destination: ResolvedWorkspaceURL.Destination
         switch url.scheme?.lowercased() {
         case "http", "https":
-            destination = WorkspacePath.webURL(from: url.absoluteString) == nil ? .invalid : .browser
+            destination = .browser
         default:
-            switch pluginResolution() {
+            switch pluginResolution(url) {
             case .pane(let pane): destination = .plugin(pane)
-            case .invalid: destination = .invalid
+            case .invalid: return nil
             case .unhandled: destination = .system
             }
         }
         return ResolvedWorkspaceURL(url: url, destination: destination)
+    }
+
+    static func resolveURL(_ address: String, pluginHost: SpitiPluginHost) -> ResolvedWorkspaceURL? {
+        resolveURL(address, pluginResolution: pluginHost.resolvePluginURL)
     }
 
     static func openResolvedURL(
@@ -461,10 +460,6 @@ enum WorkspaceNavigator {
         openPluginPane: ((PluginURLPane) -> Void)? = nil,
         completion: ((Bool) -> Void)? = nil
     ) {
-        guard target.destination != .invalid else {
-            completion?(false)
-            return
-        }
         if !externally {
             switch target.destination {
             case .browser where openBrowser?(target.url) == true:
@@ -493,7 +488,8 @@ enum WorkspaceNavigator {
         openURL: OpenURLAction,
         openWebLink: ((URL, OpenDisposition) -> Void)? = nil
     ) {
-        openResolvedURL(resolveURL(url), openURL: openURL, openBrowser: { webURL in
+        guard let resolved = resolveURL(url.absoluteString) else { return }
+        openResolvedURL(resolved, openURL: openURL, openBrowser: { webURL in
             openBrowserLink(webURL, surface: surface, openWebLink: openWebLink)
         })
     }
@@ -527,8 +523,7 @@ enum WorkspaceNavigator {
         guard let link = store.pathCatalog.resolveWorkspaceLink(target, from: sourcePath) else { return }
         switch link {
         case .external(let rawURL):
-            guard let url = URL(string: rawURL, encodingInvalidCharacters: false) else { return }
-            let resolved = resolveURL(url) { store.pluginHost.resolvePluginURL(url) }
+            guard let resolved = resolveURL(rawURL, pluginHost: store.pluginHost) else { return }
             openResolvedURL(resolved, openURL: openURL, openBrowser: { webURL in
                 openBrowserLink(webURL, surface: surface, openWebLink: openWebLink, override: onOpenWebURL)
             }, openPluginPane: { pane in

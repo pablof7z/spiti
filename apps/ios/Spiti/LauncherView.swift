@@ -1185,8 +1185,8 @@ struct LauncherView: View {
         }
     }
 
-    private func resolveURL(_ url: URL) -> ResolvedWorkspaceURL {
-        WorkspaceNavigator.resolveURL(url) { store.pluginHost.resolvePluginURL(url) }
+    private func resolveURL(_ address: String) -> ResolvedWorkspaceURL? {
+        WorkspaceNavigator.resolveURL(address, pluginHost: store.pluginHost)
     }
 
     private func activateURLAction(_ action: LauncherURLAction, disposition: OpenDisposition?) {

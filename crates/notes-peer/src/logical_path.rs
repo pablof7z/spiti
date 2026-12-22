@@ -798,26 +798,63 @@ pub fn workspace_link_has_uri_scheme(target: String) -> bool {
     has_uri_scheme(target.trim())
 }
 
-/// Shared mobile policy for opening an absolute URI outside the workspace.
+/// These established schemes take precedence over a host-and-port interpretation.
 #[uniffi::export]
-pub fn workspace_link_allows_opening(target: String) -> bool {
-    let target = target.trim();
-    if target.chars().any(char::is_whitespace) {
-        return false;
+pub fn workspace_link_has_reserved_uri_scheme(target: String) -> bool {
+    uri_scheme(target.trim()).is_some_and(|scheme| {
+        let scheme = scheme.to_ascii_lowercase();
+        is_document_local_scheme(&scheme)
+            || matches!(
+                scheme.as_str(),
+                "http" | "https" | "mailto" | "tel" | "sms" | "ftp" | "ssh"
+            )
+    })
+}
+
+/// Returns the original URI spelling after validation for platform navigation.
+#[uniffi::export]
+pub fn workspace_link_openable_uri(target: String) -> Option<String> {
+    let trimmed = target.trim();
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return None;
     }
-    let Ok(url) = url::Url::parse(target) else {
-        return false;
-    };
-    !matches!(url.scheme(), "about" | "blob" | "data" | "file" | "javascript")
+    let url = url::Url::parse(trimmed).ok()?;
+    if is_document_local_scheme(url.scheme()) {
+        return None;
+    }
+    if matches!(url.scheme(), "http" | "https") {
+        // The URL parser may repair a missing authority. Dispatch the authored URI
+        // only if it already has an authority in its original spelling.
+        let authority = trimmed
+            .split_once(':')?
+            .1
+            .strip_prefix("//")?
+            .split(['/', '?', '#'])
+            .next()?;
+        if authority.is_empty() || url.host().is_none() {
+            return None;
+        }
+    }
+    Some(trimmed.to_owned())
+}
+
+fn is_document_local_scheme(scheme: &str) -> bool {
+    matches!(scheme, "about" | "blob" | "data" | "file" | "javascript")
 }
 
 fn has_uri_scheme(target: &str) -> bool {
-    let Some((scheme, _)) = target.split_once(':') else {
-        return false;
-    };
+    uri_scheme(target).is_some()
+}
+
+fn uri_scheme(target: &str) -> Option<&str> {
+    let (scheme, _) = target.split_once(':')?;
     let mut bytes = scheme.bytes();
-    bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+    (bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')))
+    .then_some(scheme)
 }
 
 fn percent_decode(input: &str) -> String {

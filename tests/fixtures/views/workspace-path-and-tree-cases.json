@@ -1,5 +1,19 @@
 {
-  "uriSchemeCases": [{"input":"https://example.org/a","absolute":true},{"input":" tts29://transport-first ","absolute":true},{"input":"CuStOm+app.1-v2://update","absolute":true},{"input":"tel:5551234","absolute":true},{"input":"https://","absolute":true},{"input":"javascript:alert(1)","absolute":true},{"input":"./notes/old.md","absolute":false},{"input":"notes/summary.md","absolute":false},{"input":"/notes/with space","absolute":false},{"input":"1example://update","absolute":false},{"input":"this_is_not_a_scheme:abc","absolute":false},{"input":"relative/path:with-colon","absolute":false},{"input":"","absolute":false}],
+  "uriSchemeCases": [
+    {"input": "https://example.org/a", "absolute": true},
+    {"input": " tts29://transport-first ", "absolute": true},
+    {"input": "CuStOm+app.1-v2://update", "absolute": true},
+    {"input": "tel:5551234", "absolute": true},
+    {"input": "https://", "absolute": true},
+    {"input": "javascript:alert(1)", "absolute": true},
+    {"input": "./notes/old.md", "absolute": false},
+    {"input": "notes/summary.md", "absolute": false},
+    {"input": "/notes/with space", "absolute": false},
+    {"input": "1example://update", "absolute": false},
+    {"input": "this_is_not_a_scheme:abc", "absolute": false},
+    {"input": "relative/path:with-colon", "absolute": false},
+    {"input": "", "absolute": false}
+  ],
   "normalizeCases": [
     { "input": "README.md", "expected": "README.md" },
     { "input": "/trips/athens.md", "expected": "trips/athens.md" },

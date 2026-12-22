@@ -277,7 +277,7 @@ fn absolute_uri_scheme_contract_matches_workspace_resolution() {
 
 #[test]
 fn absolute_uris_must_be_openable_before_mobile_dispatch() {
-    use notes_peer::logical_path::workspace_link_allows_opening;
+    use notes_peer::logical_path::workspace_link_openable_uri;
 
     for target in [
         "https://example.org/a",
@@ -285,10 +285,15 @@ fn absolute_uris_must_be_openable_before_mobile_dispatch() {
         "tel:5551234",
         "other-app://sample",
     ] {
-        assert!(workspace_link_allows_opening(target.to_owned()), "{target}");
+        assert_eq!(
+            workspace_link_openable_uri(format!(" {target} ")).as_deref(),
+            Some(target)
+        );
     }
     for target in [
         "https://",
+        "http:example.org",
+        "https:///example.org",
         "notes/plan.md",
         "about:blank",
         "data:text/plain,test",
@@ -296,7 +301,10 @@ fn absolute_uris_must_be_openable_before_mobile_dispatch() {
         "javascript:test",
         "other-app://a b",
     ] {
-        assert!(!workspace_link_allows_opening(target.to_owned()), "{target}");
+        assert!(
+            workspace_link_openable_uri(target.to_owned()).is_none(),
+            "{target}"
+        );
     }
 }
 

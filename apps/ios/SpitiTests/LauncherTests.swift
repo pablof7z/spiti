@@ -1203,14 +1203,15 @@ final class LauncherTests: XCTestCase {
             ("example.com/docs", "https://example.com/docs", true),
             ("example.com:8080", "https://example.com:8080", true),
             ("localhost:8080", "http://localhost:8080", true),
+            ("devbox:8080/status", "https://devbox:8080/status", true),
             ("127.0.0.1:9000", "http://127.0.0.1:9000", true),
             ("https://workout.md", "https://workout.md", false),
             ("tel:5551234", "tel:5551234", false),
             ("tts29://transport-first", "tts29://transport-first", false),
         ]
         for (input, address, bare) in cases {
-            let url = URL(string: address)!
-            XCTAssertEqual(LauncherRanker.classifyURL(input), bare ? .bareHost(url) : .explicit(url), input)
+            let expected: LauncherURLInput = bare ? .bareHost(URL(string: address)!) : .explicit(address)
+            XCTAssertEqual(LauncherRanker.classifyURL(input), expected, input)
         }
         for query in ["workout.md", "README.md", "plan.md", "v1.0", "1.2", "justaword", "hello world", "./plan.md"] {
             XCTAssertNil(LauncherRanker.classifyURL(query), query)
@@ -1258,8 +1259,8 @@ final class LauncherTests: XCTestCase {
             actionTitle: "Open Item Tab",
             disposition: .newTab
         )
-        let input = LauncherRanker.resolveInput("test://update") { url in
-            WorkspaceNavigator.resolveURL(url) { .pane(pane) }
+        let input = LauncherRanker.resolveInput("test://update") { address in
+            WorkspaceNavigator.resolveURL(address) { _ in .pane(pane) }
         }
         let pluginItems = LauncherRanker.rank(tab: .recent, input: input, entries: [])
         XCTAssertEqual(pluginItems.compactMap { $0.urlAction?.operation }, [.open, .openExternally, .copy])
@@ -1553,7 +1554,7 @@ final class LauncherTests: XCTestCase {
         let noteItem = LauncherItem(kind: .note(path: "notes/a.md", title: "A", icon: nil))
         let folderItem = LauncherItem(kind: .folder(path: "projects"))
         let createItem = LauncherItem(kind: .create(path: "notes/new.md"))
-        let target = WorkspaceNavigator.resolveURL(URL(string: "https://example.com")!)
+        let target = WorkspaceNavigator.resolveURL("https://example.com")!
         let webItem = LauncherItem(kind: .urlAction(LauncherURLAction(target: target, operation: .open)))
         let terminalCmd = LauncherItem(kind: .command(
             descriptor: LauncherCommandDescriptor(

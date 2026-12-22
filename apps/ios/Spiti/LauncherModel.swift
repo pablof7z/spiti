@@ -720,7 +720,6 @@ struct LauncherURLAction: Equatable {
         switch target.destination {
         case .browser, .plugin: operations = [.open, .openExternally, .copy]
         case .system: operations = [.open, .copy]
-        case .invalid: operations = []
         }
         return operations.map { LauncherURLAction(target: target, operation: $0) }
     }
@@ -733,7 +732,7 @@ struct LauncherURLAction: Equatable {
             switch target.destination {
             case .browser: return String(localized: "Open in Spiti+ Browser")
             case .plugin(let pane): return pane.actionTitle
-            case .system, .invalid: return String(localized: "Open with System")
+            case .system: return String(localized: "Open with System")
             }
         }
     }
@@ -746,7 +745,7 @@ struct LauncherURLAction: Equatable {
             switch target.destination {
             case .browser: return "globe"
             case .plugin(let pane): return pane.descriptor.systemImage
-            case .system, .invalid: return "arrow.up.right.square"
+            case .system: return "arrow.up.right.square"
             }
         }
     }
@@ -952,9 +951,8 @@ enum LauncherSelection {
 
 /// Omnibox input classification for pasted or typed web URLs.
 enum LauncherURLInput: Equatable {
-    case explicit(URL)
+    case explicit(String)
     case bareHost(URL)
-    case invalid
 }
 
 struct LauncherInput: Equatable {
@@ -999,15 +997,16 @@ enum LauncherRanker {
     static func classifyURL(_ query: String) -> LauncherURLInput? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if let web = WorkspacePath.bareWebURL(from: trimmed, context: .launcher) { return .bareHost(web) }
-        guard WorkspacePath.isExternalURL(trimmed) else { return nil }
-        guard let url = URL(string: trimmed, encodingInvalidCharacters: false) else { return .invalid }
-        return .explicit(url)
+        if let web = WorkspacePath.bareWebURL(from: trimmed, context: .launcher),
+           web.port != nil || web.host?.lowercased().hasSuffix(".md") != true {
+            return .bareHost(web)
+        }
+        return WorkspacePath.isExternalURL(trimmed) ? .explicit(trimmed) : nil
     }
 
     static func resolveInput(
         _ text: String,
-        resolveURL: (URL) -> ResolvedWorkspaceURL = { WorkspaceNavigator.resolveURL($0) }
+        resolveURL: (String) -> ResolvedWorkspaceURL? = { WorkspaceNavigator.resolveURL($0) }
     ) -> LauncherInput {
         let parsed = parseCommandPrefix(text)
         let mode: LauncherInput.Mode
@@ -1015,11 +1014,10 @@ enum LauncherRanker {
             mode = .command
         } else {
             switch classifyURL(parsed.query) {
-            case .bareHost(let url): mode = .bareHost(resolveURL(url))
-            case .explicit(let url):
-                let target = resolveURL(url)
-                mode = target.destination == .invalid ? .invalidURL : .absoluteURL(target)
-            case .invalid: mode = .invalidURL
+            case .bareHost(let url):
+                mode = resolveURL(url.absoluteString).map(LauncherInput.Mode.bareHost) ?? .search
+            case .explicit(let address):
+                mode = resolveURL(address).map(LauncherInput.Mode.absoluteURL) ?? .invalidURL
             case nil: mode = .search
             }
         }
