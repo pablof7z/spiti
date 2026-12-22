@@ -6,7 +6,7 @@ permissions:
 jobs:
   apple-url:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
@@ -17,7 +17,10 @@ jobs:
         run: |
           simulator=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; print(next(d["udid"] for runtime, ds in json.load(sys.stdin)["devices"].items() if "iOS" in runtime for d in ds if d.get("isAvailable") and d["name"].startswith("iPhone")))')
           echo "URL_REVIEW_SIM=$simulator" >> "$GITHUB_ENV"
-          xcrun simctl ui "$simulator" appearance light || true
+          xcrun simctl boot "$simulator"
+          xcrun simctl bootstatus "$simulator" -b
+          xcrun simctl ui "$simulator" appearance light
+          xcrun simctl ui "$simulator" content_size large
       - name: Drive the command palette with its URL verification
         run: |
           .agents/skills/verify-spiti/scripts/verify-spiti.sh doctor
@@ -25,6 +28,7 @@ jobs:
             --platform ios --config Debug --simulator-id "$URL_REVIEW_SIM" \
             --evidence-dir "$RUNNER_TEMP/OmnibarDrive"
       - name: Exercise URL actions from the compact omnibar
+        if: ${{ !cancelled() && env.URL_REVIEW_SIM != '' }}
         run: |
           tools/xcode-verify test -project apps/ios/Spiti.xcodeproj -scheme SpitiUIReview \
             -destination "platform=iOS Simulator,id=$URL_REVIEW_SIM" -parallel-testing-enabled NO \
