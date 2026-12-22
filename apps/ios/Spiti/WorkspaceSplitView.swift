@@ -153,6 +153,11 @@ struct WorkspaceSplitView: View {
             toolbarActions.onShowSettings = onShowSettings
             toolbarActions.onGoBack = onGoBack
             toolbarActions.onGoForward = onGoForward
+            toolbarActions.onToggleSidebar = {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    columnVisibility = (columnVisibility == .detailOnly) ? .all : .detailOnly
+                }
+            }
         }()
 
         Group {
@@ -557,30 +562,12 @@ struct WorkspaceSplitView: View {
             .ignoresSafeArea()
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             .toolbar(removing: .sidebarToggle)
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button(action: onShowSettings) {
-                        Label("Settings", systemImage: "gearshape")
-                    }
-                    .buttonStyle(.plain)
-                    .help("Settings (⌘,)")
-                    .accessibilityLabel("Settings, \(resolvedGroupTitle)")
-                    .accessibilityIdentifier("sidebar-settings-button")
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            columnVisibility = (columnVisibility == .detailOnly) ? .all : .detailOnly
-                        }
-                    } label: {
-                        Label("Toggle Sidebar", systemImage: "sidebar.left")
-                    }
-                    .buttonStyle(.plain)
-                    .help("Toggle Sidebar")
-                    .accessibilityLabel("Toggle Sidebar")
-                    .accessibilityIdentifier("mac-toggle-sidebar-button")
-                }
-                .sharedBackgroundVisibility(.hidden)
-            }
+            .modifier(
+                MacSidebarToolbarModifier(
+                    groupTitle: resolvedGroupTitle,
+                    actions: toolbarActions
+                )
+            )
             .safeAreaBar(edge: .top, spacing: 0) {
                 SidebarGroupSwitcherView(
                     groupTitle: resolvedGroupTitle,
@@ -1066,11 +1053,6 @@ struct WorkspaceSplitView: View {
                 .modifier(
                     MacDetailLeadingToolbarModifier(
                         showsSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
-                        onToggleSidebar: {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                columnVisibility = .all
-                            }
-                        },
                         canGoBack: canGoBack,
                         canGoForward: canGoForward,
                         showsLeadingSpacer: canGoBack || canGoForward,
@@ -1770,11 +1752,6 @@ struct WorkspaceSplitView: View {
                     .modifier(
                         MacDetailLeadingToolbarModifier(
                             showsSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
-                            onToggleSidebar: {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    columnVisibility = .all
-                                }
-                            },
                             canGoBack: canGoBack,
                             canGoForward: canGoForward,
                             showsLeadingSpacer: canGoBack || canGoForward,
@@ -2605,7 +2582,38 @@ private final class WorkspaceSplitToolbarActionsBox {
     var onShowSettings: () -> Void = {}
     var onGoBack: () -> Void = {}
     var onGoForward: () -> Void = {}
+    var onToggleSidebar: () -> Void = {}
 }
+
+#if targetEnvironment(macCatalyst)
+private struct MacSidebarToolbarModifier: ViewModifier {
+    let groupTitle: String
+    let actions: WorkspaceSplitToolbarActionsBox
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button(action: { actions.onShowSettings() }) {
+                    Label("Settings", systemImage: "gearshape")
+                }
+                .buttonStyle(.plain)
+                .help("Settings (⌘,)")
+                .accessibilityLabel("Settings, \(groupTitle)")
+                .accessibilityIdentifier("sidebar-settings-button")
+
+                Button(action: { actions.onToggleSidebar() }) {
+                    Label("Toggle Sidebar", systemImage: "sidebar.left")
+                }
+                .buttonStyle(.plain)
+                .help("Toggle Sidebar")
+                .accessibilityLabel("Toggle Sidebar")
+                .accessibilityIdentifier("mac-toggle-sidebar-button")
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
+    }
+}
+#endif
 
 private struct SidebarSettingsToolbarModifier: ViewModifier {
     let actions: WorkspaceSplitToolbarActionsBox
@@ -2625,7 +2633,6 @@ private struct SidebarSettingsToolbarModifier: ViewModifier {
 #if targetEnvironment(macCatalyst)
 private struct MacDetailLeadingToolbarModifier: ViewModifier {
     var showsSidebarToggle: Bool = false
-    var onToggleSidebar: (() -> Void)? = nil
     let canGoBack: Bool
     let canGoForward: Bool
     let showsLeadingSpacer: Bool
@@ -2635,9 +2642,9 @@ private struct MacDetailLeadingToolbarModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .toolbar {
-                if showsSidebarToggle, let onToggleSidebar {
+                if showsSidebarToggle, let actions {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button(action: onToggleSidebar) {
+                        Button(action: { actions.onToggleSidebar() }) {
                             Label("Toggle Sidebar", systemImage: "sidebar.left")
                         }
                         .buttonStyle(.plain)
@@ -2784,7 +2791,7 @@ struct InspectorTabHostView: View {
                     workspacePropertyKeys: store.linkMetadataAllPropertyKeys,
                     hiddenEditablePropertyKeys: store.pluginHost.pluginOwnedPropertyKeys,
                     propertyRegistry: store.propertyRegistry,
-                    workspacePaths: store.paths.map { store.pathCatalog.logicalPath(forStorage: $0) },
+                    workspacePaths: store.allLogicalPaths,
                     readOnlyMetadataFields: store.readOnlyMetadataFields(for: storagePath),
                     isSheetPresentation: false,
                     onChangePropertyType: { key, type in

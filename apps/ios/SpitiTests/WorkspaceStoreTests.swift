@@ -1049,20 +1049,63 @@ final class WorkspaceStoreTests: XCTestCase {
         try store.saveViewNote(textView, at: viewPath)
         try store.setPinned(true, path: viewPath, in: .default)
 
-        // Prime sidebar summary cache.
+        // Prime sidebar summary cache and full index.
         XCTAssertEqual(store.sidebarPinnedViewSummariesByPath[viewPath.lowercased()]?.matchingCount, 0)
+        _ = store.index
+        let indexBuildsBefore = store.indexBuildCount
 
-        // Plain body edit matching the text filter defers the sidebar badge update while typing.
+        var syncObjectWillChangeCount = 0
+        let cancellable = store.objectWillChange.sink { _ in
+            syncObjectWillChangeCount += 1
+        }
+        defer { cancellable.cancel() }
+
+        // Plain body edit matching the text filter defers the sidebar badge update while typing
+        // and must NOT fire synchronous WorkspaceStore.objectWillChange or rebuild store.index.
         store.edit("notes/inbox.md", text: "# Inbox\nBuy groceries tonight.\n")
+        XCTAssertEqual(
+            syncObjectWillChangeCount,
+            0,
+            "Plain body edit with a pinned body-dependent View must not emit synchronous objectWillChange"
+        )
+        XCTAssertEqual(
+            WorkspacePaneState(selection: .note(path: "notes/inbox.md")).displayTitle(using: store),
+            "Inbox"
+        )
+        XCTAssertEqual(
+            store.indexBuildCount,
+            indexBuildsBefore,
+            "Tab displayTitle lookup must not trigger a full WorkspaceIndex rebuild after plain-prose edits"
+        )
         XCTAssertEqual(
             store.sidebarPinnedViewSummariesByPath[viewPath.lowercased()]?.matchingCount,
             0,
             "Sidebar summary should stay cached during active body typing"
         )
 
-        // After debounce settles, sidebar summary reflects the new count.
+        // After debounce settles, sidebar summary reflects the new count and notifies UI.
         try await Task.sleep(for: .milliseconds(260))
         XCTAssertEqual(store.sidebarPinnedViewSummariesByPath[viewPath.lowercased()]?.matchingCount, 1)
+        XCTAssertGreaterThanOrEqual(syncObjectWillChangeCount, 1)
+    }
+
+    func testAllLogicalPathsCacheUpdatesOnlyOnTopologyChanges() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("notes/alpha.md", text: "# Alpha\nInitial.\n")
+        let initial = store.allLogicalPaths
+        XCTAssertTrue(initial.contains("/notes/alpha"))
+
+        // Plain prose edit preserves cached logical paths without recomputing.
+        store.edit("notes/alpha.md", text: "# Alpha\nUpdated prose.\n")
+        XCTAssertEqual(store.allLogicalPaths, initial)
+
+        // Creating a new note bumps topology and updates cached logical paths.
+        store.edit("notes/beta.md", text: "# Beta\nNew.\n")
+        XCTAssertTrue(store.allLogicalPaths.contains("/notes/beta"))
     }
 
     func testUnifiedLogicalPathsCoexistingReadmeAndLiteralMd() throws {

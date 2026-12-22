@@ -212,7 +212,7 @@ struct WorkspacePaneState: Equatable, Identifiable {
         case .newDraft(let draft):
             return draft.displayTitle
         case .note(let path):
-            return store.index.entry(forPath: path)?.title ?? WorkspacePath.displayName(for: path)
+            return store.linkMetadataEntry(forPath: path)?.title ?? WorkspacePath.displayName(for: path)
         case .web(let urlString):
             if let title = webTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
                 return title

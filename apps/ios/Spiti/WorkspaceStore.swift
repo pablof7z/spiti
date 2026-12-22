@@ -379,6 +379,8 @@ final class WorkspaceStore: ObservableObject {
     private var cachedLinkMetadata = WorkspaceLinkMetadataIndex.empty
     private var cachedDirectoryCardsKey: LinkMetadataCacheKey?
     private var cachedDirectoryCards: [DirectoryCardsCacheKey: [WorkspaceEntrySummary]] = [:]
+    private var cachedAllLogicalPathsTopologyRevision = -1
+    private var cachedAllLogicalPaths: [String] = []
     private var checklistPreviewCache: [String: (source: String, preview: String?)] = [:]
     private struct ViewSidebarSummariesCacheKey: Equatable {
         let revisionTick: Int
@@ -2021,6 +2023,17 @@ final class WorkspaceStore: ObservableObject {
         return cachedIndex
     }
 
+    /// Cached logical paths for all workspace notes, keyed on `directoryTopologyRevision`
+    /// so Inspector/picker views avoid O(N) `pathCatalog.logicalPath` FFI calls on every render.
+    var allLogicalPaths: [String] {
+        if cachedAllLogicalPathsTopologyRevision != directoryTopologyRevision {
+            let catalog = pathCatalog
+            cachedAllLogicalPaths = paths.map { catalog.logicalPath(forStorage: $0) }
+            cachedAllLogicalPathsTopologyRevision = directoryTopologyRevision
+        }
+        return cachedAllLogicalPaths
+    }
+
     private var currentLinkMetadataCacheKey: LinkMetadataCacheKey {
         LinkMetadataCacheKey(
             linkMetadataTick: linkMetadataTick,
@@ -3217,6 +3230,7 @@ final class WorkspaceStore: ObservableObject {
         var frontmatterChanged = false
         var todosChanged = false
         var viewsMetadataChanged = false
+        var pinnedBodyOrUpdatedAtViewAffected = false
         var viewsDefinitionChanged = false
         for note in refresh.notes {
             let path = note.path
@@ -3292,9 +3306,9 @@ final class WorkspaceStore: ObservableObject {
                     viewsMetadataChanged = true
                 }
             }
-            if !viewsMetadataChanged && !sidebarChanged && !todosChanged {
+            if !viewsMetadataChanged && !pinnedBodyOrUpdatedAtViewAffected && !sidebarChanged && !todosChanged {
                 if hasPinnedViewDependingOnBodyOrUpdatedAt() {
-                    viewsMetadataChanged = true
+                    pinnedBodyOrUpdatedAtViewAffected = true
                 }
             }
             if !todosChanged && (sidebarChanged || viewsMetadataChanged)
@@ -3376,7 +3390,7 @@ final class WorkspaceStore: ObservableObject {
         if viewsDefinitionChanged {
             viewsDefinitionRevisionTick += 1
         }
-        if sidebarChanged || todosChanged || viewsMetadataChanged {
+        if sidebarChanged || todosChanged || viewsMetadataChanged || pinnedBodyOrUpdatedAtViewAffected {
             pinnedViewSummariesTick += 1
             if sidebarChanged || todosChanged {
                 refreshDebouncedPinnedViewSummariesImmediately()

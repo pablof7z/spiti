@@ -295,6 +295,19 @@ enum SpitiReviewFixtures {
                 let body = "# Note \(i)\n\nSynthetic note \(i) in #\(folder) for realistic folder-watcher and catalog load.\n\n- [ ] Task \(i)\n"
                 store.edit(path, text: body)
             }
+            // Mirror real workspaces that pin body/updatedAt-dependent Views so typing
+            // benchmarks catch any synchronous WorkspaceStore.objectWillChange or index-rebuild storms.
+            let pinnedBodyViewPath = "views/recent-mentions.md"
+            let pinnedBodyView = WorkspaceView(
+                id: pinnedBodyViewPath,
+                title: "Recent Mentions",
+                filter: FilterGroup(match: .all, children: [
+                    .rule(FilterRule(field: .text, op: .contains, value: .string("Household")))
+                ]),
+                viewAs: .notes
+            )
+            try? store.saveViewNote(pinnedBodyView, at: pinnedBodyViewPath)
+            try? store.setPinned(true, path: pinnedBodyViewPath, in: .default)
 
         case .typingPerfLinklist:
             let leadSections = (0..<3).map { idx in
