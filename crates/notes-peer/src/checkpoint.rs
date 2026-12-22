@@ -928,11 +928,7 @@ impl CheckpointStore {
         &self,
         scope: &crate::path_scope::PathScope,
     ) -> Result<Option<(u64, u64)>> {
-        if self
-            .setting(search_index::SEARCH_INDEX_VERSION_KEY)?
-            .as_deref()
-            != Some(search_index::SEARCH_INDEX_VERSION)
-        {
+        if !search_index::has_current_version(&self.db)? {
             return Ok(None);
         }
         let empty = VersionVector::default().encode();
@@ -1363,11 +1359,7 @@ impl CheckpointStore {
     }
 
     pub fn ensure_search_index_populated(&mut self) -> Result<()> {
-        if self
-            .setting(search_index::SEARCH_INDEX_VERSION_KEY)?
-            .as_deref()
-            == Some(search_index::SEARCH_INDEX_VERSION)
-        {
+        if search_index::has_current_version(&self.db)? {
             return Ok(());
         }
         let catalog_cp = self.load(CATALOG_ROOM)?;

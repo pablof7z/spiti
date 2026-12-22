@@ -976,6 +976,7 @@ private struct StandaloneFilterCriterionEditor: View {
 /// in one continuous NavigationStack without stacking modal sheets.
 extension EnvironmentValues {
     @Entry var permitsRelativeViewPaths = false
+    @Entry var filterPresentation: ViewPresentation = .notes
 }
 
 struct FilterBuilderPopover: View {
@@ -1456,6 +1457,7 @@ struct FilterCriterionEditorView: View {
     @State private var state: FilterCriterionEditorState
     @State private var searchText = ""
     @State private var relativePathInput = ""
+    @Environment(\.filterPresentation) private var filterPresentation
     @Environment(\.permitsRelativeViewPaths) private var permitsRelativePaths
     @FocusState private var dateWindowDaysFocused: Bool
     @State private var expandedTreeNodeIDs: Set<String> = []
@@ -2076,6 +2078,10 @@ struct FilterCriterionEditorView: View {
             optionSwitch(title: "Todos", token: "todo", leadingIcon: "checklist")
             optionSwitch(title: "Calendar", token: "calendar", leadingIcon: "calendar")
             optionSwitch(title: "Contacts", token: "contact", leadingIcon: "person.crop.circle")
+            if filterPresentation == .notes || filterPresentation == .kanban {
+                let template = NoteDocument.DocumentKind.template
+                optionSwitch(title: "Templates", token: template.rawValue, leadingIcon: template.defaultSystemIcon)
+            }
         }
     }
 

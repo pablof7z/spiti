@@ -25,12 +25,7 @@ struct WorkspaceScope: Equatable, Hashable {
     func contains(path: String, in catalog: LogicalPathCatalog) -> Bool {
         if isHome { return true }
         let candidate = WorkspacePath.normalize(path) ?? path
-        if candidate.caseInsensitiveCompare(rootPath) == .orderedSame {
-            return true
-        }
-        let dir = catalog.companionDirectory(forStorage: rootPath)
-        guard !dir.isEmpty else { return true }
-        return candidate.lowercased().hasPrefix(dir.lowercased() + "/")
+        return catalog.resolveScope(forStorageOwner: rootPath).contains(storagePath: candidate, includingOwner: true)
     }
 
     func headerTitle(

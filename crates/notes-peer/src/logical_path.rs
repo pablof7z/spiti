@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::UnicodeNormalization;
 
@@ -80,16 +80,26 @@ impl LogicalPath {
         let trimmed = raw.trim();
         ensure!(!trimmed.is_empty(), "invalid note path: {raw:?}");
 
-        let normalized: String = trimmed.nfc().collect();
-        if normalized.chars().all(|c| c == '/') {
-            return Ok(Self("/".to_owned()));
+        let inner = trimmed.trim_matches('/');
+        Self::parse_identity(&format!("/{inner}"))
+    }
+
+    /// Parse a catalog identity without trimming authored spaces from its leaf.
+    pub fn parse_identity(raw: &str) -> Result<Self> {
+        if raw == "/" {
+            return Ok(Self::root());
         }
-
-        let inner = normalized.trim_matches('/');
-        ensure!(!inner.is_empty(), "invalid note path: {raw:?}");
-
-        // Validate every path segment using WorkspacePath's portable Unicode rules.
-        let _ = WorkspacePath::parse(&format!("{inner}.md"))?;
+        let inner = raw
+            .strip_prefix('/')
+            .context("logical identity must start with /")?;
+        ensure!(
+            !inner.is_empty() && !inner.ends_with('/'),
+            "invalid logical path: {raw:?}"
+        );
+        let inner: String = inner.nfc().collect();
+        if crate::workspace_path::validate_portable_path(&inner).is_err() {
+            WorkspacePath::parse(&format!("{inner}.md"))?;
+        }
         Ok(Self(format!("/{inner}")))
     }
 
@@ -152,7 +162,7 @@ impl LogicalPath {
     }
 
     pub fn comparison_key(&self) -> String {
-        self.0.as_str().case_fold().nfc().collect()
+        path_comparison_key(self.0.as_str())
     }
 
     /// Whether this path is equal to or a descendant of `ancestor` in the logical namespace.
@@ -179,6 +189,55 @@ impl LogicalPath {
             WorkspacePath::parse(&format!("{}.md", self.inner()))
         }
     }
+}
+
+pub(crate) fn path_comparison_key(path: &str) -> String {
+    path.case_fold().nfc().collect()
+}
+
+#[derive(uniffi::Record)]
+pub struct LogicalPathIdentity {
+    pub authored_path: String,
+    pub leaf: Option<String>,
+    pub comparison_key: String,
+}
+
+impl From<&LogicalPath> for LogicalPathIdentity {
+    fn from(identity: &LogicalPath) -> Self {
+        Self {
+            authored_path: identity.as_str().to_owned(),
+            leaf: identity.leaf().map(str::to_owned),
+            comparison_key: identity.comparison_key(),
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn parse_logical_path_identity(path: String) -> Option<LogicalPathIdentity> {
+    LogicalPath::parse_identity(&path)
+        .ok()
+        .as_ref()
+        .map(LogicalPathIdentity::from)
+}
+
+#[uniffi::export]
+pub fn logical_path_ancestors(path: String) -> Vec<LogicalPathIdentity> {
+    let mut ancestors: Vec<_> =
+        std::iter::successors(LogicalPath::parse_identity(&path).ok(), LogicalPath::parent)
+            .map(|path| LogicalPathIdentity::from(&path))
+            .collect();
+    ancestors.reverse();
+    ancestors
+}
+
+#[uniffi::export]
+pub fn storage_directory_scope_identity(directory: String) -> Option<LogicalPathIdentity> {
+    parse_logical_path_identity(format!("/{}", directory.trim_matches('/')))
+}
+
+#[uniffi::export]
+pub fn logical_path_comparison_key(path: String) -> String {
+    path_comparison_key(&path)
 }
 
 impl fmt::Display for LogicalPath {
@@ -234,10 +293,62 @@ impl ResolvedWrite {
     }
 }
 
+#[derive(uniffi::Object)]
+pub struct WorkspaceScopePrefix {
+    key: String,
+    depth: usize,
+}
+
+#[uniffi::export]
+impl WorkspaceScopePrefix {
+    #[uniffi::constructor]
+    pub fn new(directory: String) -> Self {
+        Self::from_path(&directory)
+    }
+
+    pub fn relative_path(&self, path: String) -> Option<String> {
+        self.strip(&path).map(str::to_owned)
+    }
+}
+
+impl WorkspaceScopePrefix {
+    fn from_path(directory: &str) -> Self {
+        let directory = directory.trim_matches('/');
+        let key = if directory.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", path_comparison_key(directory))
+        };
+        Self {
+            key,
+            depth: directory.split('/').filter(|part| !part.is_empty()).count(),
+        }
+    }
+
+    fn strip<'a>(&self, path: &'a str) -> Option<&'a str> {
+        let relative = path.strip_prefix('/').unwrap_or(path);
+        if !path_comparison_key(relative).starts_with(&self.key) {
+            return None;
+        }
+        let mut suffix = relative;
+        for _ in 0..self.depth {
+            suffix = suffix.split_once('/')?.1;
+        }
+        Some(suffix)
+    }
+}
+
+pub struct ResolvedScope {
+    pub directory: String,
+    pub leaf: String,
+    pub owner: Option<WorkspacePath>,
+}
+
 /// Single-source-of-truth bidirectional disambiguator between storage `WorkspacePath`s and
 /// canonical `LogicalPath`s for a workspace catalog.
 #[derive(Clone, Debug)]
 pub struct PathResolver {
+    storage_order: Vec<WorkspacePath>,
     storage_by_key: HashMap<String, WorkspacePath>,
     storage_to_info: HashMap<String, LogicalPathInfo>,
     logical_to_storage: HashMap<String, WorkspacePath>,
@@ -245,6 +356,7 @@ pub struct PathResolver {
 
 impl PathResolver {
     pub fn from_resolved_paths(entries: impl IntoIterator<Item = LogicalPathInfo>) -> Self {
+        let mut storage_order = Vec::new();
         let mut storage_by_key = HashMap::new();
         let mut storage_to_info = HashMap::new();
         let mut logical_to_storage = HashMap::new();
@@ -262,9 +374,13 @@ impl PathResolver {
                 info.logical_path.comparison_key(),
                 info.storage_path.clone(),
             );
+            if !storage_to_info.contains_key(&key) {
+                storage_order.push(info.storage_path.clone());
+            }
             storage_to_info.insert(key, info);
         }
         Self {
+            storage_order,
             storage_by_key,
             storage_to_info,
             logical_to_storage,
@@ -287,6 +403,7 @@ impl PathResolver {
                 .map(|storage| compute_info(storage, &storage_by_key)),
         );
         resolver.storage_by_key = storage_by_key;
+        resolver.storage_order = ordered;
         resolver
     }
 
@@ -326,6 +443,76 @@ impl PathResolver {
         self.logical_to_storage
             .get(&logical.comparison_key())
             .cloned()
+    }
+
+    pub fn existing_scope_folder(
+        &self,
+        logical: &LogicalPath,
+        mut eligible: impl FnMut(&WorkspacePath) -> bool,
+    ) -> Option<String> {
+        if logical.is_root() {
+            return None;
+        }
+        let prefix = WorkspaceScopePrefix::from_path(logical.inner());
+        self.storage_order.iter().find_map(|storage| {
+            let suffix = prefix.strip(storage.as_str())?;
+            if !eligible(storage) {
+                return None;
+            }
+            storage.as_str()[..storage.as_str().len() - suffix.len()]
+                .strip_suffix('/')
+                .map(str::to_owned)
+        })
+    }
+
+    pub fn existing_scope(&self, logical: &LogicalPath) -> Option<ResolvedScope> {
+        let owner = self.resolve_existing(logical);
+        let directory = if logical.is_root() {
+            String::new()
+        } else if let Some(owner) = &owner {
+            self.companion_dir_for_storage(owner)
+        } else {
+            self.existing_scope_folder(logical, |_| true)?
+        };
+        let leaf = directory.rsplit('/').next().unwrap_or("").to_owned();
+        Some(ResolvedScope {
+            directory,
+            leaf,
+            owner,
+        })
+    }
+
+    pub fn resolve_scope(&self, logical: &LogicalPath) -> ResolvedScope {
+        self.existing_scope(logical)
+            .unwrap_or_else(|| ResolvedScope {
+                directory: logical.inner().to_owned(),
+                leaf: logical.leaf().unwrap_or("").to_owned(),
+                owner: None,
+            })
+    }
+
+    pub fn resolve_action_directory(&self, anchor: &LogicalPath, target: &str) -> Option<String> {
+        let anchor_directory = self.resolve_scope(anchor).directory;
+        let directory =
+            crate::workspace_path::quick_action_storage_directory(target, &anchor_directory)?;
+        let mut logical = LogicalPath::parse_identity(&format!("/{directory}")).ok()?;
+        let mut suffix = Vec::new();
+        while !logical.is_root() {
+            if let Some(cased) = self.existing_scope_folder(&logical, |_| true).or_else(|| {
+                self.resolve_existing(&logical)
+                    .map(|owner| self.companion_dir_for_storage(&owner))
+            }) {
+                return Some(
+                    std::iter::once(cased.as_str())
+                        .chain(suffix.iter().rev().map(String::as_str))
+                        .collect::<Vec<_>>()
+                        .join("/"),
+                );
+            }
+            suffix.push(logical.leaf()?.to_owned());
+            logical = logical.parent()?;
+        }
+        Some(directory)
     }
 
     /// Resolves a logical path for write/create.

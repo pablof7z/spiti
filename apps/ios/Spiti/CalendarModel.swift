@@ -5,7 +5,8 @@ struct WorkspaceCalendarItem: Equatable, Identifiable, Hashable, Sendable {
     let pagePath: String
     let title: String
     let icon: String?
-    let isContact: Bool
+    let documentKind: NoteDocument.DocumentKind
+    var isContact: Bool { documentKind == .contact }
     let directoryLabel: String?
     let topLevelFolder: String?
     let updatedAt: Date
@@ -276,7 +277,7 @@ enum WorkspaceCalendarExtractor {
                 pagePath: summary.path,
                 title: summary.title,
                 icon: summary.icon,
-                isContact: summary.isContact,
+                documentKind: summary.documentKind,
                 directoryLabel: summary.directoryLabel,
                 topLevelFolder: metadata.topLevelFolder,
                 updatedAt: summary.updatedAt,

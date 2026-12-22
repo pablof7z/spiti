@@ -1,8 +1,6 @@
 package io.f7z.spiti.domain.views
 
 import io.f7z.spiti.domain.markdown.NoteDocument
-import io.f7z.spiti.domain.markdown.WorkspaceDateRange
-import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -11,9 +9,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
-import java.time.Instant
-import java.time.ZoneId
-import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 @Serializable
@@ -39,6 +34,11 @@ data class QuickActionProperty(
     val normalizedKey: String get() = NoteDocument.normalizedKey(key)
 }
 
+/** A template reference carried in shared settings. Android preserves it for clients that can launch it. */
+@Serializable
+@JvmInline
+value class TemplateNoteReference(val path: String)
+
 @Serializable
 data class PathQuickAction(
     val name: String,
@@ -51,6 +51,7 @@ data class PathQuickAction(
     @SerialName("open_mode") val openMode: QuickActionOpenMode = QuickActionOpenMode.SPLIT_RIGHT,
     val properties: List<QuickActionProperty> = emptyList(),
     val order: Int = 0,
+    @SerialName("template_path") val templatePath: TemplateNoteReference? = null,
 )
 
 enum class QuickActionSurface { PAGE, SIDEBAR, PALETTE }
@@ -58,15 +59,17 @@ enum class QuickActionSurface { PAGE, SIDEBAR, PALETTE }
 @Serializable
 data class QuickActionReference(val id: String, val anchor: String)
 
+data class QuickActionPathIdentity(val authoredPath: String, val comparisonKey: String)
+
 data class ResolvedQuickAction(
     val action: PathQuickAction,
-    val definedAt: String,
-    val anchor: String,
+    val definedAt: QuickActionPathIdentity,
+    val anchor: QuickActionPathIdentity,
     val targetDirectory: String,
     val personal: Boolean,
 ) {
-    val id: String get() = "${definedAt.lowercase(Locale.ROOT)}::${action.id.lowercase(Locale.ROOT)}::${anchor.lowercase(Locale.ROOT)}"
-    val reference: QuickActionReference get() = QuickActionReference(id, anchor)
+    val id: String get() = "${definedAt.comparisonKey}::${action.id.lowercase(Locale.ROOT)}::${anchor.comparisonKey}"
+    val reference: QuickActionReference get() = QuickActionReference(id, anchor.authoredPath)
 }
 
 object PathQuickActions {
@@ -76,16 +79,9 @@ object PathQuickActions {
         "id", "name", "icon", "scope", "target_path", "template_path", "body_template",
         "default_title", "open_mode", "open_in_edit_mode", "properties", "order",
     )
-    private val systemProperties = setOf(
-        "created_at", "created by", "pinned", "archived", "views",
-    )
     private val ordering = compareBy<PathQuickAction> { it.order }
         .thenBy { it.name.lowercase(Locale.ROOT) }
         .thenBy { it.id.lowercase(Locale.ROOT) }
-
-    fun supportsProperty(key: String): Boolean =
-        NoteDocument.normalizedKey(key).let { it.isNotEmpty() && it !in systemProperties } &&
-            key.none { it.isISOControl() || it == '\u2028' || it == '\u2029' }
 
     fun fromNode(node: SettingsNode): List<PathQuickAction>? {
         val records = when (val value = node.raw[KEY]) {
@@ -104,7 +100,6 @@ object PathQuickActions {
                 name = action.name.trim(),
                 order = if (id.isEmpty() && action.order == 0) index else action.order,
                 properties = action.properties
-                    .filter { supportsProperty(it.key) }
                     .map { it.copy(key = it.key.trim()) }
                     .distinctBy { it.normalizedKey },
             )
@@ -201,20 +196,20 @@ object PathQuickActions {
             .sortedWith { left, right -> ordering.compare(left.first, right.first) }
 
     fun resolve(
-        scopePath: String,
+        chain: List<QuickActionPathIdentity>,
         surface: QuickActionSurface,
         groupId: String,
         local: LocalSettingsDocument,
         shared: Map<String, SettingsNode>,
+        resolveTarget: (target: String, anchor: QuickActionPathIdentity) -> String?,
     ): List<ResolvedQuickAction> {
-        val chain = LayeredSettingsResolver.ancestors(scopePath)
-        val current = chain.last()
+        val current = chain.lastOrNull() ?: return emptyList()
         val seen = mutableSetOf<Pair<String, String>>()
         return buildList {
             for (index in chain.indices.reversed()) {
                 val definedAt = chain[index]
                 val depth = chain.lastIndex - index
-                for ((action, personal) in actionsAt(definedAt, groupId, local, shared)) {
+                for ((action, personal) in actionsAt(definedAt.authoredPath, groupId, local, shared)) {
                     val anchor = when (action.scope) {
                         QuickActionScope.THIS_PATH -> definedAt.takeIf { depth == 0 }
                         QuickActionScope.CHILDREN -> when {
@@ -224,114 +219,12 @@ object PathQuickActions {
                         }
                         QuickActionScope.DESCENDANTS -> current
                     } ?: continue
-                    val target = targetDirectory(action.targetPath, anchor) ?: continue
-                    if (seen.add(action.id.lowercase(Locale.ROOT) to anchor.lowercase(Locale.ROOT))) {
-                        add(ResolvedQuickAction(action, definedAt, anchor, target, personal))
-                    }
+                    if (!seen.add(action.id.lowercase(Locale.ROOT) to anchor.comparisonKey)) continue
+                    val targetDirectory = resolveTarget(action.targetPath, anchor) ?: continue
+                    add(ResolvedQuickAction(action, definedAt, anchor, targetDirectory, personal))
                 }
             }
         }
     }
 
-    fun resolvePaletteReference(
-        reference: QuickActionReference,
-        groupId: String,
-        local: LocalSettingsDocument,
-        shared: Map<String, SettingsNode>,
-    ): ResolvedQuickAction? = resolve(reference.anchor, QuickActionSurface.PALETTE, groupId, local, shared)
-        .firstOrNull { it.id == reference.id }
-
-    private fun cleanPath(raw: String): String? {
-        if (raw.any { it == '\\' || it.isISOControl() }) return null
-        val parts = raw.split('/').map(String::trim).filter { it.isNotEmpty() && it != "." }
-        if (".." in parts) return null
-        return parts.joinToString("/")
-    }
-
-    fun targetDirectory(target: String, anchor: String): String? {
-        val relative = cleanPath(target) ?: return null
-        val base = if (target.trimStart().startsWith('/')) "" else cleanPath(anchor) ?: return null
-        val combined = listOf(base, relative, "__probe__.md").filter(String::isNotEmpty).joinToString("/")
-        return WorkspacePath.normalize(combined)?.let(WorkspacePath::parentDirectory)
-    }
-
-    data class RenderContext(
-        val anchorTitle: String,
-        val anchorSlug: String,
-        val displayName: String,
-        val roster: HouseholdRoster?,
-        val now: Instant = Instant.now(),
-        val zone: ZoneId = ZoneId.systemDefault(),
-    )
-
-    data class RenderedNote(val slug: String, val markdown: String)
-
-    private val placeholder = Regex("""\{\{(date|datetime|parent|parent_slug|user)\}\}""")
-    private val leadingTitle = Regex("""\A(?:[ \t]*\r?\n)*[ \t]*#(?:[ \t]+([^\r\n]*))?(?:\r?\n|\z)""")
-
-    fun render(
-        action: PathQuickAction,
-        context: RenderContext,
-    ): RenderedNote {
-        val tokens = mapOf(
-            "date" to context.now.atZone(context.zone).toLocalDate().toString(),
-            "datetime" to context.now.truncatedTo(ChronoUnit.SECONDS).toString(),
-            "parent" to context.anchorTitle,
-            "parent_slug" to context.anchorSlug,
-            "user" to context.displayName,
-        )
-        fun substitute(text: String): String = placeholder.replace(text) { tokens.getValue(it.groupValues[1]) }
-        val templateBody = substitute(action.bodyTemplate.orEmpty()).replace("\r\n", "\n")
-        val heading = leadingTitle.find(templateBody)
-        val title = action.defaultTitle?.let(::substitute)?.trim()?.takeIf(String::isNotEmpty)
-            ?: heading?.groupValues?.get(1)?.trim().orEmpty()
-        val singleLineTitle = title.lineSequence().joinToString(" ") { it.trim() }
-        val rest = (if (heading == null) templateBody else templateBody.substring(heading.range.last + 1)).trimStart('\n')
-        val assembled = if (rest.isBlank()) "# $singleLineTitle\n" else "# $singleLineTitle\n\n${rest.trimEnd('\n')}\n"
-        var markdown = assembled
-        for (property in action.properties) {
-            if (!supportsProperty(property.key)) continue
-            val value = property.defaultValue?.let(::substitute).orEmpty()
-            if (value.isEmpty()) continue
-            markdown = setProperty(NoteDocument(markdown), property, value, context.roster)
-        }
-        val slug = WorkspacePath.slugify(singleLineTitle).ifEmpty {
-            WorkspacePath.slugify(action.name.replace(Regex("""^(?i:new|add|create)\s+"""), "")).ifEmpty { "note" }
-        }
-        return RenderedNote(slug, markdown)
-    }
-
-    private fun setProperty(
-        doc: NoteDocument,
-        property: QuickActionProperty,
-        value: String,
-        roster: HouseholdRoster?,
-    ): String = runCatching {
-        when (property.normalizedKey) {
-            "type" -> if (value.isEmpty()) doc.source else doc.settingType(value)
-            "icon" -> if (value.isEmpty()) doc.source else doc.settingRawIconProperty(value)
-            "assigned to" -> {
-                val member = roster?.let { available ->
-                    available.memberForReference(value) ?: available.choices.firstOrNull {
-                        it.name.equals(value, ignoreCase = true) || it.choiceLabel(available).equals(value, ignoreCase = true)
-                    }
-                }
-                if (value.isEmpty()) doc.source else doc.settingPerson(
-                    NoteDocument.PersonField.ASSIGNED_TO,
-                    if (member == null) value else member.reference(roster),
-                )
-            }
-            else -> when {
-                NoteDocument.BuiltInField.isDueKey(property.key) -> doc.settingDueDate(value)
-                NoteDocument.BuiltInField.isDateKey(property.key) ->
-                    NoteDocument.extractCalendarISODate(value)?.let(doc::settingCalendarDate) ?: doc.source
-                NoteDocument.BuiltInField.isDateRangeKey(property.key) -> {
-                    WorkspaceDateRange.parse(value)?.let(doc::settingDateRange) ?: doc.source
-                }
-                else -> doc.settingProperty(property.key, value, doc.customProperties.firstOrNull {
-                    NoteDocument.normalizedKey(it.key) == property.normalizedKey
-                }?.key)
-            }
-        }
-    }.getOrDefault(doc.source)
 }

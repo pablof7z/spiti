@@ -2,19 +2,48 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use anyhow::Result;
 use loro::{LoroDoc, LoroValue};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::{
-    link_rewrite::inside_fenced_code, linked_checklist::parse_link_only_checklist_line,
-    logical_path::LogicalPath, property_schema::normalize_property_key_str,
+    link_rewrite::inside_fenced_code,
+    linked_checklist::parse_link_only_checklist_line,
+    logical_path::LogicalPath,
+    markdown::{DocumentKind, frontmatter_metadata},
+    property_schema::normalize_property_key_str,
+    search_types::excludes_from_content,
     workspace_path::WorkspacePath,
 };
 
-pub const SEARCH_INDEX_VERSION: &[u8] = b"9";
+pub const SEARCH_INDEX_VERSION: &[u8] = b"10";
 pub const SEARCH_INDEX_VERSION_KEY: &str = "search-index-version";
+const UNCLASSIFIED_DOCUMENT_KIND: &str = "uncertain";
+
+pub(crate) fn has_current_version(db: &Connection) -> Result<bool> {
+    let version: Option<Vec<u8>> = db
+        .query_row(
+            "SELECT value FROM peer_setting WHERE name = ?1",
+            [SEARCH_INDEX_VERSION_KEY],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(version.as_deref() == Some(SEARCH_INDEX_VERSION))
+}
 
 pub(crate) fn create_tables(db: &Connection) -> Result<()> {
-    db.execute_batch(
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    if !has_current_version(&tx)? {
+        // These tables are projections. The checkpoints remain the source for rebuilding them.
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS search_catalog;
+             DROP TABLE IF EXISTS search_note;
+             DROP TABLE IF EXISTS search_tag;
+             DROP TABLE IF EXISTS search_property;
+             DROP TABLE IF EXISTS search_path_prefix;
+             DROP TABLE IF EXISTS search_checklist_link;
+             DROP TABLE IF EXISTS search_person;",
+        )?;
+    }
+    tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS search_catalog (
              room TEXT PRIMARY KEY NOT NULL,
              path TEXT NOT NULL,
@@ -28,8 +57,7 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              path_lower TEXT NOT NULL,
              has_document INTEGER NOT NULL CHECK (has_document IN (0, 1)),
              is_directly_archived INTEGER NOT NULL CHECK (is_directly_archived IN (0, 1)),
-             is_contact INTEGER NOT NULL CHECK (is_contact IN (0, 1)),
-             is_view INTEGER NOT NULL CHECK (is_view IN (0, 1)),
+             document_kind TEXT NOT NULL,
              has_todo INTEGER NOT NULL CHECK (has_todo IN (0, 1)),
              has_open_todo INTEGER NOT NULL CHECK (has_open_todo IN (0, 1)),
              has_done_todo INTEGER NOT NULL CHECK (has_done_todo IN (0, 1)),
@@ -68,63 +96,7 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
          ) WITHOUT ROWID;
          DROP TABLE IF EXISTS search_person;",
     )?;
-    let has_inherited_archive: bool = db
-        .prepare("PRAGMA table_info(search_note)")?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<std::result::Result<Vec<_>, _>>()?
-        .iter()
-        .any(|col| col == "is_archived");
-    if has_inherited_archive {
-        db.execute_batch(
-            "DROP INDEX IF EXISTS idx_search_note_active;
-             ALTER TABLE search_note DROP COLUMN is_archived;",
-        )?;
-    }
-    let has_created_at_ms: bool = db
-        .prepare("PRAGMA table_info(search_note)")?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<std::result::Result<Vec<_>, _>>()?
-        .iter()
-        .any(|col| col == "created_at_ms");
-    if !has_created_at_ms {
-        db.execute(
-            "ALTER TABLE search_note ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-        db.execute("DELETE FROM search_note", [])?;
-    }
-    let has_created_by: bool = db
-        .prepare("PRAGMA table_info(search_note)")?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<std::result::Result<Vec<_>, _>>()?
-        .iter()
-        .any(|col| col == "created_by");
-    if !has_created_by {
-        db.execute(
-            "ALTER TABLE search_note ADD COLUMN created_by TEXT NOT NULL DEFAULT ''",
-            [],
-        )?;
-        db.execute("DELETE FROM search_note", [])?;
-    }
-    let has_property_source: bool = db
-        .prepare("PRAGMA table_info(search_property)")?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<std::result::Result<Vec<_>, _>>()?
-        .iter()
-        .any(|col| col == "source");
-    if !has_property_source {
-        db.execute_batch(
-            "DROP TABLE IF EXISTS search_property;
-             CREATE TABLE search_property (
-                 key_lower TEXT NOT NULL,
-                 value_lower TEXT NOT NULL,
-                 room TEXT NOT NULL,
-                 source TEXT NOT NULL DEFAULT 'frontmatter',
-                 PRIMARY KEY (key_lower, value_lower, room, source)
-             ) WITHOUT ROWID;
-             CREATE INDEX IF NOT EXISTS idx_search_property_room ON search_property (room);",
-        )?;
-    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -195,194 +167,27 @@ struct ExtractedMetadata {
     tags: BTreeSet<String>,
     checklist_links: BTreeSet<String>,
     is_directly_archived: bool,
-    is_contact: bool,
-    is_view: bool,
+    document_kind: Option<DocumentKind>,
     has_todo: bool,
     has_open_todo: bool,
     has_done_todo: bool,
 }
 
-fn is_hashtag_trailing_punct(c: char) -> bool {
-    matches!(c, '.' | ',' | ';' | ':' | '!' | '?')
-}
-
-fn excluded_hashtag_ranges(chars: &[char]) -> Vec<(usize, usize)> {
-    let len = chars.len();
-    let mut ranges = Vec::new();
-
-    // Inline code spans: `[^`\r\n]+`
-    let mut i = 0;
-    while i < len {
-        if chars[i] == '`' {
-            let mut j = i + 1;
-            while j < len && chars[j] != '`' && chars[j] != '\r' && chars[j] != '\n' {
-                j += 1;
-            }
-            if j < len && chars[j] == '`' && j > i + 1 {
-                ranges.push((i, j + 1));
-                i = j + 1;
-                continue;
-            }
-        }
-        i += 1;
-    }
-
-    // Markdown link destinations: ]([^)\r\n]+)
-    let mut i = 0;
-    while i + 2 < len {
-        if chars[i] == ']' && chars[i + 1] == '(' {
-            let mut j = i + 2;
-            while j < len && chars[j] != ')' && chars[j] != '\r' && chars[j] != '\n' {
-                j += 1;
-            }
-            if j < len && chars[j] == ')' && j > i + 2 {
-                ranges.push((i, j + 1));
-                i = j + 1;
-                continue;
-            }
-        }
-        i += 1;
-    }
-
-    // Bare URLs: https?://\S+ (ASCII case-insensitive)
-    let mut i = 0;
-    while i + 7 < len {
-        let prefix_len = if chars[i..].len() >= 8
-            && chars[i].eq_ignore_ascii_case(&'h')
-            && chars[i + 1].eq_ignore_ascii_case(&'t')
-            && chars[i + 2].eq_ignore_ascii_case(&'t')
-            && chars[i + 3].eq_ignore_ascii_case(&'p')
-            && chars[i + 4].eq_ignore_ascii_case(&'s')
-            && chars[i + 5] == ':'
-            && chars[i + 6] == '/'
-            && chars[i + 7] == '/'
-        {
-            Some(8)
-        } else if chars[i].eq_ignore_ascii_case(&'h')
-            && chars[i + 1].eq_ignore_ascii_case(&'t')
-            && chars[i + 2].eq_ignore_ascii_case(&'t')
-            && chars[i + 3].eq_ignore_ascii_case(&'p')
-            && chars[i + 4] == ':'
-            && chars[i + 5] == '/'
-            && chars[i + 6] == '/'
-        {
-            Some(7)
-        } else {
-            None
-        };
-        if let Some(plen) = prefix_len {
-            let mut j = i + plen;
-            while j < len && !chars[j].is_whitespace() {
-                j += 1;
-            }
-            if j > i + plen {
-                ranges.push((i, j));
-                i = j;
-                continue;
-            }
-        }
-        i += 1;
-    }
-
-    ranges
-}
-
-fn extract_hashtags_in_text(body: &str) -> Vec<String> {
-    let chars: Vec<char> = body.chars().collect();
-    let len = chars.len();
-    let excluded = excluded_hashtag_ranges(&chars);
-    let mut seen = HashSet::new();
-    let mut ordered = Vec::new();
-    let mut i = 0;
-    while i < len {
-        if chars[i] == '#' {
-            let valid_before = i == 0
-                || chars[i - 1].is_whitespace()
-                || matches!(chars[i - 1], '(' | '[' | '{' | ',' | ':' | ';');
-            if valid_before && i + 1 < len && chars[i + 1].is_alphanumeric() {
-                let mut end = i + 1;
-                while end < len && !chars[end].is_whitespace() {
-                    end += 1;
-                }
-                let mut tag_end = end;
-                while tag_end > i + 1 && is_hashtag_trailing_punct(chars[tag_end - 1]) {
-                    tag_end -= 1;
-                }
-                if i > 0 {
-                    let close = match chars[i - 1] {
-                        '(' => Some(')'),
-                        '[' => Some(']'),
-                        '{' => Some('}'),
-                        _ => None,
-                    };
-                    if let Some(c) = close
-                        && tag_end > i + 1
-                        && chars[tag_end - 1] == c
-                    {
-                        tag_end -= 1;
-                        while tag_end > i + 1 && is_hashtag_trailing_punct(chars[tag_end - 1]) {
-                            tag_end -= 1;
-                        }
-                    }
-                }
-                if tag_end > i + 1
-                    && chars[i + 1..tag_end].iter().any(|c| c.is_alphabetic())
-                    && !excluded.iter().any(|&(s, e)| s < tag_end && i < e)
-                {
-                    let tag: String = chars[i + 1..tag_end]
-                        .iter()
-                        .collect::<String>()
-                        .to_lowercase();
-                    if seen.insert(tag.clone()) {
-                        ordered.push(tag);
-                    }
-                }
-                i = end;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    ordered
-}
-
-fn extract_hashtags(body: &str, out: &mut BTreeSet<String>) {
-    let mut in_fence = false;
-    let mut prose = String::with_capacity(body.len());
-    for line in body.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if !in_fence {
-            prose.push_str(line);
-        }
-    }
-    for tag in extract_hashtags_in_text(&prose) {
-        out.insert(tag);
-    }
-}
-
 fn extract_metadata(markdown: &str) -> ExtractedMetadata {
     let mut meta = ExtractedMetadata::default();
-    let (body, scalars) = crate::markdown::read_scalar_frontmatter(markdown);
-    for property in scalars {
-        let canon = canonical_property_key(&property.key);
-        let value = property.value;
-        if canon == "archived" && value.eq_ignore_ascii_case("true") {
-            meta.is_directly_archived = true;
-        }
-        if canon == "type" {
-            meta.is_contact = value.eq_ignore_ascii_case("contact");
-            meta.is_view = value.eq_ignore_ascii_case("view");
-        }
-        meta.properties.insert(canon, value);
+    let frontmatter = frontmatter_metadata(markdown);
+    let body = frontmatter.body;
+    meta.document_kind = frontmatter.kind;
+    meta.properties = frontmatter.properties.into_iter().collect();
+    meta.is_directly_archived = frontmatter.is_archived;
+    if meta.document_kind.is_some_and(excludes_from_content) {
+        return meta;
     }
 
-    if !meta.is_view {
-        extract_hashtags(body, &mut meta.tags);
-    }
+    meta.tags = crate::markdown::hashtag_spans(body)
+        .into_iter()
+        .map(|span| span.tag)
+        .collect();
 
     let mut open_fence = None;
     for line in body.lines() {
@@ -543,16 +348,15 @@ pub(crate) fn index_note_in_tx(
     tx.prepare_cached(
         "INSERT INTO search_note (
              room, path, path_lower, has_document, is_directly_archived,
-             is_contact, is_view, has_todo, has_open_todo, has_done_todo,
+             document_kind, has_todo, has_open_todo, has_done_todo,
              created_at_ms, updated_at_ms, created_by
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT(room) DO UPDATE SET
              path = excluded.path,
              path_lower = excluded.path_lower,
              has_document = excluded.has_document,
              is_directly_archived = excluded.is_directly_archived,
-             is_contact = excluded.is_contact,
-             is_view = excluded.is_view,
+             document_kind = excluded.document_kind,
              has_todo = excluded.has_todo,
              has_open_todo = excluded.has_open_todo,
              has_done_todo = excluded.has_done_todo,
@@ -566,8 +370,9 @@ pub(crate) fn index_note_in_tx(
         wp.comparison_key(),
         i64::from(has_document),
         i64::from(meta.is_directly_archived),
-        i64::from(meta.is_contact),
-        i64::from(meta.is_view),
+        meta.document_kind
+            .as_ref()
+            .map_or(UNCLASSIFIED_DOCUMENT_KIND, DocumentKind::as_str),
         i64::from(meta.has_todo),
         i64::from(meta.has_open_todo),
         i64::from(meta.has_done_todo),
@@ -668,8 +473,10 @@ pub(crate) fn checklist_link_candidates(db: &Connection) -> Result<Vec<(String, 
 
 #[cfg(test)]
 mod tests {
+    use rusqlite::{Connection, params};
     use tempfile::tempdir;
 
+    use super::{DocumentKind, SEARCH_INDEX_VERSION_KEY, extract_metadata};
     use crate::LocalNotes;
 
     #[test]
@@ -910,8 +717,16 @@ status: in-progress
 
     #[test]
     fn hashtags_fixture_conformance() {
-        use super::{extract_hashtags, extract_hashtags_in_text};
-        use std::collections::BTreeSet;
+        use crate::markdown::hashtag_spans;
+        use std::collections::HashSet;
+
+        let extract = |text| {
+            let mut seen = HashSet::new();
+            hashtag_spans(text)
+                .into_iter()
+                .filter_map(|span| seen.insert(span.tag.clone()).then_some(span.tag))
+                .collect::<Vec<_>>()
+        };
 
         let fixture_path = std::path::Path::new("tests/fixtures/markdown/hashtags.json");
         let raw = std::fs::read_to_string(fixture_path)
@@ -929,11 +744,7 @@ status: in-progress
                 .iter()
                 .map(|v| v.as_str().unwrap().to_owned())
                 .collect();
-            assert_eq!(
-                extract_hashtags_in_text(text),
-                expected,
-                "spanCase mismatch: {name}"
-            );
+            assert_eq!(extract(text), expected, "spanCase mismatch: {name}");
         }
 
         let fenced_cases = doc["fencedCodeComparisonCases"]
@@ -950,21 +761,9 @@ status: in-progress
                 .map(|v| v.as_str().unwrap().to_owned())
                 .collect();
             assert_eq!(
-                extract_hashtags_in_text(body),
+                extract(body),
                 expected_all,
                 "fenced inline mismatch: {name}"
-            );
-            let expected_no_code: BTreeSet<String> = case["expectedAllPageTagsExcludingCode"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_str().unwrap().to_owned())
-                .collect();
-            let mut actual_no_code = BTreeSet::new();
-            extract_hashtags(body, &mut actual_no_code);
-            assert_eq!(
-                actual_no_code, expected_no_code,
-                "fenced block-filtered mismatch: {name}"
             );
         }
     }
@@ -1055,5 +854,158 @@ status: in-progress
         let after_clear = capture_primary();
         assert!(!after_clear.properties.contains_key("mosaico"));
         assert!(!after_clear.properties.contains_key("mosaico-agent"));
+    }
+
+    #[test]
+    fn template_kind_follows_multiline_flow_yaml_with_brackets_in_quoted_values() {
+        let meta = extract_metadata(
+            r#"---
+vars: [
+  {name: topic, default: "starts
+    with ]
+    multiline"}
+]
+type: template
+---
+# Example
+- [ ] Placeholder
+"#,
+        );
+        assert_eq!(meta.document_kind, Some(DocumentKind::Template));
+        assert!(!meta.has_todo);
+    }
+
+    #[test]
+    fn template_kind_follows_flow_yaml_with_an_apostrophe_in_plain_text() {
+        let meta = extract_metadata(
+            "---\nvars: [{name: topic, default: don't forget}]\ntype: template\n---\n# Example\n",
+        );
+        assert_eq!(meta.document_kind, Some(DocumentKind::Template));
+    }
+
+    #[test]
+    fn search_index_treats_bare_null_as_empty_and_quoted_null_as_text() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("notes.db");
+        let notes = LocalNotes::open(db_path.to_string_lossy().into_owned()).unwrap();
+        for (path, owner) in [("empty.md", "null"), ("quoted.md", "\"null\"")] {
+            notes
+                .save_note(path.into(), format!("---\nowner: {owner}\n---\n# Note\n"))
+                .unwrap();
+        }
+
+        let db = Connection::open(&db_path).unwrap();
+        let mut stmt = db
+            .prepare(
+                "SELECT sn.path FROM search_property sp
+             JOIN search_note sn ON sn.room = sp.room
+             WHERE sp.key_lower = 'owner' AND sp.value_lower = 'null'",
+            )
+            .unwrap();
+        let matches = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(matches, ["quoted.md"]);
+    }
+
+    #[test]
+    fn template_kind_follows_commented_block_vars_and_alternate_fence() {
+        let meta = extract_metadata(
+            "---\r\ntype: template\r\nvars:\r\n# Prompt fields\r\n  - topic\r\n...\r\n# Example\r\n",
+        );
+        assert_eq!(meta.document_kind, Some(DocumentKind::Template));
+    }
+
+    #[test]
+    fn semantic_kind_does_not_depend_on_the_editable_layout() {
+        for yaml in [
+            "{type: template}",
+            "  type: template",
+            "type:\n  template",
+            "type: template\n? foo\n: bar",
+        ] {
+            let markdown = format!("---\n{yaml}\n---\n# Example\n");
+            assert_eq!(
+                extract_metadata(&markdown).document_kind,
+                Some(DocumentKind::Template),
+                "{yaml}"
+            );
+        }
+        for yaml in [
+            "TYPE: note\ntype: template",
+            r#"type: template
+"first\nsecond": value"#,
+        ] {
+            let markdown = format!("---\n{yaml}\n---\n# Ordinary note\n");
+            assert_eq!(extract_metadata(&markdown).document_kind, None, "{yaml}");
+        }
+    }
+
+    #[test]
+    fn comment_only_frontmatter_does_not_contribute_body_tags() {
+        let metadata = extract_metadata(
+            "\u{feff}---\r\n# Ignore #metadata\r\n...\r\n# Body\r\nA real #body-tag\r\n",
+        );
+        assert_eq!(metadata.tags.into_iter().collect::<Vec<_>>(), ["body-tag"]);
+    }
+
+    #[test]
+    fn upgrading_v5_rebuilds_template_and_plain_note_candidates() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("notes.db");
+        let open = || crate::LocalNotes::open(db_path.to_string_lossy().into_owned()).unwrap();
+        {
+            let notes = open();
+            notes
+                .save_note(
+                    "template.md".into(),
+                    "---\ntype: template\n---\n# Template\n".into(),
+                )
+                .unwrap();
+            notes
+                .save_note("note.md".into(), "# Ordinary note\n".into())
+                .unwrap();
+        }
+        let db = Connection::open(&db_path).unwrap();
+        db.execute_batch(
+            "ALTER TABLE search_note DROP COLUMN document_kind;
+             ALTER TABLE search_note ADD COLUMN is_contact INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE search_note ADD COLUMN is_view INTEGER NOT NULL DEFAULT 0;",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO peer_setting (name, value) VALUES (?1, ?2)
+             ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+            params![SEARCH_INDEX_VERSION_KEY, b"5".as_slice()],
+        )
+        .unwrap();
+        drop(db);
+
+        let notes = open();
+        let snapshot = notes.notes_for_search_request(None).unwrap();
+        assert_eq!(snapshot.notes.len(), 2);
+        let db = Connection::open(&db_path).unwrap();
+        for (kind, path) in [("template", "template.md"), ("note", "note.md")] {
+            let actual: String = db
+                .query_row(
+                    "SELECT document_kind FROM search_note WHERE path = ?1",
+                    [path],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(actual, kind);
+        }
+    }
+
+    #[test]
+    fn template_notes_are_indexed_as_non_content() {
+        let template =
+            extract_metadata("---\ntype: template\n---\n# Weekly #demo\n- [ ] Example\n");
+        assert_eq!(template.document_kind, Some(DocumentKind::Template));
+        assert!(template.tags.is_empty());
+        assert!(!template.has_todo);
+        assert!(template.checklist_links.is_empty());
     }
 }

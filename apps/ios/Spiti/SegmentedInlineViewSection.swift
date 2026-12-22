@@ -1114,6 +1114,7 @@ struct InlineViewBlockEditorSheet: View {
                     permitsRelativePaths: true,
                     onFilterChanged: { syncRawJSONFromForm() }
                 )
+                .environment(\.filterPresentation, presentation)
             }
         }
     }

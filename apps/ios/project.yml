@@ -3,9 +3,6 @@ options:
   deploymentTarget:
     iOS: "26.0"
 packages:
-  Yams:
-    url: https://github.com/jpsim/Yams.git
-    exactVersion: 6.2.2
   swift-markdown:
     url: https://github.com/swiftlang/swift-markdown.git
     from: 0.7.3
@@ -39,7 +36,6 @@ targets:
         platformFilter: macOS
         copy:
           destination: plugins
-      - package: Yams
       - package: swift-markdown
         product: Markdown
       - package: NotesPeer

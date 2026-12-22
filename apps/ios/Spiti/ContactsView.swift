@@ -304,22 +304,9 @@ struct ContactDetailView: View {
     }
 
     private var notesMarkdown: String {
-        let lines = document.body.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var index = 0
-        while index < lines.count && lines[index].trimmingCharacters(in: .whitespaces).isEmpty {
-            index += 1
-        }
-        if index < lines.count {
-            let first = lines[index].trimmingCharacters(in: .whitespaces)
-            if first.hasPrefix("# ") || first == "#" {
-                index += 1
-                while index < lines.count && lines[index].trimmingCharacters(in: .whitespaces).isEmpty {
-                    index += 1
-                }
-            }
-        }
-        guard index < lines.count else { return "" }
-        return lines[index...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = document.body
+        let notes = NoteSummary.leadingTitle(in: body)?.rest ?? body[...]
+        return notes.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var detailFields: [FieldItem] {

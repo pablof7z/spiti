@@ -213,7 +213,7 @@ final class NoteSummaryTests: XCTestCase {
         let sig = WorkspaceSidebarTree.sidebarSignature(forPath: "home.md", markdown: md)
         XCTAssertEqual(sig.title, "Home Tasks")
         XCTAssertEqual(sig.icon, "🏠")
-        XCTAssertFalse(sig.isContact)
+        XCTAssertEqual(sig.documentKind, .note)
         XCTAssertTrue(sig.hasChecklistItems)
         XCTAssertEqual(sig.leafIconKind, .checklist)
         XCTAssertEqual(sig.containerIconKind, .checklist)

@@ -1,5 +1,7 @@
 package io.f7z.spiti.ui.views
 
+import uniffi.notes_peer.availableNoteStoragePath
+import uniffi.notes_peer.suggestedNoteSlug
 import android.content.Context
 import android.net.Uri
 import android.provider.ContactsContract
@@ -1027,19 +1029,4 @@ private fun uniqueContactPath(
     name: String,
     directory: String,
     existingPaths: Set<String>,
-): String {
-    val lowerExisting = existingPaths.map { it.lowercase(Locale.ROOT) }.toSet()
-    val slug = WorkspacePath.slugify(name.ifBlank { "contact" })
-    val cleanDir = directory.trim('/')
-    fun build(stem: String): String {
-        val raw = if (cleanDir.isEmpty()) "$stem.md" else "$cleanDir/$stem.md"
-        return WorkspacePath.normalize(raw) ?: raw
-    }
-    var candidate = build(slug)
-    var suffix = 2
-    while (candidate.lowercase(Locale.ROOT) in lowerExisting) {
-        candidate = build("$slug-$suffix")
-        suffix++
-    }
-    return candidate
-}
+): String = availableNoteStoragePath(directory, suggestedNoteSlug(name, "contact"), existingPaths.toList())

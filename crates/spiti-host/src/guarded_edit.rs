@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use notes_peer::{
     LocalNotes,
     checkpoint::CheckpointStore,
-    markdown::MarkdownRoot,
+    markdown::{MarkdownRoot, parse_validated_frontmatter},
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::WorkspacePath,
 };
@@ -318,7 +318,7 @@ fn apply_property(
         !key_id.is_empty() && !key.chars().any(|c| c.is_control()),
         "invalid property key"
     );
-    let frontmatter = Frontmatter::parse(&note.text)?;
+    let frontmatter = parse_validated_frontmatter(&note.text)?;
     let properties = frontmatter.properties()?;
     if !is_delete {
         ensure!(
@@ -346,7 +346,7 @@ fn apply_property(
     };
 
     let text = frontmatter
-        .change(key, value, target)
+        .changing_argument_property(key, value)
         .context("could not update frontmatter")?;
     if text == note.text {
         return Ok(Receipt::new(display_path, "already_current").observed(current.as_ref()));

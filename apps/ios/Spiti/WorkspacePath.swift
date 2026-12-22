@@ -66,8 +66,8 @@ struct LogicalPathCatalog {
     private static func lookupTables(_ mappings: [LogicalPathMapping]) -> ([String: Entry], [String: String]) {
         var byStorage: [String: Entry] = [:]
         var byLogical: [String: String] = [:]
-        byStorage.reserveCapacity(mappings.count)
         byLogical.reserveCapacity(mappings.count)
+        byStorage.reserveCapacity(mappings.count)
         for m in mappings {
             let entry = Entry(
                 storagePath: m.storagePath,
@@ -75,18 +75,18 @@ struct LogicalPathCatalog {
                 companionDir: m.companionDir,
                 isFolderReadme: m.isFolderReadme
             )
-            byStorage[m.storagePath.lowercased()] = entry
+            byStorage[logicalPathComparisonKey(path: m.storagePath)] = entry
             byLogical[m.logicalPath.lowercased()] = m.storagePath
         }
         return (byStorage, byLogical)
     }
 
     func entry(forStorage storagePath: String) -> Entry? {
-        byLowerStorage[storagePath.lowercased()]
+        byLowerStorage[logicalPathComparisonKey(path: storagePath)]
     }
 
     func logicalPath(forStorage storagePath: String) -> String {
-        if let entry = byLowerStorage[storagePath.lowercased()] {
+        if let entry = byLowerStorage[logicalPathComparisonKey(path: storagePath)] {
             return entry.logicalPath
         }
         if let resolved = resolver.logicalPathForStorage(storagePath: storagePath) {
@@ -95,9 +95,109 @@ struct LogicalPathCatalog {
         return "/" + storagePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
+    func canonicalLogicalPath(forStorage storagePath: String) -> CanonicalLogicalPath {
+        let identity = logicalPath(forStorage: storagePath)
+        return CanonicalLogicalPath(catalogIdentity: identity) ?? CanonicalLogicalPath(identity)
+    }
+
     func containingDirectory(forStorage path: String) -> CanonicalLogicalPath? {
         guard !path.isEmpty else { return nil }
-        return logicalParentPath(logicalPath: logicalPath(forStorage: path)).map(CanonicalLogicalPath.init)
+        return canonicalLogicalPath(forStorage: path).ancestors.dropLast().last
+    }
+
+    func scope(forStorageDirectory directory: String) -> CanonicalLogicalPath {
+        CanonicalLogicalPath(storageDirectory: directory)
+    }
+
+    struct ResolvedScope {
+        let directory: String
+        let ownerPath: String?
+        private let storagePrefix: WorkspaceScopePrefix
+        private let logicalPrefix: WorkspaceScopePrefix
+
+        init(scope: CanonicalLogicalPath, directory: String, ownerPath: String?) {
+            self.directory = directory
+            self.ownerPath = ownerPath
+            storagePrefix = WorkspaceScopePrefix(directory: directory)
+            logicalPrefix = WorkspaceScopePrefix(directory: scope.authoredPath)
+        }
+
+        func contains(storagePath: String, includingOwner: Bool = false) -> Bool {
+            if includingOwner, let ownerPath,
+               logicalPathComparisonKey(path: storagePath) == logicalPathComparisonKey(path: ownerPath) {
+                return true
+            }
+            return relativeStoragePath(storagePath) != nil
+        }
+
+        func relativeStoragePath(_ path: String) -> String? {
+            storagePrefix.relativePath(path: path)
+        }
+
+        fileprivate func relativeLogicalDisplayPath(_ path: String) -> String? {
+            logicalPrefix.relativePath(path: path)
+        }
+    }
+
+    func resolveScope(forStorageOwner ownerPath: String) -> ResolvedScope {
+        ResolvedScope(scope: canonicalLogicalPath(forStorage: ownerPath), directory: companionDirectory(forStorage: ownerPath), ownerPath: ownerPath)
+    }
+
+    func resolveScope(_ scope: CanonicalLogicalPath) -> ResolvedScope? {
+        guard let location = scopeLocation(scope) else { return nil }
+        return ResolvedScope(scope: scope, directory: location.directory, ownerPath: location.ownerStoragePath)
+    }
+
+    func scopeLocation(_ scope: CanonicalLogicalPath) -> WorkspaceScopeLocation? {
+        resolver.resolveScope(logicalPath: scope.authoredPath)
+    }
+
+    func hasExistingScope(_ scope: CanonicalLogicalPath) -> Bool {
+        resolver.hasExistingScope(logicalPath: scope.authoredPath)
+    }
+
+    func quickActionDirectory(target: String, anchor: CanonicalLogicalPath) -> String? {
+        resolver.resolveActionDirectory(anchor: anchor.authoredPath, target: target)
+    }
+
+    func scopeAncestors(forStorageDirectory directory: String) -> [(directory: String, scope: CanonicalLogicalPath)] {
+        var current = directory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var ancestors: [(directory: String, scope: CanonicalLogicalPath)] = []
+        while !current.isEmpty {
+            ancestors.append((current, scope(forStorageDirectory: current)))
+            current = WorkspacePath.parentDirectory(of: current)
+        }
+        return Array(ancestors.reversed())
+    }
+
+    func existingFolderDirectory(
+        for scope: CanonicalLogicalPath,
+        including acceptsPath: ((String) -> Bool)? = nil
+    ) -> String? {
+        resolver.existingScopeFolder(
+            logicalPath: scope.authoredPath,
+            eligibleStoragePaths: acceptsPath.map { storagePaths.filter($0) }
+        )
+    }
+
+    func displayPath(forStorage storagePath: String, relativeTo scope: ResolvedScope?) -> String {
+        let logical = logicalPath(forStorage: storagePath)
+        if logical == "/" { return logical }
+        let display = String(logical.dropFirst())
+        return scope?.relativeLogicalDisplayPath(display) ?? display
+    }
+
+    func storageDirectory(for scope: CanonicalLogicalPath) -> String? {
+        resolveScope(scope)?.directory
+    }
+
+    func displayLogicalPath(for scope: CanonicalLogicalPath) -> String {
+        if let storage = resolveStoragePath(for: scope) { return logicalPath(forStorage: storage) }
+        return casedScope(for: scope)
+    }
+
+    func casedScope(for scope: CanonicalLogicalPath) -> String {
+        storageDirectory(for: scope).map { "/" + $0 } ?? scope.authoredPath
     }
 
     func hasDescendant(of scopePath: String) -> Bool {
@@ -110,7 +210,7 @@ struct LogicalPathCatalog {
     }
 
     func companionDirectory(forStorage storagePath: String) -> String {
-        if let entry = byLowerStorage[storagePath.lowercased()] {
+        if let entry = byLowerStorage[logicalPathComparisonKey(path: storagePath)] {
             return entry.companionDir
         }
         let logical = logicalPath(forStorage: storagePath)
@@ -122,10 +222,14 @@ struct LogicalPathCatalog {
     }
 
     func isFolderReadme(forStorage storagePath: String) -> Bool {
-        if let entry = byLowerStorage[storagePath.lowercased()] {
+        if let entry = byLowerStorage[logicalPathComparisonKey(path: storagePath)] {
             return entry.isFolderReadme
         }
         return WorkspacePath.isReadme(storagePath)
+    }
+
+    func resolveStoragePath(for path: CanonicalLogicalPath) -> String? {
+        resolver.resolveCatalogIdentity(authoredPath: path.authoredPath)
     }
 
     func resolveStoragePath(forLogical rawLogical: String) -> String? {
@@ -343,23 +447,7 @@ enum WorkspacePath {
     }
 
     static func slugify(_ input: String) -> String {
-        let folded = input
-            .folding(options: [.diacriticInsensitive], locale: .current)
-            .lowercased()
-        var result = ""
-        var previousDash = false
-        for scalar in folded.unicodeScalars {
-            if CharacterSet.alphanumerics.contains(scalar) {
-                result.unicodeScalars.append(scalar)
-                previousDash = false
-            } else if !previousDash && !result.isEmpty {
-                result.append("-")
-                previousDash = true
-            }
-        }
-        while result.hasSuffix("-") { result.removeLast() }
-        let trimmed = String(result.prefix(64))
-        return trimmed.isEmpty ? "note" : trimmed
+        suggestedNoteSlug(title: input, fallbackName: "note")
     }
 
     private static let leadingISODatePattern = try! NSRegularExpression(
@@ -438,18 +526,10 @@ enum WorkspacePath {
     ) -> String {
         let slug = slugify(label)
         let dir = catalog.companionDirectory(forStorage: parentPath)
-        let lowerExisting = Set(existingPaths.map { $0.lowercased() })
+        return availableNotePath(inDirectory: dir, slug: slug, existingPaths: existingPaths)
+    }
 
-        func candidate(_ name: String) -> String {
-            dir.isEmpty ? "\(name).md" : "\(dir)/\(name).md"
-        }
-
-        var path = candidate(slug)
-        var suffix = 2
-        while lowerExisting.contains(path.lowercased()) {
-            path = candidate("\(slug)-\(suffix)")
-            suffix += 1
-        }
-        return path
+    static func availableNotePath(inDirectory directory: String, slug: String, existingPaths: some Sequence<String>) -> String {
+        availableNoteStoragePath(directory: directory, slug: slug, existingPaths: Array(existingPaths))
     }
 }

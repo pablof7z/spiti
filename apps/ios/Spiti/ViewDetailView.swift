@@ -249,6 +249,7 @@ struct ViewDetailView: View {
                     filter: $draftView.filter,
                     onFilterChanged: showFilterPillsIfNeeded
                 )
+                .environment(\.filterPresentation, activeView.viewAs)
                 .onAppear {
                     let wasLoaded = (lastSyncedView?.id == original.id)
                     syncDraftFromStoreIfNeeded(original)
@@ -548,6 +549,7 @@ struct ViewDetailView: View {
                         filter: $draftView.filter,
                         onFilterChanged: showFilterPillsIfNeeded
                     )
+                    .environment(\.filterPresentation, activeView.viewAs)
                 }
 
                 pathOverflowMenu(
@@ -1683,7 +1685,9 @@ struct NotesResultList: View {
     var body: some View {
         let selection = view.rowProperties ?? []
         let unread = selection.contains(.unread) ? store.activeUnseenPaths : []
-        let hasAnyIcon = entries.contains { store.hasNoteIcon(forPath: $0.path, frontmatterIcon: $0.icon) }
+        let hasAnyIcon = entries.contains {
+            $0.defaultContentIcon != nil || store.hasNoteIcon(forPath: $0.path, frontmatterIcon: $0.icon)
+        }
         let rows = entries.map { entry in
             var row = LinkListDisplayRow.forEntry(
                 entry, title: entry.title,

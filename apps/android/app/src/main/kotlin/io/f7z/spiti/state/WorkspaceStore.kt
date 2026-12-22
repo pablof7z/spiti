@@ -18,6 +18,10 @@ import io.f7z.spiti.domain.invites.ParsedSpitiLink
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.views.PathQuickActions
+import io.f7z.spiti.domain.views.QuickActionSurface
+import io.f7z.spiti.domain.views.QuickActionPathIdentity
+import io.f7z.spiti.domain.views.ResolvedQuickAction
 import io.f7z.spiti.domain.views.AppearanceSettings
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
 import io.f7z.spiti.domain.views.LocalSettingsDocument
@@ -106,13 +110,16 @@ import uniffi.notes_peer.PeerSyncPhase
 import uniffi.notes_peer.PeerSyncSnapshot
 import uniffi.notes_peer.WorkspaceException
 import uniffi.notes_peer.WorkspaceLayoutRecord
+import uniffi.notes_peer.availableNoteStoragePath
 import uniffi.notes_peer.classifyAttachmentKind
 import uniffi.notes_peer.formatMarkdownDestination
 import uniffi.notes_peer.hashFileBlake3
 import uniffi.notes_peer.inspectInvite
+import uniffi.notes_peer.logicalPathAncestors
 import uniffi.notes_peer.normalizeAssetPath
 import uniffi.notes_peer.normalizeNotePath
 import uniffi.notes_peer.proposeAssetPath
+import uniffi.notes_peer.suggestedNoteSlug
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Locale
@@ -2435,19 +2442,8 @@ class WorkspaceStore(
     ) {
         val draft = destination.draft
         val markdown = pending.markdown
-        val knownPaths = state.notesMap.keys.toMutableSet()
-        val requestedPath = draft.explicitPath
-        val slug = draft.slugFor(markdown)
         val path = withContext(Dispatchers.IO) {
-            repeat(32) {
-                val candidate = requestedPath?.takeUnless { target -> knownPaths.any { it.equals(target, ignoreCase = true) } }
-                    ?: availablePath(draft.directory, slug, knownPaths)
-                val normalized = WorkspacePath.normalize(candidate) ?: error("Invalid note path")
-                if (peer.createNoteIfAbsent(normalized, markdown).saved) return@withContext normalized
-                knownPaths.add(normalized)
-                knownPaths.addAll(peer.localEditorSnapshot().notes.map { it.path })
-            }
-            error("Couldn't find an unused name for the new note.")
+            peer.createDraftNote(draft.directory, draft.explicitPath, draft.slugFor(markdown), markdown).path
         }
         val persisted = destination.copy(persistedPath = path)
         editedSinceSave = note
@@ -2943,6 +2939,32 @@ class WorkspaceStore(
         return assetMetasByLowerPath[normalized.lowercase(Locale.ROOT)]
     }
 
+    fun resolveWorkspaceQuickActions(
+        scopePath: String,
+        surface: QuickActionSurface,
+        inheritedOnly: Boolean = false,
+    ): List<ResolvedQuickAction> {
+        val state = _uiState.value
+        val groupId = state.activeGroupId ?: return emptyList()
+        val ancestors = logicalPathAncestors(scopePath).map { QuickActionPathIdentity(it.authoredPath, it.comparisonKey) }
+        val resolver = currentPathResolver()
+        val actions = PathQuickActions.resolve(ancestors, surface, groupId, state.localSettings, state.sharedPathSettings) { target, anchor ->
+            resolver.resolveActionDirectory(anchor.authoredPath, target)
+        }
+        if (!inheritedOnly) return actions
+        val current = ancestors.lastOrNull() ?: return emptyList()
+        return actions.filter { it.definedAt.comparisonKey != current.comparisonKey }
+    }
+
+    fun canResolveQuickActionAnchor(anchor: String): Boolean =
+        currentPathResolver().hasExistingScope(anchor)
+
+    fun isQuickActionDestinationValid(anchor: String, target: String): Boolean =
+        currentPathResolver().resolveActionDirectory(anchor, target) != null
+
+    fun draftForQuickAction(action: ResolvedQuickAction): NewNoteDraft? =
+        prepareQuickActionDraft(_uiState.value, action) { anchor -> currentPathResolver().resolveScope(anchor) }
+
     private fun currentPathResolver(): LogicalPathResolver {
         val state = _uiState.value
         val key = state.notesMap.keys to state.assetRevision
@@ -2990,7 +3012,7 @@ class WorkspaceStore(
         val latest = _uiState.value
         if (latest.notesMap[parentPath] != expectedParent) return@withLock false
         val peer = activeNotes ?: return@withLock false
-        val childPath = availablePath(latest.index.notePaths.companionDirectory(parentPath), WorkspacePath.slugify(title), latest.notesMap.keys)
+        val childPath = availablePath(latest.index.notePaths.companionDirectory(parentPath), suggestedNoteSlug(title, "note"), latest.notesMap.keys)
         val relativePath = WorkspacePath.relativeLink(parentPath, childPath)
         val created = withContext(Dispatchers.IO) {
             peer.createLinkedNoteIfUnchanged(
@@ -3181,7 +3203,7 @@ class WorkspaceStore(
             }
             val saved = withContext(Dispatchers.IO) {
                 val path = if (expectedSource != null) view.id else availablePath(
-                    "views", WorkspacePath.slugify(view.title), state.notesMap.keys,
+                    "views", suggestedNoteSlug(view.title, "note"), state.notesMap.keys,
                 )
                 val markdown = ViewDocument.serialize(view.copy(id = path), expectedSource)
                 val accepted = when {
@@ -3463,17 +3485,8 @@ class WorkspaceStore(
             return bytes.takeIf { it.size <= MAX_AVATAR_HARD_BYTES }
         }
 
-        private fun availablePath(directory: String, slug: String, existingPaths: Set<String>): String {
-            val prefix = if (directory.isEmpty()) "" else "$directory/"
-            val lowerExisting = existingPaths.map { it.lowercase(Locale.ROOT) }.toSet()
-            var candidate = "$prefix$slug.md"
-            var suffix = 2
-            while (candidate.lowercase(Locale.ROOT) in lowerExisting) {
-                candidate = "$prefix$slug-$suffix.md"
-                suffix++
-            }
-            return candidate
-        }
+        private fun availablePath(directory: String, slug: String, existingPaths: Set<String>): String =
+            availableNoteStoragePath(directory, slug, existingPaths.toList())
 
         private fun aggregateDevices(
             groups: List<Pair<String, List<PeerDevice>>>,

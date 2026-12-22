@@ -47,7 +47,8 @@ struct WorkspaceTodoPageGroup: Equatable, Identifiable, Hashable {
     let pagePath: String
     let title: String
     let icon: String?
-    let isContact: Bool
+    let documentKind: NoteDocument.DocumentKind
+    var isContact: Bool { documentKind == .contact }
     let directoryLabel: String?
     let topLevelFolder: String?
     let updatedAt: Date
@@ -182,7 +183,7 @@ enum WorkspaceTodoExtractor {
                 pagePath: group.pagePath,
                 title: group.title,
                 icon: group.icon,
-                isContact: group.isContact,
+                documentKind: group.documentKind,
                 directoryLabel: group.directoryLabel,
                 topLevelFolder: group.topLevelFolder,
                 updatedAt: group.updatedAt,
@@ -278,7 +279,7 @@ enum WorkspaceTodoExtractor {
             pagePath: summary.path,
             title: summary.title,
             icon: summary.icon,
-            isContact: summary.isContact,
+            documentKind: summary.documentKind,
             directoryLabel: summary.directoryLabel,
             topLevelFolder: metadata.topLevelFolder,
             updatedAt: summary.updatedAt,

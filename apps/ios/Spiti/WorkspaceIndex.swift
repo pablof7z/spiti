@@ -23,14 +23,13 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     let preview: String?
     let updatedAt: Date
     let tags: [String]
-    let isContact: Bool
-    var isView: Bool = false
+    let documentKind: NoteDocument.DocumentKind
     let directoryLabel: String?
     let icon: String?
     let isPinned: Bool
-    var checklistPreview: String?
-    var shortDescription: String?
-    var description: String?
+    var checklistPreview: String? = nil
+    var shortDescription: String? = nil
+    var description: String? = nil
     var createdAt: Date? = nil
     var memberEntityIDs: Set<UUID> = []
     var mentionedMemberIDs: Set<UUID> = []
@@ -41,6 +40,11 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     var isHidden: Bool = false
 
     var id: String { path }
+
+    var isContact: Bool { documentKind == .contact }
+    var isView: Bool { documentKind == .view }
+    var isTemplate: Bool { documentKind == .template }
+    var excludesFromContentViews: Bool { documentKind.excludesFromContentViews }
 
     var isArchived: Bool {
         !isDiscoveryAdmitted
@@ -97,59 +101,10 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
 }
 
 enum WorkspaceHashtags {
-    private static let regex = try! NSRegularExpression(
-        pattern: #"(^|[\s(\[{,:;])(#([\p{L}\p{N}][^\s]*))"#
-    )
-    private static let letterRegex = try! NSRegularExpression(pattern: #"\p{L}"#)
-    private static let enclosingDelimiters: [String: String] = ["(": ")", "[": "]", "{": "}"]
-    private static let trailingPunctuation: Set<unichar> = [0x2E, 0x2C, 0x3B, 0x3A, 0x21, 0x3F] // . , ; : ! ?
-    private static let codeSpanRegex = try! NSRegularExpression(pattern: #"`[^`\r\n]+`"#)
-    private static let linkURLRegex = try! NSRegularExpression(pattern: #"\]\([^)\r\n]+\)"#)
-    private static let bareURLRegex = try! NSRegularExpression(pattern: #"https?://\S+"#, options: .caseInsensitive)
-
-    private static func trimTrailingPunctuation(
-        in ns: NSString,
-        hashRange: inout NSRange,
-        nameRange: inout NSRange
-    ) {
-        while nameRange.length > 0,
-              trailingPunctuation.contains(ns.character(at: nameRange.location + nameRange.length - 1)) {
-            hashRange.length -= 1
-            nameRange.length -= 1
-        }
-    }
-
     static func spans(in body: String) -> [(range: NSRange, tag: String)] {
-        let ns = body as NSString
-        let full = NSRange(location: 0, length: ns.length)
-        guard full.length > 0 else { return [] }
-
-        let excluded = codeSpanRegex.matches(in: body, range: full).map(\.range)
-            + linkURLRegex.matches(in: body, range: full).map(\.range)
-            + bareURLRegex.matches(in: body, range: full).map(\.range)
-
-        var results: [(NSRange, String)] = []
-        for match in regex.matches(in: body, range: full) {
-            var hashRange = match.range(at: 2)
-            var nameRange = match.range(at: 3)
-            let opening = ns.substring(with: match.range(at: 1))
-            trimTrailingPunctuation(in: ns, hashRange: &hashRange, nameRange: &nameRange)
-            if let closing = enclosingDelimiters[opening],
-               nameRange.length > 0,
-               ns.substring(with: nameRange).hasSuffix(closing) {
-                hashRange.length -= 1
-                nameRange.length -= 1
-                trimTrailingPunctuation(in: ns, hashRange: &hashRange, nameRange: &nameRange)
-            }
-            guard nameRange.length > 0 else { continue }
-            guard letterRegex.firstMatch(in: body, range: nameRange) != nil else { continue }
-            if excluded.contains(where: { NSIntersectionRange($0, hashRange).length > 0 }) {
-                continue
-            }
-            let rawTag = ns.substring(with: nameRange).lowercased()
-            results.append((hashRange, rawTag))
+        noteHashtagSpans(body: body).map { span in
+            (NSRange(location: Int(span.utf16Start), length: Int(span.utf16Length)), span.tag)
         }
-        return results
     }
 
     static func extract(from body: String) -> [String] {
@@ -161,6 +116,17 @@ enum WorkspaceHashtags {
             }
         }
         return ordered
+    }
+}
+
+private func collectContentPropertyKeys(
+    _ keys: [(id: String, key: String)],
+    kind: NoteDocument.DocumentKind,
+    into result: inout [String: String]
+) {
+    guard !kind.excludesFromContentViews else { return }
+    for property in keys where result[property.id] == nil {
+        result[property.id] = property.key
     }
 }
 
@@ -279,7 +245,11 @@ struct WorkspaceIndex {
         entry(forPath: path)?.isView ?? false
     }
 
-    /// Distinct frontmatter property keys used across non-view notes in this group,
+    func isTemplate(path: String) -> Bool {
+        entry(forPath: path)?.isTemplate ?? false
+    }
+
+    /// Distinct frontmatter property keys used across content notes in this group,
     /// ordered by frequency descending then alphabetically.
     func propertyKeySummaries() -> [WorkspacePropertyKeySummary] {
         var displayKeyByCanonical: [String: String] = [:]
@@ -290,7 +260,7 @@ struct WorkspaceIndex {
             }
         }
         var counts: [String: Int] = [:]
-        for entry in activeEntries where !entry.isView {
+        for entry in activeEntries where !entry.excludesFromContentViews {
             for (rawKey, rawValue) in entry.frontmatterProperties {
                 guard !rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                 let canonical = WorkspaceSearchIndex.canonicalPropertyKey(rawKey)
@@ -311,7 +281,7 @@ struct WorkspaceIndex {
         }
     }
 
-    /// Distinct non-empty values used for `key` across non-view notes in this group,
+    /// Distinct non-empty values used for `key` across content notes in this group,
     /// grouped case-insensitively and ordered by frequency descending then alphabetically.
     func propertyValueSummaries(forKey key: String) -> [WorkspacePropertyValueSummary] {
         let canonical = PropertySchema.normalizeKey(key)
@@ -319,7 +289,7 @@ struct WorkspaceIndex {
 
         var counts: [String: Int] = [:]
         var displayValueByLower: [String: String] = [:]
-        for entry in activeEntries where !entry.isView {
+        for entry in activeEntries where !entry.excludesFromContentViews {
             guard let raw = entry.frontmatterProperties[canonical] else {
                 continue
             }
@@ -459,18 +429,17 @@ struct WorkspaceIndex {
             let title = noteSummary.isUntitled ? fallbackTitle : noteSummary.title
             let preview = WorkspaceIndex.twoLinePreview(from: body, omittingTitle: noteSummary.isUntitled ? nil : noteSummary.title)
             let tags = WorkspaceHashtags.extract(from: body)
-            let isContact = document.isContact
-            let isView = document.isView
+            let documentKind = document.documentKind
+            let excludesFromContent = documentKind.excludesFromContentViews
             let dir = WorkspacePath.parentDirectory(of: path)
 
             var summary = WorkspaceEntrySummary(
                 path: path,
                 title: title,
-                preview: isView ? nil : preview,
+                preview: excludesFromContent ? nil : preview,
                 updatedAt: updatedAt,
-                tags: isView ? [] : tags,
-                isContact: isContact,
-                isView: isView,
+                tags: tags,
+                documentKind: documentKind,
                 directoryLabel: dir.isEmpty ? nil : dir,
                 icon: document.icon,
                 isPinned: document.isPinned
@@ -504,10 +473,10 @@ struct WorkspaceIndex {
             }
             summary.checklistPreview = WorkspaceIndex.twoLinePreview(from: previewBody, omittingTitle: explicitTitle)
             self.summary = summary
-            todo = isView ? nil : WorkspaceTodoExtractor.extractPageGroup(
+            todo = excludesFromContent ? nil : WorkspaceTodoExtractor.extractPageGroup(
                 summary: summary, document: document, pageMetadata: pageMetadata, roster: roster
             )
-            self.calendar = isView ? ([], [:]) : WorkspaceCalendarExtractor.extractItems(
+            self.calendar = excludesFromContent ? ([], [:]) : WorkspaceCalendarExtractor.extractItems(
                 summary: summary,
                 document: document,
                 pageMetadata: pageMetadata,
@@ -548,10 +517,8 @@ struct WorkspaceIndex {
             resolvedEntries.append(summary)
             guard !summary.isArchived else { continue }
 
-            for prop in page.userPropertyKeys where propertyKeysByID[prop.id] == nil {
-                propertyKeysByID[prop.id] = prop.key
-            }
-            if !summary.isHidden {
+            collectContentPropertyKeys(page.userPropertyKeys, kind: summary.documentKind, into: &propertyKeysByID)
+            if !summary.excludesFromContentViews && !summary.isHidden {
                 for tag in summary.tags {
                     globalTagCounts[tag, default: 0] += 1
                     if summary.isContact {
@@ -648,7 +615,7 @@ struct WorkspaceIndex {
     func tags(in scope: WorkspaceScope, includeHidden: Bool = false) -> [WorkspaceTagSummary] {
         if scope.isHome && !includeHidden { return allTags }
         var counts: [String: Int] = [:]
-        for entry in entries where !entry.isArchived && (includeHidden || !entry.isHidden) && scope.contains(path: entry.path, in: pathCatalog) {
+        for entry in entries where !entry.excludesFromContentViews && !entry.isArchived && (includeHidden || !entry.isHidden) && scope.contains(path: entry.path, in: pathCatalog) {
             for tag in entry.tags {
                 counts[tag, default: 0] += 1
             }
@@ -809,7 +776,7 @@ struct WorkspaceIndex {
                     preview: nil,
                     updatedAt: info.updatedAt,
                     tags: [],
-                    isContact: false,
+                    documentKind: .note,
                     directoryLabel: dir.isEmpty ? nil : dir,
                     icon: nil,
                     isPinned: false,
@@ -1078,8 +1045,7 @@ struct WorkspaceLinkMetadataIndex {
             let source: String
             let title: String
             let icon: String?
-            let isContact: Bool
-            let isView: Bool
+            let documentKind: NoteDocument.DocumentKind
             let isPinned: Bool
             let isDirectlyArchived: Bool
             let shortDescription: String?
@@ -1120,8 +1086,7 @@ struct WorkspaceLinkMetadataIndex {
                         source: source,
                         title: title,
                         icon: document.icon,
-                        isContact: document.isContact,
-                        isView: document.isView,
+                        documentKind: document.documentKind,
                         isPinned: document.isPinned,
                         isDirectlyArchived: document.isArchived && !WorkspacePath.isRoot(path),
                         shortDescription: descriptions.short,
@@ -1135,9 +1100,7 @@ struct WorkspaceLinkMetadataIndex {
                 }
                 nextCache[path] = meta
 
-                for prop in meta.userPropertyKeys where propertyKeysByID[prop.id] == nil {
-                    propertyKeysByID[prop.id] = prop.key
-                }
+                collectContentPropertyKeys(meta.userPropertyKeys, kind: meta.documentKind, into: &propertyKeysByID)
 
                 let dir = WorkspacePath.parentDirectory(of: path)
                 var summary = WorkspaceEntrySummary(
@@ -1146,8 +1109,7 @@ struct WorkspaceLinkMetadataIndex {
                     preview: nil,
                     updatedAt: modifiedAtForPath(path),
                     tags: [],
-                    isContact: meta.isContact,
-                    isView: meta.isView,
+                    documentKind: meta.documentKind,
                     directoryLabel: dir.isEmpty ? nil : dir,
                     icon: meta.icon,
                     isPinned: meta.isPinned

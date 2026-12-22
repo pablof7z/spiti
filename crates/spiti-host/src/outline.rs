@@ -2,12 +2,15 @@ use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Result, bail, ensure};
 use notes_peer::logical_path::PathResolver;
+use notes_peer::markdown::{
+    atx_heading, body_argument_has_frontmatter, leading_h1, parse_validated_frontmatter,
+    render_frontmatter, write_leading_h1,
+};
 use notes_peer::workspace_path::{WorkspacePath, slugify_label};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::force::ForceOption;
-use notes_peer::frontmatter::{Frontmatter, render_frontmatter};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ReplaceSpec {
@@ -294,24 +297,9 @@ pub fn format_list_item_line(
 
 /// Extracts the H1 title (`# Title`) from a Markdown document body (ignoring frontmatter).
 pub fn extract_h1_title(markdown: &str) -> Option<String> {
-    let body = Frontmatter::parse(markdown)
-        .ok()
-        .map(|fm| fm.body().to_owned())
-        .unwrap_or_else(|| markdown.to_owned());
-    for line in body.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("# ") {
-            let t = rest.trim();
-            if !t.is_empty() {
-                return Some(t.to_owned());
-            }
-        }
-        break;
-    }
-    None
+    let body = parse_validated_frontmatter(markdown).map_or(markdown, |fm| fm.body());
+    let title = leading_h1(body)?.text;
+    (!title.is_empty()).then(|| title.to_owned())
 }
 
 /// Maps a storage `WorkspacePath` to its canonical `/`-prefixed logical tree path using `resolver`.
@@ -373,21 +361,6 @@ fn parse_list_line(line: &str) -> Option<(usize, char, Option<bool>, &str)> {
     Some((indent, marker, None, after_marker))
 }
 
-fn parse_heading_line(line: &str) -> Option<(usize, &str)> {
-    let trimmed = line.trim();
-    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-    if !(1..=6).contains(&hashes) {
-        return None;
-    }
-    let rest = trimmed[hashes..].strip_prefix(' ')?;
-    let title = rest.trim();
-    if title.is_empty() {
-        None
-    } else {
-        Some((hashes, title))
-    }
-}
-
 impl DocumentOutline {
     pub fn parse(path: &WorkspacePath, markdown: &str) -> Result<Self> {
         Self::parse_with_resolver(path, markdown, None)
@@ -398,25 +371,11 @@ impl DocumentOutline {
         markdown: &str,
         resolver: Option<&PathResolver>,
     ) -> Result<Self> {
-        let fm = Frontmatter::parse(markdown)?;
-        let properties = fm.properties_map()?;
+        let fm = parse_validated_frontmatter(markdown)?;
+        let properties = fm.argument_properties_map()?;
         let lines: Vec<String> = markdown.lines().map(str::to_owned).collect();
 
-        // Compute line index where body begins (after frontmatter closing fence).
-        let body_start_line = if fm.has_frontmatter() {
-            let mut idx = 1;
-            while idx < lines.len() {
-                let t = lines[idx].trim();
-                if t == "---" || t == "..." {
-                    idx += 1;
-                    break;
-                }
-                idx += 1;
-            }
-            idx
-        } else {
-            0
-        };
+        let body_start_line = fm.body_start_line();
 
         let mut title: Option<String> = None;
         let mut sections: Vec<ParsedSection> = Vec::new();
@@ -436,7 +395,7 @@ impl DocumentOutline {
         let mut i = body_start_line;
         while i < lines.len() {
             let line = &lines[i];
-            if let Some((level, h_title)) = parse_heading_line(line) {
+            if let Some((level, h_title)) = atx_heading(line) {
                 if level == 1
                     && title.is_none()
                     && sections.is_empty()
@@ -937,40 +896,8 @@ fn assign_item_slugs(items: &mut [ParsedItem]) {
 /// so `md` will not start on line 1 of the file), a bare Markdown horizontal rule (`---\n\n...`)
 /// is permitted while a YAML frontmatter block (`---\nkey: val\n---`) is still rejected.
 pub(crate) fn ensure_no_leading_frontmatter(md: &str, allow_thematic_break: bool) -> Result<()> {
-    let trimmed = md.strip_prefix('\u{feff}').unwrap_or(md).trim_start();
-    let mut lines = trimmed.lines().map(|l| l.trim_end_matches('\r'));
-    let first_line = lines.next().unwrap_or_default();
-    if first_line != "---" {
+    if !body_argument_has_frontmatter(md, allow_thematic_break) {
         return Ok(());
-    }
-    if allow_thematic_break {
-        // Distinguish a YAML frontmatter block from a thematic break (`---` followed by blank line).
-        let mut saw_yaml_or_content = false;
-        let mut looks_like_frontmatter = false;
-        for line in lines {
-            if matches!(line, "---" | "...") && saw_yaml_or_content {
-                looks_like_frontmatter = true;
-                break;
-            }
-            if line.trim().is_empty() {
-                if !saw_yaml_or_content {
-                    // Blank line right after `---`: Markdown horizontal rule, not frontmatter.
-                    break;
-                }
-                continue;
-            }
-            saw_yaml_or_content = true;
-            if let Some((k, _)) = line.split_once(':')
-                && !k.trim().is_empty()
-                && !k.contains(' ')
-            {
-                looks_like_frontmatter = true;
-                break;
-            }
-        }
-        if !looks_like_frontmatter {
-            return Ok(());
-        }
     }
     anyhow::bail!(
         "content must contain note body only (do not include YAML frontmatter `---`); \
@@ -988,16 +915,34 @@ pub fn render_note_tree(
     out_notes: &mut Vec<(WorkspacePath, String)>,
 ) -> Result<()> {
     existing_keys.insert(path.comparison_key());
-    let fm = render_frontmatter(properties)?;
+    let header = render_frontmatter(properties)?;
+    let frontmatter = parse_validated_frontmatter(&header)?;
+    let body = render_note_body(
+        path,
+        content,
+        frontmatter.has_frontmatter(),
+        existing_keys,
+        out_notes,
+    )?;
+    out_notes.push((path.clone(), frontmatter.replacing_body(&body)));
+    Ok(())
+}
+
+pub(crate) fn render_note_body(
+    path: &WorkspacePath,
+    content: Option<&ContentInput>,
+    allow_thematic_break: bool,
+    existing_keys: &mut std::collections::HashSet<String>,
+    out_notes: &mut Vec<(WorkspacePath, String)>,
+) -> Result<String> {
     let mut parts: Vec<String> = Vec::new();
-    let allow_thematic_break = !fm.is_empty();
     if let Some(content) = content {
         match content {
             ContentInput::Markdown(md) => {
                 ensure_no_leading_frontmatter(md, allow_thematic_break)?;
-                let trimmed = md.trim();
-                if !trimmed.is_empty() {
-                    parts.push(trimmed.to_owned());
+                let body = md.trim_matches(['\r', '\n']);
+                if !body.trim().is_empty() {
+                    parts.push(body.to_owned());
                 }
             }
             ContentInput::Blocks(blocks) => {
@@ -1005,13 +950,13 @@ pub fn render_note_tree(
                 for block in blocks {
                     match block {
                         ContentBlockInput::Markdown(md) => {
-                            let trimmed = md.trim();
-                            if !trimmed.is_empty() {
+                            let body = md.trim_matches(['\r', '\n']);
+                            if !body.trim().is_empty() {
                                 if !seen_body {
-                                    ensure_no_leading_frontmatter(trimmed, allow_thematic_break)?;
+                                    ensure_no_leading_frontmatter(body, allow_thematic_break)?;
                                 }
                                 seen_body = true;
-                                parts.push(trimmed.to_owned());
+                                parts.push(body.to_owned());
                             }
                         }
                         ContentBlockInput::List(list) => {
@@ -1040,13 +985,11 @@ pub fn render_note_tree(
             }
         }
     }
-    let body = parts.join("\n\n");
-    let mut full = format!("{fm}{body}");
-    if !full.is_empty() && !full.ends_with('\n') {
-        full.push('\n');
+    let mut body = parts.join("\n\n");
+    if !body.is_empty() && !body.ends_with('\n') {
+        body.push('\n');
     }
-    out_notes.push((path.clone(), full));
-    Ok(())
+    Ok(body)
 }
 
 /// Materializes a single `ItemInput` into a parent list line (and optional Option A child file).
@@ -1085,28 +1028,30 @@ pub fn materialize_item_input(
             existing_keys.insert(child_path.comparison_key());
             let child_content = match &spec.content {
                 Some(ContentInput::Markdown(md)) => {
-                    let trimmed = md.trim();
-                    if trimmed.starts_with("# ") {
-                        ContentInput::Markdown(trimmed.to_owned())
-                    } else if trimmed.is_empty() {
-                        ContentInput::Markdown(format!("# {item_title}"))
+                    if leading_h1(md).is_some() {
+                        ContentInput::Markdown(md.clone())
                     } else {
-                        ContentInput::Markdown(format!("# {item_title}\n\n{trimmed}"))
+                        ContentInput::Markdown(write_leading_h1(md, item_title, false))
                     }
                 }
                 Some(ContentInput::Blocks(blocks)) => {
                     let mut all = Vec::with_capacity(blocks.len() + 1);
+                    let first_content = blocks.iter().find(|block| {
+                        !matches!(block, ContentBlockInput::Markdown(md) if md.trim().is_empty())
+                    });
                     let starts_with_h1 = matches!(
-                        blocks.first(),
-                        Some(ContentBlockInput::Markdown(md)) if md.trim_start().starts_with("# ")
+                        first_content,
+                        Some(ContentBlockInput::Markdown(md)) if leading_h1(md).is_some()
                     );
                     if !starts_with_h1 {
-                        all.push(ContentBlockInput::Markdown(format!("# {item_title}")));
+                        all.push(ContentBlockInput::Markdown(write_leading_h1(
+                            "", item_title, false,
+                        )));
                     }
                     all.extend(blocks.iter().cloned());
                     ContentInput::Blocks(all)
                 }
-                None => ContentInput::Markdown(format!("# {item_title}")),
+                None => ContentInput::Markdown(write_leading_h1("", item_title, false)),
             };
             let mut child_props = spec.properties.clone();
             if checked == Some(true)

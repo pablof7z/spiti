@@ -1820,7 +1820,7 @@ impl<'a> FolderProjection<'a> {
         path: &WorkspacePath,
         checkpoint: &RoomCheckpoint,
     ) -> Result<()> {
-        let job = self.stage_note_projection(room, path, checkpoint)?;
+        let job = self.stage_note_projection(room, path, &[(room, checkpoint)])?;
         self.finish_projection(job, checkpoint)
     }
 
@@ -1829,8 +1829,9 @@ impl<'a> FolderProjection<'a> {
         room: &str,
         path: &WorkspacePath,
         checkpoint: &RoomCheckpoint,
+        writes: &[(&str, &RoomCheckpoint)],
     ) -> Result<()> {
-        let job = self.stage_note_projection(room, path, checkpoint)?;
+        let job = self.stage_note_projection(room, path, writes)?;
         // The journal and note are durable. Keep the pending job if the file
         // changes or becomes unavailable during this handoff.
         if self.finish_projection(job, checkpoint).is_err()
@@ -1845,7 +1846,7 @@ impl<'a> FolderProjection<'a> {
         &mut self,
         room: &str,
         path: &WorkspacePath,
-        checkpoint: &RoomCheckpoint,
+        writes: &[(&str, &RoomCheckpoint)],
     ) -> Result<FileProjection> {
         let previous = self.store.projection(room)?;
         ensure!(
@@ -1863,8 +1864,7 @@ impl<'a> FolderProjection<'a> {
             expected: previous.and_then(|job| job.expected),
             pending: true,
         };
-        self.store
-            .save_with_projection(&[(room, checkpoint)], Some(&job))?;
+        self.store.save_with_projection(writes, Some(&job))?;
         Ok(job)
     }
 }

@@ -31,7 +31,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             preview: nil,
             updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
             tags: [],
-            isContact: isContact,
+            documentKind: isContact ? .contact : .note,
             directoryLabel: nil,
             icon: nil,
             isPinned: false
@@ -496,7 +496,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             preview: "",
             updatedAt: Date(),
             tags: [],
-            isContact: false,
+            documentKind: .note,
             directoryLabel: nil,
             icon: nil,
             isPinned: true
@@ -816,8 +816,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
                 preview: nil,
                 updatedAt: Date(),
                 tags: [],
-                isContact: false,
-                isView: true,
+                documentKind: .view,
                 directoryLabel: "views",
                 icon: nil,
                 isPinned: false
@@ -888,8 +887,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
                 preview: nil,
                 updatedAt: Date(),
                 tags: [],
-                isContact: false,
-                isView: true,
+                documentKind: .view,
                 directoryLabel: "views",
                 icon: nil,
                 isPinned: false
@@ -1290,7 +1288,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             preview: nil,
             updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
             tags: [],
-            isContact: false,
+            documentKind: .note,
             directoryLabel: nil,
             icon: nil,
             isPinned: isPinned

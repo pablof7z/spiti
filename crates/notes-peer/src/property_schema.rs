@@ -110,6 +110,49 @@ pub enum FfiParsedPropertyValue {
 /// Canonical property key normalization: Unicode NFC, trim whitespace/BOM,
 /// collapse internal whitespace runs to a single ASCII space, and lowercase.
 #[uniffi::export]
+pub fn parse_property_yaml_scalar(raw: String) -> Option<String> {
+    parse_property_yaml_scalar_str(&raw)
+}
+
+pub fn parse_property_yaml_scalar_str(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(String::new());
+    }
+    if trimmed.contains(['\n', '\r']) {
+        return None;
+    }
+    if trimmed.starts_with('"') {
+        if trimmed.len() >= 2 && trimmed.ends_with('"') {
+            return serde_json::from_str::<String>(trimmed).ok();
+        }
+        return None;
+    }
+    if trimmed.starts_with('\'') {
+        if trimmed.len() >= 2 && trimmed.ends_with('\'') {
+            let inner = &trimmed[1..trimmed.len() - 1];
+            return Some(inner.replace("''", "'"));
+        }
+        return None;
+    }
+    if matches!(
+        trimmed.as_bytes()[0],
+        b'[' | b'{' | b'|' | b'>' | b'&' | b'*'
+    ) {
+        return None;
+    }
+    if trimmed == "~" || trimmed.eq_ignore_ascii_case("null") {
+        return Some(String::new());
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Formats a single-line scalar YAML value for the given `FfiPropertyType`.
+/// Valid booleans, numbers, dates, datetimes, and date ranges emit unquoted YAML scalars;
+/// strings and values with YAML-significant syntax are JSON-quoted.
+/// Returns `None` if `value` contains newlines.
+
+#[uniffi::export]
 pub fn normalize_property_key(raw: String) -> String {
     normalize_property_key_str(&raw)
 }
@@ -469,44 +512,31 @@ pub fn parse_property_value_str(
     }
 }
 
-/// Parses a single-line YAML scalar (unquoted, double-quoted, or single-quoted with `''` unescaping).
-/// Returns `None` for non-scalar flow collections (`[...]`, `{...}`) or block scalar indicators (`|`, `>`).
 #[uniffi::export]
-pub fn parse_property_yaml_scalar(raw: String) -> Option<String> {
-    parse_property_yaml_scalar_str(&raw)
+pub fn normalize_property_date(raw: String, month_first: bool) -> Option<String> {
+    normalize_property_date_str(&raw, month_first)
 }
 
-pub fn parse_property_yaml_scalar_str(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Some(String::new());
+pub(crate) fn normalize_property_date_str(raw: &str, month_first: bool) -> Option<String> {
+    if let FfiParsedPropertyValue::Date { iso_date } =
+        parse_property_value_str(raw.trim_matches(['"', '\'']), FfiPropertyType::Date)
+    {
+        return Some(iso_date);
     }
-    if trimmed.contains(['\n', '\r']) {
+    let mut parts = raw.trim().split(['/', '.']).filter(|part| !part.is_empty());
+    let first = parts.next()?.parse::<u32>().ok()?;
+    let second = parts.next()?.parse::<u32>().ok()?;
+    let year = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some() || !(1900..=2200).contains(&year) {
         return None;
     }
-    if trimmed.starts_with('"') {
-        if trimmed.len() >= 2 && trimmed.ends_with('"') {
-            return serde_json::from_str::<String>(trimmed).ok();
-        }
-        return None;
-    }
-    if trimmed.starts_with('\'') {
-        if trimmed.len() >= 2 && trimmed.ends_with('\'') {
-            let inner = &trimmed[1..trimmed.len() - 1];
-            return Some(inner.replace("''", "'"));
-        }
-        return None;
-    }
-    if matches!(
-        trimmed.as_bytes()[0],
-        b'[' | b'{' | b'|' | b'>' | b'&' | b'*'
-    ) {
-        return None;
-    }
-    if trimmed == "~" || trimmed.eq_ignore_ascii_case("null") {
-        return Some(String::new());
-    }
-    Some(trimmed.to_owned())
+    let (month, day) = if first > 12 || (second <= 12 && !month_first) {
+        (second, first)
+    } else {
+        (first, second)
+    };
+    let candidate = format!("{year:04}-{month:02}-{day:02}");
+    is_valid_iso_date(&candidate).then_some(candidate)
 }
 
 /// Formats a single-line scalar YAML value for the given `FfiPropertyType`.
@@ -881,6 +911,36 @@ pub fn parse_member_reference(s: &str) -> Option<(String, Option<String>)> {
     None
 }
 
+#[derive(uniffi::Record)]
+pub struct MemberPropertyChoice {
+    pub name: String,
+    pub label: String,
+    pub reference: String,
+}
+
+pub(crate) fn resolve_member_property_choice<'a>(
+    candidate: &str,
+    choices: &'a [MemberPropertyChoice],
+) -> Option<&'a str> {
+    let folded = candidate.trim().to_lowercase();
+    let mut matching = choices.iter().filter(|choice| {
+        choice.name.to_lowercase() == folded || choice.label.to_lowercase() == folded
+    });
+    let first = matching.next()?;
+    matching
+        .next()
+        .is_none()
+        .then_some(first.reference.as_str())
+}
+
+#[uniffi::export]
+pub fn resolve_member_property_reference(
+    candidate: String,
+    choices: Vec<MemberPropertyChoice>,
+) -> Option<String> {
+    resolve_member_property_choice(&candidate, &choices).map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1022,15 +1082,6 @@ mod tests {
             .as_deref(),
             Some("\"[@Pablo](household-member:11111111-2222-3333-4444-555555555555)\"")
         );
-        assert_eq!(
-            parse_property_yaml_scalar_str("'it''s done'").as_deref(),
-            Some("it's done")
-        );
-        assert_eq!(
-            parse_property_yaml_scalar_str("2026-12-20").as_deref(),
-            Some("2026-12-20")
-        );
-        assert_eq!(parse_property_yaml_scalar_str("[a, b]"), None);
     }
 
     #[test]

@@ -29,10 +29,11 @@ struct WorkspaceNavigationHierarchy: Equatable {
     }
 }
 
-enum WorkspaceSidebarIconKind: String, Hashable {
+enum WorkspaceSidebarIconKind: Hashable {
     case folder
     case checklist
     case photo
+    case contentSymbol(String)
     case document
 
     var systemImage: String {
@@ -40,7 +41,8 @@ enum WorkspaceSidebarIconKind: String, Hashable {
         case .folder: return "folder"
         case .checklist: return "checkmark.circle"
         case .photo: return "photo"
-        case .document: return "doc.text"
+        case .contentSymbol(let name): return name
+        case .document: return NoteDocument.DocumentKind.note.defaultSystemIcon
         }
     }
 }
@@ -223,7 +225,7 @@ enum WorkspaceSidebarTree {
     struct SidebarSignature: Equatable {
         let title: String
         let icon: String?
-        let isContact: Bool
+        let documentKind: NoteDocument.DocumentKind
         let isDirectlyArchived: Bool
         let leafIconKind: WorkspaceSidebarIconKind
         let containerIconKind: WorkspaceSidebarIconKind
@@ -241,6 +243,12 @@ enum WorkspaceSidebarTree {
             case (true, true): directoryContainerIconKind
             }
         }
+
+        func changesTopology(from previous: Self?) -> Bool {
+            guard let previous else { return true }
+            return previous.isDirectlyArchived != isDirectlyArchived
+                || previous.documentKind != documentKind
+        }
     }
 
     /// Captures every property of a single note that can change `WorkspaceSidebarTree.build`.
@@ -255,7 +263,7 @@ enum WorkspaceSidebarTree {
             return SidebarSignature(
                 title: WorkspacePath.displayName(for: path),
                 icon: nil,
-                isContact: false,
+                documentKind: .note,
                 isDirectlyArchived: false,
                 leafIconKind: .document,
                 containerIconKind: .folder,
@@ -281,7 +289,7 @@ enum WorkspaceSidebarTree {
         return SidebarSignature(
             title: title,
             icon: doc.icon,
-            isContact: doc.isContact,
+            documentKind: doc.documentKind,
             isDirectlyArchived: doc.isArchived && !WorkspacePath.isRoot(path),
             leafIconKind: resolveIconKind(metrics: metrics, isDirectory: false, hasChildren: false),
             containerIconKind: resolveIconKind(metrics: metrics, isDirectory: false, hasChildren: true),
@@ -538,10 +546,10 @@ enum WorkspaceSidebarTree {
         guard let markdown else {
             return isDirectory ? .folder : .document
         }
-        let body = NoteDocument(markdown).body
-        let blocks = MarkdownBlocks.parse(body)
+        let document = NoteDocument(markdown)
+        let blocks = MarkdownBlocks.parse(document.body)
         let metrics = iconMetrics(forPath: path, blocks: blocks, contactPaths: contactPaths, pathCatalog: pathCatalog)
-        return resolveIconKind(metrics: metrics, isDirectory: isDirectory, hasChildren: hasChildren)
+        return resolveIconKind(kind: document.documentKind, metrics: metrics, isDirectory: isDirectory, hasChildren: hasChildren)
     }
 
     private static func iconMetrics(
@@ -583,10 +591,12 @@ enum WorkspaceSidebarTree {
     }
 
     private static func resolveIconKind(
+        kind: NoteDocument.DocumentKind,
         metrics: IconMetrics,
         isDirectory: Bool,
         hasChildren: Bool
     ) -> WorkspaceSidebarIconKind {
+        if let symbol = kind.contentSystemIcon { return .contentSymbol(symbol) }
         if metrics.meaningfulCount == 0 {
             return (isDirectory || hasChildren) ? .folder : .document
         }

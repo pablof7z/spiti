@@ -44,11 +44,11 @@ pub mod property_schema;
 pub use property_schema::{
     FfiParsedPropertyValue, FfiPropertyType, PROPERTY_SCHEMA_ROOM, format_property_yaml_scalar,
     infer_property_type, is_plugin_computed_property_key, is_system_property_key,
-    normalize_property_key, parse_property_value, parse_property_yaml_scalar,
-    property_type_from_wire, property_type_to_wire,
+    normalize_property_key, parse_property_value, property_type_from_wire, property_type_to_wire,
 };
 pub use spiti_plugin_api;
 pub mod search_index;
+mod search_types;
 pub mod session;
 pub mod transport;
 uniffi::setup_scaffolding!();

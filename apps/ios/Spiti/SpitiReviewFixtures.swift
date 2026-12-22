@@ -10,6 +10,7 @@ enum UIReviewScenario: String {
     case checklistQuickAdd = "checklist-quick-add"
     case checklistInlineLinks = "checklist-inline-links"
     case sidebarShowcase = "sidebar-showcase"
+    case templates = "templates"
     case pinnedHoistShowcase = "pinned-hoist-showcase"
     case sidebarTitleLayout = "sidebar-title-layout"
     case onboarding = "onboarding"
@@ -138,6 +139,7 @@ enum SpitiReviewFixtures {
             || scenario == .gfmShowcase
             || scenario == .wysiwygMarkdown
             || scenario == .sidebarShowcase
+            || scenario == .templates
             || scenario == .pinnedHoistShowcase
             || scenario == .sidebarTitleLayout
             || scenario == .saveFailure
@@ -497,6 +499,26 @@ enum SpitiReviewFixtures {
             store.setReviewModifiedAt(now.addingTimeInterval(-3600 * 48), for: "projects/kitchen.md")
             store.setReviewModifiedAt(now.addingTimeInterval(-3600 * 6), for: WorkspacePath.rootStoragePath)
             store.setReviewModifiedAt(now.addingTimeInterval(-120), for: "contacts/maria-garcia.md")
+
+        case .templates:
+            store.edit(WorkspacePath.rootStoragePath, text: "# Home\n\nTemplate review workspace.\n")
+            store.edit("templates/meeting.md", text: """
+            ---
+            type: template
+            note_type: meeting
+            vars:
+              - name: topic
+                label: Topic
+              - name: host
+                label: Host
+                default: "{{user}}"
+            ---
+            # Planning Session
+
+            Agenda: {{topic}}
+            Hosted by {{host}}.
+            - [ ] Template-only placeholder
+            """)
 
         case .sidebarShowcase:
             let calendar = Calendar.current

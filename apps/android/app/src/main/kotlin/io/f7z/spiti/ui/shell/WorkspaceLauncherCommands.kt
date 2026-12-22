@@ -2,7 +2,6 @@ package io.f7z.spiti.ui.shell
 
 import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
-import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.QuickActionSurface
 import io.f7z.spiti.domain.views.ResolvedQuickAction
 import io.f7z.spiti.domain.workspace.WorkspacePath
@@ -14,6 +13,7 @@ import io.f7z.spiti.ui.commands.LauncherMode
 import io.f7z.spiti.ui.commands.LauncherTarget
 import io.f7z.spiti.ui.commands.WorkspaceCommand
 import io.f7z.spiti.ui.commands.WorkspaceCommandID
+import io.f7z.spiti.state.launchableInWorkspace
 
 internal enum class LauncherPageAction { DELETE, SETTINGS, CHANGES }
 
@@ -39,9 +39,7 @@ internal fun workspaceLauncherCommands(
         }
         if (state.canMutateGroupSettings) {
             val scope = LayeredSettingsResolver.scopePath(activeNotePath.orEmpty())
-            for (action in PathQuickActions.resolve(
-                scope, QuickActionSurface.PALETTE, groupId, state.localSettings, state.sharedPathSettings,
-            )) {
+            for (action in store.resolveWorkspaceQuickActions(scope, QuickActionSurface.PALETTE).launchableInWorkspace()) {
                 add(WorkspaceCommand(
                     LauncherTarget.QuickAction(action.reference),
                     action.action.name,
@@ -96,8 +94,8 @@ internal fun workspaceLauncherCommands(
     }
 }
 
-internal fun resolveLauncherQuickAction(target: LauncherTarget.QuickAction, state: WorkspaceUiState): ResolvedQuickAction? {
-    val groupId = state.activeGroupId ?: return null
-    if (!state.canMutateGroupSettings || !state.index.notePaths.containsLogicalScope(target.reference.anchor)) return null
-    return PathQuickActions.resolvePaletteReference(target.reference, groupId, state.localSettings, state.sharedPathSettings)
+internal fun resolveLauncherQuickAction(store: WorkspaceStore, target: LauncherTarget.QuickAction, state: WorkspaceUiState): ResolvedQuickAction? {
+    if (!state.canMutateGroupSettings || !store.canResolveQuickActionAnchor(target.reference.anchor)) return null
+    return store.resolveWorkspaceQuickActions(target.reference.anchor, QuickActionSurface.PALETTE)
+        .launchableInWorkspace().firstOrNull { it.id == target.reference.id }
 }

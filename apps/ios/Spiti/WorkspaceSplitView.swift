@@ -2646,7 +2646,7 @@ final class WorkspacePropertiesInspectorController {
         let pageIcon: String?
         let pageIconImage: UIImage?
         let onSaveIcon: (String?) throws -> Void
-        let onChange: (WorkspacePropertyMutation) throws -> Void
+        let onChange: (WorkspacePropertyMutation) throws -> NotePropertiesView.ChangeReceipt
     }
 
     var isPresented: Bool = false
@@ -2698,7 +2698,7 @@ struct InspectorTabHostView: View {
     let isSheetPresentation: Bool
     @Binding var selectedTabID: String
     let onSaveIcon: (String?) throws -> Void
-    let onChange: (WorkspacePropertyMutation) throws -> Void
+    let onChange: (WorkspacePropertyMutation) throws -> NotePropertiesView.ChangeReceipt
     let onDismiss: () -> Void
 
     var body: some View {

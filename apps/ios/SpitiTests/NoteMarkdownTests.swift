@@ -513,7 +513,7 @@ final class NoteMarkdownTests: XCTestCase {
                 preview: nil,
                 updatedAt: .now,
                 tags: [],
-                isContact: false,
+                documentKind: .note,
                 directoryLabel: "path1",
                 icon: nil,
                 isPinned: false
@@ -524,7 +524,7 @@ final class NoteMarkdownTests: XCTestCase {
                 preview: nil,
                 updatedAt: .now,
                 tags: [],
-                isContact: false,
+                documentKind: .note,
                 directoryLabel: "path1/subdir",
                 icon: nil,
                 isPinned: false

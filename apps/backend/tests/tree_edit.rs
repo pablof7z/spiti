@@ -9,6 +9,7 @@ use iroh::SecretKey;
 use notes_peer::{
     checkpoint::CheckpointStore,
     history::extract_note_changes,
+    markdown::{EditorFrontmatter, editor_frontmatter},
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::WorkspacePath,
 };
@@ -1532,6 +1533,59 @@ fn content_rejects_inline_yaml_frontmatter_and_accepts_cli_props() {
         1,
         "must not duplicate H1 on update:\n{updated}"
     );
+}
+
+#[test]
+fn cli_writes_free_text_template_variable_lists() {
+    let read_template_variables = |source| match editor_frontmatter(source) {
+        EditorFrontmatter::Parsed {
+            template: Some(template),
+            ..
+        } => template.variables,
+        _ => panic!("expected persisted template metadata"),
+    };
+    let d = TestDaemon::start();
+    let (code, _, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/template",
+            "--prop",
+            "type=template",
+            "--prop-json",
+            r#"vars=["topic"]"#,
+        ],
+        None,
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let variables = read_template_variables(d.read_disk("template.md").unwrap());
+    assert_eq!(variables.len(), 1);
+    assert_eq!(variables[0].name, "topic");
+
+    let changes = json!({
+        "/template": {
+            "properties": {
+                "vars": [{"name": "topic", "label": "Meeting topic", "default": "Planning"}]
+            }
+        }
+    });
+    let (code, _, stderr) = d.run_spiti(&["apply"], Some(&changes.to_string()), Some("s1"));
+    assert_eq!(code, 0, "{stderr}");
+    let variables = read_template_variables(d.read_disk("template.md").unwrap());
+    assert_eq!(variables[0].label.as_deref(), Some("Meeting topic"));
+    assert_eq!(variables[0].default_value.as_deref(), Some("Planning"));
+
+    let (code, _, stderr) = d.run_spiti(&["read", "/template"], None, Some("s1"));
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr) = d.run_spiti(
+        &["edit", "/template", "--content-file", "-"],
+        Some("# {{topic}}\n\nPlanning notes."),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let saved = d.read_disk("template.md").unwrap();
+    assert!(saved.ends_with("Planning notes.\n"));
+    assert_eq!(read_template_variables(saved), variables);
 }
 
 #[test]

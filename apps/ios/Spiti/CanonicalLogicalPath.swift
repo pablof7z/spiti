@@ -1,27 +1,71 @@
 import Foundation
+import NotesPeer
 
-/// Canonical case-folded logical path (trimmed, leading `/`, lowercased; never strips `.md`).
-/// Custom single-value `Codable` routes `init(from:)` through `init(_:)` so unnormalized strings
-/// can never enter `rawValue`. Display casing and storage paths are resolved via `LogicalPathCatalog`.
+/// Canonical case-folded logical path (trimmed, with a leading `/`; never strips `.md`).
+/// Persisted paths are validated at the wire boundary. Display casing and storage paths are resolved via `LogicalPathCatalog`.
 struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertible {
     let rawValue: String
+    let authoredPath: String
+    let leaf: String?
 
     static let root = CanonicalLogicalPath("/")
 
     init(_ logicalPath: String) {
-        let normalized = LayeredSettingsResolver.normalizePath(logicalPath).lowercased()
-        self.rawValue = normalized.isEmpty ? "/" : normalized
+        let normalized = LayeredSettingsResolver.normalizePath(logicalPath).precomposedStringWithCanonicalMapping
+        if let identity = parseLogicalPathIdentity(path: normalized) {
+            self.init(identity)
+        } else {
+            self.init(authoredPath: normalized, key: logicalPathComparisonKey(path: normalized), leaf: nil)
+        }
+    }
+
+    private init(authoredPath: String, key: String, leaf: String?) {
+        self.authoredPath = authoredPath
+        rawValue = key
+        self.leaf = leaf
+    }
+
+    private init(_ identity: LogicalPathIdentity) {
+        self.init(authoredPath: identity.authoredPath, key: identity.comparisonKey, leaf: identity.leaf)
+    }
+
+    init?(catalogIdentity logicalPath: String) {
+        guard let identity = parseLogicalPathIdentity(path: logicalPath) else { return nil }
+        self.init(identity)
+    }
+
+    init(storageDirectory directory: String) {
+        if let identity = storageDirectoryScopeIdentity(directory: directory) {
+            self.init(identity)
+        } else {
+            self.init(directory)
+        }
+    }
+
+    var ancestors: [Self] {
+        logicalPathAncestors(path: authoredPath).map(Self.init)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.rawValue == rhs.rawValue
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(rawValue)
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         let raw = try container.decode(String.self)
-        self.init(raw)
+        guard let path = Self(catalogIdentity: raw) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid logical path")
+        }
+        self = path
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
+        try container.encode(authoredPath)
     }
 
     var isRoot: Bool {

@@ -77,6 +77,11 @@ enum ContactMessagingURL {
 }
 
 enum NotePropertiesView {
+    enum ChangeReceipt {
+        case updated
+        case templateVariables([TemplateVariable])
+    }
+
     static func summaryItems(
         for document: NoteDocument,
         roster: HouseholdRoster?,
@@ -427,7 +432,7 @@ struct InlinePropertiesPanel: View {
         var combined: [String] = []
         for key in workspacePropertyKeys + propertyRegistry.allRegisteredKeys {
             let norm = PropertySchema.normalizeKey(key)
-            if !norm.isEmpty && !PropertySchema.isSystemKey(norm) && seen.insert(norm).inserted {
+            if !norm.isEmpty && !document.isReservedUserPropertyKey(norm) && seen.insert(norm).inserted {
                 combined.append(key)
             }
         }
@@ -1724,12 +1729,21 @@ struct NotePropertiesInspectorView: View {
     var onChangePropertyType: ((String, PropertyType) -> Void)? = nil
     var onOpenPath: ((String) -> Void)? = nil
     let onSaveIcon: (String?) throws -> Void
-    let onChange: (WorkspacePropertyMutation) throws -> Void
+    let onChange: (WorkspacePropertyMutation) throws -> NotePropertiesView.ChangeReceipt
     let onDismiss: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .subheadline) private var iconKeyWidth: CGFloat = 92
     @State private var showsIconEditor = false
+    @State private var showsTemplateVariablesEditor = false
+
+    private var parsedDocument: NoteDocument {
+        NoteDocument(source)
+    }
+
+    private var showsTemplateVariablesRow: Bool {
+        parsedDocument.isTemplate && parsedDocument.canEditStructuredProperties
+    }
 
     private var iconText: String? {
         pageIcon.flatMap {
@@ -1760,6 +1774,18 @@ struct NotePropertiesInspectorView: View {
         .sheet(isPresented: $showsIconEditor) {
             NoteIconEditor(icon: pageIcon, onSave: onSaveIcon)
         }
+        .sheet(isPresented: $showsTemplateVariablesEditor) {
+            TemplateVariablesEditorSheet(
+                variables: parsedDocument.templateVariables,
+                isReadOnly: isReadOnly,
+                onSave: { updated, previous in
+                    guard case .templateVariables(let saved) = try onChange(.setTemplateVariables(updated, replacing: previous)) else {
+                        throw NoteDocument.EditError.unavailable
+                    }
+                    return saved
+                }
+            )
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("note-properties-inspector")
     }
@@ -1771,6 +1797,18 @@ struct NotePropertiesInspectorView: View {
                     if showsIconRow {
                         VStack(alignment: .leading, spacing: 0) {
                             iconRow
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(
+                            Color(uiColor: .secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                    }
+
+                    if showsTemplateVariablesRow {
+                        VStack(alignment: .leading, spacing: 0) {
+                            templateVariablesRow
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
@@ -1793,7 +1831,7 @@ struct NotePropertiesInspectorView: View {
                             layoutStyle: .inspector,
                             onChangePropertyType: onChangePropertyType,
                             onOpenPath: onOpenPath,
-                            onChange: onChange,
+                            onChange: { _ = try onChange($0) },
                             onHide: onDismiss
                         )
                     }
@@ -1853,6 +1891,12 @@ struct NotePropertiesInspectorView: View {
                         .opacity(0.45)
                 }
 
+                if showsTemplateVariablesRow {
+                    templateVariablesRow
+                    Divider()
+                        .opacity(0.45)
+                }
+
                 InlinePropertiesPanel(
                     source: source,
                     roster: roster,
@@ -1865,7 +1909,7 @@ struct NotePropertiesInspectorView: View {
                     layoutStyle: .inspector,
                     onChangePropertyType: onChangePropertyType,
                     onOpenPath: onOpenPath,
-                    onChange: onChange,
+                    onChange: { _ = try onChange($0) },
                     onHide: onDismiss
                 )
 
@@ -1933,6 +1977,28 @@ struct NotePropertiesInspectorView: View {
     }
 
     @ViewBuilder
+    private var templateVariablesRow: some View {
+        let count = parsedDocument.templateVariables.count
+        let summary = count == 0 ? "None" : (count == 1 ? "1 variable" : "\(count) variables")
+        let keyLabel = Text("Variables")
+            .font(.subheadline)
+            .foregroundStyle(HighContrastTint.secondaryText)
+            .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+
+        let actionButton = Button {
+            showsTemplateVariablesEditor = true
+        } label: {
+            Text(summary)
+                .font(.subheadline)
+                .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+        }
+        .accessibilityLabel("Template Variables, \(summary)")
+        .accessibilityIdentifier("property-template-variables-button")
+
+        inspectorPropertyRow(keyLabel, value: actionButton)
+    }
+
+    @ViewBuilder
     private var iconRow: some View {
         let keyLabel = Text("Icon")
             .font(.subheadline)
@@ -1963,17 +2029,21 @@ struct NotePropertiesInspectorView: View {
             }
         }
 
+        inspectorPropertyRow(keyLabel, value: valueView)
+    }
+
+    @ViewBuilder
+    private func inspectorPropertyRow<Key: View, Value: View>(_ key: Key, value: Value) -> some View {
         if typeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 2) {
-                keyLabel
-                valueView
+                key
+                value
             }
             .padding(.vertical, 2)
         } else {
             HStack(alignment: .center, spacing: 8) {
-                keyLabel
-                    .frame(width: effectiveKeyColumnWidth, alignment: .leading)
-                valueView
+                key.frame(width: effectiveKeyColumnWidth, alignment: .leading)
+                value
             }
             .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
         }

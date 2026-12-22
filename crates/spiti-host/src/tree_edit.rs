@@ -8,6 +8,7 @@ use notes_peer::{
     logical_path::{
         LogicalPath, PathResolver, ResolvedWrite, WorkspaceLinkTarget, format_markdown_destination,
     },
+    markdown::{parse_validated_frontmatter, write_leading_h1},
     presence::PresenceActivity,
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::{AssetPath, WorkspacePath, slugify_label},
@@ -22,7 +23,7 @@ use crate::{
         ContentInput, DocumentOutline, ItemInput, ListKind, NodePatch, OrderedPatches, ParsedItem,
         canonical_tree_path, canonical_tree_path_with_resolver, ensure_no_leading_frontmatter,
         format_list_item_line, materialize_item_input, relative_link_path, relative_posix_path,
-        render_note_tree,
+        render_note_body, render_note_tree,
     },
     workspace_peer::FolderWorkspace,
     write_tx::{
@@ -30,7 +31,6 @@ use crate::{
         expand_staged_writes_with_checked_sync, sha256_hex, validate_staged_writes,
     },
 };
-use notes_peer::frontmatter::{Frontmatter, normalized_key};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct TreeEditResult {
@@ -1429,7 +1429,7 @@ async fn apply_tree_changes(
                             let child_text = overlay
                                 .get_text(child_path)
                                 .map(str::to_owned)
-                                .unwrap_or_else(|| format!("# {}\n", item.title));
+                                .unwrap_or_else(|| write_leading_h1("", &item.title, false));
                             apply_note_patch(
                                 &mut overlay,
                                 child_path,
@@ -1489,7 +1489,7 @@ async fn apply_tree_changes(
                             fm_props.insert("checked".into(), Value::Bool(true));
                         }
                         let mut generated = Vec::new();
-                        let default_content = ContentInput::Markdown(format!("# {child_title}"));
+                        let default_content = ContentInput::Markdown(write_leading_h1("", child_title, false));
                         let promoted_content = patch.content.as_ref().unwrap_or(&default_content);
                         render_note_tree(
                             &child_path,
@@ -1508,7 +1508,7 @@ async fn apply_tree_changes(
                             let child_text = overlay
                                 .get_text(&child_path)
                                 .map(str::to_owned)
-                                .unwrap_or_else(|| format!("# {child_title}\n"));
+                                .unwrap_or_else(|| write_leading_h1("", child_title, false));
                             let updated = append_items_to_note(
                                 &mut overlay,
                                 &child_path,
@@ -1863,10 +1863,9 @@ fn apply_note_patch(
 ) -> Result<()> {
     let mut updated = current_text;
     if let Some(replace) = &patch.replace {
-        let fm = Frontmatter::parse(&updated)?;
+        let fm = parse_validated_frontmatter(&updated)?;
         let body = fm.body();
-        let body_offset = updated.len() - body.len();
-        let body_prefix = &updated[..body_offset];
+        let body_offset = fm.body_start();
         let count = body.matches(&replace.old).count();
         if count == 0 {
             blocked.push(TreeEditResult {
@@ -1893,7 +1892,7 @@ fn apply_note_patch(
         let replaced_body = body.replacen(&replace.old, &replace.new, 1);
         ensure_no_leading_frontmatter(&replaced_body, fm.has_frontmatter())?;
         let offset = body.find(&replace.old).expect("matched one replacement");
-        updated = format!("{body_prefix}{replaced_body}");
+        updated = fm.replacing_body_verbatim(&replaced_body);
         if patch.content.is_none() {
             let splices =
                 NoteSplice::for_replacement(body_offset + offset, &replace.old, &replace.new);
@@ -1914,36 +1913,22 @@ fn apply_note_patch(
                 touched_for_baseline_check.push((note_path.clone(), "overwrite", skip_read_check));
             }
         }
-        let existing_fm = Frontmatter::parse(&updated)?;
-        let mut merged_props = existing_fm.properties_map()?;
-        for (k, v) in fm_props {
-            let target_norm = normalized_key(k);
-            let existing_key = merged_props
-                .keys()
-                .find(|existing| normalized_key(existing) == target_norm)
-                .cloned();
-            if v.is_null() {
-                if let Some(ek) = existing_key {
-                    merged_props.remove(&ek);
-                }
-            } else if let Some(ek) = existing_key {
-                merged_props.insert(ek, v.clone());
-            } else {
-                merged_props.insert(k.clone(), v.clone());
-            }
-        }
+        let updated =
+            parse_validated_frontmatter(&updated)?.changing_argument_properties(fm_props)?;
+        let frontmatter = parse_validated_frontmatter(&updated)?;
         let mut existing_keys = overlay.existing_keys();
         let mut generated = Vec::new();
-        render_note_tree(
+        let body = render_note_body(
             note_path,
-            &merged_props,
             Some(new_content),
+            frontmatter.has_frontmatter(),
             &mut existing_keys,
             &mut generated,
         )?;
         for (p, text) in generated {
             overlay.set_text(p, text);
         }
+        overlay.set_text(note_path.clone(), frontmatter.replacing_body(&body));
         if let Some(items_to_add) = &patch.add {
             let rendered = overlay
                 .get_text(note_path)
@@ -1956,8 +1941,8 @@ fn apply_note_patch(
         return Ok(());
     }
     if !fm_props.is_empty() {
-        let fm = Frontmatter::parse(&updated)?;
-        updated = fm.apply_patches(fm_props)?;
+        let fm = parse_validated_frontmatter(&updated)?;
+        updated = fm.changing_argument_properties(fm_props)?;
     }
     if let Some(items_to_add) = &patch.add {
         updated = append_items_to_note(overlay, note_path, &updated, items_to_add)?;
