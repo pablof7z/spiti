@@ -1249,6 +1249,13 @@ final class LauncherTests: XCTestCase {
         let limited = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("apple.com"), entries: entries, limit: 1)
         XCTAssertEqual(limited.first?.notePath, "notes/apple.md")
 
+        let manyMatches = entries + (1...55).map {
+            makeEntry(path: "notes/guide-\($0).md", title: "apple.com guide \($0)")
+        }
+        let full = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("apple.com"), entries: manyMatches)
+        XCTAssertEqual(full.first?.notePath, "notes/apple.md")
+        XCTAssertEqual(full.first(where: { $0.urlAction != nil })?.urlAction?.operation, .open)
+
         let workoutItems = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("workout.md"), entries: entries)
         XCTAssertEqual(workoutItems.first?.notePath, "projects/workout.md.md")
         XCTAssertFalse(workoutItems.contains(where: { $0.urlAction != nil }))

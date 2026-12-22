@@ -1927,7 +1927,10 @@ enum LauncherRanker {
         if scopeDirectory.isEmpty, let target = context.bareURL {
             let actions = LauncherURLAction.available(for: target).map { LauncherItem(kind: .urlAction($0)) }
             if results.contains(where: { !$0.isFolder }) {
-                results.append(contentsOf: actions.prefix(max(0, context.limit - results.count)))
+                let visibleActions = actions.prefix(max(0, context.limit - 1))
+                let overflow = max(0, results.count + visibleActions.count - context.limit)
+                results.removeLast(overflow)
+                results.append(contentsOf: visibleActions)
             } else {
                 results.insert(contentsOf: actions, at: 0)
             }
