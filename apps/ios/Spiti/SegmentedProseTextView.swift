@@ -821,7 +821,7 @@ final class MarkdownInputTextView: UITextView {
         super.touchesCancelled(touches, with: event)
     }
 
-    #if DEBUG
+    #if DEBUG || SPITI_EDITOR_PERF
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil, TypingPerfProbe.shared.isEnabled {
@@ -2374,7 +2374,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 syncCodeInputTraits(insideCodeBlock: nextIdx != nil)
             }
             reportActiveState()
-            #if DEBUG
+            #if DEBUG || SPITI_EDITOR_PERF
             TypingPerfProbe.shared.markEditorReady()
             #endif
         }
@@ -2435,7 +2435,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             }
             updateAutocomplete(for: textView)
             reportActiveState()
-            #if DEBUG
+            #if DEBUG || SPITI_EDITOR_PERF
             TypingPerfProbe.shared.markEditorReady()
             #endif
         }
@@ -2467,7 +2467,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             if (text == "\n" || text == "\t"), isAutocompleteVisible,
                autocompletePopover.acceptCurrentSelection() { return false }
 
-            #if DEBUG
+            #if DEBUG || SPITI_EDITOR_PERF
             if !text.isEmpty {
                 TypingPerfProbe.shared.keystrokeDidBegin()
             }
@@ -2534,7 +2534,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             } else {
                 applyVisibleEdit(in: range, replacement: text)
             }
-            #if DEBUG
+            #if DEBUG || SPITI_EDITOR_PERF
             if !text.isEmpty {
                 TypingPerfProbe.shared.keystrokeDidProcess()
             }
@@ -3479,7 +3479,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 if !parent.anchorMeasurementRanges.isEmpty {
                     reportAnchorRectsIfNeeded(force: true)
                 }
-                #if DEBUG
+                #if DEBUG || SPITI_EDITOR_PERF
                 TypingPerfProbe.shared.keystrokeDidProcess()
                 #endif
                 return
@@ -3489,7 +3489,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             if !parent.anchorMeasurementRanges.isEmpty {
                 reportAnchorRectsIfNeeded(force: true)
             }
-            #if DEBUG
+            #if DEBUG || SPITI_EDITOR_PERF
             TypingPerfProbe.shared.keystrokeDidProcess()
             #endif
         }

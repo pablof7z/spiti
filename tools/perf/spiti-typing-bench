@@ -153,11 +153,14 @@ def build_mac_catalyst_app(
     derived_data: Path | None,
     export_app_path: Path | None = None,
     build_config: str = "Debug-O",
+    editor_probe: bool = False,
 ) -> Path:
     is_release = (build_config == "Release")
     xcode_config = "Release" if is_release else "Debug"
     products_dir = "Release-maccatalyst" if is_release else "Debug-maccatalyst"
     extra_flags = [] if is_release else ["SWIFT_OPTIMIZATION_LEVEL=-O"]
+    if is_release and editor_probe:
+        extra_flags.append("SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SPITI_EDITOR_PERF")
 
     if derived_data is not None:
         cmd = [
@@ -506,7 +509,7 @@ def compare_reports(before_path: Path, after_path: Path):
 def main() -> int:
     parser = argparse.ArgumentParser(description="Out-of-process Spiti+ Mac Catalyst typing & omnibar macrobenchmark")
     parser.add_argument("--mode", choices=["editor", "omnibar"], default="editor", help="Benchmark surface: editor prose typing or omnibar (LauncherView)")
-    parser.add_argument("--config", choices=["auto", "Release", "Debug-O"], default="auto", help="App build config (auto: Release for omnibar+snapshot, Debug-O for synthetic)")
+    parser.add_argument("--config", choices=["auto", "Release", "Debug-O"], default="auto", help="App build config (auto: Release for a snapshot, Debug-O for synthetic)")
     parser.add_argument("--snapshot-dir", type=Path, default=None, help="Read-only source Spiti storage directory to snapshot into /tmp (local host only)")
     parser.add_argument("--host", choices=["auto", "m1", "local"], default="auto")
     parser.add_argument("--countdown", type=int, default=8, help="Pre-run local countdown seconds (0 to skip)")
@@ -535,7 +538,7 @@ def main() -> int:
 
     build_config = args.config
     if build_config == "auto":
-        build_config = "Release" if (args.mode == "omnibar" and args.snapshot_dir is not None) else "Debug-O"
+        build_config = "Release" if args.snapshot_dir is not None else "Debug-O"
     if args.snapshot_dir is None and build_config == "Release":
         print("[bench] ERROR: synthetic workspaces rely on DEBUG SpitiReviewFixtures; pass --snapshot-dir for true Release or --config Debug-O for synthetic.", file=sys.stderr)
         return 2
@@ -578,10 +581,15 @@ def main() -> int:
     else:
         try:
             if args.derived_data is not None:
-                app_path = build_mac_catalyst_app(args.derived_data, build_config=build_config)
+                app_path = build_mac_catalyst_app(
+                    args.derived_data, build_config=build_config, editor_probe=args.mode == "editor"
+                )
             else:
                 owned_derived_data = Path(tempfile.mkdtemp(prefix="spiti-typing-bench-app.", dir="/tmp"))
-                app_path = build_mac_catalyst_app(None, owned_derived_data / "Spiti.app", build_config=build_config)
+                app_path = build_mac_catalyst_app(
+                    None, owned_derived_data / "Spiti.app",
+                    build_config=build_config, editor_probe=args.mode == "editor"
+                )
         except BaseException:
             if owned_derived_data is not None:
                 shutil.rmtree(owned_derived_data, ignore_errors=True)
@@ -670,6 +678,8 @@ def main() -> int:
         env["SPITI_BENCHMARK_ISOLATED"] = "1"
         env["SPITI_BENCHMARK_STORAGE_DIR"] = str(snapshot_dir)
         env["SPITI_BENCHMARK_SUITE_ID"] = review_id
+        if args.mode == "editor":
+            env.setdefault("SPITI_BENCHMARK_OPEN_PATH", "README.md")
     else:
         env["SPITI_UI_REVIEW_ID"] = review_id
         env["SPITI_UI_REVIEW_SCENARIO"] = "typing-perf-large"

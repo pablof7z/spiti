@@ -1,9 +1,9 @@
-#if DEBUG
+#if DEBUG || SPITI_EDITOR_PERF
 import Foundation
 import QuartzCore
 import UIKit
 
-/// Lightweight, env-gated DEBUG probe for end-to-end typing macrobenchmarks.
+/// Lightweight probe for end-to-end typing. Release benchmark builds opt in explicitly.
 /// Completely inert unless `SPITI_PERF_METRICS_OUT` is set in the environment.
 @MainActor
 final class TypingPerfProbe {
