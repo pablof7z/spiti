@@ -965,39 +965,46 @@ fn extract_internal_links_in_line(
 /// blocks, inline code spans, image embeds (`![...]`), external URI schemes, and `#fragment`-only
 /// links.
 pub fn extract_internal_links(markdown: &str) -> Vec<ExtractedLink> {
-    collect_internal_links(markdown, false)
-}
-
-pub(crate) fn note_reference_targets(markdown: &str) -> impl Iterator<Item = String> {
-    collect_internal_links(markdown, true)
-        .into_iter()
-        .map(|link| link.target_path)
-        .chain(reference_link_targets(markdown))
-}
-
-fn collect_internal_links(markdown: &str, include_bare_file_links: bool) -> Vec<ExtractedLink> {
     let (_, body) = split_verbatim_frontmatter(markdown);
     let mut out = Vec::new();
-    let mut open_fence: Option<(u8, usize)> = None;
-    for raw_line in body.lines() {
-        let trimmed_eol = raw_line.trim_end_matches('\r');
-        if inside_fenced_code(trimmed_eol, &mut open_fence) {
-            continue;
+    let mut open_fence = None;
+    for line in body.lines() {
+        if !inside_fenced_code(line, &mut open_fence) {
+            extract_internal_links_in_line(line, &mut out, false);
         }
-        extract_internal_links_in_line(trimmed_eol, &mut out, include_bare_file_links);
     }
     out
 }
 
-/// Include reference definitions when deciding whether it is safe to delete a target.
-fn reference_link_targets(markdown: &str) -> Vec<String> {
+pub(crate) fn note_reference_targets(markdown: &str) -> Vec<String> {
     let (_, body) = split_verbatim_frontmatter(markdown);
-    let mut fence = None;
-    let mut lines = body.lines().peekable();
+    let mut open_fence = None;
+    let mut paragraph = String::new();
+    let mut links = Vec::new();
+    let mut references = Vec::new();
+    for line in body.lines().chain(std::iter::once("")) {
+        if inside_fenced_code(line, &mut open_fence) || line.trim().is_empty() {
+            if !paragraph.is_empty() {
+                extract_internal_links_in_line(&paragraph.replace('\n', " "), &mut links, true);
+                references.extend(reference_link_targets(&paragraph));
+                paragraph.clear();
+            }
+        } else {
+            // Container markers are not part of a continued Markdown link destination.
+            paragraph.push_str(line.trim_start_matches(|c: char| c.is_whitespace() || c == '>'));
+            paragraph.push('\n');
+        }
+    }
+    references.extend(links.into_iter().map(|link| link.target_path));
+    references
+}
+
+/// Include reference definitions when deciding whether it is safe to delete a target.
+fn reference_link_targets(paragraph: &str) -> Vec<String> {
+    let mut lines = paragraph.lines().peekable();
     let mut targets = Vec::new();
     while let Some(line) = lines.next() {
-        let line = line.trim_start_matches(|c: char| c.is_whitespace() || c == '>');
-        if inside_fenced_code(line, &mut fence) || !line.starts_with('[') {
+        if !line.starts_with('[') {
             continue;
         }
         let Some(end) = find_matching_bracket(line, 0) else {

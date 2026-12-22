@@ -63,7 +63,7 @@ pub(crate) fn solely_linked_notes(
     source: &WorkspacePath,
     replacement: Option<&str>,
 ) -> Result<HashSet<WorkspacePath>> {
-    let read_room = |room| store.contains(room)?.then(|| store.load(room)).transpose();
+    let read_room = |room: &str| store.contains(room)?.then(|| store.load(room)).transpose();
     let Some(catalog) = read_room(CATALOG_ROOM)? else {
         return Ok(HashSet::new());
     };
@@ -87,6 +87,7 @@ pub(crate) fn solely_linked_notes(
         .unwrap_or_default();
     let note_targets = |body: &str, from: &WorkspacePath| {
         note_reference_targets(body)
+            .into_iter()
             .filter_map(
                 |target| match resolver.resolve_workspace_link(&target, from, &assets) {
                     Some(crate::logical_path::WorkspaceLinkTarget::Note(path)) => Some(path),

@@ -2967,13 +2967,14 @@ final class WorkspaceStore: ObservableObject {
 
         localWriteGeneration &+= 1
         folderWatcher?.recordLocalWrite(relativePath: source, expectedByteCount: saved.utf8.count)
+        didSave?()
         do {
             try await reloadAsync()
+            return NoteDocument(markdown[source] ?? saved).body
         } catch {
             scheduleReconcileFolder(forceReload: true, notifyExternalEdit: false)
+            return NoteDocument(saved).body
         }
-        didSave?()
-        return NoteDocument(markdown[source] ?? saved).body
     }
 
     func softDelete(_ rawPath: String) throws {
