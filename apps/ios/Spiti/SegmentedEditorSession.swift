@@ -515,9 +515,23 @@ final class SegmentedEditorSession {
         }
     }
 
-    var parsed = SegmentedDocument(title: "", hasLeadingTitle: true, blocks: [])
-    var persistedBody = ""
-    var persistedDocument = SegmentedDocument(title: "", hasLeadingTitle: false, blocks: [])
+    @ObservationIgnored private var _parsed = SegmentedDocument(title: "", hasLeadingTitle: true, blocks: [])
+    /// Bumped only on structural document changes (block add/remove/reorder, reload, undo/redo,
+    /// non-prose block edits) so high-frequency in-place typing in `updateProse` / `updateTitle`
+    /// never invalidates `SegmentedNoteEditor.body` or sibling blocks on every keystroke.
+    private var parsedStructureRevision: Int = 0
+    var parsed: SegmentedDocument {
+        get {
+            _ = parsedStructureRevision
+            return _parsed
+        }
+        set {
+            _parsed = newValue
+            parsedStructureRevision &+= 1
+        }
+    }
+    @ObservationIgnored var persistedBody = ""
+    @ObservationIgnored var persistedDocument = SegmentedDocument(title: "", hasLeadingTitle: false, blocks: [])
     /// Lowercased workspace storage paths linked inside `persistedBody`.
     /// Populated on `loadFromBody` and updated on `persist` / `applyUndoStep`
     /// only when the edit diff touches link syntax (`[`, `]`, `.md`, or inside an existing link span).
@@ -1177,7 +1191,7 @@ final class SegmentedEditorSession {
         if pendingPersistScope != .document {
             pendingPersistScope = scope
         }
-        if persistDebounceNanoseconds == 0 || liveMarkers.contains(where: { $0.actorID != nil }) {
+        if persistDebounceNanoseconds == 0 {
             _ = flushPendingPersist()
             return
         }
@@ -1275,7 +1289,7 @@ final class SegmentedEditorSession {
         persistedDocument = reparsed
         let applyParsed = {
             if let document {
-                if self.parsed != document { self.parsed = document }
+                if self._parsed != document { self.parsed = document }
             } else {
                 self.parsed = reparsed
             }
@@ -1302,8 +1316,8 @@ final class SegmentedEditorSession {
     func updateTitle(_ value: String) {
         guard allowsEditing else { return }
         let lines = value.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-        parsed.title = lines.first.map(String.init) ?? ""
-        parsed.hasLeadingTitle = true
+        _parsed.title = lines.first.map(String.init) ?? ""
+        _parsed.hasLeadingTitle = true
         if lines.count > 1 {
             jumpFromTitleIntoBody(carrying: String(lines[1]))
         } else {
@@ -1313,11 +1327,11 @@ final class SegmentedEditorSession {
 
     func updateProse(blockID: UUID, text: String) {
         guard allowsEditing,
-              let index = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return }
+              let index = _parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return }
         if pendingPersistScope == nil && pendingSelectionBeforeTyping == nil {
             pendingSelectionBeforeTyping = captureCurrentSelection()
         }
-        parsed.blocks[index] = .prose(id: blockID, text: text)
+        _parsed.blocks[index] = .prose(id: blockID, text: text)
         schedulePersist(scope: .document)
     }
 

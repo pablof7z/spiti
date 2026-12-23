@@ -66,7 +66,7 @@ def local_preflight(driver_bin: Path) -> dict:
 def probe_m1() -> tuple[bool, str]:
     """Check if M1-laptop.local is reachable, unlocked, awake, and AX-trusted."""
     remote_check = (
-        "swift -e 'import ApplicationServices, CoreGraphics, Foundation; "
+        "swift -e 'import ApplicationServices; import CoreGraphics; import Foundation; "
         "let ax = AXIsProcessTrusted(); "
         "let s = CGSessionCopyCurrentDictionary() as? [String: Any]; "
         "let locked = (s?[\"CGSSessionScreenIsLocked\"] as? Int ?? 0) == 1; "
@@ -519,6 +519,13 @@ def main() -> int:
     parser.add_argument("--cadence-ms", type=float, default=65.0, help="Open-loop ms between keystrokes (~15 chars/s)")
     parser.add_argument("--hover-stride", type=int, default=5, help="Send a pointer hover move every N keys (0=off, editor mode)")
     parser.add_argument("--notes", type=int, default=200, help="Number of seeded notes in synthetic workspace")
+    parser.add_argument(
+        "--scenario",
+        choices=["typing-perf-linklist", "typing-perf-large"],
+        default="typing-perf-linklist",
+        help="Synthetic review scenario for editor mode (default: typing-perf-linklist with sibling link-list + live presence/agent stress)",
+    )
+    parser.add_argument("--no-live-presence", action="store_true", help="Disable synthetic live presence heartbeats and agent marker during editor bench")
     parser.add_argument("--app", type=Path, default=None, help="Prebuilt Mac Catalyst Spiti.app path")
     parser.add_argument("--derived-data", type=Path, default=None, help="Explicit DerivedData path (omit to reuse tools/xcode-verify warm queue without allocating duplicate DerivedData)")
     parser.add_argument("--out", type=Path, default=None, help="Evidence output directory")
@@ -554,7 +561,10 @@ def main() -> int:
                 f"--mode {args.mode} --config {build_config} "
                 f"--host local --no-hud --countdown 0 --chars {args.chars} "
                 f"--warmup {args.warmup} --cadence-ms {args.cadence_ms} "
-                f"--hover-stride {args.hover_stride} --notes {args.notes} --label {args.label}"
+                f"--hover-stride {args.hover_stride} --notes {args.notes} "
+                f"--scenario {args.scenario} "
+                f"{'--no-live-presence ' if args.no_live_presence else ''}"
+                f"--label {args.label}"
             )
             res = subprocess.run(["ssh", "-o", "BatchMode=yes", "m1", remote_cmd])
             return res.returncode
@@ -682,8 +692,10 @@ def main() -> int:
             env.setdefault("SPITI_BENCHMARK_OPEN_PATH", "README.md")
     else:
         env["SPITI_UI_REVIEW_ID"] = review_id
-        env["SPITI_UI_REVIEW_SCENARIO"] = "typing-perf-large"
+        env["SPITI_UI_REVIEW_SCENARIO"] = args.scenario
         env["SPITI_PERF_SEED_NOTES"] = str(args.notes)
+        if args.mode == "editor" and not args.no_live_presence:
+            env["SPITI_PERF_LIVE_PRESENCE"] = "1"
 
     if args.mode == "omnibar":
         env["SPITI_OMNIBAR_PERF_METRICS_OUT"] = str(metrics_path)

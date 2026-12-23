@@ -81,6 +81,41 @@ enum SpitiReviewFixtures {
             }
             return
         }
+        if ProcessInfo.processInfo.environment["SPITI_PERF_LIVE_PRESENCE"] == "1" {
+            pool.onSessionCreated = { session in
+                let coordinator = session.coordinator
+                let store = session.store
+                // Mirror a live agent viewing/previewing the active note plus periodic group-presence
+                // heartbeats so typing benchmarks catch debounce bypasses and presence-driven toolbar storms.
+                coordinator.setReviewLivePresence(
+                    path: "home.md",
+                    markers: [
+                        LiveCollaboratorMarker(
+                            endpoint: "perf-agent",
+                            name: "Agent",
+                            editing: true,
+                            range: 0..<0,
+                            showNameUntil: ContinuousClock().now + .seconds(120),
+                            actorID: "agent:perf"
+                        )
+                    ],
+                    highlights: []
+                )
+                Task { @MainActor [weak store] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(250))
+                        guard let store else { return }
+                        store.updateGroupPresence(
+                            infoByPath: [
+                                "home.md": NotePresenceInfo(activeCount: 1, lastSeenAt: Date())
+                            ],
+                            activeByPath: [:]
+                        )
+                    }
+                }
+            }
+            return
+        }
         if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_COLLABORATOR"] == "1" {
             pool.onSessionCreated = { session in
                 let coordinator = session.coordinator

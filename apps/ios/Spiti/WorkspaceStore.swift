@@ -186,7 +186,7 @@ final class WorkspaceStore: ObservableObject {
         }
     }
     @Published private(set) var recentSearches: [RecentSearchEntry] = []
-    @Published private(set) var pendingPaths: Set<String> = []
+    private(set) var pendingPaths: Set<String> = []
     @Published private(set) var unseenPaths: Set<String> = []
 
     let notes: LocalNotes
@@ -220,7 +220,7 @@ final class WorkspaceStore: ObservableObject {
         static let empty = GroupPresenceSnapshot(infoByPath: [:], activeByPath: [:], revision: 0)
     }
 
-    @Published private var groupPresence = GroupPresenceSnapshot.empty
+    private var groupPresence = GroupPresenceSnapshot.empty
     var presenceByPath: [String: NotePresenceInfo] { groupPresence.infoByPath }
     var activePresenceByPath: [String: [PeerPresence]] { groupPresence.activeByPath }
     var groupPresenceTick: Int { groupPresence.revision }
@@ -277,6 +277,12 @@ final class WorkspaceStore: ObservableObject {
             activeByPath: activeByPath,
             revision: groupPresence.revision + 1
         )
+        if propertiesChanged {
+            pathMetadataTick &+= 1
+        }
+        if infoChanged || propertiesChanged {
+            scheduleDebouncedPinnedViewSummariesRefresh()
+        }
     }
 
     private var markdown: [String: String] = [:]

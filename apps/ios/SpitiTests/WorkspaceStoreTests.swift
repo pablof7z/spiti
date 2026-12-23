@@ -1665,4 +1665,33 @@ final class WorkspaceStoreTests: XCTestCase {
         try store.softDelete(["home.md"])
         XCTAssertEqual(store.resolvedStartPageStoragePath, "books.md")
     }
+
+    @MainActor
+    func testGroupPresenceHeartbeatDoesNotFireSynchronousObjectWillChange() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-presence-perf-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.createGroup(name: "Personal", displayName: "Pablo", localFixture: true)
+        try store.persistNote(atStoragePath: "home.md", markdown: "# Home\n\nHello\n")
+
+        var changeCount = 0
+        let cancellable = store.objectWillChange.sink { _ in
+            changeCount += 1
+        }
+        defer { cancellable.cancel() }
+
+        store.updateGroupPresence(
+            infoByPath: ["home.md": NotePresenceInfo(activeCount: 1, lastSeenAt: Date())],
+            activeByPath: [:]
+        )
+        XCTAssertEqual(
+            changeCount,
+            0,
+            "Presence heartbeats must not synchronously fire store.objectWillChange and rebuild WorkspaceSplitView/toolbar"
+        )
+        XCTAssertEqual(store.presenceByPath["home.md"]?.activeCount, 1)
+    }
 }

@@ -435,8 +435,11 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         liveHighlights = highlightsState.ranges
     }
 
-    private func applyGroupPresence(from notes: LocalNotes) {
-        let rawNotes = (try? notes.groupPresence()) ?? []
+    private func applyGroupPresence(from notes: LocalNotes) async {
+        let rawNotes = await Task.detached(priority: .utility) {
+            (try? notes.groupPresence()) ?? []
+        }.value
+        guard !Task.isCancelled else { return }
         let propertyValues = Dictionary(uniqueKeysWithValues: rawNotes.map { ($0.path, $0.properties) })
         if let roster = store.roster {
             let filtered = roster.filteredGroupPresence(rawNotes)
@@ -463,9 +466,13 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         }
     }
 
-    private func applyPresence(from notes: LocalNotes) {
+    private func applyPresence(from notes: LocalNotes) async {
         guard openPath != nil, reviewOverridePath == nil || reviewOverridePath != openPath else { return }
-        let rawPeers = notes.collaborators()
+        let rawPeers = await Task.detached(priority: .utility) {
+            notes.collaborators()
+        }.value
+        guard !Task.isCancelled,
+              openPath != nil, reviewOverridePath == nil || reviewOverridePath != openPath else { return }
         let peers = store.roster?.deduplicatedPresence(rawPeers) ?? rawPeers
         guard collaborators != peers else { return }
         collaborators = peers
@@ -568,7 +575,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
             self?.refreshActivity()
             var revision: UInt64 = 0
             while !Task.isCancelled {
-                self?.applyPresence(from: notes)
+                await self?.applyPresence(from: notes)
                 // UniFFI's suspended Rust future needs an explicit wake on cancellation.
                 revision = await withTaskCancellationHandler {
                     await notes.waitForPresenceChange(after: revision)
@@ -593,7 +600,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
             }
             var revision: UInt64 = 0
             while !Task.isCancelled {
-                self?.applyGroupPresence(from: notes)
+                await self?.applyGroupPresence(from: notes)
                 revision = await withTaskCancellationHandler {
                     await notes.waitForGroupPresenceChange(after: revision)
                 } onCancel: {

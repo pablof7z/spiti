@@ -4516,4 +4516,57 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(redoneTarget, "three.webp")
         XCTAssertEqual(session.selection, .atomicBlock(blockID: redoneID))
     }
+
+    @MainActor
+    func testInPlaceProseAndTitleTypingDoNotInvalidateParsedObservationAndKeepDebounceWithAgentMarkers() throws {
+        let session = SegmentedEditorSession()
+        session.allowsEditing = true
+        session.persistDebounceNanoseconds = 350_000_000
+        var saveCount = 0
+        session.onEdit = { _, _ in
+            saveCount += 1
+            return true
+        }
+        session.loadFromBody("# Title\n\nInitial paragraph.\n")
+        guard case .prose(let proseID, _) = session.parsed.blocks.first else {
+            return XCTFail("Expected initial prose block")
+        }
+
+        // Attach an external agent live marker to prove debouncing is NOT bypassed per keystroke.
+        session.liveMarkers = [
+            LiveCollaboratorMarker(
+                endpoint: "agent-1",
+                name: "Agent",
+                editing: true,
+                range: 0..<5,
+                showNameUntil: ContinuousClock.now + .seconds(30),
+                actorID: "agent:test"
+            )
+        ]
+
+        var invalidations = 0
+        withObservationTracking {
+            _ = session.parsed.blocks
+            _ = session.parsed.title
+        } onChange: {
+            invalidations += 1
+        }
+
+        // Plain prose typing and single-line title typing must NOT invalidate @Observable `parsed`
+        // and must NOT synchronously flush persistence on every keystroke.
+        session.updateProse(blockID: proseID, text: "Initial paragraph. A")
+        session.updateProse(blockID: proseID, text: "Initial paragraph. AB")
+        session.updateTitle("Title updated")
+        XCTAssertEqual(invalidations, 0, "In-place prose/title typing must not invalidate SwiftUI observation of session.parsed")
+        XCTAssertEqual(saveCount, 0, "Typing must remain debounced even when an agent liveMarker is present")
+
+        // Flushing the debounced prose/title edit also must not invalidate `parsed` structure.
+        XCTAssertTrue(session.flushPendingPersist())
+        XCTAssertEqual(saveCount, 1)
+        XCTAssertEqual(invalidations, 0, "Debounced prose/title flush must not invalidate SwiftUI observation of session.parsed")
+
+        // Structural edits (e.g. loadFromBody) MUST still invalidate `parsed`.
+        session.loadFromBody("# Title updated\n\n- [ ] Task\n")
+        XCTAssertEqual(invalidations, 1, "Structural block changes must still notify SwiftUI observers of session.parsed")
+    }
 }

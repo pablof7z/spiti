@@ -1215,6 +1215,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private var lastReportedActiveState: SegmentedProseActiveState?
         private var pendingSelectionTask: Task<Void, Never>?
         private var layoutGeneration: Int = 0
+        private var lastReportedFittedHeight: CGFloat = 0
         #if !targetEnvironment(macCatalyst)
         private weak var toolbarSuppressionSession: SegmentedEditorSession?
         private var toolbarSuppressionToken: UUID?
@@ -1464,7 +1465,18 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 }
                 cachedHeightsByWidth.append((width: width, height: height))
             }
+            lastReportedFittedHeight = height
             return height
+        }
+
+        private func invalidateIntrinsicContentSizeIfHeightChanged(in tv: UITextView) {
+            let width = tv.bounds.width
+            guard width > 1 else { return }
+            let previousHeight = lastReportedFittedHeight
+            let nextHeight = fittedHeight(forWidth: width, in: tv)
+            if abs(nextHeight - previousHeight) > 0.5 || abs(nextHeight - tv.bounds.height) > 0.5 {
+                tv.invalidateIntrinsicContentSize()
+            }
         }
 
         private func show(_ markdown: String, selection: NSRange, styled prepared: MarkdownProseStyler.StyledResult? = nil) {
@@ -1487,6 +1499,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let didMutateStorage = patchTextStorage(tv.textStorage, to: result.attributedText, in: tv)
             if didMutateStorage {
                 layoutGeneration &+= 1
+                invalidateIntrinsicContentSizeIfHeightChanged(in: tv)
             }
             let targetRange = projection.displayRange(forSourceRange: selection)
             if tv.selectedRange != targetRange {
@@ -3408,6 +3421,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             sourceCaret = newCaret
             nativeFastPathEditCount &+= 1
             layoutGeneration &+= 1
+            invalidateIntrinsicContentSizeIfHeightChanged(in: tv)
 
             isApplyingInternalEdit = true
             parent.markdown = fastEdit.updatedSource

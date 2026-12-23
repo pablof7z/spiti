@@ -2775,6 +2775,19 @@ private struct NoteTitleTextView: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             let value = textView.text ?? ""
             placeholderLabel?.isHidden = !value.isEmpty
+            let width = textView.bounds.width
+            if width > 1 {
+                let nextHeight = heightCache.height(
+                    for: textView,
+                    width: width,
+                    text: value,
+                    style: parent.font,
+                    minHeight: ceil(parent.font.lineHeight)
+                )
+                if abs(nextHeight - textView.bounds.height) > 0.5 {
+                    textView.invalidateIntrinsicContentSize()
+                }
+            }
             isSyncing = true
             parent.text = value
             isSyncing = false
