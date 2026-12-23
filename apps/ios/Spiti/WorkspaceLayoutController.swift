@@ -8,10 +8,11 @@ final class WorkspaceLayoutController: ObservableObject {
     static let maxClosedHistoryCount = 25
 
     @Published private(set) var activeLayoutID: WorkspaceLayoutID
-    @Published private(set) var tabs: [WorkspaceTab]
-    @Published private(set) var activeTabID: UUID
+    @Published private(set) var tabs: [WorkspaceTab] { didSet { reconcileMountedTabs() } }
+    @Published private(set) var activeTabID: UUID { didSet { reconcileMountedTabs() } }
     @Published private(set) var closedHistoryByLayout: [WorkspaceLayoutID: [ClosedWorkspaceEntry]] = [:]
     @Published var expandedNodeIDs: Set<String> = []
+    var mountedTabMRU: [UUID] = []
 
     private let layoutStore: WorkspaceLayoutStore?
     private(set) var fallbackSelection: WorkspaceSidebarSelection
@@ -44,6 +45,7 @@ final class WorkspaceLayoutController: ObservableObject {
                 }
                 self.expandedNodeIDs = Set(snapshot.expandedNodeIDs)
                 self.lastPersistedSnapshot = snapshot
+                self.mountedTabMRU = [self.activeTabID]
                 return
             }
         }
@@ -56,6 +58,7 @@ final class WorkspaceLayoutController: ObservableObject {
         self.tabs = [defaultTab]
         self.activeTabID = defaultTab.id
         self.expandedNodeIDs = []
+        self.mountedTabMRU = [defaultTab.id]
     }
 
     deinit {
@@ -687,28 +690,20 @@ final class WorkspaceLayoutController: ObservableObject {
         }
     }
 
-    func navigatePane(
-        id paneID: UUID,
-        to selection: WorkspaceSidebarSelection,
-        recordHistory: Bool = true
-    ) {
-        let tabIdx = activeTabIndex
-        guard tabs[tabIdx].root.containsPane(id: paneID) else { return }
+    func navigatePane(id paneID: UUID, to selection: WorkspaceSidebarSelection, recordHistory: Bool = true) {
+        guard let tabIdx = tabIndex(containingPane: paneID) else { return }
         if tabs[tabIdx].activePaneID != paneID {
             flushPane(id: tabs[tabIdx].activePaneID)
             tabs[tabIdx].activePaneID = paneID
         } else {
             flushPane(id: paneID)
         }
-        tabs[tabIdx].root = tabs[tabIdx].root.updatingPane(id: paneID) { pane in
-            pane.navigate(to: selection, recordHistory: recordHistory)
-        }
+        tabs[tabIdx].root = tabs[tabIdx].root.updatingPane(id: paneID) { $0.navigate(to: selection, recordHistory: recordHistory) }
         persistImmediately()
     }
 
-    func updatePane(id paneID: UUID, _ transform: (inout WorkspacePaneState) -> Void) {
-        let tabIdx = activeTabIndex
-        guard tabs[tabIdx].root.containsPane(id: paneID) else { return }
+    func updatePane(id paneID: UUID, inTab tabID: UUID? = nil, _ transform: (inout WorkspacePaneState) -> Void) {
+        guard let tabIdx = tabIndex(containingPane: paneID, preferredTabID: tabID) else { return }
         tabs[tabIdx].root = tabs[tabIdx].root.updatingPane(id: paneID, transform)
     }
 
@@ -837,6 +832,7 @@ final class WorkspaceLayoutController: ObservableObject {
         if let snapshot = layoutStore?.load(layoutID: targetLayoutID) {
             let restoredTabs = snapshot.tabs.map { $0.toWorkspaceTab() }
             if !restoredTabs.isEmpty {
+                mountedTabMRU = []
                 tabs = restoredTabs
                 activeTabID = restoredTabs.contains(where: { $0.id == snapshot.activeTabID })
                     ? snapshot.activeTabID
@@ -849,6 +845,7 @@ final class WorkspaceLayoutController: ObservableObject {
 
         let initialPane = WorkspacePaneState(selection: resolvedFallback)
         let freshTab = WorkspaceTab(root: .leaf(initialPane), activePaneID: initialPane.id)
+        mountedTabMRU = []
         tabs = [freshTab]
         activeTabID = freshTab.id
         expandedNodeIDs = []
@@ -873,6 +870,7 @@ final class WorkspaceLayoutController: ObservableObject {
             if let snapshot = layoutStore?.load(layoutID: .default) {
                 let restoredTabs = snapshot.tabs.map { $0.toWorkspaceTab() }
                 if !restoredTabs.isEmpty {
+                    mountedTabMRU = []
                     tabs = restoredTabs
                     activeTabID = restoredTabs.contains(where: { $0.id == snapshot.activeTabID })
                         ? snapshot.activeTabID
@@ -882,6 +880,7 @@ final class WorkspaceLayoutController: ObservableObject {
                 }
             } else {
                 let homeTab = WorkspaceTab(selection: fallbackSelection)
+                mountedTabMRU = []
                 tabs = [homeTab]
                 activeTabID = homeTab.id
                 expandedNodeIDs = []

@@ -5086,34 +5086,23 @@ struct WorkspaceDocumentScreen: View {
             flushAndCommitDraftIfNeeded()
         }
         .onAppear {
-            onRegisterFlush?(flushRegistrationToken) {
-                flushAndCommitDraftIfNeeded()
-            }
+            onRegisterFlush?(flushRegistrationToken) { flushAndCommitDraftIfNeeded() }
             if let activePath {
-                scheduleBeginViewing(path: activePath)
-                if isActivePane {
-                    sync.showNote(activePath, editing: isEditorFocused)
-                }
+                if isActivePane { scheduleBeginViewing(path: activePath); sync.showNote(activePath, editing: isEditorFocused) }
                 if autoFocus, let consumeAutoFocus {
                     let pathToConsume = activePath
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        consumeAutoFocus(pathToConsume)
-                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { consumeAutoFocus(pathToConsume) }
                 }
             }
         }
         .onChange(of: isActivePane) { _, active in
             if active {
-                if let activePath {
-                    sync.showNote(activePath, editing: isEditorFocused)
-                }
+                if let activePath { scheduleBeginViewing(path: activePath); sync.showNote(activePath, editing: isEditorFocused) }
             } else {
-                flushAndCommitDraftIfNeeded()
+                cancelPendingBeginViewing(); store.endViewing(token: viewVisibilityToken); flushAndCommitDraftIfNeeded()
                 if let activePath {
                     markExplicitSave(for: activePath, force: false)
-                    if shouldKeepPresenceOpen?(activePath) != true {
-                        sync.hideNote(activePath)
-                    }
+                    if shouldKeepPresenceOpen?(activePath) != true { sync.hideNote(activePath) }
                 }
             }
         }
@@ -5121,7 +5110,7 @@ struct WorkspaceDocumentScreen: View {
             if oldPath != nil && newPath != nil && oldPath != newPath && !autoFocus {
                 isEditing = false
             }
-            if let newPath {
+            if let newPath, isActivePane {
                 scheduleBeginViewing(path: newPath)
             } else {
                 cancelPendingBeginViewing()

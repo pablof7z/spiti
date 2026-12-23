@@ -763,11 +763,15 @@ struct TerminalViewRepresentable: UIViewRepresentable {
             session.syncWindowSize()
         }
         if isActive, session.terminalView.window != nil, !session.terminalView.isFirstResponder {
-            DispatchQueue.main.async {
-                if session.terminalView.window != nil && !session.terminalView.isFirstResponder {
-                    session.terminalView.becomeFirstResponder()
-                }
+            DispatchQueue.main.async { [weak session] in
+                guard let session,
+                      self.isActive,
+                      session.terminalView.window != nil,
+                      !session.terminalView.isFirstResponder else { return }
+                session.terminalView.becomeFirstResponder()
             }
+        } else if !isActive, session.terminalView.isFirstResponder {
+            _ = session.terminalView.resignFirstResponder()
         }
     }
 }

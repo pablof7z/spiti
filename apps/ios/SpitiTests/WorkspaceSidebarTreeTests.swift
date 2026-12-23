@@ -1509,6 +1509,150 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         hoistedRootButton.sendActions(for: .touchUpInside)
         XCTAssertEqual(openedSelections, [.note(path: "books/README.md")])
     }
+
+    @MainActor
+    func testSelectionOnlyTabSwitchSkipsNotesSectionSnapshotUnlessCollapseAffected() throws {
+        let now = Date()
+        let old = now.addingTimeInterval(-12 * 3600)
+        let recent = now.addingTimeInterval(-300)
+
+        func makeLeaf(_ name: String, updatedAt: Date) -> WorkspaceSidebarNode {
+            WorkspaceSidebarNode(
+                id: "work/\(name).md",
+                title: name,
+                notePath: "work/\(name).md",
+                logicalPath: "/work/\(name)",
+                childDirectory: "work/\(name)",
+                isDirectory: false,
+                iconKind: .document,
+                icon: nil,
+                updatedAt: updatedAt,
+                children: nil
+            )
+        }
+
+        let children: [WorkspaceSidebarNode] = [
+            makeLeaf("recent-a", updatedAt: recent),
+            makeLeaf("recent-b", updatedAt: recent),
+            makeLeaf("stale-1", updatedAt: old),
+            makeLeaf("stale-2", updatedAt: old),
+            makeLeaf("stale-3", updatedAt: old),
+            makeLeaf("stale-4", updatedAt: old),
+            makeLeaf("stale-5", updatedAt: old),
+        ]
+        let root = WorkspaceSidebarNode(
+            id: "work/README.md",
+            title: "Work",
+            notePath: "work/README.md",
+            logicalPath: "/work",
+            childDirectory: "work",
+            isDirectory: true,
+            iconKind: .folder,
+            icon: nil,
+            updatedAt: recent,
+            children: children
+        )
+
+        let partition = WorkspaceSidebarTree.partitionSiblingsForDisplay(
+            children,
+            isExpanded: false,
+            collapseWindow: .oneHour,
+            activeNotePaths: ["work/stale-1.md", "work/recent-a.md"],
+            unseenPaths: [],
+            now: now
+        )
+        XCTAssertEqual(partition.activeRescuedPathsLower, ["work/stale-1.md"])
+
+        let controller = WorkspaceSidebarOutlineController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 280, height: 520))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        controller.update(
+            mode: .fullSidebar,
+            tree: [root],
+            pinnedItems: [],
+            recentlyOpenedAtByPath: ["work/recent-a.md": recent],
+            selection: .note(path: "work/recent-a.md"),
+            expandedNodeIDs: ["work/README.md"],
+            hoistRootPath: "work/README.md"
+        )
+        let initialApplies = controller.notesSectionSnapshotApplyCount
+        XCTAssertGreaterThan(initialApplies, 0)
+
+        // Switching between visible note and web tab (or another visible note, even with a
+        // refreshed recentlyOpenedAt timestamp on an already-visible note) must not rebuild.
+        controller.update(
+            mode: .fullSidebar,
+            tree: [root],
+            pinnedItems: [],
+            recentlyOpenedAtByPath: ["work/recent-a.md": now],
+            selection: .web(url: "https://example.com"),
+            expandedNodeIDs: ["work/README.md"],
+            hoistRootPath: "work/README.md"
+        )
+        XCTAssertEqual(controller.notesSectionSnapshotApplyCount, initialApplies)
+
+        controller.update(
+            mode: .fullSidebar,
+            tree: [root],
+            pinnedItems: [],
+            recentlyOpenedAtByPath: ["work/recent-a.md": now],
+            selection: .note(path: "work/recent-b.md"),
+            expandedNodeIDs: ["work/README.md"],
+            hoistRootPath: "work/README.md"
+        )
+        XCTAssertEqual(controller.notesSectionSnapshotApplyCount, initialApplies)
+
+        // Selecting a collapsed stale leaf MUST rebuild so it becomes visible.
+        controller.update(
+            mode: .fullSidebar,
+            tree: [root],
+            pinnedItems: [],
+            recentlyOpenedAtByPath: ["work/recent-a.md": now],
+            selection: .note(path: "work/stale-1.md"),
+            expandedNodeIDs: ["work/README.md"],
+            hoistRootPath: "work/README.md"
+        )
+        XCTAssertEqual(controller.notesSectionSnapshotApplyCount, initialApplies + 1)
+        XCTAssertTrue(controller.visibleNoteRowPathsForTesting.contains("work/stale-1.md"))
+
+        // Leaving that active-rescued leaf MUST rebuild so it collapses again.
+        controller.update(
+            mode: .fullSidebar,
+            tree: [root],
+            pinnedItems: [],
+            recentlyOpenedAtByPath: ["work/recent-a.md": now],
+            selection: .web(url: "https://example.com"),
+            expandedNodeIDs: ["work/README.md"],
+            hoistRootPath: "work/README.md"
+        )
+        XCTAssertEqual(controller.notesSectionSnapshotApplyCount, initialApplies + 2)
+        XCTAssertFalse(controller.visibleNoteRowPathsForTesting.contains("work/stale-1.md"))
+
+        // Flat-forest mode (unhoisted) must also skip rebuilds when switching between nested notes under a visible root.
+        controller.update(
+            mode: .fullSidebar,
+            tree: [root],
+            pinnedItems: [],
+            recentlyOpenedAtByPath: ["work/recent-a.md": now],
+            selection: .note(path: "work/recent-a.md"),
+            expandedNodeIDs: [],
+            hoistRootPath: nil
+        )
+        let flatApplies = controller.notesSectionSnapshotApplyCount
+        controller.update(
+            mode: .fullSidebar,
+            tree: [root],
+            pinnedItems: [],
+            recentlyOpenedAtByPath: ["work/recent-a.md": now],
+            selection: .note(path: "work/recent-b.md"),
+            expandedNodeIDs: [],
+            hoistRootPath: nil
+        )
+        XCTAssertEqual(controller.notesSectionSnapshotApplyCount, flatApplies)
+    }
 }
 
 @MainActor

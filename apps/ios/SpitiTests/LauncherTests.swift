@@ -2214,4 +2214,65 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(actionsSpec.summarySubtitle, "Paths · /projects/spiti (Actions)")
         XCTAssertEqual(rootActionsSpec.summarySubtitle, "Paths")
     }
+
+    func testRankPathsEmptyQueryPrecomputesTargetsAndStaysFastAt1200Notes() {
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let entries: [WorkspaceEntrySummary] = (0..<1200).map { i in
+            let folder = "projects/area-\(i % 24)/sub-\(i % 7)"
+            let path = "\(folder)/note-\(i).md"
+            return makeEntry(
+                path: path,
+                title: "Note \(i)",
+                updatedAt: baseDate.addingTimeInterval(Double(i) * 60),
+                isPinned: i == 5
+            )
+        }
+        let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
+        let historyTarget = LauncherRanker.pathTarget(forStoragePath: entries[42].path, pathCatalog: catalog)
+        let history: [CommandTarget: LauncherHistoryEntry] = [
+            historyTarget: LauncherHistoryEntry(
+                target: historyTarget,
+                useCount: 9,
+                lastUsedAt: baseDate.addingTimeInterval(90_000)
+            )
+        ]
+
+        // Warmup once, then measure median of 5 runs.
+        _ = LauncherRanker.rank(
+            tab: .paths,
+            input: LauncherRanker.resolveInput(""),
+            entries: entries,
+            history: history,
+            activeFolder: "projects/area-1/sub-1",
+            limit: 40,
+            pathCatalog: catalog
+        )
+
+        var elapsedMs: [Double] = []
+        var latestResults: [LauncherItem] = []
+        for _ in 0..<5 {
+            let start = CFAbsoluteTimeGetCurrent()
+            latestResults = LauncherRanker.rank(
+                tab: .paths,
+                input: LauncherRanker.resolveInput(""),
+                entries: entries,
+                history: history,
+                activeFolder: "projects/area-1/sub-1",
+                limit: 40,
+                pathCatalog: catalog
+            )
+            elapsedMs.append((CFAbsoluteTimeGetCurrent() - start) * 1000.0)
+        }
+        let medianMs = elapsedMs.sorted()[elapsedMs.count / 2]
+        print(String(format: "PERF_BENCHMARK_LAUNCHER_EMPTY_PATHS_1200_MS=%.2f", medianMs))
+
+        XCTAssertEqual(latestResults.count, 40)
+        XCTAssertEqual(latestResults[0].notePath, entries[5].path, "Pinned entry must rank first")
+        XCTAssertEqual(latestResults[1].notePath, entries[42].path, "Most-used history entry must rank second")
+        XCTAssertLessThan(
+            medianMs,
+            100.0,
+            "Empty-query paths ranking over 1,200 notes should avoid O(N log N) FFI crossings (got \(medianMs) ms)"
+        )
+    }
 }

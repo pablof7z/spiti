@@ -116,6 +116,7 @@ struct WorkspaceSplitView: View {
     @State private var macTopBarHeight: CGFloat = 0
     @State private var macBottomAccessoryHeight: CGFloat = 0
     @State private var macSplitContainerSize: CGSize = .zero
+    @State private var macPaneFramesByTab: [UUID: [UUID: CGRect]] = [:]
     @StateObject private var hookErrorMonitor = MacHookErrorMonitor()
     #endif
 
@@ -245,8 +246,15 @@ struct WorkspaceSplitView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             hoverPreviewController.clear()
         }
-        .onChange(of: layoutController?.activeTabID) { _, _ in
+        .onChange(of: layoutController?.activeTabID) { _, newTabID in
             hoverPreviewController.clear()
+            if let controller = layoutController {
+                let validIDs = Set(controller.tabs.map(\.id))
+                macPaneFramesByTab = macPaneFramesByTab.filter { validIDs.contains($0.key) }
+                if let newTabID {
+                    onPaneFramesChange?(macPaneFramesByTab[newTabID] ?? [:])
+                }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             if showsSidebar {
@@ -1347,6 +1355,7 @@ struct WorkspaceSplitView: View {
                 macWebPaneContent(
                     pane: controller.activePane,
                     url: validURL,
+                    isMultiPane: false,
                     isActive: true,
                     controller: controller
                 )
@@ -1711,32 +1720,105 @@ struct WorkspaceSplitView: View {
                     }
                 )
                 NavigationStack(path: outerNavPathBinding) {
-                    Group {
-                        if controller.hasMultiplePanesInActiveTab {
-                            WorkspaceSplitTreeView(
-                                node: controller.activeTab.root,
-                                activePaneID: controller.activePaneID,
-                                showsFocusIndicator: true,
-                                onFocusPane: { paneID in
-                                    controller.focusPane(id: paneID)
-                                },
-                                onUpdateRatio: { splitID, ratio in
-                                    controller.updateSplitRatio(splitID: splitID, ratio: ratio)
-                                },
-                                onSwapPanes: { firstID, secondID in
-                                    controller.swapPanes(firstID, secondID)
-                                },
-                                leafContent: { pane, isActive in
-                                    macSplitLeafView(pane: pane, isActive: isActive, controller: controller)
+                    ZStack {
+                        ForEach(controller.mountedTabs) { tab in
+                            let isActiveTab = tab.id == controller.activeTabID
+                            let isMultiPane = tab.paneCount > 1
+                            Group {
+                                if isMultiPane {
+                                    WorkspaceSplitTreeView(
+                                        node: tab.root,
+                                        activePaneID: tab.activePaneID,
+                                        showsFocusIndicator: true,
+                                        isTabActive: isActiveTab,
+                                        onFocusPane: { paneID in
+                                            controller.focusPane(id: paneID)
+                                        },
+                                        onUpdateRatio: { splitID, ratio in
+                                            controller.updateSplitRatio(splitID: splitID, ratio: ratio)
+                                        },
+                                        onSwapPanes: { firstID, secondID in
+                                            controller.swapPanes(firstID, secondID)
+                                        },
+                                        leafContent: { pane, isPaneActive in
+                                            macSplitLeafView(
+                                                pane: pane,
+                                                tabID: tab.id,
+                                                isMultiPane: true,
+                                                isActive: isActiveTab && isPaneActive,
+                                                controller: controller
+                                            )
+                                        }
+                                    )
+                                    .coordinateSpace(name: "workspace-split-tree")
+                                    .onPreferenceChange(WorkspacePaneFramesPreferenceKey.self) { frames in
+                                        macPaneFramesByTab[tab.id] = frames
+                                        if isActiveTab {
+                                            onPaneFramesChange?(frames)
+                                        }
+                                    }
+                                } else {
+                                    macSinglePaneInMultiTabContent(
+                                        pane: tab.activePane,
+                                        isActive: isActiveTab,
+                                        controller: controller
+                                    )
                                 }
-                            )
-                            .coordinateSpace(name: "workspace-split-tree")
-                            .onPreferenceChange(WorkspacePaneFramesPreferenceKey.self) { frames in
-                                onPaneFramesChange?(frames)
                             }
-                        } else {
-                            macSinglePaneInMultiTabContent(pane: activePane, controller: controller)
+                            .background(MacTabFirstResponderResigner(isActive: isActiveTab))
+                            .opacity(isActiveTab ? 1 : 0)
+                            .allowsHitTesting(isActiveTab)
+                            .accessibilityHidden(!isActiveTab)
+                            .zIndex(isActiveTab ? 1 : 0)
                         }
+                    }
+                    .navigationDestination(for: WorkspaceDestination.self) { destination in
+                        let targetPane = controller.activePane
+                        let paneNavBox = configuredMacPaneNavigationBox(for: targetPane.id, controller: controller)
+                        WorkspaceDestinationRouter(
+                            destination: destination,
+                            store: store,
+                            sync: sync,
+                            onNavigate: { next in
+                                controller.updatePane(id: targetPane.id) { $0.detailNavPath.append(next) }
+                            },
+                            onNavigateBack: {
+                                controller.updatePane(id: targetPane.id) {
+                                    if !$0.detailNavPath.isEmpty { $0.detailNavPath.removeLast() }
+                                }
+                            },
+                            onJumpToHierarchy: { target in
+                                switch target {
+                                case .note(let path):
+                                    controller.navigatePane(id: targetPane.id, to: .note(path: path))
+                                case .contactsRoot:
+                                    if let contactsViewPath {
+                                        controller.navigatePane(id: targetPane.id, to: .note(path: contactsViewPath))
+                                    }
+                                }
+                            },
+                            onOpenTagSearch: { tag in
+                                onShowSearch(tag, false)
+                            },
+                            onOpenPluginSettings: onShowSettings
+                        )
+                        .environment(\.pluginNavigation, paneNavBox)
+                        .modifier(
+                            MacDetailLeadingToolbarModifier(
+                                canGoBack: false,
+                                canGoForward: false,
+                                showsLeadingSpacer: true,
+                                leadingToolbar: macBreadcrumbs(for: destination, inPane: targetPane.id, controller: controller).map { crumbs in
+                                    macBreadcrumbToolbarContent(
+                                        crumbs,
+                                        paneID: targetPane.id,
+                                        targetIdentity: macBreadcrumbTargetIdentity(for: destination),
+                                        maxWidth: macMaxBreadcrumbWidth
+                                    )
+                                },
+                                actions: nil
+                            )
+                        )
                     }
                     .safeAreaBar(edge: .top, spacing: 0) {
                         if controller.hasMultipleTabs {
@@ -1770,6 +1852,7 @@ struct WorkspaceSplitView: View {
     @ViewBuilder
     private func macSinglePaneInMultiTabContent(
         pane: WorkspacePaneState,
+        isActive: Bool,
         controller: WorkspaceLayoutController
     ) -> some View {
         let perPaneLinkHandler: (String, OpenDisposition) -> Void = { target, disposition in
@@ -1787,7 +1870,8 @@ struct WorkspaceSplitView: View {
         }
 
         let paneNavBox = configuredMacPaneNavigationBox(for: pane.id, controller: controller)
-        macSplitLeafRootContent(pane: pane, isActive: true, controller: controller)
+        macSplitLeafRootContent(pane: pane, isMultiPane: false, isActive: isActive, controller: controller)
+        .environment(\.isActiveWorkspacePane, isActive)
         .environment(\.pluginNavigation, paneNavBox)
         .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
         .environment(\.workspaceOpenResolvedNote) { target, disposition in
@@ -1799,52 +1883,6 @@ struct WorkspaceSplitView: View {
                 handler(targetSelection, false, nil)
             }
         })
-        .navigationDestination(for: WorkspaceDestination.self) { destination in
-            WorkspaceDestinationRouter(
-                destination: destination,
-                store: store,
-                sync: sync,
-                onNavigate: { next in
-                    controller.updatePane(id: pane.id) { $0.detailNavPath.append(next) }
-                },
-                onNavigateBack: {
-                    controller.updatePane(id: pane.id) {
-                        if !$0.detailNavPath.isEmpty { $0.detailNavPath.removeLast() }
-                    }
-                },
-                onJumpToHierarchy: { target in
-                    switch target {
-                    case .note(let path):
-                        controller.navigatePane(id: pane.id, to: .note(path: path))
-                    case .contactsRoot:
-                        if let contactsViewPath {
-                            controller.navigatePane(id: pane.id, to: .note(path: contactsViewPath))
-                        }
-                    }
-                },
-                onOpenTagSearch: { tag in
-                    onShowSearch(tag, false)
-                },
-                onOpenPluginSettings: onShowSettings
-            )
-            .environment(\.pluginNavigation, paneNavBox)
-            .modifier(
-                MacDetailLeadingToolbarModifier(
-                    canGoBack: false,
-                    canGoForward: false,
-                    showsLeadingSpacer: true,
-                    leadingToolbar: macBreadcrumbs(for: destination, inPane: pane.id, controller: controller).map { crumbs in
-                        macBreadcrumbToolbarContent(
-                            crumbs,
-                            paneID: pane.id,
-                            targetIdentity: macBreadcrumbTargetIdentity(for: destination),
-                            maxWidth: macMaxBreadcrumbWidth
-                        )
-                    },
-                    actions: nil
-                )
-            )
-        }
         .id(pane.id)
     }
 
@@ -1967,6 +2005,7 @@ struct WorkspaceSplitView: View {
     @ViewBuilder
     private func macGenericPaneHeaderBar(
         pane: WorkspacePaneState,
+        isMultiPane: Bool,
         isActive: Bool,
         controller: WorkspaceLayoutController
     ) -> some View {
@@ -1974,7 +2013,7 @@ struct WorkspaceSplitView: View {
             HStack(spacing: 8) {
                 macPaneHeaderLeading(pane: pane, controller: controller)
                 Spacer(minLength: 8)
-                if controller.hasMultiplePanesInActiveTab {
+                if isMultiPane {
                     Button {
                         controller.closePane(id: pane.id)
                     } label: {
@@ -2000,16 +2039,17 @@ struct WorkspaceSplitView: View {
     @ViewBuilder
     private func macSplitLeafView(
         pane: WorkspacePaneState,
+        tabID: UUID,
+        isMultiPane: Bool,
         isActive: Bool,
         controller: WorkspaceLayoutController
     ) -> some View {
         let navPathBinding = Binding<[WorkspaceDestination]>(
-            get: { controller.activeTab.root.pane(id: pane.id)?.detailNavPath ?? [] },
+            get: { controller.pane(id: pane.id, inTab: tabID)?.detailNavPath ?? [] },
             set: { updated in
-                controller.updatePane(id: pane.id) { $0.detailNavPath = updated }
+                controller.updatePane(id: pane.id, inTab: tabID) { $0.detailNavPath = updated }
             }
         )
-        let isMultiPane = controller.hasMultiplePanesInActiveTab
         let paneTitle = pane.displayTitle(using: store)
         let perPaneLinkHandler: (String, OpenDisposition) -> Void = { target, disposition in
             let fromPath = pane.selection.activeNotePath ?? (store.resolvedStartPageStoragePath ?? "")
@@ -2027,12 +2067,12 @@ struct WorkspaceSplitView: View {
 
         let showsGenericPaneHeader = isMultiPane && !pane.selection.isWeb
         NavigationStack(path: navPathBinding) {
-            macSplitLeafRootContent(pane: pane, isActive: isActive, controller: controller)
+            macSplitLeafRootContent(pane: pane, isMultiPane: isMultiPane, isActive: isActive, controller: controller)
                 .navigationTitle(paneTitle)
                 .navigationBarTitleDisplayMode(.inline)
                 .safeAreaBar(edge: .top, spacing: 0) {
                     if showsGenericPaneHeader {
-                        macGenericPaneHeaderBar(pane: pane, isActive: isActive, controller: controller)
+                        macGenericPaneHeaderBar(pane: pane, isMultiPane: isMultiPane, isActive: isActive, controller: controller)
                     }
                 }
                 .navigationDestination(for: WorkspaceDestination.self) { destination in
@@ -2042,10 +2082,10 @@ struct WorkspaceSplitView: View {
                         sync: sync,
                         onNavigate: { next in
                             controller.focusPane(id: pane.id)
-                            controller.updatePane(id: pane.id) { $0.detailNavPath.append(next) }
+                            controller.updatePane(id: pane.id, inTab: tabID) { $0.detailNavPath.append(next) }
                         },
                         onNavigateBack: {
-                            controller.updatePane(id: pane.id) {
+                            controller.updatePane(id: pane.id, inTab: tabID) {
                                 if !$0.detailNavPath.isEmpty { $0.detailNavPath.removeLast() }
                             }
                         },
@@ -2085,6 +2125,7 @@ struct WorkspaceSplitView: View {
     @ViewBuilder
     private func macSplitLeafRootContent(
         pane: WorkspacePaneState,
+        isMultiPane: Bool,
         isActive: Bool,
         controller: WorkspaceLayoutController
     ) -> some View {
@@ -2223,6 +2264,7 @@ struct WorkspaceSplitView: View {
                 macWebPaneContent(
                     pane: pane,
                     url: validURL,
+                    isMultiPane: isMultiPane,
                     isActive: isActive,
                     controller: controller
                 )
@@ -2346,7 +2388,7 @@ struct WorkspaceSplitView: View {
         controller: WorkspaceLayoutController,
         maxWidth: CGFloat
     ) -> some View {
-        let protectedIDs = Set(controller.activeTab.root.allLeaves.map(\.id))
+        let protectedIDs = controller.mountedLeafPaneIDs
         let session = (webViewPool ?? WorkspaceWebViewPool()).session(
             for: pane.id,
             initialURL: url,
@@ -2391,10 +2433,11 @@ struct WorkspaceSplitView: View {
     private func macWebPaneContent(
         pane: WorkspacePaneState,
         url: URL,
+        isMultiPane: Bool,
         isActive: Bool,
         controller: WorkspaceLayoutController
     ) -> some View {
-        let protectedIDs = Set(controller.activeTab.root.allLeaves.map(\.id))
+        let protectedIDs = controller.mountedLeafPaneIDs
         let session = (webViewPool ?? WorkspaceWebViewPool()).session(
             for: pane.id,
             initialURL: url,
@@ -2406,7 +2449,7 @@ struct WorkspaceSplitView: View {
             url: url,
             initialTitle: pane.webTitle,
             isActive: isActive,
-            isMultiPane: controller.hasMultiplePanesInActiveTab,
+            isMultiPane: isMultiPane,
             canGoBackInPaneHistory: pane.canGoBack,
             canGoForwardInPaneHistory: pane.canGoForward,
             session: session,
@@ -2418,7 +2461,7 @@ struct WorkspaceSplitView: View {
             onOpenWebLink: { targetURL, mode in
                 handleMacOpenWebLink(url: targetURL, disposition: mode, sourcePaneID: pane.id)
             },
-            onClosePane: controller.hasMultiplePanesInActiveTab
+            onClosePane: isMultiPane
                 ? { controller.closePane(id: pane.id) }
                 : nil,
             onFocusPane: {
@@ -2433,117 +2476,6 @@ struct WorkspaceSplitView: View {
 }
 
 #if targetEnvironment(macCatalyst)
-struct MacWorkspaceTabStripBar: View {
-    @ObservedObject var controller: WorkspaceLayoutController
-    @ObservedObject var store: WorkspaceStore
-    let faviconStore: WebFaviconStore
-    let onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)?
-
-    private func resolvedIcon(
-        for selection: WorkspaceSidebarSelection,
-        paneID: UUID
-    ) -> (systemImage: String, emoji: String?, image: UIImage?, cacheKey: String?) {
-        let _ = store.assetRevisionTick
-        switch selection {
-        case .search:
-            return ("magnifyingglass", nil, nil, nil)
-        case .note(let path):
-            if let view = store.view(at: path) {
-                return (view.systemIcon, view.emojiIcon, nil, view.icon)
-            }
-            let rawIcon = store.linkMetadataEntry(forPath: path)?.icon
-            let img = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon)
-            let emoji = (img == nil && rawIcon.map { !$0.isEmpty && WorkspacePath.attachmentKind(for: $0) != .image } == true) ? rawIcon : nil
-            return ("doc.text", emoji, img, rawIcon)
-        case .newDraft:
-            return ("doc.text", nil, nil, nil)
-        case .web(let urlString):
-            let _ = faviconStore.revision
-            if let url = WorkspacePath.browserPaneURL(from: urlString),
-               !WorkspacePath.isBlankBrowserURL(url),
-               let favicon = faviconStore.favicon(for: url) {
-                return ("globe", nil, favicon.image, favicon.cacheKey)
-            }
-            return ("globe", nil, nil, nil)
-        case .pluginPane(let descriptor):
-            let presentation = store.pluginHost.panePresentation(paneID: paneID, descriptor: descriptor)
-            switch presentation.icon {
-            case .systemSymbol(let name):
-                return (name, nil, nil, presentation.icon.cacheKey)
-            case .text(let emoji):
-                return (descriptor.systemImage, emoji, nil, presentation.icon.cacheKey)
-            case .image(_, let img):
-                return (descriptor.systemImage, nil, img, presentation.icon.cacheKey)
-            }
-        case .empty:
-            return ("doc.text", nil, nil, nil)
-        case .whatsNew:
-            return ("sparkles", nil, nil, nil)
-        case .pendingUpdates:
-            return ("arrow.trianglehead.2.clockwise", nil, nil, nil)
-        }
-    }
-
-    var body: some View {
-        let tabs = controller.tabs
-        let tabItems = tabs.enumerated().map { index, tab in
-            let isActive = tab.id == controller.activeTabID
-            let nextIsActive = (index + 1 < tabs.count) && (tabs[index + 1].id == controller.activeTabID)
-            let isLast = index == tabs.count - 1
-            let icon = resolvedIcon(for: tab.activePane.selection, paneID: tab.activePane.id)
-            return WorkspaceTabStripItem(
-                id: tab.id,
-                title: tab.displayTitle(using: store),
-                systemImage: icon.systemImage,
-                emojiIcon: icon.emoji,
-                iconImage: icon.image,
-                iconCacheKey: icon.cacheKey,
-                isActive: isActive,
-                showsTrailingSeparator: !isActive && !nextIsActive && !isLast
-            )
-        }
-
-        VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                WorkspaceTabStripView(
-                    items: tabItems,
-                    onSelectTab: { controller.selectTab(id: $0) },
-                    onCloseTab: { _ = controller.closeTab(id: $0) },
-                    onCloseOtherTabs: { controller.closeOtherTabs(keeping: $0) },
-                    onOpenTabInNewWindow: onOpenInNewWindow.map { handler in
-                        { tabID in
-                            guard let tab = controller.tabs.first(where: { $0.id == tabID }) else { return }
-                            let pane = tab.activePane
-                            handler(pane.selection, false, pane.webTitle)
-                        }
-                    }
-                )
-                .padding(.leading, 6)
-                .padding(.vertical, 2)
-
-                Divider()
-                    .frame(height: 16)
-                    .padding(.horizontal, 4)
-
-                Button {
-                    controller.createTab(opening: store.defaultSelection)
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(.plain)
-                .padding(.trailing, 6)
-                .help("New Tab (⌘T)")
-                .accessibilityLabel("New Tab")
-                .accessibilityIdentifier("workspace-new-tab-button")
-            }
-            Divider()
-        }
-    }
-}
-
 private struct MacWorkspaceDetailObserver<Content: View>: View {
     @ObservedObject var controller: WorkspaceLayoutController
     let content: (WorkspaceLayoutController) -> Content

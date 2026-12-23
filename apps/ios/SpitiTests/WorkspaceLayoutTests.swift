@@ -635,4 +635,93 @@ final class WorkspaceLayoutTests: XCTestCase {
         syncController.reconcileDeletedNotes(against: store)
         XCTAssertFalse(syncController.canReopenClosedTab)
     }
+
+    func testMountedTabsMRUOrderBoundsEvictionAndCrossTabUpdates() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let layoutStore = WorkspaceLayoutStore(rootDirectory: dir)
+        let controller = WorkspaceLayoutController(
+            layoutStore: layoutStore,
+            initialSelection: .note(path: "notes/0.md")
+        )
+        let firstTabID = controller.activeTabID
+        let firstPaneID = controller.activePaneID
+        XCTAssertEqual(controller.mountedTabIDs, [firstTabID])
+        XCTAssertEqual(controller.mountedLeafPaneIDs, [firstPaneID])
+
+        // Create more tabs than maxMountedTabs (8); mountedTabIDs stays bounded and preserves `tabs` order.
+        var createdTabIDs: [UUID] = [firstTabID]
+        for i in 1...10 {
+            let id = controller.createTab(opening: .note(path: "notes/\(i).md"))
+            createdTabIDs.append(id)
+        }
+        XCTAssertEqual(controller.tabs.count, 11)
+        XCTAssertEqual(controller.mountedTabs.count, WorkspaceLayoutController.maxMountedTabs)
+        XCTAssertEqual(
+            controller.mountedTabIDs,
+            Array(createdTabIDs.suffix(WorkspaceLayoutController.maxMountedTabs)),
+            "Mounted tabs should keep the 8 most recently visited tabs in stable tab-strip order"
+        )
+        XCTAssertFalse(controller.mountedTabIDs.contains(firstTabID))
+
+        // Selecting an evicted tab remounts it in its original strip slot and evicts the oldest mounted tab.
+        controller.selectTab(id: firstTabID)
+        XCTAssertEqual(controller.mountedTabs.count, WorkspaceLayoutController.maxMountedTabs)
+        XCTAssertEqual(controller.mountedTabIDs.first, firstTabID)
+        XCTAssertFalse(controller.mountedTabIDs.contains(createdTabIDs[3]))
+
+        // Cross-tab pane update and navigation work on mounted inactive tabs without changing activeTabID.
+        let secondTabID = createdTabIDs[10]
+        let secondPaneID = try XCTUnwrap(controller.tabs.first(where: { $0.id == secondTabID })?.activePaneID)
+        controller.updatePane(id: secondPaneID, inTab: secondTabID) { pane in
+            pane.detailNavPath = [.file(path: "notes/pushed.md", autoFocus: false)]
+        }
+        XCTAssertEqual(
+            controller.pane(id: secondPaneID, inTab: secondTabID)?.detailNavPath,
+            [.file(path: "notes/pushed.md", autoFocus: false)]
+        )
+        XCTAssertEqual(controller.activeTabID, firstTabID)
+
+        controller.navigatePane(id: secondPaneID, to: .note(path: "notes/updated-inactive.md"))
+        XCTAssertEqual(
+            controller.pane(id: secondPaneID, inTab: secondTabID)?.selection,
+            .note(path: "notes/updated-inactive.md")
+        )
+        XCTAssertEqual(controller.activeTabID, firstTabID)
+
+        // Closing a mounted tab prunes it immediately.
+        XCTAssertTrue(controller.closeTab(id: secondTabID))
+        XCTAssertFalse(controller.mountedTabIDs.contains(secondTabID))
+        XCTAssertFalse(controller.mountedLeafPaneIDs.contains(secondPaneID))
+
+        // Closing the active tab when an evicted tab sits at index 0 must not spuriously remount index 0.
+        let t0 = createdTabIDs[0]
+        let t3 = createdTabIDs[3]
+        controller.selectTab(id: createdTabIDs[4])
+        controller.selectTab(id: createdTabIDs[5])
+        controller.selectTab(id: createdTabIDs[6])
+        controller.selectTab(id: createdTabIDs[7])
+        controller.selectTab(id: createdTabIDs[8])
+        controller.selectTab(id: createdTabIDs[9])
+        controller.selectTab(id: createdTabIDs[2])
+        controller.selectTab(id: t3)
+        XCTAssertFalse(controller.mountedTabIDs.contains(t0))
+        let bg = controller.createBackgroundTab(opening: .note(path: "notes/bg.md"))
+        XCTAssertTrue(controller.closeTab(id: t3))
+        XCTAssertEqual(controller.activeTabID, bg)
+        XCTAssertFalse(controller.mountedTabIDs.contains(t0), "Evicted tab 0 must not be spuriously remounted on active tab close")
+
+        // Switching layouts must mount only the restored layout's active tab, not an unvisited tab 0.
+        let altLayout = WorkspaceLayoutID(rawValue: "alt")
+        let altController = WorkspaceLayoutController(
+            layoutStore: layoutStore,
+            initialLayoutID: altLayout,
+            initialSelection: .note(path: "alt/0.md")
+        )
+        _ = altController.createTab(opening: .note(path: "alt/1.md"))
+        let altActive = altController.createTab(opening: .note(path: "alt/2.md"))
+        controller.switchLayout(to: altLayout)
+        XCTAssertEqual(controller.mountedTabIDs, [altActive])
+    }
 }

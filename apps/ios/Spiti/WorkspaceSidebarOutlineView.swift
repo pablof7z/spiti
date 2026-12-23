@@ -1235,21 +1235,23 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     UICollectionViewDropDelegate,
     UIGestureRecognizerDelegate {
 
-    private enum Section: Int, Hashable {
+    enum Section: Int, Hashable {
         case top
         case pinned
         case notes
     }
 
-    private enum RowID: Hashable {
+    enum RowID: Hashable {
         case pinned(String)
         case pinnedDropPlaceholder
         case note(String)
         case collapsedLeaves(parentKey: String, count: Int)
     }
 
-    private var expandedCollapsedLeafParents: Set<String> = []
-    private var recentlyOpenedAtByLowerPath: [String: Date] = [:]
+    var expandedCollapsedLeafParents: Set<String> = []
+    var activeRescuedNotePathsLower: Set<String> = []
+    var notesSectionSnapshotApplyCount: Int = 0
+    var recentlyOpenedAtByLowerPath: [String: Date] = [:]
     var collapseWindowForDirectory: ((String) -> FolderCollapseWindow)?
     var liveUpdatedAtForPath: ((String) -> Date?)?
 
@@ -1293,7 +1295,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var desiredExtraContentInsets: UIEdgeInsets = .zero
     private var hasSyncedInitialScrollOffset = false
     private let treeGuidesOverlay = SidebarTreeGuidesOverlayView()
-    private var dataSource: UICollectionViewDiffableDataSource<Section, RowID>!
+    var dataSource: UICollectionViewDiffableDataSource<Section, RowID>!
     private lazy var modifierTracker: ModifierFlagsTrackingGestureRecognizer = {
         let recognizer = ModifierFlagsTrackingGestureRecognizer(target: nil, action: nil)
         recognizer.delegate = self
@@ -1307,17 +1309,17 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         recognizer.delegate = self
         return recognizer
     }()
-    private var mode: WorkspaceSidebarMode = .fullSidebar
+    var mode: WorkspaceSidebarMode = .fullSidebar
     private var groupTitle: String = "Notes"
     private var showsTopSection: Bool { false }
-    private var isFlatForestMode: Bool {
+    var isFlatForestMode: Bool {
         activeHoistContext == nil && !projectionKind.isCustomScoped && mode != .pathMultiPicker
     }
     private var selectedFilterPathsLower: Set<String> = []
-    private var projectionKind: WorkspaceSidebarTree.SidebarProjectionKind = .vaultRoot(hoistRootPath: nil)
+    var projectionKind: WorkspaceSidebarTree.SidebarProjectionKind = .vaultRoot(hoistRootPath: nil)
     private var emptyRootsLayoutName: String? = nil
 
-    private var notesRootDestinationDirectory: String? {
+    var notesRootDestinationDirectory: String? {
         switch projectionKind {
         case .vaultRoot:
             return activeHoistContext?.childDirectory ?? ""
@@ -1328,7 +1330,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         }
     }
 
-    private var notesRootDestinationNodeID: String? {
+    var notesRootDestinationNodeID: String? {
         switch projectionKind {
         case .vaultRoot:
             return activeHoistContext?.rootNode.id
@@ -1361,16 +1363,16 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     var noteIconImage: ((String, String?) -> UIImage?)?
     var quickActionsForPath: ((String) -> [ResolvedPathQuickAction])?
     private var nodeByID: [String: WorkspaceSidebarNode] = [:]
-    private var nodeIDByLowerPath: [String: String] = [:]
+    var nodeIDByLowerPath: [String: String] = [:]
     private var parentIDByNodeID: [String: String] = [:]
     private var nodeIDByLowerChildDir: [String: String] = [:]
     private var depthByNodeID: [String: Int] = [:]
-    private var currentSelection: WorkspaceSidebarSelection?
+    var currentSelection: WorkspaceSidebarSelection?
     private var lastSelectedPinnedPath: String?
     private var multiSelectedNoteIDs: Set<String> = []
     private var selectionAnchorNoteID: String?
-    private var expandedNodeIDs: Set<String> = []
-    private var unseenPathsLower: Set<String> = []
+    var expandedNodeIDs: Set<String> = []
+    var unseenPathsLower: Set<String> = []
     private var unseenKindByNodeID: [String: SidebarUnseenKind] = [:]
     private var hasSubtreeUnseenNodeIDs: Set<String> = []
     var unseenKindByNodeIDForTesting: [String: SidebarUnseenKind] { unseenKindByNodeID }
@@ -1390,7 +1392,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             at: IndexPath(item: 0, section: sectionIndex)
         ) as? UICollectionViewListCell
     }
-    private var displayedTree: [WorkspaceSidebarNode] {
+    var displayedTree: [WorkspaceSidebarNode] {
         activeHoistContext?.children ?? currentTree
     }
     private var highlightedDropRowID: RowID?
@@ -1634,6 +1636,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         currentScrollToSelectionToken = scrollToSelectionToken
 
         guard modeChanged || groupTitleChanged || treeChanged || hoistChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || recentlyOpenedChanged || selectedFilterPathsChanged || scrollRequested || projectionKindChanged || emptyRootsChanged else { return }
+        let previousSelection = currentSelection
+        let previousRecentlyOpenedLower = self.recentlyOpenedAtByLowerPath
         let previousUnseenByNode = unseenKindByNodeID
         let previousUnseenLower = self.unseenPathsLower
         let previousSelectedFilterPathsLower = self.selectedFilterPathsLower
@@ -1710,7 +1714,14 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             collectionView.allowsMultipleSelection = (mode == .fullSidebar)
             collectionView.dragInteractionEnabled = (mode == .fullSidebar)
         }
-        let leafCollapseInputsChanged = (selectionChanged || unseenChanged || recentlyOpenedChanged)
+        let selectionAffectsCollapse = selectionChanged
+            && selectionAffectsLeafCollapse(previous: previousSelection, next: selection)
+        let recentlyOpenedAffectsCollapse = recentlyOpenedChanged
+            && recentlyOpenedChangeAffectsLeafCollapse(
+                previous: previousRecentlyOpenedLower,
+                next: nextRecentlyOpenedLower
+            )
+        let leafCollapseInputsChanged = (selectionAffectsCollapse || unseenChanged || recentlyOpenedAffectsCollapse)
             && (mode == .fullSidebar || mode == .compactDrawer)
         let displayedTreeChanged = treeChanged || hoistChanged
         if modeChanged || displayedTreeChanged || projectionKindChanged || emptyRootsChanged || pinnedChanged || expandedChanged || leafCollapseInputsChanged {
@@ -2145,7 +2156,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         }
     }
 
-    private func updateTreeGuidesOverlay() {
+    func updateTreeGuidesOverlay() {
         guard isViewLoaded, let dataSource else { return }
         treeGuidesOverlay.frame = collectionView.bounds
 
@@ -2948,69 +2959,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         }
     }
 
-    private func activeSelectedNotePathsLower() -> Set<String> {
-        var active: Set<String> = []
-        if case .note(let path) = currentSelection {
-            active.insert(path.lowercased())
-        }
-        return active
-    }
-
-    private func applyNotesSectionSnapshot() {
-        var notesSnapshot = NSDiffableDataSourceSectionSnapshot<RowID>()
-        let nodesToShow = displayedTree
-        if !nodesToShow.isEmpty {
-            let shouldCollapseLeaves = (mode == .fullSidebar || mode == .compactDrawer)
-            let activePaths = activeSelectedNotePathsLower()
-            func appendNodes(_ nodes: [WorkspaceSidebarNode], to parent: RowID?, parentKey: String, directory: String) {
-                let displayNodes: [WorkspaceSidebarNode]
-                let collapsedCount: Int
-                let allowLeafCollapse = shouldCollapseLeaves && !(projectionKind == .multiRoot && parent == nil)
-                if allowLeafCollapse {
-                    let window = collapseWindowForDirectory?(directory) ?? .default
-                    let partition = WorkspaceSidebarTree.partitionSiblingsForDisplay(
-                        nodes,
-                        isExpanded: expandedCollapsedLeafParents.contains(parentKey),
-                        collapseWindow: window,
-                        activeNotePaths: activePaths,
-                        recentlyOpenedAtByPath: recentlyOpenedAtByLowerPath,
-                        unseenPaths: unseenPathsLower,
-                        liveUpdatedAtForPath: liveUpdatedAtForPath
-                    )
-                    displayNodes = partition.visibleNodes
-                    collapsedCount = partition.collapsedCount
-                } else {
-                    displayNodes = nodes
-                    collapsedCount = 0
-                }
-
-                var ids = displayNodes.map { RowID.note($0.id) }
-                if collapsedCount > 0 {
-                    ids.append(.collapsedLeaves(parentKey: parentKey, count: collapsedCount))
-                }
-                notesSnapshot.append(ids, to: parent)
-                if !isFlatForestMode {
-                    for node in displayNodes {
-                        if let children = node.children, !children.isEmpty {
-                            let rowID = RowID.note(node.id)
-                            appendNodes(children, to: rowID, parentKey: node.id, directory: node.childDirectory)
-                            if expandedNodeIDs.contains(node.id) {
-                                notesSnapshot.expand([rowID])
-                            }
-                        }
-                    }
-                }
-            }
-            let rootKey = notesRootDestinationNodeID ?? "__root__"
-            let rootDirectory = notesRootDestinationDirectory ?? ""
-            appendNodes(nodesToShow, to: nil, parentKey: rootKey, directory: rootDirectory)
-        }
-        dataSource.apply(notesSnapshot, to: .notes, animatingDifferences: false)
-        updateEmptyRootsUnavailableConfiguration()
-        updateTreeGuidesOverlay()
-    }
-
-    private func updateEmptyRootsUnavailableConfiguration() {
+    func updateEmptyRootsUnavailableConfiguration() {
         if let layoutName = emptyRootsLayoutName, displayedTree.isEmpty, mode != .pathMultiPicker {
             var config = UIContentUnavailableConfiguration.empty()
             config.image = UIImage(systemName: "folder.badge.questionmark")

@@ -1656,30 +1656,22 @@ enum LauncherRanker {
         limit: Int,
         context: RankContext
     ) -> [LauncherItem] {
-        let sorted = entries.sorted { lhs, rhs in
-            let lKey = pathTarget(forStoragePath: lhs.path, pathCatalog: context.pathCatalog)
-            let rKey = pathTarget(forStoragePath: rhs.path, pathCatalog: context.pathCatalog)
-            if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
-            let lh = context.history[lKey]
-            let rh = context.history[rKey]
-            let lCount = lh?.useCount ?? 0
-            let rCount = rh?.useCount ?? 0
-            if lCount != rCount { return lCount > rCount }
-            let lOpened = lh?.lastUsedAt ?? .distantPast
-            let rOpened = rh?.lastUsedAt ?? .distantPast
-            if lOpened != rOpened { return lOpened > rOpened }
-            if !activeFolder.isEmpty {
-                let lActive = WorkspacePath.parentDirectory(of: lhs.path).lowercased() == activeFolder
-                let rActive = WorkspacePath.parentDirectory(of: rhs.path).lowercased() == activeFolder
-                if lActive != rActive { return lActive && !rActive }
-            }
-            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-            return lhs.path.localizedCaseInsensitiveCompare(rhs.path) == .orderedAscending
+        let checkActiveFolder = !activeFolder.isEmpty
+        let candidates = entries.map { entry -> (entry: WorkspaceEntrySummary, useCount: Int, lastUsedAt: Date, isInActiveFolder: Bool) in
+            let target = pathTarget(forStoragePath: entry.path, pathCatalog: context.pathCatalog)
+            let history = context.history[target]
+            let isInActiveFolder = checkActiveFolder && WorkspacePath.parentDirectory(of: entry.path).lowercased() == activeFolder
+            return (entry, history?.useCount ?? 0, history?.lastUsedAt ?? .distantPast, isInActiveFolder)
         }
-
-        return sorted.prefix(limit).map { entry in
-            makeNoteItem(for: entry, context: context)
+        let sorted = candidates.sorted { lhs, rhs in
+            if lhs.entry.isPinned != rhs.entry.isPinned { return lhs.entry.isPinned && !rhs.entry.isPinned }
+            if lhs.useCount != rhs.useCount { return lhs.useCount > rhs.useCount }
+            if lhs.lastUsedAt != rhs.lastUsedAt { return lhs.lastUsedAt > rhs.lastUsedAt }
+            if lhs.isInActiveFolder != rhs.isInActiveFolder { return lhs.isInActiveFolder && !rhs.isInActiveFolder }
+            if lhs.entry.updatedAt != rhs.entry.updatedAt { return lhs.entry.updatedAt > rhs.entry.updatedAt }
+            return lhs.entry.path.localizedCaseInsensitiveCompare(rhs.entry.path) == .orderedAscending
         }
+        return sorted.prefix(limit).map { makeNoteItem(for: $0.entry, context: context) }
     }
 
     // MARK: - Scoped Ranking (Drilled into a Path via Tab)

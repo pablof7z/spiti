@@ -284,23 +284,16 @@ struct ViewDetailView: View {
                     }
                 }
                 .onChange(of: retentionKey) { _, nextKey in
-                    let nextEval = cachedEvaluation(for: activeView)
-                    stickyRetention.sync(with: nextEval, key: nextKey, index: store.index)
+                    guard isActiveWorkspacePane else { return }
+                    stickyRetention.sync(with: cachedEvaluation(for: activeView), key: nextKey, index: store.index)
                 }
                 .onChange(of: store.revisionTick) { _, _ in
-                    let currentKey = ViewStickyRetention.ResetKey(
-                        viewID: path,
-                        filter: activeView.filter,
-                        viewAs: activeView.viewAs,
-                        searchQuery: inlineSearchQuery,
-                        kanbanConfig: activeView.viewAs == .kanban ? activeView.effectiveKanbanConfig : nil
-                    )
-                    let nextEval = cachedEvaluation(for: activeView)
-                    stickyRetention.sync(with: nextEval, key: currentKey, index: store.index)
+                    guard isActiveWorkspacePane else { return }
+                    let currentKey = ViewStickyRetention.ResetKey(viewID: path, filter: activeView.filter, viewAs: activeView.viewAs, searchQuery: inlineSearchQuery, kanbanConfig: activeView.viewAs == .kanban ? activeView.effectiveKanbanConfig : nil)
+                    stickyRetention.sync(with: cachedEvaluation(for: activeView), key: currentKey, index: store.index)
                 }
-                .onDisappear {
-                    stickyRetention.clear()
-                }
+                .onChange(of: isActiveWorkspacePane) { _, active in if !active { stickyRetention.clear() } }
+                .onDisappear { stickyRetention.clear() }
                 .alert("Rename View", isPresented: $isRenamingCalendar) {
                     TextField("Title", text: $calendarRenameTitle)
                     Button("Cancel", role: .cancel) {}
@@ -517,8 +510,7 @@ struct ViewDetailView: View {
             }
         )
         #if targetEnvironment(macCatalyst)
-        .searchable(text: $inlineSearchQuery, placement: .toolbar, prompt: "Search")
-        .searchToolbarBehavior(.minimize)
+        .modifier(MacActiveToolbarSearchModifier(isActive: isActiveWorkspacePane, text: $inlineSearchQuery, prompt: "Search", minimizeBehavior: true))
         #endif
         .toolbar {
             if isActiveWorkspacePane {

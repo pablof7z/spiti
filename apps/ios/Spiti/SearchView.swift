@@ -195,7 +195,7 @@ struct WorkspaceSearchView: View {
                 recentSearchesList
             }
         }
-        .navigationTitle("Search")
+        .navigationTitle(isActiveWorkspacePane ? "Search" : "")
         .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .large : .inline)
         .modifier(SearchTitleAndFieldModifier(
             query: $query,
@@ -350,21 +350,32 @@ struct WorkspaceSearchView: View {
             }
         }
         .onChange(of: store.revisionTick) { _, _ in
-            if hasActiveSearch {
+            if isActiveWorkspacePane && hasActiveSearch {
                 stickyRetention.sync(with: evaluation, key: retentionKey, index: store.index)
+            }
+        }
+        .onChange(of: isActiveWorkspacePane) { _, active in
+            if !active {
+                stickyRetention.clear()
+            } else {
+                absorbIncomingSelectedTags()
+                if pendingFocus {
+                    pendingFocus = false
+                    isSearchFieldPresented = true
+                }
             }
         }
         .onDisappear {
             stickyRetention.clear()
         }
         .onChange(of: selectedTags) { _, _ in
+            guard isActiveWorkspacePane else { return }
             absorbIncomingSelectedTags()
         }
         .onChange(of: pendingFocus) { _, shouldFocus in
-            if shouldFocus {
-                pendingFocus = false
-                isSearchFieldPresented = true
-            }
+            guard isActiveWorkspacePane, shouldFocus else { return }
+            pendingFocus = false
+            isSearchFieldPresented = true
         }
     }
 
@@ -677,18 +688,14 @@ struct ActiveFilterChip: View {
 private struct SearchTitleAndFieldModifier: ViewModifier {
     @Binding var query: String
     @Binding var isSearchFieldPresented: Bool
+    @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
 
     @ViewBuilder
     func body(content: Content) -> some View {
         #if targetEnvironment(macCatalyst)
         content
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(
-                text: $query,
-                isPresented: $isSearchFieldPresented,
-                placement: .toolbar,
-                prompt: "Notes, contacts, or #tags"
-            )
+            .modifier(MacActiveToolbarSearchModifier(isActive: isActiveWorkspacePane, text: $query, isPresented: $isSearchFieldPresented, prompt: "Notes, contacts, or #tags"))
         #else
         content
             .navigationBarTitleDisplayMode(.inline)

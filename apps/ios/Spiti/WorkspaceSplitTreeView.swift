@@ -258,10 +258,14 @@ private final class PaneFocusObserverUIView: UIView {
     var onTouchDown: () -> Void {
         didSet { recognizer?.onTouchDown = onTouchDown }
     }
+    var isObserverEnabled: Bool {
+        didSet { recognizer?.isEnabled = isObserverEnabled }
+    }
     private weak var attachedWindow: UIWindow?
     private var recognizer: PaneFocusTouchRecognizer?
 
-    init(onTouchDown: @escaping () -> Void) {
+    init(isEnabled: Bool = true, onTouchDown: @escaping () -> Void) {
+        self.isObserverEnabled = isEnabled
         self.onTouchDown = onTouchDown
         super.init(frame: .zero)
         isUserInteractionEnabled = false
@@ -286,6 +290,7 @@ private final class PaneFocusObserverUIView: UIView {
         super.didMoveToWindow()
         guard let window else { return }
         let gr = PaneFocusTouchRecognizer(targetView: self, onTouchDown: onTouchDown)
+        gr.isEnabled = isObserverEnabled
         window.addGestureRecognizer(gr)
         attachedWindow = window
         recognizer = gr
@@ -299,13 +304,15 @@ private final class PaneFocusObserverUIView: UIView {
 }
 
 private struct PaneFocusObserverView: UIViewRepresentable {
+    let isEnabled: Bool
     let onTouchDown: () -> Void
 
     func makeUIView(context: Context) -> PaneFocusObserverUIView {
-        PaneFocusObserverUIView(onTouchDown: onTouchDown)
+        PaneFocusObserverUIView(isEnabled: isEnabled, onTouchDown: onTouchDown)
     }
 
     func updateUIView(_ uiView: PaneFocusObserverUIView, context: Context) {
+        uiView.isObserverEnabled = isEnabled
         uiView.onTouchDown = onTouchDown
     }
 }
@@ -316,6 +323,7 @@ struct WorkspaceSplitTreeView<LeafContent: View>: View {
     let node: SplitNode
     let activePaneID: UUID
     let showsFocusIndicator: Bool
+    var isTabActive: Bool = true
     let onFocusPane: (UUID) -> Void
     let onUpdateRatio: (UUID, Double) -> Void
     var onSwapPanes: ((UUID, UUID) -> Void)? = nil
@@ -329,6 +337,7 @@ struct WorkspaceSplitTreeView<LeafContent: View>: View {
             node: node,
             activePaneID: activePaneID,
             showsFocusIndicator: showsFocusIndicator,
+            isTabActive: isTabActive,
             onFocusPane: onFocusPane,
             onUpdateRatio: onUpdateRatio,
             onSwapPanes: onSwapPanes,
@@ -343,6 +352,7 @@ private struct SplitNodeView<LeafContent: View>: View {
     let node: SplitNode
     let activePaneID: UUID
     let showsFocusIndicator: Bool
+    let isTabActive: Bool
     let onFocusPane: (UUID) -> Void
     let onUpdateRatio: (UUID, Double) -> Void
     let onSwapPanes: ((UUID, UUID) -> Void)?
@@ -397,7 +407,7 @@ private struct SplitNodeView<LeafContent: View>: View {
                     }
                 }
                 .background(
-                    PaneFocusObserverView {
+                    PaneFocusObserverView(isEnabled: isTabActive) {
                         onFocusPane(pane.id)
                     }
                 )
@@ -453,6 +463,7 @@ private struct SplitNodeView<LeafContent: View>: View {
                                 node: first,
                                 activePaneID: activePaneID,
                                 showsFocusIndicator: showsFocusIndicator,
+                                isTabActive: isTabActive,
                                 onFocusPane: onFocusPane,
                                 onUpdateRatio: onUpdateRatio,
                                 onSwapPanes: onSwapPanes,
@@ -467,6 +478,7 @@ private struct SplitNodeView<LeafContent: View>: View {
                                 node: second,
                                 activePaneID: activePaneID,
                                 showsFocusIndicator: showsFocusIndicator,
+                                isTabActive: isTabActive,
                                 onFocusPane: onFocusPane,
                                 onUpdateRatio: onUpdateRatio,
                                 onSwapPanes: onSwapPanes,
@@ -486,6 +498,7 @@ private struct SplitNodeView<LeafContent: View>: View {
                                 node: first,
                                 activePaneID: activePaneID,
                                 showsFocusIndicator: showsFocusIndicator,
+                                isTabActive: isTabActive,
                                 onFocusPane: onFocusPane,
                                 onUpdateRatio: onUpdateRatio,
                                 onSwapPanes: onSwapPanes,
@@ -500,6 +513,7 @@ private struct SplitNodeView<LeafContent: View>: View {
                                 node: second,
                                 activePaneID: activePaneID,
                                 showsFocusIndicator: showsFocusIndicator,
+                                isTabActive: isTabActive,
                                 onFocusPane: onFocusPane,
                                 onUpdateRatio: onUpdateRatio,
                                 onSwapPanes: onSwapPanes,

@@ -1895,7 +1895,7 @@ struct SegmentedNoteEditor: View {
                     session.path = newPath
                 }
                 .onChange(of: focusEditorTrigger) { _, _ in
-                    guard allowsEditing else { return }
+                    guard allowsEditing, isActiveWorkspacePane else { return }
                     session.commitQuickNoteIfNeeded()
                     session.pruneEmptyChecklistItems(keeping: nil)
                     if showsProperties
@@ -1964,9 +1964,9 @@ struct SegmentedNoteEditor: View {
             }
             lastInsertToken = pendingInsertToken
             lastFocusTitleTrigger = focusTitleTrigger
-            if autoFocus && allowsEditing {
+            if autoFocus && allowsEditing && isActiveWorkspacePane {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    guard allowsEditing else { return }
+                    guard allowsEditing, isActiveWorkspacePane else { return }
                     if showsProperties
                         || session.parsed.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         || session.parsed.blocks.isEmpty {
@@ -1991,15 +1991,11 @@ struct SegmentedNoteEditor: View {
         .onChange(of: isActiveWorkspacePane) { _, active in
             if active {
                 activeEditorTarget?.register(session: session)
-                if session.selectionRequiresCommandResponder {
-                    session.responderFocusToken &+= 1
-                }
+                if session.selectionRequiresCommandResponder { session.responderFocusToken &+= 1 }
             } else {
                 activeEditorTarget?.unregister(session: session)
-                if case .pluginBlockFocus = session.selection {
-                    session.setSelection(nil)
-                    onFocusChange(false)
-                }
+                activeField = nil; session.dismissEditing()
+                if case .pluginBlockFocus = session.selection { session.setSelection(nil); onFocusChange(false) }
             }
         }
         .onChange(of: path) { _, _ in
@@ -2160,7 +2156,7 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
                 presentedPopoverItemID = nil
             }
             #if targetEnvironment(macCatalyst)
-            .toolbarRole(showsTopBar ? .editor : .automatic)
+            .modifier(MacActiveEditorToolbarRoleModifier(showsEditorRole: showsTopBar))
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.width
             } action: { newWidth in

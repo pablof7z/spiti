@@ -1077,6 +1077,7 @@ private struct KanbanInlineCardComposer: View {
     let onSubmit: (_ title: String, _ description: String, _ openInSplit: Bool) -> Void
     let onCancel: () -> Void
 
+    @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
     @State private var title: String = ""
     @State private var description: String = ""
     @FocusState private var focusedField: Field?
@@ -1124,24 +1125,18 @@ private struct KanbanInlineCardComposer: View {
                 .buttonStyle(.borderless)
                 .controlSize(.small)
                 .foregroundStyle(.secondary)
-                .keyboardShortcut(.escape, modifiers: [])
+                .keyboardShortcut(isActiveWorkspacePane ? KeyboardShortcut(.escape, modifiers: []) : nil)
                 .accessibilityIdentifier("kanban-inline-composer-cancel")
 
                 Spacer(minLength: 4)
 
-                Button {
-                    submit(openInSplit: true)
-                } label: {
-                    if supportsSplitOpen {
-                        Label("Split", systemImage: "rectangle.split.2x1")
-                    } else {
-                        Label("Open", systemImage: "square.and.pencil")
-                    }
+                Button { submit(openInSplit: true) } label: {
+                    Label(supportsSplitOpen ? "Split" : "Open", systemImage: supportsSplitOpen ? "rectangle.split.2x1" : "square.and.pencil")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(!canSubmit)
-                .keyboardShortcut(.return, modifiers: .command)
+                .keyboardShortcut(isActiveWorkspacePane ? KeyboardShortcut(.return, modifiers: .command) : nil)
                 .help(supportsSplitOpen ? "Save and open in split pane on right (⌘↩)" : "Save and open in editor (⌘↩)")
                 .accessibilityIdentifier("kanban-inline-composer-split")
 
