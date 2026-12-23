@@ -300,7 +300,7 @@ final class SegmentedEditorSession {
     var selectionRequiresCommandResponder: Bool {
         guard !pluginClaimedFocus else { return false }
         switch selection {
-        case .atomicBlock, .gapCursor, .linkListRows:
+        case .atomicBlock, .gapCursor, .linkListRows, .pluginBlockFocus:
             return true
         default:
             return false
@@ -2424,18 +2424,49 @@ final class SegmentedEditorSession {
             )
             focusProseBlock(prev.id, at: prev.length)
         } else if !parsed.blocks.isEmpty {
-            // Land on an ephemeral GapCursor instead of arming an adjacent atomic block or persisting blank prose.
             let insertIdx = min(blockIndex, parsed.blocks.count)
-            let anchor = SegmentedEditorNavigation.gapAnchor(forBoundaryIndex: insertIdx, in: parsed.blocks)
-            afterSelection = .gapCursor(anchor)
-            persist(
-                scope: .document,
-                undoActionName: actionName,
-                isStructural: true,
-                selectionBefore: beforeSelection,
-                selectionAfter: afterSelection
-            )
-            selectGapCursor(anchor)
+            if isGapBoundary(at: insertIdx) {
+                // Land on an ephemeral GapCursor instead of arming an adjacent atomic block or persisting blank prose.
+                let anchor = SegmentedEditorNavigation.gapAnchor(forBoundaryIndex: insertIdx, in: parsed.blocks)
+                afterSelection = .gapCursor(anchor)
+                persist(
+                    scope: .document,
+                    undoActionName: actionName,
+                    isStructural: true,
+                    selectionBefore: beforeSelection,
+                    selectionAfter: afterSelection
+                )
+                selectGapCursor(anchor)
+            } else {
+                let targetIdx = min(insertIdx, parsed.blocks.count - 1)
+                let targetBlock = parsed.blocks[targetIdx]
+                if SegmentedEditorNavigation.isInsideGridGroup(
+                    boundaryIndex: insertIdx,
+                    in: parsed.blocks,
+                    gridGroups: displayLayout.gridGroups
+                ), targetBlock.isAtomicBlock {
+                    afterSelection = .selectedBlock(blockIndex: targetIdx)
+                    persist(
+                        scope: .document,
+                        undoActionName: actionName,
+                        isStructural: true,
+                        selectionBefore: beforeSelection,
+                        selectionAfter: afterSelection
+                    )
+                    selectAtomicBlock(targetBlock.id)
+                } else {
+                    setSelection(nil, pruneEmptyProse: false)
+                    afterSelection = .none
+                    persist(
+                        scope: .document,
+                        undoActionName: actionName,
+                        isStructural: true,
+                        selectionBefore: beforeSelection,
+                        selectionAfter: afterSelection
+                    )
+                    responderFocusToken &+= 1
+                }
+            }
         } else {
             setSelection(nil, pruneEmptyProse: false)
             afterSelection = .none

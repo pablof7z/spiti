@@ -185,7 +185,8 @@ final class MacLightboxPresenter {
         }
     }
 
-    func clear() {
+    func clear(ifID id: UUID?) {
+        guard let id, activeContent?.id == id else { return }
         activeContent = nil
     }
 }
@@ -197,6 +198,7 @@ struct PhotoLightboxView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var currentIndex: Int
+    @State private var scrolledIndex: Int?
     @State private var dragOffset: CGFloat = 0
     @State private var isCurrentPageZoomed = false
 
@@ -207,6 +209,7 @@ struct PhotoLightboxView: View {
             ? 0
             : max(0, min(session.initialIndex, session.items.count - 1))
         _currentIndex = State(initialValue: clamped)
+        _scrolledIndex = State(initialValue: clamped)
     }
 
     private var currentItem: PhotoLightboxItem? {
@@ -244,13 +247,18 @@ struct PhotoLightboxView: View {
                 if session.items.isEmpty {
                     unavailableView
                 } else if hasMultipleItems {
-                    TabView(selection: $currentIndex) {
-                        ForEach(Array(session.items.enumerated()), id: \.element.id) { index, item in
-                            pageView(for: item, index: index, viewportHeight: geometry.size.height)
-                                .tag(index)
+                    ScrollView(.horizontal) {
+                        LazyHStack(spacing: 0) {
+                            ForEach(Array(session.items.enumerated()), id: \.offset) { index, item in
+                                pageView(for: item, index: index, viewportHeight: geometry.size.height)
+                                    .containerRelativeFrame([.horizontal, .vertical])
+                            }
                         }
+                        .scrollTargetLayout()
                     }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
+                    .scrollIndicators(.hidden)
+                    .scrollTargetBehavior(.paging)
+                    .scrollPosition(id: $scrolledIndex)
                     .scrollDisabled(isCurrentPageZoomed)
                     .ignoresSafeArea()
                     .offset(y: dragOffset)
@@ -312,6 +320,11 @@ struct PhotoLightboxView: View {
                     .buttonStyle(.glass)
                     .padding(.horizontal, 16)
                 }
+            }
+        }
+        .onChange(of: scrolledIndex) { _, newValue in
+            if let newValue, session.items.indices.contains(newValue), newValue != currentIndex {
+                currentIndex = newValue
             }
         }
         .onChange(of: currentIndex) { _, _ in
@@ -376,6 +389,7 @@ struct PhotoLightboxView: View {
             ZoomablePhoto(
                 image: image,
                 title: item.alt,
+                isActivePage: index == currentIndex,
                 onDrag: { dragOffset = $0 },
                 onDragEnd: { shouldClose in
                     if shouldClose {
@@ -413,8 +427,9 @@ struct PhotoLightboxView: View {
     private func step(by delta: Int) {
         let target = max(0, min(session.items.count - 1, currentIndex + delta))
         guard target != currentIndex else { return }
+        currentIndex = target
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-            currentIndex = target
+            scrolledIndex = target
         }
     }
 }
@@ -422,6 +437,7 @@ struct PhotoLightboxView: View {
 private struct ZoomablePhoto: UIViewRepresentable {
     let image: UIImage
     let title: String
+    let isActivePage: Bool
     let onDrag: (CGFloat) -> Void
     let onDragEnd: (Bool) -> Void
     let onZoomStateChanged: (Bool) -> Void
@@ -435,6 +451,7 @@ private struct ZoomablePhoto: UIViewRepresentable {
         view.onDrag = onDrag
         view.onDragEnd = onDragEnd
         view.onZoomStateChanged = onZoomStateChanged
+        view.setActivePage(isActivePage)
     }
 }
 
@@ -442,6 +459,7 @@ private final class PhotoScrollView: UIScrollView, UIScrollViewDelegate, UIGestu
     private let photo = UIImageView()
     private var fittedBounds: CGSize = .zero
     private var lastReportedZoomed: Bool?
+    private var wasActivePage = true
     var onDrag: ((CGFloat) -> Void)?
     var onDragEnd: ((Bool) -> Void)?
     var onZoomStateChanged: ((Bool) -> Void)?
@@ -483,6 +501,18 @@ private final class PhotoScrollView: UIScrollView, UIScrollViewDelegate, UIGestu
         photo.image = image
         fittedBounds = .zero
         setNeedsLayout()
+    }
+
+    func setActivePage(_ isActive: Bool) {
+        if wasActivePage && !isActive {
+            setZoomScale(minimumZoomScale, animated: false)
+            centerPhoto()
+            if contentSize.width > 0 && contentSize.height > 0 {
+                contentOffset = CGPoint(x: -contentInset.left, y: -contentInset.top)
+            }
+            lastReportedZoomed = false
+        }
+        wasActivePage = isActive
     }
 
     override func layoutSubviews() {

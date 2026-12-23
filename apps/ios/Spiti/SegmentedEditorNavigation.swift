@@ -247,7 +247,7 @@ enum SegmentedEditorNavigation {
         }
     }
 
-    private static func isInsideGridGroup(
+    static func isInsideGridGroup(
         boundaryIndex: Int,
         in blocks: [SegmentedBlock],
         gridGroups: [GridNavigationGroup]

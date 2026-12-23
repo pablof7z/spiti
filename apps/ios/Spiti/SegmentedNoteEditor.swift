@@ -709,12 +709,12 @@ struct SegmentedNoteEditor: View {
             )
             let galleryColumnCount = availableContentWidth < 560 ? 2 : 3
             let displayLayout = session.displayLayout
-            let lastGalleryEndIndex: Int? = {
-                if case .imageGallery(_, let entries) = displayLayout.items.last {
+            let galleryEndIndices: Set<Int> = Set(displayLayout.items.compactMap { item in
+                if case .imageGallery(_, let entries) = item {
                     return entries.last.map { $0.blockIndex + 1 }
                 }
                 return nil
-            }()
+            })
             ScrollViewReader { proxy in
                 ScrollView {
                     HStack(alignment: .top, spacing: showsMarginRail ? EditorMarginLayout.defaultRailSpacing : 0) {
@@ -837,7 +837,8 @@ struct SegmentedNoteEditor: View {
                                 imageGalleryView(galleryID: galleryID, entries: entries)
 
                             case .block(let blockIndex, let block):
-                            if imageDropInsertionIndex == blockIndex {
+                            if imageDropInsertionIndex == blockIndex,
+                               !galleryEndIndices.contains(blockIndex) {
                                 imageDropIndicator
                             }
                             if allowsEditing, session.isGapBoundary(at: blockIndex) {
@@ -1701,7 +1702,7 @@ struct SegmentedNoteEditor: View {
                         }
 
                         if imageDropInsertionIndex == session.parsed.blocks.count,
-                           lastGalleryEndIndex != session.parsed.blocks.count {
+                           !galleryEndIndices.contains(session.parsed.blocks.count) {
                             imageDropIndicator
                         }
 

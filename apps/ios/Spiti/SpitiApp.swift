@@ -1189,22 +1189,45 @@ private struct WorkspaceWindowHost: View {
 }
 
 #if targetEnvironment(macCatalyst)
+private struct MacPhotoLightboxContainer: View {
+    let session: PhotoLightboxSession
+    let weakStore: WeakObjectBox<WorkspaceStore>
+    @State private var assetRevision = 0
+
+    var body: some View {
+        let _ = assetRevision
+        if let store = weakStore.value {
+            PhotoLightboxView(
+                session: session,
+                imageLoader: { [weak store] assetPath in
+                    store?.image(for: assetPath)
+                }
+            )
+            .onReceive(store.$assetRevisionTick) { tick in
+                if assetRevision != tick {
+                    assetRevision = tick
+                }
+            }
+        } else {
+            PhotoLightboxView(
+                session: session,
+                imageLoader: { _ in nil }
+            )
+        }
+    }
+}
+
 private struct MacLightboxWindowHost: View {
     @Environment(\.dismiss) private var dismiss
     private let presenter = MacLightboxPresenter.shared
+    @State private var lastPresentedID: UUID?
 
     var body: some View {
         Group {
             switch presenter.activeContent {
             case .photos(let id, let session, let weakStore):
-                let _ = weakStore.value?.assetRevisionTick
-                PhotoLightboxView(
-                    session: session,
-                    imageLoader: { [weak store = weakStore.value] assetPath in
-                        store?.image(for: assetPath)
-                    }
-                )
-                .id(id)
+                MacPhotoLightboxContainer(session: session, weakStore: weakStore)
+                    .id(id)
             case .mermaid(let id, let code, let allowsEditing, let onRequestEdit):
                 LightboxContentView(
                     content: .mermaid(code: code, allowsEditing: allowsEditing, onRequestEdit: onRequestEdit),
@@ -1225,13 +1248,23 @@ private struct MacLightboxWindowHost: View {
             }
             .frame(width: 0, height: 0)
         )
+        .onAppear {
+            if let id = presenter.activeContent?.id {
+                lastPresentedID = id
+            }
+        }
+        .onChange(of: presenter.activeContent?.id) { _, newID in
+            if let newID {
+                lastPresentedID = newID
+            }
+        }
         .task {
             if presenter.activeContent == nil {
                 dismiss()
             }
         }
         .onDisappear {
-            presenter.clear()
+            presenter.clear(ifID: lastPresentedID)
         }
     }
 

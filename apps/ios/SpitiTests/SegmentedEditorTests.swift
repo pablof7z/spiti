@@ -4463,5 +4463,57 @@ final class SegmentedEditorTests: XCTestCase {
         session.setSelection(.pluginBlockFocus(blockID: pluginID))
         XCTAssertFalse(session.handleResponderMove(direction: .left, extendingSelection: false))
         XCTAssertFalse(session.handleResponderMove(direction: .right, extendingSelection: false))
+
+        // Unclaimed pluginBlockFocus keeps command responder active until the plugin claims focus.
+        session.focusPluginBlock(blockID: pluginID, edge: .start)
+        XCTAssertTrue(session.selectionRequiresCommandResponder)
+        session.claimPluginBlockFocus(blockID: pluginID)
+        XCTAssertFalse(session.selectionRequiresCommandResponder)
+    }
+
+    @MainActor
+    func testDeletingInteriorGalleryImageKeepsAtomicSelectionAndRoundTripsUndoRedo() {
+        let session = SegmentedEditorSession()
+        session.allowsEditing = true
+        session.persistDebounceNanoseconds = 0
+        var savedBody = """
+            ![First](one.png)
+
+            ![Second](two.jpg)
+
+            ![Third](three.webp)
+            """
+        session.onEdit = { _, updated in
+            savedBody = updated
+            return true
+        }
+        session.loadFromBody(savedBody, preserveBlockIDs: false)
+        session.setGalleryColumnCount(3)
+
+        let imgs = session.parsed.blocks.compactMap { block -> UUID? in
+            if case .attachment(let id, _, _) = block { return id }
+            return nil
+        }
+        XCTAssertEqual(imgs.count, 3)
+
+        session.selectAtomicBlock(imgs[1])
+        XCTAssertTrue(session.deleteAtomicBlock(blockID: imgs[1]))
+        XCTAssertEqual(session.selection, .atomicBlock(blockID: imgs[2]))
+
+        session.undoManager.undo()
+        XCTAssertEqual(session.parsed.blocks.count, 3)
+        guard case .attachment(let undoneID, _, let undoneTarget) = session.parsed.blocks[1] else {
+            return XCTFail("Expected restored interior image attachment")
+        }
+        XCTAssertEqual(undoneTarget, "two.jpg")
+        XCTAssertEqual(session.selection, .atomicBlock(blockID: undoneID))
+
+        session.undoManager.redo()
+        XCTAssertEqual(session.parsed.blocks.count, 2)
+        guard case .attachment(let redoneID, _, let redoneTarget) = session.parsed.blocks[1] else {
+            return XCTFail("Expected adjacent gallery image attachment after redo")
+        }
+        XCTAssertEqual(redoneTarget, "three.webp")
+        XCTAssertEqual(session.selection, .atomicBlock(blockID: redoneID))
     }
 }
