@@ -343,6 +343,7 @@ struct WorkspaceRootView: View {
     var tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
     var onDeepLinkNoteMissing: (() -> Void)? = nil
+    var onOpenOwnedURI: ((URL) -> Void)? = nil
     var showsSidebar: Bool = true
     var initialDetachedTarget: DetachedWindowTarget? = nil
     var onDetachedTitleChange: ((String) -> Void)? = nil
@@ -648,7 +649,7 @@ struct WorkspaceRootView: View {
                 resolveCatalogInfo(for: target)
             }
             commandBridge.pluginDescriptorsHandler = {
-                buildActivePluginCommandDescriptors()
+                store.pluginHost.pluginExecutableCommandDescriptors()
             }
             let sceneOpenPath: (String, PluginOpenDisposition?) -> Void = { logicalPath, disposition in
                 openPluginLogicalPath(logicalPath, disposition: disposition)

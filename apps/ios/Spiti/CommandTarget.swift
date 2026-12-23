@@ -212,11 +212,7 @@ enum CommandTarget: Codable, Hashable, Sendable {
     case pipeline(id: UUID)
 
     static func globalCommand(_ id: String) -> CommandTarget {
-        let normalized = CommandID.normalize(id)
-        if let pipelineID = CommandPipeline.id(forCommandID: normalized) {
-            return .pipeline(id: pipelineID)
-        }
-        return .command(id: normalized)
+        .command(id: CommandID.normalize(id))
     }
 
     /// Canonical factory that collapses empty `boundArguments` to `.command(id:)` so
@@ -233,11 +229,6 @@ enum CommandTarget: Codable, Hashable, Sendable {
             return .command(id: normalizedID)
         }
         return .parameterizedCommand(id: normalizedID, boundArguments: cleaned)
-    }
-
-    static func command(id: String, boundStringArguments: [String: String]) -> CommandTarget {
-        let values = boundStringArguments.mapValues { CommandValue.string($0) }
-        return command(id: id, boundArguments: values)
     }
 
     /// Collapses `.parameterizedCommand(id, bound)` into `(.command(id), mergedArgs)` once at dispatch entry,

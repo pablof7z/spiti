@@ -41,7 +41,10 @@ extension KeymapStore {
     func savePipeline(_ pipeline: CommandPipeline) {
         guard !pipeline.title.isEmpty, !pipeline.steps.isEmpty else { return }
         if let index = pipelines.firstIndex(where: { $0.id == pipeline.id }) {
-            pipelines[index] = pipeline
+            pipelines[index] = CommandPipeline(
+                id: pipeline.id, title: pipeline.title, steps: pipeline.steps,
+                commandID: pipelines[index].commandID
+            )
         } else {
             pipelines.insert(pipeline, at: 0)
         }

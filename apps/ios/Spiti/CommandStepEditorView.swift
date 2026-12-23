@@ -53,6 +53,7 @@ struct CommandStepEditorView: View {
                 }
             }
             .pickerStyle(.menu)
+            .accessibilityIdentifier("pipeline-command-picker")
 
             if let cmd = selectedCommand, !cmd.outputFields.isEmpty {
                 HStack(spacing: 6) {
@@ -139,6 +140,7 @@ struct CommandStepEditorView: View {
             Text(sourceLabel(current))
                 .font(.caption.weight(.medium))
         }
+        .accessibilityIdentifier("pipeline-source-\(param.id)")
     }
 
     private func sourceLabel(_ arg: CommandStepArgument?) -> String {

@@ -275,11 +275,11 @@ struct LauncherPipelineComposition: Equatable, Sendable {
 
     func makeSavedPipeline(title: String? = nil) -> CommandPipeline {
         let defaultTitle = steps.map(\.title).joined(separator: " → ")
+        let resolvedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let savedTitle = resolvedTitle.flatMap { $0.isEmpty ? nil : $0 } ?? defaultTitle
         return CommandPipeline(
             id: savedPipelineID ?? UUID(),
-            title: (title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-                ? title!
-                : defaultTitle,
+            title: savedTitle,
             steps: toPipelineSteps()
         )
     }

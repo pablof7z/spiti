@@ -196,11 +196,11 @@ struct AppCommandDescriptor: Codable, Equatable, Sendable {
 @MainActor
 protocol CommandTargetCatalog: AnyObject {
     func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo
-    func activePluginCommandDescriptors() -> [AppCommandDescriptor]
+    func activePluginCommandDescriptors() -> [ExecutableCommandDescriptor]
 }
 
 extension CommandTargetCatalog {
-    func activePluginCommandDescriptors() -> [AppCommandDescriptor] { [] }
+    func activePluginCommandDescriptors() -> [ExecutableCommandDescriptor] { [] }
 }
 
 @MainActor
@@ -250,7 +250,8 @@ final class WorkspaceCommandRouter: ObservableObject {
     private let sceneRegistry = SceneRegistry<SceneEntry>(tracker: .shared)
     private var windowOpener: AppWindowOpener?
     private var appCommands: [String: AppCommandRegistration] = [:]
-    private var dispatcherWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    private var dispatcherWaiters: [UUID: (sceneID: String?, continuation: CheckedContinuation<Bool, Never>)] = [:]
+    var openOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult)?
     private var activeSceneObserverID: Int?
 
     @Published private(set) var menuCapabilities = CommandMenuCapabilities()
@@ -360,22 +361,27 @@ final class WorkspaceCommandRouter: ObservableObject {
         return true
     }
 
-    func waitForActiveDispatcher(timeout: Duration = .seconds(5)) async -> Bool {
-        if hasActiveDispatcher { return true }
+    private func dispatcherReady(in sceneID: String?) -> Bool {
+        if let sceneID { return sceneRegistry.entry(for: sceneID)?.dispatcher != nil }
+        return hasActiveDispatcher
+    }
+
+    func waitForActiveDispatcher(sceneID: String? = nil, timeout: Duration = .seconds(5)) async -> Bool {
+        if dispatcherReady(in: sceneID) { return true }
         let token = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                if self.hasActiveDispatcher {
+                if self.dispatcherReady(in: sceneID) {
                     continuation.resume(returning: true)
                     return
                 }
-                self.dispatcherWaiters[token] = continuation
+                self.dispatcherWaiters[token] = (sceneID, continuation)
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(for: timeout)
                     guard let self, let pending = self.dispatcherWaiters.removeValue(forKey: token) else {
                         return
                     }
-                    pending.resume(returning: self.hasActiveDispatcher)
+                    pending.continuation.resume(returning: self.dispatcherReady(in: pending.sceneID))
                 }
             }
         } onCancel: {
@@ -383,17 +389,16 @@ final class WorkspaceCommandRouter: ObservableObject {
                 guard let self, let pending = self.dispatcherWaiters.removeValue(forKey: token) else {
                     return
                 }
-                pending.resume(returning: false)
+                pending.continuation.resume(returning: false)
             }
         }
     }
 
     private func notifyDispatcherWaiters() {
-        guard hasActiveDispatcher, !dispatcherWaiters.isEmpty else { return }
-        let waiters = dispatcherWaiters
-        dispatcherWaiters.removeAll()
-        for (_, continuation) in waiters {
-            continuation.resume(returning: true)
+        let ready = dispatcherWaiters.filter { dispatcherReady(in: $0.value.sceneID) }
+        for (token, waiter) in ready {
+            dispatcherWaiters.removeValue(forKey: token)
+            waiter.continuation.resume(returning: true)
         }
     }
 
@@ -455,7 +460,11 @@ final class WorkspaceCommandRouter: ObservableObject {
         input: CommandInvocationInput = .interactive(),
         sceneID: String? = nil
     ) async -> CommandDispatchResult {
-        let (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)
+        var (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)
+        if case .command(let id) = normalizedTarget,
+           let pipeline = KeymapStore.shared.pipelines.first(where: { $0.commandID == id }) {
+            normalizedTarget = .pipeline(id: pipeline.id)
+        }
         var effectiveInput = input
         effectiveInput.arguments = mergedArgs
 
@@ -473,7 +482,7 @@ final class WorkspaceCommandRouter: ObservableObject {
         // App-scoped commands registered in `appCommands` run via their single owner even with zero windows open.
         if case .command(let id) = normalizedTarget,
            let registration = appCommands[CommandID.normalize(id)] {
-            if effectiveInput.mode == .interactive {
+            if effectiveInput.mode == .interactive, effectiveInput.pipelineExecution == nil {
                 activeSceneEntry?.dispatcher?.dismissLauncherIfOpen()
             }
             if !registration.isAvailable() {
@@ -522,6 +531,16 @@ final class WorkspaceCommandRouter: ObservableObject {
             + (app + window).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
+    func commandParameters(id: String, pluginHost: SpitiPluginHost?) -> [PluginCommandParameter] {
+        let id = CommandID.normalize(id)
+        if let pipeline = KeymapStore.shared.pipelines.first(where: { $0.commandID == id }) {
+            return pipeline.promptParameters
+        }
+        let descriptor = BuiltInExecutableCommands.descriptor(for: id)
+            ?? pluginHost?.pluginExecutableCommandDescriptors().first { $0.id == id }
+        return descriptor?.parameters ?? []
+    }
+
     /// Returns live command descriptors for all Mac app commands (app commands, built-in parameterized
     /// commands, window built-ins, and active Swift UI plugins).
     func listCommandDescriptors() -> [AppCommandDescriptor] {
@@ -565,18 +584,19 @@ final class WorkspaceCommandRouter: ObservableObject {
             }
         }
 
-        // 4. Active Swift UI plugin commands
-        if let pluginDescs = activeSceneEntry?.catalog?.activePluginCommandDescriptors() {
-            for desc in pluginDescs where byID[desc.id] == nil {
-                byID[desc.id] = desc
-            }
+        let plugins = activeSceneEntry?.catalog?.activePluginCommandDescriptors() ?? []
+        for descriptor in plugins where descriptor.source == "mac_app" && byID[descriptor.id] == nil {
+            byID[descriptor.id] = descriptor.appCommandDescriptor(available: true)
         }
 
         for pipeline in KeymapStore.shared.pipelines {
-            let inputSchema = Dictionary(uniqueKeysWithValues: pipeline.askSlots().map { slot in
-                let key = CommandPipelineRunner.runtimeInputKey(stepIndex: slot.stepIndex, parameterID: slot.parameterID)
-                return (key, CommandValue.string("value"))
+            let inputSchema = Dictionary(uniqueKeysWithValues: pipeline.promptParameters.map {
+                ($0.id, CommandValue.string("value"))
             })
+            let lastID = pipeline.steps.last?.commandID
+            let producesOutput = lastID.flatMap { byID[$0]?.producesOutput }
+                ?? plugins.first(where: { $0.id == lastID })?.producesOutput
+                ?? false
             byID[pipeline.commandID] = AppCommandDescriptor(
                 id: pipeline.commandID,
                 title: pipeline.title,
@@ -584,7 +604,7 @@ final class WorkspaceCommandRouter: ObservableObject {
                 scope: "window",
                 executionMode: "ui",
                 inputSchema: inputSchema,
-                producesOutput: pipeline.steps.last.flatMap { byID[$0.commandID] }?.producesOutput ?? false,
+                producesOutput: producesOutput,
                 available: hasWindow,
                 unavailableReason: hasWindow ? nil : noWindowReason,
                 source: "mac_app"

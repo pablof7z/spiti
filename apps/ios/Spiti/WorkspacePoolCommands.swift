@@ -6,6 +6,13 @@ extension WorkspacePool {
     /// Registers app-scoped commands owned by `WorkspacePool` (`app.add-device`) into
     /// `WorkspaceCommandRouter` so CLI, hooks, and UI share one authoritative handler.
     func registerPoolAppCommands() {
+        WorkspaceCommandRouter.shared.openOwnedURI = { [weak self] route, disposition, activate in
+            guard let self else { return .unavailable(reason: "Workspace unavailable") }
+            let response = await self.openOwnedURI(route, disposition: disposition, activate: activate)
+            if response.ok { return .executed(response.result) }
+            let reason = response.error ?? "Could not open the workspace link"
+            return response.unavailable ? .unavailable(reason: reason) : .failed(reason: reason)
+        }
         WorkspaceCommandRouter.shared.registerAppCommand(
             AppCommandRegistration(
                 id: CommandID.addDevice,
@@ -76,6 +83,37 @@ extension WorkspacePool {
         }
     }
 
+    func openOwnedURI(
+        _ route: WorkspaceOwnedURI, disposition: OpenDisposition?, activate: Bool
+    ) async -> MacAppCommandResponse {
+        switch route {
+        case .folder(let folderLink):
+            return await handleOpenFolderCommand(MacAppOpenFolderCommand(
+                folder: folderLink.folderPath,
+                path: folderLink.relativePath,
+                createIfMissing: folderLink.createIfMissing,
+                disposition: disposition ?? folderLink.disposition,
+                activate: activate
+            ))
+        case .note(let noteLink):
+            return await routeNoteDeepLink(
+                noteLink.withDisposition(disposition ?? noteLink.disposition),
+                activate: activate
+            )
+        case .invitation(let url):
+            switch await ensurePrimaryWindow(activate: activate) {
+            case .ready(let id):
+                pendingIncomingURL = PendingIncomingURL(windowID: id, url: url, activate: activate)
+                if activate {
+                    MacAppCommandServer.activateApplication()
+                }
+                return .success
+            case .failed(let reason):
+                return .failure(reason)
+            }
+        }
+    }
+
     func handleOpenURICommand(_ command: MacAppOpenURICommand) async -> MacAppCommandResponse {
         guard let parsed = OpenableWorkspaceAddress.parse(command.uri) else {
             return .failure("Invalid URI: \(command.uri)")
@@ -88,38 +126,8 @@ extension WorkspacePool {
             url = externalURL
         }
 
-        if let folderLink = SpitiFolderDeepLink(url: url) {
-            return await handleOpenFolderCommand(MacAppOpenFolderCommand(
-                folder: folderLink.folderPath,
-                path: folderLink.relativePath,
-                createIfMissing: folderLink.createIfMissing,
-                disposition: command.disposition ?? folderLink.disposition,
-                activate: command.activate
-            ))
-        }
-
-        if let noteLink = SpitiNoteDeepLink(url: url) {
-            let merged = noteLink.withDisposition(command.disposition ?? noteLink.disposition)
-            return await routeNoteDeepLink(merged, activate: command.activate)
-        }
-
-        if NotesInvite(url: url) != nil || DevicePairingLink(url: url) != nil {
-            let windowID: UUID
-            switch await ensurePrimaryWindow(activate: command.activate) {
-            case .ready(let id):
-                windowID = id
-            case .failed(let message):
-                return .failure(message)
-            }
-            pendingIncomingURL = PendingIncomingURL(
-                windowID: windowID,
-                url: url,
-                activate: command.activate
-            )
-            if command.activate {
-                MacAppCommandServer.activateApplication()
-            }
-            return .success
+        if let route = WorkspaceOwnedURI(url: url) {
+            return await openOwnedURI(route, disposition: command.disposition, activate: command.activate)
         }
 
         let targetLocation = focusedLocation ?? lastActiveLocation
@@ -151,12 +159,6 @@ extension WorkspacePool {
                 return .failure(message)
             }
             let router = commandRouter
-            if !router.hasActiveDispatcher {
-                let ready = await router.waitForActiveDispatcher(timeout: .seconds(5))
-                guard ready else {
-                    return .failure("Timed out waiting for workspace window to become ready")
-                }
-            }
             var args: [String: CommandValue] = ["uri": .string(resolved.url.absoluteString)]
             if let disposition = command.disposition?.wireValue {
                 args["disposition"] = .string(disposition)
@@ -167,7 +169,13 @@ extension WorkspacePool {
                 disposition: command.disposition
             )
             runInput.resolvedURI = resolved
-            guard let sceneID = windowSceneIDs[windowID] else {
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: .seconds(5))
+            while windowSceneIDs[windowID] == nil, clock.now < deadline, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard let sceneID = windowSceneIDs[windowID],
+                  await router.waitForActiveDispatcher(sceneID: sceneID, timeout: .seconds(5)) else {
                 return .unavailable("Requested workspace window is unavailable")
             }
             let dispatchResult = await router.dispatch(target, input: runInput, sceneID: sceneID)

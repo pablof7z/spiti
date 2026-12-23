@@ -1600,7 +1600,8 @@ private struct SpitiRoot: View {
                             title: "Note Unavailable",
                             message: "That note is no longer in this workspace."
                         )
-                    }
+                    },
+                    onOpenOwnedURI: { incomingURL = $0 }
                 )
             }
         }

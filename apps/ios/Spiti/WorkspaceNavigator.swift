@@ -754,6 +754,25 @@ struct ResolvedWorkspaceURL: Equatable, Sendable {
     }
 }
 
+/// URLs owned by the workspace lifecycle, independent of the way they were invoked.
+enum WorkspaceOwnedURI {
+    case folder(SpitiFolderDeepLink)
+    case note(SpitiNoteDeepLink)
+    case invitation(URL)
+
+    init?(url: URL) {
+        if let folder = SpitiFolderDeepLink(url: url) {
+            self = .folder(folder)
+        } else if let note = SpitiNoteDeepLink(url: url) {
+            self = .note(note)
+        } else if NotesInvite(url: url) != nil || DevicePairingLink(url: url) != nil {
+            self = .invitation(url)
+        } else {
+            return nil
+        }
+    }
+}
+
 /// Single execution entry point for opening workspace links across iOS and Mac Catalyst.
 @MainActor
 enum WorkspaceNavigator {
@@ -800,7 +819,10 @@ enum WorkspaceNavigator {
         _ target: ResolvedWorkspaceURL,
         using open: (URL) async -> Bool
     ) async -> Bool {
-        await open(target.url)
+        if let scheme = target.url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
+            return false
+        }
+        return await open(target.url)
     }
 
     static func openResolvedURL(
@@ -1051,6 +1073,47 @@ enum WorkspaceNavigator {
     }
 }
 
+extension WorkspaceNavigator {
+    /// Returns the pane actually selected or created by the common in-workspace placement policy.
+    static func placeInWorkspace(
+        _ selection: WorkspaceSidebarSelection,
+        autoFocus: Bool = false,
+        disposition: OpenDisposition,
+        sourcePaneID: UUID?,
+        controller: WorkspaceLayoutController,
+        availableSize: CGSize?
+    ) -> UUID? {
+        let paneID = sourcePaneID ?? controller.activePaneID
+        let size = availableSize.flatMap { $0.width > 0 ? $0 : nil }
+        switch disposition {
+        case .currentPane:
+            if !selection.isPendingURI {
+                controller.navigatePane(id: paneID, to: selection)
+                if autoFocus, let path = selection.activeNotePath {
+                    controller.updatePane(id: paneID) { $0.pendingAutoFocusPath = path }
+                }
+            }
+            return paneID
+        case .split(let direction):
+            if !controller.splitPane(
+                id: paneID, direction: direction, opening: selection,
+                autoFocus: autoFocus, availableSize: size
+            ) {
+                controller.createTab(opening: selection, autoFocus: autoFocus)
+            }
+            return controller.activePaneID
+        case .newTab:
+            controller.createTab(opening: selection, autoFocus: autoFocus)
+            return controller.activePaneID
+        case .backgroundTab:
+            let tab = controller.createBackgroundTab(opening: selection)
+            return controller.tabs.first(where: { $0.id == tab })?.activePaneID
+        case .newWindow, .externalApp:
+            return nil
+        }
+    }
+}
+
 #if targetEnvironment(macCatalyst)
 /// Mac Catalyst pane/tab/external navigation helpers.
 /// Enforces one canonical fallback when a split cannot fit: open in a new tab.
@@ -1066,36 +1129,7 @@ extension WorkspaceNavigator {
         openExternalURL: (URL) -> Void,
         openInNewWindow: ((WorkspaceSidebarSelection, Bool) -> Void)? = nil
     ) -> Bool {
-        let paneID = sourcePaneID ?? controller.activePaneID
-        let normalizedSize: CGSize? = {
-            guard let availableSize, availableSize.width > 0 else { return nil }
-            return availableSize
-        }()
-
         switch disposition {
-        case .currentPane:
-            controller.navigatePane(id: paneID, to: selection)
-            if autoFocus, let notePath = selection.activeNotePath {
-                controller.updatePane(id: paneID) { $0.pendingAutoFocusPath = notePath }
-            }
-            return true
-        case .split(let direction):
-            if !controller.splitPane(
-                id: paneID,
-                direction: direction,
-                opening: selection,
-                autoFocus: autoFocus,
-                availableSize: normalizedSize
-            ) {
-                controller.createTab(opening: selection, autoFocus: autoFocus)
-            }
-            return true
-        case .newTab:
-            controller.createTab(opening: selection, autoFocus: autoFocus)
-            return true
-        case .backgroundTab:
-            controller.createBackgroundTab(opening: selection)
-            return true
         case .newWindow:
             if let openInNewWindow {
                 openInNewWindow(selection, autoFocus)
@@ -1104,11 +1138,14 @@ extension WorkspaceNavigator {
             }
             return true
         case .externalApp:
-            if let url = selection.externalWebURL {
-                openExternalURL(url)
-                return true
-            }
-            return false
+            guard let url = selection.externalWebURL else { return false }
+            openExternalURL(url)
+            return true
+        default:
+            return placeInWorkspace(
+                selection, autoFocus: autoFocus, disposition: disposition,
+                sourcePaneID: sourcePaneID, controller: controller, availableSize: availableSize
+            ) != nil
         }
     }
 

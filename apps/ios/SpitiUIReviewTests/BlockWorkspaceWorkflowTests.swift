@@ -1753,6 +1753,12 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 5), app.debugDescription)
         name.tap()
         name.typeText("Open reference")
+        let source = app.buttons["pipeline-source-uri"].firstMatch
+        XCTAssertTrue(scrollToFind(source, in: app), app.debugDescription)
+        source.tap()
+        let ask = app.buttons["Ask when run"].firstMatch
+        XCTAssertTrue(ask.waitForExistence(timeout: 5), app.debugDescription)
+        ask.tap()
         capture("Composite command editor", in: app)
         editor.buttons["Save"].tap()
 

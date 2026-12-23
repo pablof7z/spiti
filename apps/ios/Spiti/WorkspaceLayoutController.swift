@@ -180,7 +180,7 @@ final class WorkspaceLayoutController: ObservableObject {
     ) -> Bool {
         let tabIdx = activeTabIndex
         guard let sourcePane = tabs[tabIdx].root.pane(id: targetID) else { return false }
-        if isSingleTabSinglePane && sourcePane.selection == .empty {
+        if isSingleTabSinglePane && sourcePane.selection == .empty && target?.isPendingURI != true {
             guard let target else { return false }
             navigatePane(id: sourcePane.id, to: target)
             if autoFocus, let notePath = target.activeNotePath {

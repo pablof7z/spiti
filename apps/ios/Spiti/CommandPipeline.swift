@@ -42,15 +42,18 @@ struct CommandPipelineStep: Codable, Hashable, Identifiable, Sendable {
 /// Saved multi-step composite command (first-class `CommandTarget.pipeline(id:)`).
 struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
     let id: UUID
+    let commandID: String
     var title: String
     var steps: [CommandPipelineStep]
 
     init(
         id: UUID = UUID(),
         title: String,
-        steps: [CommandPipelineStep]
+        steps: [CommandPipelineStep],
+        commandID: String = "pipeline.\(UUID().uuidString.lowercased())"
     ) {
         self.id = id
+        self.commandID = commandID
         self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         self.steps = steps
     }
@@ -66,12 +69,14 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         }
     }
 
-    var commandID: String { "pipeline:\(id.uuidString.lowercased())" }
-
-    static func id(forCommandID commandID: String) -> UUID? {
-        guard let value = commandID.split(separator: ":", maxSplits: 1).last,
-              commandID.hasPrefix("pipeline:") else { return nil }
-        return UUID(uuidString: String(value))
+    var promptParameters: [PluginCommandParameter] {
+        askSlots().map { slot in
+            PluginCommandParameter(
+                id: CommandPipelineRunner.runtimeInputKey(stepIndex: slot.stepIndex, parameterID: slot.parameterID),
+                placeholder: "Step \(slot.stepIndex + 1): \(slot.parameterID)",
+                kind: .text
+            )
+        }
     }
 
     /// Returns runtime prompts in execution order.

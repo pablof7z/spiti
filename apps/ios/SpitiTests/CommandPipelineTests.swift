@@ -107,7 +107,7 @@ final class CommandPipelineTests: XCTestCase {
             mode: .interactive, logicalPath: "/note", selection: nil, invocationContext: nil, disposition: nil
         )
         let execution = CommandPipelineExecution(snapshot: snapshot)
-        let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
+        let controller = WorkspaceLayoutController(initialSelection: .empty)
         let originalTab = controller.activeTabID
         let existingPane = controller.activePaneID
         let steps: [CommandPipelineStep] = [
@@ -144,7 +144,23 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(controller.tabs.count, 1)
         XCTAssertEqual(controller.activeTabID, originalTab)
         XCTAssertEqual(controller.activePaneID, existingPane)
-        XCTAssertEqual(controller.activePane.selection, .note(path: "a.md"))
+        XCTAssertEqual(controller.activePane.selection, .empty)
+    }
+
+    func testEmptyWorkspaceSplitCreatesARollbackTargetWithoutReplacingTheOriginalPane() throws {
+        let controller = WorkspaceLayoutController(initialSelection: .empty)
+        let originalPaneID = controller.activePaneID
+        var openedPane: UUID?
+        _ = controller.openOrReuseTargetPane(
+            selection: .pendingURI(title: "Waiting"), explicitTargetName: nil,
+            disposition: .split(.right), widthSpec: nil, rootContainerWidth: 1200
+        ) { openedPane = $0 }
+        let pendingPaneID = try XCTUnwrap(openedPane)
+        XCTAssertNotEqual(pendingPaneID, originalPaneID)
+        XCTAssertEqual(controller.activePane.selection, .pendingURI(title: "Waiting"))
+        controller.closePendingPane(id: pendingPaneID)
+        XCTAssertEqual(controller.activePaneID, originalPaneID)
+        XCTAssertEqual(controller.activePane.selection, .empty)
     }
 
     func testPipeAutoBindingSkipsUntypedStringAndRanksMatchesFirst() {
@@ -246,22 +262,26 @@ final class CommandPipelineTests: XCTestCase {
         let pipeline = CommandPipeline(title: "Open reference", steps: [
             CommandPipelineStep(commandID: CommandID.openURI)
         ])
-        withMountedViews(NavigationStack {
-            CommandPipelineEditorSheet(
-                initialPipeline: pipeline,
-                isNew: true,
-                commands: [BuiltInExecutableCommands.openURI],
-                pluginHost: store.pluginHost,
-                onSave: { _ in },
-                onDelete: nil,
-                onCancel: {}
-            )
-        }) { views in
-            XCTAssertTrue(views.contains { $0 is UICollectionView })
-            XCTAssertGreaterThanOrEqual(views.filter { $0 is UICollectionViewListCell }.count, 4)
-            XCTAssertTrue(views.contains { $0 is UITextField })
-            XCTAssertTrue(views.contains { $0 is UINavigationBar })
-        }
+        let host = UIHostingController(rootView: NavigationStack {
+            CommandPipelineSettingsView(store: store, editing: pipeline)
+        })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 650, height: 900))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+
+        let sheet = try XCTUnwrap(host.presentedViewController)
+        XCTAssertNotNil(sheet.presentationController)
+        let views = descendants(of: sheet.view)
+        XCTAssertTrue(views.contains { $0 is UICollectionView })
+        XCTAssertGreaterThanOrEqual(views.filter { $0 is UICollectionViewListCell }.count, 4)
+        XCTAssertTrue(views.contains { $0 is UITextField })
+        XCTAssertTrue(views.contains { $0 is UINavigationBar })
+        XCTAssertTrue(views.compactMap { $0 as? UIButton }.contains {
+            $0.showsMenuAsPrimaryAction || $0.menu != nil
+        })
     }
 
     func testPipelineOmnibarMountsNativePickerListAndScrollableHeader() throws {
@@ -368,9 +388,10 @@ final class CommandPipelineTests: XCTestCase {
         host.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 
-        func hierarchy(_ view: UIView) -> [UIView] {
-            [view] + view.subviews.flatMap(hierarchy)
-        }
-        inspect(hierarchy(window))
+        inspect(descendants(of: window))
+    }
+
+    private func descendants(of view: UIView) -> [UIView] {
+        [view] + view.subviews.flatMap(descendants)
     }
 }

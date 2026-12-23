@@ -8,7 +8,7 @@ final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTarg
     var dispatchHandler: ((CommandTarget, CommandInvocationInput) async -> CommandDispatchResult)?
     var dismissLauncherHandler: (() -> Void)?
     var catalogHandler: ((CommandTarget) -> ResolvedCommandTargetInfo)?
-    var pluginDescriptorsHandler: (() -> [AppCommandDescriptor])?
+    var pluginDescriptorsHandler: (() -> [ExecutableCommandDescriptor])?
     var registeredSceneID: String?
     var commandToken: UUID = UUID()
     var pluginToken: UUID = UUID()
@@ -70,7 +70,7 @@ final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTarg
         )
     }
 
-    func activePluginCommandDescriptors() -> [AppCommandDescriptor] {
+    func activePluginCommandDescriptors() -> [ExecutableCommandDescriptor] {
         pluginDescriptorsHandler?() ?? []
     }
 }
@@ -88,14 +88,6 @@ enum PluginCommandExecutionOutcome {
 }
 
 extension WorkspaceRootView {
-    /// Projects active Swift UI plugin commands into wire `AppCommandDescriptor`s with real
-    /// `producesOutput` and `inputSchema: [String: CommandValue]`.
-    func buildActivePluginCommandDescriptors() -> [AppCommandDescriptor] {
-        store.pluginHost.pluginExecutableCommandDescriptors()
-            .filter { $0.source == "mac_app" }
-            .map { $0.appCommandDescriptor(available: true) }
-    }
-
     private func selection(in logicalPath: String?) -> PluginEditorSelection? {
         guard let logicalPath, let selection = store.pluginHost.editor.currentSelection,
               CanonicalLogicalPath(selection.logicalPath) == CanonicalLogicalPath(logicalPath) else {
@@ -176,6 +168,31 @@ extension WorkspaceRootView {
         let resolvedURIValue: CommandValue
 
         if let rawURI {
+            if let url = URL(string: rawURI), let route = WorkspaceOwnedURI(url: url) {
+                guard explicitTarget == nil else {
+                    return .unavailable(reason: "Workspace links select their own workspace.")
+                }
+                #if targetEnvironment(macCatalyst)
+                guard let open = WorkspaceCommandRouter.shared.openOwnedURI else {
+                    return .unavailable(reason: "Workspace navigation unavailable.")
+                }
+                switch await open(route, disposition, input.mode == .interactive) {
+                case .executed:
+                    return .executed(.object(["pane": .null, "uri": .string(rawURI)]))
+                case let failure:
+                    return failure
+                }
+                #else
+                if case .folder = route {
+                    return .unavailable(reason: "Opening a local folder is available on Mac.")
+                }
+                guard let onOpenOwnedURI else {
+                    return .unavailable(reason: "Workspace navigation unavailable.")
+                }
+                onOpenOwnedURI(url)
+                return .executed(.object(["pane": .null, "uri": .string(rawURI)]))
+                #endif
+            }
             if let resolved = input.resolvedURI ?? WorkspaceNavigator.resolveURL(rawURI, pluginHost: store.pluginHost) {
                 if resolved.destination == .system || disposition == .externalApp {
                     let opened = await WorkspaceNavigator.openInSystem(resolved) { url in
@@ -228,6 +245,7 @@ extension WorkspaceRootView {
             disposition: disposition,
             widthSpec: widthSpec,
             rootContainerWidth: macSplitContainerSize.width,
+            availableSize: macSplitContainerSize,
             onPendingPaneCreated: { paneID in
                 input.pipelineExecution?.onFailure {
                     layoutController.closePendingPane(id: paneID)
@@ -281,7 +299,7 @@ extension WorkspaceRootView {
             runtimeInputs: runtimeInputs,
             executeStep: { _, commandID, arguments, snap in
                 var stepInput = CommandInvocationInput(
-                    mode: .programmatic,
+                    mode: snap.mode,
                     logicalPath: snap.logicalPath,
                     arguments: arguments,
                     invocationContext: snap.invocationContext,
@@ -318,7 +336,8 @@ extension WorkspaceRootView {
         let (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)
         var effectiveInput = input
         effectiveInput.arguments = mergedArgs
-        let launcherToken = effectiveInput.mode == .interactive && launcherSession.isOpen
+        let canPrompt = effectiveInput.mode == .interactive && effectiveInput.pipelineExecution == nil
+        let launcherToken = canPrompt && launcherSession.isOpen
             ? launcherSession.presentation.selectionToken : nil
         let canProceed = {
             guard let launcherToken else { return true }
@@ -329,7 +348,7 @@ extension WorkspaceRootView {
         case .command(let id):
             let normID = CommandID.normalize(id)
             if normID == CommandID.openURI {
-                if effectiveInput.mode == .interactive, effectiveInput.arguments.isEmpty {
+                if canPrompt, effectiveInput.arguments.isEmpty {
                     let command = BuiltInExecutableCommands.openURI
                     let path = effectiveInput.logicalPath ?? store.pluginHost.selectedLogicalPath
                     let composition = LauncherPipelineComposition(
@@ -378,7 +397,7 @@ extension WorkspaceRootView {
                     }
                     return .executed(value)
                 case .missingParameters(let dynamic, let firstUnbound, let resolvedArgs):
-                    if effectiveInput.mode == .interactive {
+                    if canPrompt {
                         let allParams = hostCmd.command.parameters + dynamic
                         let activeParam = allParams[firstUnbound]
                         let initialQuery = activeParam.kind == .path ? activeParam.placeholder : ""
@@ -430,7 +449,7 @@ extension WorkspaceRootView {
                 return .staleTarget(label: label)
             }
             let askSlots = pipeline.askSlots()
-            if effectiveInput.mode == .interactive, !askSlots.isEmpty {
+            if canPrompt, !askSlots.isEmpty {
                 let snapPath = effectiveInput.logicalPath ?? store.pluginHost.selectedLogicalPath
                 let snapSel = selection(in: snapPath)
                 let descriptors = WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)

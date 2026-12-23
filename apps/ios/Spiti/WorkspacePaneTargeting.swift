@@ -142,6 +142,7 @@ extension WorkspaceLayoutController {
         disposition: OpenDisposition,
         widthSpec: PaneWidthSpec?,
         rootContainerWidth: CGFloat,
+        availableSize: CGSize? = nil,
         onPendingPaneCreated: (UUID) -> Void = { _ in }
     ) -> String {
         let trimmedTarget = explicitTargetName?
@@ -169,35 +170,11 @@ extension WorkspaceLayoutController {
             return target
         }
 
-        // 2. Otherwise open a new or current pane according to `disposition`.
         let originalPaneID = activePaneID
-        let resolvedPaneID: UUID
-        switch disposition {
-        case .currentPane, .externalApp, .newWindow:
-            let paneID = activePaneID
-            if !selection.isPendingURI {
-                navigatePane(id: paneID, to: selection)
-            }
-            resolvedPaneID = paneID
-        case .split(let direction):
-            let sourceID = activePaneID
-            let didSplit = splitPane(
-                id: sourceID,
-                axis: direction.splitAxis,
-                placement: direction.splitPlacement,
-                opening: selection
-            )
-            if !didSplit && !selection.isPendingURI {
-                navigatePane(id: sourceID, to: selection)
-            }
-            resolvedPaneID = activePaneID
-        case .newTab:
-            _ = createTab(opening: selection)
-            resolvedPaneID = activePaneID
-        case .backgroundTab:
-            let newTabID = createBackgroundTab(opening: selection)
-            resolvedPaneID = tabs.first(where: { $0.id == newTabID })?.activePaneID ?? activePaneID
-        }
+        let resolvedPaneID = WorkspaceNavigator.placeInWorkspace(
+            selection, disposition: disposition, sourcePaneID: nil, controller: self,
+            availableSize: availableSize
+        ) ?? originalPaneID
 
         if let target = nonEmptyTarget {
             updatePane(id: resolvedPaneID) { pane in

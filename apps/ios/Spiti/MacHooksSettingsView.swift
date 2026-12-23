@@ -279,14 +279,13 @@ struct MacHookRuleEditorView: View {
         return viewModel.availableCommands.first { $0.id.lowercased() == id }
     }
 
-    private var selectedLauncherCommand: SpitiPluginHost.HostPluginLauncherCommand? {
-        guard let id = draft.appCommand?.commandId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !id.isEmpty else { return nil }
-        return pluginHost?.launcherCommands().first { $0.canonicalCommandID.lowercased() == id }
+    private var commandParameters: [PluginCommandParameter] {
+        guard let id = draft.appCommand?.commandId else { return [] }
+        return WorkspaceCommandRouter.shared.commandParameters(id: id, pluginHost: pluginHost)
     }
 
     private var allDeclaredParameters: [PluginCommandParameter] {
-        (selectedLauncherCommand?.command.parameters ?? []) + dynamicParams
+        commandParameters + dynamicParams
     }
 
     var body: some View {
@@ -738,7 +737,7 @@ struct MacHookRuleEditorView: View {
         let dyn = await host.dynamicParameters(for: commandID, boundArguments: bound)
         dynamicParams = dyn
         var nextCompletions: [String: [PluginCommandCompletion]] = [:]
-        let allParams = (selectedLauncherCommand?.command.parameters ?? []) + dyn
+        let allParams = commandParameters + dyn
         for param in allParams where param.kind == .entity {
             nextCompletions[param.id] = await host.completeLauncherArgument(
                 canonicalCommandID: commandID,

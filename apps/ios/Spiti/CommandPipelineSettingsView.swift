@@ -8,6 +8,12 @@ struct CommandPipelineSettingsView: View {
     @State private var editingPipeline: CommandPipeline?
     @State private var isCreatingNew = false
 
+    init(store: WorkspaceStore, keymap: KeymapStore = .shared, editing pipeline: CommandPipeline? = nil) {
+        self.store = store
+        self.keymap = keymap
+        _editingPipeline = State(initialValue: pipeline)
+    }
+
     private var availableCommands: [ExecutableCommandDescriptor] {
         WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
     }
