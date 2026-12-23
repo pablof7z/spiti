@@ -103,7 +103,8 @@ extension WorkspaceRootView {
         input: CommandInvocationInput,
         invocationPath: String?,
         contextSelection: PluginEditorSelection?,
-        canProceed: () -> Bool
+        canProceed: () -> Bool,
+        beforePerform: () async -> Void
     ) async -> PluginCommandExecutionOutcome {
         var resolvedArgs = input.arguments
         if input.mode == .programmatic,
@@ -137,6 +138,8 @@ extension WorkspaceRootView {
             invocationContext: input.invocationContext,
             arguments: resolvedArgs
         )
+        await beforePerform()
+        guard !Task.isCancelled else { return .cancelled }
         do {
             let value = try await store.pluginHost.withActiveScene(invokingSceneID) {
                 try await hostCmd.command.perform(invocation, input.disposition?.pluginOpenDisposition)
@@ -291,7 +294,9 @@ extension WorkspaceRootView {
             invocationContext: input.invocationContext,
             disposition: input.disposition
         )
-        let execution = CommandPipelineExecution(snapshot: snapshot)
+        let execution = CommandPipelineExecution(
+            snapshot: snapshot, creationDirectory: commandCreationDirectory(for: snapshot.logicalPath)
+        )
         let sceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
         let result = await CommandPipelineRunner.run(
             steps: steps,
@@ -388,13 +393,15 @@ extension WorkspaceRootView {
                     input: effectiveInput,
                     invocationPath: invocationPath,
                     contextSelection: capturedSelection,
-                    canProceed: canProceed
+                    canProceed: canProceed,
+                    beforePerform: {
+                        if effectiveInput.mode == .interactive {
+                            await dismissLauncherBeforeCommand()
+                        }
+                    }
                 )
                 switch outcome {
                 case .executed(let value):
-                    if effectiveInput.mode == .interactive {
-                        launcherSession.dismiss()
-                    }
                     return .executed(value)
                 case .missingParameters(let dynamic, let firstUnbound, let resolvedArgs):
                     if canPrompt {
@@ -434,7 +441,8 @@ extension WorkspaceRootView {
             return dispatchCommandTargetSync(
                 normalizedTarget,
                 input: effectiveInput.stringArgument("title") ?? effectiveInput.logicalPath,
-                disposition: effectiveInput.disposition
+                disposition: effectiveInput.disposition,
+                pipelineExecution: effectiveInput.pipelineExecution
             )
 
         case .pipeline(let pipelineID):
@@ -496,7 +504,7 @@ extension WorkspaceRootView {
                 return .executed(nil)
             }
             if effectiveInput.mode == .interactive {
-                launcherSession.dismiss()
+                await dismissLauncherBeforeCommand()
             }
             return await executePipelineSteps(
                 pipeline.steps,

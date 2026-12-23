@@ -4,10 +4,12 @@ import SpitiPluginKit
 @MainActor
 final class CommandPipelineExecution: Equatable {
     let snapshot: CommandPipelineRunner.SnapshotContext
+    let creationDirectory: String?
     private var rollbackActions: [@MainActor () -> Void] = []
 
-    init(snapshot: CommandPipelineRunner.SnapshotContext) {
+    init(snapshot: CommandPipelineRunner.SnapshotContext, creationDirectory: String? = nil) {
         self.snapshot = snapshot
+        self.creationDirectory = creationDirectory
     }
 
     nonisolated static func == (lhs: CommandPipelineExecution, rhs: CommandPipelineExecution) -> Bool {
@@ -113,6 +115,10 @@ enum CommandPipelineRunner {
             }
 
             let stepResult = await executeStep(stepIndex, step.commandID, resolvedArgs, snapshot)
+            if Task.isCancelled {
+                rollback()
+                return .failed(reason: "Pipeline cancelled.")
+            }
             lastResult = stepResult
 
             switch stepResult {

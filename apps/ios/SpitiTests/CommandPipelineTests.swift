@@ -12,6 +12,8 @@ final class CommandPipelineTests: XCTestCase {
             "channel": .string("infrastructure"),
             "uri": .string("mosaico://infrastructure/?agent=delta-123-agy"),
             "count": .int(42),
+            "unsigned": .unsignedInt(9_223_372_036_854_775_809),
+            "maximum": .unsignedInt(UInt64.max),
             "ratio": .double(0.35),
             "active": .bool(true),
             "tags": .array([.string("a"), .null]),
@@ -391,6 +393,23 @@ final class CommandPipelineTests: XCTestCase {
         ])
         pipeline.removeStep(at: 0)
         XCTAssertEqual(pipeline.steps[1].arguments, ["kept": .output(stepIndex: 0, field: "uri")])
+    }
+
+    func testPipelineCreationDirectoryResolvesTheInvokingPath() throws {
+        let store = try makeWorkspaceStore()
+        store.edit("projects/spiti/README.md", text: "# Spiti")
+        store.edit("projects/spiti/plan.md", text: "# Plan")
+        let workspace = WorkspaceRootView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: .legacyRoot,
+            switchGroup: { _ in },
+            openSettings: {}
+        )
+        XCTAssertEqual(workspace.commandCreationDirectory(for: "/projects/spiti"), "projects/spiti")
+        XCTAssertEqual(workspace.commandCreationDirectory(for: "/"), "")
+        XCTAssertNil(workspace.commandCreationDirectory(for: "/projects/missing"))
     }
 
     func testMissingLaterPromptStopsPipelineBeforeSideEffects() async {

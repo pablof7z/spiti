@@ -309,12 +309,12 @@ public final class MosaicoUIPlugin:
                     PluginCommandParameter(id: "path", placeholder: "mosaico", kind: .path, semanticType: .path),
                 ],
                 perform: { invocation, _ in
-                    let scopePath = invocation.logicalPath ?? context.selectedLogicalPath
-                    let rawPath = invocation.stringArgument("path") ?? ""
-                    guard !rawPath.isEmpty,
-                          let targetPath = try? context.canonicalMountPath(rawPath, relativeTo: scopePath),
-                          !context.workspace.pathExists(targetPath) else {
-                        return nil
+                    guard let path = invocation.stringArgument("path") else {
+                        throw MosaicoCommandError(errorDescription: "A mount path is required.")
+                    }
+                    let targetPath = try context.canonicalMountPath(path, relativeTo: invocation.logicalPath)
+                    guard !context.workspace.pathExists(targetPath) else {
+                        throw MosaicoCommandError(errorDescription: "A workspace item already exists at \(targetPath).")
                     }
                     context.presentSheet(
                         AnyView(
@@ -505,7 +505,7 @@ public final class MosaicoUIPlugin:
         }
     }
 
-    private struct MosaicoActionDispatchError: LocalizedError {
+    private struct MosaicoCommandError: LocalizedError {
         let errorDescription: String?
     }
 
@@ -513,12 +513,12 @@ public final class MosaicoUIPlugin:
         invocation: PluginCommandInvocation,
         context: any PluginHostContext
     ) async throws -> CommandValue? {
-        guard let logicalPath = invocation.logicalPath ?? context.selectedLogicalPath else {
-            throw MosaicoActionDispatchError(errorDescription: "No active note selected for Mosaico action.")
+        guard let logicalPath = invocation.logicalPath else {
+            throw MosaicoCommandError(errorDescription: "No active note selected for Mosaico action.")
         }
         guard let actionID = invocation.stringArgument("action"),
               let agent = invocation.stringArgument("agent") else {
-            throw MosaicoActionDispatchError(errorDescription: "Missing required action or agent parameter.")
+            throw MosaicoCommandError(errorDescription: "Missing required action or agent parameter.")
         }
         var payload: [String: Any] = [
             "action": actionID,
@@ -543,7 +543,7 @@ public final class MosaicoUIPlugin:
         }
         let data = try JSONSerialization.data(withJSONObject: payload)
         guard let json = String(data: data, encoding: .utf8) else {
-            throw MosaicoActionDispatchError(errorDescription: "Could not encode Mosaico action payload.")
+            throw MosaicoCommandError(errorDescription: "Could not encode Mosaico action payload.")
         }
         let result = try await context.noteData.invokeNoteAction(
             for: logicalPath,
@@ -556,7 +556,7 @@ public final class MosaicoUIPlugin:
         )
         if !result.ok {
             let msg = result.payloadJSON.isEmpty ? "The action could not be dispatched." : result.payloadJSON
-            throw MosaicoActionDispatchError(errorDescription: msg)
+            throw MosaicoCommandError(errorDescription: msg)
         }
         return try? CommandValue.decodeJSONString(result.payloadJSON)
     }

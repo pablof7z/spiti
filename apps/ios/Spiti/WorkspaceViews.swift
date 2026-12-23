@@ -607,6 +607,31 @@ struct WorkspaceRootView: View {
         }
     }
 
+    func commandCreationDirectory(for logicalPath: String?) -> String? {
+        guard let logicalPath else { return activeNewNoteDirectory }
+        switch store.resolveTarget(forLogicalPath: logicalPath) {
+        case .root:
+            return ""
+        case .note(let storagePath, let isArchived) where !isArchived:
+            return store.pathCatalog.companionDirectory(forStorage: storagePath)
+        case .folder:
+            return store.pathCatalog.storageDirectory(for: CanonicalLogicalPath(logicalPath))
+        default:
+            return nil
+        }
+    }
+
+    func dismissLauncherBeforeCommand() async {
+        guard !usesSidebarNavigation, launcherSession.isOpen else {
+            launcherSession.dismiss()
+            return
+        }
+        await withCheckedContinuation { continuation in
+            pendingLauncherAction = { continuation.resume() }
+            launcherSession.dismiss()
+        }
+    }
+
     var body: some View {
         let capabilities = CommandMenuCapabilities(
             hasActiveWorkspace: true,
@@ -1919,11 +1944,14 @@ struct WorkspaceRootView: View {
         openNewDraft(.blank(inDirectory: directory))
     }
 
-    private func createNewTemplate(in scope: CanonicalLogicalPath? = nil) {
+    @discardableResult
+    private func createNewTemplate(in scope: CanonicalLogicalPath? = nil, directory: String? = nil) -> CommandDispatchResult {
         do {
-            openNewDraft(try store.prepareNewTemplateDraft(scope: scope, inDirectory: activeNewNoteDirectory))
+            openNewDraft(try store.prepareNewTemplateDraft(scope: scope, inDirectory: directory ?? activeNewNoteDirectory))
+            return .executed(nil)
         } catch {
             showCommandPaletteToast(error.localizedDescription)
+            return .failed(reason: error.localizedDescription)
         }
     }
 
@@ -3245,7 +3273,8 @@ struct WorkspaceRootView: View {
     func dispatchCommandTargetSync(
         _ target: CommandTarget,
         input: String?,
-        disposition: OpenDisposition? = nil
+        disposition: OpenDisposition? = nil,
+        pipelineExecution: CommandPipelineExecution? = nil
     ) -> CommandDispatchResult {
         switch target {
         case .command(let id):
@@ -3261,22 +3290,39 @@ struct WorkspaceRootView: View {
             if isLauncherOpen {
                 launcherSession.dismiss()
             }
+            if let pipelineExecution,
+               CommandRegistry.definition(for: target)?.discovery?.scope == .path || CommandID.editorAction(for: id) != nil {
+                guard let originalPath = pipelineExecution.snapshot.logicalPath,
+                      store.pluginHost.selectedLogicalPath.map({ CanonicalLogicalPath($0) }) == CanonicalLogicalPath(originalPath) else {
+                    return .unavailable(reason: "The note active when this command started is no longer selected.")
+                }
+                if CommandID.editorAction(for: id) != nil,
+                   store.pluginHost.editor.currentSelection != pipelineExecution.snapshot.selection {
+                    return .unavailable(reason: "The editor selection changed after this command started.")
+                }
+            }
+            func creationDirectory() -> String? {
+                pipelineExecution == nil ? activeNewNoteDirectory : pipelineExecution?.creationDirectory
+            }
             switch id {
             case CommandID.newNote:
-                createNewNote(inDirectory: activeNewNoteDirectory)
+                guard let creationDirectory = creationDirectory() else { return .unavailable(reason: "The original note location is unavailable.") }
+                createNewNote(inDirectory: creationDirectory)
                 return .executed(nil)
             case CommandID.newNoteRoot:
                 createNewNote(inDirectory: "")
                 return .executed(nil)
             case CommandID.newContact:
-                presentNewContact(inDirectory: activeNewNoteDirectory)
+                guard let creationDirectory = creationDirectory() else { return .unavailable(reason: "The original note location is unavailable.") }
+                presentNewContact(inDirectory: creationDirectory)
                 return .executed(nil)
             case CommandID.newView:
-                presentNewView(inDirectory: activeNewNoteDirectory)
+                guard let creationDirectory = creationDirectory() else { return .unavailable(reason: "The original note location is unavailable.") }
+                presentNewView(inDirectory: creationDirectory)
                 return .executed(nil)
             case CommandID.newTemplate:
-                createNewTemplate()
-                return .executed(nil)
+                guard let creationDirectory = creationDirectory() else { return .unavailable(reason: "The original note location is unavailable.") }
+                return createNewTemplate(directory: creationDirectory)
             case CommandID.saveNote:
                 saveActiveNote()
                 return .executed(nil)

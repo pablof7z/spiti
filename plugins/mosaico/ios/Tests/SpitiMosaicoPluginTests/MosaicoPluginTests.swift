@@ -287,27 +287,36 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertEqual(ctx.openedDispositions, [nil, .splitRight])
     }
 
-    func testMountMosaicoViewPromptsWhenNoNewPathAndOpensSheetForNewPath() async throws {
+    func testMountMosaicoViewRejectsMissingOrExistingPathAndOpensSheetForNewPath() async throws {
         let ctx = MockMosaicoHostContext()
         ctx.canonicalMountPaths = [
             "/projects/spiti/mosaico": "/projects/spiti/mosaico",
             "agents": "/projects/spiti/agents"
         ]
         let plugin = MosaicoUIPlugin(processState: .init())
-        let mountCmd = plugin.launcherCommands(context: ctx).first { $0.id == "mount-view" }
-        XCTAssertNotNil(mountCmd)
-        XCTAssertEqual(mountCmd?.acceptsPathParameter, true)
+        let mountCmd = try XCTUnwrap(plugin.launcherCommands(context: ctx).first { $0.id == "mount-view" })
+        XCTAssertTrue(mountCmd.acceptsPathParameter)
 
         // Invoked without a path -> does not present sheet
-        _ = try await mountCmd?.perform(PluginCommandInvocation(), nil)
+        do {
+            _ = try await mountCmd.perform(PluginCommandInvocation(), nil)
+            XCTFail("Expected a missing mount path to fail")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "A mount path is required.")
+        }
         XCTAssertEqual(ctx.presentedSheetCount, 0)
 
         // Invoked with an already-existing path -> does not present sheet
-        _ = try await mountCmd?.perform(PluginCommandInvocation(arguments: ["path": .string("/projects/spiti/mosaico")]), nil)
+        do {
+            _ = try await mountCmd.perform(PluginCommandInvocation(arguments: ["path": .string("/projects/spiti/mosaico")]), nil)
+            XCTFail("Expected an existing mount path to fail")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "A workspace item already exists at /projects/spiti/mosaico.")
+        }
         XCTAssertEqual(ctx.presentedSheetCount, 0)
 
         // Invoked with a non-existent path -> presents native mount editor sheet
-        _ = try await mountCmd?.perform(PluginCommandInvocation(arguments: ["path": .string("agents")]), nil)
+        _ = try await mountCmd.perform(PluginCommandInvocation(logicalPath: "/projects/spiti", arguments: ["path": .string("agents")]), nil)
         XCTAssertEqual(ctx.requestedMountScope, "/projects/spiti")
         XCTAssertEqual(ctx.presentedSheetCount, 1)
     }

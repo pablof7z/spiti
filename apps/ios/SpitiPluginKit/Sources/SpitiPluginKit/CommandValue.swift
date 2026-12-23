@@ -4,6 +4,7 @@ import Foundation
 public enum CommandValue: Hashable, Sendable {
     case string(String)
     case int(Int64)
+    case unsignedInt(UInt64)
     case double(Double)
     case bool(Bool)
     case array([CommandValue])
@@ -29,6 +30,7 @@ public enum CommandValue: Hashable, Sendable {
         switch self {
         case .double(let value): return value
         case .int(let value): return Double(value)
+        case .unsignedInt(let value): return Double(value)
         default: return nil
         }
     }
@@ -62,7 +64,7 @@ public enum CommandValue: Hashable, Sendable {
             return false
         case .string(let s):
             return !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .int, .double, .bool, .array, .object:
+        case .int, .unsignedInt, .double, .bool, .array, .object:
             return true
         }
     }
@@ -72,6 +74,7 @@ public enum CommandValue: Hashable, Sendable {
         switch self {
         case .string(let s): return s
         case .int(let i): return String(i)
+        case .unsignedInt(let i): return String(i)
         case .double(let d): return String(d)
         case .bool(let b): return b ? "true" : "false"
         case .null: return "null"
@@ -128,6 +131,8 @@ extension CommandValue: Codable {
             self = .bool(boolVal)
         } else if let intVal = try? container.decode(Int64.self) {
             self = .int(intVal)
+        } else if let unsignedVal = try? container.decode(UInt64.self) {
+            self = .unsignedInt(unsignedVal)
         } else if let doubleVal = try? container.decode(Double.self) {
             self = .double(doubleVal)
         } else if let stringVal = try? container.decode(String.self) {
@@ -152,6 +157,8 @@ extension CommandValue: Codable {
         case .bool(let v):
             try container.encode(v)
         case .int(let v):
+            try container.encode(v)
+        case .unsignedInt(let v):
             try container.encode(v)
         case .double(let v):
             try container.encode(v)
