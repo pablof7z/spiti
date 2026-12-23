@@ -1988,6 +1988,15 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launch()
 
         let editor = app.textViews.firstMatch
+        if !editor.waitForExistence(timeout: 3) {
+            let drawerButton = app.buttons["scope-title-button"].firstMatch
+            if drawerButton.waitForExistence(timeout: 5) && drawerButton.isHittable {
+                drawerButton.tap()
+            }
+            let photoNote = app.descendants(matching: .any)["sidebar-note-home.md"].firstMatch
+            XCTAssertTrue(photoNote.waitForExistence(timeout: 5), app.debugDescription)
+            photoNote.tap()
+        }
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         let photoCards = app.buttons.matching(identifier: "inline-photo-card")
         let tallPhoto = photoCards.matching(NSPredicate(format: "label == %@", "Tall photo")).firstMatch
@@ -2002,9 +2011,21 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Tall image in full-screen viewer", in: app)
         XCTAssertFalse(editor.isHittable)
         XCTAssertTrue(app.buttons["Share photo"].exists)
+        XCTAssertTrue(app.staticTexts["1 / 3"].exists)
         let image = app.images["Tall photo"]
         XCTAssertTrue(image.exists)
         try audit(app)
+
+        let nextButton = app.buttons["Next photo"]
+        if nextButton.waitForExistence(timeout: 2) && nextButton.isHittable {
+            nextButton.tap()
+            XCTAssertTrue(app.staticTexts["2 / 3"].waitForExistence(timeout: 3))
+            capture("Second image in multi-image lightbox", in: app)
+            let prevButton = app.buttons["Previous photo"]
+            XCTAssertTrue(prevButton.waitForExistence(timeout: 2))
+            prevButton.tap()
+            XCTAssertTrue(app.staticTexts["1 / 3"].waitForExistence(timeout: 3))
+        }
 
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
         let shortDrag = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.47))
@@ -2031,12 +2052,16 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             editor.swipeUp(velocity: .slow)
         }
         XCTAssertTrue(widePhoto.isHittable)
-        XCTAssertEqual(widePhoto.frame.height, widePhoto.frame.width * 120 / 480, accuracy: 2)
-        capture("Note after scrolling over the tall image", in: app)
+        let missingPhoto = app.staticTexts["Missing photo"]
+        XCTAssertTrue(missingPhoto.exists)
+        // Consecutive image attachments render side-by-side in a 2-column gallery grid with uniform tile height.
+        XCTAssertEqual(widePhoto.frame.height, 200, accuracy: 8)
+        XCTAssertLessThan(widePhoto.frame.maxX, missingPhoto.frame.minX + 16)
+        capture("Note after scrolling to the 2-column image gallery", in: app)
 
-        XCTAssertTrue(app.staticTexts["Missing photo"].exists)
         widePhoto.tap()
         XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["2 / 3"].waitForExistence(timeout: 3))
         close.tap()
         XCTAssertTrue(widePhoto.waitForExistence(timeout: 5))
     }
