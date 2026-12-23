@@ -41,6 +41,10 @@ Enforces architectural and UX invariants learned from repeated corrections:
   37. no-unconditional-note-sort-section: scope the Path Settings sidebar Sort section to folders via `PathSettingsSectionItem.folderSidebarSortSection(store:sync:target:)` (never resurrect `noteSortSection(` or instantiate `PathSortContentView(` outside `PathAppearanceSheet.swift`).
   38. no-per-group-plugin-enablement: compiled plugins are active app-wide (55eab5cd); never re-introduce per-group "Enable ... in this Group" toggles, `enabledInGroup`, `enabledPluginIDs`, `enabledUIPlugins`, `PluginGroupConfig`, `FfiUnavailableReason`, `PluginDefaultSettingsView`, or `PadSettingsView`.
   39. no-duplicate-nostr-plugin-settings: Nostr relay and signing key settings live exclusively in Settings → Nostr (`apps/ios/Spiti/SettingsView.swift`); never duplicate Nostr fields or read-only Nostr summaries inside plugin Settings views.
+  40. no-hardcoded-plugin-ids-in-core: core path, link, and shell files must not hardcode specific plugin IDs or URL schemes; route through SpitiPluginKit protocols and generic `is_external_url`.
+  41. no-published-high-freq-plugin-host: do not mark sidebar accessories or link presentations `@Published` on `SpitiPluginHost`.
+  42. no-plugin-env-isolation-leak: do not read test/benchmark environment flags inside `SpitiPluginHost` or `plugins/`.
+  43. swift-file-line-ceiling: Swift files under `apps/ios/Spiti/`, `apps/ios/SpitiPluginKit/`, and `plugins/*/ios/Sources/` are capped at 1,000 non-comment code lines; existing monoliths have a per-file ceiling ratchet that blocks further growth so new work extracts cohesive single-owner files.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -1597,8 +1601,135 @@ def check_plugin_host_perf_and_isolation(root: pathlib.Path) -> list[str]:
     return errors
 
 
+SWIFT_FILE_LINE_DEFAULT_CEILING = 1000
+SWIFT_FILE_LINE_CEILINGS: dict[str, int] = {
+    "apps/ios/Spiti/WorkspaceViews.swift": 5717,
+    "apps/ios/Spiti/WorkspaceStore.swift": 4446,
+    "apps/ios/Spiti/SegmentedProseTextView.swift": 3884,
+    "apps/ios/Spiti/WorkspaceSidebarOutlineView.swift": 3579,
+    "apps/ios/Spiti/SegmentedEditorSession.swift": 3468,
+    "apps/ios/Spiti/SegmentedNoteEditor.swift": 3069,
+    "apps/ios/Spiti/WorkspaceSplitView.swift": 2894,
+    "apps/ios/Spiti/LauncherView.swift": 2670,
+    "apps/ios/Spiti/SettingsView.swift": 2652,
+    "apps/ios/Spiti/ViewModels.swift": 2589,
+    "apps/ios/Spiti/ViewFilterEditor.swift": 2483,
+    "apps/ios/Spiti/SegmentedLinkListSection.swift": 1993,
+    "apps/ios/Spiti/LauncherModel.swift": 1981,
+    "apps/ios/Spiti/NotePropertiesView.swift": 1931,
+    "apps/ios/Spiti/ViewEvaluator.swift": 1865,
+    "apps/ios/Spiti/MarkdownProseParser.swift": 1788,
+    "apps/ios/Spiti/SpitiApp.swift": 1773,
+    "apps/ios/Spiti/WorkspacePool.swift": 1737,
+    "apps/ios/Spiti/ViewDetailView.swift": 1665,
+    "apps/ios/Spiti/Plugins/SpitiPluginHost.swift": 1613,
+    "apps/ios/Spiti/WorkspaceWebPaneView.swift": 1585,
+    "apps/ios/Spiti/WorkspaceSidebarTree.swift": 1487,
+    "apps/ios/Spiti/TodosView.swift": 1485,
+    "apps/ios/Spiti/MermaidFlowchart.swift": 1434,
+    "apps/ios/Spiti/LayeredSettings.swift": 1433,
+    "apps/ios/Spiti/PerformanceDiagnosticsView.swift": 1386,
+    "apps/ios/Spiti/AppleCalendarMirror.swift": 1381,
+    "apps/ios/SpitiPluginKit/Sources/SpitiPluginKit/SpitiPlugin.swift": 1361,
+    "apps/ios/Spiti/SegmentedDocumentCodec.swift": 1321,
+    "apps/ios/Spiti/SegmentedChecklistSection.swift": 1287,
+    "apps/ios/Spiti/SpitiReviewFixtures.swift": 1262,
+    "apps/ios/Spiti/KeymapStore.swift": 1254,
+    "apps/ios/Spiti/WorkspaceNavigator.swift": 1145,
+    "apps/ios/Spiti/PerformanceDiagnostics.swift": 1118,
+    "apps/ios/Spiti/KanbanBoardView.swift": 1083,
+    "plugins/pad/SpitiPadPlugin/Sources/SpitiPadPlugin/PadUIPlugin.swift": 1063,
+    "apps/ios/Spiti/SegmentedInlineViewSection.swift": 1051,
+    "apps/ios/Spiti/WorkspaceLayoutController.swift": 1048,
+    "apps/ios/Spiti/WorkspaceIndex.swift": 1041,
+    "apps/ios/Spiti/SpitiCommands.swift": 1025,
+}
+
+
+def _count_swift_code_lines(lines: list[str]) -> int:
+    """Count non-blank, non-comment Swift code lines while preserving `//` inside string literals."""
+    count = 0
+    in_block_comment = False
+    for raw in lines:
+        code = _strip_comments_preserving_strings(raw)
+        if in_block_comment:
+            end_idx = code.find("*/")
+            if end_idx == -1:
+                continue
+            code = code[end_idx + 2 :]
+            in_block_comment = False
+        while "/*" in code:
+            start_idx = code.find("/*")
+            end_idx = code.find("*/", start_idx + 2)
+            if end_idx == -1:
+                code = code[:start_idx]
+                in_block_comment = True
+                break
+            code = code[:start_idx] + code[end_idx + 2 :]
+        if code.strip():
+            count += 1
+    return count
+
+
+def check_swift_file_line_ceiling(root: pathlib.Path) -> list[str]:
+    """Rule 43 (/correct): cap Swift file size at 1,000 code lines with a no-growth ratchet for existing monoliths."""
+    today = datetime.date.today()
+    errors: list[str] = []
+    for swift_file in iter_ios_swift_files(root):
+        rel_str = swift_file.relative_to(root).as_posix()
+        raw_lines = swift_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        code_lines = _count_swift_code_lines(raw_lines)
+        ceiling = SWIFT_FILE_LINE_CEILINGS.get(rel_str, SWIFT_FILE_LINE_DEFAULT_CEILING)
+        if code_lines <= ceiling:
+            continue
+        allowed = False
+        for lineno, raw in enumerate(raw_lines[:5], start=1):
+            is_ok, allow_err = is_allowed(raw, "swift-file-line-ceiling", today)
+            if allow_err:
+                errors.append(f"{rel_str}:{lineno}: [swift-file-line-ceiling] {allow_err}")
+                allowed = True
+                break
+            if is_ok:
+                allowed = True
+                break
+        if not allowed:
+            errors.append(
+                f"{rel_str}:1: [swift-file-line-ceiling] "
+                f"File has {code_lines} non-comment code lines (ceiling {ceiling}, default cap {SWIFT_FILE_LINE_DEFAULT_CEILING}). "
+                "Do not pile new responsibilities into oversized Swift files; extract a cohesive single-owner file "
+                "(and register it in apps/ios/project.yml + `xcodegen generate --spec apps/ios/project.yml`)."
+            )
+    return errors
+
+
+def print_structural_inventory(root: pathlib.Path) -> int:
+    """Print oversized Swift files for architecture audits so intra-app monoliths cannot be missed."""
+    rows: list[tuple[int, int, str]] = []
+    for swift_file in iter_ios_swift_files(root):
+        rel_str = swift_file.relative_to(root).as_posix()
+        raw_lines = swift_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        code_lines = _count_swift_code_lines(raw_lines)
+        if code_lines > SWIFT_FILE_LINE_DEFAULT_CEILING:
+            ceiling = SWIFT_FILE_LINE_CEILINGS.get(rel_str, SWIFT_FILE_LINE_DEFAULT_CEILING)
+            rows.append((code_lines, ceiling, rel_str))
+    rows.sort(reverse=True)
+    print(f"Oversized Swift files (> {SWIFT_FILE_LINE_DEFAULT_CEILING} non-comment code lines): {len(rows)}")
+    for code_lines, ceiling, rel_str in rows:
+        delta = code_lines - ceiling
+        status = f"OVER(+{delta})" if delta > 0 else (f"slack({delta})" if delta < 0 else "at-ceiling")
+        print(f"  {code_lines:5d} code lines (ceiling {ceiling:4d}, {status:>10s})  {rel_str}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
-    root = pathlib.Path(argv[1]).resolve() if len(argv) > 1 else ROOT
+    args = argv[1:]
+    inventory_mode = False
+    if "--structural-inventory" in args:
+        inventory_mode = True
+        args = [a for a in args if a != "--structural-inventory"]
+    root = pathlib.Path(args[0]).resolve() if args else ROOT
+    if inventory_mode:
+        return print_structural_inventory(root)
     errors = (
         check_swift_files(root)
         + check_performance_guardrails(root)
@@ -1618,6 +1749,7 @@ def main(argv: list[str]) -> int:
         + check_no_cli_member_presence_or_v1_only_commit_msg(root)
         + check_no_hardcoded_plugin_ids_in_core(root)
         + check_plugin_host_perf_and_isolation(root)
+        + check_swift_file_line_ceiling(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)
