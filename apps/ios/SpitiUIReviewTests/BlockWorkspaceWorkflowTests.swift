@@ -1773,6 +1773,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Edit Composite Command"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.textFields["pipeline-name-field"].firstMatch.value as? String, "Open reference")
         capture("Saved composite command", in: app)
+        let delete = app.buttons["pipeline-delete"].firstMatch
+        XCTAssertTrue(scrollToFind(delete, in: app), app.debugDescription)
+        delete.tap()
+        XCTAssertTrue(app.staticTexts["No Composite Commands"].firstMatch.waitForExistence(timeout: 5))
     }
 
     @MainActor

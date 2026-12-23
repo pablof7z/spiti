@@ -55,13 +55,6 @@ struct CommandPipelineSettingsView: View {
                             .buttonStyle(.bordered)
                             .accessibilityIdentifier("pipeline-edit-row")
                         }
-                        .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) {
-                                keymap.deletePipeline(id: pipeline.id)
-                            } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                        }
                     }
                 }
             }
