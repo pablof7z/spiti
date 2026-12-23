@@ -4,13 +4,17 @@ use std::path::PathBuf;
 
 use crate::property_schema::MEMBER_REFERENCE_SCHEME;
 
-/// Parses a `file://` URI into a local filesystem path.
+/// Parses an absolute file URI into a local filesystem path.
 pub fn file_uri_to_path(target: &str) -> Option<PathBuf> {
-    let url = parse_uri_spelling(target.trim())?;
-    if url.scheme() != "file" {
+    let target = target.trim();
+    let (scheme, path) = target.split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("file")
+        || !path.starts_with('/')
+        || !has_valid_uri_spelling(target)
+    {
         return None;
     }
-    url.to_file_path().ok()
+    url::Url::parse(target).ok()?.to_file_path().ok()
 }
 
 /// Applies or replaces the `disposition` query parameter on `spiti://` URIs that accept it,
@@ -54,27 +58,8 @@ pub fn workspace_link_has_document_local_scheme(target: String) -> bool {
 #[uniffi::export]
 pub fn workspace_link_openable_uri(target: String) -> Option<String> {
     let trimmed = target.trim();
-    let url = parse_uri_spelling(trimmed)?;
-    (!is_document_local_scheme(url.scheme())).then(|| trimmed.to_owned())
-}
-
-fn parse_uri_spelling(trimmed: &str) -> Option<url::Url> {
-    if trimmed
-        .chars()
-        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
-    {
+    if !has_valid_uri_spelling(trimmed) {
         return None;
-    }
-    // The URL parser does not report malformed escapes in every component.
-    let bytes = trimmed.as_bytes();
-    for (index, byte) in bytes.iter().enumerate() {
-        if *byte == b'%'
-            && !bytes
-                .get(index + 1..index + 3)
-                .is_some_and(|escape| escape.iter().all(u8::is_ascii_hexdigit))
-        {
-            return None;
-        }
     }
     let invalid_syntax = std::cell::Cell::new(false);
     let record_violation = |violation| {
@@ -86,7 +71,28 @@ fn parse_uri_spelling(trimmed: &str) -> Option<url::Url> {
         .syntax_violation_callback(Some(&record_violation))
         .parse(trimmed)
         .ok()?;
-    (!invalid_syntax.get()).then_some(url)
+    (!invalid_syntax.get() && !is_document_local_scheme(url.scheme())).then(|| trimmed.to_owned())
+}
+
+fn has_valid_uri_spelling(trimmed: &str) -> bool {
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return false;
+    }
+    // The URL parser does not report malformed escapes in every component.
+    let bytes = trimmed.as_bytes();
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == b'%'
+            && !bytes
+                .get(index + 1..index + 3)
+                .is_some_and(|escape| escape.iter().all(u8::is_ascii_hexdigit))
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn is_document_local_scheme(scheme: &str) -> bool {
@@ -120,6 +126,10 @@ mod tests {
         );
         assert_eq!(
             file_uri_to_path("file://localhost/tmp/note%201.md"),
+            Some(PathBuf::from("/tmp/note 1.md"))
+        );
+        assert_eq!(
+            file_uri_to_path("file:/tmp/note%201.md"),
             Some(PathBuf::from("/tmp/note 1.md"))
         );
         assert_eq!(file_uri_to_path("https://example.com"), None);
