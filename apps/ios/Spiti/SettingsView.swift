@@ -446,6 +446,19 @@ struct SettingsView: View {
                     }
 
                     NavigationLink {
+                        CommandPipelineSettingsView(store: store)
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemImage: "arrow.triangle.branch", color: .indigo)
+                            Text("Composite Commands")
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                                .padding(.vertical, 2)
+                        }
+                    }
+                    .accessibilityIdentifier("settings-composite-commands-row")
+
+                    NavigationLink {
                         NostrSettingsView(localStore: store.pluginHost.localStore)
                     } label: {
                         HStack(spacing: 12) {

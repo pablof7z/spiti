@@ -257,6 +257,27 @@ final class CommandPipelineTests: XCTestCase {
         }
     }
 
+    func testCompositeCommandsEntryUsesNativeSettingsListCell() throws {
+        let store = try makeWorkspaceStore()
+        withMountedViews(SettingsView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: nil,
+            changeFolder: { _ in },
+            switchGroup: { _ in },
+            createGroup: { _, _ in },
+            joinGroup: { _ in },
+            leaveGroup: { _ in },
+            pairingCoordinator: DevicePairingCoordinator(storageDirectory: store.markdownFolderURL),
+            acceptPairingLink: { _ in 0 }
+        ).environment(\.horizontalSizeClass, .compact)) { views in
+            XCTAssertTrue(views.compactMap { $0 as? UICollectionViewListCell }.contains { cell in
+                containsAccessibilityIdentifier("settings-composite-commands-row", in: cell)
+            })
+        }
+    }
+
     func testPipelineEditorMountsNativeFormWithSeparateParameterRows() throws {
         let store = try makeWorkspaceStore()
         let pipeline = CommandPipeline(title: "Open reference", steps: [
@@ -279,9 +300,17 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(views.filter { $0 is UICollectionViewListCell }.count, 4)
         XCTAssertTrue(views.contains { $0 is UITextField })
         XCTAssertTrue(views.contains { $0 is UINavigationBar })
-        XCTAssertTrue(views.compactMap { $0 as? UIButton }.contains {
+        let menuButtons = views.compactMap { $0 as? UIButton }.filter {
             $0.showsMenuAsPrimaryAction || $0.menu != nil
-        })
+        }
+        func hasMenuButton(id: String, action: String) -> Bool {
+            menuButtons.contains { button in
+                containsAccessibilityIdentifier(id, in: button) || menuContains(action, in: button.menu)
+            }
+        }
+        XCTAssertTrue(hasMenuButton(id: "pipeline-command-picker", action: "Open URI"))
+        XCTAssertTrue(hasMenuButton(id: "pipeline-source-uri", action: "Ask when run"))
+        XCTAssertTrue(hasMenuButton(id: "pipeline-value-disposition", action: "Open in New Tab"))
     }
 
     func testPipelineOmnibarMountsNativePickerListAndScrollableHeader() throws {
@@ -345,9 +374,8 @@ final class CommandPipelineTests: XCTestCase {
             onRunComposedCommand: { _, _ in },
             onDismiss: {}
         )) { views in
-            let lists = views.compactMap { $0 as? UICollectionView }
-            XCTAssertTrue(lists.contains { list in
-                list.visibleCells.filter { $0 is UICollectionViewListCell }.count == 2
+            XCTAssertTrue(views.compactMap { $0 as? UICollectionViewListCell }.contains { cell in
+                containsAccessibilityIdentifier("launcher-composition-save-pipeline-row", in: cell)
             })
         }
     }
@@ -475,12 +503,37 @@ final class CommandPipelineTests: XCTestCase {
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
         host.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
 
         inspect(descendants(of: window))
     }
 
     private func descendants(of view: UIView) -> [UIView] {
         [view] + view.subviews.flatMap(descendants)
+    }
+
+    private func containsAccessibilityIdentifier(_ identifier: String, in root: NSObject) -> Bool {
+        var visited = Set<ObjectIdentifier>()
+        func contains(_ object: NSObject) -> Bool {
+            guard visited.insert(ObjectIdentifier(object)).inserted else { return false }
+            if (object as? UIAccessibilityIdentification)?.accessibilityIdentifier == identifier {
+                return true
+            }
+            let count = object.accessibilityElementCount()
+            if count != NSNotFound, count > 0 {
+                for index in 0..<count {
+                    if let element = object.accessibilityElement(at: index) as? NSObject, contains(element) {
+                        return true
+                    }
+                }
+            }
+            return (object.accessibilityElements ?? []).compactMap { $0 as? NSObject }.contains(where: contains)
+                || ((object as? UIView)?.subviews.contains(where: contains) ?? false)
+        }
+        return contains(root)
+    }
+
+    private func menuContains(_ title: String, in menu: UIMenu?) -> Bool {
+        menu?.children.contains { $0.title == title || menuContains(title, in: $0 as? UIMenu) } ?? false
     }
 }

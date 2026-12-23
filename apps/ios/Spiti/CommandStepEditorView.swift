@@ -169,6 +169,7 @@ struct CommandStepEditorView: View {
             }
             .pickerStyle(.menu)
             .labelsHidden()
+            .accessibilityIdentifier("pipeline-value-\(param.id)")
         } else {
             TextField(param.placeholder, text: Binding(
                 get: { value },
