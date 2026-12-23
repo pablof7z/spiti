@@ -661,6 +661,7 @@ final class TerminalContainerUIView: UIView {
     private var terminalView: TerminalView
     private let contentInsets = UIEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
     var onLayoutReady: (() -> Void)?
+    var isActivePane = false
     private var lastLaidOutSize: CGSize = .zero
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -751,6 +752,7 @@ struct TerminalViewRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: TerminalContainerUIView, context: Context) {
+        uiView.isActivePane = isActive
         uiView.attachTerminalViewIfNeeded(session.terminalView)
         uiView.onLayoutReady = { [weak session] in
             guard let session else { return }
@@ -763,12 +765,10 @@ struct TerminalViewRepresentable: UIViewRepresentable {
             session.syncWindowSize()
         }
         if isActive, session.terminalView.window != nil, !session.terminalView.isFirstResponder {
-            DispatchQueue.main.async { [weak session] in
-                guard let session,
-                      self.isActive,
-                      session.terminalView.window != nil,
-                      !session.terminalView.isFirstResponder else { return }
-                session.terminalView.becomeFirstResponder()
+            DispatchQueue.main.async { [weak session, weak uiView] in
+                guard let session, let uiView, uiView.isActivePane,
+                      session.terminalView.superview === uiView else { return }
+                session.focusTerminal()
             }
         } else if !isActive, session.terminalView.isFirstResponder {
             _ = session.terminalView.resignFirstResponder()
