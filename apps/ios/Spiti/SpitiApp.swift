@@ -1603,12 +1603,9 @@ private struct SpitiRoot: View {
                     },
                     onOpenOwnedURI: { route, disposition in
                         switch route {
-                        case .note(let link):
-                            handleNoteDeepLink(link.withDisposition(disposition ?? link.disposition))
-                        case .invitation(let url):
-                            handleExternalInviteURL(url)
-                        case .folder:
-                            break // Folder links are handled by the Mac workspace pool.
+                        case .note(let link): handleNoteDeepLink(link.withDisposition(disposition ?? link.disposition))
+                        case .invitation(let url): handleExternalInviteURL(url)
+                        case .folder: break
                         }
                     }
                 )
