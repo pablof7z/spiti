@@ -67,13 +67,8 @@ enum CommandPipelineRunner {
             return .failed(reason: "Pipeline has no steps.")
         }
 
-        let prompts = steps.enumerated().flatMap { index, step in
-            step.arguments.keys.sorted().compactMap { parameterID -> (Int, String)? in
-                guard case .ask = step.arguments[parameterID] else { return nil }
-                return (index, parameterID)
-            }
-        }
-        let promptCounts = Dictionary(grouping: prompts, by: { $0.1 }).mapValues(\.count)
+        let prompts = CommandPipeline.askSlots(in: steps)
+        let promptCounts = Dictionary(grouping: prompts, by: { $0.parameterID }).mapValues(\.count)
         var promptInputs: [String: CommandValue] = [:]
         for (index, parameterID) in prompts {
             let key = runtimeInputKey(stepIndex: index, parameterID: parameterID)

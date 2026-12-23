@@ -4,13 +4,17 @@ import SwiftUI
 
 /// Serializable pane descriptor payload for a `mosaico://<channel>/?agent=<handle>` pane.
 public struct MosaicoChannelPanePayload: Codable, Equatable, Hashable, Sendable {
-    public let channel: String
+    public let channel: String?
+    public let channelID: String?
     public let agent: String?
+    public let agentKey: String?
     public let relay: String?
 
-    public init(channel: String, agent: String? = nil, relay: String? = nil) {
+    public init(channel: String?, channelID: String? = nil, agent: String? = nil, agentKey: String? = nil, relay: String? = nil) {
         self.channel = channel
+        self.channelID = channelID
         self.agent = agent
+        self.agentKey = agentKey
         self.relay = relay
     }
 
@@ -246,8 +250,9 @@ public enum MosaicoURLParser {
             }
             .filter { !$0.isEmpty }
 
-        guard !cleanedSegments.isEmpty else { return nil }
-        let channel = cleanedSegments.joined(separator: "/")
+        let channel = cleanedSegments.isEmpty ? nil : cleanedSegments.joined(separator: "/")
+        let channelID = components.queryItems?.first(where: { $0.name == "channel_id" })?.value
+        guard channel != nil || channelID?.isEmpty == false else { return nil }
 
         let rawAgent = components.queryItems?
             .first(where: { $0.name.lowercased() == "agent" })?
@@ -259,13 +264,16 @@ public enum MosaicoURLParser {
             return norm.isEmpty ? nil : norm
         }
 
+        let agentKey = components.queryItems?.first(where: { $0.name == "agent_key" })?.value
         let relay = components.queryItems?.first(where: { $0.name == "relay" })?.value
         if let relay {
             guard let relayURL = URLComponents(string: relay),
                   let scheme = relayURL.scheme?.lowercased(), ["ws", "wss"].contains(scheme),
                   relayURL.host?.isEmpty == false else { return nil }
         }
-        return MosaicoChannelPanePayload(channel: channel, agent: normalizedAgent, relay: relay)
+        return MosaicoChannelPanePayload(
+            channel: channel, channelID: channelID, agent: normalizedAgent, agentKey: agentKey, relay: relay
+        )
     }
 }
 
@@ -277,7 +285,7 @@ extension MosaicoUIPlugin: PluginURLHandling, PluginPaneProviding {
         guard let payload = MosaicoURLParser.parseChannelURL(url) else {
             return .invalid
         }
-        let title = "#\(payload.channel)"
+        let title = payload.channel.map { "#\($0)" } ?? String(localized: "Mosaico Channel")
         let descriptor = PluginPaneDescriptor(
             pluginID: pluginID,
             paneKind: MosaicoURLParser.channelPaneKind,
@@ -304,7 +312,8 @@ extension MosaicoUIPlugin: PluginURLHandling, PluginPaneProviding {
               descriptor.paneKind == MosaicoURLParser.channelPaneKind else {
             return nil
         }
-        guard let payload = MosaicoChannelPanePayload.decode(from: descriptor.payloadJSON) else {
+        guard let payload = MosaicoChannelPanePayload.decode(from: descriptor.payloadJSON),
+              let channel = payload.channelID ?? payload.channel else {
             return AnyView(
                 ContentUnavailableView(
                     "Invalid Mosaico Link",
@@ -315,9 +324,10 @@ extension MosaicoUIPlugin: PluginURLHandling, PluginPaneProviding {
         }
         return AnyView(
             MosaicoChannelView(
-                source: .direct(channel: payload.channel, relay: payload.relay),
+                source: .direct(channel: channel, relay: payload.relay),
                 context: context,
-                initialTargetHandle: payload.agent
+                initialTargetHandle: payload.agent,
+                initialTargetKey: payload.agentKey
             )
         )
     }

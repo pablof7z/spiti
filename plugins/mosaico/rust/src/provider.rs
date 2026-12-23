@@ -192,8 +192,8 @@ struct LiveSessionRecord {
 pub struct DispatchActionPromptResult {
     pub event_id: String,
     pub dispatched_new_session: bool,
-    pub agent: String,
-    pub channel: String,
+    pub agent: Option<String>,
+    pub channel: Option<String>,
     pub uri: String,
 }
 
@@ -210,8 +210,14 @@ fn percent_encode_uri_component(input: &str) -> String {
     out
 }
 
-fn format_mosaico_channel_uri(channel: &str, agent: &str, relay: Option<&str>) -> String {
-    let clean_channel = strip_hash_prefix(channel.trim()).trim_matches('/');
+fn format_mosaico_channel_uri(
+    channel: Option<&str>,
+    group_id: &str,
+    agent: Option<&str>,
+    agent_key: PublicKey,
+    relay: Option<&str>,
+) -> String {
+    let clean_channel = channel.unwrap_or_default().trim_matches('/');
     let encoded_channel = clean_channel
         .split('/')
         .filter(|seg| !seg.is_empty())
@@ -219,21 +225,26 @@ fn format_mosaico_channel_uri(channel: &str, agent: &str, relay: Option<&str>) -
         .collect::<Vec<_>>()
         .join("/");
     let mut query = Vec::new();
-    let clean_agent = agent.trim().trim_start_matches('@');
-    if !clean_agent.is_empty() {
+    if encoded_channel.is_empty() {
         query.push(format!(
-            "agent={}",
-            percent_encode_uri_component(clean_agent)
+            "channel_id={}",
+            percent_encode_uri_component(group_id)
         ));
     }
+    query.push(match agent {
+        Some(agent) => format!("agent={}", percent_encode_uri_component(agent)),
+        None => format!("agent_key={}", agent_key.to_hex()),
+    });
     if let Some(relay) = relay {
         query.push(format!("relay={}", percent_encode_uri_component(relay)));
     }
-    if query.is_empty() {
-        format!("mosaico://{encoded_channel}/")
-    } else {
-        format!("mosaico://{encoded_channel}/?{}", query.join("&"))
-    }
+    format!("mosaico://{encoded_channel}/?{}", query.join("&"))
+}
+
+fn displayed_agent_handle(handle: &str) -> Option<String> {
+    let handle = handle.trim().trim_start_matches('@');
+    (!handle.is_empty() && !handle.starts_with("npub1") && PublicKey::from_hex(handle).is_err())
+        .then(|| handle.to_string())
 }
 
 pub struct MosaicoPathProvider {
@@ -241,6 +252,52 @@ pub struct MosaicoPathProvider {
 }
 
 impl MosaicoPathProvider {
+    fn direct_channel_request(
+        channel: &str,
+        relay: Option<&str>,
+    ) -> Result<(ProviderContext, String), PluginError> {
+        let channel = channel.trim().trim_start_matches('#').trim_matches('/');
+        if channel.is_empty() {
+            return Err(PluginError::InvalidAction("channel cannot be empty".into()));
+        }
+        let ctx = ProviderContext {
+            group_id: "direct".to_string(),
+            mount_id: "direct".to_string(),
+            options_json: serde_json::json!({ "relay": relay }).to_string(),
+        };
+        Ok((ctx, format!("channels/{channel}")))
+    }
+
+    pub fn read_direct_channel(
+        &self,
+        channel: &str,
+        relay: Option<&str>,
+    ) -> Result<ArtifactPayload, PluginError> {
+        let (ctx, path) = Self::direct_channel_request(channel, relay)?;
+        self.read(&ctx, &path)
+    }
+
+    pub fn poll_direct_channel(
+        &self,
+        channel: &str,
+        relay: Option<&str>,
+        since_cursor: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Option<ProviderDelta>, PluginError> {
+        let (ctx, path) = Self::direct_channel_request(channel, relay)?;
+        self.poll_delta(&ctx, &path, since_cursor, timeout)
+    }
+
+    pub fn invoke_direct_channel(
+        &self,
+        channel: &str,
+        relay: Option<&str>,
+        action: ProviderAction,
+    ) -> Result<ProviderActionResult, PluginError> {
+        let (ctx, path) = Self::direct_channel_request(channel, relay)?;
+        self.invoke(&ctx, &path, action)
+    }
+
     pub fn new(client: Arc<MosaicoNip29Client>) -> Self {
         Self { client }
     }
@@ -257,12 +314,13 @@ impl MosaicoPathProvider {
         target_pk: PublicKey,
         message: &str,
     ) -> Result<String, PluginError> {
-        let mention_prefix = format!("@{target}");
-        let body = if message.contains(&mention_prefix) {
-            message.to_string()
-        } else {
-            format!("{mention_prefix} {message}")
-        };
+        let body = displayed_agent_handle(target)
+            .map(|handle| format!("@{handle}"))
+            .filter(|mention| !message.contains(mention))
+            .map_or_else(
+                || message.to_string(),
+                |mention| format!("{mention} {message}"),
+            );
         let draft = EventBuilder::new()
             .kind(KIND_CHAT)
             .set_content(body)
@@ -376,10 +434,15 @@ impl MosaicoPathProvider {
             let channel = channels
                 .iter()
                 .find(|c| c.group_id == *group_id)
-                .map(|c| strip_hash_prefix(&c.display_path).to_string())
-                .unwrap_or_else(|| group_id.clone());
-            let agent = session.dto.handle.clone();
-            let uri = format_mosaico_channel_uri(&channel, &agent, opts.relay.as_deref());
+                .map(|c| strip_hash_prefix(&c.display_path).to_string());
+            let agent = displayed_agent_handle(&session.dto.handle);
+            let uri = format_mosaico_channel_uri(
+                channel.as_deref(),
+                group_id,
+                agent.as_deref(),
+                session.pubkey,
+                opts.relay.as_deref(),
+            );
             return Ok(DispatchActionPromptResult {
                 event_id,
                 dispatched_new_session: false,
@@ -432,17 +495,18 @@ impl MosaicoPathProvider {
         let hydrated = self.hydrate_missing_profiles(&opts, &profiles, &[spawned_pubkey]);
         let resolved_agent = hydrated
             .get(&spawned_pubkey)
-            .map(|p| p.handle.trim())
-            .filter(|h| !h.is_empty() && !h.starts_with("npub1"))
-            .map(ToString::to_string)
-            .unwrap_or_else(|| spawned_pubkey.to_hex());
+            .and_then(|p| displayed_agent_handle(&p.handle));
         let resolved_channel = channels
             .iter()
             .find(|c| c.group_id == route_group_id)
-            .map(|c| strip_hash_prefix(&c.display_path).to_string())
-            .unwrap_or_else(|| strip_hash_prefix(&workspace).to_string());
-        let uri =
-            format_mosaico_channel_uri(&resolved_channel, &resolved_agent, opts.relay.as_deref());
+            .map(|c| strip_hash_prefix(&c.display_path).to_string());
+        let uri = format_mosaico_channel_uri(
+            resolved_channel.as_deref(),
+            &route_group_id,
+            resolved_agent.as_deref(),
+            spawned_pubkey,
+            opts.relay.as_deref(),
+        );
 
         Ok(DispatchActionPromptResult {
             event_id: prompt_event_id,
@@ -1362,11 +1426,13 @@ impl PathProvider for MosaicoPathProvider {
             let group_id = self
                 .resolve_group_id(slug, &channels)
                 .ok_or_else(|| PluginError::NotFound(format!("channel {channel_display}")))?;
-            let about = channels
-                .iter()
-                .find(|c| c.group_id == group_id)
+            let channel_definition = channels.iter().find(|c| c.group_id == group_id);
+            let about = channel_definition
                 .map(|c| c.about.clone())
                 .unwrap_or_default();
+            let channel_display = channel_definition
+                .map(|c| c.display_path.clone())
+                .unwrap_or(channel_display);
             let (messages, raw_cursor) =
                 self.fetch_channel_message_dtos(&opts, &group_id, CHAT_BACKFILL_LIMIT, &profiles)?;
             let sessions = self

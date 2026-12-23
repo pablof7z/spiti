@@ -178,6 +178,7 @@ struct CommandStepEditorView: View {
                 }
             ))
             .textFieldStyle(.roundedBorder)
+            .accessibilityIdentifier("pipeline-value-\(param.id)")
         }
     }
 }

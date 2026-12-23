@@ -254,8 +254,8 @@ final class CommandPipelineTests: XCTestCase {
             CommandPipelineSettingsView(store: store, keymap: keymap)
         }) { views in
             XCTAssertTrue(views.contains { $0 is UICollectionView })
-            XCTAssertTrue(views.contains { $0 is UICollectionViewListCell })
-            XCTAssertTrue(views.contains { $0 is UINavigationBar })
+            XCTAssertTrue(hasNativeListRow("pipeline-edit-row", views: views))
+            XCTAssertTrue(hasNativeToolbarItem("pipeline-new-button", title: "New Composite Command", views: views))
         }
     }
 
@@ -283,6 +283,7 @@ final class CommandPipelineTests: XCTestCase {
     func testPipelineEditorMountsNativeFormWithSeparateParameterRows() throws {
         let store = try makeWorkspaceStore()
         let pipeline = CommandPipeline(title: "Open reference", steps: [
+            CommandPipelineStep(commandID: CommandID.openURI),
             CommandPipelineStep(commandID: CommandID.openURI)
         ])
         let host = UIHostingController(rootView: NavigationStack {
@@ -300,8 +301,11 @@ final class CommandPipelineTests: XCTestCase {
         let views = descendants(of: sheet.view)
         XCTAssertTrue(views.contains { $0 is UICollectionView })
         XCTAssertGreaterThanOrEqual(views.filter { $0 is UICollectionViewListCell }.count, 4)
-        XCTAssertTrue(views.contains { $0 is UITextField })
-        XCTAssertTrue(views.contains { $0 is UINavigationBar })
+        XCTAssertTrue(views.compactMap { $0 as? UITextField }.contains { field in
+            containsAccessibilityIdentifier("pipeline-value-uri", in: field) || field.placeholder == "uri"
+        })
+        XCTAssertTrue(hasNativeToolbarItem("pipeline-cancel-button", title: "Cancel", views: views))
+        XCTAssertTrue(hasNativeToolbarItem("pipeline-save-button", title: "Save", views: views))
         let menuButtons = views.compactMap { $0 as? UIButton }.filter {
             $0.showsMenuAsPrimaryAction || $0.menu != nil
         }
@@ -311,8 +315,26 @@ final class CommandPipelineTests: XCTestCase {
             }
         }
         XCTAssertTrue(hasMenuButton(id: "pipeline-command-picker", action: "Open URI"))
-        XCTAssertTrue(hasMenuButton(id: "pipeline-source-uri", action: "Ask when run"))
+        XCTAssertTrue(views.compactMap { $0 as? UICollectionViewListCell }.contains { cell in
+            containsAccessibilityIdentifier("pipeline-source-uri", in: cell)
+                && descendants(of: cell).compactMap { $0 as? UIButton }.contains { button in
+                    button.showsMenuAsPrimaryAction || menuContains("Ask when run", in: button.menu)
+                }
+        })
         XCTAssertTrue(hasMenuButton(id: "pipeline-value-disposition", action: "Open in New Tab"))
+        XCTAssertTrue(views.compactMap { $0 as? UICollectionReusableView }.contains {
+            containsAccessibilityIdentifier("pipeline-remove-step-0", in: $0)
+        })
+        let form = try XCTUnwrap(views.compactMap { $0 as? UICollectionView }.first)
+        let lastSection = form.numberOfSections - 1
+        guard lastSection >= 0, form.numberOfItems(inSection: lastSection) > 0 else {
+            return XCTFail("Expected editor actions at the bottom of the native form")
+        }
+        form.scrollToItem(at: IndexPath(item: 0, section: lastSection), at: .bottom, animated: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        let bottomViews = descendants(of: sheet.view)
+        XCTAssertTrue(hasNativeListRow("pipeline-add-step", views: bottomViews))
+        XCTAssertTrue(hasNativeListRow("pipeline-delete", views: bottomViews))
     }
 
     func testPipelineOmnibarMountsNativePickerListAndScrollableHeader() throws {
@@ -323,7 +345,9 @@ final class CommandPipelineTests: XCTestCase {
             title: command.title,
             parameterSummary: command.parameterSummary,
             baseParameters: command.parameters,
-            outputFields: command.outputFields
+            outputFields: command.outputFields,
+            boundArguments: ["uri": .string("https://example.com")],
+            activeParameterIndex: command.parameters.count
         )
         withMountedViews(VStack {
             LauncherPipelineHeaderView(
@@ -342,6 +366,11 @@ final class CommandPipelineTests: XCTestCase {
             XCTAssertTrue(views.contains { $0 is UICollectionView })
             XCTAssertTrue(views.contains { $0 is UICollectionViewListCell })
             XCTAssertTrue(views.contains { $0 is UIScrollView && !($0 is UICollectionView) })
+            for id in ["launcher-composition-pipe-button", "launcher-composition-pill-uri"] {
+                XCTAssertTrue(views.compactMap { $0 as? UIControl }.contains {
+                    containsAccessibilityIdentifier(id, in: $0)
+                }, "Expected a native control for \(id)")
+            }
         }
     }
 
@@ -587,5 +616,22 @@ final class CommandPipelineTests: XCTestCase {
 
     private func menuContains(_ title: String, in menu: UIMenu?) -> Bool {
         menu?.children.contains { $0.title == title || menuContains(title, in: $0 as? UIMenu) } ?? false
+    }
+
+    private func hasNativeListRow(_ id: String, views: [UIView]) -> Bool {
+        views.compactMap { $0 as? UICollectionViewListCell }.contains {
+            containsAccessibilityIdentifier(id, in: $0)
+        }
+    }
+
+    private func hasNativeToolbarItem(_ id: String, title: String, views: [UIView]) -> Bool {
+        views.compactMap { $0 as? UINavigationBar }.contains { bar in
+            (bar.items ?? []).contains { item in
+                ((item.leftBarButtonItems ?? []) + (item.rightBarButtonItems ?? [])).contains { button in
+                    button.accessibilityIdentifier == id || button.accessibilityLabel == title
+                        || button.title == title || button.customView.map { containsAccessibilityIdentifier(id, in: $0) } == true
+                }
+            }
+        }
     }
 }

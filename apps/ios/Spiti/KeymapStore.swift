@@ -520,7 +520,7 @@ enum KeymapConflict: Equatable, Sendable {
 /// Single atomic owner for all keyboard shortcut overrides and saved `LauncherPreset`s.
 @MainActor
 final class KeymapStore: ObservableObject {
-    static let shared = KeymapStore(defaults: SpitiApp.resolvedPreferences())
+    static let shared = KeymapStore(defaults: SpitiAppPreferences.resolve())
     static let storageKey = "spiti.keymap.v2"
     static let navigationModifiersStorageKey = "spiti.navigationModifierMap.v1"
 
@@ -537,9 +537,9 @@ final class KeymapStore: ObservableObject {
     private let defaults: UserDefaults
     let isMac: Bool
 
-    @Published var overrides: [CommandTarget: KeymapOverride] = [:]
-    @Published var presets: [LauncherPreset] = []
-    @Published var pipelines: [CommandPipeline] = []
+    @Published private(set) var overrides: [CommandTarget: KeymapOverride] = [:]
+    @Published private(set) var presets: [LauncherPreset] = []
+    @Published private(set) var pipelines: [CommandPipeline] = []
     @Published private(set) var dynamicLayoutCommands: [DynamicLayoutCommand] = []
     @Published private(set) var navigationModifiers: NavigationModifierMap = .defaults
 
@@ -948,7 +948,7 @@ final class KeymapStore: ObservableObject {
         UIMenuSystem.main.setNeedsRebuild()
     }
 
-    func persistAndNotify() {
+    private func persistAndNotify() {
         Self.save(overrides: overrides, presets: presets, pipelines: pipelines, to: defaults)
         notifyMenuSystemChanged()
     }
@@ -1026,5 +1026,70 @@ private struct OptionalHotkeyShortcutModifier: ViewModifier {
 extension View {
     func hotkeyShortcut(_ shortcut: KeyboardShortcut?) -> some View {
         modifier(OptionalHotkeyShortcutModifier(shortcut: shortcut))
+    }
+}
+
+/// Atomic ownership of `LauncherPreset`s and `CommandPipeline`s inside `KeymapStore`
+/// so renaming or deleting either atomically updates/removes any bound hotkey override.
+extension KeymapStore {
+    // MARK: - Launcher Presets
+
+    func preset(id: UUID) -> LauncherPreset? {
+        presets.first(where: { $0.id == id })
+    }
+
+    func savePreset(_ preset: LauncherPreset) {
+        guard !preset.title.isEmpty else { return }
+        if let index = presets.firstIndex(where: { $0.id == preset.id }) {
+            presets[index] = preset
+        } else {
+            presets.insert(preset, at: 0)
+        }
+        if case .custom(let binding, _) = overrides[.launcherPreset(id: preset.id)] {
+            overrides[.launcherPreset(id: preset.id)] = .custom(binding: binding, lastKnownTitle: preset.title)
+        }
+        persistAndNotify()
+    }
+
+    /// Atomically removes the preset and any shortcut override bound to it.
+    func deletePreset(id: UUID) {
+        let removedPreset = presets.contains(where: { $0.id == id })
+        presets.removeAll(where: { $0.id == id })
+        let removedOverride = overrides.removeValue(forKey: .launcherPreset(id: id)) != nil
+        if removedPreset || removedOverride {
+            persistAndNotify()
+        }
+    }
+
+    // MARK: - Composite Command Pipelines
+
+    func pipeline(id: UUID) -> CommandPipeline? {
+        pipelines.first(where: { $0.id == id })
+    }
+
+    func savePipeline(_ pipeline: CommandPipeline) {
+        guard !pipeline.title.isEmpty, !pipeline.steps.isEmpty else { return }
+        if let index = pipelines.firstIndex(where: { $0.id == pipeline.id }) {
+            pipelines[index] = CommandPipeline(
+                id: pipeline.id, title: pipeline.title, steps: pipeline.steps,
+                commandID: pipelines[index].commandID
+            )
+        } else {
+            pipelines.insert(pipeline, at: 0)
+        }
+        if case .custom(let binding, _) = overrides[.pipeline(id: pipeline.id)] {
+            overrides[.pipeline(id: pipeline.id)] = .custom(binding: binding, lastKnownTitle: pipeline.title)
+        }
+        persistAndNotify()
+    }
+
+    /// Atomically removes the composite pipeline and any shortcut override bound to it.
+    func deletePipeline(id: UUID) {
+        let removedPipeline = pipelines.contains(where: { $0.id == id })
+        pipelines.removeAll(where: { $0.id == id })
+        let removedOverride = overrides.removeValue(forKey: .pipeline(id: id)) != nil
+        if removedPipeline || removedOverride {
+            persistAndNotify()
+        }
     }
 }

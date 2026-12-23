@@ -53,6 +53,7 @@ struct CommandPipelineSettingsView: View {
                                 editingPipeline = pipeline
                             }
                             .buttonStyle(.bordered)
+                            .accessibilityIdentifier("pipeline-edit-row")
                         }
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) {
@@ -81,6 +82,7 @@ struct CommandPipelineSettingsView: View {
                 } label: {
                     Label("New Composite Command", systemImage: "plus")
                 }
+                .accessibilityIdentifier("pipeline-new-button")
             }
         }
         .sheet(item: $editingPipeline) { draft in
@@ -199,6 +201,7 @@ struct CommandPipelineEditorSheet: View {
                                 Text("Remove")
                                     .font(.caption)
                             }
+                            .accessibilityIdentifier("pipeline-remove-step-\(index)")
                         }
                     }
                 }
@@ -220,11 +223,13 @@ struct CommandPipelineEditorSheet: View {
                 } label: {
                     Label("Add Step", systemImage: "plus.circle")
                 }
+                .accessibilityIdentifier("pipeline-add-step")
             }
 
             if let onDelete {
                 Section {
                     Button("Delete Composite Command", role: .destructive, action: onDelete)
+                        .accessibilityIdentifier("pipeline-delete")
                 }
             }
         }
@@ -233,26 +238,22 @@ struct CommandPipelineEditorSheet: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel", action: onCancel)
+                    .accessibilityIdentifier("pipeline-cancel-button")
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") {
                     onSave(pipeline)
                 }
                 .disabled(!canSave)
+                .accessibilityIdentifier("pipeline-save-button")
             }
         }
     }
 
     private func upstreamFields(before index: Int) -> [PipelineUpstreamField] {
-        var result: [PipelineUpstreamField] = []
-        for idx in 0..<min(index, pipeline.steps.count) {
-            let stepID = pipeline.steps[idx].commandID
-            if let desc = commands.first(where: { $0.id == stepID }) {
-                for field in desc.outputFields {
-                    result.append(PipelineUpstreamField(stepIndex: idx, commandTitle: desc.title, field: field))
-                }
-            }
+        PipelineUpstreamField.preceding(index, stepCount: pipeline.steps.count) { stepIndex in
+            let stepID = pipeline.steps[stepIndex].commandID
+            return commands.first { $0.id == stepID }.map { ($0.title, $0.outputFields) }
         }
-        return result
     }
 }

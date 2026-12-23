@@ -81,6 +81,10 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
 
     /// Returns runtime prompts in execution order.
     func askSlots() -> [(stepIndex: Int, parameterID: String)] {
+        Self.askSlots(in: steps)
+    }
+
+    static func askSlots(in steps: [CommandPipelineStep]) -> [(stepIndex: Int, parameterID: String)] {
         var result: [(Int, String)] = []
         for (idx, step) in steps.enumerated() {
             for key in step.arguments.keys.sorted() {
@@ -99,6 +103,18 @@ struct PipelineUpstreamField: Identifiable, Hashable, Sendable {
     let stepIndex: Int
     let commandTitle: String
     let field: PluginCommandOutputField
+
+    static func preceding(
+        _ index: Int, stepCount: Int,
+        outputAt: (Int) -> (title: String, fields: [PluginCommandOutputField])?
+    ) -> [PipelineUpstreamField] {
+        (0..<max(0, min(index, stepCount))).flatMap { stepIndex -> [PipelineUpstreamField] in
+            guard let output = outputAt(stepIndex) else { return [] }
+            return output.fields.map {
+                PipelineUpstreamField(stepIndex: stepIndex, commandTitle: output.title, field: $0)
+            }
+        }
+    }
 
     var displayLabel: String {
         "Step \(stepIndex + 1) → \(field.label)"

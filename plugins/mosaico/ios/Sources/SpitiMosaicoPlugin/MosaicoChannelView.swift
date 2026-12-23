@@ -6,6 +6,8 @@ public struct MosaicoChannelView: View {
     public let source: MosaicoChannelSource
     public let context: any PluginHostContext
     public let initialTargetHandle: String?
+    private let initialTargetKey: String?
+    private var initialTarget: String? { initialTargetKey ?? initialTargetHandle }
     @ObservedObject private var localSettings = MosaicoLocalSettingsStore.shared
     @State private var payload: MosaicoChannelPayload?
     @State private var errorMessage: String?
@@ -37,7 +39,8 @@ public struct MosaicoChannelView: View {
         context: any PluginHostContext,
         initialPayload: MosaicoChannelPayload? = nil,
         initialError: String? = nil,
-        initialTargetHandle: String? = nil
+        initialTargetHandle: String? = nil,
+        initialTargetKey: String? = nil
     ) {
         self.source = source
         self.context = context
@@ -45,10 +48,11 @@ public struct MosaicoChannelView: View {
             .map(MosaicoUIPlugin.normalizeAgentHandle)
             .flatMap { $0.isEmpty ? nil : $0 }
         self.initialTargetHandle = normalizedInitial
+        self.initialTargetKey = initialTargetKey
         let rev = MosaicoLocalSettingsStore.shared.revision
         _payload = State(initialValue: initialPayload)
         _errorMessage = State(initialValue: initialError)
-        _selectedTarget = State(initialValue: normalizedInitial ?? initialPayload?.onlineAgents.first?.handle ?? "")
+        _selectedTarget = State(initialValue: initialTargetKey ?? normalizedInitial ?? initialPayload?.onlineAgents.first?.handle ?? "")
         _isLoading = State(initialValue: initialPayload == nil && initialError == nil)
         _loadedKey = State(initialValue: (initialPayload != nil || initialError != nil) ? "\(source.identityKey)#\(rev)" : nil)
     }
@@ -58,6 +62,9 @@ public struct MosaicoChannelView: View {
             if let payload {
                 let entries = MosaicoChatEntry.buildEntries(from: payload.messages)
                 let effectiveTarget = selectedTarget.isEmpty ? payload.onlineAgents.first?.handle : selectedTarget
+                let targetLabel = effectiveTarget.map {
+                    $0 == initialTargetKey ? String(localized: "Linked agent") : "@\($0)"
+                }
                 VStack(spacing: 0) {
                     if payload.messages.isEmpty {
                         ContentUnavailableView(
@@ -114,7 +121,8 @@ public struct MosaicoChannelView: View {
 
                     MosaicoReplyComposer(
                         targetHandle: effectiveTarget,
-                        placeholder: effectiveTarget.map { "Message @\($0) in \(payload.channel)…" } ?? "No online agents in \(payload.channel)",
+                        targetLabel: targetLabel,
+                        placeholder: targetLabel.map { "Message \($0) in \(payload.channel)…" } ?? "No online agents in \(payload.channel)",
                         availableTargets: payload.onlineAgents,
                         onSelectTarget: { selectedTarget = $0 },
                         onSend: sendReply
@@ -131,7 +139,7 @@ public struct MosaicoChannelView: View {
                 )
             }
         }
-        .onChange(of: initialTargetHandle) { _, newTarget in
+        .onChange(of: initialTarget) { _, newTarget in
             if let newTarget, !newTarget.isEmpty {
                 selectedTarget = newTarget
             }
@@ -142,7 +150,7 @@ public struct MosaicoChannelView: View {
                 loadedKey = key
                 payload = nil
                 errorMessage = nil
-                selectedTarget = initialTargetHandle ?? ""
+                selectedTarget = initialTarget ?? ""
                 lastCursor = nil
                 await reload()
             }
@@ -161,7 +169,7 @@ public struct MosaicoChannelView: View {
             payload = loaded.payload
             lastCursor = loaded.cursor
             if selectedTarget.isEmpty {
-                selectedTarget = initialTargetHandle ?? loaded.payload.onlineAgents.first?.handle ?? ""
+                selectedTarget = initialTarget ?? loaded.payload.onlineAgents.first?.handle ?? ""
             }
             errorMessage = nil
         } catch {
@@ -178,7 +186,7 @@ public struct MosaicoChannelView: View {
                     lastCursor = delta.cursor
                     payload = delta.payload
                     if selectedTarget.isEmpty {
-                        selectedTarget = initialTargetHandle ?? delta.payload.onlineAgents.first?.handle ?? ""
+                        selectedTarget = initialTarget ?? delta.payload.onlineAgents.first?.handle ?? ""
                     }
                     backoffMs = 1_500
                 } else {

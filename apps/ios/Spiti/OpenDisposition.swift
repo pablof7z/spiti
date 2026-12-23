@@ -18,50 +18,27 @@ enum OpenDisposition: Equatable, Hashable, Sendable {
     case newWindow
     case externalApp
 
+    private static let wireOptions: [(value: OpenDisposition, name: String, aliases: [String])] = [
+        (.currentPane, "current", ["current-pane"]),
+        (.split(.right), "split-right", ["split", "right"]),
+        (.split(.left), "split-left", []),
+        (.split(.down), "split-down", ["split-below", "below", "down"]),
+        (.split(.up), "split-up", []),
+        (.newTab, "new-tab", ["tab"]),
+        (.backgroundTab, "background-tab", ["background"]),
+        (.newWindow, "new-window", ["window"]),
+    ]
+
+    static var wireDispositions: [OpenDisposition] { wireOptions.map(\.value) }
+
     init?(wireValue raw: String?) {
-        switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "current", "current-pane":
-            self = .currentPane
-        case "new-tab", "tab":
-            self = .newTab
-        case "background-tab", "background":
-            self = .backgroundTab
-        case "new-window", "window":
-            self = .newWindow
-        case "split", "split-right", "right":
-            self = .split(.right)
-        case "split-left":
-            self = .split(.left)
-        case "split-down", "split-below", "below", "down":
-            self = .split(.down)
-        case "split-up":
-            self = .split(.up)
-        default:
-            return nil
-        }
+        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              let option = Self.wireOptions.first(where: { $0.name == normalized || $0.aliases.contains(normalized) }) else { return nil }
+        self = option.value
     }
 
     var wireValue: String? {
-        switch self {
-        case .currentPane:
-            return "current"
-        case .newTab:
-            return "new-tab"
-        case .backgroundTab:
-            return "background-tab"
-        case .newWindow:
-            return "new-window"
-        case .split(.right):
-            return "split-right"
-        case .split(.left):
-            return "split-left"
-        case .split(.down):
-            return "split-down"
-        case .split(.up):
-            return "split-up"
-        case .externalApp:
-            return nil
-        }
+        Self.wireOptions.first { $0.value == self }?.name
     }
 
     func presentation(surface: NavigationSurface, support: DispositionSupport) -> OpenDispositionPresentation {

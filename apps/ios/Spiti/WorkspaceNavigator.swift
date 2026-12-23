@@ -815,14 +815,17 @@ enum WorkspaceNavigator {
         }
     }
 
-    static func openInSystem(
+    static func executeSystemURICommand(
         _ target: ResolvedWorkspaceURL,
         using open: (URL) async -> Bool
-    ) async -> Bool {
+    ) async -> CommandDispatchResult {
         if let scheme = target.url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
-            return false
+            return .failed(reason: "Unsupported \(scheme):// URI: \(target.url.absoluteString)")
         }
-        return await open(target.url)
+        guard await open(target.url) else {
+            return .failed(reason: "No handler available for URI: \(target.url.absoluteString)")
+        }
+        return .executed(.object(["pane": .null, "uri": .string(target.url.absoluteString)]))
     }
 
     static func openResolvedURL(

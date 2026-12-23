@@ -49,8 +49,7 @@ extension WorkspacePool {
         let input = CommandInvocationInput.programmatic(
             logicalPath: command.path,
             arguments: command.arguments,
-            invocationContext: command.invocationContext,
-            disposition: OpenDisposition(wireValue: command.arguments["disposition"]?.stringValue)
+            invocationContext: command.invocationContext
         )
 
         // Foreground window-scoped commands open one workspace window if none is open and wait for readiness.
@@ -68,9 +67,13 @@ extension WorkspacePool {
         }
 
         let result = await router.dispatch(target, input: input)
+        return finishCommand(result, activate: command.activate)
+    }
+
+    private func finishCommand(_ result: CommandDispatchResult, activate: Bool = false) -> MacAppCommandResponse {
         switch result {
         case .executed(let value):
-            if command.activate {
+            if activate {
                 MacAppCommandServer.activateApplication()
             }
             return .success(result: value)
@@ -115,18 +118,7 @@ extension WorkspacePool {
     }
 
     func handleOpenURICommand(_ command: MacAppOpenURICommand) async -> MacAppCommandResponse {
-        guard let parsed = OpenableWorkspaceAddress.parse(command.uri) else {
-            return .failure("Invalid URI: \(command.uri)")
-        }
-        let url: URL
-        switch parsed {
-        case .web(let web):
-            url = web.url
-        case .external(let externalURL):
-            url = externalURL
-        }
-
-        if let route = WorkspaceOwnedURI(url: url) {
+        if let url = URL(string: command.uri), let route = WorkspaceOwnedURI(url: url) {
             return await openOwnedURI(route, disposition: command.disposition, activate: command.activate)
         }
 
@@ -138,17 +130,14 @@ extension WorkspacePool {
             session = try? await openSession(for: targetLocation, priority: .userInitiated)
         }
 
-        guard let resolved = resolveWorkspaceURL(url.absoluteString, session?.store.pluginHost) else {
+        guard let resolved = resolveWorkspaceURL(command.uri, session?.store.pluginHost) else {
             return .failure("Invalid URI: \(command.uri)")
         }
 
         switch resolved.destination {
         case .system:
-            if let scheme = resolved.url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
-                return .failure("Unsupported \(scheme):// URI: \(command.uri)")
-            }
-            let opened = await WorkspaceNavigator.openInSystem(resolved, using: openSystemURL)
-            return opened ? .success : .failure("No handler available for URI: \(command.uri)")
+            let result = await WorkspaceNavigator.executeSystemURICommand(resolved, using: openSystemURL)
+            return finishCommand(result)
 
         case .browser, .plugin:
             let windowID: UUID
@@ -179,19 +168,7 @@ extension WorkspacePool {
                 return .unavailable("Requested workspace window is unavailable")
             }
             let dispatchResult = await router.dispatch(target, input: runInput, sceneID: sceneID)
-            switch dispatchResult {
-            case .executed(let value):
-                if command.activate {
-                    MacAppCommandServer.activateApplication()
-                }
-                return .success(result: value)
-            case .unavailable(let reason):
-                return .unavailable(reason)
-            case .failed(let reason):
-                return .failure(reason)
-            case .staleTarget(let label):
-                return .unavailable("Stale command target: \(label)")
-            }
+            return finishCommand(dispatchResult, activate: command.activate)
         }
     }
 }

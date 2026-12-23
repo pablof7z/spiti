@@ -73,11 +73,6 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
 
 /// Authoritative catalog of built-in parameterized commands (single source of truth).
 enum BuiltInExecutableCommands {
-    static let openURIDispositionOptions: [OpenDisposition] = [
-        .currentPane, .split(.right), .split(.left), .split(.down), .split(.up),
-        .newTab, .backgroundTab, .newWindow,
-    ]
-
     static let openURI = ExecutableCommandDescriptor(
         id: CommandID.openURI,
         title: "Open URI",
@@ -143,7 +138,7 @@ enum BuiltInExecutableCommands {
             return []
         }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return openURIDispositionOptions
+        return OpenDisposition.wireDispositions
             .compactMap { disposition in
                 guard let id = disposition.wireValue else { return nil }
                 let presentation = disposition.presentation(surface: .launcher, support: .none)

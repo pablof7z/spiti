@@ -401,15 +401,11 @@ struct SpitiApp: App {
     @StateObject private var pool: WorkspacePool
     private let captureDrainer = CaptureSpoolDrainer()
 
-    private static var isRunningUnitTestHost: Bool {
-        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    }
-
     init() {
         let dir = Self.resolvedStorageDirectory()
-        let prefs = Self.resolvedPreferences()
+        let prefs = SpitiAppPreferences.resolve()
         #if targetEnvironment(macCatalyst)
-        if !Self.isRunningUnitTestHost && !ProcessInfo.isBenchmarkIsolated && !ProcessInfo.isDevIsolated {
+        if !SpitiAppPreferences.isRunningUnitTestHost && !ProcessInfo.isBenchmarkIsolated && !ProcessInfo.isDevIsolated {
             #if DEBUG
             let isReview = SpitiReviewFixtures.reviewStorageDirectory() != nil
             #else
@@ -423,7 +419,7 @@ struct SpitiApp: App {
         let pool = WorkspacePool(
             storageDirectory: dir,
             preferences: prefs,
-            sharingEnabled: !Self.isRunningUnitTestHost
+            sharingEnabled: !SpitiAppPreferences.isRunningUnitTestHost
         )
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         SpitiReviewFixtures.configurePool(pool)
@@ -432,7 +428,7 @@ struct SpitiApp: App {
         pool.registerPoolAppCommands()
         SpitiMacAppDelegate.bindPool(pool)
         #endif
-        if !Self.isRunningUnitTestHost && !ProcessInfo.isBenchmarkIsolated {
+        if !SpitiAppPreferences.isRunningUnitTestHost && !ProcessInfo.isBenchmarkIsolated {
             MainThreadHitchWatchdog.shared.configure(preferences: prefs)
             #if !targetEnvironment(macCatalyst)
             CaptureBackgroundDrain.register(pool: pool, drainer: captureDrainer)
@@ -441,29 +437,8 @@ struct SpitiApp: App {
         _pool = StateObject(wrappedValue: pool)
     }
 
-    static func resolvedPreferences() -> UserDefaults {
-        if isRunningUnitTestHost,
-           let defaults = UserDefaults(suiteName: "SpitiUnitTestHost.\(ProcessInfo.processInfo.processIdentifier)") {
-            return defaults
-        }
-        if ProcessInfo.isBenchmarkIsolated,
-           let defaults = UserDefaults(suiteName: "SpitiBenchmark.\(ProcessInfo.benchmarkSuiteID)") {
-            return defaults
-        }
-        if ProcessInfo.isDevIsolated,
-           let defaults = UserDefaults(suiteName: "app.pfer.spiti.dev") {
-            return defaults
-        }
-        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
-        if let defaults = SpitiReviewFixtures.reviewPreferences() {
-            return defaults
-        }
-        #endif
-        return .standard
-    }
-
     private static func resolvedStorageDirectory() -> URL {
-        if isRunningUnitTestHost {
+        if SpitiAppPreferences.isRunningUnitTestHost {
             return URL.temporaryDirectory
                 .appendingPathComponent("SpitiUnitTestHost", isDirectory: true)
                 .appendingPathComponent(String(ProcessInfo.processInfo.processIdentifier), isDirectory: true)

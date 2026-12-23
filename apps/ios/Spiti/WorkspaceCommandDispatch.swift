@@ -198,13 +198,11 @@ extension WorkspaceRootView {
             }
             if let resolved = input.resolvedURI ?? WorkspaceNavigator.resolveURL(rawURI, pluginHost: store.pluginHost) {
                 if resolved.destination == .system || disposition == .externalApp {
-                    let opened = await WorkspaceNavigator.openInSystem(resolved) { url in
+                    return await WorkspaceNavigator.executeSystemURICommand(resolved) { url in
                         await withCheckedContinuation { continuation in
                             openURL(url) { continuation.resume(returning: $0) }
                         }
                     }
-                    guard opened else { return .failed(reason: "No handler available for URI: \(rawURI)") }
-                    return .executed(.object(["pane": .null, "uri": .string(resolved.url.absoluteString)]))
                 }
                 switch resolved.destination {
                 case .browser:
@@ -308,7 +306,7 @@ extension WorkspaceRootView {
                     logicalPath: snap.logicalPath,
                     arguments: arguments,
                     invocationContext: snap.invocationContext,
-                    disposition: OpenDisposition(wireValue: arguments["disposition"]?.stringValue) ?? snap.disposition
+                    disposition: snap.disposition
                 )
                 stepInput.pipelineExecution = execution
                 return await WorkspaceCommandRouter.shared.dispatch(

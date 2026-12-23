@@ -202,14 +202,9 @@ struct LauncherPipelineComposition: Equatable, Sendable {
 
     /// All upstream output fields emitted by steps strictly before `stepIndex`.
     func upstreamFields(before stepIndex: Int) -> [PipelineUpstreamField] {
-        var result: [PipelineUpstreamField] = []
-        for idx in 0..<min(stepIndex, steps.count) {
-            let step = steps[idx]
-            for field in step.outputFields {
-                result.append(PipelineUpstreamField(stepIndex: idx, commandTitle: step.title, field: field))
-            }
+        PipelineUpstreamField.preceding(stepIndex, stepCount: steps.count) { index in
+            (steps[index].title, steps[index].outputFields)
         }
-        return result
     }
 
     /// Appends a downstream command after `|` with automatic semantic-type bindings for non-`.string` types.

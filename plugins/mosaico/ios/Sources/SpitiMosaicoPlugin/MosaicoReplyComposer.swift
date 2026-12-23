@@ -5,6 +5,7 @@ import SwiftUI
 /// and `MosaicoSessionView`.
 public struct MosaicoReplyComposer: View {
     public let targetHandle: String?
+    private let targetLabel: String?
     public let placeholder: String
     public let availableTargets: [MosaicoSessionSummary]
     public let onSelectTarget: ((String) -> Void)?
@@ -16,12 +17,14 @@ public struct MosaicoReplyComposer: View {
 
     public init(
         targetHandle: String?,
+        targetLabel: String? = nil,
         placeholder: String,
         availableTargets: [MosaicoSessionSummary] = [],
         onSelectTarget: ((String) -> Void)? = nil,
         onSend: @escaping @MainActor (String, String) async -> String?
     ) {
         self.targetHandle = targetHandle
+        self.targetLabel = targetLabel
         self.placeholder = placeholder
         self.availableTargets = availableTargets
         self.onSelectTarget = onSelectTarget
@@ -53,7 +56,7 @@ public struct MosaicoReplyComposer: View {
                         }
                     } label: {
                         HStack(spacing: 4) {
-                            Text(targetHandle.map { "@\($0)" } ?? "Target")
+                            Text(targetLabel ?? targetHandle.map { "@\($0)" } ?? "Target")
                                 .font(.caption.weight(.medium))
                                 .lineLimit(1)
                             Image(systemName: "chevron.up.chevron.down")
