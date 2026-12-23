@@ -186,7 +186,31 @@ impl LocatedReplacement {
 #[derive(Clone, Debug)]
 pub(crate) enum NoteEdit {
     Markdown(String),
+    Header(Vec<NoteSplice>),
     Replacements(Vec<LocatedReplacement>),
+}
+
+impl NoteEdit {
+    pub fn from_markdown_change(before: &str, after: &str) -> Self {
+        let body = editor_body(before);
+        if editor_body(after) == body {
+            let old = &before[..before.len() - body.len()];
+            let new = &after[..after.len() - body.len()];
+            return Self::Header(NoteSplice::for_replacement(0, old, new));
+        }
+        Self::Markdown(after.into())
+    }
+
+    pub fn body_replacements(edits: &[Self]) -> Option<&[LocatedReplacement]> {
+        match edits {
+            [Self::Replacements(batch), rest @ ..]
+                if rest.iter().all(|edit| matches!(edit, Self::Header(_))) =>
+            {
+                Some(batch)
+            }
+            _ => None,
+        }
+    }
 }
 
 pub(crate) fn editor_body(markdown: &str) -> String {
@@ -691,6 +715,11 @@ pub(crate) fn commit_staged_writes(
                         NoteEdit::Markdown(markdown) => {
                             text_container.update(markdown, Default::default())?
                         }
+                        NoteEdit::Header(splices) => {
+                            for splice in splices {
+                                splice.apply(&text_container)?;
+                            }
+                        }
                         NoteEdit::Replacements(batch) => {
                             for r in LocatedReplacement::right_to_left(batch) {
                                 for splice in NoteSplice::for_replacement(r.start, &r.old, &r.new) {
@@ -721,7 +750,7 @@ pub(crate) fn commit_staged_writes(
             meta.insert("updated_at_ms", LoroValue::I64(ts))?;
             if let Some(msg) = commit_message {
                 let attributed;
-                let msg = if let [NoteEdit::Replacements(batch)] = write.edits {
+                let msg = if let Some(batch) = NoteEdit::body_replacements(write.edits) {
                     let body = editor_body(&existing_text);
                     let base = existing_text.len() - body.len();
                     let targets: Vec<_> = batch

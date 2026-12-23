@@ -51,21 +51,41 @@ async fn observed_agent_replacement_selects_then_rechecks_the_passage() -> Resul
     )
     .await?;
     assert!(!created.has_blocked());
+    let boat_ids = || {
+        ws.with_checkpoint(|store, _| {
+            let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+            let claims = catalog.claims();
+            let entry = &claims[&WorkspacePath::parse(path)?.comparison_key()][0];
+            let room = store.load(&format!("note/{}", entry.document))?;
+            let text = room.document.get_text("content");
+            let markdown = text.to_string();
+            let start = markdown[..markdown.find("boat").unwrap()].chars().count();
+            Ok((start..start + 4)
+                .map(|pos| {
+                    text.get_cursor(pos, Default::default())
+                        .unwrap()
+                        .id
+                        .unwrap()
+                })
+                .collect::<Vec<_>>())
+        })
+    };
+    let original_ids = boat_ids()?;
     app.set_open_note(Some(path.into()), "Reader".into(), false, None, None);
     for (title, old, new, human_old, human_new, conflict) in [
-        ("Test", "red", "green", "boat", "ship", false),
+        ("Test", "red", "green", "🍋", "red 🍋", false),
         ("Demo", "green", "white", "green", "blue", true),
     ] {
         let snapshots = || app.note_edit_snapshot(path.into()).unwrap().markdown;
         let original = snapshots();
-        let position = original[..original.find(old).unwrap()]
-            .encode_utf16()
-            .count() as u32;
+        let body = crate::write_tx::editor_body(&original);
+        let position = body[..body.find(old).unwrap()].encode_utf16().count() as u32;
         let write = apply_tree_edit(
             &ws,
             &host,
             &lock,
             patch(NodePatch {
+                properties: BTreeMap::from([("stage".into(), Value::String(title.into()))]),
                 replace: vec![
                     crate::outline::ReplaceSpec {
                         old: title.into(),
@@ -142,7 +162,9 @@ async fn observed_agent_replacement_selects_then_rechecks_the_passage() -> Resul
                     .contains(&current)
             );
         } else {
-            assert!(current.contains(new));
+            assert!(current.contains("red 🍋 green boat"), "{current}");
+            assert!(current.contains("stage:"));
+            assert_eq!(boat_ids()?, original_ids);
             let changes = app.note_changes(path.into())?;
             let committed = changes
                 .iter()
@@ -150,7 +172,7 @@ async fn observed_agent_replacement_selects_then_rechecks_the_passage() -> Resul
                 .expect("committed edit carries the agent attribution");
             assert_eq!(committed.edit_targets.len(), 2);
             assert_eq!(committed.edit_targets[0].start, 2);
-            assert_eq!(committed.edit_targets[1].start, position);
+            assert_eq!(committed.edit_targets[1].start, position + 4);
             assert_eq!(committed.edit_targets[1].inserted, new.len() as u32);
         }
     }

@@ -222,6 +222,8 @@ final class Spec010FeatureTests: XCTestCase {
         editor.frame = CGRect(x: 12, y: 160, width: 320, height: 44)
         editor.text = "green"
         viewport.addSubview(editor)
+        editor.layoutIfNeeded()
+        editor.layoutManager.ensureLayout(for: editor.textContainer)
         let overlay = CollaboratorMarkerOverlay(textView: editor)
         overlay.frame = editor.bounds
         editor.addSubview(overlay)
@@ -238,8 +240,11 @@ final class Spec010FeatureTests: XCTestCase {
             let badge = try XCTUnwrap(label(in: viewport))
             let frame = badge.convert(badge.bounds, to: viewport)
             XCTAssertLessThan(frame.minY, editor.frame.minY)
+            let top = editor.textInputView.convert(editor.caretRect(for: editor.beginningOfDocument), to: viewport).minY
+            XCTAssertLessThanOrEqual(frame.maxY, top)
             XCTAssertTrue(viewport.bounds.contains(frame))
-            XCTAssertFalse(viewport.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil)?.isDescendant(of: badge.superview!) == true)
+            let bubble = try XCTUnwrap(badge.superview)
+            XCTAssertFalse(viewport.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil)?.isDescendant(of: bubble) == true)
         }
         overlay.update(markers: [LiveCollaboratorMarker(endpoint: "agent", name: "@actor", editing: true,
                         range: 0..<5, showNameUntil: .now + .seconds(2), actorID: actor.id)], highlights: [])

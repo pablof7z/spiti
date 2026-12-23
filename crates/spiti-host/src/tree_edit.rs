@@ -282,8 +282,13 @@ impl WorkspaceOverlay {
         match self.notes.get_mut(&key) {
             Some(entry) => {
                 entry.path = path;
-                if !entry.edits.is_empty() && entry.current.as_deref() != Some(&text) {
-                    entry.edits.push(NoteEdit::Markdown(text.clone()));
+                if !entry.edits.is_empty()
+                    && let Some(previous) = &entry.current
+                    && previous != &text
+                {
+                    entry
+                        .edits
+                        .push(NoteEdit::from_markdown_change(previous, &text));
                 }
                 entry.current = Some(text);
                 entry.dirty = true;
@@ -1004,6 +1009,7 @@ async fn apply_tree_changes(
     // Phase 1: Plan all mutations in-memory against the current checkpoint store.
     let plan = |pending: &[PendingPreview]| {
         workspace.with_checkpoint(|store, files| -> Result<PlanResult> {
+        let offsets = recheck_replacement_positions(store, pending)?;
         let mut overlay = WorkspaceOverlay::load(store)?;
         let initial_resolver = overlay.path_resolver();
         let mut blocked: Vec<TreeEditResult> = Vec::new();
@@ -1156,6 +1162,7 @@ async fn apply_tree_changes(
                             &mut overlay,
                             &note_path,
                             current_text,
+                            offsets.get(&note_path.comparison_key()).map(Vec::as_slice),
                             patch,
                             &fm_props,
                             skip_read_check,
@@ -1398,6 +1405,7 @@ async fn apply_tree_changes(
                                 &mut overlay,
                                 child_path,
                                 child_text,
+                                offsets.get(&child_path.comparison_key()).map(Vec::as_slice),
                                 patch,
                                 &fm_props,
                                 skip_read_check,
@@ -1855,6 +1863,7 @@ fn apply_note_patch(
     overlay: &mut WorkspaceOverlay,
     note_path: &WorkspacePath,
     current_text: String,
+    anchored_offsets: Option<&[Option<usize>]>,
     patch: &NodePatch,
     fm_props: &BTreeMap<String, Value>,
     skip_read_check: bool,
@@ -1881,22 +1890,38 @@ fn apply_note_patch(
                 return Ok(());
             }
             let body = fm.body();
-            let Some(offset) = body.find(&replace.old) else {
-                blocked.push(conflict(
-                    "conflict",
-                    "replace.old text was not found in note body",
-                ));
-                return Ok(());
+            let start = if let Some(offsets) = anchored_offsets {
+                let Some(start) = offsets.get(index).copied().flatten().filter(|&start| {
+                    start >= fm.body_start()
+                        && updated
+                            .get(start..)
+                            .is_some_and(|s| s.starts_with(&replace.old))
+                }) else {
+                    blocked.push(conflict(
+                        "conflict",
+                        "the selected passage changed during the edit preview",
+                    ));
+                    return Ok(());
+                };
+                start
+            } else {
+                let Some(offset) = body.find(&replace.old) else {
+                    blocked.push(conflict(
+                        "conflict",
+                        "replace.old text was not found in note body",
+                    ));
+                    return Ok(());
+                };
+                let next_char = offset + replace.old.chars().next().unwrap().len_utf8();
+                if body[next_char..].contains(&replace.old) {
+                    blocked.push(conflict(
+                        "ambiguous",
+                        "replace.old matched multiple times; provide more surrounding context",
+                    ));
+                    return Ok(());
+                }
+                fm.body_start() + offset
             };
-            let next_char = offset + replace.old.chars().next().unwrap().len_utf8();
-            if body[next_char..].contains(&replace.old) {
-                blocked.push(conflict(
-                    "ambiguous",
-                    "replace.old matched multiple times; provide more surrounding context",
-                ));
-                return Ok(());
-            }
-            let start = fm.body_start() + offset;
             let end = start + replace.old.len();
             if replacements
                 .iter()
@@ -2029,11 +2054,12 @@ struct EditIntent {
     room: String,
     original: String,
     targets: Vec<GuardedTarget>,
+    replacement_path: Option<String>,
 }
 
 struct GuardedTarget {
     range: notes_peer::presence::EditTarget,
-    first: Option<loro::ID>,
+    first: Option<loro::cursor::Cursor>,
     last: Option<loro::ID>,
     removed: String,
     inserted: String,
@@ -2041,11 +2067,41 @@ struct GuardedTarget {
 
 impl GuardedTarget {
     fn same_passage(&self, other: &Self) -> bool {
-        self.first == other.first
+        self.first.as_ref().and_then(|c| c.id) == other.first.as_ref().and_then(|c| c.id)
             && self.last == other.last
             && self.removed == other.removed
             && self.inserted == other.inserted
     }
+}
+
+/// Resolve the exact occurrences selected in the first planning pass against the
+/// current checkpoint. A duplicate typed elsewhere cannot retarget the batch.
+fn recheck_replacement_positions(
+    store: &CheckpointStore,
+    pending: &[PendingPreview],
+) -> Result<HashMap<String, Vec<Option<usize>>>> {
+    use loro::cursor::PosType;
+    let mut positions = HashMap::new();
+    for preview in pending {
+        let Some(path) = &preview.intent.replacement_path else {
+            continue;
+        };
+        let checkpoint = store.load(&preview.intent.room)?;
+        let doc = &checkpoint.document;
+        let text = doc.get_text("content");
+        let starts = preview
+            .intent
+            .targets
+            .iter()
+            .map(|target| {
+                let cursor = target.first.as_ref()?;
+                let pos = doc.get_cursor_pos(cursor).ok()?.current.pos;
+                text.convert_pos(pos, PosType::Unicode, PosType::Bytes)
+            })
+            .collect();
+        positions.insert(path.clone(), starts);
+    }
+    Ok(positions)
 }
 
 fn check_edit_previews(
@@ -2155,10 +2211,7 @@ fn edit_intents(
         let target = |offset: usize, removed: &str, inserted: &str| {
             let from = old[..base + offset].chars().count();
             let to = from + removed.chars().count();
-            let anchor = |index: usize| {
-                text.get_cursor(index, Default::default())
-                    .and_then(|c| c.id)
-            };
+            let anchor = |index: usize| text.get_cursor(index, Default::default());
             let (first, last) = if from == to {
                 (from.checked_sub(1).and_then(anchor), anchor(from))
             } else {
@@ -2167,14 +2220,14 @@ fn edit_intents(
             GuardedTarget {
                 range: crate::write_tx::edit_target(offset, removed, inserted, &before),
                 first,
-                last,
+                last: last.and_then(|c| c.id),
                 removed: removed.into(),
                 inserted: inserted.into(),
             }
         };
-        let targets = if let [NoteEdit::Replacements(batch)] = w.edits.as_slice()
-            && batch.iter().all(|r| r.start >= base)
-        {
+        let batch =
+            NoteEdit::body_replacements(&w.edits).filter(|b| b.iter().all(|r| r.start >= base));
+        let targets = if let Some(batch) = batch {
             batch
                 .iter()
                 .map(|r| target(r.start - base, &r.old, &r.new))
@@ -2204,6 +2257,7 @@ fn edit_intents(
             room,
             original: old.clone(),
             targets,
+            replacement_path: batch.map(|_| w.path.comparison_key()),
         });
     }
     Ok(intents)
