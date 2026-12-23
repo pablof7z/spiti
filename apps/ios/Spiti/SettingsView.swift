@@ -288,7 +288,10 @@ struct SettingsView: View {
             StorageSettingsView(store: store, changeFolder: changeFolder)
         case .hooks:
             #if targetEnvironment(macCatalyst)
-            MacHooksSettingsView(defaultGroup: activeGroupName)
+            MacHooksSettingsView(
+                defaultGroup: activeGroupName,
+                pluginHost: store.pluginHost
+            )
             #else
             EmptyView()
             #endif

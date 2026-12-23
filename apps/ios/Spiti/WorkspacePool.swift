@@ -685,7 +685,9 @@ final class WorkspacePool: ObservableObject {
         }
 
         let router = WorkspaceCommandRouter.shared
-        let target = CommandTarget.globalCommand(command.id)
+        let target: CommandTarget = command.arguments.isEmpty
+            ? CommandTarget.globalCommand(command.id)
+            : .parameterizedCommand(id: command.id, boundArguments: command.arguments)
         let input = command.path ?? command.payload
 
         // Zero-window policy:
@@ -696,7 +698,7 @@ final class WorkspacePool: ObservableObject {
         //   wait for its dispatcher to register (with cancellation safety), and execute once.
         if !router.hasActiveDispatcher && !WorkspaceCommandRouter.isAppScopedCommand(command.id) {
             if !command.activate {
-                return .failure("No active workspace window")
+                return .unavailable("No active workspace window")
             }
             guard router.openNewWindowIfAvailable() else {
                 return .failure("Failed to open workspace window")
@@ -715,9 +717,9 @@ final class WorkspacePool: ObservableObject {
             }
             return .success
         case .unavailable(let reason):
-            return .failure(reason)
+            return .unavailable(reason)
         case .staleTarget(let label):
-            return .failure("Stale command target: \(label)")
+            return .unavailable("Stale command target: \(label)")
         }
     }
 

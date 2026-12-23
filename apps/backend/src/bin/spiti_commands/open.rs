@@ -36,12 +36,7 @@ const IPC_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
 const COMPLETION_TIMEOUT: Duration = Duration::from_millis(500);
 
-#[derive(Debug, Serialize)]
-struct AppCommandRequest<P> {
-    command: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    params: Option<P>,
-}
+use spiti_host::mac_ipc::MacUiCommandRequest;
 
 #[derive(Debug, Serialize)]
 struct NavigateParams<'a> {
@@ -71,16 +66,6 @@ struct OpenUriParams<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     disposition: Option<&'static str>,
     activate: bool,
-}
-
-#[derive(Debug, Serialize)]
-struct RunParams<'a> {
-    id: &'a str,
-    activate: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    path: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    payload: Option<&'a str>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -184,8 +169,8 @@ pub(crate) async fn open(
                 return Ok(());
             }
 
-            let request = AppCommandRequest {
-                command: "navigate",
+            let request = MacUiCommandRequest {
+                command: "navigate".to_owned(),
                 params: Some(NavigateParams {
                     group: resolved_group_id.map(|id| id.hyphenated().to_string()),
                     path: logical_path.as_str(),
@@ -213,8 +198,8 @@ pub(crate) async fn open(
                 return Ok(());
             }
 
-            let request = AppCommandRequest {
-                command: "open-folder",
+            let request = MacUiCommandRequest {
+                command: "open-folder".to_owned(),
                 params: Some(OpenFolderParams {
                     folder: &folder_str,
                     path: relative_path.as_deref(),
@@ -233,8 +218,8 @@ pub(crate) async fn open(
                 return Ok(());
             }
 
-            let request = AppCommandRequest {
-                command: "open-uri",
+            let request = MacUiCommandRequest {
+                command: "open-uri".to_owned(),
                 params: Some(OpenUriParams {
                     uri: &uri,
                     disposition,
@@ -430,13 +415,14 @@ pub(crate) async fn run_app_command(
             .await;
     }
 
-    let request = AppCommandRequest {
-        command: "run",
-        params: Some(RunParams {
-            id: &command_id,
+    let request = spiti_host::mac_ipc::MacUiCommandRequest {
+        command: "run".to_owned(),
+        params: Some(spiti_host::mac_ipc::MacUiRunParams {
+            id: command_id.clone(),
             activate: !args.background,
-            path: args.path.as_deref(),
-            payload: args.payload.as_deref(),
+            path: args.path.clone(),
+            payload: args.payload.clone(),
+            arguments: Default::default(),
         }),
     };
     let response = send_app_command(&request, args.background, "run").await?;
@@ -454,11 +440,8 @@ pub(crate) async fn run_app_command(
 }
 
 fn parse_compiled_daemon_plugin_command(command_id: &str) -> Option<(String, String)> {
-    let rest = command_id.strip_prefix("plugin.")?;
-    let (plugin_id, action) = rest.split_once('.')?;
-    if plugin_id.is_empty() || action.is_empty() || action.contains('.') {
-        return None;
-    }
+    let (plugin_id, action) =
+        notes_peer::spiti_plugin_api::parse_canonical_plugin_command_id(command_id)?;
     let registry = notes_peer::plugins::PluginRegistry::from_compiled();
     let desc = registry.descriptor(plugin_id)?;
     if desc.capabilities.provides_note_actions {
@@ -624,8 +607,8 @@ async fn query_mac_app_commands_connect_only(
             );
         }
     };
-    let req: AppCommandRequest<()> = AppCommandRequest {
-        command: "list-commands",
+    let req: MacUiCommandRequest<()> = MacUiCommandRequest {
+        command: "list-commands".to_owned(),
         params: None,
     };
     let mut payload = match serde_json::to_vec(&req) {
@@ -924,7 +907,7 @@ async fn send_once(sock_path: &Path, payload: &[u8]) -> std::io::Result<AppComma
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
 async fn send_app_command<P: Serialize>(
-    request: &AppCommandRequest<P>,
+    request: &MacUiCommandRequest<P>,
     background: bool,
     verb: &str,
 ) -> Result<AppCommandResponse> {
@@ -987,7 +970,7 @@ async fn send_app_command<P: Serialize>(
 
 #[cfg(not(any(target_os = "macos", target_abi = "macabi")))]
 async fn send_app_command<P: Serialize>(
-    _request: &AppCommandRequest<P>,
+    _request: &MacUiCommandRequest<P>,
     _background: bool,
     verb: &str,
 ) -> Result<AppCommandResponse> {

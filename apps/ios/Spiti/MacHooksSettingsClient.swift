@@ -51,33 +51,87 @@ enum HookTestOrigin: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
-struct HookPluginActionModel: Codable, Equatable, Hashable {
-    var pluginId: String
-    var actionId: String
+enum HookContextFieldKind: String, CaseIterable, Codable, Identifiable, Hashable {
+    case path
+    case event
+    case group
+    case author
+    case frontmatter
+    case diff
+    case body
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .path: return "Note Path"
+        case .event: return "Event Kind"
+        case .group: return "Space"
+        case .author: return "Author"
+        case .frontmatter: return "Frontmatter"
+        case .diff: return "Diff (Updates Only)"
+        case .body: return "Full Body"
+        }
+    }
+}
+
+struct HookAppCommandModel: Codable, Equatable, Hashable {
+    var commandId: String
     var arguments: [String: String]
+    var context: [HookContextFieldKind]
+    var activate: Bool
 
     enum CodingKeys: String, CodingKey {
-        case pluginId = "plugin_id"
-        case actionId = "action_id"
+        case commandId = "command_id"
         case arguments
+        case context
+        case activate
     }
 
-    init(pluginId: String = "", actionId: String = "", arguments: [String: String] = [:]) {
-        self.pluginId = pluginId
-        self.actionId = actionId
+    init(
+        commandId: String = "",
+        arguments: [String: String] = [:],
+        context: [HookContextFieldKind] = [.path, .event],
+        activate: Bool = false
+    ) {
+        self.commandId = commandId
         self.arguments = arguments
+        self.context = context
+        self.activate = activate
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        commandId = try c.decode(String.self, forKey: .commandId)
+        arguments = try c.decodeIfPresent([String: String].self, forKey: .arguments) ?? [:]
+        context = try c.decodeIfPresent([HookContextFieldKind].self, forKey: .context) ?? []
+        activate = try c.decodeIfPresent(Bool.self, forKey: .activate) ?? false
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(commandId, forKey: .commandId)
+        if !arguments.isEmpty {
+            try c.encode(arguments, forKey: .arguments)
+        }
+        if !context.isEmpty {
+            try c.encode(context, forKey: .context)
+        }
+        if activate {
+            try c.encode(activate, forKey: .activate)
+        }
     }
 }
 
 enum HookExecutionModeKind: String, CaseIterable, Identifiable {
+    case appCommand = "app_command"
     case shell = "shell"
-    case pluginAction = "plugin_action"
 
     var id: String { rawValue }
     var displayName: String {
         switch self {
+        case .appCommand: return "App Command"
         case .shell: return "Shell Command"
-        case .pluginAction: return "Plugin Action"
         }
     }
 }
@@ -99,12 +153,12 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
     var debounceSecs: UInt64
     var timeoutSecs: UInt64
     var command: [String]
-    var pluginAction: HookPluginActionModel?
+    var appCommand: HookAppCommandModel?
     var includeBody: Bool
     var includeDiff: Bool
 
     var executionMode: HookExecutionModeKind {
-        pluginAction != nil ? .pluginAction : .shell
+        appCommand != nil ? .appCommand : .shell
     }
 
     enum CodingKeys: String, CodingKey {
@@ -124,7 +178,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         case debounceSecs = "debounce_secs"
         case timeoutSecs = "timeout_secs"
         case command
-        case pluginAction = "plugin_action"
+        case appCommand = "app_command"
         case includeBody = "include_body"
         case includeDiff = "include_diff"
     }
@@ -146,7 +200,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         debounceSecs: UInt64 = 5,
         timeoutSecs: UInt64 = 30,
         command: [String] = [""],
-        pluginAction: HookPluginActionModel? = nil,
+        appCommand: HookAppCommandModel? = nil,
         includeBody: Bool = false,
         includeDiff: Bool = false
     ) {
@@ -166,7 +220,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         self.debounceSecs = debounceSecs
         self.timeoutSecs = timeoutSecs
         self.command = command
-        self.pluginAction = pluginAction
+        self.appCommand = appCommand
         self.includeBody = includeBody
         self.includeDiff = includeDiff
     }
@@ -195,7 +249,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         debounceSecs = try c.decodeIfPresent(UInt64.self, forKey: .debounceSecs) ?? 5
         timeoutSecs = try c.decodeIfPresent(UInt64.self, forKey: .timeoutSecs) ?? 30
         command = try c.decodeIfPresent([String].self, forKey: .command) ?? []
-        pluginAction = try c.decodeIfPresent(HookPluginActionModel.self, forKey: .pluginAction)
+        appCommand = try c.decodeIfPresent(HookAppCommandModel.self, forKey: .appCommand)
         includeBody = try c.decodeIfPresent(Bool.self, forKey: .includeBody) ?? false
         includeDiff = try c.decodeIfPresent(Bool.self, forKey: .includeDiff) ?? false
     }
@@ -238,13 +292,15 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         try c.encode(ignoreAgentEdits, forKey: .ignoreAgentEdits)
         try c.encode(debounceSecs, forKey: .debounceSecs)
         try c.encode(timeoutSecs, forKey: .timeoutSecs)
-        if let pluginAction {
-            try c.encode(pluginAction, forKey: .pluginAction)
+        if let appCommand {
+            try c.encode(appCommand, forKey: .appCommand)
+            try c.encode(false, forKey: .includeBody)
+            try c.encode(false, forKey: .includeDiff)
         } else {
             try c.encode(command, forKey: .command)
+            try c.encode(includeBody, forKey: .includeBody)
+            try c.encode(includeDiff, forKey: .includeDiff)
         }
-        try c.encode(includeBody, forKey: .includeBody)
-        try c.encode(includeDiff, forKey: .includeDiff)
     }
 }
 
@@ -368,6 +424,7 @@ protocol MacHooksService: Sendable {
         event: HookEventKind,
         origin: HookTestOrigin
     ) async throws -> HookTestMatchOutcome
+    func listCommandsJSON() async throws -> String
 }
 
 struct InProcessMacHooksService: MacHooksService {
@@ -448,6 +505,12 @@ struct InProcessMacHooksService: MacHooksService {
         }
     }
 
+    func listCommandsJSON() async throws -> String {
+        try await Task.detached(priority: .userInitiated) {
+            try bridge.listCommandsJSON()
+        }.value
+    }
+
     private static func encodeDraftJSON(_ draft: HookConfigModel) throws -> String {
         let data = try JSONEncoder().encode(draft)
         guard let str = String(data: data, encoding: .utf8) else {
@@ -480,6 +543,49 @@ struct InProcessMacHooksService: MacHooksService {
     }
 }
 
+private struct DaemonCommandDescriptor: Decodable {
+    let id: String
+    let title: String
+    let description: String
+    let scope: String
+    let executionMode: String
+    let producesOutput: Bool
+    let available: Bool
+    let unavailableReason: String?
+    let source: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case description
+        case scope
+        case executionMode = "execution_mode"
+        case producesOutput = "produces_output"
+        case available
+        case unavailableReason = "unavailable_reason"
+        case source
+    }
+
+    func toAppCommandDescriptor() -> AppCommandDescriptor {
+        AppCommandDescriptor(
+            id: id,
+            title: title,
+            description: description,
+            scope: scope,
+            executionMode: executionMode,
+            inputSchema: [:],
+            producesOutput: producesOutput,
+            available: available,
+            unavailableReason: unavailableReason,
+            source: source ?? "daemon"
+        )
+    }
+}
+
+private struct ListCommandsResponseEnvelope: Decodable {
+    let commands: [DaemonCommandDescriptor]
+}
+
 @MainActor
 final class MacHooksSettingsViewModel: ObservableObject {
     @Published private(set) var status: HooksStatusModel?
@@ -490,11 +596,35 @@ final class MacHooksSettingsViewModel: ObservableObject {
     @Published private(set) var statusBanner: String?
     @Published private(set) var lastTestResult: HookTestMatchOutcome?
     @Published private(set) var isTestingMatch = false
+    @Published private(set) var availableCommands: [AppCommandDescriptor] = []
 
     private let service: MacHooksService
 
     init(service: MacHooksService = InProcessMacHooksService()) {
         self.service = service
+    }
+
+    func refreshAvailableCommands() async {
+        var mergedByID: [String: AppCommandDescriptor] = [:]
+        // Start with UI/router descriptors, then overlay daemon headless descriptors so
+        // compiled headless plugin actions keep `executionMode == "headless"`.
+        for cmd in WorkspaceCommandRouter.shared.listCommandDescriptors() {
+            mergedByID[cmd.id.lowercased()] = cmd
+        }
+        if let raw = try? await service.listCommandsJSON(),
+           let data = raw.data(using: .utf8),
+           let envelope = try? JSONDecoder().decode(ListCommandsResponseEnvelope.self, from: data) {
+            for cmd in envelope.commands {
+                let descriptor = cmd.toAppCommandDescriptor()
+                mergedByID[descriptor.id.lowercased()] = descriptor
+            }
+        }
+        availableCommands = mergedByID.values.sorted { lhs, rhs in
+            if lhs.executionMode != rhs.executionMode {
+                return lhs.executionMode == "headless"
+            }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }
     }
 
     func refresh() async {

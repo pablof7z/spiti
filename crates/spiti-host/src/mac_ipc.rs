@@ -5,7 +5,10 @@
 //! (`target_os = "ios"` without `target_abi = "macabi"`), exports compile as
 //! no-op stubs so Apple UniFFI Swift bindings remain identical across all slices.
 
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, RwLock};
+
+use serde::{Deserialize, Serialize};
 
 /// Foreign async callback implemented by Swift (`WorkspacePool`) to execute
 /// Mac UI commands (`list-commands`, `navigate`, `run`) on `@MainActor`.
@@ -13,6 +16,65 @@ use std::sync::{Arc, Mutex};
 #[async_trait::async_trait]
 pub trait MacUiCommandBridge: Send + Sync {
     async fn handle_command_json(&self, request_json: String) -> String;
+}
+
+/// Shared, interior-mutable slot holding an optional in-process `MacUiCommandBridge`.
+/// Cloned across `MacControlHostServer`, `GroupManager`, and `HookWatcher` so bridge
+/// registration works regardless of startup order.
+pub type UiCommandBridgeSlot = Arc<RwLock<Option<Arc<dyn MacUiCommandBridge>>>>;
+
+/// Creates an empty `UiCommandBridgeSlot`.
+pub fn new_ui_command_bridge_slot() -> UiCommandBridgeSlot {
+    Arc::new(RwLock::new(None))
+}
+
+/// Typed `params` payload for `{"command":"run","params":{...}}` sent to `MacUiCommandBridge`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacUiRunParams {
+    pub id: String,
+    pub activate: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub arguments: BTreeMap<String, String>,
+}
+
+/// Typed wire request envelope sent to `MacUiCommandBridge::handle_command_json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacUiCommandRequest<P> {
+    pub command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub params: Option<P>,
+}
+
+/// Typed wire response returned by `MacUiCommandBridge::handle_command_json`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct MacUiCommandResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub result: Option<String>,
+    #[serde(default)]
+    pub unavailable: bool,
+}
+
+/// Dispatches a typed `run` command in-process through `MacUiCommandBridge`.
+pub async fn dispatch_ui_run_command(
+    bridge: &dyn MacUiCommandBridge,
+    params: MacUiRunParams,
+) -> Result<MacUiCommandResponse, String> {
+    let request = MacUiCommandRequest {
+        command: "run".to_owned(),
+        params: Some(params),
+    };
+    let request_json = serde_json::to_string(&request)
+        .map_err(|err| format!("serialize UI run request: {err}"))?;
+    let response_json = bridge.handle_command_json(request_json).await;
+    serde_json::from_str::<MacUiCommandResponse>(&response_json)
+        .map_err(|err| format!("invalid UI command response JSON: {err}"))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_abi = "macabi"))]
@@ -213,6 +275,7 @@ struct ControlHostState {
     running: Option<RunningControlHost>,
     registered_groups:
         std::collections::BTreeMap<uuid::Uuid, (std::path::PathBuf, std::path::PathBuf)>,
+    ui_command_bridge: UiCommandBridgeSlot,
 }
 
 #[derive(Debug, uniffi::Error)]
@@ -257,10 +320,29 @@ impl MacControlHostServer {
             state: Mutex::new(ControlHostState {
                 running: None,
                 registered_groups: std::collections::BTreeMap::new(),
+                ui_command_bridge: new_ui_command_bridge_slot(),
             }),
             #[cfg(not(any(target_os = "macos", target_os = "linux", target_abi = "macabi")))]
             _state: Mutex::new(()),
         })
+    }
+
+    /// Registers or clears the in-process Mac UI command bridge so embedded hooks can
+    /// dispatch UI-scoped palette commands directly without spawning a subprocess.
+    /// Safe to call either before or after `start()`.
+    pub fn set_ui_command_bridge(&self, bridge: Option<Arc<dyn MacUiCommandBridge>>) {
+        #[cfg(any(target_os = "macos", target_os = "linux", target_abi = "macabi"))]
+        {
+            if let Ok(guard) = self.state.lock()
+                && let Ok(mut slot) = guard.ui_command_bridge.write()
+            {
+                *slot = bridge;
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_abi = "macabi")))]
+        {
+            let _ = bridge;
+        }
     }
 
     /// Starts serving `ControlRequest` RPCs on `socket_path` (0660 permissions).
@@ -311,7 +393,8 @@ impl MacControlHostServer {
             }
             let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o660));
 
-            let mut manager = crate::daemon::GroupManager::new_embedded();
+            let mut manager = crate::daemon::GroupManager::new_embedded()
+                .with_ui_command_bridge_slot(Arc::clone(&guard.ui_command_bridge));
             let (cfg_path, hooks_enabled, hooks, hooks_log_path) = if let Some(cfg) = loaded_cfg {
                 (
                     cfg.config_path,
@@ -689,6 +772,21 @@ impl MacControlHostServer {
                 detail: "Hooks are only supported on macOS.".into(),
             })
         }
+    }
+
+    /// Returns JSON `{"commands": [...]}` listing all compiled headless plugin commands
+    /// in-process (zero Unix socket round-trip).
+    pub fn list_commands_json(&self) -> Result<String, MacHooksError> {
+        let commands = notes_peer::plugins::PluginRegistry::from_compiled()
+            .command_descriptors()
+            .map_err(|err| MacHooksError::OperationFailed {
+                detail: err.to_string(),
+            })?;
+        serde_json::to_string(&serde_json::json!({ "commands": commands })).map_err(|err| {
+            MacHooksError::OperationFailed {
+                detail: err.to_string(),
+            }
+        })
     }
 }
 

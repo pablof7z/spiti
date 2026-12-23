@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use spiti_plugin_api::PluginError;
+use spiti_plugin_api::{CommandInvocationContext, PluginError};
 
 /// One user-configured Mosaico Action stored in synced group plugin settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,9 +54,26 @@ pub struct ActionRenderContext {
     pub selection: Option<String>,
     #[serde(default)]
     pub selection_offset: Option<usize>,
+    /// Typed ambient invocation context (`Editor` or `HookEvent`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation_context: Option<CommandInvocationContext>,
     /// Values for `{ask:...}` slots keyed either by `ask_0` / `ask_1` or by exact question text.
     #[serde(default)]
     pub inputs: BTreeMap<String, String>,
+}
+
+impl ActionRenderContext {
+    /// Returns the canonical `CommandInvocationContext` for this render request,
+    /// constructing `Editor` context from `selection`/`selection_offset` when omitted.
+    pub fn resolved_invocation_context(&self) -> CommandInvocationContext {
+        if let Some(ctx) = &self.invocation_context {
+            return ctx.clone();
+        }
+        CommandInvocationContext::Editor {
+            selection: self.selection.clone(),
+            cursor_offset: self.selection_offset,
+        }
+    }
 }
 
 /// Parses `MosaicoGroupSettings` from optional synced JSON.
@@ -113,31 +130,92 @@ pub fn inspect_action(action: MosaicoAction) -> ActionInspection {
     }
 }
 
+fn push_multiline_context_field(lines: &mut Vec<String>, label: &str, value: &str) {
+    let normalized = value.replace('\r', "");
+    if normalized.contains('\n') {
+        lines.push(format!("  {label}:"));
+        for line in normalized.lines() {
+            lines.push(format!("    {line}"));
+        }
+    } else {
+        lines.push(format!("  {label}: {normalized}"));
+    }
+}
+
 /// Formats the ambient `<spiti-context>` envelope automatically attached to every
-/// dispatched Mosaico Action message.
+/// dispatched Mosaico Action message, branching solely on `CommandInvocationContext`.
 pub fn format_spiti_context_envelope(ctx: &ActionRenderContext) -> String {
     let mut lines: Vec<String> = Vec::new();
-    let path = ctx.path.trim();
-    if !path.is_empty() {
-        lines.push(format!("  Current path: {path}"));
-    }
-    if let Some(offset) = ctx.selection_offset {
-        lines.push(format!("  Cursor position: {offset}"));
-    }
-    if let Some(sel) = ctx
-        .selection
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let normalized = sel.replace('\r', "");
-        if normalized.contains('\n') {
-            lines.push("  Selected text:".to_string());
-            for line in normalized.lines() {
-                lines.push(format!("    {line}"));
+    match ctx.resolved_invocation_context() {
+        CommandInvocationContext::Editor {
+            selection,
+            cursor_offset,
+        } => {
+            let path = ctx.path.trim();
+            if !path.is_empty() {
+                lines.push(format!("  Current path: {path}"));
             }
-        } else {
-            lines.push(format!("  Selected text: {normalized}"));
+            if let Some(offset) = cursor_offset {
+                lines.push(format!("  Cursor position: {offset}"));
+            }
+            if let Some(sel) = selection
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                push_multiline_context_field(&mut lines, "Selected text", sel);
+            }
+        }
+        CommandInvocationContext::HookEvent {
+            event,
+            hook_id,
+            group,
+            path,
+            author,
+            added_lines,
+            removed_lines,
+            frontmatter,
+            body,
+            diff,
+        } => {
+            if let Some(ev) = event.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                lines.push(format!("  Event: {ev}"));
+            }
+            if let Some(hid) = hook_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                lines.push(format!("  Hook: {hid}"));
+            }
+            if let Some(p) = path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                lines.push(format!("  Path: {p}"));
+            }
+            if let Some(g) = group.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                lines.push(format!("  Space: {g}"));
+            }
+            if let Some(a) = author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                lines.push(format!("  Author: {a}"));
+            }
+            if added_lines.is_some() || removed_lines.is_some() {
+                lines.push(format!(
+                    "  Line changes: +{} -{}",
+                    added_lines.unwrap_or(0),
+                    removed_lines.unwrap_or(0)
+                ));
+            }
+            if !frontmatter.is_empty() {
+                lines.push("  Frontmatter:".to_string());
+                for (k, v) in &frontmatter {
+                    let rendered = match v {
+                        serde_json::Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    lines.push(format!("    {k}: {rendered}"));
+                }
+            }
+            if let Some(d) = diff.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                push_multiline_context_field(&mut lines, "Diff", d);
+            }
+            if let Some(b) = body.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                push_multiline_context_field(&mut lines, "Body", b);
+            }
         }
     }
     if lines.is_empty() {
@@ -663,5 +741,66 @@ mod tests {
             with_ask,
             "<spiti-context>\n  Current path: /notes/idea\n</spiti-context>\n\nFact-check this note.\n\nIs this claim accurate?"
         );
+    }
+
+    #[test]
+    fn render_action_formats_hook_event_context_envelope_with_only_selected_fields() {
+        let action = MosaicoAction {
+            id: "review".into(),
+            title: "Review".into(),
+            prompt: "Review this change.".into(),
+            ask_question: None,
+        };
+        let created_ctx = ActionRenderContext {
+            path: "/notes/new-spec".into(),
+            group: "personal".into(),
+            invocation_context: Some(CommandInvocationContext::HookEvent {
+                event: Some("note.created".into()),
+                hook_id: Some("on-create".into()),
+                group: None,
+                path: Some("/notes/new-spec".into()),
+                author: None,
+                added_lines: None,
+                removed_lines: None,
+                frontmatter: BTreeMap::new(),
+                body: None,
+                diff: None,
+            }),
+            ..Default::default()
+        };
+        let rendered_created = render_action(&action, &created_ctx).unwrap();
+        assert_eq!(
+            rendered_created,
+            "<spiti-context>\n  Event: note.created\n  Hook: on-create\n  Path: /notes/new-spec\n</spiti-context>\n\nReview this change."
+        );
+
+        let updated_ctx = ActionRenderContext {
+            path: "/notes/new-spec".into(),
+            group: "personal".into(),
+            invocation_context: Some(CommandInvocationContext::HookEvent {
+                event: Some("note.updated".into()),
+                hook_id: Some("on-update".into()),
+                group: Some("personal".into()),
+                path: Some("/notes/new-spec".into()),
+                author: Some("Pablo".into()),
+                added_lines: Some(2),
+                removed_lines: Some(1),
+                frontmatter: BTreeMap::from([(
+                    "status".into(),
+                    serde_json::Value::String("in-progress".into()),
+                )]),
+                body: None,
+                diff: Some("@@ -1,1 +1,2 @@\n-old\n+new".into()),
+            }),
+            ..Default::default()
+        };
+        let rendered_updated = render_action(&action, &updated_ctx).unwrap();
+        assert!(rendered_updated.contains("  Event: note.updated"));
+        assert!(rendered_updated.contains("  Space: personal"));
+        assert!(rendered_updated.contains("  Author: Pablo"));
+        assert!(rendered_updated.contains("  Line changes: +2 -1"));
+        assert!(rendered_updated.contains("    status: in-progress"));
+        assert!(rendered_updated.contains("  Diff:\n    @@ -1,1 +1,2 @@\n    -old\n    +new"));
+        assert!(!rendered_updated.contains("Body:"));
     }
 }

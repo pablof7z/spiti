@@ -241,9 +241,16 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     #[serde(default)]
                     context: crate::actions::ActionRenderContext,
                 }
-                let params: PreviewParams = serde_json::from_str(params_json).map_err(|e| {
+                let mut params: PreviewParams = serde_json::from_str(params_json).map_err(|e| {
                     PluginError::InvalidAction(format!("invalid preview_action params: {e}"))
                 })?;
+                if params.context.invocation_context.is_none() {
+                    params.context.invocation_context =
+                        Some(spiti_plugin_api::CommandInvocationContext::Editor {
+                            selection: params.context.selection.clone(),
+                            cursor_offset: params.context.selection_offset,
+                        });
+                }
                 let rendered =
                     crate::actions::render_action_prompt(&params.prompt, &params.context)?;
                 serde_json::to_vec(&serde_json::json!({ "rendered": rendered }))
@@ -526,17 +533,26 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     }
                 }
 
+                let selection = payload
+                    .get("selection")
+                    .and_then(serde_json::Value::as_str)
+                    .map(ToString::to_string);
+                let selection_offset = payload
+                    .get("selection_offset")
+                    .and_then(serde_json::Value::as_u64)
+                    .map(|n| n as usize);
+                let invocation_context = ctx.invocation_context.clone().or_else(|| {
+                    Some(spiti_plugin_api::CommandInvocationContext::Editor {
+                        selection: selection.clone(),
+                        cursor_offset: selection_offset,
+                    })
+                });
                 let render_ctx = crate::actions::ActionRenderContext {
                     path: ctx.logical_path.clone(),
                     group: ctx.group_id.clone(),
-                    selection: payload
-                        .get("selection")
-                        .and_then(serde_json::Value::as_str)
-                        .map(ToString::to_string),
-                    selection_offset: payload
-                        .get("selection_offset")
-                        .and_then(serde_json::Value::as_u64)
-                        .map(|n| n as usize),
+                    selection,
+                    selection_offset,
+                    invocation_context,
                     inputs,
                 };
                 let rendered = crate::actions::render_action(action, &render_ctx)?;
@@ -656,6 +672,7 @@ mod tests {
             author: "pablo".into(),
             role: "owner".into(),
             group_settings_json: None,
+            invocation_context: None,
         }
     }
 

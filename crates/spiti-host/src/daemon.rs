@@ -170,6 +170,7 @@ pub struct GroupManager {
     hook_error_store: Option<Arc<HookErrorStore>>,
     hook_store: Option<Arc<HookConfigStore>>,
     hook_semaphore: Arc<Semaphore>,
+    ui_command_bridge: crate::mac_ipc::UiCommandBridgeSlot,
     groups: RwLock<BTreeMap<Uuid, Arc<RunningGroup>>>,
     lifecycle_lock: tokio::sync::Mutex<()>,
 }
@@ -185,6 +186,7 @@ impl GroupManager {
             hook_error_store: None,
             hook_store: None,
             hook_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
+            ui_command_bridge: crate::mac_ipc::new_ui_command_bridge_slot(),
             groups: RwLock::new(BTreeMap::new()),
             lifecycle_lock: tokio::sync::Mutex::new(()),
         }
@@ -202,9 +204,18 @@ impl GroupManager {
             hook_error_store: None,
             hook_store: None,
             hook_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
+            ui_command_bridge: crate::mac_ipc::new_ui_command_bridge_slot(),
             groups: RwLock::new(BTreeMap::new()),
             lifecycle_lock: tokio::sync::Mutex::new(()),
         }
+    }
+
+    pub fn with_ui_command_bridge_slot(
+        mut self,
+        slot: crate::mac_ipc::UiCommandBridgeSlot,
+    ) -> Self {
+        self.ui_command_bridge = slot;
+        self
     }
 
     pub fn is_embedded(&self) -> bool {
@@ -255,6 +266,7 @@ impl GroupManager {
                 store.hooks_log_path().to_path_buf(),
                 Arc::clone(store.error_store()),
                 self.hook_semaphore.clone(),
+                Arc::clone(&self.ui_command_bridge),
                 stop_tx.subscribe(),
             ))
         } else if self.hooks_enabled && (!self.hooks.is_empty() || has_plugin_subscribers) {
@@ -372,6 +384,7 @@ impl GroupManager {
             hook_error_store: None,
             hook_store: None,
             hook_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
+            ui_command_bridge: crate::mac_ipc::new_ui_command_bridge_slot(),
             groups: RwLock::new(map),
             lifecycle_lock: tokio::sync::Mutex::new(()),
         })
@@ -500,6 +513,7 @@ impl GroupManager {
                 store.hooks_log_path().to_path_buf(),
                 Arc::clone(store.error_store()),
                 self.hook_semaphore.clone(),
+                Arc::clone(&self.ui_command_bridge),
                 stop_tx.subscribe(),
             ))
         } else if self.hooks_enabled && (!self.hooks.is_empty() || has_plugin_subscribers) {

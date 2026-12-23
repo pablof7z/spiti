@@ -570,6 +570,7 @@ mod tests {
             author: "Pablo".into(),
             role: "human".into(),
             group_settings_json: None,
+            invocation_context: None,
         };
         let agent = PluginNoteActionContext {
             author: "Review agent".into(),

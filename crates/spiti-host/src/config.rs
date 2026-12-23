@@ -52,21 +52,59 @@ impl HookEvent {
     }
 }
 
-/// Plugin-backed headless hook execution target (`HookAction::PluginAction`).
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub struct HookPluginAction {
-    pub plugin_id: String,
-    pub action_id: String,
-    #[serde(default)]
-    pub arguments: BTreeMap<String, String>,
+/// Event context field that a hook may opt into attaching to an app command invocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookContextField {
+    Path,
+    Event,
+    Group,
+    Author,
+    Frontmatter,
+    Diff,
+    Body,
 }
 
+/// Command-palette / unified command registry execution target (`HookAction::AppCommand`).
+///
+/// Handles both headless compiled plugin commands (`plugin.<plugin_id>.<action_id>`)
+/// and Mac UI palette commands (dispatched in-process via `MacUiCommandBridge`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HookAppCommand {
+    pub command_id: String,
+    #[serde(default)]
+    pub arguments: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context: Vec<HookContextField>,
+    #[serde(default)]
+    pub activate: bool,
+}
+
+/// Known optional/mutually-exclusive JSON keys owned by `HookConfig`.
+/// Used by `hook_store::merge_hook_json_preserving_unknown` so cleared fields and
+/// switched action variants (`command` <-> `app_command`) never leave stale keys on disk.
+pub const HOOK_MUTABLE_JSON_KEYS: &[&str] = &[
+    "group",
+    "paths",
+    "frontmatter",
+    "where",
+    "view_path",
+    "view_as",
+    "time_zone",
+    "as_member",
+    "include_body",
+    "include_diff",
+    "command",
+    "app_command",
+    "plugin_action",
+];
+
 /// Execution target for a configured hook: either a shell-free executable + args
-/// (`"command": [...]`) or a compiled plugin note action (`"plugin_action": { ... }`).
+/// (`"command": [...]`) or a unified command-registry action (`"app_command": { ... }`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HookAction {
     Command(Vec<String>),
-    PluginAction(HookPluginAction),
+    AppCommand(HookAppCommand),
 }
 
 impl Serialize for HookAction {
@@ -78,7 +116,7 @@ impl Serialize for HookAction {
         let mut map = serializer.serialize_map(Some(1))?;
         match self {
             HookAction::Command(cmd) => map.serialize_entry("command", cmd)?,
-            HookAction::PluginAction(action) => map.serialize_entry("plugin_action", action)?,
+            HookAction::AppCommand(action) => map.serialize_entry("app_command", action)?,
         }
         map.end()
     }
@@ -94,17 +132,17 @@ impl<'de> Deserialize<'de> for HookAction {
             #[serde(default)]
             command: Option<Vec<String>>,
             #[serde(default)]
-            plugin_action: Option<HookPluginAction>,
+            app_command: Option<HookAppCommand>,
         }
         let raw = RawHookAction::deserialize(deserializer)?;
-        match (raw.command, raw.plugin_action) {
+        match (raw.command, raw.app_command) {
             (Some(cmd), None) => Ok(HookAction::Command(cmd)),
-            (None, Some(action)) => Ok(HookAction::PluginAction(action)),
+            (None, Some(action)) => Ok(HookAction::AppCommand(action)),
             (Some(_), Some(_)) => Err(serde::de::Error::custom(
-                "hook cannot specify both `command` and `plugin_action`",
+                "hook cannot specify both `command` and `app_command`",
             )),
             (None, None) => Err(serde::de::Error::custom(
-                "hook must specify either `command` or `plugin_action`",
+                "hook must specify either `command` or `app_command`",
             )),
         }
     }
@@ -153,6 +191,32 @@ impl HookConfig {
     pub fn has_search_query(&self) -> bool {
         self.where_clause.is_some() || self.view_path.is_some() || !self.frontmatter.is_empty()
     }
+
+    pub fn needs_body(&self) -> bool {
+        if self.include_body {
+            return true;
+        }
+        match &self.action {
+            HookAction::AppCommand(cmd) => {
+                cmd.context.contains(&HookContextField::Body)
+                    || cmd.arguments.values().any(|v| v.contains("{event.body}"))
+            }
+            HookAction::Command(_) => false,
+        }
+    }
+
+    pub fn needs_diff(&self) -> bool {
+        if self.include_diff {
+            return true;
+        }
+        match &self.action {
+            HookAction::AppCommand(cmd) => {
+                cmd.context.contains(&HookContextField::Diff)
+                    || cmd.arguments.values().any(|v| v.contains("{event.diff}"))
+            }
+            HookAction::Command(_) => false,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -187,14 +251,10 @@ pub fn validate_hooks(hooks: &[HookConfig]) -> Result<()> {
                     "hook '{id}' must specify a non-empty command array"
                 );
             }
-            HookAction::PluginAction(plugin_action) => {
+            HookAction::AppCommand(app_command) => {
                 ensure!(
-                    !plugin_action.plugin_id.trim().is_empty(),
-                    "hook '{id}' plugin_action must specify a non-empty plugin_id"
-                );
-                ensure!(
-                    !plugin_action.action_id.trim().is_empty(),
-                    "hook '{id}' plugin_action must specify a non-empty action_id"
+                    !app_command.command_id.trim().is_empty(),
+                    "hook '{id}' app_command must specify a non-empty command_id"
                 );
             }
         }
@@ -753,38 +813,40 @@ mod tests {
         validate_hooks(&[cmd_hook.clone()])?;
         let cmd_json = serde_json::to_value(&cmd_hook)?;
         assert!(cmd_json.get("command").is_some());
-        assert!(cmd_json.get("plugin_action").is_none());
+        assert!(cmd_json.get("app_command").is_none());
 
-        // PluginAction variant round-trips cleanly.
-        let plugin_hook: HookConfig = serde_json::from_value(serde_json::json!({
+        // AppCommand variant round-trips cleanly.
+        let app_hook: HookConfig = serde_json::from_value(serde_json::json!({
             "id": "mosaico-expand",
-            "plugin_action": {
-                "plugin_id": "mosaico",
-                "action_id": "send-action",
+            "app_command": {
+                "command_id": "plugin.mosaico.send-action",
                 "arguments": {
                     "action": "expand",
-                    "agent": "pi-dev"
-                }
+                    "agent": "{event.frontmatter.mosaico-agent}"
+                },
+                "context": ["path", "event", "diff"],
+                "activate": false
             }
         }))?;
-        assert!(matches!(plugin_hook.action, HookAction::PluginAction(_)));
-        validate_hooks(&[plugin_hook.clone()])?;
-        let plugin_json = serde_json::to_value(&plugin_hook)?;
-        assert!(plugin_json.get("plugin_action").is_some());
-        assert!(plugin_json.get("command").is_none());
+        assert!(matches!(app_hook.action, HookAction::AppCommand(_)));
+        assert!(app_hook.needs_diff());
+        assert!(!app_hook.needs_body());
+        validate_hooks(&[app_hook.clone()])?;
+        let app_json = serde_json::to_value(&app_hook)?;
+        assert!(app_json.get("app_command").is_some());
+        assert!(app_json.get("command").is_none());
 
-        // Both `command` and `plugin_action` rejected at deserialization boundary.
+        // Both `command` and `app_command` rejected at deserialization boundary.
         let both = serde_json::from_value::<HookConfig>(serde_json::json!({
             "id": "both-invalid",
             "command": ["/usr/bin/true"],
-            "plugin_action": {
-                "plugin_id": "mosaico",
-                "action_id": "send-action"
+            "app_command": {
+                "command_id": "plugin.mosaico.send-action"
             }
         }));
         assert!(both.is_err());
 
-        // Neither `command` nor `plugin_action` rejected at deserialization boundary.
+        // Neither `command` nor `app_command` rejected at deserialization boundary.
         let neither = serde_json::from_value::<HookConfig>(serde_json::json!({
             "id": "neither-invalid"
         }));

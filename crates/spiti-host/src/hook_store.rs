@@ -537,21 +537,11 @@ fn merge_hook_json_preserving_unknown(
         Some(Value::Object(existing_map)) => existing_map.clone(),
         _ => Map::new(),
     };
-    // Remove known optional fields when cleared on `updated`, while preserving unknown keys.
-    for optional_key in [
-        "group",
-        "paths",
-        "frontmatter",
-        "where",
-        "view_path",
-        "view_as",
-        "time_zone",
-        "as_member",
-        "include_body",
-        "include_diff",
-    ] {
-        if !updated_map.contains_key(optional_key) {
-            merged.remove(optional_key);
+    // Remove known optional and mutually-exclusive action fields when cleared on `updated`,
+    // while preserving unknown third-party keys.
+    for optional_key in crate::config::HOOK_MUTABLE_JSON_KEYS {
+        if !updated_map.contains_key(*optional_key) {
+            merged.remove(*optional_key);
         }
     }
     for (k, v) in updated_map {
@@ -885,6 +875,62 @@ mod tests {
         assert!(out2.status.hooks[0].config.enabled);
         assert!(!out2.status.hooks[0].effective_enabled);
         assert!(!store.active_snapshot().is_hook_effectively_enabled("r1"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn switching_between_shell_command_and_app_command_strips_mutually_exclusive_key()
+    -> Result<()> {
+        let dir = TempDir::new()?;
+        let config_path = dir.path().join("config.json");
+        let hooks_path = companion_hooks_path_for(&config_path);
+        fs::write(
+            &config_path,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "hooks": [
+                    {
+                        "id": "switchable",
+                        "events": ["note.saved"],
+                        "command": ["/bin/echo", "hi"]
+                    }
+                ]
+            }))?,
+        )?;
+
+        let loaded = load_disk_state(&config_path, &hooks_path)?;
+        let store = HookConfigStore::new(
+            config_path.clone(),
+            dir.path().join("hooks.log.jsonl"),
+            Arc::new(HookErrorStore::new(dir.path().join("hook-errors.json"))),
+            loaded.hooks_enabled,
+            loaded.hooks,
+        );
+
+        let r0 = store.status().active_revision;
+        let mut app_hook = sample_hook("switchable");
+        app_hook.action = HookAction::AppCommand(crate::config::HookAppCommand {
+            command_id: "plugin.mosaico.send-action".into(),
+            arguments: Default::default(),
+            context: vec![crate::config::HookContextField::Path],
+            activate: false,
+        });
+        let out1 = store.save_hook(&r0, Some("switchable"), app_hook).await?;
+        assert!(out1.saved && out1.activated);
+        let raw_after_app: Value = serde_json::from_slice(&fs::read(&config_path)?)?;
+        assert!(raw_after_app["hooks"][0].get("app_command").is_some());
+        assert!(raw_after_app["hooks"][0].get("command").is_none());
+
+        // Reload from disk succeeds and switching back strips `app_command`.
+        let reloaded = load_disk_state(&config_path, &hooks_path)?;
+        assert_eq!(reloaded.hooks.len(), 1);
+        let shell_hook = sample_hook("switchable");
+        let out2 = store
+            .save_hook(&out1.status.active_revision, Some("switchable"), shell_hook)
+            .await?;
+        assert!(out2.saved && out2.activated);
+        let raw_after_shell: Value = serde_json::from_slice(&fs::read(&config_path)?)?;
+        assert!(raw_after_shell["hooks"][0].get("command").is_some());
+        assert!(raw_after_shell["hooks"][0].get("app_command").is_none());
         Ok(())
     }
 }

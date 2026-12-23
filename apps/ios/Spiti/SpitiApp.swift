@@ -141,6 +141,7 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
             }
             return await pool.handleCommand(command)
         }
+        MacControlHostBridge.shared.setUiCommandBridge(MacAppCommandServer.shared.uiCommandBridge)
     }
 
     func application(

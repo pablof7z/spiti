@@ -1187,6 +1187,32 @@ impl LocalNotes {
         author: String,
         role: String,
     ) -> Result<FfiPluginNoteActionResult, FfiPluginError> {
+        self.invoke_plugin_note_action_with_context(
+            logical_path,
+            plugin_id,
+            action_id,
+            payload_json,
+            author,
+            role,
+            None,
+        )
+    }
+}
+
+impl LocalNotes {
+    /// Rust-internal variant of `invoke_plugin_note_action` that forwards a typed
+    /// `CommandInvocationContext` (for example `HookEvent` from `spiti-host` hooks).
+    #[allow(clippy::too_many_arguments)]
+    pub fn invoke_plugin_note_action_with_context(
+        &self,
+        logical_path: String,
+        plugin_id: String,
+        action_id: String,
+        payload_json: String,
+        author: String,
+        role: String,
+        invocation_context: Option<spiti_plugin_api::CommandInvocationContext>,
+    ) -> Result<FfiPluginNoteActionResult, FfiPluginError> {
         let (note_id, canonical_path, group_id) =
             self.resolve_note_for_plugin_action(&logical_path, true)?;
         let commit_message = if role.eq_ignore_ascii_case("agent") && !author.trim().is_empty() {
@@ -1204,6 +1230,7 @@ impl LocalNotes {
             author,
             role,
             group_settings_json,
+            invocation_context,
         };
         let action_result = self.plugin_registry().invoke_note_action(
             &plugin_id,
@@ -1224,9 +1251,7 @@ impl LocalNotes {
             did_mutate,
         })
     }
-}
 
-impl LocalNotes {
     fn resolve_note_id_for_plugin(
         &self,
         logical_path: &str,

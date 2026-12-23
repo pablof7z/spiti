@@ -10,6 +10,7 @@ private final class StubHooksService: MacHooksService, @unchecked Sendable {
     var setEnabledHandler: ((String, String?, Bool) throws -> HookApplyOutcomeModel)?
     var saveHookHandler: ((String, String?, HookConfigModel) throws -> HookApplyOutcomeModel)?
     var testMatchHandler: ((HookConfigModel, String?, String, HookEventKind, HookTestOrigin) throws -> HookTestMatchOutcome)?
+    var listCommandsJSONHandler: (() throws -> String)?
 
     private(set) var savedDrafts: [HookConfigModel] = []
 
@@ -61,6 +62,13 @@ private final class StubHooksService: MacHooksService, @unchecked Sendable {
             throw MacHooksClientError.hostUnavailable("No stub testMatch handler")
         }
         return try handler(draft, group, path, event, origin)
+    }
+
+    func listCommandsJSON() async throws -> String {
+        if let handler = listCommandsJSONHandler {
+            return try handler()
+        }
+        return #"{"commands":[]}"#
     }
 }
 
@@ -213,36 +221,40 @@ final class MacHooksSettingsTests: XCTestCase {
         XCTAssertEqual(vm.lastTestResult?.reason, "hook loopback edit ignored")
     }
 
-    func testHookConfigPluginActionRoundTripAndNativeControls() throws {
-        let pluginHook = HookConfigModel(
+    func testHookEditorAppCommandNativeControlsHierarchy() throws {
+        let appHook = HookConfigModel(
             id: "research-inbox-expand",
             group: "personal",
-            events: [.noteCreated],
+            events: [.noteCreated, .noteUpdated],
             paths: ["/things-to-research/**"],
             command: [],
-            pluginAction: HookPluginActionModel(
-                pluginId: "mosaico",
-                actionId: "send-action",
-                arguments: ["action": "expand", "agent": "pi-dev"]
+            appCommand: HookAppCommandModel(
+                commandId: "plugin.mosaico.send-action",
+                arguments: [
+                    "action": "expand",
+                    "agent": "{event.frontmatter.mosaico-agent}",
+                ],
+                context: [.path, .event, .diff],
+                activate: false
             )
         )
-        let encoded = try JSONEncoder().encode(pluginHook)
+        let encoded = try JSONEncoder().encode(appHook)
         let rawObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-        XCTAssertNil(rawObj["command"], "Plugin-action hooks must not serialize a competing shell command key")
-        XCTAssertNotNil(rawObj["plugin_action"])
+        XCTAssertNil(rawObj["command"], "App-command hooks must not serialize a competing shell command key")
+        XCTAssertNotNil(rawObj["app_command"])
 
         let decoded = try JSONDecoder().decode(HookConfigModel.self, from: encoded)
-        XCTAssertEqual(decoded.executionMode, .pluginAction)
-        XCTAssertEqual(decoded.pluginAction?.pluginId, "mosaico")
-        XCTAssertEqual(decoded.pluginAction?.actionId, "send-action")
-        XCTAssertEqual(decoded.pluginAction?.arguments["action"], "expand")
-        XCTAssertEqual(decoded.pluginAction?.arguments["agent"], "pi-dev")
+        XCTAssertEqual(decoded.executionMode, .appCommand)
+        XCTAssertEqual(decoded.appCommand?.commandId, "plugin.mosaico.send-action")
+        XCTAssertEqual(decoded.appCommand?.arguments["action"], "expand")
+        XCTAssertEqual(decoded.appCommand?.arguments["agent"], "{event.frontmatter.mosaico-agent}")
+        XCTAssertEqual(decoded.appCommand?.context, [.path, .event, .diff])
 
         let service = StubHooksService()
         service.statusHandler = { try self.sampleStatus() }
         let vm = MacHooksSettingsViewModel(service: service)
         let item = ManagedHookRecord(
-            config: pluginHook,
+            config: appHook,
             source: .hooksJson,
             effectiveEnabled: true,
             lastRun: nil,
@@ -268,7 +280,12 @@ final class MacHooksSettingsTests: XCTestCase {
             return view.subviews.contains { contains($0, where: predicate) }
         }
         XCTAssertTrue(contains(host.view) { $0 is UISegmentedControl }, "Hook editor must mount native UISegmentedControl for Run mode")
-        XCTAssertTrue(contains(host.view) { $0 is UITextField }, "Hook editor must mount native UITextField for plugin action arguments")
+        XCTAssertTrue(contains(host.view) { $0 is UITextField }, "Hook editor must mount native UITextField for command ID & arguments")
+        XCTAssertTrue(
+            contains(host.view) { $0 is UISwitch || $0 is UIControl },
+            "Hook editor must mount native UIKit controls for Event Context toggles"
+        )
+        XCTAssertTrue(contains(host.view) { $0 is UICollectionView }, "Hook editor Form must mount native UICollectionView")
         window.isHidden = true
     }
 
@@ -337,6 +354,94 @@ final class MacHooksSettingsTests: XCTestCase {
         XCTAssertTrue(saved.saved)
         XCTAssertTrue(saved.activated)
         XCTAssertEqual(saved.status.hooks.first?.config.debounceSecs, 17)
+    }
+
+    func testHookCommandPickerSheetNativeListHierarchy() {
+        let commands = [
+            AppCommandDescriptor(
+                id: "plugin.mosaico.send-action",
+                title: "Send Mosaico Action",
+                description: "Render and dispatch a Mosaico Action.",
+                scope: "path",
+                executionMode: "headless",
+                inputSchema: [:],
+                producesOutput: true,
+                available: true,
+                unavailableReason: nil,
+                source: "daemon"
+            ),
+            AppCommandDescriptor(
+                id: "workspace.new-note",
+                title: "New Note",
+                description: "Create a new note.",
+                scope: "window",
+                executionMode: "ui",
+                inputSchema: [:],
+                producesOutput: false,
+                available: true,
+                unavailableReason: nil,
+                source: "mac-app"
+            ),
+        ]
+        let sheet = MacHookCommandPickerSheet(
+            commands: commands,
+            selectedCommandID: "plugin.mosaico.send-action",
+            onSelect: { _ in }
+        )
+        let host = UIHostingController(rootView: sheet)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 520, height: 700))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func contains(_ view: UIView, where predicate: (UIView) -> Bool) -> Bool {
+            if predicate(view) { return true }
+            return view.subviews.contains { contains($0, where: predicate) }
+        }
+        XCTAssertTrue(contains(host.view) { $0 is UICollectionView }, "Command picker sheet must mount native SwiftUI.List (UICollectionView)")
+        let hasSearchController = host.children.contains { child in
+            (child as? UINavigationController)?.topViewController?.navigationItem.searchController != nil
+        }
+        XCTAssertTrue(
+            hasSearchController || contains(host.view) { $0 is UISearchBar },
+            "Command picker sheet must mount native .searchable (UISearchController / UISearchBar)"
+        )
+        window.isHidden = true
+    }
+
+    func testRefreshAvailableCommandsDecodesNestedDaemonInputSchema() async throws {
+        let stub = StubHooksService()
+        stub.listCommandsJSONHandler = {
+            let response: [String: Any] = [
+                "commands": [
+                    [
+                        "id": "plugin.mosaico.send-action",
+                        "title": "Send Mosaico Action",
+                        "description": "Render and dispatch a Mosaico Action.",
+                        "scope": "path",
+                        "execution_mode": "headless",
+                        "input_schema": [
+                            "type": "object",
+                            "required": ["action", "agent"],
+                            "properties": [
+                                "action": ["type": "string"],
+                                "agent": ["type": "string"],
+                            ],
+                        ],
+                        "produces_output": true,
+                        "available": true,
+                    ]
+                ],
+            ]
+            let data = try JSONSerialization.data(withJSONObject: response)
+            return String(decoding: data, as: UTF8.self)
+        }
+        let vm = MacHooksSettingsViewModel(service: stub)
+        await vm.refreshAvailableCommands()
+        let sendAction = vm.availableCommands.first { $0.id == "plugin.mosaico.send-action" }
+        XCTAssertNotNil(sendAction, "In-process list_commands with nested JSON schema must decode cleanly")
+        XCTAssertEqual(sendAction?.executionMode, "headless")
     }
 }
 #endif

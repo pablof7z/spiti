@@ -65,17 +65,20 @@ struct MacAppRunCommand: Equatable, Sendable {
     let activate: Bool
     let path: String?
     let payload: String?
+    let arguments: [String: String]
 
     init(
         id: String,
         activate: Bool = true,
         path: String? = nil,
-        payload: String? = nil
+        payload: String? = nil,
+        arguments: [String: String] = [:]
     ) {
         self.id = id
         self.activate = activate
         self.path = path
         self.payload = payload
+        self.arguments = arguments
     }
 }
 
@@ -132,6 +135,7 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
         let activate: Bool?
         let path: String?
         let payload: String?
+        let arguments: [String: String]?
     }
 
     private static func parseDisposition(_ raw: String?) throws -> OpenDisposition? {
@@ -227,7 +231,8 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
                 id: normalizedID,
                 activate: rawParams?.activate ?? true,
                 path: rawParams?.path,
-                payload: rawParams?.payload
+                payload: rawParams?.payload,
+                arguments: rawParams?.arguments ?? [:]
             ))
         default:
             throw MacAppCommandError.unknownCommand(command)
@@ -240,17 +245,20 @@ struct MacAppCommandResponse: Codable, Equatable, Sendable {
     let error: String?
     let result: String?
     let commands: [AppCommandDescriptor]?
+    let unavailable: Bool
 
     init(
         ok: Bool,
         error: String?,
         result: String? = nil,
-        commands: [AppCommandDescriptor]? = nil
+        commands: [AppCommandDescriptor]? = nil,
+        unavailable: Bool = false
     ) {
         self.ok = ok
         self.error = error
         self.result = result
         self.commands = commands
+        self.unavailable = unavailable
     }
 
     static let success = MacAppCommandResponse(ok: true, error: nil, result: nil)
@@ -265,6 +273,10 @@ struct MacAppCommandResponse: Codable, Equatable, Sendable {
 
     static func failure(_ message: String) -> MacAppCommandResponse {
         MacAppCommandResponse(ok: false, error: message, result: nil)
+    }
+
+    static func unavailable(_ message: String) -> MacAppCommandResponse {
+        MacAppCommandResponse(ok: false, error: message, result: nil, unavailable: true)
     }
 }
 
@@ -316,6 +328,13 @@ final class MacAppCommandServer: @unchecked Sendable {
     private let hostServer = MacHostServer()
     private let lock = NSLock()
     private var activeSocketPath: String?
+    private var activeBridge: MacUiCommandBridge?
+
+    var uiCommandBridge: MacUiCommandBridge? {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeBridge
+    }
 
     init() {}
 
@@ -340,6 +359,7 @@ final class MacAppCommandServer: @unchecked Sendable {
         if started {
             lock.lock()
             activeSocketPath = socketPath
+            activeBridge = bridge
             lock.unlock()
         }
         return started
@@ -348,6 +368,7 @@ final class MacAppCommandServer: @unchecked Sendable {
     func stop() {
         lock.lock()
         activeSocketPath = nil
+        activeBridge = nil
         lock.unlock()
         hostServer.stop()
     }

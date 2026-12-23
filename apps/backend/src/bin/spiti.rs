@@ -731,8 +731,8 @@ fn run_hooks_list(cfg: &ResolvedConfig, as_json: bool) -> Result<()> {
         };
         let action_summary = match &hook.action {
             spiti_host::config::HookAction::Command(cmd) => cmd.join(" "),
-            spiti_host::config::HookAction::PluginAction(pa) => {
-                format!("plugin:{}:{}", pa.plugin_id, pa.action_id)
+            spiti_host::config::HookAction::AppCommand(ac) => {
+                format!("app:{}", ac.command_id)
             }
         };
         println!(
@@ -887,6 +887,7 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
                 payload.clone(),
                 Some(cfg.hooks_log_path.clone()),
                 Some(std::sync::Arc::clone(&peer)),
+                None,
             )
             .await
             .entry,

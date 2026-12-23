@@ -72,6 +72,10 @@ final class MacControlHostBridge: @unchecked Sendable {
         server.unregisterGroup(groupId: groupID.uuidString.lowercased())
     }
 
+    func setUiCommandBridge(_ bridge: MacUiCommandBridge?) {
+        server.setUiCommandBridge(bridge: bridge)
+    }
+
     func stop() {
         lock.lock()
         activeSocketPath = nil
@@ -125,6 +129,10 @@ final class MacControlHostBridge: @unchecked Sendable {
             event: event,
             origin: origin
         )
+    }
+
+    func listCommandsJSON() throws -> String {
+        try server.listCommandsJson()
     }
 }
 #endif

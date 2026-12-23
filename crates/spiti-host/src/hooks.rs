@@ -33,9 +33,16 @@ use uuid::Uuid;
 
 use crate::{
     cli_path::{display_path_without_catalog, missing_note_error, resolve_existing_with_hint},
-    config::{HookAction, HookConfig, HookEvent, slugify_group_name, validate_hooks},
+    config::{
+        HookAction, HookAppCommand, HookConfig, HookContextField, HookEvent, slugify_group_name,
+        validate_hooks,
+    },
     daemon::GroupManager,
     hook_store::ActiveHookSnapshot,
+    mac_ipc::{
+        MacUiCommandBridge, MacUiRunParams, UiCommandBridgeSlot, dispatch_ui_run_command,
+        new_ui_command_bridge_slot,
+    },
     search_engine::{
         SearchEngineNote, SearchEngineRequest, SearchRoster, engine_presence,
         resolve_search_engine_path,
@@ -44,6 +51,9 @@ use crate::{
     write_tx::sha256_hex,
 };
 use notes_peer::frontmatter::normalized_key;
+use notes_peer::spiti_plugin_api::{
+    CommandExecutionMode, CommandInvocationContext, parse_canonical_plugin_command_id,
+};
 
 pub const MAX_CONCURRENT_HOOKS: usize = 4;
 pub const HOOK_ERRORS_FILENAME: &str = "hook-errors.json";
@@ -930,12 +940,12 @@ impl HookPayload {
             added_lines: ctx.added_lines,
             removed_lines: ctx.removed_lines,
             frontmatter: ctx.frontmatter.clone(),
-            body: if hook.include_body {
+            body: if hook.needs_body() {
                 ctx.body.clone()
             } else {
                 None
             },
-            diff: if hook.include_diff {
+            diff: if hook.needs_diff() {
                 ctx.diff.clone()
             } else {
                 None
@@ -1369,13 +1379,156 @@ pub fn read_hook_log(log_path: &Path, limit: usize) -> Result<Vec<HookLogEntry>>
     Ok(entries)
 }
 
-/// Executes a configured hook (either a shell-free command or a compiled plugin note action)
+/// Single-pass, injection-safe event placeholder substitution for `HookAppCommand.arguments`.
+///
+/// Supported placeholders: `{event.path}`, `{event.event}`, `{event.group}`, `{event.author}`,
+/// `{event.diff}`, `{event.body}`, and `{event.frontmatter.<key>}`. Substituted values are never
+/// re-scanned, so note content or frontmatter containing `{event.*}` cannot trigger expansion.
+pub fn render_hook_arguments(
+    args: &BTreeMap<String, String>,
+    payload: &HookPayload,
+) -> BTreeMap<String, String> {
+    args.iter()
+        .map(|(k, v)| (k.clone(), render_hook_argument_value(v, payload)))
+        .collect()
+}
+
+fn render_hook_argument_value(template: &str, payload: &HookPayload) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(brace_idx) = rest.find('{') {
+        out.push_str(&rest[..brace_idx]);
+        let candidate = &rest[brace_idx..];
+        if let Some(after) = candidate.strip_prefix("{event.path}") {
+            out.push_str(&payload.path);
+            rest = after;
+        } else if let Some(after) = candidate.strip_prefix("{event.event}") {
+            out.push_str(payload.event.as_str());
+            rest = after;
+        } else if let Some(after) = candidate.strip_prefix("{event.group}") {
+            out.push_str(&payload.group);
+            rest = after;
+        } else if let Some(after) = candidate.strip_prefix("{event.author}") {
+            if let Some(author) = payload.author_name.as_deref() {
+                out.push_str(author);
+            }
+            rest = after;
+        } else if let Some(after) = candidate.strip_prefix("{event.diff}") {
+            if let Some(diff) = payload.diff.as_deref() {
+                out.push_str(diff);
+            }
+            rest = after;
+        } else if let Some(after) = candidate.strip_prefix("{event.body}") {
+            if let Some(body) = payload.body.as_deref() {
+                out.push_str(body);
+            }
+            rest = after;
+        } else if let Some(after_prefix) = candidate.strip_prefix("{event.frontmatter.")
+            && let Some(end) = after_prefix.find('}')
+        {
+            let key = after_prefix[..end].trim();
+            if let Some(val) = payload.frontmatter.get(key).or_else(|| {
+                let norm = normalized_key(key);
+                payload
+                    .frontmatter
+                    .iter()
+                    .find(|(fk, _)| normalized_key(fk) == norm)
+                    .map(|(_, v)| v)
+            }) {
+                out.push_str(&scalar_value_string(val));
+            }
+            rest = &after_prefix[end + 1..];
+        } else {
+            out.push('{');
+            rest = &candidate[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Builds a `CommandInvocationContext::HookEvent` containing only the fields selected
+/// by `app_cmd.context` (or per-event defaults when `app_cmd.context` is empty).
+pub fn build_hook_invocation_context(
+    hook: &HookConfig,
+    app_cmd: &HookAppCommand,
+    payload: &HookPayload,
+) -> CommandInvocationContext {
+    let fields: HashSet<HookContextField> = if app_cmd.context.is_empty() {
+        let mut defaults = HashSet::from([HookContextField::Path, HookContextField::Event]);
+        if hook.include_body {
+            defaults.insert(HookContextField::Body);
+        }
+        if hook.include_diff && payload.event != HookEvent::NoteCreated {
+            defaults.insert(HookContextField::Diff);
+        }
+        defaults
+    } else {
+        app_cmd.context.iter().copied().collect()
+    };
+
+    let include_diff = fields.contains(&HookContextField::Diff)
+        && payload.event != HookEvent::NoteCreated
+        && payload.diff.is_some();
+
+    CommandInvocationContext::HookEvent {
+        event: fields
+            .contains(&HookContextField::Event)
+            .then(|| payload.event.as_str().to_owned()),
+        hook_id: Some(payload.hook_id.clone()),
+        group: fields
+            .contains(&HookContextField::Group)
+            .then(|| payload.group.clone()),
+        path: fields
+            .contains(&HookContextField::Path)
+            .then(|| payload.path.clone()),
+        author: fields
+            .contains(&HookContextField::Author)
+            .then(|| payload.author_name.clone())
+            .flatten(),
+        added_lines: include_diff.then_some(payload.added_lines),
+        removed_lines: include_diff.then_some(payload.removed_lines),
+        frontmatter: if fields.contains(&HookContextField::Frontmatter) {
+            payload.frontmatter.clone()
+        } else {
+            BTreeMap::new()
+        },
+        body: if fields.contains(&HookContextField::Body) {
+            payload.body.clone()
+        } else {
+            None
+        },
+        diff: if include_diff {
+            payload.diff.clone()
+        } else {
+            None
+        },
+    }
+}
+
+fn resolve_compiled_headless_plugin_action(command_id: &str) -> Option<(String, String)> {
+    let (plugin_id, action_id) = parse_canonical_plugin_command_id(command_id)?;
+    let registry = notes_peer::plugins::PluginRegistry::from_compiled();
+    let is_compiled_headless = registry
+        .command_descriptors()
+        .ok()?
+        .iter()
+        .any(|d| d.id == command_id && d.execution_mode == CommandExecutionMode::Headless);
+    if is_compiled_headless {
+        Some((plugin_id.to_owned(), action_id.to_owned()))
+    } else {
+        None
+    }
+}
+
+/// Executes a configured hook (either a shell-free command or a unified app/plugin command)
 /// and records a privacy-safe JSONL log entry.
 pub async fn execute_hook(
     hook: HookConfig,
     payload: HookPayload,
     log_path: Option<PathBuf>,
     peer: Option<Arc<LocalNotes>>,
+    ui_bridge: Option<Arc<dyn MacUiCommandBridge>>,
 ) -> HookExecutionResult {
     let timeout_dur = Duration::from_secs(hook.timeout_secs.max(1));
     let started_ms = now_epoch_ms();
@@ -1384,28 +1537,20 @@ pub async fn execute_hook(
     let event = payload.event;
     let note_path = payload.path.clone();
 
-    if let HookAction::PluginAction(plugin_action) = hook.action.clone() {
-        let timeout_hook_id = hook_id.clone();
-        let timeout_group_label = group_label.clone();
-        let timeout_note_path = note_path.clone();
-        let join = tokio::task::spawn_blocking(move || {
-            let start = Instant::now();
-            let Some(peer) = peer else {
-                return HookLogEntry {
-                    timestamp_ms: started_ms,
-                    hook_id,
-                    event,
-                    group: group_label,
-                    path: note_path,
-                    status: "plugin_error".to_owned(),
-                    exit_code: None,
-                    duration_ms: start.elapsed().as_millis() as u64,
-                    error: Some("plugin_action hook requires an attached LocalNotes peer".into()),
-                };
-            };
-            let args_json = match serde_json::to_string(&plugin_action.arguments) {
-                Ok(s) => s,
-                Err(err) => {
+    if let HookAction::AppCommand(app_cmd) = hook.action.clone() {
+        let rendered_args = render_hook_arguments(&app_cmd.arguments, &payload);
+        let invocation_ctx = build_hook_invocation_context(&hook, &app_cmd, &payload);
+        let normalized_command_id = app_cmd.command_id.trim().to_ascii_lowercase();
+
+        let entry = if let Some((plugin_id, action_id)) =
+            resolve_compiled_headless_plugin_action(&normalized_command_id)
+        {
+            let timeout_hook_id = hook_id.clone();
+            let timeout_group_label = group_label.clone();
+            let timeout_note_path = note_path.clone();
+            let join = tokio::task::spawn_blocking(move || {
+                let start = Instant::now();
+                let Some(peer) = peer else {
                     return HookLogEntry {
                         timestamp_ms: started_ms,
                         hook_id,
@@ -1415,19 +1560,138 @@ pub async fn execute_hook(
                         status: "plugin_error".to_owned(),
                         exit_code: None,
                         duration_ms: start.elapsed().as_millis() as u64,
-                        error: Some(format!("serialize plugin_action arguments: {err}")),
+                        error: Some(
+                            "app_command plugin hook requires an attached LocalNotes peer".into(),
+                        ),
                     };
+                };
+                let args_json = match serde_json::to_string(&rendered_args) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        return HookLogEntry {
+                            timestamp_ms: started_ms,
+                            hook_id,
+                            event,
+                            group: group_label,
+                            path: note_path,
+                            status: "plugin_error".to_owned(),
+                            exit_code: None,
+                            duration_ms: start.elapsed().as_millis() as u64,
+                            error: Some(format!("serialize app_command arguments: {err}")),
+                        };
+                    }
+                };
+                match peer.invoke_plugin_note_action_with_context(
+                    note_path.clone(),
+                    plugin_id,
+                    action_id,
+                    args_json,
+                    HOOK_LOOPBACK_SESSION_ID.to_owned(),
+                    "agent".to_owned(),
+                    Some(invocation_ctx),
+                ) {
+                    Ok(res) if res.ok => HookLogEntry {
+                        timestamp_ms: started_ms,
+                        hook_id,
+                        event,
+                        group: group_label,
+                        path: note_path,
+                        status: "ok".to_owned(),
+                        exit_code: Some(0),
+                        duration_ms: start.elapsed().as_millis() as u64,
+                        error: None,
+                    },
+                    Ok(res) => HookLogEntry {
+                        timestamp_ms: started_ms,
+                        hook_id,
+                        event,
+                        group: group_label,
+                        path: note_path,
+                        status: "plugin_error".to_owned(),
+                        exit_code: Some(1),
+                        duration_ms: start.elapsed().as_millis() as u64,
+                        error: Some(truncate_utf8(&res.payload_json, MAX_ERROR_SNIPPET_BYTES)),
+                    },
+                    Err(err) => HookLogEntry {
+                        timestamp_ms: started_ms,
+                        hook_id,
+                        event,
+                        group: group_label,
+                        path: note_path,
+                        status: "plugin_error".to_owned(),
+                        exit_code: None,
+                        duration_ms: start.elapsed().as_millis() as u64,
+                        error: Some(truncate_utf8(&err.to_string(), MAX_ERROR_SNIPPET_BYTES)),
+                    },
                 }
+            });
+
+            match tokio::time::timeout(timeout_dur, join).await {
+                Ok(Ok(e)) => e,
+                Ok(Err(err)) => HookLogEntry {
+                    timestamp_ms: started_ms,
+                    hook_id: timeout_hook_id,
+                    event,
+                    group: timeout_group_label,
+                    path: timeout_note_path,
+                    status: "plugin_error".to_owned(),
+                    exit_code: None,
+                    duration_ms: 0,
+                    error: Some(format!("plugin hook worker panicked: {err}")),
+                },
+                Err(_) => HookLogEntry {
+                    timestamp_ms: started_ms,
+                    hook_id: timeout_hook_id,
+                    event,
+                    group: timeout_group_label,
+                    path: timeout_note_path,
+                    status: "timeout".to_owned(),
+                    exit_code: None,
+                    duration_ms: timeout_dur.as_millis() as u64,
+                    error: Some(format!(
+                        "plugin hook timed out after {}s",
+                        timeout_dur.as_secs()
+                    )),
+                },
+            }
+        } else {
+            let start = Instant::now();
+            let Some(bridge) = ui_bridge else {
+                let entry = HookLogEntry {
+                    timestamp_ms: started_ms,
+                    hook_id,
+                    event,
+                    group: group_label,
+                    path: note_path,
+                    status: "unavailable".to_owned(),
+                    exit_code: None,
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    error: Some(format!(
+                        "UI command '{normalized_command_id}' requires an active Spiti+.app UI host"
+                    )),
+                };
+                if let Some(ref path) = log_path
+                    && let Err(err) = append_hook_log(path, &entry)
+                {
+                    eprintln!("Failed to write hook log {}: {err:#}", path.display());
+                }
+                return HookExecutionResult { entry };
             };
-            match peer.invoke_plugin_note_action(
-                note_path.clone(),
-                plugin_action.plugin_id.clone(),
-                plugin_action.action_id.clone(),
-                args_json,
-                format!("hook:{hook_id}"),
-                "agent".to_owned(),
-            ) {
-                Ok(res) if res.ok => HookLogEntry {
+            let context_json = serde_json::to_string(&invocation_ctx).ok();
+            let params = MacUiRunParams {
+                id: normalized_command_id.clone(),
+                activate: app_cmd.activate,
+                path: Some(note_path.clone()),
+                payload: context_json,
+                arguments: rendered_args,
+            };
+            match tokio::time::timeout(
+                timeout_dur,
+                dispatch_ui_run_command(bridge.as_ref(), params),
+            )
+            .await
+            {
+                Ok(Ok(resp)) if resp.ok => HookLogEntry {
                     timestamp_ms: started_ms,
                     hook_id,
                     event,
@@ -1438,59 +1702,60 @@ pub async fn execute_hook(
                     duration_ms: start.elapsed().as_millis() as u64,
                     error: None,
                 },
-                Ok(res) => HookLogEntry {
+                Ok(Ok(resp)) if resp.unavailable => HookLogEntry {
                     timestamp_ms: started_ms,
                     hook_id,
                     event,
                     group: group_label,
                     path: note_path,
-                    status: "plugin_error".to_owned(),
-                    exit_code: Some(1),
-                    duration_ms: start.elapsed().as_millis() as u64,
-                    error: Some(truncate_utf8(&res.payload_json, MAX_ERROR_SNIPPET_BYTES)),
-                },
-                Err(err) => HookLogEntry {
-                    timestamp_ms: started_ms,
-                    hook_id,
-                    event,
-                    group: group_label,
-                    path: note_path,
-                    status: "plugin_error".to_owned(),
+                    status: "unavailable".to_owned(),
                     exit_code: None,
                     duration_ms: start.elapsed().as_millis() as u64,
-                    error: Some(truncate_utf8(&err.to_string(), MAX_ERROR_SNIPPET_BYTES)),
+                    error: resp
+                        .error
+                        .map(|e| truncate_utf8(&e, MAX_ERROR_SNIPPET_BYTES)),
+                },
+                Ok(Ok(resp)) => HookLogEntry {
+                    timestamp_ms: started_ms,
+                    hook_id,
+                    event,
+                    group: group_label,
+                    path: note_path,
+                    status: "ui_error".to_owned(),
+                    exit_code: Some(1),
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    error: resp
+                        .error
+                        .map(|e| truncate_utf8(&e, MAX_ERROR_SNIPPET_BYTES)),
+                },
+                Ok(Err(err)) => HookLogEntry {
+                    timestamp_ms: started_ms,
+                    hook_id,
+                    event,
+                    group: group_label,
+                    path: note_path,
+                    status: "ui_error".to_owned(),
+                    exit_code: None,
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    error: Some(truncate_utf8(&err, MAX_ERROR_SNIPPET_BYTES)),
+                },
+                Err(_) => HookLogEntry {
+                    timestamp_ms: started_ms,
+                    hook_id,
+                    event,
+                    group: group_label,
+                    path: note_path,
+                    status: "timeout".to_owned(),
+                    exit_code: None,
+                    duration_ms: timeout_dur.as_millis() as u64,
+                    error: Some(format!(
+                        "UI command hook timed out after {}s",
+                        timeout_dur.as_secs()
+                    )),
                 },
             }
-        });
-
-        let entry = match tokio::time::timeout(timeout_dur, join).await {
-            Ok(Ok(e)) => e,
-            Ok(Err(err)) => HookLogEntry {
-                timestamp_ms: started_ms,
-                hook_id: timeout_hook_id,
-                event,
-                group: timeout_group_label,
-                path: timeout_note_path,
-                status: "plugin_error".to_owned(),
-                exit_code: None,
-                duration_ms: 0,
-                error: Some(format!("plugin hook worker panicked: {err}")),
-            },
-            Err(_) => HookLogEntry {
-                timestamp_ms: started_ms,
-                hook_id: timeout_hook_id,
-                event,
-                group: timeout_group_label,
-                path: timeout_note_path,
-                status: "timeout".to_owned(),
-                exit_code: None,
-                duration_ms: timeout_dur.as_millis() as u64,
-                error: Some(format!(
-                    "plugin hook timed out after {}s",
-                    timeout_dur.as_secs()
-                )),
-            },
         };
+
         if let Some(ref path) = log_path
             && let Err(err) = append_hook_log(path, &entry)
         {
@@ -1503,7 +1768,7 @@ pub async fn execute_hook(
         let start = Instant::now();
         let command_args = match &hook.action {
             HookAction::Command(cmd) => cmd.clone(),
-            HookAction::PluginAction(_) => unreachable!("handled above"),
+            HookAction::AppCommand(_) => unreachable!("handled above"),
         };
 
         let json_bytes = match serde_json::to_vec(&payload) {
@@ -2294,6 +2559,7 @@ pub fn spawn_group_hook_watcher_with_error_store(
         hooks_log_path,
         error_store,
         semaphore,
+        new_ui_command_bridge_slot(),
         stop_rx,
         None,
     )
@@ -2310,6 +2576,7 @@ pub fn spawn_group_hook_watcher_live(
     hooks_log_path: PathBuf,
     error_store: Arc<HookErrorStore>,
     semaphore: Arc<Semaphore>,
+    ui_command_bridge: UiCommandBridgeSlot,
     stop_rx: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
     spawn_group_hook_watcher_with_engine(
@@ -2322,6 +2589,7 @@ pub fn spawn_group_hook_watcher_live(
         hooks_log_path,
         error_store,
         semaphore,
+        ui_command_bridge,
         stop_rx,
         None,
     )
@@ -2338,6 +2606,7 @@ fn spawn_group_hook_watcher_with_engine(
     hooks_log_path: PathBuf,
     error_store: Arc<HookErrorStore>,
     semaphore: Arc<Semaphore>,
+    ui_command_bridge: UiCommandBridgeSlot,
     mut stop_rx: watch::Receiver<bool>,
     engine_override: Option<PathBuf>,
 ) -> JoinHandle<()> {
@@ -2609,6 +2878,10 @@ fn spawn_group_hook_watcher_with_engine(
                         let sem = semaphore.clone();
                         let gate_rx = active_rx.clone();
                         let peer_clone = Arc::clone(&peer);
+                        let ui_bridge_clone = ui_command_bridge
+                            .read()
+                            .ok()
+                            .and_then(|guard| guard.clone());
                         if let Some(scope) = scope {
                             let (scope, roster) = match scope {
                                 Ok(prepared) => prepared,
@@ -2686,6 +2959,7 @@ fn spawn_group_hook_watcher_with_engine(
                                             payload,
                                             Some(log_path),
                                             Some(peer_clone),
+                                            ui_bridge_clone,
                                         )
                                         .await;
                                         record_hook_error_outcome(&err_store, &result.entry);
@@ -2735,6 +3009,7 @@ fn spawn_group_hook_watcher_with_engine(
                                     payload,
                                     Some(log_path),
                                     Some(peer_clone),
+                                    ui_bridge_clone,
                                 )
                                 .await;
                                 record_hook_error_outcome(&err_store, &result.entry);
@@ -3042,11 +3317,16 @@ fn process_ready_note(
         if emit_note_saved && let Some(ts) = current_last_saved_ms {
             ctx.timestamp_ms = ts;
         }
-        let prev_markdown = known_notes
-            .get(&note_uuid)
-            .map(|prev| prev.last_markdown.as_str())
-            .unwrap_or("");
-        ctx.diff = unified_line_diff(prev_markdown, ctx.body.as_deref().unwrap_or(""));
+        ctx.diff = if ctx.event == HookEvent::NoteCreated {
+            None
+        } else if let Some(prev) = known_notes.get(&note_uuid) {
+            unified_line_diff(
+                prev.last_markdown.as_str(),
+                ctx.body.as_deref().unwrap_or(""),
+            )
+        } else {
+            None
+        };
     }
 
     known_notes.insert(
@@ -3211,7 +3491,7 @@ mod tests {
         let payload = HookPayload::from_context(&hook, &ctx);
         assert!(payload.body.is_none());
 
-        let result = execute_hook(hook, payload, Some(log_file.clone()), None).await;
+        let result = execute_hook(hook, payload, Some(log_file.clone()), None, None).await;
         assert_eq!(result.entry.status, "ok");
         assert_eq!(result.entry.exit_code, Some(0));
 
@@ -3242,7 +3522,7 @@ mod tests {
         let payload = HookPayload::from_context(&hook, &sample_ctx(false, None));
 
         let started = Instant::now();
-        let result = execute_hook(hook, payload, Some(log_file.clone()), None).await;
+        let result = execute_hook(hook, payload, Some(log_file.clone()), None, None).await;
         assert_eq!(result.entry.status, "timeout");
         assert!(started.elapsed() < Duration::from_secs(4));
         let entries = read_hook_log(&log_file, 5)?;
@@ -3386,7 +3666,7 @@ mod tests {
         let payload = HookPayload::from_context(&hook, &ctx);
 
         let started = Instant::now();
-        let result = execute_hook(hook, payload, Some(log_file), None).await;
+        let result = execute_hook(hook, payload, Some(log_file), None, None).await;
         assert_eq!(result.entry.status, "timeout");
         assert!(
             started.elapsed() < Duration::from_secs(4),
@@ -3415,7 +3695,7 @@ mod tests {
             vec![script.to_string_lossy().into_owned()],
         );
         let payload = HookPayload::from_context(&hook, &sample_ctx(false, None));
-        let result = execute_hook(hook, payload, None, None).await;
+        let result = execute_hook(hook, payload, None, None, None).await;
         assert_eq!(result.entry.status, "ok");
         assert_eq!(result.entry.exit_code, Some(0));
         Ok(())
@@ -3440,7 +3720,7 @@ mod tests {
         let payload = HookPayload::from_context(&hook, &sample_ctx(false, None));
 
         let started = Instant::now();
-        let result = execute_hook(hook, payload, None, None).await;
+        let result = execute_hook(hook, payload, None, None, None).await;
         assert_eq!(result.entry.status, "timeout");
         assert!(
             started.elapsed() < Duration::from_secs(4),
@@ -4024,6 +4304,7 @@ esac
             log_file.clone(),
             error_store,
             Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
+            new_ui_command_bridge_slot(),
             stop_rx,
             Some(mock_engine),
         );
@@ -4909,7 +5190,7 @@ esac
         ctx.path = "notes/test.md".into();
         let payload = HookPayload::from_context(&hook, &ctx);
 
-        let result = execute_hook(hook, payload, Some(log_file), None).await;
+        let result = execute_hook(hook, payload, Some(log_file), None, None).await;
         assert_ne!(result.entry.status, "ok");
         assert!(!errors_file.exists());
         Ok(())
@@ -5049,6 +5330,7 @@ esac
             log_file.clone(),
             error_store,
             sem.clone(),
+            new_ui_command_bridge_slot(),
             stop_rx,
         );
 
@@ -5252,6 +5534,295 @@ esac
 
         let _ = stop_tx.send(true);
         let _ = handle.await;
+        Ok(())
+    }
+
+    #[test]
+    fn render_hook_arguments_is_single_pass_and_resolves_frontmatter() {
+        let mut fm = BTreeMap::new();
+        fm.insert(
+            "mosaico-agent".into(),
+            Value::String("@architect-pi".into()),
+        );
+        fm.insert(
+            "tricky".into(),
+            Value::String("literal {event.path} stay literal".into()),
+        );
+        let payload = HookPayload {
+            hook_id: "h1".into(),
+            event: HookEvent::NoteUpdated,
+            group: "personal".into(),
+            group_name: Some("Personal".into()),
+            note_id: None,
+            path: "/projects/spiti/spec".into(),
+            file_path: "/tmp/spec.md".into(),
+            timestamp_ms: 1,
+            content_sha256: None,
+            author_name: Some("Pablo".into()),
+            agent_session_id: None,
+            is_local_device: true,
+            added_lines: 1,
+            removed_lines: 0,
+            frontmatter: fm,
+            body: Some("Body with {event.author}".into()),
+            diff: Some("+line".into()),
+        };
+        let args = BTreeMap::from([
+            ("agent".into(), "{event.frontmatter.mosaico-agent}".into()),
+            (
+                "ask_0".into(),
+                "Check {event.path} ({event.event}) by {event.author}: {event.frontmatter.tricky}"
+                    .into(),
+            ),
+            ("diff_copy".into(), "{event.diff}".into()),
+            ("body_copy".into(), "{event.body}".into()),
+        ]);
+        let rendered = render_hook_arguments(&args, &payload);
+        assert_eq!(rendered["agent"], "@architect-pi");
+        assert_eq!(
+            rendered["ask_0"],
+            "Check /projects/spiti/spec (note.updated) by Pablo: literal {event.path} stay literal"
+        );
+        assert_eq!(rendered["diff_copy"], "+line");
+        assert_eq!(rendered["body_copy"], "Body with {event.author}");
+    }
+
+    #[test]
+    fn build_hook_invocation_context_respects_selected_fields_and_omits_diff_on_created() {
+        let mut app_cmd = HookAppCommand {
+            command_id: "plugin.mosaico.send-action".into(),
+            arguments: BTreeMap::new(),
+            context: vec![
+                HookContextField::Path,
+                HookContextField::Event,
+                HookContextField::Diff,
+            ],
+            activate: false,
+        };
+        let hook = HookConfig {
+            id: "ctx-test".into(),
+            enabled: true,
+            group: None,
+            events: vec![HookEvent::NoteCreated, HookEvent::NoteUpdated],
+            paths: vec![],
+            frontmatter: BTreeMap::new(),
+            where_clause: None,
+            view_as: None,
+            view_path: None,
+            time_zone: None,
+            as_member: None,
+            ignore_local: true,
+            ignore_agent_edits: true,
+            debounce_secs: 0,
+            timeout_secs: 10,
+            action: HookAction::AppCommand(app_cmd.clone()),
+            include_body: false,
+            include_diff: false,
+        };
+        let created_payload = HookPayload {
+            hook_id: "ctx-test".into(),
+            event: HookEvent::NoteCreated,
+            group: "personal".into(),
+            group_name: None,
+            note_id: None,
+            path: "/notes/new".into(),
+            file_path: "/tmp/new.md".into(),
+            timestamp_ms: 1,
+            content_sha256: None,
+            author_name: Some("Pablo".into()),
+            agent_session_id: None,
+            is_local_device: true,
+            added_lines: 3,
+            removed_lines: 0,
+            frontmatter: BTreeMap::new(),
+            body: Some("hello".into()),
+            diff: Some("+hello".into()),
+        };
+        let created_ctx = build_hook_invocation_context(&hook, &app_cmd, &created_payload);
+        match created_ctx {
+            CommandInvocationContext::HookEvent {
+                event,
+                path,
+                diff,
+                body,
+                author,
+                ..
+            } => {
+                assert_eq!(event.as_deref(), Some("note.created"));
+                assert_eq!(path.as_deref(), Some("/notes/new"));
+                assert_eq!(diff, None, "note.created must omit diff");
+                assert_eq!(body, None, "body was not selected");
+                assert_eq!(author, None, "author was not selected");
+            }
+            _ => panic!("expected HookEvent"),
+        }
+
+        let mut updated_payload = created_payload;
+        updated_payload.event = HookEvent::NoteUpdated;
+        let updated_ctx = build_hook_invocation_context(&hook, &app_cmd, &updated_payload);
+        match updated_ctx {
+            CommandInvocationContext::HookEvent {
+                event,
+                path,
+                diff,
+                added_lines,
+                ..
+            } => {
+                assert_eq!(event.as_deref(), Some("note.updated"));
+                assert_eq!(path.as_deref(), Some("/notes/new"));
+                assert_eq!(diff.as_deref(), Some("+hello"));
+                assert_eq!(added_lines, Some(3));
+            }
+            _ => panic!("expected HookEvent"),
+        }
+
+        app_cmd.context.clear();
+        let default_ctx = build_hook_invocation_context(&hook, &app_cmd, &updated_payload);
+        match default_ctx {
+            CommandInvocationContext::HookEvent {
+                event,
+                path,
+                diff,
+                body,
+                ..
+            } => {
+                assert_eq!(event.as_deref(), Some("note.updated"));
+                assert_eq!(path.as_deref(), Some("/notes/new"));
+                assert_eq!(diff, None);
+                assert_eq!(body, None);
+            }
+            _ => panic!("expected HookEvent"),
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_hook_dispatches_ui_command_via_bridge_and_handles_unavailable() -> Result<()> {
+        struct MockUiBridge {
+            response_json: String,
+            captured: Mutex<Option<String>>,
+        }
+        #[async_trait::async_trait]
+        impl MacUiCommandBridge for MockUiBridge {
+            async fn handle_command_json(&self, request_json: String) -> String {
+                *self.captured.lock().unwrap() = Some(request_json);
+                self.response_json.clone()
+            }
+        }
+
+        let hook = HookConfig {
+            id: "ui-cmd".into(),
+            enabled: true,
+            group: None,
+            events: vec![HookEvent::NoteUpdated],
+            paths: vec![],
+            frontmatter: BTreeMap::new(),
+            where_clause: None,
+            view_as: None,
+            view_path: None,
+            time_zone: None,
+            as_member: None,
+            ignore_local: true,
+            ignore_agent_edits: true,
+            debounce_secs: 0,
+            timeout_secs: 5,
+            action: HookAction::AppCommand(HookAppCommand {
+                command_id: "workspace.new-note".into(),
+                arguments: BTreeMap::from([("note".into(), "{event.path}".into())]),
+                context: vec![HookContextField::Path, HookContextField::Event],
+                activate: false,
+            }),
+            include_body: false,
+            include_diff: false,
+        };
+        let payload = HookPayload {
+            hook_id: "ui-cmd".into(),
+            event: HookEvent::NoteUpdated,
+            group: "personal".into(),
+            group_name: None,
+            note_id: None,
+            path: "/notes/trigger".into(),
+            file_path: "/tmp/trigger.md".into(),
+            timestamp_ms: 1,
+            content_sha256: None,
+            author_name: None,
+            agent_session_id: None,
+            is_local_device: true,
+            added_lines: 1,
+            removed_lines: 0,
+            frontmatter: BTreeMap::new(),
+            body: None,
+            diff: None,
+        };
+
+        // 1. Without a UI bridge, fails fast with `unavailable`.
+        let no_bridge = execute_hook(hook.clone(), payload.clone(), None, None, None).await;
+        assert_eq!(no_bridge.entry.status, "unavailable");
+
+        // 2. With a UI bridge returning `unavailable: true`, records `unavailable`.
+        let unavail_bridge = Arc::new(MockUiBridge {
+            response_json:
+                r#"{"ok":false,"error":"No active workspace window","unavailable":true}"#.into(),
+            captured: Mutex::new(None),
+        });
+        let res_unavail = execute_hook(
+            hook.clone(),
+            payload.clone(),
+            None,
+            None,
+            Some(unavail_bridge),
+        )
+        .await;
+        assert_eq!(res_unavail.entry.status, "unavailable");
+
+        // 3. With a UI bridge returning `ok: true`, sends typed `run` payload with `activate: false`.
+        let ok_bridge = Arc::new(MockUiBridge {
+            response_json: r#"{"ok":true}"#.into(),
+            captured: Mutex::new(None),
+        });
+        let res_ok = execute_hook(
+            hook.clone(),
+            payload.clone(),
+            None,
+            None,
+            Some(ok_bridge.clone()),
+        )
+        .await;
+        assert_eq!(res_ok.entry.status, "ok");
+        let captured_json: Value =
+            serde_json::from_str(ok_bridge.captured.lock().unwrap().as_ref().unwrap())?;
+        assert_eq!(captured_json["command"], "run");
+        assert_eq!(captured_json["params"]["id"], "workspace.new-note");
+        assert_eq!(captured_json["params"]["activate"], false);
+        assert_eq!(captured_json["params"]["path"], "/notes/trigger");
+        assert_eq!(
+            captured_json["params"]["arguments"]["note"],
+            "/notes/trigger"
+        );
+
+        // 4. UI-only plugin command (not in compiled headless Rust registry) routes through UI bridge.
+        let mut ui_plugin_hook = hook;
+        ui_plugin_hook.action = HookAction::AppCommand(HookAppCommand {
+            command_id: "plugin.ui_only.open".into(),
+            arguments: BTreeMap::new(),
+            context: vec![HookContextField::Path],
+            activate: false,
+        });
+        let plugin_bridge = Arc::new(MockUiBridge {
+            response_json: r#"{"ok":true}"#.into(),
+            captured: Mutex::new(None),
+        });
+        let res_ui_plugin = execute_hook(
+            ui_plugin_hook,
+            payload,
+            None,
+            None,
+            Some(plugin_bridge.clone()),
+        )
+        .await;
+        assert_eq!(res_ui_plugin.entry.status, "ok");
+        let plugin_captured: Value =
+            serde_json::from_str(plugin_bridge.captured.lock().unwrap().as_ref().unwrap())?;
+        assert_eq!(plugin_captured["params"]["id"], "plugin.ui_only.open");
         Ok(())
     }
 }

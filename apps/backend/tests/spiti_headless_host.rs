@@ -248,7 +248,7 @@ async fn hook_subprocess_receives_loopback_marker_and_enriched_path() {
     hook.action = HookAction::Command(vec![script.to_string_lossy().into_owned()]);
     let ctx = make_ctx(HookEvent::NoteUpdated, true, EditOrigin::HumanUi, None);
     let payload = HookPayload::from_context(&hook, &ctx);
-    let res = execute_hook(hook, payload, None, None).await;
+    let res = execute_hook(hook, payload, None, None, None).await;
     assert_eq!(res.entry.status, "ok", "hook failed: {res:?}");
 
     let captured = std::fs::read_to_string(&out_file).unwrap();

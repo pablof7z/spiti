@@ -1,17 +1,21 @@
 #if targetEnvironment(macCatalyst)
+import SpitiPluginKit
 import SwiftUI
 
 struct MacHooksSettingsView: View {
     @StateObject private var viewModel: MacHooksSettingsViewModel
     let defaultGroup: String?
+    let pluginHost: SpitiPluginHost?
 
     @MainActor
     init(
         viewModel: MacHooksSettingsViewModel? = nil,
-        defaultGroup: String? = nil
+        defaultGroup: String? = nil,
+        pluginHost: SpitiPluginHost? = nil
     ) {
         _viewModel = StateObject(wrappedValue: viewModel ?? MacHooksSettingsViewModel())
         self.defaultGroup = defaultGroup
+        self.pluginHost = pluginHost
     }
 
     var body: some View {
@@ -152,7 +156,8 @@ struct MacHooksSettingsView: View {
                                 viewModel: viewModel,
                                 item: item,
                                 globalEnabled: status.hooksEnabled,
-                                defaultGroup: defaultGroup
+                                defaultGroup: defaultGroup,
+                                pluginHost: pluginHost
                             )
                         } label: {
                             hookRow(item: item, globalEnabled: status.hooksEnabled)
@@ -184,7 +189,13 @@ struct MacHooksSettingsView: View {
             .foregroundStyle(.secondary)
             .lineLimit(1)
 
-            if let executable = item.config.command.first, !executable.isEmpty {
+            if let appCommand = item.config.appCommand, !appCommand.commandId.isEmpty {
+                Text(appCommand.commandId)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            } else if let executable = item.config.command.first, !executable.isEmpty {
                 Text(item.config.command.joined(separator: " "))
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
@@ -223,11 +234,15 @@ struct MacHookRuleEditorView: View {
     let originalID: String
     let source: HookConfigSourceKind
     let globalEnabled: Bool
+    let pluginHost: SpitiPluginHost?
 
     @State private var draft: HookConfigModel
     @State private var pathsText: String
     @State private var frontmatterText: String
-    @State private var newPluginArgKey: String = ""
+    @State private var newArgKey: String = ""
+    @State private var isCommandPickerPresented = false
+    @State private var dynamicParams: [PluginCommandParameter] = []
+    @State private var paramCompletions: [String: [PluginCommandCompletion]] = [:]
     @State private var testPath: String = ""
     @State private var testGroup: String
     @State private var testEvent: HookEventKind = .noteSaved
@@ -237,12 +252,14 @@ struct MacHookRuleEditorView: View {
         viewModel: MacHooksSettingsViewModel,
         item: ManagedHookRecord,
         globalEnabled: Bool,
-        defaultGroup: String?
+        defaultGroup: String?,
+        pluginHost: SpitiPluginHost? = nil
     ) {
         self.viewModel = viewModel
         self.originalID = item.config.id
         self.source = item.source
         self.globalEnabled = globalEnabled
+        self.pluginHost = pluginHost
         _draft = State(initialValue: item.config)
         _pathsText = State(initialValue: item.config.paths.joined(separator: "\n"))
         let fmLines = item.config.frontmatter
@@ -254,6 +271,22 @@ struct MacHookRuleEditorView: View {
         if let firstEvent = item.config.events.first {
             _testEvent = State(initialValue: firstEvent)
         }
+    }
+
+    private var selectedCommandDescriptor: AppCommandDescriptor? {
+        guard let id = draft.appCommand?.commandId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !id.isEmpty else { return nil }
+        return viewModel.availableCommands.first { $0.id.lowercased() == id }
+    }
+
+    private var selectedLauncherCommand: SpitiPluginHost.HostPluginLauncherCommand? {
+        guard let id = draft.appCommand?.commandId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !id.isEmpty else { return nil }
+        return pluginHost?.launcherCommands().first { $0.canonicalCommandID.lowercased() == id }
+    }
+
+    private var allDeclaredParameters: [PluginCommandParameter] {
+        (selectedLauncherCommand?.command.parameters ?? []) + dynamicParams
     }
 
     var body: some View {
@@ -354,16 +387,14 @@ struct MacHookRuleEditorView: View {
                         set: { mode in
                             switch mode {
                             case .shell:
-                                draft.pluginAction = nil
+                                draft.appCommand = nil
                                 if draft.command.isEmpty { draft.command = [""] }
-                            case .pluginAction:
-                                if draft.pluginAction == nil {
-                                    draft.pluginAction = HookPluginActionModel(
-                                        pluginId: "",
-                                        actionId: "",
-                                        arguments: [:]
-                                    )
+                            case .appCommand:
+                                if draft.appCommand == nil {
+                                    draft.appCommand = HookAppCommandModel()
                                 }
+                                draft.includeBody = false
+                                draft.includeDiff = false
                             }
                         }
                     )
@@ -375,49 +406,94 @@ struct MacHookRuleEditorView: View {
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("hook-editor-execution-mode-picker")
 
-                if draft.pluginAction != nil {
-                    TextField(
-                        "Plugin ID",
-                        text: Binding(
-                            get: { draft.pluginAction?.pluginId ?? "" },
-                            set: { draft.pluginAction?.pluginId = $0 }
+                if draft.appCommand != nil {
+                    HStack {
+                        TextField(
+                            "Command ID (e.g. plugin.<id>.<action>)",
+                            text: Binding(
+                                get: { draft.appCommand?.commandId ?? "" },
+                                set: { draft.appCommand?.commandId = $0 }
+                            )
                         )
-                    )
-                    .font(.body.monospaced())
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .accessibilityIdentifier("hook-editor-plugin-id-field")
+                        .font(.body.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("hook-editor-command-id-field")
 
-                    TextField(
-                        "Action ID",
-                        text: Binding(
-                            get: { draft.pluginAction?.actionId ?? "" },
-                            set: { draft.pluginAction?.actionId = $0 }
+                        Button("Choose…") {
+                            isCommandPickerPresented = true
+                        }
+                        .accessibilityIdentifier("hook-editor-choose-command-button")
+                    }
+
+                    if let desc = selectedCommandDescriptor {
+                        LabeledContent("Mode", value: desc.executionMode == "headless" ? "Headless" : "UI (Mac App)")
+                    }
+
+                    if selectedCommandDescriptor?.executionMode == "ui" {
+                        Toggle(
+                            "Activate App When Running",
+                            isOn: Binding(
+                                get: { draft.appCommand?.activate ?? false },
+                                set: { draft.appCommand?.activate = $0 }
+                            )
                         )
-                    )
-                    .font(.body.monospaced())
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .accessibilityIdentifier("hook-editor-plugin-action-id-field")
+                        .accessibilityIdentifier("hook-editor-activate-app-toggle")
+                    }
 
-                    let sortedKeys = (draft.pluginAction?.arguments.keys.sorted()) ?? []
-                    ForEach(sortedKeys, id: \.self) { key in
+                    ForEach(allDeclaredParameters) { param in
+                        let currentVal = draft.appCommand?.arguments[param.id] ?? ""
+                        let completions = paramCompletions[param.id] ?? []
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(param.placeholder)
+                                    .font(.footnote.weight(.medium))
+                                Spacer()
+                                if !completions.isEmpty {
+                                    Menu("Pick") {
+                                        ForEach(completions) { option in
+                                            Button(option.title) {
+                                                draft.appCommand?.arguments[param.id] = option.id
+                                            }
+                                        }
+                                    }
+                                    .accessibilityIdentifier("hook-editor-param-menu-\(param.id)")
+                                }
+                            }
+                            TextField(
+                                "Value or {event.path} / {event.frontmatter.<key>}",
+                                text: Binding(
+                                    get: { currentVal },
+                                    set: { draft.appCommand?.arguments[param.id] = $0 }
+                                )
+                            )
+                            .font(.body.monospaced())
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("hook-editor-app-arg-\(param.id)")
+                        }
+                    }
+
+                    let declaredIDs = Set(allDeclaredParameters.map(\.id))
+                    let extraKeys = (draft.appCommand?.arguments.keys.sorted() ?? [])
+                        .filter { !declaredIDs.contains($0) }
+                    ForEach(extraKeys, id: \.self) { key in
                         HStack {
                             Text(key)
                                 .font(.footnote.monospaced())
                                 .foregroundStyle(.secondary)
                             TextField(
-                                "Value",
+                                "Value or {event.*}",
                                 text: Binding(
-                                    get: { draft.pluginAction?.arguments[key] ?? "" },
-                                    set: { draft.pluginAction?.arguments[key] = $0 }
+                                    get: { draft.appCommand?.arguments[key] ?? "" },
+                                    set: { draft.appCommand?.arguments[key] = $0 }
                                 )
                             )
                             .font(.body.monospaced())
-                            .accessibilityIdentifier("hook-editor-plugin-arg-\(key)")
+                            .accessibilityIdentifier("hook-editor-app-arg-\(key)")
 
                             Button(role: .destructive) {
-                                draft.pluginAction?.arguments.removeValue(forKey: key)
+                                draft.appCommand?.arguments.removeValue(forKey: key)
                             } label: {
                                 Label("Remove \(key)", systemImage: "minus.circle")
                                     .labelStyle(.iconOnly)
@@ -427,20 +503,20 @@ struct MacHookRuleEditorView: View {
                     }
 
                     HStack(spacing: 8) {
-                        TextField("New argument key", text: $newPluginArgKey)
+                        TextField("Add argument key", text: $newArgKey)
                             .font(.body.monospaced())
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                            .accessibilityIdentifier("hook-editor-plugin-new-arg-key")
+                            .accessibilityIdentifier("hook-editor-app-new-arg-key")
 
                         Button("Add") {
-                            let key = newPluginArgKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let key = newArgKey.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !key.isEmpty else { return }
-                            draft.pluginAction?.arguments[key] = draft.pluginAction?.arguments[key] ?? ""
-                            newPluginArgKey = ""
+                            draft.appCommand?.arguments[key] = draft.appCommand?.arguments[key] ?? ""
+                            newArgKey = ""
                         }
-                        .disabled(newPluginArgKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .accessibilityIdentifier("hook-editor-plugin-add-arg-button")
+                        .disabled(newArgKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("hook-editor-app-add-arg-button")
                     }
                 } else {
                     TextField(
@@ -503,6 +579,31 @@ struct MacHookRuleEditorView: View {
                 }
             }
 
+            if draft.appCommand != nil {
+                Section("Event Context Sent to Command") {
+                    ForEach(HookContextFieldKind.allCases) { field in
+                        Toggle(
+                            field.displayName,
+                            isOn: Binding(
+                                get: { draft.appCommand?.context.contains(field) ?? false },
+                                set: { included in
+                                    guard var cmd = draft.appCommand else { return }
+                                    if included {
+                                        if !cmd.context.contains(field) {
+                                            cmd.context.append(field)
+                                        }
+                                    } else {
+                                        cmd.context.removeAll { $0 == field }
+                                    }
+                                    draft.appCommand = cmd
+                                }
+                            )
+                        )
+                        .accessibilityIdentifier("hook-editor-context-\(field.rawValue)")
+                    }
+                }
+            }
+
             Section("Timing & Origins") {
                 Stepper(
                     "Debounce: \(draft.debounceSecs)s",
@@ -516,8 +617,10 @@ struct MacHookRuleEditorView: View {
                 )
                 Toggle("Ignore Local CLI Edits", isOn: $draft.ignoreLocal)
                 Toggle("Ignore Agent Edits", isOn: $draft.ignoreAgentEdits)
-                Toggle("Include Diff in Payload", isOn: $draft.includeDiff)
-                Toggle("Include Body in Payload", isOn: $draft.includeBody)
+                if draft.appCommand == nil {
+                    Toggle("Include Diff in Payload", isOn: $draft.includeDiff)
+                    Toggle("Include Body in Payload", isOn: $draft.includeBody)
+                }
             }
 
             Section("Test Match (Uses Unsaved Draft — Never Runs Command)") {
@@ -601,10 +704,58 @@ struct MacHookRuleEditorView: View {
                 .accessibilityIdentifier("hook-editor-apply-button")
             }
         }
+        .sheet(isPresented: $isCommandPickerPresented) {
+            MacHookCommandPickerSheet(
+                commands: viewModel.availableCommands,
+                selectedCommandID: draft.appCommand?.commandId ?? ""
+            ) { chosen in
+                if draft.appCommand == nil {
+                    draft.appCommand = HookAppCommandModel(commandId: chosen.id)
+                } else {
+                    draft.appCommand?.commandId = chosen.id
+                }
+                isCommandPickerPresented = false
+            }
+        }
+        .task {
+            await viewModel.refreshAvailableCommands()
+            await reloadCommandParameters()
+        }
+        .task(id: "\(draft.appCommand?.commandId ?? "")|\(draft.appCommand?.arguments.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "&") ?? "")") {
+            await reloadCommandParameters()
+        }
+    }
+
+    private func reloadCommandParameters() async {
+        guard let host = pluginHost,
+              let commandID = draft.appCommand?.commandId.trimmingCharacters(in: .whitespacesAndNewlines),
+              !commandID.isEmpty else {
+            dynamicParams = []
+            paramCompletions = [:]
+            return
+        }
+        let bound = draft.appCommand?.arguments ?? [:]
+        let dyn = await host.dynamicParameters(for: commandID, boundArguments: bound)
+        dynamicParams = dyn
+        var nextCompletions: [String: [PluginCommandCompletion]] = [:]
+        let allParams = (selectedLauncherCommand?.command.parameters ?? []) + dyn
+        for param in allParams where param.kind == .entity {
+            nextCompletions[param.id] = await host.completeLauncherArgument(
+                canonicalCommandID: commandID,
+                parameterID: param.id,
+                query: "",
+                boundArguments: bound
+            )
+        }
+        paramCompletions = nextCompletions
     }
 
     private func materializedDraft() -> HookConfigModel {
         var copy = draft
+        if copy.appCommand != nil {
+            copy.includeBody = false
+            copy.includeDiff = false
+        }
         copy.paths = pathsText
             .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -621,6 +772,84 @@ struct MacHookRuleEditorView: View {
         }
         copy.frontmatter = fm
         return copy
+    }
+}
+
+struct MacHookCommandPickerSheet: View {
+    let commands: [AppCommandDescriptor]
+    let selectedCommandID: String
+    let onSelect: (AppCommandDescriptor) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var searchText = ""
+
+    private var filteredCommands: [AppCommandDescriptor] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return commands }
+        return commands.filter {
+            $0.title.lowercased().contains(q)
+                || $0.id.lowercased().contains(q)
+                || $0.description.lowercased().contains(q)
+        }
+    }
+
+    private var headlessCommands: [AppCommandDescriptor] {
+        filteredCommands.filter { $0.executionMode == "headless" }
+    }
+
+    private var uiCommands: [AppCommandDescriptor] {
+        filteredCommands.filter { $0.executionMode != "headless" }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !headlessCommands.isEmpty {
+                    Section("Headless Commands (Daemon & Mac)") {
+                        ForEach(headlessCommands, id: \.id) { cmd in
+                            commandRow(cmd)
+                        }
+                    }
+                }
+                if !uiCommands.isEmpty {
+                    Section("UI Commands (Mac App)") {
+                        ForEach(uiCommands, id: \.id) { cmd in
+                            commandRow(cmd)
+                        }
+                    }
+                }
+            }
+            .searchable(text: $searchText, prompt: "Search commands")
+            .navigationTitle("Choose Command")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func commandRow(_ cmd: AppCommandDescriptor) -> some View {
+        Button {
+            onSelect(cmd)
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(cmd.title)
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                    Text(cmd.id)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if cmd.id.caseInsensitiveCompare(selectedCommandID) == .orderedSame {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(Color.spitiAccent)
+                }
+            }
+        }
     }
 }
 #endif

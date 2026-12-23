@@ -4,6 +4,7 @@
 //! `WorkspacePath`, or host routing/config types. Every `PathProvider` speaks
 //! strictly in mount-relative `rel_path` strings on both inputs and outputs.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -145,6 +146,24 @@ pub fn canonical_plugin_command_id(
         )));
     }
     Ok(format!("plugin.{plugin}.{action}"))
+}
+
+/// Parses a canonical `plugin.<plugin_id>.<action_id>` command identifier into
+/// `(plugin_id, action_id)`, returning `None` if it is not a valid canonical plugin command ID.
+pub fn parse_canonical_plugin_command_id(command_id: &str) -> Option<(&str, &str)> {
+    let rest = command_id.trim().strip_prefix("plugin.")?;
+    let (plugin_id, action_id) = rest.split_once('.')?;
+    let valid_seg = |s: &str| {
+        !s.is_empty()
+            && !s.contains('.')
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    };
+    if valid_seg(plugin_id) && valid_seg(action_id) {
+        Some((plugin_id, action_id))
+    } else {
+        None
+    }
 }
 
 /// Semantic visual tone for badges or status indicators on virtual nodes.
@@ -355,6 +374,44 @@ pub trait PluginNoteStore: Send + Sync {
     ) -> Result<Vec<ResolvedTextAnchor>, PluginError>;
 }
 
+/// Polymorphic ambient invocation context attached to a command execution.
+///
+/// Interactive omnibar/palette calls supply `Editor` context (selection, cursor);
+/// automated `spiti-host` hooks supply `HookEvent` context containing only the
+/// event fields the hook opted to send.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CommandInvocationContext {
+    Editor {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selection: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor_offset: Option<usize>,
+    },
+    HookEvent {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        event: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hook_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        added_lines: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        removed_lines: Option<u32>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        frontmatter: BTreeMap<String, serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diff: Option<String>,
+    },
+}
+
 /// Execution context passed to `SpitiRustPlugin::invoke_note_action`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginNoteActionContext {
@@ -365,6 +422,9 @@ pub struct PluginNoteActionContext {
     /// Synced per-group settings JSON for the target plugin (from `.settings.json`), if configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_settings_json: Option<String>,
+    /// Ambient invocation context (interactive editor selection/cursor or hook event slice).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation_context: Option<CommandInvocationContext>,
 }
 
 /// Structured JSON result returned by `SpitiRustPlugin::invoke_note_action`.
@@ -469,5 +529,52 @@ mod tests {
         assert!(validate_rel_path("a/../b").is_err());
         assert!(validate_rel_path("a//b").is_err());
         assert!(validate_rel_path("a/").is_err());
+    }
+
+    #[test]
+    fn parse_canonical_plugin_command_id_handles_valid_and_invalid_ids() {
+        assert_eq!(
+            parse_canonical_plugin_command_id("plugin.mosaico.send-action"),
+            Some(("mosaico", "send-action"))
+        );
+        assert_eq!(
+            parse_canonical_plugin_command_id("plugin.pad.comment"),
+            Some(("pad", "comment"))
+        );
+        assert_eq!(
+            parse_canonical_plugin_command_id("workspace.new-note"),
+            None
+        );
+        assert_eq!(
+            parse_canonical_plugin_command_id("plugin.mosaico.a.b"),
+            None
+        );
+        assert_eq!(
+            parse_canonical_plugin_command_id("plugin.Mosaico.send"),
+            None
+        );
+        assert_eq!(parse_canonical_plugin_command_id("plugin..send"), None);
+    }
+
+    #[test]
+    fn command_invocation_context_round_trips() {
+        let hook_ctx = CommandInvocationContext::HookEvent {
+            event: Some("note.updated".into()),
+            hook_id: Some("review-hook".into()),
+            group: Some("personal".into()),
+            path: Some("/projects/spiti/spec".into()),
+            author: Some("Pablo".into()),
+            added_lines: Some(3),
+            removed_lines: Some(1),
+            frontmatter: BTreeMap::from([(
+                "status".into(),
+                serde_json::Value::String("in-progress".into()),
+            )]),
+            body: None,
+            diff: Some("@@ -1,1 +1,2 @@\n+hello".into()),
+        };
+        let encoded = serde_json::to_string(&hook_ctx).unwrap();
+        let decoded: CommandInvocationContext = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, hook_ctx);
     }
 }
