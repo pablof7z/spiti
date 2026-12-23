@@ -1690,7 +1690,7 @@ struct NotesResultList: View {
         let selection = view.rowProperties ?? []
         let unread = selection.contains(.unread) ? store.activeUnseenPaths : []
         let hasAnyIcon = entries.contains {
-            $0.defaultContentIcon != nil || store.hasNoteIcon(forPath: $0.path, frontmatterIcon: $0.icon)
+            $0.documentKind.typeSpecificSystemIcon != nil || store.hasNoteIcon(forPath: $0.path, frontmatterIcon: $0.icon)
         }
         let rows = entries.map { entry in
             var row = LinkListDisplayRow.forEntry(

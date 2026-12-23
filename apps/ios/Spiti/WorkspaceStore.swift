@@ -2689,8 +2689,9 @@ final class WorkspaceStore: ObservableObject {
         if url.scheme?.lowercased() == "spiti" {
             let brandIcon = SpitiBrandIcon.linkIcon
             if let deepLink = SpitiNoteDeepLink(url: url),
-               deepLink.matches(groupID: groupID, groupName: groupName, matchesLocalWhenUnspecified: true),
-               let entry = linkedNoteSummary(deepLink.path, from: sourcePath) {
+               deepLink.matches(groupID: groupID, groupName: groupName, matchesLocalWhenUnspecified: groupID == nil),
+               case .note(let storagePath) = resolveSelection(forDeepLinkPath: deepLink.path),
+               let entry = linkMetadataEntry(forPath: storagePath) {
                 let noteIcon = pluginNoteIcon(forPath: entry.path, frontmatterIcon: entry.icon)
                     ?? entry.documentKind.typeSpecificSystemIcon.map(PluginIcon.systemSymbol)
                 let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)

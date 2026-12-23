@@ -405,17 +405,42 @@ struct NoteMarkdown {
             }
         }
 
-        // Also guard inside an empty or in-progress Markdown link destination such as `[label](|)` or `[label](|`.
+        // Protect inline wikilinks (`[[...]]`) and in-progress wikilinks (`[[|]]` or `[[...|`).
         let line = source.lineRange(for: NSRange(location: min(range.location, source.length), length: 0))
+        let lineText = source.substring(with: line)
+        let lineNS = lineText as NSString
+        for match in Self.inlineWikilinkRegex.matches(in: lineText, range: NSRange(location: 0, length: lineNS.length)) {
+            let span = NSRange(location: line.location + match.range.location, length: match.range.length)
+            if range.length == 0 {
+                if range.location > span.location && range.location < NSMaxRange(span) {
+                    return true
+                }
+            } else if NSIntersectionRange(span, range).length > 0 {
+                return true
+            }
+        }
+
+        // Also guard inside an empty or in-progress Markdown link destination such as `[label](|)` or `[label](|`,
+        // or an unclosed wikilink `[[|`.
         let beforeLen = range.location - line.location
         if beforeLen >= 2 {
             let before = source.substring(with: NSRange(location: line.location, length: beforeLen))
-            if Self.isInsideMarkdownLinkDestination(before) {
+            if Self.isInsideMarkdownLinkDestination(before) || Self.isInsideOpenWikilink(before) {
                 return true
             }
         }
 
         return false
+    }
+
+    private static let inlineWikilinkRegex = try! NSRegularExpression(pattern: #"\[\[[^\]\r\n]*\]\]"#)
+
+    private static func isInsideOpenWikilink(_ prefixOnLine: String) -> Bool {
+        guard let open = prefixOnLine.range(of: "[[", options: .backwards) else {
+            return false
+        }
+        let afterOpen = prefixOnLine[open.upperBound...]
+        return !afterOpen.contains("]]")
     }
 
     private static func isInsideMarkdownLinkDestination(_ prefixOnLine: String) -> Bool {
@@ -523,14 +548,20 @@ enum SmartURLPaste {
         return url
     }
 
+    private static let nonAutoLinkableSchemes: Set<String> = ["javascript", "data", "about", "blob"]
+
     static func normalizedHierarchicalURI(from raw: String) -> URL? {
-        if let http = normalizedHTTPURL(from: raw) {
-            return http
-        }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
-              let range = trimmed.range(of: "://"),
+              let range = trimmed.range(of: "://") else {
+            return nil
+        }
+        let scheme = trimmed[..<range.lowerBound].lowercased()
+        if scheme == "http" || scheme == "https" {
+            return normalizedHTTPURL(from: trimmed)
+        }
+        guard !nonAutoLinkableSchemes.contains(scheme),
               WorkspacePath.isExternalURL(trimmed) else {
             return nil
         }

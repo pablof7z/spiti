@@ -863,7 +863,15 @@ private struct MarkdownLinkCard: View {
         )
         #if targetEnvironment(macCatalyst)
         .onHover { hovering in
-            MacLinkHoverCursor.set(hovering ? .pointingHand : .arrow)
+            let owner = "markdown-card:\(card.target):\(card.title)"
+            if hovering {
+                MacLinkHoverCursor.enter(owner: owner)
+            } else {
+                MacLinkHoverCursor.exit(owner: owner, restore: .arrow)
+            }
+        }
+        .onDisappear {
+            MacLinkHoverCursor.exit(owner: "markdown-card:\(card.target):\(card.title)", restore: .arrow)
         }
         #else
         .hoverEffect()

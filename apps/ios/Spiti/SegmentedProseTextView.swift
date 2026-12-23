@@ -1187,6 +1187,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         var lastSyncedMarkdown: String { projection.source }
         private var needsRefreshAfterComposition = false
         private var sourceCaret: Int?
+        private var lastCaretDisplayLocation: Int?
         private var typingBold = false
         private var appliedEmptyHeadingTypingFont = false
         var lastIsEditable: Bool = false
@@ -1302,6 +1303,12 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func teardown() {
+            #if targetEnvironment(macCatalyst)
+            if isHoveringInteractiveLink {
+                isHoveringInteractiveLink = false
+                MacLinkHoverCursor.exit(owner: ObjectIdentifier(self), restore: .arrow)
+            }
+            #endif
             pendingSelectionTask?.cancel()
             pendingSelectionTask = nil
             pendingNativeFastEdit = nil
@@ -2320,7 +2327,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 let hitResult = interactiveHitAndRect(at: point, in: tv)
                 if let hit = hitResult?.hit {
                     isHoveringInteractiveLink = true
-                    MacLinkHoverCursor.set(.pointingHand)
+                    MacLinkHoverCursor.enter(owner: ObjectIdentifier(self))
                     if case .link(let rawTarget) = hit {
                         let hoverID = "prose-link-\(ObjectIdentifier(self))-\(rawTarget)"
                         if activeLinkHoverID != hoverID {
@@ -2335,14 +2342,14 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 } else {
                     if isHoveringInteractiveLink {
                         isHoveringInteractiveLink = false
-                        MacLinkHoverCursor.set(tv.isEditable ? .iBeam : .arrow)
+                        MacLinkHoverCursor.exit(owner: ObjectIdentifier(self), restore: tv.isEditable ? .iBeam : .arrow)
                     }
                     clearActiveLinkHover()
                 }
             case .ended, .cancelled, .failed:
                 if isHoveringInteractiveLink {
                     isHoveringInteractiveLink = false
-                    MacLinkHoverCursor.set(.arrow)
+                    MacLinkHoverCursor.exit(owner: ObjectIdentifier(self), restore: .arrow)
                 }
                 clearActiveLinkHover()
             default:
@@ -2396,6 +2403,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 tv.resignFirstResponder()
             }
             #if targetEnvironment(macCatalyst)
+            if isHoveringInteractiveLink {
+                isHoveringInteractiveLink = false
+                MacLinkHoverCursor.exit(owner: ObjectIdentifier(self), restore: .arrow)
+            }
             clearActiveLinkHover()
             hoverPreview?.clear()
             #endif
@@ -2597,13 +2608,21 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let pendingNativeTextChange = textView.textStorage.length != projection.displayText.utf16.count
             if !pendingNativeTextChange, textView.selectedRange.length == 0 {
                 let loc = textView.selectedRange.location
+                let previousLoc = lastCaretDisplayLocation
                 if let link = styledLinks.first(where: {
                     $0.leadingAttachmentCount > 0 && loc > $0.range.location && loc <= $0.range.location + $0.leadingAttachmentCount
                 }) {
+                    let movingForward = previousLoc.map { $0 <= link.range.location } ?? false
+                    let snappedLoc = movingForward
+                        ? min(link.range.location + link.leadingAttachmentCount + 1, NSMaxRange(link.range))
+                        : link.range.location
                     isApplyingInternalEdit = true
-                    textView.selectedRange = NSRange(location: link.range.location, length: 0)
+                    textView.selectedRange = NSRange(location: snappedLoc, length: 0)
                     isApplyingInternalEdit = false
                 }
+                lastCaretDisplayLocation = textView.selectedRange.location
+            } else if !pendingNativeTextChange {
+                lastCaretDisplayLocation = nil
             }
             if !pendingNativeTextChange {
                 if let sourceCaret,

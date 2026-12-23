@@ -2427,6 +2427,139 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(ttsAttachment?.icon, .systemSymbol("waveform"))
     }
 
+    func testIconLinkCaretAdvancesForwardAndSkipsBackwardAcrossAttachment() {
+        var md = "See [[books]] now"
+        var action: SegmentedProseAction = .none
+        let view = SegmentedProseTextView(
+            markdown: Binding(get: { md }, set: { md = $0 }),
+            actionTrigger: Binding(get: { action }, set: { action = $0 }),
+            isEditable: true,
+            accentUIColor: .systemBlue,
+            requestFocusToken: 0,
+            workspaceRevisionTick: 0,
+            resolveLinkPresentation: { _ in PluginLinkPresentation(title: "Books", icon: .text("📚")) },
+            onFocusChanged: { _ in },
+            onActiveStateChanged: { _ in },
+            onOpenLink: { _ in },
+            onOpenTag: { _ in },
+            onPromoteLine: { _ in nil },
+            onSpawnChecklist: { _, _, _ in },
+            onAttach: { _ in },
+            onInsertAttachments: { _, _, _ in },
+            onBackspaceAtStart: { false }
+        )
+        let coord = view.makeCoordinator()
+        let tv = MarkdownInputTextView()
+        coord.textView = tv
+        coord.loadMarkdown(md)
+
+        // Forward movement across \u{FFFC} at index 4 advances past the attachment instead of snapping back.
+        tv.selectedRange = NSRange(location: 4, length: 0)
+        coord.textViewDidChangeSelection(tv)
+        tv.selectedRange = NSRange(location: 5, length: 0)
+        coord.textViewDidChangeSelection(tv)
+        XCTAssertEqual(tv.selectedRange.location, 6)
+
+        // Backward movement from index 6 to 5 skips cleanly to index 4 before the attachment.
+        tv.selectedRange = NSRange(location: 5, length: 0)
+        coord.textViewDidChangeSelection(tv)
+        XCTAssertEqual(tv.selectedRange.location, 4)
+    }
+
+    func testAutolinkPreservesURLWhenUnresolvedAndUsesLiveTitleAcrossProseAndInline() {
+        let styled = MarkdownProseStyler.style(
+            markdown: "See <https://github.com/org/repo/issues/42> and <https://example.com/guides/getting-started>",
+            accentColor: .systemBlue
+        )
+        XCTAssertEqual(
+            styled.projection.displayText,
+            "See https://github.com/org/repo/issues/42 and https://example.com/guides/getting-started"
+        )
+
+        let nodes = MarkdownProseParser.parseInlineNodes("<tts29://item-1>")
+        guard case .link(let target, let label, let alias, let usesWikilink, _) = nodes.first else {
+            return XCTFail("Expected link node")
+        }
+        let resolved = LinkPresentationTitle.resolve(
+            presentation: PluginLinkPresentation(title: "Morning Brief", icon: .systemSymbol("waveform")),
+            usesWikilink: usesWikilink,
+            alias: alias,
+            label: label,
+            target: target
+        )
+        XCTAssertEqual(resolved, "Morning Brief")
+    }
+
+    func testSmartURLPasteProtectsInlineWikilinksAndRejectsMalformedOrUnsafeURIs() {
+        XCTAssertEqual(
+            SmartURLPaste.decidePaste(
+                in: NoteMarkdown("See [[tts29://item-1]]"),
+                selection: NSRange(location: 4, length: 18),
+                pastedText: "tts29://item-2"
+            ),
+            .passthrough
+        )
+        XCTAssertEqual(
+            SmartURLPaste.decidePaste(
+                in: NoteMarkdown("[[]]"),
+                selection: NSRange(location: 2, length: 0),
+                pastedText: "tts29://item-1"
+            ),
+            .passthrough
+        )
+        for bad in ["https:///foo", "http:///bar", "javascript://%0aalert(1)", "data://text/html,hi"] {
+            XCTAssertEqual(
+                SmartURLPaste.decidePaste(
+                    in: NoteMarkdown("See "),
+                    selection: NSRange(location: 4, length: 0),
+                    pastedText: bad
+                ),
+                .passthrough,
+                "Expected .passthrough for \(bad)"
+            )
+        }
+    }
+
+    func testSpitiDeepLinkPresentationRespectsLocalGroupAndRootPath() throws {
+        let localLink = try XCTUnwrap(SpitiNoteDeepLink(url: URL(string: "spiti://local/books")!))
+        XCTAssertFalse(localLink.matches(groupID: UUID(), groupName: "Family", matchesLocalWhenUnspecified: false))
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-deeplink-pres-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.saveNote(path: "books.md", markdown: "---\nicon: 📚\n---\n# Root Books\n")
+        try store.notes.saveNote(path: "projects/alpha.md", markdown: "# Alpha\n")
+        try store.reload()
+
+        let pres = try XCTUnwrap(store.linkPresentation(for: "spiti://note?group=local&path=books.md", from: "projects/alpha.md"))
+        XCTAssertEqual(pres.title, "Root Books")
+        XCTAssertEqual(pres.icon, .text("📚"))
+    }
+
+    func testViewDetailViewTypeSpecificIconMatchesHasAnyIcon() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-view-icon-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.saveNote(path: "alice.md", markdown: "---\ntype: contact\n---\n# Alice\n")
+        try store.notes.saveNote(path: "plain.md", markdown: "# Plain\n")
+        try store.reload()
+
+        let entries = [
+            try XCTUnwrap(store.linkMetadataEntry(forPath: "alice.md")),
+            try XCTUnwrap(store.linkMetadataEntry(forPath: "plain.md")),
+        ]
+        let hasAnyIcon = entries.contains {
+            $0.documentKind.typeSpecificSystemIcon != nil || store.hasNoteIcon(forPath: $0.path, frontmatterIcon: $0.icon)
+        }
+        let contactRow = LinkListDisplayRow.forEntry(entries[0], title: entries[0].title, iconImage: nil, isExternal: false, listHasAnyIcon: hasAnyIcon, accessibilityIdentifier: "c")
+        XCTAssertEqual(hasAnyIcon, contactRow.icon != nil)
+        XCTAssertTrue(hasAnyIcon)
+    }
+
     func testSoftDeleteRemovesUnavailablePluginMountAndReconcilesSidebarAndLayout() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-delete-unavailable-mount-\(UUID().uuidString)")

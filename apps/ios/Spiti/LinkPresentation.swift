@@ -25,11 +25,16 @@ enum LinkPresentationTitle {
             return WorkspacePath.displayName(for: target)
         }
 
-        if !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isSelfLabeled = !trimmedLabel.isEmpty && trimmedLabel == target.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedLabel.isEmpty && !isSelfLabeled {
             return label
         }
         if let resolved = presentation?.title?.trimmingCharacters(in: .whitespacesAndNewlines), !resolved.isEmpty {
             return resolved
+        }
+        if !trimmedLabel.isEmpty {
+            return label
         }
         return WorkspacePath.displayName(for: target)
     }
@@ -232,6 +237,19 @@ enum MacCursorKind: UInt {
 
 @MainActor
 enum MacLinkHoverCursor {
+    private static var activeOwner: AnyHashable?
+
+    static func enter(owner: AnyHashable) {
+        activeOwner = owner
+        set(.pointingHand)
+    }
+
+    static func exit(owner: AnyHashable, restore: MacCursorKind = .arrow) {
+        guard activeOwner == owner else { return }
+        activeOwner = nil
+        set(restore)
+    }
+
     static func set(_ kind: MacCursorKind) {
         #if targetEnvironment(macCatalyst)
         SpitiMacBridgeLoader.shared.setCursorKind(kind)

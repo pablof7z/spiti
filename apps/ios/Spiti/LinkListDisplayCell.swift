@@ -356,13 +356,21 @@ final class LinkListDisplayCell: UICollectionViewListCell, UIPointerInteractionD
 
     #if targetEnvironment(macCatalyst)
     @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
+        let owner = ObjectIdentifier(self)
         switch gesture.state {
         case .began, .changed:
-            MacLinkHoverCursor.set(.pointingHand)
+            MacLinkHoverCursor.enter(owner: owner)
         case .ended, .cancelled, .failed:
-            MacLinkHoverCursor.set(.arrow)
+            MacLinkHoverCursor.exit(owner: owner, restore: .arrow)
         default:
             break
+        }
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            MacLinkHoverCursor.exit(owner: ObjectIdentifier(self), restore: .arrow)
         }
     }
     #endif
@@ -381,6 +389,9 @@ final class LinkListDisplayCell: UICollectionViewListCell, UIPointerInteractionD
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        #if targetEnvironment(macCatalyst)
+        MacLinkHoverCursor.exit(owner: ObjectIdentifier(self), restore: .arrow)
+        #endif
         minimumRowHeight = 0
         contentView.alpha = 1.0
         unreadDot.isHidden = true
