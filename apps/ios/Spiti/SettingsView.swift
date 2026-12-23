@@ -1,6 +1,7 @@
 import AVFoundation
 import NotesPeer
 import PhotosUI
+import SpitiCaptureKit
 import SpitiPluginKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -24,6 +25,7 @@ enum AvatarInitials {
 enum SettingsDestination: Hashable {
     case profile
     case editor
+    case quickCapture // iOS only
     case groups
     case storage // Mac Catalyst only
     case hooks // Mac Catalyst only
@@ -42,6 +44,7 @@ struct SettingsView: View {
     let createGroup: (String, String) async throws -> Void
     let joinGroup: (NotesInvite) async throws -> Void
     let leaveGroup: (JoinedGroupEntry) async throws -> Void
+    var onQuickCaptureSettingsChanged: (() -> Void)? = nil
     let pairingCoordinator: DevicePairingCoordinator
     let acceptPairingLink: (DevicePairingLink) async throws -> Int
     var promoteLocalWorkspace: ((String, String) async throws -> Void)? = nil
@@ -153,6 +156,22 @@ struct SettingsView: View {
                     }
                     .settingsSidebarRowInsets()
                     .accessibilityIdentifier("settings-editor-row")
+
+                    if !DevicePlatform.isMac {
+                        NavigationLink(value: SettingsDestination.quickCapture) {
+                            HStack(spacing: SettingsSidebarMetrics.rowSpacing) {
+                                SettingsIconBadge(
+                                    systemImage: "square.and.arrow.down.on.square",
+                                    color: .teal,
+                                    size: SettingsSidebarMetrics.iconBadgeSize
+                                )
+                                Text("Quick Share")
+                                    .foregroundStyle(Color(.label))
+                            }
+                        }
+                        .settingsSidebarRowInsets()
+                        .accessibilityIdentifier("settings-quick-capture-row")
+                    }
 
                     if DevicePlatform.isMac {
                         NavigationLink(value: SettingsDestination.storage) {
@@ -270,6 +289,14 @@ struct SettingsView: View {
             )
         case .editor:
             EditorSettingsView(store: store, sync: sync, preferences: .shared, keymap: .shared)
+        case .quickCapture:
+            QuickCaptureSettingsView(
+                store: store,
+                joinedGroups: joinedGroups,
+                activeGroupLocation: activeGroupLocation,
+                preferences: .shared,
+                onChanged: onQuickCaptureSettingsChanged
+            )
         case .groups:
             GroupsListView(
                 store: store,
@@ -400,6 +427,27 @@ struct SettingsView: View {
                         }
                     }
                     .accessibilityIdentifier("settings-editor-row")
+
+                    if !DevicePlatform.isMac {
+                        NavigationLink {
+                            QuickCaptureSettingsView(
+                                store: store,
+                                joinedGroups: joinedGroups,
+                                activeGroupLocation: activeGroupLocation,
+                                preferences: .shared,
+                                onChanged: onQuickCaptureSettingsChanged
+                            )
+                        } label: {
+                            HStack(spacing: 12) {
+                                SettingsIconBadge(systemImage: "square.and.arrow.down.on.square", color: .teal)
+                                Text("Quick Share")
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                    .padding(.vertical, 2)
+                            }
+                        }
+                        .accessibilityIdentifier("settings-quick-capture-row")
+                    }
 
                     NavigationLink {
                         NostrSettingsView(localStore: store.pluginHost.localStore)

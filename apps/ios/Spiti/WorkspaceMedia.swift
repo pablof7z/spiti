@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SpitiCaptureKit
 import UniformTypeIdentifiers
 import UIKit
 
@@ -322,52 +323,35 @@ enum WorkspaceMedia {
         from provider: NSItemProvider,
         completion: @escaping @Sendable (StagedAttachment?, Bool) -> Void
     ) {
-        // 1. Check local file URL first (Finder drags on Mac Catalyst).
-        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                if let url = extractFileURL(from: item) {
-                    if isRejectedAttachmentFileURL(url) {
-                        // Short-circuit: never fall through to loadDirectImage on .md or folder drops.
-                        completion(nil, true)
-                        return
-                    }
-                    if let staged = stageCopyOfFileURL(url) {
-                        completion(staged, false)
-                        return
-                    }
-                    completion(nil, false)
-                    return
-                }
-                loadDirectAttachment(from: provider, completion: completion)
+        ItemProviderFileStager.stageFile(
+            from: provider,
+            shouldRejectFileURL: { isRejectedAttachmentFileURL($0) },
+            includeImageTypes: false,
+            includeGenericDataFallback: false
+        ) { staged, rejected in
+            if rejected {
+                completion(nil, true)
+                return
             }
-            return
+            if let staged {
+                completion(
+                    StagedAttachment(
+                        fileURL: staged.fileURL,
+                        originalFilename: staged.originalFilename,
+                        isTemporary: staged.isTemporary
+                    ),
+                    false
+                )
+                return
+            }
+            loadImageAttachment(from: provider, completion: completion)
         }
-        loadDirectAttachment(from: provider, completion: completion)
     }
 
-    private static func loadDirectAttachment(
+    private static func loadImageAttachment(
         from provider: NSItemProvider,
         completion: @escaping @Sendable (StagedAttachment?, Bool) -> Void
     ) {
-        for (type, fallbackName) in directFileTypes {
-            if provider.hasItemConformingToTypeIdentifier(type.identifier) {
-                provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
-                    if let url, !isRejectedAttachmentFileURL(url), let staged = stageCopyOfFileURL(url) {
-                        completion(staged, false)
-                        return
-                    }
-                    provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
-                        if let data {
-                            let name = provider.suggestedName.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackName
-                            completion(stageData(data, filename: name), false)
-                        } else {
-                            completion(nil, false)
-                        }
-                    }
-                }
-                return
-            }
-        }
         if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
             provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
                 if let url, !isRejectedAttachmentFileURL(url), let staged = stageCopyOfFileURL(url) {
@@ -410,24 +394,12 @@ enum WorkspaceMedia {
     }
 
     private static func stageCopyOfFileURL(_ url: URL) -> StagedAttachment? {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessed {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-        let originalFilename = url.lastPathComponent.isEmpty ? "attachment.bin" : url.lastPathComponent
-        let ext = url.pathExtension
-        let tempName = ext.isEmpty
-            ? "spiti-stage-\(UUID().uuidString)"
-            : "spiti-stage-\(UUID().uuidString).\(ext)"
-        let destURL = FileManager.default.temporaryDirectory.appendingPathComponent(tempName)
-        do {
-            try FileManager.default.copyItem(at: url, to: destURL)
-            return StagedAttachment(fileURL: destURL, originalFilename: originalFilename, isTemporary: true)
-        } catch {
-            return nil
-        }
+        guard let staged = ItemProviderFileStager.stageCopyOfFileURL(url) else { return nil }
+        return StagedAttachment(
+            fileURL: staged.fileURL,
+            originalFilename: staged.originalFilename,
+            isTemporary: staged.isTemporary
+        )
     }
 
     private static func stageJPEG(from image: UIImage, filename: String) -> StagedAttachment? {
@@ -436,35 +408,11 @@ enum WorkspaceMedia {
     }
 
     private static func stageData(_ data: Data, filename: String) -> StagedAttachment? {
-        let ext = URL(fileURLWithPath: filename).pathExtension
-        let tempName = ext.isEmpty
-            ? "spiti-stage-\(UUID().uuidString)"
-            : "spiti-stage-\(UUID().uuidString).\(ext)"
-        let destURL = FileManager.default.temporaryDirectory.appendingPathComponent(tempName)
-        do {
-            try data.write(to: destURL, options: .atomic)
-            return StagedAttachment(fileURL: destURL, originalFilename: filename, isTemporary: true)
-        } catch {
-            return nil
-        }
-    }
-
-    private static func extractFileURL(from item: NSSecureCoding?) -> URL? {
-        if let url = item as? URL {
-            return url.isFileURL ? url : nil
-        }
-        if let data = item as? Data,
-           let raw = String(data: data, encoding: .utf8)?
-               .trimmingCharacters(in: .whitespacesAndNewlines),
-           let url = URL(string: raw),
-           url.isFileURL {
-            return url
-        }
-        if let raw = item as? String,
-           let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
-           url.isFileURL {
-            return url
-        }
-        return nil
+        guard let staged = ItemProviderFileStager.stageData(data, filename: filename) else { return nil }
+        return StagedAttachment(
+            fileURL: staged.fileURL,
+            originalFilename: staged.originalFilename,
+            isTemporary: staged.isTemporary
+        )
     }
 }

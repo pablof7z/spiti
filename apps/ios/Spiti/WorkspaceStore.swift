@@ -2476,13 +2476,15 @@ final class WorkspaceStore: ObservableObject {
 
     /// Streams a local file into the note's companion directory (`path1/photo.jpg`, root `/` -> `photo.jpg`),
     /// reusing identical `(path, blake3_hash)` entries and disambiguating only on byte-different collisions.
-    func importAttachment(
+    func importAttachmentThrowing(
         fromFileURL fileURL: URL,
         originalFilename: String,
         forNotePath sourcePath: String
-    ) -> (assetPath: String, markdown: String)? {
-        guard let normalizedNote = WorkspacePath.normalize(sourcePath) else { return nil }
-        guard let contentHash = try? hashFileBlake3(filePath: fileURL.path) else { return nil }
+    ) throws -> (assetPath: String, markdown: String) {
+        guard let normalizedNote = WorkspacePath.normalize(sourcePath) else {
+            throw WorkspaceWriteError.invalidPath(sourcePath)
+        }
+        let contentHash = try hashFileBlake3(filePath: fileURL.path)
         let companionDir = pathCatalog.companionDirectory(forStorage: normalizedNote)
         guard let proposedPath = proposeAssetPath(
             companionDir: companionDir,
@@ -2490,20 +2492,28 @@ final class WorkspaceStore: ObservableObject {
             existing: Array(assetMetasByLowerPath.values),
             newBlake3Hash: contentHash
         ) else {
-            return nil
+            throw WorkspaceWriteError.invalidPath(originalFilename)
         }
-        do {
-            let meta = try importAsset(fromFileURL: fileURL, atAssetPath: proposedPath)
-            let label = WorkspacePath.attachmentKind(for: meta.path) == .image ? "Photo" : URL(fileURLWithPath: meta.path).lastPathComponent
-            let markdown = WorkspaceMedia.markdownAttachmentSyntax(
-                for: meta.path,
-                from: normalizedNote,
-                label: label
-            )
-            return (meta.path, markdown)
-        } catch {
-            return nil
-        }
+        let meta = try importAsset(fromFileURL: fileURL, atAssetPath: proposedPath)
+        let label = WorkspacePath.attachmentKind(for: meta.path) == .image ? "Photo" : URL(fileURLWithPath: meta.path).lastPathComponent
+        let markdown = WorkspaceMedia.markdownAttachmentSyntax(
+            for: meta.path,
+            from: normalizedNote,
+            label: label
+        )
+        return (meta.path, markdown)
+    }
+
+    func importAttachment(
+        fromFileURL fileURL: URL,
+        originalFilename: String,
+        forNotePath sourcePath: String
+    ) -> (assetPath: String, markdown: String)? {
+        try? importAttachmentThrowing(
+            fromFileURL: fileURL,
+            originalFilename: originalFilename,
+            forNotePath: sourcePath
+        )
     }
 
     func importPhoto(
@@ -3444,6 +3454,63 @@ final class WorkspaceStore: ObservableObject {
         } else {
             edit(path, text: draft.markdown)
         }
+    }
+
+    /// Returns canonical logical folder paths (`"/"` plus all existing folder scopes) for capture pickers.
+    func logicalFolderPaths() -> [String] {
+        var seen: Set<String> = ["/"]
+        var result: [String] = ["/"]
+        for storagePath in paths {
+            let logical = pathCatalog.logicalPath(forStorage: storagePath)
+            let canonical = CanonicalLogicalPath(logical)
+            for ancestor in canonical.ancestors {
+                let display = pathCatalog.displayLogicalPath(for: ancestor)
+                if seen.insert(ancestor.rawValue).inserted {
+                    result.append(display)
+                }
+            }
+            if pathCatalog.isFolderReadme(forStorage: storagePath), !canonical.isRoot {
+                if seen.insert(canonical.rawValue).inserted {
+                    result.append(logical)
+                }
+            }
+        }
+        return result.sorted { lhs, rhs in
+            if lhs == "/" { return true }
+            if rhs == "/" { return false }
+            return lhs.localizedCaseInsensitiveCompare(rhs) == .orderedAscending
+        }
+    }
+
+    /// Single-commit throwing ingestion for out-of-process captures.
+    /// Resolves `inLogicalFolder` through `LogicalPathCatalog`, streams attachments via
+    /// `importAttachmentThrowing`, and commits the note once with `nudgeSync: true`.
+    @discardableResult
+    func ingestCapturedNote(
+        inLogicalFolder logicalFolder: String,
+        title: String,
+        attachments: [(fileURL: URL, originalFilename: String)],
+        buildMarkdown: (_ importedAttachmentMarkdown: [String]) throws -> String
+    ) throws -> String {
+        let scope = CanonicalLogicalPath(logicalFolder)
+        let directory = pathCatalog.storageDirectory(for: scope) ?? scope.relativeDirectoryPath
+        let slug = WorkspacePath.slugify(title.isEmpty ? "note" : title)
+        let candidate = availablePath(inDirectory: directory, slug: slug)
+
+        var importedMarkdowns: [String] = []
+        importedMarkdowns.reserveCapacity(attachments.count)
+        for attachment in attachments {
+            let imported = try importAttachmentThrowing(
+                fromFileURL: attachment.fileURL,
+                originalFilename: attachment.originalFilename,
+                forNotePath: candidate
+            )
+            importedMarkdowns.append(imported.markdown)
+        }
+
+        let markdown = try buildMarkdown(importedMarkdowns)
+        try persistNote(atStoragePath: candidate, markdown: markdown, nudgeSync: true)
+        return pathCatalog.logicalPath(forStorage: candidate)
     }
 
     @discardableResult

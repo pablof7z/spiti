@@ -399,6 +399,7 @@ struct SpitiApp: App {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @StateObject private var pool: WorkspacePool
+    private let captureDrainer = CaptureSpoolDrainer()
 
     private static var isRunningUnitTestHost: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -432,6 +433,9 @@ struct SpitiApp: App {
         #endif
         if !Self.isRunningUnitTestHost && !ProcessInfo.isBenchmarkIsolated {
             MainThreadHitchWatchdog.shared.configure(preferences: prefs)
+            #if !targetEnvironment(macCatalyst)
+            CaptureBackgroundDrain.register(pool: pool, drainer: captureDrainer)
+            #endif
         }
         _pool = StateObject(wrappedValue: pool)
     }
@@ -761,6 +765,13 @@ private struct WorkspaceWindowHost: View {
             if case .loading = loadState {
                 await openInitialWorkspace()
             }
+            #if !targetEnvironment(macCatalyst)
+            if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+               !ProcessInfo.isBenchmarkIsolated {
+                CaptureIndexPublisher.publish(from: pool)
+                _ = await CaptureSpoolDrainer().drain(into: pool)
+            }
+            #endif
         }
         .onDisappear {
             if let windowSceneID {
@@ -839,10 +850,27 @@ private struct WorkspaceWindowHost: View {
                 if let hostedScene {
                     configureMacWindow(hostedScene)
                 }
+                #else
+                if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+                   !ProcessInfo.isBenchmarkIsolated {
+                    CaptureIndexPublisher.publish(from: pool)
+                    Task {
+                        _ = await CaptureSpoolDrainer().drain(into: pool)
+                        CaptureIndexPublisher.publish(from: pool)
+                    }
+                }
                 #endif
                 if let windowSceneID {
                     ActiveSceneTracker.shared.markActive(sceneID: windowSceneID)
                 }
+            } else if newPhase == .background {
+                #if !targetEnvironment(macCatalyst)
+                if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+                   !ProcessInfo.isBenchmarkIsolated {
+                    CaptureIndexPublisher.publish(from: pool)
+                    CaptureBackgroundDrain.scheduleIfPending()
+                }
+                #endif
             }
             pool.setWindowActive(windowID, isActive: newPhase == .active)
         }
@@ -1056,6 +1084,9 @@ private struct WorkspaceWindowHost: View {
                         if entry.location == activeLocation && !result.hadFallback {
                             closeSettings()
                         }
+                    },
+                    onQuickCaptureSettingsChanged: {
+                        CaptureIndexPublisher.publish(from: pool)
                     },
                     pairingCoordinator: pool.pairingCoordinator,
                     acceptPairingLink: { link in

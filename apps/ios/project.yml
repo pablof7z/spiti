@@ -10,6 +10,8 @@ packages:
     path: ../../build/notes-peer/NotesPeer
   SpitiPluginKit:
     path: SpitiPluginKit
+  SpitiCaptureKit:
+    path: SpitiCaptureKit
   SpitiMosaicoPlugin:
     path: ../../plugins/mosaico/ios
   SpitiPadPlugin:
@@ -35,6 +37,14 @@ targets:
       - path: Spiti
         excludes: [Info.plist]
     dependencies:
+      - target: SpitiShareExtension
+        embed: true
+        codeSign: true
+        platformFilter: iOS
+      - target: SpitiQuickShareExtension
+        embed: true
+        codeSign: true
+        platformFilter: iOS
       - target: SpitiMacBridge
         embed: true
         codeSign: true
@@ -47,6 +57,8 @@ targets:
         product: NotesPeer
       - package: NotesPeer
         product: SpitiHost
+      - package: SpitiCaptureKit
+        product: SpitiCaptureKit
       - package: SpitiPluginKit
         product: SpitiPluginKit
       - package: SpitiMosaicoPlugin
@@ -71,6 +83,8 @@ targets:
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
             CFBundleURLSchemes: [spiti]
+        BGTaskSchedulerPermittedIdentifiers:
+          - app.pfer.spiti.capture-drain
         NSCameraUsageDescription: Take photos to insert into notes or scan a Spiti+ invite QR code.
         NSMicrophoneUsageDescription: Record voice notes to attach to your notes.
         NSCalendarsFullAccessUsageDescription: Show your chosen Spiti+ Calendar views in Apple Calendar and keep them updated automatically.
@@ -105,6 +119,86 @@ targets:
         CODE_SIGN_ENTITLEMENTS: AssociatedDomains.entitlements
         "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": SpitiMacCatalyst.entitlements
         DEVELOPMENT_TEAM: 456SHKPP26
+  SpitiShareExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: SpitiShareExtension
+        excludes: [Info.plist, SpitiShareExtension.entitlements]
+      - path: SpitiCaptureExtensions/CaptureWebPage.js
+        buildPhase: resources
+    dependencies:
+      - package: SpitiCaptureKit
+        product: SpitiCaptureKit
+    info:
+      path: SpitiShareExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Save to Spiti
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsAttachmentsWithMaxCount: 20
+              NSExtensionActivationSupportsFileWithMaxCount: 20
+              NSExtensionActivationSupportsImageWithMaxCount: 20
+              NSExtensionActivationSupportsMovieWithMaxCount: 5
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+            NSExtensionJavaScriptPreprocessingFile: CaptureWebPage
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: ShareExtensionViewController
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.spiti.share
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "28"
+        DEVELOPMENT_TEAM: 456SHKPP26
+        CODE_SIGN_ENTITLEMENTS: SpitiShareExtension/SpitiShareExtension.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+  SpitiQuickShareExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: SpitiQuickShareExtension
+        excludes: [Info.plist, SpitiQuickShareExtension.entitlements]
+      - path: SpitiCaptureExtensions/CaptureWebPage.js
+        buildPhase: resources
+    dependencies:
+      - package: SpitiCaptureKit
+        product: SpitiCaptureKit
+    info:
+      path: SpitiQuickShareExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Quick Share to Spiti
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsAttachmentsWithMaxCount: 20
+              NSExtensionActivationSupportsFileWithMaxCount: 20
+              NSExtensionActivationSupportsImageWithMaxCount: 20
+              NSExtensionActivationSupportsMovieWithMaxCount: 5
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+            NSExtensionJavaScriptPreprocessingFile: CaptureWebPage
+          NSExtensionPointIdentifier: com.apple.services
+          NSExtensionPrincipalClass: QuickShareRequestHandler
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.spiti.quick-share
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "28"
+        DEVELOPMENT_TEAM: 456SHKPP26
+        CODE_SIGN_ENTITLEMENTS: SpitiQuickShareExtension/SpitiQuickShareExtension.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
   SpitiMacBridge:
     type: bundle
     platform: macOS
@@ -140,6 +234,8 @@ targets:
         product: NotesPeer
       - package: NotesPeer
         product: SpitiHost
+      - package: SpitiCaptureKit
+        product: SpitiCaptureKit
       - package: SpitiPluginKit
         product: SpitiPluginKit
       - package: SpitiMosaicoPlugin
