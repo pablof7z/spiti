@@ -24,424 +24,6 @@ enum SegmentedProseAction: Equatable {
     case createPageFromSelection
 }
 
-extension NSAttributedString.Key {
-    static let segmentedPillColor = NSAttributedString.Key("SpitiSegmentedPillColor")
-}
-
-enum SideTableDecorationStyle: Equatable {
-    case highlight(UIColor)
-    case caretMarker(UIColor)
-}
-
-struct SideTableDecoration: Equatable {
-    let id: String
-    let pluginID: String
-    var displayRange: NSRange
-    let style: SideTableDecorationStyle
-}
-
-final class SegmentedPillLayoutManager: NSLayoutManager {
-    weak var ownerTextView: UITextView?
-    private(set) var sideTableDecorations: [SideTableDecoration] = []
-
-    var concealedCharacters: [NSRange] = [] {
-        didSet {
-            guard oldValue != concealedCharacters, let storage = textStorage else { return }
-            for range in oldValue + concealedCharacters {
-                let clipped = NSIntersectionRange(range, NSRange(location: 0, length: storage.length))
-                if clipped.length > 0 { invalidateDisplay(forCharacterRange: clipped) }
-            }
-        }
-    }
-
-    override func drawGlyphs(forGlyphRange glyphs: NSRange, at origin: CGPoint) {
-        guard !concealedCharacters.isEmpty, let storage = textStorage else {
-            super.drawGlyphs(forGlyphRange: glyphs, at: origin)
-            return
-        }
-        var start = glyphs.location
-        for characters in concealedCharacters {
-            let clipped = NSIntersectionRange(characters, NSRange(location: 0, length: storage.length))
-            guard clipped.length > 0 else { continue }
-            let hidden = NSIntersectionRange(glyphs, glyphRange(forCharacterRange: clipped, actualCharacterRange: nil))
-            guard hidden.length > 0 else { continue }
-            if start < hidden.location {
-                super.drawGlyphs(forGlyphRange: NSRange(location: start, length: hidden.location - start), at: origin)
-            }
-            start = max(start, NSMaxRange(hidden))
-        }
-        if start < NSMaxRange(glyphs) {
-            super.drawGlyphs(forGlyphRange: NSRange(location: start, length: NSMaxRange(glyphs) - start), at: origin)
-        }
-    }
-
-    func setSideTableDecorations(_ next: [SideTableDecoration]) {
-        let sorted = next.sorted { lhs, rhs in
-            if lhs.displayRange.location != rhs.displayRange.location {
-                return lhs.displayRange.location < rhs.displayRange.location
-            }
-            return lhs.id < rhs.id
-        }
-        guard sorted != sideTableDecorations else { return }
-        let old = sideTableDecorations
-        sideTableDecorations = sorted
-
-        guard let storage = textStorage, storage.length > 0 else { return }
-        var dirtyMin = Int.max
-        var dirtyMax = 0
-        for item in old {
-            dirtyMin = min(dirtyMin, item.displayRange.location)
-            dirtyMax = max(dirtyMax, max(NSMaxRange(item.displayRange), item.displayRange.location + 1))
-        }
-        for item in sorted {
-            dirtyMin = min(dirtyMin, item.displayRange.location)
-            dirtyMax = max(dirtyMax, max(NSMaxRange(item.displayRange), item.displayRange.location + 1))
-        }
-        guard dirtyMin < Int.max else { return }
-        let clampedStart = max(0, min(dirtyMin, storage.length - 1))
-        let clampedEnd = max(clampedStart + 1, min(dirtyMax, storage.length))
-        invalidateDisplay(forCharacterRange: NSRange(location: clampedStart, length: clampedEnd - clampedStart))
-    }
-
-    func shiftSideTableDecorations(afterDisplayRange displayRange: NSRange, delta: Int) {
-        guard delta != 0, !sideTableDecorations.isEmpty else { return }
-        let editStart = displayRange.location
-        let editEnd = NSMaxRange(displayRange)
-        for i in sideTableDecorations.indices {
-            var r = sideTableDecorations[i].displayRange
-            if r.location >= editEnd {
-                r.location = max(0, r.location + delta)
-            } else if NSMaxRange(r) > editStart {
-                if r.location >= editStart {
-                    r.location = max(editStart, r.location + delta)
-                } else {
-                    r.length = max(0, r.length + delta)
-                }
-            }
-            sideTableDecorations[i].displayRange = r
-        }
-    }
-
-    func hitTestSideTableDecoration(
-        at charIndex: Int,
-        point: CGPoint,
-        in textContainer: NSTextContainer
-    ) -> SideTableDecoration? {
-        guard !sideTableDecorations.isEmpty else { return nil }
-        for item in sideTableDecorations {
-            if item.displayRange.location > charIndex + 1 { break }
-            switch item.style {
-            case .highlight:
-                if item.displayRange.length > 0 && NSLocationInRange(charIndex, item.displayRange) {
-                    return item
-                }
-            case .caretMarker:
-                let loc = item.displayRange.location
-                if abs(charIndex - loc) <= 1,
-                   let storage = textStorage, storage.length > 0 {
-                    let clampedLoc = min(loc, storage.length - 1)
-                    let glyphIdx = glyphIndexForCharacter(at: clampedLoc)
-                    guard glyphIdx < numberOfGlyphs else { continue }
-                    let rect = boundingRect(
-                        forGlyphRange: NSRange(location: glyphIdx, length: 1),
-                        in: textContainer
-                    )
-                    let pinX = loc >= storage.length ? rect.maxX : rect.minX
-                    let hitRect = CGRect(
-                        x: pinX - 10,
-                        y: rect.minY - 6,
-                        width: 20,
-                        height: rect.height + 12
-                    )
-                    if hitRect.contains(point) {
-                        return item
-                    }
-                }
-            }
-        }
-        return nil
-    }
-
-    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
-        drawCodeBlockSurfaces(forGlyphRange: glyphsToShow, at: origin)
-        drawBlockquoteBars(forGlyphRange: glyphsToShow, at: origin)
-        drawThematicBreaks(forGlyphRange: glyphsToShow, at: origin)
-        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
-        drawSideTableDecorations(forGlyphRange: glyphsToShow, at: origin)
-
-        guard let storage = textStorage, storage.length > 0 else { return }
-        let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        guard charRange.location != NSNotFound, charRange.length > 0 else { return }
-
-        storage.enumerateAttribute(.segmentedPillColor, in: charRange) { value, range, _ in
-            guard let color = value as? UIColor else { return }
-            let resolved = ownerTextView.map { color.resolvedColor(with: $0.traitCollection) } ?? color
-            let pillGlyphRange = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            guard pillGlyphRange.location != NSNotFound, pillGlyphRange.length > 0 else { return }
-
-            enumerateLineFragments(forGlyphRange: pillGlyphRange) { lineRect, _, textContainer, lineGlyphRange, _ in
-                let clipped = NSIntersectionRange(pillGlyphRange, lineGlyphRange)
-                guard clipped.length > 0 else { return }
-                var rect = self.boundingRect(forGlyphRange: clipped, in: textContainer)
-                let font = (storage.attribute(.font, at: range.location, effectiveRange: nil) as? UIFont)
-                    ?? UIFont.preferredFont(forTextStyle: .body)
-                let targetHeight = ceil(font.lineHeight + 5)
-                let baselineY = lineRect.minY + self.location(forGlyphAt: clipped.location).y
-                let midY = baselineY - font.capHeight / 2
-                rect.origin.x += origin.x
-                rect.origin.y = origin.y + midY - targetHeight / 2
-                rect.size.height = targetHeight
-                resolved.withAlphaComponent(0.12).setFill()
-                UIBezierPath(roundedRect: rect.insetBy(dx: -3, dy: 0), cornerRadius: 7).fill()
-            }
-        }
-    }
-
-    private func drawSideTableDecorations(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
-        guard !sideTableDecorations.isEmpty,
-              let storage = textStorage,
-              storage.length > 0 else { return }
-        let visibleCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        guard visibleCharRange.location != NSNotFound else { return }
-        let visibleStart = visibleCharRange.location
-        let visibleEnd = NSMaxRange(visibleCharRange)
-        let traits = ownerTextView?.traitCollection
-        let isDark = traits?.userInterfaceStyle == .dark
-
-        // Decorations are sorted by displayRange.location (not NSMaxRange), so scan with
-        // early break once location > visibleEnd to preserve nested/enclosing highlights.
-        for item in sideTableDecorations {
-            if item.displayRange.location > visibleEnd { break }
-            let itemEnd = max(NSMaxRange(item.displayRange), item.displayRange.location + 1)
-            if itemEnd < visibleStart { continue }
-
-            switch item.style {
-            case .highlight(let color):
-                let clampedLoc = max(0, min(item.displayRange.location, storage.length))
-                let clampedEnd = max(clampedLoc, min(NSMaxRange(item.displayRange), storage.length))
-                guard clampedEnd > clampedLoc else { continue }
-                let clampedRange = NSRange(location: clampedLoc, length: clampedEnd - clampedLoc)
-                let decoGlyphRange = glyphRange(forCharacterRange: clampedRange, actualCharacterRange: nil)
-                guard decoGlyphRange.location != NSNotFound, decoGlyphRange.length > 0 else { continue }
-                let resolved = traits.map { color.resolvedColor(with: $0) } ?? color
-                let fill = resolved.withAlphaComponent(isDark ? 0.24 : 0.16)
-                let underline = resolved.withAlphaComponent(isDark ? 0.72 : 0.60)
-
-                enumerateLineFragments(forGlyphRange: decoGlyphRange) { _, _, textContainer, lineGlyphRange, _ in
-                    let clipped = NSIntersectionRange(decoGlyphRange, lineGlyphRange)
-                    guard clipped.length > 0 else { return }
-                    var rect = self.boundingRect(forGlyphRange: clipped, in: textContainer)
-                    rect.origin.x += origin.x
-                    rect.origin.y += origin.y
-                    fill.setFill()
-                    UIBezierPath(roundedRect: rect.insetBy(dx: -1.5, dy: 0), cornerRadius: 4).fill()
-                    let barRect = CGRect(x: rect.minX, y: rect.maxY - 1.5, width: rect.width, height: 1.5)
-                    underline.setFill()
-                    UIBezierPath(roundedRect: barRect, cornerRadius: 0.75).fill()
-                }
-
-            case .caretMarker(let color):
-                let resolved = traits.map { color.resolvedColor(with: $0) } ?? color
-                let loc = max(0, min(item.displayRange.location, storage.length))
-                let clampedChar = min(loc, storage.length - 1)
-                let glyphIdx = glyphIndexForCharacter(at: clampedChar)
-                guard glyphIdx < numberOfGlyphs, let container = textContainers.first else { continue }
-                var rect = boundingRect(forGlyphRange: NSRange(location: glyphIdx, length: 1), in: container)
-                let x = origin.x + (loc >= storage.length ? rect.maxX : rect.minX)
-                let topY = origin.y + rect.minY
-                let height = max(14, rect.height)
-                resolved.withAlphaComponent(0.85).setFill()
-                UIBezierPath(roundedRect: CGRect(x: x - 1, y: topY, width: 2, height: height), cornerRadius: 1).fill()
-                UIBezierPath(ovalIn: CGRect(x: x - 3, y: topY - 2, width: 6, height: 6)).fill()
-            }
-        }
-    }
-
-    private func drawCodeBlockSurfaces(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
-        guard let storage = textStorage, storage.length > 0 else { return }
-        let visibleCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        guard visibleCharRange.location != NSNotFound, visibleCharRange.length > 0 else { return }
-
-        // Group full contiguous runs by blockID for code blocks intersecting visibleCharRange,
-        // expanding only to contiguous .codeBlockSurface neighbors so top/bottom corners
-        // and badges render identically even during partial redraws without scanning 0..<storage.length.
-        var blocks: [(info: CodeBlockSurfaceInfo, range: NSRange)] = []
-        storage.enumerateAttribute(.codeBlockSurface, in: visibleCharRange) { value, range, _ in
-            guard let info = value as? CodeBlockSurfaceInfo else { return }
-            if let last = blocks.last,
-               last.info.blockID == info.blockID,
-               NSMaxRange(last.range) >= NSMaxRange(range) {
-                return
-            }
-            var start = range.location
-            while start > 0 {
-                var effective = NSRange(location: 0, length: 0)
-                let prev = storage.attribute(
-                    .codeBlockSurface,
-                    at: start - 1,
-                    longestEffectiveRange: &effective,
-                    in: NSRange(location: 0, length: start)
-                )
-                guard let prevInfo = prev as? CodeBlockSurfaceInfo,
-                      prevInfo.blockID == info.blockID else { break }
-                start = effective.location
-            }
-            var end = NSMaxRange(range)
-            while end < storage.length {
-                var effective = NSRange(location: 0, length: 0)
-                let next = storage.attribute(
-                    .codeBlockSurface,
-                    at: end,
-                    longestEffectiveRange: &effective,
-                    in: NSRange(location: end, length: storage.length - end)
-                )
-                guard let nextInfo = next as? CodeBlockSurfaceInfo,
-                      nextInfo.blockID == info.blockID else { break }
-                end = NSMaxRange(effective)
-            }
-            let fullRange = NSRange(location: start, length: end - start)
-            if let lastIdx = blocks.indices.last,
-               blocks[lastIdx].info.blockID == info.blockID {
-                blocks[lastIdx].range = NSUnionRange(blocks[lastIdx].range, fullRange)
-            } else {
-                blocks.append((info, fullRange))
-            }
-        }
-
-        guard !blocks.isEmpty else { return }
-        let traits = ownerTextView?.traitCollection
-        let isDark = traits?.userInterfaceStyle == .dark
-        // Subtle surface just slightly lifted from the editor canvas (matching Obsidian & read mode).
-        let fillColor: UIColor = isDark
-            ? UIColor(white: 1.0, alpha: 0.045)
-            : UIColor(white: 0.0, alpha: 0.035)
-        let borderColor: UIColor = {
-            let base = UIColor.separator.withAlphaComponent(isDark ? 0.35 : 0.45)
-            return traits.map { base.resolvedColor(with: $0) } ?? base
-        }()
-        let badgeColor: UIColor = {
-            let base = UIColor.secondaryLabel
-            return traits.map { base.resolvedColor(with: $0) } ?? base
-        }()
-
-        for (info, charRange) in blocks {
-            guard NSIntersectionRange(charRange, visibleCharRange).length > 0
-                || NSMaxRange(charRange) == storage.length else { continue }
-            let blockGlyphRange = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
-            guard blockGlyphRange.location != NSNotFound, blockGlyphRange.length > 0 else { continue }
-
-            var minY = CGFloat.greatestFiniteMagnitude
-            var maxY = CGFloat.leastNormalMagnitude
-            var containerWidth: CGFloat = textContainers.first?.size.width ?? 0
-
-            enumerateLineFragments(forGlyphRange: blockGlyphRange) { _, usedRect, textContainer, _, _ in
-                minY = min(minY, usedRect.minY)
-                maxY = max(maxY, usedRect.maxY)
-                containerWidth = textContainer.size.width
-            }
-
-            // Include trailing-newline empty cursor line (extraLineFragmentRect) if this block ends at EOF.
-            if NSMaxRange(charRange) == storage.length,
-               storage.string.hasSuffix("\n"),
-               extraLineFragmentRect.height > 0 {
-                let extraUsed = extraLineFragmentUsedRect
-                minY = min(minY, extraUsed.minY)
-                maxY = max(maxY, extraUsed.maxY)
-            }
-
-            guard minY < maxY, containerWidth > 8 else { continue }
-
-            let surfaceRect = CGRect(
-                x: origin.x + 2,
-                y: origin.y + minY - 7,
-                width: max(0, containerWidth - 4),
-                height: (maxY - minY) + 14
-            )
-            let path = UIBezierPath(roundedRect: surfaceRect, cornerRadius: 6)
-            fillColor.setFill()
-            path.fill()
-            borderColor.setStroke()
-            path.lineWidth = 0.5
-            path.stroke()
-
-            if info.showsBadge, let language = info.language, !language.isEmpty {
-                let badgeFont = UIFont.monospacedSystemFont(ofSize: 11, weight: .medium)
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: badgeFont,
-                    .foregroundColor: badgeColor
-                ]
-                let textSize = (language as NSString).size(withAttributes: attrs)
-                let badgePoint = CGPoint(
-                    x: surfaceRect.maxX - ceil(textSize.width) - 10,
-                    y: surfaceRect.minY + 6
-                )
-                (language as NSString).draw(at: badgePoint, withAttributes: attrs)
-            }
-        }
-    }
-
-    private func drawBlockquoteBars(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
-        guard let storage = textStorage, storage.length > 0 else { return }
-        let visibleCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        guard visibleCharRange.location != NSNotFound, visibleCharRange.length > 0 else { return }
-
-        let traits = ownerTextView?.traitCollection
-        let barColor: UIColor = {
-            let base = UIColor.separator
-            return traits.map { base.resolvedColor(with: $0) } ?? base
-        }()
-
-        storage.enumerateAttribute(.blockquoteBar, in: visibleCharRange) { value, range, _ in
-            guard (value as? Bool) == true else { return }
-            let barGlyphRange = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            guard barGlyphRange.location != NSNotFound, barGlyphRange.length > 0 else { return }
-
-            var minY = CGFloat.greatestFiniteMagnitude
-            var maxY = CGFloat.leastNormalMagnitude
-            enumerateLineFragments(forGlyphRange: barGlyphRange) { _, usedRect, _, _, _ in
-                minY = min(minY, usedRect.minY)
-                maxY = max(maxY, usedRect.maxY)
-            }
-            guard minY < maxY else { return }
-
-            let barRect = CGRect(
-                x: origin.x + 2,
-                y: origin.y + minY + 1,
-                width: 3,
-                height: max(4, (maxY - minY) - 2)
-            )
-            barColor.setFill()
-            UIBezierPath(roundedRect: barRect, cornerRadius: 1.5).fill()
-        }
-    }
-
-    private func drawThematicBreaks(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
-        guard let storage = textStorage, storage.length > 0 else { return }
-        let visibleCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        guard visibleCharRange.location != NSNotFound, visibleCharRange.length > 0 else { return }
-
-        let traits = ownerTextView?.traitCollection
-        let lineColor: UIColor = {
-            let base = UIColor.separator
-            return traits.map { base.resolvedColor(with: $0) } ?? base
-        }()
-
-        storage.enumerateAttribute(.thematicBreakRule, in: visibleCharRange) { value, range, _ in
-            guard (value as? Bool) == true else { return }
-            let ruleGlyphRange = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            guard ruleGlyphRange.location != NSNotFound, ruleGlyphRange.length > 0 else { return }
-
-            enumerateLineFragments(forGlyphRange: ruleGlyphRange) { lineRect, _, textContainer, _, _ in
-                let midY = origin.y + lineRect.midY
-                let width = max(0, textContainer.size.width)
-                let rect = CGRect(x: origin.x, y: midY, width: width, height: 0.5)
-                lineColor.setFill()
-                UIBezierPath(rect: rect).fill()
-            }
-        }
-    }
-}
-
 struct SourceDifference {
     let range: NSRange
     let replacement: String
@@ -1061,9 +643,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tap.delegate = context.coordinator
         tv.addGestureRecognizer(tap)
 
-        #if targetEnvironment(macCatalyst)
         let hover = UIHoverGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleHover(_:)))
         tv.addGestureRecognizer(hover)
+        #if targetEnvironment(macCatalyst)
         context.coordinator.hoverPreview = hoverPreview
         #else
         let pointer = UIPointerInteraction(delegate: context.coordinator)
@@ -1198,6 +780,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         #if targetEnvironment(macCatalyst)
         private var isHoveringInteractiveLink = false
         #endif
+        private var activePointerCornerRadius: CGFloat = 6
         var isApplyingInternalEdit = false
         var lastFocusToken: Int = 0
         private var styledLinks: [MarkdownProseStyler.StyledLinkRange] = []
@@ -1713,7 +1296,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         }
                         if !Self.pillColorsEqual(currentAttrs[.segmentedPillColor], targetAttrs[.segmentedPillColor])
                             || !Self.surfaceInfoEqual(currentAttrs[.codeBlockSurface], targetAttrs[.codeBlockSurface])
-                            || (currentAttrs[.attachment] as? NSObject) != (targetAttrs[.attachment] as? NSObject) {
+                            || (currentAttrs[.attachment] as? NSObject) != (targetAttrs[.attachment] as? NSObject)
+                            || (currentAttrs[.kern] as? NSNumber) != (targetAttrs[.kern] as? NSNumber) {
                             pillChangedRanges.append(stepRange)
                         }
                         storage.setAttributes(targetAttrs, range: stepRange)
@@ -1856,7 +1440,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 || forcePlainBody
                 || insideCode
                 || emptyHeadingLevel != nil
-                || shouldResetEmptyHeadingFont else { return }
+                || shouldResetEmptyHeadingFont
+                || tv.typingAttributes[.kern] != nil else { return }
             let baseFont = AppearanceTypography.uiFont(for: parent.appearance.bodyFont, textStyle: .body, fontSize: parent.appearance.fontSize)
             let desiredFont: UIFont
             if insideCode {
@@ -1881,12 +1466,14 @@ struct SegmentedProseTextView: UIViewRepresentable {
             if let existingFont = tv.typingAttributes[.font] as? UIFont,
                existingFont.isEqual(desiredFont),
                let existingColor = tv.typingAttributes[.foregroundColor] as? UIColor,
-               existingColor.isEqual(UIColor.label) {
+               existingColor.isEqual(UIColor.label),
+               tv.typingAttributes[.kern] == nil {
                 return
             }
             var next = tv.typingAttributes
             next[.font] = desiredFont
             next[.foregroundColor] = UIColor.label
+            next.removeValue(forKey: .kern)
             tv.typingAttributes = next
         }
 
@@ -2266,7 +1853,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
             interactiveHitAndRect(at: point, in: tv)?.hit
         }
 
-        func interactiveHitAndRect(at point: CGPoint, in tv: UITextView) -> (hit: InteractiveHit, rect: CGRect)? {
+        func interactiveHitAndRect(
+            at point: CGPoint,
+            in tv: UITextView
+        ) -> (hit: InteractiveHit, rect: CGRect, pillRange: NSRange?, cornerRadius: CGFloat?)? {
             var location = point
             location.x -= tv.textContainerInset.left
             location.y -= tv.textContainerInset.top
@@ -2280,51 +1870,66 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let glyph = tv.layoutManager.glyphRange(
                 forCharacterRange: NSRange(location: charIndex, length: 1), actualCharacterRange: nil
             )
+            let origin = CGPoint(x: tv.textContainerInset.left, y: tv.textContainerInset.top)
+            let pillLayoutManager = tv.layoutManager as? SegmentedPillLayoutManager
+
+            func pillFragmentHit(for charRange: NSRange) -> (rect: CGRect, pillRange: NSRange, cornerRadius: CGFloat)? {
+                guard let lm = pillLayoutManager else { return nil }
+                let fullRange = lm.fullPillCharacterRange(containing: charIndex) ?? charRange
+                let fragments = lm.pillFragments(forFullCharacterRange: fullRange, at: origin)
+                guard let matched = fragments.first(where: { $0.rect.contains(point) }) else {
+                    return nil
+                }
+                return (matched.rect, fullRange, matched.cornerRadius)
+            }
+
             let insideGlyph = tv.layoutManager.boundingRect(forGlyphRange: glyph, in: tv.textContainer).contains(location)
-            if insideGlyph {
-                func fragmentRect(for charRange: NSRange) -> CGRect {
-                    let fullGlyphs = tv.layoutManager.glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
-                    var hitRect = tv.layoutManager.boundingRect(forGlyphRange: glyph, in: tv.textContainer)
-                    tv.layoutManager.enumerateLineFragments(forGlyphRange: fullGlyphs) { _, _, container, lineGlyphRange, stop in
-                        let clipped = NSIntersectionRange(fullGlyphs, lineGlyphRange)
-                        guard clipped.length > 0 else { return }
-                        let candidate = tv.layoutManager.boundingRect(forGlyphRange: clipped, in: container)
-                        if candidate.contains(location) {
-                            hitRect = candidate
-                            stop.pointee = true
-                        }
-                    }
-                    hitRect.origin.x += tv.textContainerInset.left
-                    hitRect.origin.y += tv.textContainerInset.top
-                    return hitRect
+            for link in styledLinks where NSLocationInRange(charIndex, link.range) {
+                if let pillHit = pillFragmentHit(for: link.range) {
+                    return (.link(link.target), pillHit.rect, pillHit.pillRange, pillHit.cornerRadius)
                 }
-                for link in styledLinks where NSLocationInRange(charIndex, link.range) {
-                    return (.link(link.target), fragmentRect(for: link.range))
-                }
-                for tag in styledHashtags where NSLocationInRange(charIndex, tag.range) {
-                    return (.hashtag(tag.tag), fragmentRect(for: tag.range))
+                if insideGlyph {
+                    var r = tv.layoutManager.boundingRect(forGlyphRange: glyph, in: tv.textContainer)
+                    r.origin.x += origin.x
+                    r.origin.y += origin.y
+                    return (.link(link.target), r, link.range, nil)
                 }
             }
-            if let lm = tv.layoutManager as? SegmentedPillLayoutManager,
+            for tag in styledHashtags where NSLocationInRange(charIndex, tag.range) {
+                if let pillHit = pillFragmentHit(for: tag.range) {
+                    return (.hashtag(tag.tag), pillHit.rect, pillHit.pillRange, pillHit.cornerRadius)
+                }
+                if insideGlyph {
+                    var r = tv.layoutManager.boundingRect(forGlyphRange: glyph, in: tv.textContainer)
+                    r.origin.x += origin.x
+                    r.origin.y += origin.y
+                    return (.hashtag(tag.tag), r, tag.range, nil)
+                }
+            }
+            if let lm = pillLayoutManager,
                let deco = lm.hitTestSideTableDecoration(at: charIndex, point: location, in: tv.textContainer) {
                 var r = tv.layoutManager.boundingRect(forGlyphRange: glyph, in: tv.textContainer)
-                r.origin.x += tv.textContainerInset.left
-                r.origin.y += tv.textContainerInset.top
-                return (.pluginDecoration(pluginID: deco.pluginID, decorationID: deco.id), r)
+                r.origin.x += origin.x
+                r.origin.y += origin.y
+                return (.pluginDecoration(pluginID: deco.pluginID, decorationID: deco.id), r, nil, nil)
             }
             return nil
         }
 
-        #if targetEnvironment(macCatalyst)
         @objc func handleHover(_ gesture: UIHoverGestureRecognizer) {
             guard let tv = textView else {
+                #if targetEnvironment(macCatalyst)
                 clearActiveLinkHover()
+                #endif
                 return
             }
+            let pillLayoutManager = tv.layoutManager as? SegmentedPillLayoutManager
             switch gesture.state {
             case .began, .changed:
                 let point = gesture.location(in: tv)
                 let hitResult = interactiveHitAndRect(at: point, in: tv)
+                pillLayoutManager?.hoveredPillRange = hitResult?.pillRange
+                #if targetEnvironment(macCatalyst)
                 if let hit = hitResult?.hit {
                     isHoveringInteractiveLink = true
                     MacLinkHoverCursor.enter(owner: ObjectIdentifier(self))
@@ -2346,17 +1951,20 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     }
                     clearActiveLinkHover()
                 }
+                #endif
             case .ended, .cancelled, .failed:
+                pillLayoutManager?.hoveredPillRange = nil
+                #if targetEnvironment(macCatalyst)
                 if isHoveringInteractiveLink {
                     isHoveringInteractiveLink = false
                     MacLinkHoverCursor.exit(owner: ObjectIdentifier(self), restore: .arrow)
                 }
                 clearActiveLinkHover()
+                #endif
             default:
                 break
             }
         }
-        #endif
 
         func pointerInteraction(
             _ interaction: UIPointerInteraction,
@@ -2367,6 +1975,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                   let hit = interactiveHitAndRect(at: request.location, in: tv) else {
                 return nil
             }
+            activePointerCornerRadius = hit.cornerRadius ?? 6
             return UIPointerRegion(rect: hit.rect, identifier: "spiti-interactive-link" as NSString)
         }
 
@@ -2374,8 +1983,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             _ interaction: UIPointerInteraction,
             styleFor region: UIPointerRegion
         ) -> UIPointerStyle? {
-            let rect = region.rect.insetBy(dx: -3, dy: -2)
-            return UIPointerStyle(shape: .roundedRect(rect, radius: 6))
+            return UIPointerStyle(shape: .roundedRect(region.rect, radius: activePointerCornerRadius))
         }
 
         func textViewShouldBeginEditing(_ textView: UITextView) -> Bool {
@@ -2398,6 +2006,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             guard let tv = textView else { return }
             let location = gesture.location(in: tv)
             guard let hit = interactiveHit(at: location, in: tv) else { return }
+            (tv.layoutManager as? SegmentedPillLayoutManager)?.hoveredPillRange = nil
             UISelectionFeedbackGenerator().selectionChanged()
             if tv.isFirstResponder {
                 tv.resignFirstResponder()
@@ -2795,7 +2404,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 fontSize: parent.appearance.fontSize
             )
             func matchesBody(_ attrs: [NSAttributedString.Key: Any]) -> Bool {
-                if attrs[.segmentedPillColor] != nil || attrs[.link] != nil || attrs[.codeBlockSurface] != nil {
+                if attrs[.segmentedPillColor] != nil || attrs[.link] != nil || attrs[.codeBlockSurface] != nil || attrs[.kern] != nil {
                     return false
                 }
                 if let font = attrs[.font] as? UIFont, !font.isEqual(expectedFont) {
@@ -3105,13 +2714,15 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 if alreadyAppliedInStorage {
                     if range.location < textView.textStorage.length {
                         if textView.textStorage.attribute(.segmentedPillColor, at: range.location, effectiveRange: nil) != nil
-                            || textView.textStorage.attribute(.link, at: range.location, effectiveRange: nil) != nil {
+                            || textView.textStorage.attribute(.link, at: range.location, effectiveRange: nil) != nil
+                            || textView.textStorage.attribute(.kern, at: range.location, effectiveRange: nil) != nil {
                             return nil
                         }
                     }
                 } else {
                     if textView.typingAttributes[.segmentedPillColor] != nil
-                        || textView.typingAttributes[.link] != nil {
+                        || textView.typingAttributes[.link] != nil
+                        || textView.typingAttributes[.kern] != nil {
                         return nil
                     }
                 }

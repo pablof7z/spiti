@@ -1976,24 +1976,17 @@ enum MarkdownProseStyler {
                 )
             }
         }
-        return StyledResult(
+        let result = StyledResult(
             attributedText: output,
             projection: projection,
-            links: links.map { link in
-                StyledLinkRange(
-                    range: projection.displayRange(forSourceRange: link.range),
-                    sourceRange: link.range,
-                    label: link.label,
-                    target: link.target,
-                    usesWikilink: link.usesWikilink,
-                    leadingAttachmentCount: link.leadingAttachmentCount
-                )
-            }.sorted { $0.range.location < $1.range.location },
+            links: links.map { StyledLinkRange(range: projection.displayRange(forSourceRange: $0.range), sourceRange: $0.range, label: $0.label, target: $0.target, usesWikilink: $0.usesWikilink, leadingAttachmentCount: $0.leadingAttachmentCount) }.sorted { $0.range.location < $1.range.location },
             hashtags: hashtags.map { (projection.displayRange(forSourceRange: $0.range), $0.tag) },
             mentions: mentionSourceRanges.map { projection.displayRange(forSourceRange: $0) }.sorted { $0.location < $1.location },
             headingSourceRanges: headings,
             strongDelimiters: strongDelimiters,
             fencedCodeBlocks: topLevelFencedBlocks
         )
+        InlinePillMetrics.applyTrailingKern(toRanges: result.links.map(\.range) + result.hashtags.map(\.0) + result.mentions, in: output, fallbackFont: bodyFont)
+        return result
     }
 }

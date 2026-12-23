@@ -49,15 +49,249 @@ enum SpitiBrandIcon {
     }
 }
 
+// MARK: - Inline Pill Metrics & Surface
+
+struct InlinePillMetrics: Equatable {
+    let fontPointSize: CGFloat
+    let lineHeight: CGFloat
+    let capHeight: CGFloat
+    let hasLeadingIcon: Bool
+
+    init(
+        fontPointSize: CGFloat,
+        lineHeight: CGFloat,
+        capHeight: CGFloat,
+        hasLeadingIcon: Bool
+    ) {
+        self.fontPointSize = fontPointSize
+        self.lineHeight = lineHeight
+        self.capHeight = capHeight
+        self.hasLeadingIcon = hasLeadingIcon
+    }
+
+    init(font: UIFont, hasLeadingIcon: Bool) {
+        self.init(
+            fontPointSize: font.pointSize,
+            lineHeight: font.lineHeight,
+            capHeight: font.capHeight,
+            hasLeadingIcon: hasLeadingIcon
+        )
+    }
+
+    var scale: CGFloat {
+        max(0.75, min(fontPointSize / 17.0, 2.0))
+    }
+
+    var iconSide: CGFloat {
+        max(12, round(fontPointSize * 0.92))
+    }
+
+    var iconCornerRadius: CGFloat {
+        max(2.5, round(iconSide * 0.22))
+    }
+
+    var iconTrailingGap: CGFloat {
+        round(5.0 * scale)
+    }
+
+    var leadingPadding: CGFloat {
+        hasLeadingIcon ? round(4.0 * scale) : round(3.2 * scale)
+    }
+
+    var trailingPadding: CGFloat {
+        hasLeadingIcon ? round(6.0 * scale) : round(5.0 * scale)
+    }
+
+    var cornerRadius: CGFloat {
+        hasLeadingIcon ? (iconCornerRadius + leadingPadding) : round(6.5 * scale)
+    }
+
+    func pillHeight(lineSpacing: CGFloat) -> CGFloat {
+        min(ceil(lineHeight + 2.5 * scale), floor(lineHeight + max(1.0, lineSpacing - 1.5)))
+    }
+
+    func fragmentRect(
+        glyphRect: CGRect,
+        baselineY: CGFloat,
+        lineOriginX: CGFloat,
+        lineSpacing: CGFloat,
+        isFirstFragment: Bool,
+        isLastFragment: Bool,
+        precededByWhitespace: Bool
+    ) -> CGRect {
+        let height = pillHeight(lineSpacing: lineSpacing)
+        let midY = baselineY - capHeight / 2
+        let minY = midY - height / 2
+
+        let minX: CGFloat
+        if hasLeadingIcon && isFirstFragment {
+            minX = glyphRect.minX
+        } else if !hasLeadingIcon && isFirstFragment && precededByWhitespace {
+            let outset = min(leadingPadding, max(0, glyphRect.minX - lineOriginX))
+            minX = glyphRect.minX - outset
+        } else {
+            minX = glyphRect.minX
+        }
+
+        let maxX = glyphRect.maxX
+        return CGRect(x: minX, y: minY, width: max(0, maxX - minX), height: height)
+    }
+
+    func fillPath(in rect: CGRect, isFirstFragment: Bool, isLastFragment: Bool) -> UIBezierPath {
+        let corners: UIRectCorner
+        if isFirstFragment && isLastFragment {
+            corners = .allCorners
+        } else if isFirstFragment {
+            corners = [.topLeft, .bottomLeft]
+        } else if isLastFragment {
+            corners = [.topRight, .bottomRight]
+        } else {
+            corners = []
+        }
+        let radius = max(0, min(cornerRadius, rect.width / 2, rect.height / 2))
+        return UIBezierPath(
+            roundedRect: rect,
+            byRoundingCorners: corners,
+            cornerRadii: CGSize(width: radius, height: radius)
+        )
+    }
+
+    func strokePath(
+        in rect: CGRect,
+        strokeWidth: CGFloat,
+        isFirstFragment: Bool,
+        isLastFragment: Bool
+    ) -> UIBezierPath {
+        let insetRect = rect.insetBy(dx: strokeWidth / 2, dy: strokeWidth / 2)
+        guard insetRect.width > 0, insetRect.height > 0 else {
+            return UIBezierPath()
+        }
+        let radius = max(0, min(cornerRadius - strokeWidth / 2, insetRect.width / 2, insetRect.height / 2))
+
+        let path: UIBezierPath
+        if isFirstFragment && isLastFragment {
+            path = UIBezierPath(roundedRect: insetRect, cornerRadius: radius)
+        } else if isFirstFragment {
+            path = UIBezierPath()
+            path.move(to: CGPoint(x: insetRect.maxX, y: insetRect.minY))
+            path.addLine(to: CGPoint(x: insetRect.minX + radius, y: insetRect.minY))
+            if radius > 0 {
+                path.addArc(
+                    withCenter: CGPoint(x: insetRect.minX + radius, y: insetRect.minY + radius),
+                    radius: radius,
+                    startAngle: -.pi / 2,
+                    endAngle: .pi,
+                    clockwise: false
+                )
+            }
+            path.addLine(to: CGPoint(x: insetRect.minX, y: insetRect.maxY - radius))
+            if radius > 0 {
+                path.addArc(
+                    withCenter: CGPoint(x: insetRect.minX + radius, y: insetRect.maxY - radius),
+                    radius: radius,
+                    startAngle: .pi,
+                    endAngle: .pi / 2,
+                    clockwise: false
+                )
+            }
+            path.addLine(to: CGPoint(x: insetRect.maxX, y: insetRect.maxY))
+        } else if isLastFragment {
+            path = UIBezierPath()
+            path.move(to: CGPoint(x: insetRect.minX, y: insetRect.minY))
+            path.addLine(to: CGPoint(x: insetRect.maxX - radius, y: insetRect.minY))
+            if radius > 0 {
+                path.addArc(
+                    withCenter: CGPoint(x: insetRect.maxX - radius, y: insetRect.minY + radius),
+                    radius: radius,
+                    startAngle: -.pi / 2,
+                    endAngle: 0,
+                    clockwise: true
+                )
+            }
+            path.addLine(to: CGPoint(x: insetRect.maxX, y: insetRect.maxY - radius))
+            if radius > 0 {
+                path.addArc(
+                    withCenter: CGPoint(x: insetRect.maxX - radius, y: insetRect.maxY - radius),
+                    radius: radius,
+                    startAngle: 0,
+                    endAngle: .pi / 2,
+                    clockwise: true
+                )
+            }
+            path.addLine(to: CGPoint(x: insetRect.minX, y: insetRect.maxY))
+        } else {
+            path = UIBezierPath()
+            path.move(to: CGPoint(x: insetRect.minX, y: insetRect.minY))
+            path.addLine(to: CGPoint(x: insetRect.maxX, y: insetRect.minY))
+            path.move(to: CGPoint(x: insetRect.minX, y: insetRect.maxY))
+            path.addLine(to: CGPoint(x: insetRect.maxX, y: insetRect.maxY))
+        }
+
+        path.lineWidth = strokeWidth
+        return path
+    }
+
+    static func applyTrailingKern(
+        toRanges displayRanges: [NSRange],
+        in output: NSMutableAttributedString,
+        fallbackFont: UIFont
+    ) {
+        let displayNS = output.string as NSString
+        for displayRange in displayRanges {
+            guard displayRange.length > 0,
+                  displayRange.location >= 0,
+                  NSMaxRange(displayRange) <= output.length else { continue }
+            let runFont = (output.attribute(.font, at: displayRange.location, effectiveRange: nil) as? UIFont)
+                ?? fallbackFont
+            let hasLeadingIcon = output.attribute(.attachment, at: displayRange.location, effectiveRange: nil) is InlineLinkIconAttachment
+            let metrics = InlinePillMetrics(font: runFont, hasLeadingIcon: hasLeadingIcon)
+            let lastCharRange = displayNS.rangeOfComposedCharacterSequence(at: NSMaxRange(displayRange) - 1)
+            let clamped = NSIntersectionRange(lastCharRange, displayRange)
+            guard clamped.length > 0 else { continue }
+            output.addAttribute(.kern, value: metrics.trailingPadding, range: clamped)
+        }
+    }
+}
+
+struct InlinePillSurface: Equatable {
+    let fillColor: UIColor
+    let strokeColor: UIColor
+    let strokeWidth: CGFloat
+
+    static func resolve(
+        accentColor: UIColor,
+        traitCollection: UITraitCollection,
+        isHovered: Bool
+    ) -> InlinePillSurface {
+        let resolved = accentColor.resolvedColor(with: traitCollection)
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let fillAlpha: CGFloat
+        let strokeAlpha: CGFloat
+        if isHovered {
+            fillAlpha = isDark ? 0.18 : 0.15
+            strokeAlpha = isDark ? 0.40 : 0.34
+        } else {
+            fillAlpha = isDark ? 0.11 : 0.09
+            strokeAlpha = isDark ? 0.24 : 0.20
+        }
+        return InlinePillSurface(
+            fillColor: resolved.withAlphaComponent(fillAlpha),
+            strokeColor: resolved.withAlphaComponent(strokeAlpha),
+            strokeWidth: 1.0 / max(traitCollection.displayScale, 2.0)
+        )
+    }
+}
+
 // MARK: - Inline Link Icon Attachment (UIKit Prose Editor)
 
 final class InlineLinkIconAttachment: NSTextAttachment {
-    static let trailingGap: CGFloat = 4
-
     let icon: PluginIcon
-    let fontPointSize: CGFloat
+    let metrics: InlinePillMetrics
     let tintColor: UIColor
     let interfaceStyle: UIUserInterfaceStyle
+
+    var fontPointSize: CGFloat { metrics.fontPointSize }
+    var capHeight: CGFloat { metrics.capHeight }
 
     private let resolvedTintRGBA: (CGFloat, CGFloat, CGFloat, CGFloat)
 
@@ -67,8 +301,9 @@ final class InlineLinkIconAttachment: NSTextAttachment {
         tintColor: UIColor,
         traitCollection: UITraitCollection = .current
     ) {
+        let pillMetrics = InlinePillMetrics(font: font, hasLeadingIcon: true)
         self.icon = icon
-        self.fontPointSize = font.pointSize
+        self.metrics = pillMetrics
         self.tintColor = tintColor
         self.interfaceStyle = traitCollection.userInterfaceStyle
         let resolved = tintColor.resolvedColor(with: traitCollection)
@@ -79,7 +314,7 @@ final class InlineLinkIconAttachment: NSTextAttachment {
         self.accessibilityLabel = ""
         self.image = Self.renderImage(
             icon: icon,
-            font: font,
+            metrics: pillMetrics,
             tintColor: resolved,
             traitCollection: traitCollection
         )
@@ -96,21 +331,20 @@ final class InlineLinkIconAttachment: NSTextAttachment {
         glyphPosition position: CGPoint,
         characterIndex charIndex: Int
     ) -> CGRect {
-        let iconSide = Self.iconSideLength(forPointSize: fontPointSize)
-        let capHeight = UIFont.systemFont(ofSize: fontPointSize).capHeight
-        let yOffset = round((capHeight - iconSide) / 2)
+        let yOffset = round((metrics.capHeight - metrics.iconSide) / 2)
         return CGRect(
             x: 0,
             y: yOffset,
-            width: iconSide + Self.trailingGap,
-            height: iconSide
+            width: metrics.leadingPadding + metrics.iconSide + metrics.iconTrailingGap,
+            height: metrics.iconSide
         )
     }
 
     override func isEqual(_ object: Any?) -> Bool {
         guard let other = object as? InlineLinkIconAttachment else { return false }
         return icon == other.icon
-            && abs(fontPointSize - other.fontPointSize) < 0.01
+            && abs(metrics.fontPointSize - other.metrics.fontPointSize) < 0.01
+            && abs(metrics.capHeight - other.metrics.capHeight) < 0.01
             && interfaceStyle == other.interfaceStyle
             && abs(resolvedTintRGBA.0 - other.resolvedTintRGBA.0) < 0.005
             && abs(resolvedTintRGBA.1 - other.resolvedTintRGBA.1) < 0.005
@@ -121,7 +355,8 @@ final class InlineLinkIconAttachment: NSTextAttachment {
     override var hash: Int {
         var hasher = Hasher()
         hasher.combine(icon)
-        hasher.combine(Int((fontPointSize * 100).rounded()))
+        hasher.combine(Int((metrics.fontPointSize * 100).rounded()))
+        hasher.combine(Int((metrics.capHeight * 100).rounded()))
         hasher.combine(interfaceStyle.rawValue)
         hasher.combine(Int((resolvedTintRGBA.0 * 255).rounded()))
         hasher.combine(Int((resolvedTintRGBA.1 * 255).rounded()))
@@ -136,13 +371,16 @@ final class InlineLinkIconAttachment: NSTextAttachment {
 
     private static func renderImage(
         icon: PluginIcon,
-        font: UIFont,
+        metrics: InlinePillMetrics,
         tintColor: UIColor,
         traitCollection: UITraitCollection
     ) -> UIImage? {
-        let side = iconSideLength(forPointSize: font.pointSize)
-        let totalSize = CGSize(width: side + trailingGap, height: side)
-        let iconRect = CGRect(x: 0, y: 0, width: side, height: side)
+        let side = metrics.iconSide
+        let totalSize = CGSize(
+            width: metrics.leadingPadding + side + metrics.iconTrailingGap,
+            height: side
+        )
+        let iconRect = CGRect(x: metrics.leadingPadding, y: 0, width: side, height: side)
         let format = UIGraphicsImageRendererFormat()
         format.opaque = false
         format.scale = max(traitCollection.displayScale, 2)
@@ -180,8 +418,7 @@ final class InlineLinkIconAttachment: NSTextAttachment {
 
             case .image(_, let rawImage):
                 let resolvedImage = rawImage.imageAsset?.image(with: traitCollection) ?? rawImage
-                let cornerRadius = max(2.5, round(side * 0.22))
-                UIBezierPath(roundedRect: iconRect, cornerRadius: cornerRadius).addClip()
+                UIBezierPath(roundedRect: iconRect, cornerRadius: metrics.iconCornerRadius).addClip()
                 let imgSize = resolvedImage.size
                 if imgSize.width > 0, imgSize.height > 0 {
                     let scale = max(iconRect.width / imgSize.width, iconRect.height / imgSize.height)

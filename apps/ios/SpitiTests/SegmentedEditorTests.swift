@@ -4638,4 +4638,228 @@ final class SegmentedEditorTests: XCTestCase {
         session.loadFromBody("# Title updated\n\n- [ ] Task\n")
         XCTAssertEqual(invalidations, 1, "Structural block changes must still notify SwiftUI observers of session.parsed")
     }
+
+    func testInlinePillMetricsConcentricGeometryHeightCapAndScaling() {
+        let smallFont = UIFont.systemFont(ofSize: 13)
+        let bodyFont = UIFont.systemFont(ofSize: 17)
+        let headingFont = UIFont.boldSystemFont(ofSize: 28)
+
+        for font in [smallFont, bodyFont, headingFont] {
+            let withIcon = InlinePillMetrics(font: font, hasLeadingIcon: true)
+            let withoutIcon = InlinePillMetrics(font: font, hasLeadingIcon: false)
+
+            XCTAssertEqual(
+                withIcon.cornerRadius,
+                withIcon.iconCornerRadius + withIcon.leadingPadding,
+                accuracy: 0.001,
+                "Icon pill corner radius must be concentric with iconCornerRadius + leadingPadding"
+            )
+            XCTAssertGreaterThanOrEqual(withIcon.leadingPadding, withoutIcon.leadingPadding)
+
+            for lineSpacing in [CGFloat(2.0), CGFloat(3.5), CGFloat(5.0)] {
+                let height = withIcon.pillHeight(lineSpacing: lineSpacing)
+                XCTAssertLessThan(
+                    height,
+                    withIcon.lineHeight + lineSpacing,
+                    "Pill height must stay strictly below lineHeight + lineSpacing so wrapped lines never touch"
+                )
+            }
+        }
+
+        let smallMetrics = InlinePillMetrics(font: smallFont, hasLeadingIcon: true)
+        let headingMetrics = InlinePillMetrics(font: headingFont, hasLeadingIcon: true)
+        XCTAssertLessThan(smallMetrics.trailingPadding, headingMetrics.trailingPadding)
+        XCTAssertLessThan(smallMetrics.iconSide, headingMetrics.iconSide)
+        XCTAssertLessThan(smallMetrics.cornerRadius, headingMetrics.cornerRadius)
+    }
+
+    func testInlineLinkIconAttachmentReservesLeadingAndTrailingSpaceAndAlignsToFontCapHeight() {
+        let font = UIFont(name: "Georgia", size: 19) ?? UIFont.systemFont(ofSize: 19)
+        let expectedMetrics = InlinePillMetrics(font: font, hasLeadingIcon: true)
+        let attachment = InlineLinkIconAttachment(
+            icon: .systemSymbol("doc.text"),
+            font: font,
+            tintColor: .systemBlue
+        )
+
+        let bounds = attachment.attachmentBounds(
+            for: nil,
+            proposedLineFragment: .zero,
+            glyphPosition: .zero,
+            characterIndex: 0
+        )
+        let expectedWidth = expectedMetrics.leadingPadding + expectedMetrics.iconSide + expectedMetrics.iconTrailingGap
+        let expectedY = round((font.capHeight - expectedMetrics.iconSide) / 2)
+
+        XCTAssertEqual(bounds.width, expectedWidth, accuracy: 0.001)
+        XCTAssertEqual(bounds.height, expectedMetrics.iconSide, accuracy: 0.001)
+        XCTAssertEqual(bounds.origin.y, expectedY, accuracy: 0.001)
+
+        // Equality distinguishes different capHeights even at the same point size.
+        let otherFont = UIFont.monospacedSystemFont(ofSize: 19, weight: .regular)
+        if abs(font.capHeight - otherFont.capHeight) >= 0.01 {
+            let otherAttachment = InlineLinkIconAttachment(
+                icon: .systemSymbol("doc.text"),
+                font: otherFont,
+                tintColor: .systemBlue
+            )
+            XCTAssertNotEqual(attachment, otherAttachment)
+        }
+    }
+
+    func testMarkdownProseStylerAppliesTrailingKernOnlyToPillLastComposedCharacterSequence() throws {
+        let pabloID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let roster = HouseholdRoster(
+            currentMemberID: pabloID,
+            members: [HouseholdMember(id: pabloID, name: "Pablo", detail: nil, active: true)]
+        )
+        let markdown = "See [Rocket 🚀](rocket.md), #focus, and @Pablo today."
+        let styled = MarkdownProseStyler.style(
+            markdown: markdown,
+            accentColor: .systemBlue,
+            roster: roster
+        )
+        let attr = styled.attributedText
+        let displayNS = attr.string as NSString
+
+        // Preceding non-pill prose ("See ") must have no .kern attribute.
+        for idx in 0..<4 {
+            XCTAssertNil(attr.attribute(.kern, at: idx, effectiveRange: nil))
+        }
+
+        // Link ending in surrogate-pair emoji ("Rocket 🚀"): kern applies to the full emoji sequence.
+        let linkRange = try XCTUnwrap(styled.links.first?.range)
+        let linkFont = try XCTUnwrap(attr.attribute(.font, at: linkRange.location, effectiveRange: nil) as? UIFont)
+        let expectedLinkKern = InlinePillMetrics(font: linkFont, hasLeadingIcon: false).trailingPadding
+        let emojiRange = displayNS.rangeOfComposedCharacterSequence(at: NSMaxRange(linkRange) - 1)
+        XCTAssertEqual(emojiRange.length, 2, "🚀 should be a 2-code-unit surrogate pair")
+        for idx in linkRange.location..<emojiRange.location {
+            XCTAssertNil(attr.attribute(.kern, at: idx, effectiveRange: nil))
+        }
+        for idx in emojiRange.location..<NSMaxRange(emojiRange) {
+            let kern = try XCTUnwrap(attr.attribute(.kern, at: idx, effectiveRange: nil) as? CGFloat)
+            XCTAssertEqual(kern, expectedLinkKern, accuracy: 0.001)
+        }
+
+        // Comma immediately following link must not receive kern.
+        XCTAssertNil(attr.attribute(.kern, at: NSMaxRange(linkRange), effectiveRange: nil))
+
+        // Hashtag (#focus): kern on final character only.
+        let tagRange = try XCTUnwrap(styled.hashtags.first?.range)
+        let tagFont = try XCTUnwrap(attr.attribute(.font, at: tagRange.location, effectiveRange: nil) as? UIFont)
+        let expectedTagKern = InlinePillMetrics(font: tagFont, hasLeadingIcon: false).trailingPadding
+        let tagLastKern = try XCTUnwrap(attr.attribute(.kern, at: NSMaxRange(tagRange) - 1, effectiveRange: nil) as? CGFloat)
+        XCTAssertEqual(tagLastKern, expectedTagKern, accuracy: 0.001)
+        XCTAssertNil(attr.attribute(.kern, at: tagRange.location, effectiveRange: nil))
+
+        // Mention (@Pablo): kern on final character only.
+        let mentionRange = try XCTUnwrap(styled.mentions.first)
+        let mentionFont = try XCTUnwrap(attr.attribute(.font, at: mentionRange.location, effectiveRange: nil) as? UIFont)
+        let expectedMentionKern = InlinePillMetrics(font: mentionFont, hasLeadingIcon: false).trailingPadding
+        let mentionLastKern = try XCTUnwrap(attr.attribute(.kern, at: NSMaxRange(mentionRange) - 1, effectiveRange: nil) as? CGFloat)
+        XCTAssertEqual(mentionLastKern, expectedMentionKern, accuracy: 0.001)
+        XCTAssertNil(attr.attribute(.kern, at: mentionRange.location, effectiveRange: nil))
+    }
+
+    func testMultiLineWrappedPillSlicesStrokePathsAndPreservesFullRunOnPartialLookup() throws {
+        let storage = NSTextStorage()
+        let layoutManager = SegmentedPillLayoutManager()
+        storage.addLayoutManager(layoutManager)
+        let container = NSTextContainer(size: CGSize(width: 140, height: 600))
+        container.lineFragmentPadding = 0
+        layoutManager.addTextContainer(container)
+
+        let markdown = "Open [Very Long Wrapped Inline Link Title For Testing](target.md) now."
+        let styled = MarkdownProseStyler.style(markdown: markdown, accentColor: .systemBlue)
+        storage.setAttributedString(styled.attributedText)
+        layoutManager.ensureLayout(for: container)
+
+        let linkRange = try XCTUnwrap(styled.links.first?.range)
+        // Looking up from the last character (as during a partial redraw of line 2+) must recover the full pill run.
+        let recoveredFromTail = layoutManager.fullPillCharacterRange(containing: NSMaxRange(linkRange) - 1)
+        XCTAssertEqual(recoveredFromTail, linkRange)
+
+        let fragments = layoutManager.pillFragments(forFullCharacterRange: linkRange)
+        XCTAssertGreaterThanOrEqual(fragments.count, 2, "Expected wrapped link to span at least 2 line fragments")
+        XCTAssertTrue(fragments.first?.isFirstFragment == true)
+        XCTAssertTrue(fragments.first?.isLastFragment == false)
+        XCTAssertTrue(fragments.last?.isFirstFragment == false)
+        XCTAssertTrue(fragments.last?.isLastFragment == true)
+
+        func strokedPathContains(_ path: UIBezierPath, point: CGPoint) -> Bool {
+            path.cgPath
+                .copy(strokingWithWidth: 1.5, lineCap: .butt, lineJoin: .miter, miterLimit: 10)
+                .contains(point)
+        }
+
+        let first = try XCTUnwrap(fragments.first)
+        let last = try XCTUnwrap(fragments.last)
+        let strokeWidth: CGFloat = 0.5
+        let firstStroke = first.metrics.strokePath(
+            in: first.rect,
+            strokeWidth: strokeWidth,
+            isFirstFragment: first.isFirstFragment,
+            isLastFragment: first.isLastFragment
+        )
+        let lastStroke = last.metrics.strokePath(
+            in: last.rect,
+            strokeWidth: strokeWidth,
+            isFirstFragment: last.isFirstFragment,
+            isLastFragment: last.isLastFragment
+        )
+        let singleStroke = first.metrics.strokePath(
+            in: first.rect,
+            strokeWidth: strokeWidth,
+            isFirstFragment: true,
+            isLastFragment: true
+        )
+
+        let firstInset = first.rect.insetBy(dx: strokeWidth / 2, dy: strokeWidth / 2)
+        let lastInset = last.rect.insetBy(dx: strokeWidth / 2, dy: strokeWidth / 2)
+
+        // First fragment: left cap + top + bottom stroked, right sliced edge open.
+        XCTAssertTrue(strokedPathContains(firstStroke, point: CGPoint(x: firstInset.minX, y: firstInset.midY)))
+        XCTAssertTrue(strokedPathContains(firstStroke, point: CGPoint(x: firstInset.midX, y: firstInset.minY)))
+        XCTAssertTrue(strokedPathContains(firstStroke, point: CGPoint(x: firstInset.midX, y: firstInset.maxY)))
+        XCTAssertFalse(strokedPathContains(firstStroke, point: CGPoint(x: firstInset.maxX, y: firstInset.midY)))
+
+        // Last fragment: right cap + top + bottom stroked, left sliced edge open.
+        XCTAssertFalse(strokedPathContains(lastStroke, point: CGPoint(x: lastInset.minX, y: lastInset.midY)))
+        XCTAssertTrue(strokedPathContains(lastStroke, point: CGPoint(x: lastInset.midX, y: lastInset.minY)))
+        XCTAssertTrue(strokedPathContains(lastStroke, point: CGPoint(x: lastInset.midX, y: lastInset.maxY)))
+        XCTAssertTrue(strokedPathContains(lastStroke, point: CGPoint(x: lastInset.maxX, y: lastInset.midY)))
+
+        // Single-line pill: all four sides stroked.
+        XCTAssertTrue(strokedPathContains(singleStroke, point: CGPoint(x: firstInset.minX, y: firstInset.midY)))
+        XCTAssertTrue(strokedPathContains(singleStroke, point: CGPoint(x: firstInset.maxX, y: firstInset.midY)))
+        XCTAssertNotEqual(firstStroke.cgPath.boundingBox, lastStroke.cgPath.boundingBox)
+    }
+
+    func testSegmentedPillLayoutManagerClearsHoveredPillRangeSafelyOnTextEdits() throws {
+        let storage = NSTextStorage()
+        let layoutManager = SegmentedPillLayoutManager()
+        storage.addLayoutManager(layoutManager)
+        let container = NSTextContainer(size: CGSize(width: 300, height: 400))
+        layoutManager.addTextContainer(container)
+
+        let styled = MarkdownProseStyler.style(markdown: "Visit [Home](home.md) today", accentColor: .systemBlue)
+        storage.setAttributedString(styled.attributedText)
+        layoutManager.ensureLayout(for: container)
+
+        let linkRange = try XCTUnwrap(styled.links.first?.range)
+        layoutManager.hoveredPillRange = linkRange
+        XCTAssertEqual(layoutManager.hoveredPillRange, linkRange)
+
+        // Replacing characters (including shrinking storage below the old hover range) clears hover cleanly.
+        storage.beginEditing()
+        storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: "Hi")
+        storage.endEditing()
+
+        XCTAssertNil(layoutManager.hoveredPillRange)
+
+        // Setting an out-of-bounds hover range clamps safely without crashing.
+        layoutManager.hoveredPillRange = NSRange(location: 0, length: 50)
+        layoutManager.hoveredPillRange = nil
+        XCTAssertNil(layoutManager.hoveredPillRange)
+    }
 }

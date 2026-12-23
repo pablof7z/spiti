@@ -99,6 +99,7 @@
 		5141C2A018F873B13C70F999 /* DevicesSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40E5595DE6FDFBD886D0E397 /* DevicesSettingsView.swift */; };
 		5158A5344EF81B16358B21CC /* SpitiTerminalPlugin in Frameworks */ = {isa = PBXBuildFile; platformFilter = maccatalyst; productRef = 32B2309F775732B8C4C8196E /* SpitiTerminalPlugin */; };
 		51BEC22B4D5457771EBD6EC2 /* TodosView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 022376FAE878675FF58D22F6 /* TodosView.swift */; };
+		579DFAE2F79249C0C8C37E6F /* SegmentedPillLayoutManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA1FF2DD1ED3C3FAE40C75EE /* SegmentedPillLayoutManager.swift */; };
 		5871D03ABA4F7F5D59B9380D /* DelimiterPairEditEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0B2417F5657E932BAA5F251 /* DelimiterPairEditEngine.swift */; };
 		58938AE605923BB120DEB5E3 /* SegmentedInlineViewSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14830A3E91D09FE694331F2B /* SegmentedInlineViewSection.swift */; };
 		5955698BB88BA32C3A13C512 /* BlockWorkspaceWorkflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22F03BFB37AF1C4C121B51A1 /* BlockWorkspaceWorkflowTests.swift */; };
@@ -553,6 +554,7 @@
 		E494C5C9583FC122B7A50CE2 /* HiddenPathsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HiddenPathsTests.swift; sourceTree = "<group>"; };
 		E69D20F2138994A9B2CEC1E6 /* NoteDocumentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteDocumentTests.swift; sourceTree = "<group>"; };
 		E9E96B9B46D8E9B78E4CBD81 /* ViewsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewsTests.swift; sourceTree = "<group>"; };
+		EA1FF2DD1ED3C3FAE40C75EE /* SegmentedPillLayoutManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentedPillLayoutManager.swift; sourceTree = "<group>"; };
 		ED91714E6D34989984CBC46D /* SpitiTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiTheme.swift; sourceTree = "<group>"; };
 		EEB064282B427E1666C119F1 /* SegmentedAutocompletePopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentedAutocompletePopover.swift; sourceTree = "<group>"; };
 		F069AF5B81F702FA6CE3728B /* MacAppCommandServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacAppCommandServer.swift; sourceTree = "<group>"; };
@@ -731,6 +733,7 @@
 				0716B201CBB0788904A1268C /* SegmentedLinkListSection.swift */,
 				B56E8828472D6150C6D839B0 /* SegmentedMermaidSection.swift */,
 				BCE0B057ACF86999A44E5412 /* SegmentedNoteEditor.swift */,
+				EA1FF2DD1ED3C3FAE40C75EE /* SegmentedPillLayoutManager.swift */,
 				6058F3DB1E1A48718A8D2B5D /* SegmentedProseTextView.swift */,
 				102F4D95664EFDB21E646205 /* SegmentedTableSection.swift */,
 				10652D315B730BCA9FBA18CD /* SettingsView.swift */,
@@ -1432,6 +1435,7 @@
 				44743E627716C41532AAE226 /* SegmentedLinkListSection.swift in Sources */,
 				0EF018C0AF2DF55C50808673 /* SegmentedMermaidSection.swift in Sources */,
 				4040849B50CC6C314C6CB9F5 /* SegmentedNoteEditor.swift in Sources */,
+				579DFAE2F79249C0C8C37E6F /* SegmentedPillLayoutManager.swift in Sources */,
 				FFAD7E6B0B23F12CA31D86AC /* SegmentedProseTextView.swift in Sources */,
 				F1EBFE82E9E885882B6FD0B2 /* SegmentedTableSection.swift in Sources */,
 				F44ED1DA552B2EDA59ABCC94 /* SettingsView.swift in Sources */,
