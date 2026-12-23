@@ -287,6 +287,7 @@ final class CollaboratorMarkerOverlay: UIView {
         guard self.markers != markers || self.highlights != highlights else { return }
         self.markers = markers
         self.highlights = highlights
+        pending = []
         interruptedBatches.formIntersection(highlights.compactMap { $0.step?.batch })
         refreshPlayback()
         fadeTask?.cancel()
@@ -317,7 +318,74 @@ final class CollaboratorMarkerOverlay: UIView {
 
     private var playback: Task<Void, Never>?
     private var displayed: [AuthoredRange] = []
-    private var pendingWords: [(AuthoredRange, String, Bool)] = []
+    private struct PendingText: Equatable {
+        let range: Range<Int>
+        let original: String
+    }
+
+    private var pending: [PendingText] = []
+    private var previewTextView: UITextView?
+
+    private func previewOffset(_ offset: Int) -> Int {
+        var mapped = offset
+        for word in pending where word.range.lowerBound < offset {
+            mapped += word.original.utf16.count - min(offset - word.range.lowerBound, word.range.count)
+        }
+        return mapped
+    }
+
+    private func previewRange(_ range: Range<Int>) -> Range<Int> {
+        previewOffset(range.lowerBound)..<previewOffset(range.upperBound)
+    }
+
+    // Only the visual copy reflows. Input, accessibility, and sync always use the committed editor.
+    private func updatePreview(_ words: [PendingText], for editor: UITextView) -> Bool {
+        guard !words.isEmpty else {
+            previewTextView?.removeFromSuperview()
+            previewTextView = nil
+            pending = []
+            return true
+        }
+        let preview: UITextView
+        if let previewTextView {
+            preview = previewTextView
+        } else {
+            let storage = NSTextStorage()
+            let layout = SegmentedPillLayoutManager()
+            storage.addLayoutManager(layout)
+            let container = NSTextContainer(size: editor.textContainer.size)
+            container.widthTracksTextView = true
+            layout.addTextContainer(container)
+            preview = UITextView(frame: editor.bounds, textContainer: container)
+            layout.ownerTextView = preview
+            preview.isScrollEnabled = false
+            preview.isEditable = false
+            preview.isSelectable = false
+            preview.isUserInteractionEnabled = false
+            preview.accessibilityElementsHidden = true
+            preview.isAccessibilityElement = false
+            preview.backgroundColor = .clear
+            preview.textContainer.lineFragmentPadding = editor.textContainer.lineFragmentPadding
+            preview.textContainerInset = editor.textContainerInset
+            preview.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            editor.insertSubview(preview, belowSubview: self)
+            previewTextView = preview
+        }
+        if pending != words {
+            let text = NSMutableAttributedString(attributedString: editor.textStorage)
+            for word in words.reversed() {
+                let index = min(word.range.lowerBound, text.length - 1)
+                let attributes = index >= 0 ? text.attributes(at: index, effectiveRange: nil) : editor.typingAttributes
+                text.replaceCharacters(in: NSRange(word.range), with: NSAttributedString(string: word.original, attributes: attributes))
+            }
+            preview.attributedText = text
+            pending = words
+        }
+        preview.layoutManager.ensureLayout(for: preview.textContainer)
+        let height = preview.layoutManager.usedRect(for: preview.textContainer).maxY + preview.textContainerInset.top
+        return height <= editor.bounds.height + 1
+    }
+
     private static let visibleOverlays = NSHashTable<CollaboratorMarkerOverlay>.weakObjects()
 
     override func didMoveToWindow() {
@@ -392,7 +460,8 @@ final class CollaboratorMarkerOverlay: UIView {
     }
 
     private func viewportCaret(for range: Range<Int>, viewport: UIScrollView) -> CGRect? {
-        guard let textView else { return nil }
+        guard let textView = previewTextView ?? self.textView else { return nil }
+        let range = previewRange(range)
         let body = (textView.text ?? "") as NSString
         guard range.upperBound <= body.length,
               let caret = authoredCaret(for: range, in: body, textView: textView) else { return nil }
@@ -432,7 +501,7 @@ final class CollaboratorMarkerOverlay: UIView {
         let now = clock.now
         let reduced = UIAccessibility.isReduceMotionEnabled
         var waiting = false
-        pendingWords = []
+        var words: [PendingText] = []
         displayed = highlights.compactMap { highlight in
             guard highlight.range.upperBound <= length else { return nil }
             var mark = highlight
@@ -446,10 +515,7 @@ final class CollaboratorMarkerOverlay: UIView {
                 mark.showsActor = now >= step.arrives && (step.departs.map { now < $0 } ?? true)
                 if let started = mark.started, now < started {
                     waiting = true
-                    if !mark.range.isEmpty {
-                        hidden.append(NSRange(mark.range))
-                        pendingWords.append((mark, step.previousText, now >= step.arrives))
-                    }
+                    words.append(PendingText(range: mark.range, original: step.previousText))
                     return mark.mapped(to: mark.range.lowerBound..<mark.range.lowerBound)
                 }
                 if let departs = step.departs, now < departs { waiting = true }
@@ -460,36 +526,43 @@ final class CollaboratorMarkerOverlay: UIView {
             }
             return mark.mapped(to: mark.range.lowerBound..<end)
         }
+        if !updatePreview(words, for: textView) {
+            // A removed block can require more space than the surviving block owns.
+            // Show the committed result immediately instead of clipping the original.
+            interruptedBatches.formUnion(highlights.compactMap { $0.step?.batch })
+            return advancePlayback()
+        }
+        if let preview = previewTextView, let previewLayout = preview.layoutManager as? SegmentedPillLayoutManager {
+            layout.concealedCharacters = [NSRange(location: 0, length: length)]
+            previewLayout.concealedCharacters = hidden.map { NSRange(previewRange($0.location..<NSMaxRange($0))) }
+        } else {
+            layout.concealedCharacters = hidden
+        }
         positionMovingCaret(at: now)
-        layout.concealedCharacters = hidden
         setNeedsDisplay()
         return waiting || !hidden.isEmpty
     }
 
     override func draw(_ rect: CGRect) {
-        guard let textView, textView.markedTextRange == nil else { return }
+        guard let editor = textView, editor.markedTextRange == nil else { return }
+        let textView = previewTextView ?? editor
         let viewport = bounds.insetBy(dx: 2, dy: 2)
-        let localCaret = textView.selectedTextRange.map {
-            textView.textInputView.convert(textView.caretRect(for: $0.end), to: self)
+        let localCaret = editor.selectedTextRange.map {
+            editor.textInputView.convert(editor.caretRect(for: $0.end), to: self)
         }
         let body = (textView.text ?? "") as NSString
 
-        // Keep the old word readable until its turn. Clip the preview to the
-        // committed glyph boxes so it cannot cover neighboring text or receive input.
-        for (highlight, oldWord, selected) in pendingWords {
-            guard highlight.range.upperBound <= body.length, !highlight.range.isEmpty,
-                  let range = textRange(highlight.range, in: textView),
-                  let box = textView.selectionRects(for: range).first(where: { !$0.rect.isEmpty }) else { continue }
-            let frame = textView.textInputView.convert(box.rect, to: self)
-            if selected, let actor = highlight.actor {
-                paint(range, in: textView, color: CollaboratorColor.forName(actor.id).withAlphaComponent(0.24))
+        for original in displayed {
+            let highlight = original.mapped(to: previewRange(original.range))
+            guard highlight.range.upperBound <= body.length else { continue }
+            if let step = highlight.step, highlight.showsActor, let start = highlight.started, clock.now < start,
+               let actor = highlight.actor {
+                let oldEnd = min(body.length, highlight.range.lowerBound + step.previousText.utf16.count)
+                if oldEnd > highlight.range.lowerBound, let range = textRange(highlight.range.lowerBound..<oldEnd, in: textView) {
+                    paint(range, in: textView, color: CollaboratorColor.forName(actor.id).withAlphaComponent(0.24))
+                }
             }
-            let attributes = textView.textStorage.attributes(at: highlight.range.lowerBound, effectiveRange: nil)
-            (oldWord as NSString).draw(with: frame, options: [.truncatesLastVisibleLine], attributes: attributes, context: nil)
-        }
-
-        for highlight in displayed where highlight.range.upperBound <= body.length {
-            let inspecting = textView.isFirstResponder && highlight.range.contains(textView.selectedRange.location)
+            let inspecting = editor.isFirstResponder && original.range.contains(editor.selectedRange.location)
             let previewing = markers.contains { $0.actorID != nil && $0.actorID == highlight.actor?.id }
             if (highlight.showsActor || inspecting), !previewing, let actor = highlight.actor, flight?.actor != actor,
                let caret = authoredCaret(for: highlight.range, in: body, textView: textView),
@@ -523,8 +596,9 @@ final class CollaboratorMarkerOverlay: UIView {
         }
 
         for marker in markers {
-            let clampedStart = min(marker.range.lowerBound, body.length)
-            let clampedEnd = min(max(clampedStart, marker.range.upperBound), body.length)
+            let offsets = previewRange(marker.range)
+            let clampedStart = min(offsets.lowerBound, body.length)
+            let clampedEnd = min(max(clampedStart, offsets.upperBound), body.length)
             guard let range = textRange(clampedStart..<clampedEnd, in: textView) else { continue }
             let color = CollaboratorColor.forName(marker.actorID ?? marker.name)
             if clampedEnd > clampedStart {

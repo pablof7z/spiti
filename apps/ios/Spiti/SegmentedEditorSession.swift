@@ -2019,7 +2019,14 @@ final class SegmentedEditorSession {
             let lower = max(source.location, highlight.range.lowerBound)
             let upper = min(NSMaxRange(source), highlight.range.upperBound)
             guard lower < upper else { return nil }
-            return highlight.mapped(to: (lower - source.location)..<(upper - source.location))
+            var mark = highlight.mapped(to: (lower - source.location)..<(upper - source.location))
+            if lower != highlight.range.lowerBound || upper != highlight.range.upperBound {
+                // A structural change spanning multiple widgets has no single local text layout.
+                mark.step = nil
+                mark.started = nil
+                mark.showsActor = upper == highlight.range.upperBound
+            }
+            return mark
         }
     }
 

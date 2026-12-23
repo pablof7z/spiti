@@ -799,7 +799,10 @@ final class MarkdownInputTextView: UITextView {
         return super.hitTest(point, with: event)
     }
 
+    weak var collaborationOverlay: CollaboratorMarkerOverlay?
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        collaborationOverlay?.localInputBegan()
         if let touch = touches.first {
             lastTouchPoint = touch.location(in: self)
             lastTouchTime = CACurrentMediaTime()
@@ -1079,6 +1082,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         overlay.frame = tv.bounds
         overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         tv.addSubview(overlay)
+        tv.collaborationOverlay = overlay
         context.coordinator.markerOverlay = overlay
         context.coordinator.textView = tv
         context.coordinator.lastFocusToken = requestFocusToken
