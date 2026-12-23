@@ -18,6 +18,7 @@ import json
 import os
 import pathlib
 import plistlib
+import re
 import shutil
 import signal
 import socket as pysocket
@@ -116,6 +117,32 @@ def write_text_atomic(path: pathlib.Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+_CODE_SPAN_OR_FENCE_RE = re.compile(
+    r"(?P<fence>(?:^|\n)(?:```|~~~)[^\n]*\n[\s\S]*?\n(?:```|~~~)(?=\n|$))"
+    r"|(?P<inline>(?P<ticks>`+)[^`\n]*?(?P=ticks))"
+)
+_LITERAL_NEWLINE_RE = re.compile(r"(?<!\\)(?:\\r)?\\n")
+
+
+def normalize_notes_markdown(text: str) -> str:
+    """Convert shell-escaped literal \\n / \\r\\n sequences into real newlines
+    outside Markdown fenced code blocks and inline code spans."""
+    if not text:
+        return ""
+    if "\\n" not in text and "\\r\\n" not in text:
+        return text.strip()
+
+    parts: list[str] = []
+    last_end = 0
+    for match in _CODE_SPAN_OR_FENCE_RE.finditer(text):
+        segment = text[last_end : match.start()]
+        parts.append(_LITERAL_NEWLINE_RE.sub("\n", segment))
+        parts.append(match.group(0))
+        last_end = match.end()
+    parts.append(_LITERAL_NEWLINE_RE.sub("\n", text[last_end:]))
+    return "".join(parts).strip()
+
+
 def render_changes_markdown(changes: list[dict[str, Any]], existing: str | None = None) -> str:
     if not changes:
         return existing or ""
@@ -130,7 +157,7 @@ def render_changes_markdown(changes: list[dict[str, Any]], existing: str | None 
         lines.append("")
     for entry in changes:
         title = str(entry.get("title") or "Update").strip()
-        notes = str(entry.get("notes") or "").strip()
+        notes = normalize_notes_markdown(str(entry.get("notes") or ""))
         ts = str(entry.get("timestamp") or "").strip()
         heading = f"## {title}"
         lines.append(heading)
@@ -449,11 +476,17 @@ class RelauncherCoordinator:
             pending = read_pending()
             if not staged:
                 return {"generation": 0, "requestedAt": None, "stagedBuild": None, "changes": [], "staged": False}
+            normalized_changes = [
+                {**entry, "notes": normalize_notes_markdown(str(entry.get("notes") or ""))}
+                if isinstance(entry, dict)
+                else entry
+                for entry in pending.get("changes", [])
+            ]
             return {
                 "generation": pending.get("generation", 0),
                 "requestedAt": pending.get("requestedAt"),
                 "stagedBuild": pending.get("stagedBuild"),
-                "changes": pending.get("changes", []),
+                "changes": normalized_changes,
                 "staged": True,
             }
 
@@ -626,6 +659,7 @@ def cmd_stage(args: argparse.Namespace) -> int:
     notes = args.notes or ""
     if args.notes_file:
         notes = pathlib.Path(args.notes_file).expanduser().read_text(encoding="utf-8")
+    notes = normalize_notes_markdown(notes)
 
     title = args.title.strip()
     if not title:
@@ -647,7 +681,7 @@ def cmd_stage(args: argparse.Namespace) -> int:
             {
                 "id": str(uuid.uuid4()),
                 "title": title,
-                "notes": notes.strip(),
+                "notes": notes,
                 "timestamp": now_iso,
             }
         )
@@ -703,7 +737,7 @@ def cmd_notify(args: argparse.Namespace) -> int:
     port = server_port()
     now_iso = datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(timespec="seconds")
     title = args.title.strip()
-    notes = (args.notes or "").strip()
+    notes = normalize_notes_markdown(args.notes or "")
     with deploy_lock():
         pending = read_pending()
         changes = list(pending.get("changes") or [])
