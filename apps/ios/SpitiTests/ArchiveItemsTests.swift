@@ -350,12 +350,14 @@ final class ArchiveItemsTests: XCTestCase {
     }
 
     @MainActor
-    func testWorkspacePropertiesInspectorControllerTokenGuardedClearAndPersistence() {
+    func testWorkspacePropertiesInspectorControllerResetsOnFileSwitchAndClear() {
         let controller = WorkspacePropertiesInspectorController()
-        var persistedValues: [Bool] = []
-        controller.configurePersistence(initialValue: true, onPersist: { persistedValues.append($0) })
-        XCTAssertTrue(controller.isPresented)
+        XCTAssertFalse(controller.isPresented)
         XCTAssertFalse(controller.canPresent)
+
+        // Cannot open when there is no active note target.
+        controller.setPresented(true)
+        XCTAssertFalse(controller.isPresented)
 
         let firstToken = UUID()
         let secondToken = UUID()
@@ -371,8 +373,27 @@ final class ArchiveItemsTests: XCTestCase {
             onChange: { _ in .updated }
         ))
         XCTAssertTrue(controller.canPresent)
+        XCTAssertFalse(controller.isPresented)
         XCTAssertEqual(controller.activeTarget?.path, "a.md")
 
+        controller.setPresented(true)
+        XCTAssertTrue(controller.isPresented)
+
+        // Editing the same file keeps the inspector open.
+        controller.update(target: .init(
+            token: firstToken,
+            path: "a.md",
+            source: "---\nstatus: in-progress\n---\n# A\n",
+            isContact: false,
+            allowsArchiving: true,
+            pageIcon: nil,
+            pageIconImage: nil,
+            onSaveIcon: { _ in },
+            onChange: { _ in .updated }
+        ))
+        XCTAssertTrue(controller.isPresented)
+
+        // Switching to a different file closes the inspector.
         controller.update(target: .init(
             token: secondToken,
             path: "b.md",
@@ -384,16 +405,19 @@ final class ArchiveItemsTests: XCTestCase {
             onSaveIcon: { _ in },
             onChange: { _ in .updated }
         ))
-        // Stale token from previous note must not clear the newly active target.
-        controller.clear(token: firstToken)
+        XCTAssertFalse(controller.isPresented)
         XCTAssertEqual(controller.activeTarget?.path, "b.md")
 
-        controller.setPresented(false)
-        XCTAssertFalse(controller.isPresented)
-        XCTAssertEqual(persistedValues, [false])
+        // Stale token from previous note must not clear the newly active target or close its inspector.
+        controller.setPresented(true)
+        controller.clear(token: firstToken)
+        XCTAssertEqual(controller.activeTarget?.path, "b.md")
+        XCTAssertTrue(controller.isPresented)
 
+        // Clearing the active target closes the inspector.
         controller.clear(token: secondToken)
         XCTAssertFalse(controller.canPresent)
+        XCTAssertFalse(controller.isPresented)
     }
 
     @MainActor

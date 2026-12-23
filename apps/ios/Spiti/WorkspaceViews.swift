@@ -3999,7 +3999,6 @@ struct WorkspaceDocumentScreen: View {
     let onDraftCommitted: ((String) -> Void)?
     let onOpenTreeSheet: (() -> Void)?
     let isActivePane: Bool
-    let sharesWindowInspectorState: Bool
     let onRegisterFlush: ((UUID, @escaping () -> Void) -> Void)?
     let onUnregisterFlush: ((UUID) -> Void)?
     let shouldKeepPresenceOpen: ((String) -> Bool)?
@@ -4055,7 +4054,6 @@ struct WorkspaceDocumentScreen: View {
     @State private var flushRegistrationToken = UUID()
     @State private var inspectorRegistrationToken = UUID()
     @State private var isEditorFocused = false
-    @AppStorage("spiti.notePropertiesInspectorOpen") private var persistedInspectorOpen = false
     @State private var localPropertiesOpen = false
     @State private var compactInspectorTabID = "info"
     @Environment(WorkspacePropertiesInspectorController.self) private var workspaceInspectorController: WorkspacePropertiesInspectorController?
@@ -4109,7 +4107,6 @@ struct WorkspaceDocumentScreen: View {
         onDraftCommitted: ((String) -> Void)? = nil,
         onOpenTreeSheet: (() -> Void)? = nil,
         isActivePane: Bool = true,
-        sharesWindowInspectorState: Bool = true,
         onRegisterFlush: ((UUID, @escaping () -> Void) -> Void)? = nil,
         onUnregisterFlush: ((UUID) -> Void)? = nil,
         shouldKeepPresenceOpen: ((String) -> Bool)? = nil,
@@ -4135,7 +4132,6 @@ struct WorkspaceDocumentScreen: View {
         self.onDraftCommitted = onDraftCommitted
         self.onOpenTreeSheet = onOpenTreeSheet
         self.isActivePane = isActivePane
-        self.sharesWindowInspectorState = sharesWindowInspectorState
         self.onRegisterFlush = onRegisterFlush
         self.onUnregisterFlush = onUnregisterFlush
         self.shouldKeepPresenceOpen = shouldKeepPresenceOpen
@@ -4163,22 +4159,16 @@ struct WorkspaceDocumentScreen: View {
         workspaceInspectorController != nil && usesInspectorSidebar
     }
 
-    private var usesPersistedInspectorState: Bool {
-        usesInspectorSidebar && sharesWindowInspectorState
-    }
-
     private var isPropertiesPresented: Bool {
         if usesNativeWindowInspector, let workspaceInspectorController {
             return workspaceInspectorController.isPresented
         }
-        return usesPersistedInspectorState ? persistedInspectorOpen : localPropertiesOpen
+        return localPropertiesOpen
     }
 
     private func setPropertiesPresented(_ presented: Bool) {
         if usesNativeWindowInspector, let workspaceInspectorController {
             workspaceInspectorController.setPresented(presented)
-        } else if usesPersistedInspectorState {
-            persistedInspectorOpen = presented
         } else {
             localPropertiesOpen = presented
         }
@@ -4648,9 +4638,7 @@ struct WorkspaceDocumentScreen: View {
         if let oldPath = activePath {
             finalizeLeavingDocument(path: oldPath, isCompactDraftHandoff: false)
         }
-        if !usesPersistedInspectorState {
-            localPropertiesOpen = false
-        }
+        localPropertiesOpen = false
         showsIconEditor = false
         showsPageSettings = false
         pendingDeletePath = nil

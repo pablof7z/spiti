@@ -101,7 +101,6 @@ struct WorkspaceSplitView: View {
     @Environment(\.workspaceWebViewPool) private var webViewPool
     #endif
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @AppStorage("spiti.notePropertiesInspectorOpen") private var persistedInspectorOpen = false
     @State private var propertiesInspector = WorkspacePropertiesInspectorController()
     @State private var hoverPreviewController = NavigationHoverPreviewController()
     @State private var expandedNodeIDs: Set<String> = []
@@ -216,10 +215,6 @@ struct WorkspaceSplitView: View {
             }
         }
         .onAppear {
-            propertiesInspector.configurePersistence(
-                initialValue: showsSidebar ? persistedInspectorOpen : false,
-                onPersist: showsSidebar ? { persistedInspectorOpen = $0 } : nil
-            )
             if showsSidebar {
                 hoistState.applyNavigation(
                     selection: selection,
@@ -1277,7 +1272,6 @@ struct WorkspaceSplitView: View {
                 onJumpToHierarchy: handleJumpToHierarchy,
                 onOpenTagSearch: { tag in onShowSearch(tag, false) },
                 onDraftCommitted: documentRoute.onDraftCommitted,
-                sharesWindowInspectorState: showsSidebar,
                 onRegisterFlush: layoutController.map { controller in
                     let paneID = controller.activePaneID
                     return { token, handler in
@@ -2168,7 +2162,6 @@ struct WorkspaceSplitView: View {
                 },
                 onDraftCommitted: route.onDraftCommitted,
                 isActivePane: isActive,
-                sharesWindowInspectorState: showsSidebar && !controller.hasMultiplePanesInActiveTab,
                 onRegisterFlush: { token, handler in
                     controller.registerFlushHandler(for: pane.id, token: token, handler: handler)
                 },
@@ -2717,35 +2710,29 @@ final class WorkspacePropertiesInspectorController {
     var activeTarget: Target?
     var selectedTabID: String = "info"
 
-    @ObservationIgnored private var onPersist: ((Bool) -> Void)?
-    @ObservationIgnored private var hasConfiguredPersistence = false
-
     var canPresent: Bool {
         activeTarget != nil
     }
 
-    func configurePersistence(initialValue: Bool, onPersist: ((Bool) -> Void)?) {
-        self.onPersist = onPersist
-        if !hasConfiguredPersistence {
-            hasConfiguredPersistence = true
-            isPresented = initialValue
-        }
-    }
-
     func setPresented(_ presented: Bool) {
-        if isPresented != presented {
-            isPresented = presented
+        let resolved = presented && canPresent
+        if isPresented != resolved {
+            isPresented = resolved
         }
-        onPersist?(presented)
     }
 
     func update(target: Target) {
+        if let existing = activeTarget,
+           existing.token != target.token || existing.path != target.path {
+            isPresented = false
+        }
         activeTarget = target
     }
 
     func clear(token: UUID) {
         if activeTarget?.token == token {
             activeTarget = nil
+            isPresented = false
         }
     }
 }
