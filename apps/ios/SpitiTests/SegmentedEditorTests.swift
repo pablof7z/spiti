@@ -3795,4 +3795,396 @@ final class SegmentedEditorTests: XCTestCase {
         session.undoManager.redo()
         XCTAssertTrue(store.text(for: "child.md").contains("checked: true"))
     }
+
+    func testTableColumnLayoutFitsUnwrappedWhenTotalFitsAvailableWidth() {
+        let result = TableColumnLayout.solve(maxWidths: [100, 180, 120], availableWidth: 500)
+        XCTAssertEqual(result.columnWidths, [100, 180, 120])
+        XCTAssertEqual(result.totalWidth, 400, accuracy: 0.01)
+        XCTAssertFalse(result.requiresHorizontalScroll)
+    }
+
+    func testTableColumnLayoutWaterFillingGivesShortColumnFullWidthAndWrapsProse() {
+        let result = TableColumnLayout.solve(maxWidths: [120, 800], availableWidth: 560)
+        XCTAssertEqual(result.columnWidths.count, 2)
+        XCTAssertEqual(result.columnWidths[0], 120, accuracy: 0.01)
+        XCTAssertEqual(result.columnWidths[1], 440, accuracy: 0.01)
+        XCTAssertEqual(result.totalWidth, 560, accuracy: 0.01)
+        XCTAssertFalse(result.requiresHorizontalScroll)
+
+        // A short column narrower than defaultMinColumnFloor keeps its natural width without bloating.
+        let narrowLabel = TableColumnLayout.solve(maxWidths: [88, 800], availableWidth: 560)
+        XCTAssertEqual(narrowLabel.columnWidths[0], 88, accuracy: 0.01)
+        XCTAssertEqual(narrowLabel.columnWidths[1], 472, accuracy: 0.01)
+        XCTAssertFalse(narrowLabel.requiresHorizontalScroll)
+    }
+
+    func testTableColumnLayoutDistributesMultiColumnSlackWithWaterFilling() {
+        let result = TableColumnLayout.solve(maxWidths: [110, 296, 496], availableWidth: 600)
+        XCTAssertEqual(result.columnWidths.count, 3)
+        // Column 0 slack (14) <= equal share, so it locks at 110.
+        XCTAssertEqual(result.columnWidths[0], 110, accuracy: 0.01)
+        // Remaining surplus 298 splits equally across the remaining active columns above the 96 floor.
+        XCTAssertEqual(result.columnWidths[1], 245, accuracy: 0.05)
+        XCTAssertEqual(result.columnWidths[2], 245, accuracy: 0.05)
+        XCTAssertEqual(result.columnWidths.reduce(0, +), 600, accuracy: 0.05)
+        XCTAssertEqual(result.totalWidth, 600, accuracy: 0.01)
+        XCTAssertFalse(result.requiresHorizontalScroll)
+    }
+
+    func testTableColumnLayoutIsContinuousAcrossResizeAndMonotonicInContentWidth() {
+        let atBoundary = TableColumnLayout.solve(maxWidths: [250, 1096], availableWidth: 500)
+        let pastBoundary = TableColumnLayout.solve(maxWidths: [251, 1096], availableWidth: 500)
+        XCTAssertEqual(atBoundary.columnWidths[0], 250, accuracy: 0.01)
+        XCTAssertEqual(atBoundary.columnWidths[1], 250, accuracy: 0.01)
+        XCTAssertEqual(pastBoundary.columnWidths[0], 250, accuracy: 0.01)
+        XCTAssertEqual(pastBoundary.columnWidths[1], 250, accuracy: 0.01)
+        XCTAssertLessThanOrEqual(abs(pastBoundary.columnWidths[0] - atBoundary.columnWidths[0]), 1)
+
+        // Monotonic in content width for column 0 across the lock boundary.
+        var previousCol0: CGFloat = 0
+        for naturalCol0 in stride(from: CGFloat(120), through: 400, by: 10) {
+            let solved = TableColumnLayout.solve(maxWidths: [naturalCol0, 1096], availableWidth: 500)
+            XCTAssertGreaterThanOrEqual(solved.columnWidths[0] + 0.001, previousCol0)
+            previousCol0 = solved.columnWidths[0]
+        }
+
+        // Continuous across container resize.
+        let wider = TableColumnLayout.solve(maxWidths: [251, 1096], availableWidth: 502)
+        XCTAssertEqual(wider.columnWidths[0], 251, accuracy: 0.01)
+        XCTAssertEqual(wider.columnWidths[1], 251, accuracy: 0.01)
+        XCTAssertLessThanOrEqual(abs(wider.columnWidths[0] - pastBoundary.columnWidths[0]), 2)
+        XCTAssertLessThanOrEqual(abs(wider.columnWidths[1] - pastBoundary.columnWidths[1]), 2)
+    }
+
+    func testTableColumnLayoutEditingWidthsExpandCompactTableAndFreezeFullWidthTable() {
+        // Compact table expands monotonically as user types, then clamps and freezes at availableWidth.
+        let initialCompact: [CGFloat] = [80, 80]
+        let grown = TableColumnLayout.resolveEditingWidths(
+            locked: initialCompact,
+            freshMaxWidths: [140, 80],
+            availableWidth: 560
+        )
+        XCTAssertEqual(grown, [140, 80])
+
+        // Backspacing while still compact does not shrink or jitter columns.
+        let afterBackspace = TableColumnLayout.resolveEditingWidths(
+            locked: grown,
+            freshMaxWidths: [110, 80],
+            availableWidth: 560
+        )
+        XCTAssertEqual(afterBackspace, [140, 80])
+
+        // Growing past availableWidth clamps cleanly to availableWidth.
+        let clampedToFull = TableColumnLayout.resolveEditingWidths(
+            locked: grown,
+            freshMaxWidths: [600, 80],
+            availableWidth: 560
+        )
+        XCTAssertEqual(clampedToFull[0], 480, accuracy: 0.01)
+        XCTAssertEqual(clampedToFull[1], 80, accuracy: 0.01)
+
+        // Once full-width, further edits stay completely frozen.
+        let frozen = TableColumnLayout.resolveEditingWidths(
+            locked: clampedToFull,
+            freshMaxWidths: [900, 300],
+            availableWidth: 560
+        )
+        XCTAssertEqual(frozen, clampedToFull)
+    }
+
+    func testTableColumnLayoutClampsEmptyAndSingleCharColumnsToMinColumnWidth() {
+        XCTAssertEqual(TableColumnLayout.defaultMinColumnWidth, 80, accuracy: 0.01)
+        let headerFont = AppearanceTypography.uiFont(
+            for: AppearanceSettings.default.bodyFont,
+            textStyle: .subheadline,
+            weight: .bold,
+            fontSize: AppearanceSettings.default.fontSize
+        )
+        let headerWidth = ceil(("Header" as NSString).size(withAttributes: [.font: headerFont]).width)
+        XCTAssertGreaterThanOrEqual(
+            TableColumnLayout.defaultMinColumnWidth - 24,
+            headerWidth,
+            "Inner editing width after 24pt horizontal cell padding must fit the Header placeholder"
+        )
+
+        let result = TableColumnLayout.solve(maxWidths: [0, 8, 500], availableWidth: 400)
+        XCTAssertEqual(result.columnWidths.count, 3)
+        XCTAssertEqual(result.columnWidths[0], 80, accuracy: 0.01)
+        XCTAssertEqual(result.columnWidths[1], 80, accuracy: 0.01)
+        XCTAssertEqual(result.columnWidths[2], 240, accuracy: 0.01)
+        XCTAssertFalse(result.requiresHorizontalScroll)
+    }
+
+    func testTableColumnLayoutWideTableOverflowEnablesHorizontalScrollAndCapsColumns() {
+        let maxWidths: [CGFloat] = [120, 400, 100, 350, 90, 500, 140, 220]
+        let result = TableColumnLayout.solve(maxWidths: maxWidths, availableWidth: 350)
+        XCTAssertEqual(result.columnWidths.count, 8)
+        XCTAssertTrue(result.requiresHorizontalScroll)
+        XCTAssertGreaterThan(result.totalWidth, 350)
+        for width in result.columnWidths {
+            XCTAssertLessThanOrEqual(width, TableColumnLayout.defaultOverflowColumnCap + 0.01)
+            XCTAssertGreaterThanOrEqual(width, TableColumnLayout.defaultMinColumnWidth - 0.01)
+        }
+        // Columns exceeding defaultOverflowColumnCap are capped at 280.
+        XCTAssertEqual(result.columnWidths[1], TableColumnLayout.defaultOverflowColumnCap, accuracy: 0.01)
+        XCTAssertEqual(result.columnWidths[5], TableColumnLayout.defaultOverflowColumnCap, accuracy: 0.01)
+    }
+
+    func testTableColumnLayoutGuardsZeroNegativeAndNonFiniteInputs() {
+        let empty = TableColumnLayout.solve(maxWidths: [], availableWidth: 500)
+        XCTAssertEqual(empty, TableColumnLayoutResult(columnWidths: [], totalWidth: 0, requiresHorizontalScroll: false))
+
+        let zeroWidth = TableColumnLayout.solve(maxWidths: [100, 200], availableWidth: 0)
+        XCTAssertEqual(zeroWidth.columnWidths, [100, 200])
+        XCTAssertEqual(zeroWidth.totalWidth, 300, accuracy: 0.01)
+        XCTAssertFalse(zeroWidth.requiresHorizontalScroll)
+
+        let negativeAvailable = TableColumnLayout.solve(maxWidths: [100, 200], availableWidth: -40)
+        XCTAssertEqual(negativeAvailable.columnWidths, [100, 200])
+        XCTAssertFalse(negativeAvailable.requiresHorizontalScroll)
+
+        let nonFiniteAvailable = TableColumnLayout.solve(maxWidths: [100, 200], availableWidth: .nan)
+        XCTAssertEqual(nonFiniteAvailable.columnWidths, [100, 200])
+        XCTAssertFalse(nonFiniteAvailable.requiresHorizontalScroll)
+
+        let nonFiniteCols = TableColumnLayout.solve(
+            maxWidths: [.nan, .infinity, -.infinity, -10, 120],
+            availableWidth: 400,
+            minColumnWidth: .nan,
+            minColumnFloor: .infinity,
+            overflowColumnCap: -.infinity
+        )
+        XCTAssertEqual(nonFiniteCols.columnWidths.count, 5)
+        XCTAssertTrue(nonFiniteCols.columnWidths.allSatisfy { $0.isFinite && $0 >= TableColumnLayout.defaultMinColumnWidth })
+        XCTAssertTrue(nonFiniteCols.totalWidth.isFinite)
+
+        XCTAssertFalse(TableColumnLayout.requiresHorizontalScroll(contentWidth: 560.4, availableWidth: 560))
+        XCTAssertTrue(TableColumnLayout.requiresHorizontalScroll(contentWidth: 560.6, availableWidth: 560))
+        XCTAssertFalse(TableColumnLayout.requiresHorizontalScroll(contentWidth: .nan, availableWidth: 560))
+        XCTAssertFalse(TableColumnLayout.requiresHorizontalScroll(contentWidth: 600, availableWidth: 0))
+    }
+
+    @MainActor
+    func testSegmentedTableSectionWrapsProseWithinHostAndScrollsWideTablesOnNarrowHost() throws {
+        func findScrollView(in root: UIView) -> UIScrollView? {
+            if let scroll = root as? UIScrollView { return scroll }
+            for subview in root.subviews {
+                if let found = findScrollView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func mountAndMeasure(table: SegmentedTable, hostWidth: CGFloat) throws -> (boundsWidth: CGFloat, contentSize: CGSize, isScrollEnabled: Bool) {
+            let content = VStack(alignment: .leading, spacing: 0) {
+                SegmentedTableSection(
+                    table: table,
+                    appearance: .default,
+                    accentColor: Color.spitiAccent,
+                    roster: nil,
+                    workspaceRevisionTick: 0,
+                    allowsEditing: true,
+                    resolveLinkPresentation: { _ in nil },
+                    onOpenLink: { _ in },
+                    onOpenTag: { _ in },
+                    onUpdate: { _, _ in },
+                    onDelete: {},
+                    onFocusChange: { _ in }
+                )
+                Spacer(minLength: 0)
+            }
+            let host = UIHostingController(rootView: content)
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: hostWidth, height: 800))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true }
+
+            for _ in 0..<8 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            }
+
+            let scrollView = try XCTUnwrap(findScrollView(in: host.view), "Expected SegmentedTableSection to mount a UIScrollView")
+            return (scrollView.bounds.width, scrollView.contentSize, scrollView.isScrollEnabled)
+        }
+
+        let shortTable = SegmentedTable(
+            alignments: [.left, .left],
+            header: ["Rule", "Enforced by"],
+            rows: [["Short", "Compact"]]
+        )
+        let proseTable = SegmentedTable(
+            alignments: [.left, .left],
+            header: ["Rule", "Enforced by"],
+            rows: [[
+                "Guardrail",
+                "This long prose description must wrap across multiple lines inside the note prose column instead of forcing the table to scroll horizontally off the right edge of the viewport."
+            ]]
+        )
+
+        let shortMetrics = try mountAndMeasure(table: shortTable, hostWidth: 600)
+        let proseMetrics = try mountAndMeasure(table: proseTable, hostWidth: 600)
+
+        XCTAssertEqual(proseMetrics.boundsWidth, 560, accuracy: 2)
+        XCTAssertLessThanOrEqual(
+            proseMetrics.contentSize.width,
+            560 + TableColumnLayout.overflowTolerance,
+            "2-column prose table must fit within the 560pt column width inside a 600pt host"
+        )
+        XCTAssertGreaterThan(
+            proseMetrics.contentSize.height,
+            shortMetrics.contentSize.height + 12,
+            "Wrapped prose table must grow vertically taller than a single-line table"
+        )
+        XCTAssertFalse(proseMetrics.isScrollEnabled, "Wrapped table that fits viewport should disable horizontal scrolling")
+
+        let wideTable = SegmentedTable(
+            alignments: Array(repeating: .left, count: 8),
+            header: (1...8).map { "Column \($0)" },
+            rows: [(1...8).map { "Value \($0) detail" }]
+        )
+        let wideMetrics = try mountAndMeasure(table: wideTable, hostWidth: 350)
+
+        XCTAssertEqual(wideMetrics.boundsWidth, 310, accuracy: 2)
+        XCTAssertGreaterThan(
+            wideMetrics.contentSize.width,
+            310 + TableColumnLayout.overflowTolerance,
+            "Wide 8-column table in a 350pt host must exceed 310pt and trigger horizontal scrolling"
+        )
+        XCTAssertTrue(wideMetrics.isScrollEnabled, "Wide overflowing table should enable horizontal scrolling")
+    }
+
+    @MainActor
+    func testTextKitWrappedHeightCacheHitDoesNotMutateTextContainerOrInvalidateLayout() {
+        final class CountingLayoutManagerDelegate: NSObject, NSLayoutManagerDelegate {
+            var completedLayouts = 0
+            func layoutManager(
+                _ layoutManager: NSLayoutManager,
+                didCompleteLayoutFor textContainer: NSTextContainer?,
+                atEnd layoutFinishedFlag: Bool
+            ) {
+                completedLayouts += 1
+            }
+        }
+
+        let font = UIFont.preferredFont(forTextStyle: .subheadline)
+        let tv = UITextView(frame: CGRect(x: 0, y: 0, width: 220, height: 60))
+        tv.isScrollEnabled = false
+        tv.textContainerInset = .zero
+        tv.textContainer.lineFragmentPadding = 0
+        tv.font = font
+        let sample = "This wrapped paragraph measures height once and returns cached height without re-laying out."
+        tv.text = sample
+
+        let delegate = CountingLayoutManagerDelegate()
+        tv.layoutManager.delegate = delegate
+
+        var cache = TextKitWrappedHeightCache<UIFont>()
+        let minHeight = ceil(font.lineHeight)
+        let firstHeight = cache.height(for: tv, width: 220, text: sample, style: font, minHeight: minHeight)
+        XCTAssertGreaterThan(firstHeight, minHeight)
+
+        // Probe at a different width (e.g. 120pt) must restore the live textContainer width.
+        let liveWidthBeforeProbe = tv.textContainer.size.width
+        let narrowHeight = cache.height(for: tv, width: 120, text: sample, style: font, minHeight: minHeight)
+        XCTAssertGreaterThan(narrowHeight, firstHeight)
+        XCTAssertEqual(tv.textContainer.size.width, liveWidthBeforeProbe, accuracy: 0.01)
+
+        // Cache hit must not touch textContainer.size or trigger layout invalidation.
+        tv.textContainer.size = CGSize(width: 333, height: 999)
+        let layoutsBeforeHit = delegate.completedLayouts
+        let cachedHeight = cache.height(for: tv, width: 220, text: sample, style: font, minHeight: minHeight)
+        XCTAssertEqual(cachedHeight, firstHeight, accuracy: 0.01)
+        XCTAssertEqual(tv.textContainer.size.width, 333, accuracy: 0.01)
+        XCTAssertEqual(tv.textContainer.size.height, 999, accuracy: 0.01)
+        XCTAssertEqual(delegate.completedLayouts, layoutsBeforeHit)
+    }
+
+    @MainActor
+    func testRightAlignedTableHeaderPlaceholderSpansFrameWidth() throws {
+        func findTextView(in root: UIView) -> UITextView? {
+            if let tv = root as? UITextView { return tv }
+            for subview in root.subviews {
+                if let found = findTextView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        var text = ""
+        var focused = false
+        let cell = TableCellTextView(
+            text: Binding(get: { text }, set: { text = $0 }),
+            placeholder: "Header",
+            font: UIFont.preferredFont(forTextStyle: .subheadline),
+            textAlignment: .right,
+            isFocused: Binding(get: { focused }, set: { focused = $0 }),
+            onSubmit: {}
+        )
+        .frame(width: 240)
+
+        let host = UIHostingController(rootView: cell)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 240, height: 80))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        for _ in 0..<5 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+
+        let tv = try XCTUnwrap(findTextView(in: host.view))
+        tv.layoutIfNeeded()
+        let placeholderLabel = try XCTUnwrap(
+            tv.subviews.compactMap { $0 as? UILabel }.first(where: { $0.text == "Header" })
+        )
+        XCTAssertEqual(tv.bounds.width, 240, accuracy: 1)
+        XCTAssertEqual(placeholderLabel.textAlignment, .right)
+        XCTAssertEqual(placeholderLabel.frame.width, tv.bounds.width, accuracy: 0.5)
+        XCTAssertEqual(placeholderLabel.frame.maxX, tv.bounds.maxX, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testTableCellTextViewRejectsLiteralTabAndSanitizesPastedTabsAndNewlines() {
+        var text = ""
+        var focused = true
+        var tabCount = 0
+        var submitCount = 0
+
+        let cell = TableCellTextView(
+            text: Binding(get: { text }, set: { text = $0 }),
+            placeholder: "Header",
+            font: UIFont.preferredFont(forTextStyle: .subheadline),
+            textAlignment: .natural,
+            isFocused: Binding(get: { focused }, set: { focused = $0 }),
+            onSubmit: { submitCount += 1 },
+            onTab: { tabCount += 1 }
+        )
+        let coordinator = cell.makeCoordinator()
+        let tv = UITextView()
+        tv.delegate = coordinator
+        tv.text = ""
+
+        // Pressing Tab advances cell instead of inserting a literal tab.
+        let allowTab = coordinator.textView(tv, shouldChangeTextIn: NSRange(location: 0, length: 0), replacementText: "\t")
+        XCTAssertFalse(allowTab)
+        XCTAssertEqual(tabCount, 1)
+        XCTAssertEqual(submitCount, 0)
+        XCTAssertEqual(tv.text, "")
+        XCTAssertEqual(text, "")
+
+        // Pasting text containing tabs and newlines sanitizes them into spaces.
+        let allowPaste = coordinator.textView(tv, shouldChangeTextIn: NSRange(location: 0, length: 0), replacementText: "a\tb\nc")
+        XCTAssertFalse(allowPaste)
+        XCTAssertEqual(tv.text, "a b c")
+        XCTAssertEqual(text, "a b c")
+        XCTAssertEqual(tabCount, 1)
+
+        // Pressing Return still invokes onSubmit.
+        let allowReturn = coordinator.textView(tv, shouldChangeTextIn: NSRange(location: 5, length: 0), replacementText: "\n")
+        XCTAssertFalse(allowReturn)
+        XCTAssertEqual(submitCount, 1)
+        XCTAssertEqual(text, "a b c")
+    }
 }

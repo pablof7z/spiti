@@ -2380,20 +2380,8 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
     }
 }
 
-private final class NoteTitleInputView: UITextView {
+private final class NoteTitleInputView: DocumentUndoUITextView {
     var onMoveDown: (() -> Void)?
-    weak var documentUndoManager: UndoManager?
-
-    override var undoManager: UndoManager? { documentUndoManager ?? super.undoManager }
-
-    override func target(forAction action: Selector, withSender sender: Any?) -> Any? {
-        #if targetEnvironment(macCatalyst)
-        if action == #selector(UIResponder.showWritingTools(_:)), writingToolsBehavior == .none {
-            return nil
-        }
-        #endif
-        return super.target(forAction: action, withSender: sender)
-    }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if presses.count == 1,
@@ -2441,17 +2429,7 @@ private struct NoteTitleTextView: UIViewRepresentable {
         tv.textColor = .label
         tv.adjustsFontForContentSizeCategory = true
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        #if targetEnvironment(macCatalyst)
-        tv.autocorrectionType = .no
-        tv.autocapitalizationType = .none
-        tv.spellCheckingType = .no
-        tv.inlinePredictionType = .no
-        tv.smartQuotesType = .no
-        tv.smartDashesType = .no
-        tv.smartInsertDeleteType = .no
-        tv.writingToolsBehavior = .none
-        tv.mathExpressionCompletionType = .no
-        #endif
+        tv.configurePlainMacCatalystTyping()
         tv.accessibilityIdentifier = "segmented-note-title"
         tv.text = text
 
@@ -2501,19 +2479,13 @@ private struct NoteTitleTextView: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         let rawWidth = proposal.width ?? 680
         let width = rawWidth.isFinite ? max(1, rawWidth) : 680
-        let currentText = uiView.text ?? ""
-        if let cachedHeight = context.coordinator.cachedHeight(forWidth: width, text: currentText, font: font) {
-            return CGSize(width: width, height: cachedHeight)
-        }
-        if abs(uiView.textContainer.size.width - width) > 0.25
-            || uiView.textContainer.size.height != .greatestFiniteMagnitude {
-            uiView.textContainer.size = CGSize(width: width, height: .greatestFiniteMagnitude)
-        }
-        uiView.layoutManager.ensureLayout(for: uiView.textContainer)
-        let used = uiView.layoutManager.usedRect(for: uiView.textContainer)
-        let minHeight = ceil(font.lineHeight)
-        let height = max(minHeight, ceil(used.height))
-        context.coordinator.recordMeasuredHeight(height, forWidth: width, text: currentText, font: font)
+        let height = context.coordinator.heightCache.height(
+            for: uiView,
+            width: width,
+            text: uiView.text ?? "",
+            style: font,
+            minHeight: ceil(font.lineHeight)
+        )
         return CGSize(width: width, height: height)
     }
 
@@ -2521,28 +2493,7 @@ private struct NoteTitleTextView: UIViewRepresentable {
         var parent: NoteTitleTextView
         weak var placeholderLabel: UILabel?
         var isSyncing = false
-        private var lastMeasuredText: String?
-        private var lastMeasuredFont: UIFont?
-        private var cachedHeightByRoundedWidth: [Int: CGFloat] = [:]
-
-        func cachedHeight(forWidth width: CGFloat, text: String, font: UIFont) -> CGFloat? {
-            guard lastMeasuredText == text, lastMeasuredFont == font else {
-                return nil
-            }
-            return cachedHeightByRoundedWidth[Int((width * 2).rounded())]
-        }
-
-        func recordMeasuredHeight(_ height: CGFloat, forWidth width: CGFloat, text: String, font: UIFont) {
-            if lastMeasuredText != text || lastMeasuredFont != font {
-                lastMeasuredText = text
-                lastMeasuredFont = font
-                cachedHeightByRoundedWidth.removeAll(keepingCapacity: true)
-            }
-            if cachedHeightByRoundedWidth.count >= 8 {
-                cachedHeightByRoundedWidth.removeAll(keepingCapacity: true)
-            }
-            cachedHeightByRoundedWidth[Int((width * 2).rounded())] = height
-        }
+        var heightCache = TextKitWrappedHeightCache<UIFont>()
 
         init(_ parent: NoteTitleTextView) {
             self.parent = parent

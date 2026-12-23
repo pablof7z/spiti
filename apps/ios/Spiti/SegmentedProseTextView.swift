@@ -579,20 +579,6 @@ final class MarkdownInputTextView: UITextView {
     override var undoManager: UndoManager? { documentUndoManager ?? sourceUndoManager }
     var isComposing: Bool { settingMarkedText || markedTextRange != nil }
 
-    #if targetEnvironment(macCatalyst)
-    func disableSystemTextSubstitutions() {
-        autocorrectionType = .no
-        autocapitalizationType = .none
-        spellCheckingType = .no
-        inlinePredictionType = .no
-        smartQuotesType = .no
-        smartDashesType = .no
-        smartInsertDeleteType = .no
-        writingToolsBehavior = .none
-        mathExpressionCompletionType = .no
-    }
-    #endif
-
     func beginSuppressingNativeUndo() {
         guard documentUndoManager == nil, !isSuppressingNativeUndo else { return }
         isSuppressingNativeUndo = true
@@ -1007,9 +993,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tv.tintColor = accentUIColor
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         tv.smartQuotesType = .no
-        #if targetEnvironment(macCatalyst)
-        tv.disableSystemTextSubstitutions()
-        #endif
+        tv.configurePlainMacCatalystTyping()
         tv.documentUndoManager = documentUndoManager
         tv.onDeleteAtStart = { [weak coord = context.coordinator] in
             coord?.handleDeleteAtStart() ?? false
@@ -1374,7 +1358,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private func syncCodeInputTraits(insideCodeBlock: Bool) {
             #if targetEnvironment(macCatalyst)
             guard appliedCodeInputTraits == nil else { return }
-            textView?.disableSystemTextSubstitutions()
+            textView?.configurePlainMacCatalystTyping()
             appliedCodeInputTraits = insideCodeBlock
             #else
             guard let tv = textView, insideCodeBlock != appliedCodeInputTraits else { return }

@@ -452,8 +452,7 @@ private struct SegmentedChecklistRow: View {
                             activeField = nil
                         }
                     }
-                ),
-                documentUndoManager: nil
+                )
             )
             .padding(.top, 2)
 
@@ -841,14 +840,11 @@ struct SegmentedQuickPill: View {
 
 // MARK: - Backspace-Aware Checklist Title View
 
-private final class BackspaceAwareUITextView: UITextView {
+private final class BackspaceAwareUITextView: DocumentUndoUITextView {
     var onDeleteWhenEmpty: (() -> Void)?
     var onMoveUp: (() -> Void)?
     var onMoveDown: (() -> Void)?
-    weak var documentUndoManager: UndoManager?
     var pendingFocusOnMoveToWindow = false
-
-    override var undoManager: UndoManager? { documentUndoManager ?? super.undoManager }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -957,15 +953,7 @@ private struct ChecklistTitleTextView: UIViewRepresentable {
         tv.isSelectable = isEditable
         tv.isUserInteractionEnabled = isEditable
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        #if targetEnvironment(macCatalyst)
-        tv.autocorrectionType = .no
-        tv.autocapitalizationType = .none
-        tv.spellCheckingType = .no
-        tv.inlinePredictionType = .no
-        tv.smartQuotesType = .no
-        tv.smartDashesType = .no
-        tv.smartInsertDeleteType = .no
-        #endif
+        tv.configurePlainMacCatalystTyping()
         tv.onDeleteWhenEmpty = { [weak coord = context.coordinator] in
             coord?.parent.onBackspaceWhenEmpty()
         }
@@ -1045,18 +1033,13 @@ private struct ChecklistTitleTextView: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         let rawWidth = proposal.width ?? 300
         let width = rawWidth.isFinite ? max(1, rawWidth) : 300
-        let currentText = uiView.text ?? ""
-        if let cached = context.coordinator.cachedHeight(forWidth: width, text: currentText, appearance: appearance) {
-            return CGSize(width: width, height: cached)
-        }
-        if abs(uiView.textContainer.size.width - width) > 0.25
-            || uiView.textContainer.size.height != .greatestFiniteMagnitude {
-            uiView.textContainer.size = CGSize(width: width, height: .greatestFiniteMagnitude)
-        }
-        uiView.layoutManager.ensureLayout(for: uiView.textContainer)
-        let used = uiView.layoutManager.usedRect(for: uiView.textContainer)
-        let height = max(24, ceil(used.height))
-        context.coordinator.recordMeasuredHeight(height, forWidth: width, text: currentText, appearance: appearance)
+        let height = context.coordinator.heightCache.height(
+            for: uiView,
+            width: width,
+            text: uiView.text ?? "",
+            style: appearance,
+            minHeight: 24
+        )
         return CGSize(width: width, height: height)
     }
 
@@ -1094,9 +1077,7 @@ private struct ChecklistTitleTextView: UIViewRepresentable {
         var lastChecked: Bool = false
         var lastAppearance: AppearanceSettings
         var lastAllowsDocumentEditing: Bool
-        private var lastMeasuredText: String?
-        private var lastMeasuredAppearance: AppearanceSettings?
-        private var cachedHeightByRoundedWidth: [Int: CGFloat] = [:]
+        var heightCache = TextKitWrappedHeightCache<AppearanceSettings>()
         #if !targetEnvironment(macCatalyst)
         private weak var toolbarSuppressionSession: SegmentedEditorSession?
         private var toolbarSuppressionToken: UUID?
@@ -1135,20 +1116,6 @@ private struct ChecklistTitleTextView: UIViewRepresentable {
             self.lastChecked = parent.isChecked
             self.lastAppearance = parent.appearance
             self.lastAllowsDocumentEditing = parent.allowsDocumentEditing
-        }
-
-        func cachedHeight(forWidth width: CGFloat, text: String, appearance: AppearanceSettings) -> CGFloat? {
-            guard lastMeasuredText == text, lastMeasuredAppearance == appearance else { return nil }
-            return cachedHeightByRoundedWidth[Int(width.rounded())]
-        }
-
-        func recordMeasuredHeight(_ height: CGFloat, forWidth width: CGFloat, text: String, appearance: AppearanceSettings) {
-            if lastMeasuredText != text || lastMeasuredAppearance != appearance {
-                cachedHeightByRoundedWidth.removeAll(keepingCapacity: true)
-                lastMeasuredText = text
-                lastMeasuredAppearance = appearance
-            }
-            cachedHeightByRoundedWidth[Int(width.rounded())] = height
         }
 
         #if !targetEnvironment(macCatalyst)
@@ -1332,38 +1299,24 @@ private struct RowHorizontalPan: UIGestureRecognizerRepresentable {
     }
 }
 
-private final class DocumentUndoUITextField: UITextField {
-    weak var documentUndoManager: UndoManager?
-
-    override var undoManager: UndoManager? { documentUndoManager ?? super.undoManager }
-}
-
-/// Shared single-line `UITextField` wrapper for inline editor fields (quick-note draft, table cells).
-/// Pass `documentUndoManager: session.undoManager` for document-mutating fields, or `nil` for local drafts.
-struct EditorInlineTextField: UIViewRepresentable {
+/// Single-line `UITextField` wrapper for the checklist quick-note draft.
+private struct EditorInlineTextField: UIViewRepresentable {
     @Binding var text: String
     let placeholder: String
     var font: UIFont = UIFont.preferredFont(forTextStyle: .subheadline)
     var textColor: UIColor = .label
-    var textAlignment: NSTextAlignment = .natural
-    var returnKeyType: UIReturnKeyType = .default
     @Binding var isFocused: Bool
-    var documentUndoManager: UndoManager? = nil
-    var onSubmit: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
 
     func makeUIView(context: Context) -> UITextField {
-        let tf = DocumentUndoUITextField()
-        tf.documentUndoManager = documentUndoManager
+        let tf = UITextField()
         tf.delegate = context.coordinator
         tf.placeholder = placeholder
         tf.font = font
         tf.textColor = textColor
-        tf.textAlignment = textAlignment
-        tf.returnKeyType = returnKeyType
         tf.adjustsFontForContentSizeCategory = true
         tf.borderStyle = .none
         tf.backgroundColor = .clear
@@ -1384,13 +1337,8 @@ struct EditorInlineTextField: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITextField, context: Context) {
         context.coordinator.parent = self
-        if let docTF = uiView as? DocumentUndoUITextField {
-            docTF.documentUndoManager = documentUndoManager
-        }
         if uiView.font != font { uiView.font = font }
         if uiView.textColor != textColor { uiView.textColor = textColor }
-        if uiView.textAlignment != textAlignment { uiView.textAlignment = textAlignment }
-        if uiView.returnKeyType != returnKeyType { uiView.returnKeyType = returnKeyType }
         if !context.coordinator.isSyncing && uiView.text != text {
             uiView.text = text
         }
@@ -1433,14 +1381,6 @@ struct EditorInlineTextField: UIViewRepresentable {
             if parent.isFocused {
                 parent.isFocused = false
             }
-        }
-
-        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-            if let onSubmit = parent.onSubmit {
-                onSubmit()
-                return false
-            }
-            return true
         }
 
         @objc func textDidChange(_ textField: UITextField) {

@@ -63,6 +63,8 @@ struct MarkdownInlineTextView: View {
     var weight: UIFont.Weight = .regular
     var alignment: TextAlignment = .leading
     var isStrikethrough: Bool = false
+    var contentInsets: EdgeInsets = EdgeInsets()
+    var fillsContainerHeight: Bool = false
     let appearance: AppearanceSettings
     let accentColor: Color
     let roster: HouseholdRoster?
@@ -80,7 +82,14 @@ struct MarkdownInlineTextView: View {
     private static let linkScheme = "spiti-inline-link"
     private static let tagScheme = "spiti-inline-tag"
 
-    private var frameAlignment: Alignment {
+    private var resolvedFrameAlignment: Alignment {
+        if fillsContainerHeight {
+            switch alignment {
+            case .leading: return .topLeading
+            case .center: return .top
+            case .trailing: return .topTrailing
+            }
+        }
         switch alignment {
         case .leading: return .leading
         case .center: return .center
@@ -94,7 +103,12 @@ struct MarkdownInlineTextView: View {
         composedText
             .multilineTextAlignment(alignment)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: frameAlignment)
+            .padding(contentInsets)
+            .frame(
+                maxWidth: .infinity,
+                maxHeight: fillsContainerHeight ? .infinity : nil,
+                alignment: resolvedFrameAlignment
+            )
             .contentShape(Rectangle())
             .simultaneousGesture(
                 TapGesture(count: 1).onEnded {
