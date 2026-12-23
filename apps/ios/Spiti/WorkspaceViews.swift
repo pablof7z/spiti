@@ -4072,7 +4072,8 @@ struct WorkspaceDocumentScreen: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var pendingInsertToken = 0
     @State private var pendingInsertText: String?
-    @State private var lightboxItem: PhotoLightboxItem?
+    @State private var activeLightbox: LightboxContent?
+    @State private var pendingLightboxDismissAction: (() -> Void)?
     @State private var quickLookItem: QuickLookPreviewItem?
 
     @Environment(\.workspaceRunQuickAction) private var runQuickAction
@@ -4082,6 +4083,7 @@ struct WorkspaceDocumentScreen: View {
     @Environment(\.pluginNavigation) private var pluginNavigation
     @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
     #if targetEnvironment(macCatalyst)
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.workspaceOpenInNewWindow) private var openInNewWindow
     @Environment(\.workspaceOpenWebLink) private var openWebLink
     @Environment(\.workspaceOpenResolvedNote) private var openResolvedNote
@@ -5037,9 +5039,24 @@ struct WorkspaceDocumentScreen: View {
             .ignoresSafeArea()
         }
         #endif
-        .fullScreenCover(item: $lightboxItem) { item in
-            PhotoLightboxView(image: store.image(for: item.assetPath), title: item.alt)
+        #if !targetEnvironment(macCatalyst)
+        .fullScreenCover(
+            item: $activeLightbox,
+            onDismiss: {
+                let action = pendingLightboxDismissAction
+                pendingLightboxDismissAction = nil
+                action?()
+            }
+        ) { content in
+            LightboxContentView(
+                content: content,
+                onDismissWithAction: { action in
+                    pendingLightboxDismissAction = action
+                    activeLightbox = nil
+                }
+            )
         }
+        #endif
         .sheet(item: $quickLookItem) { item in
             QuickLookPreview(url: item.url)
                 .ignoresSafeArea()
@@ -5268,9 +5285,13 @@ struct WorkspaceDocumentScreen: View {
                     }
                 }
             },
-            onTapImage: { target, alt in
-                let resolved = store.resolveAssetPath(target, relativeTo: effectivePath) ?? target
-                lightboxItem = PhotoLightboxItem(assetPath: resolved, alt: alt)
+            onOpenLightbox: { content in
+                #if targetEnvironment(macCatalyst)
+                MacLightboxPresenter.shared.present(content)
+                MacSceneActivator.activateOrOpen(sceneID: "lightbox", openWindow: openWindow)
+                #else
+                activeLightbox = content
+                #endif
             },
             onTapAttachmentFile: { url in
                 quickLookItem = QuickLookPreviewItem(url: url)

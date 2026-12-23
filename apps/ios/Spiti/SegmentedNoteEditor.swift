@@ -60,7 +60,7 @@ struct SegmentedNoteEditor: View {
     var collapseWindow: FolderCollapseWindow = .default
     var onChangeFolderSort: ((SortSpec) -> Void)? = nil
     var onChangeCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
-    let onTapImage: (String, String) -> Void
+    let onOpenLightbox: (LightboxContent) -> Void
     let onTapAttachmentFile: (URL) -> Void
     let onAttach: (EditorAttachmentAction) -> Void
     var canTakePhoto: Bool = false
@@ -102,6 +102,7 @@ struct SegmentedNoteEditor: View {
     @State private var imageDropInsertionIndex: Int?
     @State private var pluginBlockBoxRegistry = PluginBlockBoxRegistry()
     @State private var blockHeights: [UUID: CGFloat] = [:]
+    @State private var tileWidths: [UUID: CGFloat] = [:]
     @State private var audioCoordinator = AudioPlaybackCoordinator()
     @State private var observedPluginDecorationsRevision: Int = 0
     @State private var observedPluginFenceLanguages: Set<String>? = nil
@@ -347,14 +348,77 @@ struct SegmentedNoteEditor: View {
         )
     }
 
+    private enum AtomicBlockOpenAction {
+        case lightbox(LightboxContent)
+        case quickLook(URL)
+    }
+
+    private func atomicBlockOpenAction(for blockID: UUID) -> AtomicBlockOpenAction? {
+        guard let block = session.parsed.blocks.first(where: { $0.id == blockID }) else { return nil }
+        switch block {
+        case .attachment(_, _, let target):
+            let resolved = store.resolveAssetPath(target, relativeTo: path) ?? target
+            let kind = WorkspacePath.attachmentKind(for: resolved)
+            if kind == .image {
+                guard let gallery = session.imageGallerySession(
+                    startingAt: blockID,
+                    resolveAssetPath: { store.resolveAssetPath($0, relativeTo: path) }
+                ) else {
+                    return nil
+                }
+                return .lightbox(.photos(gallery, store: store))
+            }
+            if let localURL = store.localAssetURL(for: resolved) {
+                return .quickLook(localURL)
+            }
+            return nil
+        case .mermaid(_, let rawCode, _):
+            guard MermaidFlowchartParser.parse(rawCode) != nil else { return nil }
+            return .lightbox(.mermaid(
+                code: rawCode,
+                allowsEditing: allowsEditing,
+                onRequestEdit: allowsEditing ? { [weak session] in
+                    session?.editingMermaidBlockID = blockID
+                } : nil
+            ))
+        default:
+            return nil
+        }
+    }
+
+    @discardableResult
+    private func openAtomicBlock(_ blockID: UUID) -> Bool {
+        guard let action = atomicBlockOpenAction(for: blockID) else { return false }
+        switch action {
+        case .lightbox(let content):
+            onOpenLightbox(content)
+        case .quickLook(let url):
+            onTapAttachmentFile(url)
+        }
+        return true
+    }
+
     @ViewBuilder
     private func mermaidBlockView(blockID: UUID, rawCode: String, blockIndex: Int) -> some View {
         SegmentedMermaidSection(
             rawCode: rawCode,
             appearance: appearance,
             allowsEditing: allowsEditing,
+            isEditingSheetPresented: Binding(
+                get: { session.editingMermaidBlockID == blockID },
+                set: { presented in
+                    if presented {
+                        session.editingMermaidBlockID = blockID
+                    } else if session.editingMermaidBlockID == blockID {
+                        session.editingMermaidBlockID = nil
+                    }
+                }
+            ),
             onUpdateRawCode: { updatedRaw in
                 session.updateMermaidBlock(blockID: blockID, rawCode: updatedRaw)
+            },
+            onExpand: {
+                _ = openAtomicBlock(blockID)
             },
             onDelete: {
                 session.deleteAtomicBlock(blockID: blockID)
@@ -374,13 +438,159 @@ struct SegmentedNoteEditor: View {
             delegate: EditorImageBlockDropDelegate(
                 allowsEditing: allowsEditing,
                 blockIndex: blockIndex,
-                blockHeight: blockHeights[blockID] ?? 160,
+                extent: blockHeights[blockID] ?? 160,
                 insertionIndex: $imageDropInsertionIndex,
                 onDropAttachments: { result, targetIndex in
                     session.insertAttachments(result, at: .atBlockIndex(targetIndex))
                 }
             )
         )
+    }
+
+    @ViewBuilder
+    private func imageGalleryView(galleryID: UUID, entries: [ImageGalleryEntry]) -> some View {
+        let columnCount = max(1, min(session.galleryColumnCount, entries.count))
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: columnCount)
+        let lastBlockID = entries.last?.blockID
+        LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(entries) { entry in
+                imageGalleryTile(entry: entry, isLastInGallery: entry.blockID == lastBlockID)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 4)
+        .id(galleryID)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("inline-image-gallery")
+    }
+
+    @ViewBuilder
+    private func imageGalleryTile(entry: ImageGalleryEntry, isLastInGallery: Bool) -> some View {
+        let isSelected = session.selectedBlockID == entry.blockID
+        let isCursorPlaced = session.isAnyBlockFocused || activeField != nil
+        let resolvedAssetPath = store.resolveAssetPath(entry.target, relativeTo: path)
+        let assetMeta = resolvedAssetPath.flatMap { store.assetMeta(for: $0) }
+        let localURL = resolvedAssetPath.flatMap { store.localAssetURL(for: $0) }
+        let uiImage = imageProvider(entry.target)
+        let displayFilename: String = {
+            if let name = (resolvedAssetPath ?? entry.target).split(separator: "/").last, !name.isEmpty {
+                return String(name)
+            }
+            return entry.label.isEmpty ? "Photo" : entry.label
+        }()
+        let handleTap = {
+            if allowsEditing && isCursorPlaced && !isSelected {
+                session.selectAtomicBlock(entry.blockID)
+                onFocusChange(true)
+            } else {
+                _ = openAtomicBlock(entry.blockID)
+            }
+        }
+
+        Group {
+            if localURL == nil && assetMeta != nil {
+                VStack(spacing: 6) {
+                    ProgressView()
+                    Text(displayFilename)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Text("Downloading…")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(10)
+            } else if let uiImage {
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(4)
+            } else {
+                VStack(spacing: 6) {
+                    Image(systemName: "photo")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                    Text(entry.label.isEmpty ? "Photo unavailable" : entry.label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                }
+                .padding(10)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 200)
+        .background(
+            Color(uiColor: .secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(
+                    isSelected ? Color.primary.opacity(0.7) : Color.primary.opacity(0.08),
+                    lineWidth: isSelected ? 2.5 : 1
+                )
+                .allowsHitTesting(false)
+        }
+        .overlay(alignment: .leading) {
+            if imageDropInsertionIndex == entry.blockIndex {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(accent)
+                    .frame(width: 3)
+                    .padding(.vertical, 6)
+                    .offset(x: -5.5)
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if isLastInGallery && imageDropInsertionIndex == entry.blockIndex + 1 {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(accent)
+                    .frame(width: 3)
+                    .padding(.vertical, 6)
+                    .offset(x: 5.5)
+                    .allowsHitTesting(false)
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onTapGesture(perform: handleTap)
+        .contextMenu {
+            Button {
+                _ = openAtomicBlock(entry.blockID)
+            } label: {
+                Label("View Full Size", systemImage: "arrow.up.left.and.arrow.down.right")
+            }
+            if allowsEditing {
+                Button(role: .destructive) {
+                    session.deleteAtomicBlock(blockID: entry.blockID)
+                } label: {
+                    Label("Delete Attachment", systemImage: "trash")
+                }
+            }
+        }
+        .id(entry.blockID)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tileWidths[entry.blockID] = $0 }
+        .onDrop(
+            of: WorkspaceMedia.acceptedDropTypes,
+            delegate: EditorImageBlockDropDelegate(
+                allowsEditing: allowsEditing,
+                blockIndex: entry.blockIndex,
+                extent: tileWidths[entry.blockID] ?? 180,
+                axis: .horizontal,
+                insertionIndex: $imageDropInsertionIndex,
+                onDropAttachments: { result, targetIndex in
+                    session.insertAttachments(result, at: .atBlockIndex(targetIndex))
+                }
+            )
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(entry.label.isEmpty ? "Photo" : entry.label)
+        .accessibilityValue(isSelected ? "Selected" : "")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { handleTap() }
+        .accessibilityIdentifier("inline-gallery-tile")
     }
 
     private func acknowledgeAgentSelection() {
@@ -493,6 +703,18 @@ struct SegmentedNoteEditor: View {
                 }
                 return 0
             }()
+            let availableContentWidth = min(
+                max(0, geo.size.width - (showsMarginRail ? railWidth + EditorMarginLayout.defaultRailSpacing : 0)),
+                EditorMarginLayout.defaultContentMaxWidth
+            )
+            let galleryColumnCount = availableContentWidth < 560 ? 2 : 3
+            let displayLayout = session.displayLayout
+            let lastGalleryEndIndex: Int? = {
+                if case .imageGallery(_, let entries) = displayLayout.items.last {
+                    return entries.last.map { $0.blockIndex + 1 }
+                }
+                return nil
+            }()
             ScrollViewReader { proxy in
                 ScrollView {
                     HStack(alignment: .top, spacing: showsMarginRail ? EditorMarginLayout.defaultRailSpacing : 0) {
@@ -595,8 +817,26 @@ struct SegmentedNoteEditor: View {
                             .padding(.bottom, 4)
                         }
 
-                        // Alternating Rich Prose, Native Checklist, and Image Blocks
-                        ForEach(Array(session.parsed.blocks.enumerated()), id: \.element.id) { blockIndex, block in
+                        // Alternating Rich Prose, Native Checklist, Image, and Gallery Blocks
+                        ForEach(displayLayout.items) { displayItem in
+                            switch displayItem {
+                            case .imageGallery(let galleryID, let entries):
+                                let firstIndex = entries[0].blockIndex
+                                if allowsEditing, session.isGapBoundary(at: firstIndex) {
+                                    let anchor = GapAnchor.before(blockID: entries[0].blockID)
+                                    EditorGapSlotView(
+                                        isActive: session.gapCursorAnchor == anchor,
+                                        accessibilityID: "editor-gap-slot-\(firstIndex)",
+                                        onTap: {
+                                            activeField = nil
+                                            session.selectGapCursor(anchor)
+                                            onFocusChange(true)
+                                        }
+                                    )
+                                }
+                                imageGalleryView(galleryID: galleryID, entries: entries)
+
+                            case .block(let blockIndex, let block):
                             if imageDropInsertionIndex == blockIndex {
                                 imageDropIndicator
                             }
@@ -946,7 +1186,7 @@ struct SegmentedNoteEditor: View {
                                     delegate: EditorImageBlockDropDelegate(
                                         allowsEditing: allowsEditing,
                                         blockIndex: blockIndex,
-                                        blockHeight: blockHeights[blockID] ?? 60,
+                                        extent: blockHeights[blockID] ?? 60,
                                         insertionIndex: $imageDropInsertionIndex,
                                         onDropAttachments: { result, targetIndex in
                                             session.insertAttachments(result, at: .atBlockIndex(targetIndex))
@@ -990,7 +1230,7 @@ struct SegmentedNoteEditor: View {
                                     delegate: EditorImageBlockDropDelegate(
                                         allowsEditing: allowsEditing,
                                         blockIndex: blockIndex,
-                                        blockHeight: blockHeights[blockID] ?? 120,
+                                        extent: blockHeights[blockID] ?? 120,
                                         insertionIndex: $imageDropInsertionIndex,
                                         onDropAttachments: { result, targetIndex in
                                             session.insertAttachments(result, at: .atBlockIndex(targetIndex))
@@ -1030,7 +1270,7 @@ struct SegmentedNoteEditor: View {
                                     delegate: EditorImageBlockDropDelegate(
                                         allowsEditing: allowsEditing,
                                         blockIndex: blockIndex,
-                                        blockHeight: blockHeights[blockID] ?? 120,
+                                        extent: blockHeights[blockID] ?? 120,
                                         insertionIndex: $imageDropInsertionIndex,
                                         onDropAttachments: { result, targetIndex in
                                             session.insertAttachments(result, at: .atBlockIndex(targetIndex))
@@ -1096,7 +1336,7 @@ struct SegmentedNoteEditor: View {
                                     delegate: EditorImageBlockDropDelegate(
                                         allowsEditing: allowsEditing,
                                         blockIndex: blockIndex,
-                                        blockHeight: blockHeights[blockID] ?? 120,
+                                        extent: blockHeights[blockID] ?? 120,
                                         insertionIndex: $imageDropInsertionIndex,
                                         onDropAttachments: { result, targetIndex in
                                             session.insertAttachments(result, at: .atBlockIndex(targetIndex))
@@ -1144,7 +1384,7 @@ struct SegmentedNoteEditor: View {
                                     delegate: EditorImageBlockDropDelegate(
                                         allowsEditing: allowsEditing,
                                         blockIndex: blockIndex,
-                                        blockHeight: blockHeights[blockID] ?? 180,
+                                        extent: blockHeights[blockID] ?? 180,
                                         insertionIndex: $imageDropInsertionIndex,
                                         onDropAttachments: { result, targetIndex in
                                             session.insertAttachments(result, at: .atBlockIndex(targetIndex))
@@ -1187,7 +1427,7 @@ struct SegmentedNoteEditor: View {
                                     delegate: EditorImageBlockDropDelegate(
                                         allowsEditing: allowsEditing,
                                         blockIndex: blockIndex,
-                                        blockHeight: blockHeights[blockID] ?? 180,
+                                        extent: blockHeights[blockID] ?? 180,
                                         insertionIndex: $imageDropInsertionIndex,
                                         onDropAttachments: { result, targetIndex in
                                             session.insertAttachments(result, at: .atBlockIndex(targetIndex))
@@ -1255,7 +1495,7 @@ struct SegmentedNoteEditor: View {
                                     delegate: EditorImageBlockDropDelegate(
                                         allowsEditing: allowsEditing,
                                         blockIndex: blockIndex,
-                                        blockHeight: blockHeights[blockID] ?? 60,
+                                        extent: blockHeights[blockID] ?? 60,
                                         insertionIndex: $imageDropInsertionIndex,
                                         onDropAttachments: { result, targetIndex in
                                             session.insertAttachments(result, at: .atBlockIndex(targetIndex))
@@ -1291,47 +1531,50 @@ struct SegmentedNoteEditor: View {
                                         .padding(.horizontal, 20)
                                         .padding(.vertical, 4)
                                     } else if kind == .image, let uiImage = imageProvider(target) {
-                                        Button {
+                                        let handleTap = {
                                             if allowsEditing && isCursorPlaced && !isSelected {
                                                 session.selectAtomicBlock(blockID)
                                                 onFocusChange(true)
                                             } else {
-                                                onTapImage(target, label)
+                                                _ = openAtomicBlock(blockID)
                                             }
-                                        } label: {
-                                            Image(uiImage: uiImage)
-                                                .resizable()
-                                                .scaledToFit()
-                                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                                .overlay {
-                                                    if isSelected {
-                                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                            .stroke(Color.primary.opacity(0.7), lineWidth: 2.5)
-                                                            .allowsHitTesting(false)
+                                        }
+                                        Image(uiImage: uiImage)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                            .overlay {
+                                                if isSelected {
+                                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                        .stroke(Color.primary.opacity(0.7), lineWidth: 2.5)
+                                                        .allowsHitTesting(false)
+                                                }
+                                            }
+                                            .frame(maxHeight: 360)
+                                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                            .onTapGesture(perform: handleTap)
+                                            .contextMenu {
+                                                Button {
+                                                    _ = openAtomicBlock(blockID)
+                                                } label: {
+                                                    Label("View Full Size", systemImage: "arrow.up.left.and.arrow.down.right")
+                                                }
+                                                if allowsEditing {
+                                                    Button(role: .destructive) {
+                                                        session.deleteAtomicBlock(blockID: blockID)
+                                                    } label: {
+                                                        Label("Delete Attachment", systemImage: "trash")
                                                     }
                                                 }
-                                                .frame(maxHeight: 360)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .contextMenu {
-                                            Button {
-                                                onTapImage(target, label)
-                                            } label: {
-                                                Label("View Full Size", systemImage: "arrow.up.left.and.arrow.down.right")
                                             }
-                                            if allowsEditing {
-                                                Button(role: .destructive) {
-                                                    session.deleteAtomicBlock(blockID: blockID)
-                                                } label: {
-                                                    Label("Delete Attachment", systemImage: "trash")
-                                                }
-                                            }
-                                        }
-                                        .accessibilityLabel(label.isEmpty ? "Photo" : label)
-                                        .accessibilityValue(isSelected ? "Selected" : "")
-                                        .accessibilityIdentifier("inline-photo-card")
-                                        .padding(.horizontal, 20)
-                                        .padding(.vertical, 4)
+                                            .accessibilityElement(children: .ignore)
+                                            .accessibilityLabel(label.isEmpty ? "Photo" : label)
+                                            .accessibilityValue(isSelected ? "Selected" : "")
+                                            .accessibilityAddTraits(.isButton)
+                                            .accessibilityAction { handleTap() }
+                                            .accessibilityIdentifier("inline-photo-card")
+                                            .padding(.horizontal, 20)
+                                            .padding(.vertical, 4)
                                     } else if kind == .audio, let localURL {
                                         InlineAudioAttachmentView(
                                             url: localURL,
@@ -1446,7 +1689,7 @@ struct SegmentedNoteEditor: View {
                                     delegate: EditorImageBlockDropDelegate(
                                         allowsEditing: allowsEditing,
                                         blockIndex: blockIndex,
-                                        blockHeight: blockHeights[blockID] ?? 120,
+                                        extent: blockHeights[blockID] ?? 120,
                                         insertionIndex: $imageDropInsertionIndex,
                                         onDropAttachments: { result, targetIndex in
                                             session.insertAttachments(result, at: .atBlockIndex(targetIndex))
@@ -1454,9 +1697,11 @@ struct SegmentedNoteEditor: View {
                                     )
                                 )
                             }
+                            }
                         }
 
-                        if imageDropInsertionIndex == session.parsed.blocks.count {
+                        if imageDropInsertionIndex == session.parsed.blocks.count,
+                           lastGalleryEndIndex != session.parsed.blocks.count {
                             imageDropIndicator
                         }
 
@@ -1536,23 +1781,34 @@ struct SegmentedNoteEditor: View {
                 .background(
                     EditorCommandResponderView(
                         isActive: allowsEditing && isActiveWorkspacePane && !session.pluginClaimedFocus,
+                        shouldMaintainFirstResponder: allowsEditing && isActiveWorkspacePane && session.selectionRequiresCommandResponder,
+                        canOpenSelectedAtomicBlock: session.selectedBlockID.flatMap { atomicBlockOpenAction(for: $0) } != nil,
                         focusToken: session.responderFocusToken,
                         needsSoftwareKeyboard: session.responderNeedsSoftwareKeyboard,
                         sessionUndoManager: session.undoManager,
                         onInsertText: { session.handleResponderInsertText($0) },
                         onDeleteBackward: { session.handleResponderDeleteBackward() },
                         onDeleteForward: { session.handleResponderDeleteForward() },
-                        onMoveUp: { extending in session.handleResponderMove(direction: .up, axis: .vertical, extendingSelection: extending) },
-                        onMoveDown: { extending in session.handleResponderMove(direction: .down, axis: .vertical, extendingSelection: extending) },
-                        onMoveLeft: { session.handleResponderMove(direction: .up, axis: .horizontal, extendingSelection: false) },
-                        onMoveRight: { session.handleResponderMove(direction: .down, axis: .horizontal, extendingSelection: false) },
+                        onMoveUp: { extending in session.handleResponderMove(direction: .up, extendingSelection: extending) },
+                        onMoveDown: { extending in session.handleResponderMove(direction: .down, extendingSelection: extending) },
+                        onMoveLeft: { session.handleResponderMove(direction: .left, extendingSelection: false) },
+                        onMoveRight: { session.handleResponderMove(direction: .right, extendingSelection: false) },
                         onReturn: { session.handleResponderReturn() },
+                        onOpenAtomicBlock: {
+                            if let blockID = session.selectedBlockID {
+                                return openAtomicBlock(blockID)
+                            }
+                            return false
+                        },
                         onSelectAll: { session.handleResponderSelectAll() },
                         onEscape: { session.handleResponderEscape() }
                     )
                     .frame(width: 1, height: 1)
                     .allowsHitTesting(false)
                 )
+                .onChange(of: galleryColumnCount, initial: true) { _, columns in
+                    session.setGalleryColumnCount(columns)
+                }
                 .background(Color(uiColor: .systemBackground))
                 .task(id: deletionSource.map { "\(store.cacheNamespace)|\($0)|\(store.revisionTick)" }) {
                     guard let deletionSource else { return }
@@ -1730,6 +1986,9 @@ struct SegmentedNoteEditor: View {
         .onChange(of: isActiveWorkspacePane) { _, active in
             if active {
                 activeEditorTarget?.register(session: session)
+                if session.selectionRequiresCommandResponder {
+                    session.responderFocusToken &+= 1
+                }
             } else {
                 activeEditorTarget?.unregister(session: session)
                 if case .pluginBlockFocus = session.selection {
@@ -1740,6 +1999,7 @@ struct SegmentedNoteEditor: View {
         }
         .onChange(of: path) { _, _ in
             pluginBlockBoxRegistry.prune(keeping: [])
+            tileWidths.removeAll()
         }
         .onChange(of: session.toolbarState) { _, _ in
             if isActiveWorkspacePane {
@@ -2564,13 +2824,15 @@ private struct EditorImageSlotDropDelegate: DropDelegate {
 private struct EditorImageBlockDropDelegate: DropDelegate {
     let allowsEditing: Bool
     let blockIndex: Int
-    let blockHeight: CGFloat
+    let extent: CGFloat
+    var axis: Axis = .vertical
     @Binding var insertionIndex: Int?
     let onDropAttachments: (WorkspaceMedia.AttachmentExtractionResult, Int) -> Void
 
     private func resolvedTargetIndex(for info: DropInfo) -> Int {
-        let midpoint = max(1, blockHeight) * 0.5
-        return info.location.y < midpoint ? blockIndex : blockIndex + 1
+        let midpoint = max(1, extent) * 0.5
+        let coordinate = axis == .horizontal ? info.location.x : info.location.y
+        return coordinate < midpoint ? blockIndex : blockIndex + 1
     }
 
     func validateDrop(info: DropInfo) -> Bool {
@@ -2767,6 +3029,8 @@ private struct PluginBlockShell: View, Equatable {
 /// atomic block selection, link-list multi-row selection, and document-level Undo/Redo.
 private struct EditorCommandResponderView: UIViewRepresentable {
     let isActive: Bool
+    let shouldMaintainFirstResponder: Bool
+    let canOpenSelectedAtomicBlock: Bool
     let focusToken: Int
     let needsSoftwareKeyboard: Bool
     let sessionUndoManager: UndoManager
@@ -2778,6 +3042,7 @@ private struct EditorCommandResponderView: UIViewRepresentable {
     let onMoveLeft: () -> Bool
     let onMoveRight: () -> Bool
     let onReturn: () -> Bool
+    let onOpenAtomicBlock: () -> Bool
     let onSelectAll: () -> Bool
     let onEscape: () -> Void
 
@@ -2825,6 +3090,8 @@ private struct EditorCommandResponderView: UIViewRepresentable {
 
     private func sync(_ view: EditorCommandResponderUIView) {
         view.isActive = isActive
+        view.shouldMaintainFirstResponder = shouldMaintainFirstResponder
+        view.canOpenSelectedAtomicBlock = canOpenSelectedAtomicBlock
         view.needsSoftwareKeyboard = needsSoftwareKeyboard
         view.sessionUndoManager = sessionUndoManager
         view.onInsertText = onInsertText
@@ -2835,6 +3102,7 @@ private struct EditorCommandResponderView: UIViewRepresentable {
         view.onMoveLeft = onMoveLeft
         view.onMoveRight = onMoveRight
         view.onReturn = onReturn
+        view.onOpenAtomicBlock = onOpenAtomicBlock
         view.onSelectAll = onSelectAll
         view.onEscape = onEscape
     }
@@ -2842,6 +3110,8 @@ private struct EditorCommandResponderView: UIViewRepresentable {
 
 private final class EditorCommandResponderUIView: UIView, UIKeyInput {
     var isActive: Bool = true
+    var shouldMaintainFirstResponder: Bool = false
+    var canOpenSelectedAtomicBlock: Bool = false
     var needsSoftwareKeyboard: Bool = false
     private let emptyInputView = UIView(frame: .zero)
     weak var sessionUndoManager: UndoManager?
@@ -2853,6 +3123,7 @@ private final class EditorCommandResponderUIView: UIView, UIKeyInput {
     var onMoveLeft: (() -> Bool)?
     var onMoveRight: (() -> Bool)?
     var onReturn: (() -> Bool)?
+    var onOpenAtomicBlock: (() -> Bool)?
     var onSelectAll: (() -> Bool)?
     var onEscape: (() -> Void)?
 
@@ -2885,46 +3156,49 @@ private final class EditorCommandResponderUIView: UIView, UIKeyInput {
 
     override var keyCommands: [UIKeyCommand]? {
         guard isActive else { return super.keyCommands }
+        var commands: [UIKeyCommand] = []
         let selectAllCmd = UIKeyCommand(input: "a", modifierFlags: .command, action: #selector(handleSelectAll))
         selectAllCmd.wantsPriorityOverSystemBehavior = true
         let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscape))
         esc.wantsPriorityOverSystemBehavior = true
-        return [selectAllCmd, esc] + (super.keyCommands ?? [])
+        commands.append(contentsOf: [selectAllCmd, esc])
+
+        if shouldMaintainFirstResponder {
+            let navCommands: [(String, UIKeyModifierFlags, Selector)] = [
+                (UIKeyCommand.inputUpArrow, [], #selector(handleMoveUp)),
+                (UIKeyCommand.inputDownArrow, [], #selector(handleMoveDown)),
+                (UIKeyCommand.inputLeftArrow, [], #selector(handleMoveLeft)),
+                (UIKeyCommand.inputRightArrow, [], #selector(handleMoveRight)),
+                (UIKeyCommand.inputUpArrow, .shift, #selector(handleShiftMoveUp)),
+                (UIKeyCommand.inputDownArrow, .shift, #selector(handleShiftMoveDown)),
+                ("\r", [], #selector(handleReturn)),
+                (UIKeyCommand.inputDelete, [], #selector(handleDeleteBackward)),
+                ("\u{7f}", [], #selector(handleDeleteForward))
+            ]
+            for (input, modifiers, action) in navCommands {
+                let cmd = UIKeyCommand(input: input, modifierFlags: modifiers, action: action)
+                cmd.wantsPriorityOverSystemBehavior = true
+                commands.append(cmd)
+            }
+            if canOpenSelectedAtomicBlock {
+                let space = UIKeyCommand(input: " ", modifierFlags: [], action: #selector(handleOpenAtomicBlock))
+                space.wantsPriorityOverSystemBehavior = true
+                commands.append(space)
+            }
+        }
+        return commands + (super.keyCommands ?? [])
     }
 
     @objc private func handleSelectAll() { _ = onSelectAll?() }
     @objc private func handleEscape() { onEscape?() }
-
-    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if isActive,
-           presses.count == 1,
-           let key = presses.first?.key {
-            let nonShiftModifiers = key.modifierFlags.intersection([.command, .control, .alternate])
-            let isShift = key.modifierFlags.contains(.shift)
-            if nonShiftModifiers.isEmpty {
-                switch key.keyCode {
-                case .keyboardDeleteOrBackspace where !isShift:
-                    if onDeleteBackward?() == true { return }
-                case .keyboardDeleteForward where !isShift:
-                    if onDeleteForward?() == true { return }
-                case .keyboardUpArrow:
-                    if onMoveUp?(isShift) == true { return }
-                case .keyboardLeftArrow where !isShift:
-                    if onMoveLeft?() == true { return }
-                case .keyboardDownArrow:
-                    if onMoveDown?(isShift) == true { return }
-                case .keyboardRightArrow where !isShift:
-                    if onMoveRight?() == true { return }
-                case .keyboardReturnOrEnter where !isShift:
-                    if onReturn?() == true { return }
-                case .keyboardEscape where !isShift:
-                    onEscape?()
-                    return
-                default:
-                    break
-                }
-            }
-        }
-        super.pressesBegan(presses, with: event)
-    }
+    @objc private func handleMoveUp() { _ = onMoveUp?(false) }
+    @objc private func handleMoveDown() { _ = onMoveDown?(false) }
+    @objc private func handleMoveLeft() { _ = onMoveLeft?() }
+    @objc private func handleMoveRight() { _ = onMoveRight?() }
+    @objc private func handleShiftMoveUp() { _ = onMoveUp?(true) }
+    @objc private func handleShiftMoveDown() { _ = onMoveDown?(true) }
+    @objc private func handleReturn() { _ = onReturn?() }
+    @objc private func handleDeleteBackward() { _ = onDeleteBackward?() }
+    @objc private func handleDeleteForward() { _ = onDeleteForward?() }
+    @objc private func handleOpenAtomicBlock() { _ = onOpenAtomicBlock?() }
 }

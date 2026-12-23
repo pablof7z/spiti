@@ -838,19 +838,7 @@ struct AdvancedSettingsView: View {
 
     private func openPerformanceDashboardWindow() {
         #if targetEnvironment(macCatalyst)
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-            if windowScene.session.userInfo?["com.apple.SwiftUI.sceneID"] as? String == "performance-dashboard" {
-                UIApplication.shared.requestSceneSessionActivation(
-                    windowScene.session,
-                    userActivity: nil,
-                    options: nil,
-                    errorHandler: nil
-                )
-                return
-            }
-        }
-        openWindow(id: "performance-dashboard")
+        MacSceneActivator.activateOrOpen(sceneID: "performance-dashboard", openWindow: openWindow)
         #endif
     }
 

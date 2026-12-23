@@ -238,6 +238,8 @@ final class SegmentedEditorSession {
 
     var linkListDisplayOptions = LinkListDisplayOptions()
     var expandedLinkListBlockIDs: Set<UUID> = []
+    var galleryColumnCount: Int = 3
+    var editingMermaidBlockID: UUID? = nil
 
     var linkListFocusRequest: LinkListFocusRequest? = nil
     @ObservationIgnored private var linkListFocusCounter: Int = 0
@@ -293,6 +295,52 @@ final class SegmentedEditorSession {
     var responderNeedsSoftwareKeyboard: Bool {
         if case .gapCursor = selection { return true }
         return false
+    }
+
+    var selectionRequiresCommandResponder: Bool {
+        guard !pluginClaimedFocus else { return false }
+        switch selection {
+        case .atomicBlock, .gapCursor, .linkListRows:
+            return true
+        default:
+            return false
+        }
+    }
+
+    func setGalleryColumnCount(_ count: Int) {
+        let clamped = max(1, count)
+        if galleryColumnCount != clamped {
+            galleryColumnCount = clamped
+        }
+    }
+
+    var displayLayout: EditorDisplayLayout {
+        EditorDisplayProjection.project(
+            blocks: parsed.blocks,
+            columnCount: galleryColumnCount,
+            resolveAssetPath: { target in
+                self.store?.resolveAssetPath(target, relativeTo: self.path)
+            }
+        )
+    }
+
+    func imageGallerySession(
+        startingAt blockID: UUID,
+        resolveAssetPath: (String) -> String?
+    ) -> PhotoLightboxSession? {
+        var items: [PhotoLightboxItem] = []
+        var initialIndex: Int?
+        for block in parsed.blocks {
+            guard case .attachment(let id, let label, let target) = block else { continue }
+            let resolved = resolveAssetPath(target) ?? target
+            guard WorkspacePath.attachmentKind(for: resolved) == .image else { continue }
+            if id == blockID {
+                initialIndex = items.count
+            }
+            items.append(PhotoLightboxItem(assetPath: resolved, alt: label))
+        }
+        guard !items.isEmpty, let initialIndex else { return nil }
+        return PhotoLightboxSession(items: items, initialIndex: initialIndex)
     }
 
     func selectedLinkListRowIDs(for blockID: UUID) -> Set<UUID> {
@@ -351,6 +399,7 @@ final class SegmentedEditorSession {
         SegmentedEditorNavigation.isGapBoundary(
             at: index,
             in: parsed.blocks,
+            gridGroups: displayLayout.gridGroups,
             displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) }
         )
     }
@@ -389,9 +438,13 @@ final class SegmentedEditorSession {
             pluginBlockFocusRequest = nil
         }
         switch next {
-        case .table(let id), .linkListEdit(let id), .atomicBlock(let id):
+        case .table(let id), .linkListEdit(let id):
             lastInsertionAnchor = .afterBlock(id)
             onRequestActiveField?(nil)
+        case .atomicBlock(let id):
+            lastInsertionAnchor = .afterBlock(id)
+            onRequestActiveField?(nil)
+            responderFocusToken &+= 1
         case .pluginBlockFocus(let id):
             lastInsertionAnchor = .afterBlock(id)
             onRequestActiveField?(nil)
@@ -1998,7 +2051,6 @@ final class SegmentedEditorSession {
         flushPendingPersist()
         commitQuickNoteIfNeeded()
         setSelection(.atomicBlock(blockID: blockID))
-        responderFocusToken &+= 1
     }
 
     func selectGapCursor(_ anchor: GapAnchor) {
@@ -2156,12 +2208,11 @@ final class SegmentedEditorSession {
 
     @discardableResult
     func handleResponderMove(
-        direction: VerticalDirection,
-        axis: NavigationAxis = .vertical,
+        direction: NavigationDirection,
         extendingSelection: Bool
     ) -> Bool {
         guard allowsEditing else { return false }
-        if axis == .horizontal, case .pluginBlockFocus = selection {
+        if direction.isHorizontal, case .pluginBlockFocus = selection {
             return false
         }
         return navigate(direction: direction, extendingSelection: extendingSelection)
@@ -2216,11 +2267,12 @@ final class SegmentedEditorSession {
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else {
             return
         }
-        let verticalDirection: VerticalDirection = (direction == .up) ? .up : .down
+        let direction: NavigationDirection = (direction == .up) ? .up : .down
         guard let destination = SegmentedEditorNavigation.exitBlock(
             at: blockIndex,
-            direction: verticalDirection,
+            direction: direction,
             in: parsed.blocks,
+            gridGroups: displayLayout.gridGroups,
             displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) },
             acceptsPluginBlockFocus: { self.acceptsPluginBlockFocus(language: $0, source: $1) }
         ) else {
@@ -2402,7 +2454,7 @@ final class SegmentedEditorSession {
     // MARK: - Unified Navigation
 
     @discardableResult
-    func navigate(direction: VerticalDirection, extendingSelection: Bool = false) -> Bool {
+    func navigate(direction: NavigationDirection, extendingSelection: Bool = false) -> Bool {
         guard allowsEditing, let current = selection else { return false }
         if extendingSelection, case .linkListRows(let blockID, let rows) = current {
             let displayed = displayedLinkItemIDs(for: blockID)
@@ -2425,6 +2477,7 @@ final class SegmentedEditorSession {
             from: effectiveCurrent,
             direction: direction,
             blocks: parsed.blocks,
+            gridGroups: displayLayout.gridGroups,
             displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) },
             acceptsPluginBlockFocus: { self.acceptsPluginBlockFocus(language: $0, source: $1) }
         ) else { return false }
@@ -2437,6 +2490,7 @@ final class SegmentedEditorSession {
             at: index,
             edge: edge,
             in: parsed.blocks,
+            gridGroups: displayLayout.gridGroups,
             displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) },
             acceptsPluginBlockFocus: { self.acceptsPluginBlockFocus(language: $0, source: $1) }
         ) else { return }
@@ -2493,11 +2547,12 @@ final class SegmentedEditorSession {
     @discardableResult
     func moveFocusOutOfLinkList(blockID: UUID, delta: Int) -> Bool {
         guard allowsEditing else { return false }
-        let direction: VerticalDirection = delta < 0 ? .up : .down
+        let direction: NavigationDirection = delta < 0 ? .up : .down
         guard let destination = SegmentedEditorNavigation.step(
             from: .linkListEdit(blockID: blockID),
             direction: direction,
             blocks: parsed.blocks,
+            gridGroups: displayLayout.gridGroups,
             displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) },
             acceptsPluginBlockFocus: { self.acceptsPluginBlockFocus(language: $0, source: $1) }
         ) else { return false }
@@ -2512,6 +2567,7 @@ final class SegmentedEditorSession {
             from: .title,
             direction: .down,
             blocks: parsed.blocks,
+            gridGroups: displayLayout.gridGroups,
             displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) },
             acceptsPluginBlockFocus: { self.acceptsPluginBlockFocus(language: $0, source: $1) }
         ) else { return false }
@@ -2586,7 +2642,7 @@ final class SegmentedEditorSession {
 
     func moveFocusAcrossBlocks(fromProseID blockID: UUID, delta: Int) -> Bool {
         guard allowsEditing else { return false }
-        let direction: VerticalDirection = delta < 0 ? .up : .down
+        let direction: NavigationDirection = delta < 0 ? .up : .down
         if selection != .prose(blockID: blockID) {
             selection = .prose(blockID: blockID)
         }
@@ -3296,12 +3352,14 @@ final class SegmentedEditorSession {
 
         commitQuickNoteIfNeeded()
         pruneEmptyChecklistItems(keeping: nil)
-        let direction: VerticalDirection = delta < 0 ? .up : .down
+        let direction: NavigationDirection = delta < 0 ? .up : .down
         if let destination = SegmentedEditorNavigation.step(
             from: .checklistItem(blockID: blockID, itemID: itemID),
             direction: direction,
             blocks: parsed.blocks,
-            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) }
+            gridGroups: displayLayout.gridGroups,
+            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) },
+            acceptsPluginBlockFocus: { self.acceptsPluginBlockFocus(language: $0, source: $1) }
         ) {
             if case .checklistItem(_, let nextID) = destination {
                 activateChecklistFocus(itemID: nextID, proxy: proxy)

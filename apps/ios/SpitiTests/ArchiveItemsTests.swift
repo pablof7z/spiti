@@ -458,7 +458,7 @@ final class ArchiveItemsTests: XCTestCase {
             onOpenCreatedPage: { _ in },
             onOpenPendingSubNote: { _ in },
             onOpenTag: { _ in },
-            onTapImage: { _, _ in },
+            onOpenLightbox: { _ in },
             onTapAttachmentFile: { _ in },
             onAttach: { _ in },
             onDismissKeyboard: {},

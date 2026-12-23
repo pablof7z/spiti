@@ -1437,7 +1437,7 @@ final class PluginHostTests: XCTestCase {
                 onOpenCreatedPage: { _ in },
                 onOpenPendingSubNote: { _ in },
                 onOpenTag: { _ in },
-                onTapImage: { _, _ in },
+                onOpenLightbox: { _ in },
                 onTapAttachmentFile: { _ in },
                 onAttach: { _ in },
                 onDismissKeyboard: {},
@@ -2067,7 +2067,7 @@ final class PluginHostTests: XCTestCase {
             onOpenCreatedPage: { _ in },
             onOpenPendingSubNote: { _ in },
             onOpenTag: { _ in },
-            onTapImage: { _, _ in },
+            onOpenLightbox: { _ in },
             onTapAttachmentFile: { _ in },
             onAttach: { _ in },
             onDismissKeyboard: {},
@@ -2319,7 +2319,7 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(session.selection, EditorSelection.pluginBlockFocus(blockID: blockID))
         XCTAssertFalse(session.pluginClaimedFocus)
         XCTAssertEqual(session.pluginBlockFocusRequest(for: blockID)?.edge, PluginBlockEdge.start)
-        XCTAssertFalse(session.handleResponderMove(direction: .down, axis: .horizontal, extendingSelection: false))
+        XCTAssertFalse(session.handleResponderMove(direction: .right, extendingSelection: false))
         session.handleResponderEscape()
         XCTAssertEqual(session.selection, EditorSelection.atomicBlock(blockID: blockID))
 

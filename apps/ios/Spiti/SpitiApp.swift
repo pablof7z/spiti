@@ -491,19 +491,7 @@ struct SpitiApp: App {
     private func openSettingsWindow() {
         guard canOpenSettings else { return }
         #if targetEnvironment(macCatalyst)
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-            if windowScene.session.userInfo?["com.apple.SwiftUI.sceneID"] as? String == "settings" {
-                UIApplication.shared.requestSceneSessionActivation(
-                    windowScene.session,
-                    userActivity: nil,
-                    options: nil,
-                    errorHandler: nil
-                )
-                return
-            }
-        }
-        openWindow(id: "settings")
+        MacSceneActivator.activateOrOpen(sceneID: "settings", openWindow: openWindow)
         #endif
     }
 
@@ -582,6 +570,11 @@ struct SpitiApp: App {
             .frame(minWidth: 720, minHeight: 540)
         }
         .defaultSize(width: 980, height: 700)
+
+        WindowGroup("Lightbox", id: "lightbox") {
+            MacLightboxWindowHost()
+        }
+        .defaultSize(width: 1120, height: 780)
 
         WindowGroup(id: "detached", for: DetachedWindowTarget.self) { $target in
             if let target {
@@ -903,7 +896,7 @@ private struct WorkspaceWindowHost: View {
 
     private func configureMacWindow(_ windowScene: UIWindowScene) {
         let sceneID = windowScene.session.userInfo?["com.apple.SwiftUI.sceneID"] as? String
-        if sceneID == "settings" || sceneID == "detached" {
+        guard sceneID == nil || sceneID == "workspace" else {
             return
         }
         if case .ready(let session) = loadState {
@@ -1196,6 +1189,69 @@ private struct WorkspaceWindowHost: View {
 }
 
 #if targetEnvironment(macCatalyst)
+private struct MacLightboxWindowHost: View {
+    @Environment(\.dismiss) private var dismiss
+    private let presenter = MacLightboxPresenter.shared
+
+    var body: some View {
+        Group {
+            switch presenter.activeContent {
+            case .photos(let id, let session, let weakStore):
+                let _ = weakStore.value?.assetRevisionTick
+                PhotoLightboxView(
+                    session: session,
+                    imageLoader: { [weak store = weakStore.value] assetPath in
+                        store?.image(for: assetPath)
+                    }
+                )
+                .id(id)
+            case .mermaid(let id, let code, let allowsEditing, let onRequestEdit):
+                LightboxContentView(
+                    content: .mermaid(code: code, allowsEditing: allowsEditing, onRequestEdit: onRequestEdit),
+                    onDismissWithAction: { action in
+                        action()
+                        dismiss()
+                    }
+                )
+                .id(id)
+            case nil:
+                Color.clear
+            }
+        }
+        .frame(minWidth: 480, minHeight: 360)
+        .background(
+            WindowSceneAccessor { scene in
+                configureLightboxScene(scene)
+            }
+            .frame(width: 0, height: 0)
+        )
+        .task {
+            if presenter.activeContent == nil {
+                dismiss()
+            }
+        }
+        .onDisappear {
+            presenter.clear()
+        }
+    }
+
+    private func configureLightboxScene(_ windowScene: UIWindowScene) {
+        windowScene.title = "Lightbox"
+        windowScene.titlebar?.toolbar = nil
+        windowScene.titlebar?.titleVisibility = .hidden
+        windowScene.titlebar?.separatorStyle = .none
+        windowScene.sizeRestrictions?.minimumSize = CGSize(width: 480, height: 360)
+        windowScene.sizeRestrictions?.maximumSize = CGSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        windowScene.sizeRestrictions?.allowsFullScreen = true
+        for window in windowScene.windows {
+            MacKeyModifiers.installTrackerIfNeeded(on: window)
+        }
+    }
+}
+
 private struct DetachedWorkspaceWindowHost: View {
     private static let logger = Logger(subsystem: "app.pfer.spiti", category: "SpitiApp")
 

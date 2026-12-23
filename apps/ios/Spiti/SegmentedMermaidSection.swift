@@ -7,13 +7,11 @@ struct SegmentedMermaidSection: View {
     let rawCode: String
     let appearance: AppearanceSettings
     let allowsEditing: Bool
+    @Binding var isEditingSheetPresented: Bool
 
     let onUpdateRawCode: (String) -> Void
+    let onExpand: () -> Void
     var onDelete: (() -> Void)? = nil
-
-    @State private var showsEditorSheet = false
-    @State private var showsLightbox = false
-    @State private var pendingOpenEditorAfterLightbox = false
 
     private var parsedSpec: MermaidFlowchartSpec? {
         MermaidFlowchartParser.parse(rawCode)
@@ -23,18 +21,14 @@ struct SegmentedMermaidSection: View {
         VStack(alignment: .trailing, spacing: 4) {
             if let spec = parsedSpec {
                 let layout = MermaidFlowchartLayout.compute(for: spec)
-                MermaidDiagramCard(layout: layout, spec: spec) {
-                    showsLightbox = true
-                }
+                MermaidDiagramCard(layout: layout, spec: spec, onExpand: onExpand)
                 .contextMenu {
-                    Button {
-                        showsLightbox = true
-                    } label: {
+                    Button(action: onExpand) {
                         Label("Expand Diagram", systemImage: "arrow.up.left.and.arrow.down.right")
                     }
                     if allowsEditing {
                         Button {
-                            showsEditorSheet = true
+                            isEditingSheetPresented = true
                         } label: {
                             Label("Edit Mermaid…", systemImage: "pencil")
                         }
@@ -53,31 +47,10 @@ struct SegmentedMermaidSection: View {
                         }
                     }
                 }
-                .fullScreenCover(
-                    isPresented: $showsLightbox,
-                    onDismiss: {
-                        if pendingOpenEditorAfterLightbox {
-                            pendingOpenEditorAfterLightbox = false
-                            showsEditorSheet = true
-                        }
-                    }
-                ) {
-                    MermaidLightboxView(
-                        layout: layout,
-                        spec: spec,
-                        allowsEditing: allowsEditing,
-                        onRequestEdit: {
-                            pendingOpenEditorAfterLightbox = true
-                            showsLightbox = false
-                        }
-                    )
-                }
             }
 
             HStack(spacing: 12) {
-                Button {
-                    showsLightbox = true
-                } label: {
+                Button(action: onExpand) {
                     Label("Expand", systemImage: "arrow.up.left.and.arrow.down.right")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -87,7 +60,7 @@ struct SegmentedMermaidSection: View {
 
                 if allowsEditing {
                     Button {
-                        showsEditorSheet = true
+                        isEditingSheetPresented = true
                     } label: {
                         Label("Edit Diagram", systemImage: "pencil")
                             .font(.caption)
@@ -101,7 +74,7 @@ struct SegmentedMermaidSection: View {
         }
         .padding(.horizontal, 20)
         .accessibilityIdentifier("segmented-mermaid")
-        .sheet(isPresented: $showsEditorSheet) {
+        .sheet(isPresented: $isEditingSheetPresented) {
             MermaidBlockEditorSheet(
                 initialRawCode: rawCode,
                 onSave: onUpdateRawCode
@@ -568,11 +541,11 @@ struct MermaidFlowchartCanvasView: View, Animatable {
 
 // MARK: - Full-Window Interactive Lightbox
 
-private struct MermaidLightboxView: View {
+struct MermaidLightboxView: View {
     let layout: MermaidFlowchartLayout
     let spec: MermaidFlowchartSpec
     let allowsEditing: Bool
-    let onRequestEdit: () -> Void
+    let onRequestEdit: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -713,7 +686,7 @@ private struct MermaidLightboxView: View {
             Spacer()
 
             HStack(spacing: 8) {
-                if allowsEditing {
+                if allowsEditing, let onRequestEdit {
                     Button {
                         onRequestEdit()
                     } label: {

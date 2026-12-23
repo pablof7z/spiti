@@ -239,6 +239,16 @@ final class WorkspaceCommandRouter: ObservableObject {
 
     @discardableResult
     func dispatch(_ target: CommandTarget, input: String? = nil) -> CommandDispatchResult {
+        #if targetEnvironment(macCatalyst)
+        if case .command(let id) = target,
+           id == CommandID.close,
+           let keySceneID = ActiveSceneTracker.shared.currentKeySceneID(),
+           sceneRegistry.entry(for: keySceneID) == nil {
+            SpitiCommands.closeActiveMacWindow()
+            return .executed
+        }
+        #endif
+
         if let dispatcher = activeSceneEntry?.dispatcher {
             return dispatcher.dispatch(target, input: input)
         }

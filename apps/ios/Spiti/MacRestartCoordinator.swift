@@ -419,19 +419,7 @@ struct MacRestartToolbarModifier: ViewModifier {
     @Environment(\.openWindow) private var openWindow
 
     private func openPendingUpdatesWindow() {
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-            if windowScene.session.userInfo?["com.apple.SwiftUI.sceneID"] as? String == "pending-updates" {
-                UIApplication.shared.requestSceneSessionActivation(
-                    windowScene.session,
-                    userActivity: nil,
-                    options: nil,
-                    errorHandler: nil
-                )
-                return
-            }
-        }
-        openWindow(id: "pending-updates")
+        MacSceneActivator.activateOrOpen(sceneID: "pending-updates", openWindow: openWindow)
     }
 
     func body(content: Content) -> some View {
