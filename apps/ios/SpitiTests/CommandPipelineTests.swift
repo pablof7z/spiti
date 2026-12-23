@@ -314,6 +314,44 @@ final class CommandPipelineTests: XCTestCase {
         }
     }
 
+    func testReadyPipelineMountsRunAndSaveInNativeListRows() throws {
+        let store = try makeWorkspaceStore()
+        let command = BuiltInExecutableCommands.openURI
+        let steps = (0..<2).map { _ in
+            LauncherCompositionStep(
+                canonicalCommandID: command.id,
+                title: command.title,
+                baseParameters: command.parameters,
+                activeParameterIndex: command.parameters.count
+            )
+        }
+        let presentation = LauncherPresentationState(
+            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
+            composition: LauncherPipelineComposition(steps: steps)
+        )
+        withMountedViews(LauncherView(
+            store: store,
+            pinStore: store.launcherPins,
+            historyStore: store.launcherHistory,
+            activeFolder: nil,
+            presentation: .constant(presentation),
+            onOpenNote: { _, _ in },
+            onCreateNote: { _ in },
+            onOpenURLAction: { _, _, _ in },
+            globalCommandsProvider: { [] },
+            scopedCommandsProvider: { _ in [] },
+            resolveCommandForTarget: { _ in nil },
+            onRunCommand: { _, _, _ in },
+            onRunComposedCommand: { _, _ in },
+            onDismiss: {}
+        )) { views in
+            let lists = views.compactMap { $0 as? UICollectionView }
+            XCTAssertTrue(lists.contains { list in
+                list.visibleCells.filter { $0 is UICollectionViewListCell }.count == 2
+            })
+        }
+    }
+
     func testRemovingEarlierStepReindexesSurvivingOutputBindings() {
         var pipeline = CommandPipeline(title: "Example", steps: [
             CommandPipelineStep(commandID: "first"),
@@ -365,11 +403,62 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertNil(composition.activeParameter)
     }
 
-    func testPendingCommandPaneMountsNativeActivityIndicator() {
-        withMountedViews(PendingCommandPane(title: "Waiting for command")) { views in
-            XCTAssertTrue(views.contains { $0 is UIActivityIndicatorView })
+    #if targetEnvironment(macCatalyst)
+    func testWorkspaceShowsNativeProgressUntilPendingCommandPaneResolves() throws {
+        let store = try makeWorkspaceStore()
+        let controller = WorkspaceLayoutController(initialSelection: .empty)
+        let workspace = WorkspaceSplitView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: .legacyRoot,
+            onSwitchGroup: { _ in },
+            selection: .constant(.empty),
+            detailNavPath: .constant([]),
+            pendingAutoFocusPath: .constant(nil),
+            searchQuery: .constant(""),
+            searchSelectedTags: .constant([]),
+            pendingSearchFocus: .constant(false),
+            onShowSettings: {},
+            onShowSearch: { _, _ in },
+            onOpenEntry: { _ in },
+            onCreateNote: { _ in },
+            onSelectHistoryTarget: { _ in },
+            canGoBack: false,
+            canGoForward: false,
+            onGoBack: {},
+            onGoForward: {},
+            layoutController: controller,
+            showsSidebar: false
+        )
+        let host = UIHostingController(rootView: workspace)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 900, height: 640))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        func hasActivityIndicator() -> Bool {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+            host.view.layoutIfNeeded()
+            return descendants(of: host.view).contains {
+                ($0 as? UIActivityIndicatorView)?.isAnimating == true
+            }
         }
+
+        XCTAssertFalse(hasActivityIndicator())
+        let handle = controller.openOrReuseTargetPane(
+            selection: .pendingURI(title: "Waiting for command"), explicitTargetName: nil,
+            disposition: .split(.right), widthSpec: nil, rootContainerWidth: 900,
+            availableSize: window.bounds.size
+        )
+        XCTAssertTrue(hasActivityIndicator())
+        controller.openOrReuseTargetPane(
+            selection: .empty, explicitTargetName: handle, disposition: .currentPane,
+            widthSpec: nil, rootContainerWidth: 900
+        )
+        XCTAssertFalse(hasActivityIndicator())
     }
+    #endif
 
     private func makeWorkspaceStore() throws -> WorkspaceStore {
         let directory = FileManager.default.temporaryDirectory
