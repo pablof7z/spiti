@@ -43,7 +43,11 @@ def enter_build_slot(
     else:
         coordinator = str(bin_dir / "workload-queue")
         service = "workload-queue"
-        admission = [coordinator, "run", "--title", label, "--external-worker"]
+        task_title = os.environ.get("WORKLOAD_QUEUE_TITLE") or label
+        admission = [coordinator, "run", "--task", task_title, "--external-worker"]
+        reason = os.environ.get("WORKLOAD_QUEUE_REASON")
+        if reason:
+            admission.extend(["--reason", reason])
         if interactive:
             admission.append("--interactive")
         admission.append("--")
