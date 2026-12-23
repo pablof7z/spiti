@@ -225,13 +225,14 @@ struct AppWindowOpener {
 @MainActor
 struct AppCommandRegistration {
     let id: String
-    let title: String
-    let description: String
     let executionMode: String
     let producesOutput: Bool
     let isAvailable: @MainActor () -> Bool
     let unavailableReason: @MainActor () -> String?
     let perform: @MainActor (_ input: CommandInvocationInput) async -> CommandDispatchResult
+
+    var title: String { CommandRegistry.builtInsByID[id]?.title ?? id }
+    var description: String { CommandRegistry.builtInsByID[id]?.subtitle ?? title }
 }
 
 /// Platform-agnostic command router (Mac Catalyst and iPadOS) that keeps active workspace
@@ -280,8 +281,6 @@ final class WorkspaceCommandRouter: ObservableObject {
         setWindowOpener(opener)
         registerAppCommand(AppCommandRegistration(
             id: CommandID.newWindow,
-            title: "New Window",
-            description: "Open a new workspace window",
             executionMode: "ui",
             producesOutput: false,
             isAvailable: { true },
@@ -294,8 +293,6 @@ final class WorkspaceCommandRouter: ObservableObject {
         #if targetEnvironment(macCatalyst)
         registerAppCommand(AppCommandRegistration(
             id: CommandID.settings,
-            title: "Settings",
-            description: "Open Spiti+ Settings",
             executionMode: "ui",
             producesOutput: false,
             isAvailable: canOpenSettings,
@@ -308,8 +305,6 @@ final class WorkspaceCommandRouter: ObservableObject {
         if let command = CommandRegistry.builtInsByID[CommandID.editorToggleToolbar] {
             registerAppCommand(AppCommandRegistration(
                 id: command.id,
-                title: command.title,
-                description: command.subtitle ?? command.title,
                 executionMode: "ui",
                 producesOutput: false,
                 isAvailable: { true },
@@ -323,8 +318,6 @@ final class WorkspaceCommandRouter: ObservableObject {
         if let openFolder = opener.openFolderPicker {
             registerAppCommand(AppCommandRegistration(
                 id: CommandID.openFolder,
-                title: "Open Folder",
-                description: "Open a local folder workspace",
                 executionMode: "ui",
                 producesOutput: false,
                 isAvailable: { true },
@@ -507,6 +500,26 @@ final class WorkspaceCommandRouter: ObservableObject {
         #endif
 
         return .unavailable(reason: "No active workspace window")
+    }
+
+    /// Daemon-only commands stay in CLI and hook discovery unless a UI plugin supplies a composer.
+    func commandPipelineCatalog(pluginHost: SpitiPluginHost) -> [ExecutableCommandDescriptor] {
+        let app = appCommands.values.map { command in
+            ExecutableCommandDescriptor.unparameterized(
+                id: command.id, title: command.title, subtitle: command.description,
+                scope: "app", executionMode: command.executionMode
+            )
+        }
+        let window = CommandRegistry.builtIns.compactMap { command -> ExecutableCommandDescriptor? in
+            guard let discovery = command.discovery, appCommands[command.id] == nil,
+                  DevicePlatform.isMac || !command.isMacOnly else { return nil }
+            return .unparameterized(
+                id: command.id, title: command.title, subtitle: discovery.description,
+                scope: discovery.scope.rawValue, executionMode: "ui"
+            )
+        }
+        return BuiltInExecutableCommands.all + pluginHost.pluginExecutableCommandDescriptors()
+            + (app + window).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
     /// Returns live command descriptors for all Mac app commands (app commands, built-in parameterized

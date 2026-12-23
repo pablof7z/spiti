@@ -340,6 +340,12 @@ final class PluginHostTests: XCTestCase {
         XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Mount Mosaico View" && $0.command.acceptsPathParameter })
         XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Send Action to Agent" && $0.command.parameters.count == 2 })
         XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Open Channels" })
+        let dispatch = try XCTUnwrap(store.pluginHost.pluginExecutableCommandDescriptors().first {
+            $0.id == "plugin.mosaico.send-action"
+        })
+        XCTAssertEqual(dispatch.title, "Mosaico: Send Action to Agent")
+        XCTAssertTrue(dispatch.outputFields.contains { $0.id == "uri" && $0.semanticType == .uri })
+        XCTAssertEqual(dispatch.source, "daemon")
         XCTAssertTrue(store.pluginHost.workspace.pathExists("/projects/spiti/mosaico"))
         XCTAssertFalse(store.pluginHost.workspace.pathExists("/projects/spiti/brand-new-mount"))
     }
@@ -1218,8 +1224,6 @@ final class PluginHostTests: XCTestCase {
         let router = WorkspaceCommandRouter()
         router.registerAppCommand(AppCommandRegistration(
             id: CommandID.settings,
-            title: "Settings",
-            description: "Open Settings",
             executionMode: "foreground",
             producesOutput: false,
             isAvailable: { true },
@@ -1228,8 +1232,6 @@ final class PluginHostTests: XCTestCase {
         ))
         router.registerAppCommand(AppCommandRegistration(
             id: CommandID.newWindow,
-            title: "New Window",
-            description: "Open a new window",
             executionMode: "foreground",
             producesOutput: false,
             isAvailable: { true },

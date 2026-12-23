@@ -748,6 +748,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             systemImage: cmd.systemImage,
             parameterSummary: cmd.parameterSummary,
             parameters: cmd.parameters,
+            outputFields: cmd.outputFields,
+            daemonOwnsInvocation: cmd.daemonOwnsInvocation,
             dispositionSupport: cmd.dispositionSupport,
             perform: cmd.perform
         )
@@ -831,15 +833,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return nil
     }
 
-    func executableCommandDescriptors() -> [ExecutableCommandDescriptor] {
-        BuiltInExecutableCommands.all + pluginExecutableCommandDescriptors()
-    }
-
     func pluginExecutableCommandDescriptors() -> [ExecutableCommandDescriptor] {
         launcherCommands().map { hostCmd in
             ExecutableCommandDescriptor(
                 id: hostCmd.canonicalCommandID,
-                title: "\(hostCmd.pluginDisplayName): \(hostCmd.command.title)",
+                title: hostCmd.command.title,
                 subtitle: hostCmd.command.subtitle,
                 systemImage: hostCmd.command.systemImage,
                 parameterSummary: hostCmd.command.parameterSummary,
@@ -848,7 +846,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 dispositionSupport: hostCmd.command.dispositionSupport,
                 scope: hostCmd.command.acceptsPathParameter ? "path" : "window",
                 executionMode: "ui",
-                source: "mac_app"
+                source: hostCmd.command.daemonOwnsInvocation ? "daemon" : "mac_app"
             )
         }
     }

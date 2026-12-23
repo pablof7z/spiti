@@ -80,7 +80,7 @@ extension SplitNode {
 
 extension WorkspaceLayoutController {
     /// Finds an existing pane matching `target` by explicit `targetName` (case-insensitive)
-    /// or by anonymous `pane.id.uuidString`, preferring the active tab before scanning other tabs.
+    /// or by an opaque command handle, preferring the active tab before scanning other tabs.
     func findPane(matchingTarget rawTarget: String) -> (tabID: UUID, paneID: UUID)? {
         let needle = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return nil }
@@ -93,7 +93,7 @@ extension WorkspaceLayoutController {
                 return named.id
             }
             if let uuidNeedle,
-               let byID = tab.root.allLeaves.first(where: { $0.id == uuidNeedle }) {
+               let byID = tab.root.allLeaves.first(where: { $0.commandTargetHandle == uuidNeedle }) {
                 return byID.id
             }
             return nil
@@ -134,7 +134,7 @@ extension WorkspaceLayoutController {
     }
 
     /// Opens or reuses a pane for `workspace.open-uri`, returning the stable target handle
-    /// (explicit `targetName` if provided, otherwise the pane's UUID string).
+    /// (explicit `targetName` if provided, otherwise an opaque session handle).
     @discardableResult
     func openOrReuseTargetPane(
         selection: WorkspaceSidebarSelection,
@@ -214,7 +214,16 @@ extension WorkspaceLayoutController {
         if selection.isPendingURI && resolvedPaneID != originalPaneID {
             onPendingPaneCreated(resolvedPaneID)
         }
-        return nonEmptyTarget ?? resolvedPaneID.uuidString
+        if let nonEmptyTarget { return nonEmptyTarget }
+        var handle = UUID()
+        updatePane(id: resolvedPaneID) { pane in
+            if let existing = pane.commandTargetHandle {
+                handle = existing
+            } else {
+                pane.commandTargetHandle = handle
+            }
+        }
+        return handle.uuidString
     }
 
     /// Rolls back a pane created by the current command if it is still pending.

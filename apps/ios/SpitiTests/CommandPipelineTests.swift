@@ -209,6 +209,19 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(controller.activePane.selection, .web(url: "https://example.com"))
     }
 
+    func testAnonymousPipelineTargetDoesNotExposePaneIdentity() {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
+        let paneID = controller.activePaneID
+        let target = controller.openOrReuseTargetPane(
+            selection: .pendingURI(title: "Working"),
+            explicitTargetName: nil, disposition: .currentPane, widthSpec: nil, rootContainerWidth: 1200
+        )
+        XCTAssertNotEqual(target, paneID.uuidString)
+        XCTAssertNil(controller.findPane(matchingTarget: paneID.uuidString))
+        XCTAssertEqual(controller.findPane(matchingTarget: target)?.paneID, paneID)
+        XCTAssertEqual(controller.activePane.selection, .note(path: "a.md"))
+    }
+
     func testCommandPipelineSettingsViewMountsNativeUIKitList() throws {
         let store = try makeWorkspaceStore()
         let suite = "CommandPipelineTests.\(UUID())"

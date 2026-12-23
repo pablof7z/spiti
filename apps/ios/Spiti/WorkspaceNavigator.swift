@@ -796,6 +796,13 @@ enum WorkspaceNavigator {
         }
     }
 
+    static func openInSystem(
+        _ target: ResolvedWorkspaceURL,
+        using open: (URL) async -> Bool
+    ) async -> Bool {
+        await open(target.url)
+    }
+
     static func openResolvedURL(
         _ target: ResolvedWorkspaceURL,
         externally: Bool = false,

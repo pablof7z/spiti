@@ -9,8 +9,6 @@ extension WorkspacePool {
         WorkspaceCommandRouter.shared.registerAppCommand(
             AppCommandRegistration(
                 id: CommandID.addDevice,
-                title: "Add Device",
-                description: "Start a device pairing session and return the pairing link",
                 executionMode: "headless",
                 producesOutput: true,
                 isAvailable: { true },
@@ -141,7 +139,7 @@ extension WorkspacePool {
             if let scheme = resolved.url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
                 return .failure("Unsupported \(scheme):// URI: \(command.uri)")
             }
-            let opened = await openSystemURL(resolved.url)
+            let opened = await WorkspaceNavigator.openInSystem(resolved, using: openSystemURL)
             return opened ? .success : .failure("No handler available for URI: \(command.uri)")
 
         case .browser, .plugin:

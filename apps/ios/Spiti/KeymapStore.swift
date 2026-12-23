@@ -520,7 +520,7 @@ enum KeymapConflict: Equatable, Sendable {
 /// Single atomic owner for all keyboard shortcut overrides and saved `LauncherPreset`s.
 @MainActor
 final class KeymapStore: ObservableObject {
-    static let shared = KeymapStore()
+    static let shared = KeymapStore(defaults: SpitiApp.resolvedPreferences())
     static let storageKey = "spiti.keymap.v2"
     static let navigationModifiersStorageKey = "spiti.navigationModifierMap.v1"
 

@@ -68,7 +68,7 @@ enum CommandRegistry {
             discovery: .init(scope: .window, description: "Create a new template note in the current scope", capability: \CommandMenuCapabilities.hasActiveWorkspace, unavailableReason: "No active workspace")
         ),
         BuiltInCommandDefinition(
-            id: CommandID.newWindow, title: "New Window", subtitle: nil,
+            id: CommandID.newWindow, title: "New Window", subtitle: "Open a new workspace window",
             scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .character("n"), modifiers: [.command, .shift]),
             iPadDefault: nil
@@ -98,7 +98,7 @@ enum CommandRegistry {
             iPadDefault: nil
         ),
         BuiltInCommandDefinition(
-            id: CommandID.settings, title: "Settings", subtitle: nil,
+            id: CommandID.settings, title: "Settings", subtitle: "Open Spiti+ Settings",
             scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character(","), modifiers: .command),
             iPadDefault: HotkeyBinding(key: .character(","), modifiers: .command)

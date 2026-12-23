@@ -19,6 +19,16 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
     let executionMode: String
     let source: String
 
+    static func unparameterized(
+        id: String, title: String, subtitle: String?, scope: String, executionMode: String
+    ) -> ExecutableCommandDescriptor {
+        ExecutableCommandDescriptor(
+            id: id, title: title, subtitle: subtitle, systemImage: "command",
+            parameterSummary: nil, parameters: [], outputFields: [], dispositionSupport: nil,
+            scope: scope, executionMode: executionMode, source: "mac_app"
+        )
+    }
+
     var producesOutput: Bool {
         !outputFields.isEmpty
     }

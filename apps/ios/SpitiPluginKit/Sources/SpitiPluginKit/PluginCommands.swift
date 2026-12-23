@@ -137,6 +137,8 @@ public struct PluginLauncherCommand: Identifiable {
     public let parameterSummary: String?
     public let parameters: [PluginCommandParameter]
     public let outputFields: [PluginCommandOutputField]
+    /// Whether this UI command composes an action already exported by the daemon.
+    public let daemonOwnsInvocation: Bool
     public let dispositionSupport: PluginDispositionSupport?
     public let perform: @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
 
@@ -156,6 +158,7 @@ public struct PluginLauncherCommand: Identifiable {
         parameterSummary: String? = nil,
         parameters: [PluginCommandParameter] = [],
         outputFields: [PluginCommandOutputField] = [],
+        daemonOwnsInvocation: Bool = false,
         dispositionSupport: PluginDispositionSupport? = nil,
         perform: @escaping @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
     ) {
@@ -166,6 +169,7 @@ public struct PluginLauncherCommand: Identifiable {
         self.parameterSummary = parameterSummary
         self.parameters = parameters
         self.outputFields = outputFields
+        self.daemonOwnsInvocation = daemonOwnsInvocation
         self.dispositionSupport = dispositionSupport
         self.perform = perform
     }

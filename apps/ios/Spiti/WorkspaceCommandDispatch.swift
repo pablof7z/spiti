@@ -84,13 +84,24 @@ enum PluginCommandExecutionOutcome {
         resolvedArguments: [String: CommandValue]
     )
     case failed(String)
+    case cancelled
 }
 
 extension WorkspaceRootView {
     /// Projects active Swift UI plugin commands into wire `AppCommandDescriptor`s with real
     /// `producesOutput` and `inputSchema: [String: CommandValue]`.
     func buildActivePluginCommandDescriptors() -> [AppCommandDescriptor] {
-        store.pluginHost.pluginExecutableCommandDescriptors().map { $0.appCommandDescriptor(available: true) }
+        store.pluginHost.pluginExecutableCommandDescriptors()
+            .filter { $0.source == "mac_app" }
+            .map { $0.appCommandDescriptor(available: true) }
+    }
+
+    private func selection(in logicalPath: String?) -> PluginEditorSelection? {
+        guard let logicalPath, let selection = store.pluginHost.editor.currentSelection,
+              CanonicalLogicalPath(selection.logicalPath) == CanonicalLogicalPath(logicalPath) else {
+            return nil
+        }
+        return selection
     }
 
     /// Pure execution path for plugin launcher commands (used by interactive Omnibar,
@@ -98,7 +109,9 @@ extension WorkspaceRootView {
     func executePluginLauncherCommand(
         _ hostCmd: SpitiPluginHost.HostPluginLauncherCommand,
         input: CommandInvocationInput,
-        contextSelection: PluginEditorSelection?
+        invocationPath: String?,
+        contextSelection: PluginEditorSelection?,
+        canProceed: () -> Bool
     ) async -> PluginCommandExecutionOutcome {
         var resolvedArgs = input.arguments
         if input.mode == .programmatic,
@@ -113,6 +126,7 @@ extension WorkspaceRootView {
             for: hostCmd.canonicalCommandID,
             boundArguments: resolvedArgs
         )
+        guard !Task.isCancelled, canProceed() else { return .cancelled }
         let allParams = hostCmd.command.parameters + dynamic
         if let firstUnbound = allParams.firstIndex(where: { param in
             !param.isOptional && (resolvedArgs[param.id]?.isBoundValue != true)
@@ -126,7 +140,7 @@ extension WorkspaceRootView {
 
         let invokingSceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
         let invocation = PluginCommandInvocation(
-            logicalPath: input.logicalPath ?? store.pluginHost.selectedLogicalPath,
+            logicalPath: invocationPath,
             selection: contextSelection,
             invocationContext: input.invocationContext,
             arguments: resolvedArgs
@@ -146,7 +160,7 @@ extension WorkspaceRootView {
     /// optional `disposition` (`current-pane`, `split-right`, `split-below`, `new-tab`, `background-tab`, `new-window`),
     /// and optional `width` (fraction `0..<1` or pixels).
     /// Returns `{"pane": "<resolved-target>", "uri": "<uri-or-null>"}`.
-    func executeOpenURICommand(input: CommandInvocationInput) -> CommandDispatchResult {
+    func executeOpenURICommand(input: CommandInvocationInput) async -> CommandDispatchResult {
         let rawURI = input.stringArgument("uri")
         let explicitTarget = input.stringArgument("target")
         let rawDisposition = input.arguments["disposition"]
@@ -163,6 +177,15 @@ extension WorkspaceRootView {
 
         if let rawURI {
             if let resolved = input.resolvedURI ?? WorkspaceNavigator.resolveURL(rawURI, pluginHost: store.pluginHost) {
+                if resolved.destination == .system || disposition == .externalApp {
+                    let opened = await WorkspaceNavigator.openInSystem(resolved) { url in
+                        await withCheckedContinuation { continuation in
+                            openURL(url) { continuation.resume(returning: $0) }
+                        }
+                    }
+                    guard opened else { return .failed(reason: "No handler available for URI: \(rawURI)") }
+                    return .executed(.object(["pane": .null, "uri": .string(resolved.url.absoluteString)]))
+                }
                 switch resolved.destination {
                 case .browser:
                     resolvedSelection = .web(url: resolved.url.absoluteString)
@@ -171,8 +194,7 @@ extension WorkspaceRootView {
                     resolvedSelection = .pluginPane(pane.descriptor)
                     resolvedURIValue = .string(resolved.url.absoluteString)
                 case .system:
-                    openURL(resolved.url)
-                    return .executed(.object(["pane": .null, "uri": .string(resolved.url.absoluteString)]))
+                    return .unavailable(reason: "The URI could not be opened.")
                 }
             } else if case .note(let storagePath, let isArchived) = store.resolveTarget(forLogicalPath: rawURI), !isArchived {
                 // Also support workspace-relative logical paths passed to open-uri.
@@ -243,7 +265,7 @@ extension WorkspaceRootView {
         capturedContext: CommandPipelineRunner.SnapshotContext? = nil
     ) async -> CommandDispatchResult {
         let snapshotPath = input.logicalPath ?? store.pluginHost.selectedLogicalPath
-        let snapshotSelection = store.pluginHost.editor.currentSelection
+        let snapshotSelection = selection(in: snapshotPath)
         let snapshot = capturedContext ?? CommandPipelineRunner.SnapshotContext(
             mode: input.mode,
             logicalPath: snapshotPath,
@@ -296,30 +318,58 @@ extension WorkspaceRootView {
         let (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)
         var effectiveInput = input
         effectiveInput.arguments = mergedArgs
+        let launcherToken = effectiveInput.mode == .interactive && launcherSession.isOpen
+            ? launcherSession.presentation.selectionToken : nil
+        let canProceed = {
+            guard let launcherToken else { return true }
+            return launcherSession.isOpen && launcherSession.presentation.selectionToken == launcherToken
+        }
 
         switch normalizedTarget {
         case .command(let id):
             let normID = CommandID.normalize(id)
             if normID == CommandID.openURI {
+                if effectiveInput.mode == .interactive, effectiveInput.arguments.isEmpty {
+                    let command = BuiltInExecutableCommands.openURI
+                    let path = effectiveInput.logicalPath ?? store.pluginHost.selectedLogicalPath
+                    let composition = LauncherPipelineComposition(
+                        canonicalCommandID: command.id,
+                        title: command.title,
+                        parameterSummary: command.parameterSummary,
+                        baseParameters: command.parameters,
+                        outputFields: command.outputFields,
+                        contextLogicalPath: path,
+                        contextSelection: selection(in: path)
+                    )
+                    launcherSession.open(LauncherPresentationState(
+                        spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
+                        querySelection: .end,
+                        selectionToken: UUID(),
+                        composition: composition
+                    ))
+                    return .executed(nil)
+                }
                 if effectiveInput.mode == .interactive {
                     launcherSession.dismiss()
                 }
-                return executeOpenURICommand(input: effectiveInput)
+                return await executeOpenURICommand(input: effectiveInput)
             }
             if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == normID }) {
-                let selection: PluginEditorSelection?
+                let invocationPath: String?
+                let capturedSelection: PluginEditorSelection?
                 if let execution = effectiveInput.pipelineExecution {
-                    selection = execution.snapshot.selection
-                } else if let path = effectiveInput.logicalPath,
-                          CanonicalLogicalPath(path) != store.pluginHost.selectedLogicalPath.map({ CanonicalLogicalPath($0) }) {
-                    selection = nil
+                    invocationPath = execution.snapshot.logicalPath
+                    capturedSelection = execution.snapshot.selection
                 } else {
-                    selection = store.pluginHost.editor.currentSelection
+                    invocationPath = effectiveInput.logicalPath ?? store.pluginHost.selectedLogicalPath
+                    capturedSelection = selection(in: invocationPath)
                 }
                 let outcome = await executePluginLauncherCommand(
                     hostCmd,
                     input: effectiveInput,
-                    contextSelection: selection
+                    invocationPath: invocationPath,
+                    contextSelection: capturedSelection,
+                    canProceed: canProceed
                 )
                 switch outcome {
                 case .executed(let value):
@@ -345,14 +395,16 @@ extension WorkspaceRootView {
                                 outputFields: hostCmd.command.outputFields,
                                 boundArguments: resolvedArgs,
                                 activeParameterIndex: firstUnbound,
-                                contextLogicalPath: effectiveInput.logicalPath ?? store.pluginHost.selectedLogicalPath,
-                                contextSelection: selection
+                                contextLogicalPath: invocationPath,
+                                contextSelection: capturedSelection
                             )
                         ))
                         return .executed(nil)
                     }
                     let missingID = (hostCmd.command.parameters + dynamic)[firstUnbound].id
                     return .failed(reason: "Missing required parameter '\(missingID)' for \(hostCmd.canonicalCommandID)")
+                case .cancelled:
+                    return .unavailable(reason: "Command cancelled")
                 case .failed(let reason):
                     if effectiveInput.mode == .interactive {
                         showCommandPaletteToast(reason)
@@ -380,8 +432,8 @@ extension WorkspaceRootView {
             let askSlots = pipeline.askSlots()
             if effectiveInput.mode == .interactive, !askSlots.isEmpty {
                 let snapPath = effectiveInput.logicalPath ?? store.pluginHost.selectedLogicalPath
-                let snapSel = store.pluginHost.editor.currentSelection
-                let descriptors = store.pluginHost.executableCommandDescriptors()
+                let snapSel = selection(in: snapPath)
+                let descriptors = WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
                 var compSteps: [LauncherCompositionStep] = []
                 for step in pipeline.steps {
                     let desc = descriptors.first { $0.id == step.commandID }
@@ -415,6 +467,7 @@ extension WorkspaceRootView {
                     contextSelection: snapSel
                 )
                 composition.selectNextUnboundParameter()
+                guard !Task.isCancelled, canProceed() else { return .unavailable(reason: "Command cancelled") }
                 launcherSession.open(LauncherPresentationState(
                     spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
                     querySelection: .end,

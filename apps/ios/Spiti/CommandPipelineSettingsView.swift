@@ -9,7 +9,7 @@ struct CommandPipelineSettingsView: View {
     @State private var isCreatingNew = false
 
     private var availableCommands: [ExecutableCommandDescriptor] {
-        store.pluginHost.executableCommandDescriptors()
+        WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
     }
 
     var body: some View {

@@ -293,6 +293,7 @@ public final class MosaicoUIPlugin:
                     PluginCommandOutputField(id: "agent", label: "Agent", semanticType: .string),
                     PluginCommandOutputField(id: "channel", label: "Channel", semanticType: .string),
                 ],
+                daemonOwnsInvocation: true,
                 perform: { [weak self] invocation, _ in
                     guard let self else { return nil }
                     return try await self.performSendAction(invocation: invocation, context: context)

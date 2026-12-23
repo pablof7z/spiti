@@ -1764,6 +1764,37 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testSavesPipelineFromOmnibarPipePicker() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "linked-settings"
+        app.launch()
+
+        runPaletteCommand("Open URI", in: app)
+        let pipe = app.buttons["launcher-composition-pipe-button"].firstMatch
+        XCTAssertTrue(pipe.waitForExistence(timeout: 5), app.debugDescription)
+        pipe.tap()
+        let input = app.textFields["launcher-input"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
+        input.typeText("Open URI")
+        let picker = app.descendants(matching: .any)["launcher-pipe-picker-list"].firstMatch
+        let candidate = picker.staticTexts["Open URI"].firstMatch
+        XCTAssertTrue(candidate.waitForExistence(timeout: 5), app.debugDescription)
+        candidate.tap()
+        let save = app.buttons["launcher-composition-save-pipeline-row"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Composite command in Omnibar", in: app)
+        save.tap()
+
+        openSettings(app)
+        let commands = app.buttons["settings-composite-commands-row"].firstMatch
+        XCTAssertTrue(scrollToFind(commands, in: app), app.debugDescription)
+        commands.tap()
+        XCTAssertTrue(app.staticTexts["Open URI → Open URI"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testNotesFolderSettingsAndPickerCancellation() throws {
         #if !targetEnvironment(macCatalyst)
         throw XCTSkip("Storage settings are Mac-only.")

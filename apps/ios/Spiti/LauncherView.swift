@@ -732,7 +732,7 @@ struct LauncherView: View {
         if comp.isPickingNextPipeCommand {
             LauncherPipePickerListView(
                 composition: comp,
-                candidates: store.pluginHost.executableCommandDescriptors(),
+                candidates: WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost),
                 query: query,
                 onSelectCommand: { descriptor in
                     compositionMutationToken &+= 1
@@ -1055,7 +1055,7 @@ struct LauncherView: View {
         if comp.isPickingNextPipeCommand {
             let upstream = comp.upstreamFields(before: comp.steps.count)
             let ranked = LauncherPipelineComposition.rankPipeCandidates(
-                store.pluginHost.executableCommandDescriptors(),
+                WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost),
                 upstreamFields: upstream,
                 query: query
             )

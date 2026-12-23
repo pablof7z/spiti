@@ -120,6 +120,7 @@ struct WorkspacePaneState: Equatable, Identifiable {
     /// Optional explicit user-assigned target name for `workspace.open-uri` reuse.
     /// Never populated for anonymous panes (anonymous panes match by `id.uuidString`).
     var targetName: String? = nil
+    var commandTargetHandle: UUID? = nil
 
     init(
         id: UUID = UUID(),

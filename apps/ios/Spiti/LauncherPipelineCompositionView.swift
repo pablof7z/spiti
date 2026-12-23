@@ -97,14 +97,10 @@ struct LauncherPipelineHeaderView: View {
                     Text(label)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.primary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color(uiColor: .tertiarySystemFill))
-                        )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.roundedRectangle)
+                .controlSize(.small)
                 .accessibilityIdentifier("launcher-composition-pill-\(param.id)")
             } else if isActive {
                 Text(param.placeholder)

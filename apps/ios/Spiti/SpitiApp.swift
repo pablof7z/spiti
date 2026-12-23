@@ -441,7 +441,7 @@ struct SpitiApp: App {
         _pool = StateObject(wrappedValue: pool)
     }
 
-    private static func resolvedPreferences() -> UserDefaults {
+    static func resolvedPreferences() -> UserDefaults {
         if isRunningUnitTestHost,
            let defaults = UserDefaults(suiteName: "SpitiUnitTestHost.\(ProcessInfo.processInfo.processIdentifier)") {
             return defaults
