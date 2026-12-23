@@ -5,16 +5,14 @@ import SwiftUI
 /// Serializable pane descriptor payload for a `mosaico://<channel>/?agent=<handle>` pane.
 public struct MosaicoChannelPanePayload: Codable, Equatable, Hashable, Sendable {
     public let channel: String?
-    public let channelID: String?
     public let agent: String?
-    public let agentKey: String?
+    public let routeReference: String?
     public let relay: String?
 
-    public init(channel: String?, channelID: String? = nil, agent: String? = nil, agentKey: String? = nil, relay: String? = nil) {
+    public init(channel: String?, agent: String? = nil, routeReference: String? = nil, relay: String? = nil) {
         self.channel = channel
-        self.channelID = channelID
         self.agent = agent
-        self.agentKey = agentKey
+        self.routeReference = routeReference
         self.relay = relay
     }
 
@@ -29,6 +27,27 @@ public struct MosaicoChannelPanePayload: Codable, Equatable, Hashable, Sendable 
     public static func decode(from json: String) -> MosaicoChannelPanePayload? {
         guard let data = json.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(MosaicoChannelPanePayload.self, from: data)
+    }
+}
+
+private struct MosaicoRouteCoordinates: Decodable {
+    let version: Int
+    let groupID: String?
+    let agentKey: String?
+
+    enum CodingKeys: String, CodingKey {
+        case version
+        case groupID = "group_id"
+        case agentKey = "agent_key"
+    }
+
+    static func decode(_ reference: String?) -> MosaicoRouteCoordinates? {
+        guard let reference else { return nil }
+        let base64 = reference.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        let padding = (4 - base64.utf8.count % 4) % 4
+        guard let bytes = Data(base64Encoded: base64 + String(repeating: "=", count: padding)),
+              let route = try? JSONDecoder().decode(Self.self, from: bytes), route.version == 1 else { return nil }
+        return route
     }
 }
 
@@ -62,8 +81,10 @@ public enum MosaicoURLParser {
             .filter { !$0.isEmpty }
 
         let channel = cleanedSegments.isEmpty ? nil : cleanedSegments.joined(separator: "/")
-        let channelID = components.queryItems?.first(where: { $0.name == "channel_id" })?.value
-        guard channel != nil || channelID?.isEmpty == false else { return nil }
+        let routeReference = components.queryItems?.first(where: { $0.name == "route" })?.value
+        let coordinates = MosaicoRouteCoordinates.decode(routeReference)
+        guard routeReference == nil || coordinates != nil,
+              channel != nil || coordinates?.groupID?.isEmpty == false else { return nil }
 
         let rawAgent = components.queryItems?
             .first(where: { $0.name.lowercased() == "agent" })?
@@ -75,7 +96,6 @@ public enum MosaicoURLParser {
             return norm.isEmpty ? nil : norm
         }
 
-        let agentKey = components.queryItems?.first(where: { $0.name == "agent_key" })?.value
         let relay = components.queryItems?.first(where: { $0.name == "relay" })?.value
         if let relay {
             guard let relayURL = URLComponents(string: relay),
@@ -83,7 +103,7 @@ public enum MosaicoURLParser {
                   relayURL.host?.isEmpty == false else { return nil }
         }
         return MosaicoChannelPanePayload(
-            channel: channel, channelID: channelID, agent: normalizedAgent, agentKey: agentKey, relay: relay
+            channel: channel, agent: normalizedAgent, routeReference: routeReference, relay: relay
         )
     }
 }
@@ -123,8 +143,9 @@ extension MosaicoUIPlugin: PluginURLHandling, PluginPaneProviding {
               descriptor.paneKind == MosaicoURLParser.channelPaneKind else {
             return nil
         }
-        guard let payload = MosaicoChannelPanePayload.decode(from: descriptor.payloadJSON),
-              payload.channelID != nil || payload.channel != nil else {
+        let payload = MosaicoChannelPanePayload.decode(from: descriptor.payloadJSON)
+        let coordinates = MosaicoRouteCoordinates.decode(payload?.routeReference)
+        guard let payload, coordinates?.groupID != nil || payload.channel != nil else {
             return AnyView(
                 ContentUnavailableView(
                     "Invalid Mosaico Link",
@@ -135,10 +156,10 @@ extension MosaicoUIPlugin: PluginURLHandling, PluginPaneProviding {
         }
         return AnyView(
             MosaicoChannelView(
-                source: .direct(channel: payload.channel, relay: payload.relay, groupID: payload.channelID),
+                source: .direct(channel: payload.channel, relay: payload.relay, groupID: coordinates?.groupID),
                 context: context,
                 initialTargetHandle: payload.agent,
-                initialTargetKey: payload.agentKey
+                initialTargetKey: coordinates?.agentKey
             )
         )
     }

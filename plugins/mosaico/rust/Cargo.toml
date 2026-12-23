@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+base64 = "0.22"
 fava = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }
 fava-event-builder = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }
 fava-event-store = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }

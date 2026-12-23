@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use fava_event_builder::EventBuilder;
 use fava_nip19::Nip19;
 use fava_primitives::{Event, PublicKey};
@@ -225,16 +226,20 @@ fn format_mosaico_channel_uri(
         .collect::<Vec<_>>()
         .join("/");
     let mut query = Vec::new();
-    if encoded_channel.is_empty() {
+    if let Some(agent) = agent {
+        query.push(format!("agent={}", percent_encode_uri_component(agent)));
+    }
+    if encoded_channel.is_empty() || agent.is_none() {
+        let coordinates = serde_json::json!({
+            "version": 1,
+            "group_id": encoded_channel.is_empty().then_some(group_id),
+            "agent_key": agent.is_none().then(|| agent_key.to_hex()),
+        });
         query.push(format!(
-            "channel_id={}",
-            percent_encode_uri_component(group_id)
+            "route={}",
+            URL_SAFE_NO_PAD.encode(coordinates.to_string())
         ));
     }
-    query.push(match agent {
-        Some(agent) => format!("agent={}", percent_encode_uri_component(agent)),
-        None => format!("agent_key={}", agent_key.to_hex()),
-    });
     if let Some(relay) = relay {
         query.push(format!("relay={}", percent_encode_uri_component(relay)));
     }

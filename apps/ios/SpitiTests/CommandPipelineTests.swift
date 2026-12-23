@@ -227,17 +227,33 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(controller.activePane.selection, .web(url: "https://example.com"))
     }
 
-    func testAnonymousPipelineTargetDoesNotExposePaneIdentity() {
+    func testAnonymousPipelineTargetDoesNotExposePaneIdentity() throws {
         let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
         let paneID = controller.activePaneID
-        let target = controller.openOrReuseTargetPane(
+        let target = try XCTUnwrap(controller.openOrReuseTargetPane(
             selection: .pendingURI(title: "Working"),
             explicitTargetName: nil, disposition: .currentPane, widthSpec: nil, rootContainerWidth: 1200
-        )
+        ))
         XCTAssertNotEqual(target, paneID.uuidString)
         XCTAssertNil(controller.findPane(matchingTarget: paneID.uuidString))
         XCTAssertEqual(controller.findPane(matchingTarget: target)?.paneID, paneID)
         XCTAssertEqual(controller.activePane.selection, .note(path: "a.md"))
+    }
+
+    func testClosedCommandPaneHandleCannotBecomeATargetName() throws {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
+        let handle = try XCTUnwrap(controller.openOrReuseTargetPane(
+            selection: .pendingURI(title: "Working"), explicitTargetName: nil,
+            disposition: .split(.right), widthSpec: nil, rootContainerWidth: 1200
+        ))
+        controller.closePendingPane(id: controller.activePaneID)
+        let stale = controller.openOrReuseTargetPane(
+            selection: .web(url: "https://example.com"), explicitTargetName: handle,
+            disposition: .currentPane, widthSpec: nil, rootContainerWidth: 1200
+        )
+        XCTAssertNil(stale)
+        XCTAssertEqual(controller.activePane.selection, .note(path: "a.md"))
+        XCTAssertNil(controller.activePane.targetName)
     }
 
     func testCommandPipelineSettingsViewMountsNativeUIKitList() throws {

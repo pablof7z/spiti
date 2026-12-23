@@ -240,7 +240,7 @@ extension WorkspaceRootView {
             openInNewWindow(resolvedSelection, false, nil)
             return .executed(.object(["pane": .null, "uri": resolvedURIValue]))
         }
-        let target = layoutController.openOrReuseTargetPane(
+        guard let target = layoutController.openOrReuseTargetPane(
             selection: resolvedSelection,
             explicitTargetName: explicitTarget,
             disposition: disposition,
@@ -252,7 +252,7 @@ extension WorkspaceRootView {
                     layoutController.closePendingPane(id: paneID)
                 }
             }
-        )
+        ) else { return .staleTarget(label: explicitTarget ?? "Pane") }
         resolvedPaneTarget = .string(target)
         #else
         if case .note(let path) = resolvedSelection {

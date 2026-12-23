@@ -4574,6 +4574,7 @@ dependencies = [
 name = "spiti-plugin-mosaico"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "fava",
  "fava-event-builder",
  "fava-event-store",

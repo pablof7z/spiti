@@ -122,6 +122,17 @@ async fn start_mock_mac_app(
                                 "available": false,
                                 "unavailable_reason": "No active workspace window",
                                 "source": "mac_app"
+                            },
+                            {
+                                "id": "plugin.mosaico.mount-view",
+                                "title": "Mount Mosaico View",
+                                "description": "Open the Mosaico mount editor",
+                                "scope": "path",
+                                "execution_mode": "ui",
+                                "input_schema": { "path": "path" },
+                                "produces_output": false,
+                                "available": true,
+                                "source": "mac_app"
                             }
                         ]
                     }),
@@ -357,6 +368,22 @@ async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
         "ran:app.settings"
     );
     assert_eq!(run_hits.load(Ordering::SeqCst), 1);
+
+    let mount = run_spiti(
+        &daemon_sock,
+        &app_sock,
+        &["run", "plugin.mosaico.mount-view", "path=agents"],
+    );
+    assert!(
+        mount.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mount.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&mount.stdout).trim(),
+        "ran:plugin.mosaico.mount-view"
+    );
+    assert_eq!(run_hits.load(Ordering::SeqCst), 2);
 
     // 6. Removed `spiti plugin` subcommand is rejected.
     let removed_subcmd = run_spiti(&daemon_sock, &app_sock, &["plugin", "pad", "list"]);

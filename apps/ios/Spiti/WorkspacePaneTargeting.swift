@@ -78,25 +78,25 @@ extension SplitNode {
     }
 }
 
+private enum PaneCommandTarget {
+    static let handlePrefix = "pane:"
+}
+
 extension WorkspaceLayoutController {
     /// Finds an existing pane matching `target` by explicit `targetName` (case-insensitive)
     /// or by an opaque command handle, preferring the active tab before scanning other tabs.
     func findPane(matchingTarget rawTarget: String) -> (tabID: UUID, paneID: UUID)? {
         let needle = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return nil }
-        let uuidNeedle = UUID(uuidString: needle)
+        let isHandle = needle.hasPrefix(PaneCommandTarget.handlePrefix)
+        let uuidNeedle = isHandle ? UUID(uuidString: String(needle.dropFirst(PaneCommandTarget.handlePrefix.count))) : nil
 
         func match(in tab: WorkspaceTab) -> UUID? {
-            if let named = tab.root.allLeaves.first(where: {
-                $0.targetName?.caseInsensitiveCompare(needle) == .orderedSame
-            }) {
-                return named.id
+            if isHandle {
+                guard let uuidNeedle else { return nil }
+                return tab.root.allLeaves.first { $0.commandTargetHandle == uuidNeedle }?.id
             }
-            if let uuidNeedle,
-               let byID = tab.root.allLeaves.first(where: { $0.commandTargetHandle == uuidNeedle }) {
-                return byID.id
-            }
-            return nil
+            return tab.root.allLeaves.first { $0.targetName?.caseInsensitiveCompare(needle) == .orderedSame }?.id
         }
 
         if let paneID = match(in: activeTab) {
@@ -144,7 +144,7 @@ extension WorkspaceLayoutController {
         rootContainerWidth: CGFloat,
         availableSize: CGSize? = nil,
         onPendingPaneCreated: (UUID) -> Void = { _ in }
-    ) -> String {
+    ) -> String? {
         let trimmedTarget = explicitTargetName?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let nonEmptyTarget = (trimmedTarget?.isEmpty == false) ? trimmedTarget : nil
@@ -169,6 +169,7 @@ extension WorkspaceLayoutController {
             }
             return target
         }
+        if nonEmptyTarget?.hasPrefix(PaneCommandTarget.handlePrefix) == true { return nil }
 
         let originalPaneID = activePaneID
         let resolvedPaneID = WorkspaceNavigator.placeInWorkspace(
@@ -200,7 +201,7 @@ extension WorkspaceLayoutController {
                 pane.commandTargetHandle = handle
             }
         }
-        return handle.uuidString
+        return PaneCommandTarget.handlePrefix + handle.uuidString.lowercased()
     }
 
     /// Rolls back a pane created by the current command if it is still pending.

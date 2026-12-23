@@ -389,31 +389,23 @@ pub(crate) async fn run_app_command(
 
     let parsed_arguments = parse_run_arguments(&args.args)?;
 
-    let daemon_owned = discovery
-        .commands
-        .iter()
-        .find(|c| c.id == command_id && c.source.as_deref() == Some("daemon"))
-        .cloned();
+    let daemon_owned = match discovery.commands.iter().find(|c| c.id == command_id) {
+        Some(descriptor) => descriptor.source.as_deref() == Some("daemon"),
+        None => {
+            // Older daemons may execute compiled commands before supporting discovery.
+            discovery
+                .endpoints
+                .get("daemon")
+                .is_some_and(|endpoint| endpoint.status != "ok")
+                && compiled_daemon_command_exists(&command_id)
+        }
+    };
 
-    if let Some(desc) = daemon_owned {
+    if daemon_owned {
         return execute_daemon_plugin_command(
             daemon_socket,
             selector,
-            &desc.id,
-            &args,
-            &parsed_arguments,
-        )
-        .await;
-    }
-
-    // Fallback: if daemon wasn't reachable for discovery or predates `list_commands`,
-    // check if `command_id` matches a compiled Rust plugin action (`plugin.<id>.<action>`).
-    if let Some((plugin_id, action)) = parse_compiled_daemon_plugin_command(&command_id) {
-        return execute_daemon_plugin_action(
-            daemon_socket,
-            selector,
-            &plugin_id,
-            &action,
+            &command_id,
             &args,
             &parsed_arguments,
         )
@@ -486,16 +478,10 @@ fn render_command_result(
     Ok(())
 }
 
-fn parse_compiled_daemon_plugin_command(command_id: &str) -> Option<(String, String)> {
-    let (plugin_id, action) =
-        notes_peer::spiti_plugin_api::parse_canonical_plugin_command_id(command_id)?;
-    let registry = notes_peer::plugins::PluginRegistry::from_compiled();
-    let desc = registry.descriptor(plugin_id)?;
-    if desc.capabilities.provides_note_actions {
-        Some((plugin_id.to_owned(), action.to_owned()))
-    } else {
-        None
-    }
+fn compiled_daemon_command_exists(command_id: &str) -> bool {
+    notes_peer::plugins::PluginRegistry::from_compiled()
+        .command_descriptors()
+        .is_ok_and(|commands| commands.iter().any(|command| command.id == command_id))
 }
 
 async fn execute_daemon_plugin_command(
@@ -505,12 +491,9 @@ async fn execute_daemon_plugin_command(
     args: &RunArgs,
     parsed_arguments: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<()> {
-    let rest = command_id
-        .strip_prefix("plugin.")
-        .context("daemon command must use plugin.<plugin_id>.<action>")?;
-    let (plugin_id, action) = rest
-        .split_once('.')
-        .context("daemon command must use plugin.<plugin_id>.<action>")?;
+    let (plugin_id, action) =
+        notes_peer::spiti_plugin_api::parse_canonical_plugin_command_id(command_id)
+            .context("daemon command must use plugin.<plugin_id>.<action>")?;
     execute_daemon_plugin_action(
         daemon_socket,
         selector,

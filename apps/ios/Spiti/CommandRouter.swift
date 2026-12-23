@@ -63,11 +63,7 @@ struct CommandInvocationInput: Equatable, Sendable {
     }
 
     func stringArgument(_ key: String) -> String? {
-        guard let raw = arguments[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else {
-            return nil
-        }
-        return raw
+        arguments[key]?.nonEmptyTrimmedString
     }
 }
 

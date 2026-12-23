@@ -19,6 +19,13 @@ public enum CommandValue: Hashable, Sendable {
         return nil
     }
 
+    public var nonEmptyTrimmedString: String? {
+        guard let trimmed = stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
     public var intValue: Int64? {
         if case .int(let value) = self {
             return value
