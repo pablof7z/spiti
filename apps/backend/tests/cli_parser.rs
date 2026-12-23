@@ -206,19 +206,10 @@ fn edit_read_search_and_prop_validation_rules() {
         Some(2)
     );
 
-    // `edit --replace` cannot be repeated.
+    // Each occurrence of --replace requires its own OLD and NEW values.
     assert_eq!(
         run_spiti(
-            &[
-                "edit",
-                "/note",
-                "--replace",
-                "a",
-                "b",
-                "--replace",
-                "c",
-                "d"
-            ],
+            &["edit", "/note", "--replace", "a", "b", "--replace", "c"],
             &[]
         )
         .status
