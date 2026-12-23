@@ -43,7 +43,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     private var pausing: Task<Void, Never>?
     private var presenceUpdates: Task<Void, Never>?
     private var groupPresenceUpdates: Task<Void, Never>?
-    private var openPath: String?
+    private(set) var openPath: String?
     private var editing = false
     private var selectionRange: Range<Int>?
     private var highlightsState = LiveEditHighlights()
