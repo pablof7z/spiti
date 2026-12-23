@@ -343,7 +343,7 @@ struct WorkspaceRootView: View {
     var tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
     var onDeepLinkNoteMissing: (() -> Void)? = nil
-    var onOpenOwnedURI: ((URL) -> Void)? = nil
+    let onOpenOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?) -> Void)?
     var showsSidebar: Bool = true
     var initialDetachedTarget: DetachedWindowTarget? = nil
     var onDetachedTitleChange: ((String) -> Void)? = nil
@@ -368,6 +368,7 @@ struct WorkspaceRootView: View {
         tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil,
         pendingDeepLink: Binding<SpitiNoteDeepLink?> = .constant(nil),
         onDeepLinkNoteMissing: (() -> Void)? = nil,
+        onOpenOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?) -> Void)? = nil,
         showsSidebar: Bool = true,
         initialDetachedTarget: DetachedWindowTarget? = nil,
         onDetachedTitleChange: ((String) -> Void)? = nil
@@ -385,6 +386,7 @@ struct WorkspaceRootView: View {
         self.tryFocusOtherWindowOwningLayout = tryFocusOtherWindowOwningLayout
         self._pendingDeepLink = pendingDeepLink
         self.onDeepLinkNoteMissing = onDeepLinkNoteMissing
+        self.onOpenOwnedURI = onOpenOwnedURI
         self.showsSidebar = showsSidebar
         self.initialDetachedTarget = initialDetachedTarget
         self.onDetachedTitleChange = onDetachedTitleChange

@@ -160,8 +160,8 @@ extension WorkspaceRootView {
         if let rawDisposition, rawDisposition != .null, parsedDisposition == nil {
             return .failed(reason: "Invalid open disposition: \(rawDisposition.displayText)")
         }
-        let disposition = parsedDisposition ?? input.disposition
-            ?? .currentPane
+        let requestedDisposition = parsedDisposition ?? input.disposition
+        let disposition = requestedDisposition ?? .currentPane
         let widthSpec = PaneWidthSpec.parse(input.stringArgument("width"))
 
         let resolvedSelection: WorkspaceSidebarSelection
@@ -176,7 +176,7 @@ extension WorkspaceRootView {
                 guard let open = WorkspaceCommandRouter.shared.openOwnedURI else {
                     return .unavailable(reason: "Workspace navigation unavailable.")
                 }
-                switch await open(route, disposition, input.mode == .interactive) {
+                switch await open(route, requestedDisposition, input.mode == .interactive) {
                 case .executed:
                     return .executed(.object(["pane": .null, "uri": .string(rawURI)]))
                 case let failure:
@@ -189,7 +189,7 @@ extension WorkspaceRootView {
                 guard let onOpenOwnedURI else {
                     return .unavailable(reason: "Workspace navigation unavailable.")
                 }
-                onOpenOwnedURI(url)
+                onOpenOwnedURI(route, requestedDisposition)
                 return .executed(.object(["pane": .null, "uri": .string(rawURI)]))
                 #endif
             }

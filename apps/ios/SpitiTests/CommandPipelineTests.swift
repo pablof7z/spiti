@@ -432,6 +432,39 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     #if targetEnvironment(macCatalyst)
+    func testOpenURIKeepsEmbeddedDispositionUnlessAnOverrideWasSupplied() async throws {
+        let store = try makeWorkspaceStore()
+        let workspace = WorkspaceRootView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: .legacyRoot,
+            switchGroup: { _ in },
+            openSettings: {}
+        )
+        let router = WorkspaceCommandRouter.shared
+        let previous = router.openOwnedURI
+        defer { router.openOwnedURI = previous }
+        var overrides: [OpenDisposition?] = []
+        router.openOwnedURI = { route, disposition, _ in
+            guard case .note(let note) = route else {
+                return .failed(reason: "Expected a note deep link")
+            }
+            XCTAssertEqual(note.disposition, .split(.left))
+            overrides.append(disposition)
+            return .executed(nil)
+        }
+
+        let uri = CommandValue.string("spiti://local/projects/spiti?disposition=split-left")
+        let inherited = await workspace.executeOpenURICommand(input: .programmatic(arguments: ["uri": uri]))
+        let overridden = await workspace.executeOpenURICommand(input: .programmatic(arguments: [
+            "uri": uri, "disposition": .string("new-tab"),
+        ]))
+        XCTAssertEqual(overrides, [nil, .newTab])
+        XCTAssertEqual(inherited.returnedValue?.field("uri"), uri)
+        XCTAssertEqual(overridden.returnedValue?.field("uri"), uri)
+    }
+
     func testWorkspaceShowsNativeProgressUntilPendingCommandPaneResolves() throws {
         let store = try makeWorkspaceStore()
         let controller = WorkspaceLayoutController(initialSelection: .empty)
