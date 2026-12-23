@@ -15,6 +15,8 @@ Portable out-of-process Mac Catalyst Typing Macrobenchmark for Spiti+.
   enforces `chars_observed == chars_sent`.
 """
 
+from __future__ import annotations
+
 import argparse
 import datetime
 import hashlib
@@ -101,11 +103,12 @@ def run_driver(*args: str) -> subprocess.CompletedProcess:
             "--stdout", str(stdout), "--stderr", str(stderr),
             "--env", f"SPITI_TYPING_DRIVER_STATUS={status}", "--args", *args,
         ], capture_output=True, text=True)
+        # A short-lived driver can finish before open -W registers its wait.
+        if status.exists():
+            return subprocess.CompletedProcess(args, int(status.read_text()), stdout.read_text(), stderr.read_text())
         if launch.returncode != 0:
             return launch
-        if not status.exists():
-            return subprocess.CompletedProcess(args, 1, stdout.read_text(), stderr.read_text() or "Typing driver exited without reporting a status.")
-        return subprocess.CompletedProcess(args, int(status.read_text()), stdout.read_text(), stderr.read_text())
+        return subprocess.CompletedProcess(args, 1, stdout.read_text(), stderr.read_text() or "Typing driver exited without reporting a status.")
 
 
 def local_preflight() -> dict:
