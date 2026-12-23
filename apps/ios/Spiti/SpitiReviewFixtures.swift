@@ -54,6 +54,42 @@ enum SpitiReviewFixtures {
 
     @MainActor
     static func configurePool(_ pool: WorkspacePool) {
+        if reviewStorageDirectory() != nil, UIReviewScenario.current == .sampleWorkspace,
+           ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_AGENT_EDITS"] == "1" {
+            pool.onSessionCreated = { session in
+                Task { @MainActor in
+                    let store = session.store
+                    let path = "home.md"
+                    for _ in 0..<120 {
+                        if store.viewedNoteForChanges?() == path { break }
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                    guard store.viewedNoteForChanges?() == path else { return }
+                    for paragraph in [
+                        "The lighthouse keeper set a blue cup on the table and opened the window. Across the harbor, a small boat sounded its horn twice.",
+                        "At dusk the same boat returned carrying a single wooden chair and a basket of lemons."
+                    ] {
+                        try? await Task.sleep(for: .seconds(5))
+                        let previous = store.text(for: path)
+                        let next = previous.replacingOccurrences(of: "Need to buy:", with: paragraph + "\n\nNeed to buy:")
+                        guard next != previous else { return }
+                        let onReload = store.didReloadFromRemote
+                        store.didReloadFromRemote = { previous, updated, history in
+                            var changes = history
+                            if !changes.isEmpty {
+                                changes[0].agentSessionId = "review-session"
+                                changes[0].actorHandle = "@sable"
+                            }
+                            onReload?(previous, updated, changes)
+                        }
+                        _ = try? store.notes.saveNote(path: path, markdown: next)
+                        try? store.reload()
+                        store.didReloadFromRemote = onReload
+                    }
+                }
+            }
+            return
+        }
         if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_COLLABORATOR"] == "1" {
             pool.onSessionCreated = { session in
                 let coordinator = session.coordinator
