@@ -140,6 +140,21 @@ final class CollectionViewHoverBridge: NSObject {
         onHoverTargetChange(nil, previousID)
     }
 
+    func updateHover(at indexPath: IndexPath?) {
+        guard let collectionView,
+              let indexPath,
+              collectionView.indexPathsForSelectedItems?.contains(indexPath) == true,
+              let target = resolveTarget(indexPath) else {
+            clearHover()
+            return
+        }
+        if activeHoverID != target.id {
+            let previousID = activeHoverID
+            activeHoverID = target.id
+            onHoverTargetChange(target, previousID)
+        }
+    }
+
     @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
         guard let collectionView else {
             clearHover()
@@ -148,16 +163,7 @@ final class CollectionViewHoverBridge: NSObject {
         switch gesture.state {
         case .began, .changed:
             let point = gesture.location(in: collectionView)
-            guard let indexPath = collectionView.indexPathForItem(at: point),
-                  let target = resolveTarget(indexPath) else {
-                clearHover()
-                return
-            }
-            if activeHoverID != target.id {
-                let previousID = activeHoverID
-                activeHoverID = target.id
-                onHoverTargetChange(target, previousID)
-            }
+            updateHover(at: collectionView.indexPathForItem(at: point))
         case .ended, .cancelled, .failed:
             clearHover()
         default:

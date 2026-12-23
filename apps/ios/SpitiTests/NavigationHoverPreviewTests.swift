@@ -354,13 +354,45 @@ final class NavigationHoverPreviewTests: XCTestCase {
         XCTAssertNil(remainingPill, "Expected clearing hover target to remove the floating pill element")
 
         let collection = UICollectionView(frame: CGRect(x: 0, y: 0, width: 200, height: 200), collectionViewLayout: UICollectionViewFlowLayout())
+        let cellRegistration = UICollectionView.CellRegistration<UICollectionViewCell, String> { _, _, _ in }
+        let dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: collection) { cv, indexPath, item in
+            cv.dequeueConfiguredReusableCell(using: cellRegistration, for: indexPath, item: item)
+        }
+        var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(["row-0", "row-1"], toSection: 0)
+        dataSource.apply(snapshot, animatingDifferences: false)
+        collection.layoutIfNeeded()
+        collection.selectItem(at: IndexPath(item: 0, section: 0), animated: false, scrollPosition: [])
+
+        var hoveredIDs: [String?] = []
         let bridge = CollectionViewHoverBridge(
             collectionView: collection,
-            resolveTarget: { _ in nil },
-            onHoverTargetChange: { _, _ in }
+            resolveTarget: { indexPath in
+                NavigationHoverTarget.note(
+                    id: "row-\(indexPath.item)",
+                    storagePath: "projects/spiti/architecture.md",
+                    catalog: store.pathCatalog,
+                    surface: .sidebar,
+                    visibility: .modifiersOnly
+                )
+            },
+            onHoverTargetChange: { target, _ in
+                hoveredIDs.append(target?.id)
+            }
         )
         let hoverRecognizer = try XCTUnwrap(bridge.recognizer)
         XCTAssertTrue(collection.gestureRecognizers?.contains(where: { $0 === hoverRecognizer }) == true)
+
+        bridge.updateHover(at: IndexPath(item: 1, section: 0))
+        XCTAssertTrue(hoveredIDs.isEmpty, "Unselected row must not emit a hover preview target")
+
+        bridge.updateHover(at: IndexPath(item: 0, section: 0))
+        XCTAssertEqual(hoveredIDs, ["row-0"], "Selected row must emit its hover preview target")
+
+        bridge.updateHover(at: IndexPath(item: 1, section: 0))
+        XCTAssertEqual(hoveredIDs, ["row-0", nil], "Moving hover to an unselected row must clear the active preview")
+
         bridge.detach()
         XCTAssertNil(bridge.recognizer)
         XCTAssertFalse(collection.gestureRecognizers?.contains(where: { $0 === hoverRecognizer }) == true)
