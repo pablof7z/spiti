@@ -2,7 +2,7 @@ import SpitiPluginKit
 import SwiftUI
 
 /// Shared native session status header + chat timeline + `MosaicoReplyComposer`
-/// reused by both `MosaicoSessionView` and `MosaicoInspectorView`.
+/// used by `MosaicoSessionView`.
 public struct MosaicoSessionDetailView: View {
     public let session: MosaicoSessionPayload?
     public let errorMessage: String?

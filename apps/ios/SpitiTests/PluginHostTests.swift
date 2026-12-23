@@ -1910,7 +1910,10 @@ final class PluginHostTests: XCTestCase {
             ),
             actions: noopBlockActions
         ))
-        XCTAssertTrue(store.pluginHost.inspectorTabs(for: "/alpha").contains { $0.id == "mosaico" })
+        XCTAssertFalse(
+            store.pluginHost.inspectorTabs(for: "/alpha").contains { $0.id == "mosaico" },
+            "Mosaico must not contribute an Inspector tab"
+        )
 
         // 3. Computed-property lifecycle invokes activation & cleanup callbacks and clears stored metadata on disable and detach.
         final class LifecycleSpyPlugin: SpitiUIPlugin, PluginComputedPropertyProviding, PluginMentionProviding {

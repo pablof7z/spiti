@@ -9,7 +9,6 @@ public final class MosaicoUIPlugin:
     PluginResourceProviding,
     PluginMountEditorProviding,
     PluginBlockProviding,
-    PluginInspectorTabProviding,
     PluginPathSettingsSectionProviding,
     PluginMentionProviding,
     PluginLauncherCommandProviding,
@@ -218,18 +217,6 @@ public final class MosaicoUIPlugin:
                 onSave: onSave,
                 onCancel: onCancel
             )
-        )
-    }
-
-    public func inspectorTab(
-        for logicalPath: String,
-        context: any PluginHostContext
-    ) -> PluginInspectorTab? {
-        PluginInspectorTab(
-            id: "mosaico",
-            title: "Mosaico",
-            systemImage: "bubble.left.and.text.bubble.right",
-            content: AnyView(MosaicoInspectorView(noteLogicalPath: logicalPath, context: context))
         )
     }
 

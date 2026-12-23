@@ -2,7 +2,7 @@ import Foundation
 import SpitiPluginKit
 
 /// Shared virtual-resource delta polling and `answer_question` invocation helpers
-/// reused across `MosaicoChannelView`, `MosaicoSessionView`, and `MosaicoInspectorView`.
+/// reused across `MosaicoChannelView` and `MosaicoSessionView`.
 @MainActor
 enum MosaicoDeltaPoller {
     static func pollLoop<Payload: Decodable>(

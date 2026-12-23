@@ -1,8 +1,8 @@
 import SpitiPluginKit
 import SwiftUI
 
-/// Shared native chat composer reused across `MosaicoChannelView`,
-/// `MosaicoSessionView`, and `MosaicoInspectorView`.
+/// Shared native chat composer reused across `MosaicoChannelView`
+/// and `MosaicoSessionView`.
 public struct MosaicoReplyComposer: View {
     public let targetHandle: String?
     public let placeholder: String

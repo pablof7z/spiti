@@ -223,31 +223,6 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertTrue(v1.contains { $0 is UITextView || $0 is UITextField })
     }
 
-    func testMosaicoInspectorViewMountsSharedSessionListAndUnboundState() {
-        let ctx = MockMosaicoHostContext()
-        let session = MosaicoSessionPayload(
-            handle: "quill-964-agy",
-            agent: "agy",
-            state: "working",
-            title: "Plugins",
-            channels: ["#household"],
-            messages: []
-        )
-        let (w1, c1) = hostInWindow(
-            MosaicoInspectorView(noteLogicalPath: "/projects/spiti/ideas/plugins", context: ctx, initialSession: session)
-        )
-        defer { w1.isHidden = true }
-        let v1 = collectSubviews(in: c1.view)
-        XCTAssertTrue(v1.contains { $0 is UIScrollView })
-        XCTAssertTrue(v1.contains { $0 is UITextView || $0 is UITextField })
-
-        let (w2, c2) = hostInWindow(
-            MosaicoInspectorView(noteLogicalPath: "/projects/spiti/ideas/plugins", context: ctx, initialError: "No mosaico-agent")
-        )
-        defer { w2.isHidden = true }
-        XCTAssertFalse(collectSubviews(in: c2.view).isEmpty)
-    }
-
     func testMosaicoRosterViewMountsNativeListAndOfflineState() {
         let ctx = MockMosaicoHostContext()
         let roster = MosaicoRosterPayload(
@@ -727,49 +702,6 @@ final class MosaicoPluginTests: XCTestCase {
         let v4 = collectSubviews(in: c4.view)
         XCTAssertFalse(v4.isEmpty)
         XCTAssertFalse(v4.contains { $0 is UISegmentedControl })
-    }
-
-    func testMosaicoInspectorViewMountsNeedsYourInputSectionForUnansweredQuestions() {
-        let ctx = MockMosaicoHostContext()
-        let question = MosaicoQuestion(
-            id: "deploy",
-            kind: .singleChoice,
-            shortTitle: "Deploy",
-            title: "Ship to TestFlight?",
-            options: [
-                MosaicoQuestionOption(id: "yes", title: "Ship now"),
-                MosaicoQuestionOption(id: "no", title: "Hold"),
-            ]
-        )
-        let session = MosaicoSessionPayload(
-            handle: "quill-964-agy",
-            agent: "agy",
-            state: "working",
-            title: "Plugins",
-            channels: ["#household"],
-            messages: [
-                MosaicoMessage(
-                    id: "q-ev-1",
-                    from: "quill-964-agy",
-                    recipients: [],
-                    body: "Ready for release",
-                    createdAt: 100,
-                    questions: [question],
-                    answer: nil
-                )
-            ]
-        )
-        let (window, controller) = hostInWindow(
-            MosaicoInspectorView(
-                noteLogicalPath: "/projects/spiti/ideas/plugins",
-                context: ctx,
-                initialSession: session
-            )
-        )
-        defer { window.isHidden = true }
-        let views = collectSubviews(in: controller.view)
-        XCTAssertTrue(views.contains { $0 is UIScrollView })
-        XCTAssertTrue(views.contains { $0 is UITextView || $0 is UITextField })
     }
 
     func testMosaicoSessionDetailViewRendersExactlyOneInteractiveCardForUnansweredMultiQuestion() {
