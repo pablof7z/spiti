@@ -4187,4 +4187,281 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(submitCount, 1)
         XCTAssertEqual(text, "a b c")
     }
+
+    func testEditorDisplayProjectionGroupsConsecutiveImagesAndSplitsOnNonImages() {
+        let img1 = SegmentedBlock.attachment(id: UUID(), label: "One", target: "one.png")
+        let img2 = SegmentedBlock.attachment(id: UUID(), label: "Two", target: "two.jpg")
+        let img3 = SegmentedBlock.attachment(id: UUID(), label: "Three", target: "three.webp")
+        let img4 = SegmentedBlock.attachment(id: UUID(), label: "Four", target: "four.heic")
+        let img5 = SegmentedBlock.attachment(id: UUID(), label: "Five", target: "five.png")
+        let audio = SegmentedBlock.attachment(id: UUID(), label: "Clip", target: "clip.m4a")
+        let singleImg = SegmentedBlock.attachment(id: UUID(), label: "Solo", target: "solo.png")
+        let resolvedOpaque = SegmentedBlock.attachment(id: UUID(), label: "Opaque", target: "blob-id")
+        let unresolvableImg = SegmentedBlock.attachment(id: UUID(), label: "Downloading", target: "pending.png")
+
+        // Single image remains a standalone .block.
+        let singleLayout = EditorDisplayProjection.project(
+            blocks: [singleImg],
+            columnCount: 3,
+            resolveAssetPath: { _ in nil }
+        )
+        XCTAssertEqual(singleLayout.items, [.block(index: 0, block: singleImg)])
+        XCTAssertTrue(singleLayout.gridGroups.isEmpty)
+
+        // Two consecutive images form a 2-column gallery even when columnCount is 3.
+        let pairLayout = EditorDisplayProjection.project(
+            blocks: [img1, img2],
+            columnCount: 3,
+            resolveAssetPath: { _ in nil }
+        )
+        XCTAssertEqual(pairLayout.items.count, 1)
+        guard case .imageGallery(let pairID, let pairEntries) = pairLayout.items[0] else {
+            return XCTFail("Expected image gallery for 2 consecutive images")
+        }
+        XCTAssertEqual(pairID, img1.id)
+        XCTAssertEqual(pairEntries.map(\.blockID), [img1.id, img2.id])
+        XCTAssertEqual(pairLayout.gridGroups, [GridNavigationGroup(blockIDs: [img1.id, img2.id], columns: 2)])
+
+        // Five consecutive images clamp to 3 columns wide and 2 columns narrow.
+        let wideFive = EditorDisplayProjection.project(
+            blocks: [img1, img2, img3, img4, img5],
+            columnCount: 3,
+            resolveAssetPath: { _ in nil }
+        )
+        XCTAssertEqual(wideFive.gridGroups, [GridNavigationGroup(blockIDs: [img1.id, img2.id, img3.id, img4.id, img5.id], columns: 3)])
+
+        let narrowFive = EditorDisplayProjection.project(
+            blocks: [img1, img2, img3, img4, img5],
+            columnCount: 2,
+            resolveAssetPath: { _ in nil }
+        )
+        XCTAssertEqual(narrowFive.gridGroups, [GridNavigationGroup(blockIDs: [img1.id, img2.id, img3.id, img4.id, img5.id], columns: 2)])
+
+        // Audio splits runs; resolved opaque image target and unresolvable image target still group consistently.
+        let mixedBlocks = [img1, img2, audio, singleImg, audio, resolvedOpaque, unresolvableImg]
+        let mixedLayout = EditorDisplayProjection.project(
+            blocks: mixedBlocks,
+            columnCount: 3,
+            resolveAssetPath: { target in
+                target == "blob-id" ? "assets/resolved.png" : nil
+            }
+        )
+        XCTAssertEqual(mixedLayout.items.count, 5)
+        XCTAssertEqual(mixedLayout.gridGroups, [
+            GridNavigationGroup(blockIDs: [img1.id, img2.id], columns: 2),
+            GridNavigationGroup(blockIDs: [resolvedOpaque.id, unresolvableImg.id], columns: 2),
+        ])
+        XCTAssertEqual(mixedLayout.items[2], .block(index: 3, block: singleImg))
+    }
+
+    func testSegmentedEditorNavigationSupports2DGalleryGridAndSuppressesInteriorGaps() {
+        let topProse = SegmentedBlock.prose(id: UUID(), text: "Above")
+        let imgs = (0..<5).map { idx in
+            SegmentedBlock.attachment(id: UUID(), label: "Img \(idx)", target: "img\(idx).png")
+        }
+        let bottomProse = SegmentedBlock.prose(id: UUID(), text: "Below")
+        let blocks = [topProse] + imgs + [bottomProse]
+        let threeCol = EditorDisplayProjection.project(blocks: blocks, columnCount: 3, resolveAssetPath: { _ in nil })
+        let twoCol = EditorDisplayProjection.project(blocks: blocks, columnCount: 2, resolveAssetPath: { _ in nil })
+
+        // 3-column grid: row 0 = [0, 1, 2], row 1 = [3, 4]
+        XCTAssertEqual(
+            SegmentedEditorNavigation.step(
+                from: .atomicBlock(blockID: imgs[0].id),
+                direction: .right,
+                blocks: blocks,
+                gridGroups: threeCol.gridGroups,
+                displayedLinkItemIDs: { _ in [] }
+            ),
+            .atomicBlock(blockID: imgs[1].id)
+        )
+        XCTAssertEqual(
+            SegmentedEditorNavigation.step(
+                from: .atomicBlock(blockID: imgs[1].id),
+                direction: .left,
+                blocks: blocks,
+                gridGroups: threeCol.gridGroups,
+                displayedLinkItemIDs: { _ in [] }
+            ),
+            .atomicBlock(blockID: imgs[0].id)
+        )
+        // Down from idx 2 clamps to last item idx 4 when the last row is incomplete.
+        XCTAssertEqual(
+            SegmentedEditorNavigation.step(
+                from: .atomicBlock(blockID: imgs[2].id),
+                direction: .down,
+                blocks: blocks,
+                gridGroups: threeCol.gridGroups,
+                displayedLinkItemIDs: { _ in [] }
+            ),
+            .atomicBlock(blockID: imgs[4].id)
+        )
+        XCTAssertEqual(
+            SegmentedEditorNavigation.step(
+                from: .atomicBlock(blockID: imgs[4].id),
+                direction: .up,
+                blocks: blocks,
+                gridGroups: threeCol.gridGroups,
+                displayedLinkItemIDs: { _ in [] }
+            ),
+            .atomicBlock(blockID: imgs[1].id)
+        )
+        // Exiting top/left/bottom/right moves to surrounding prose.
+        XCTAssertEqual(
+            SegmentedEditorNavigation.step(
+                from: .atomicBlock(blockID: imgs[0].id),
+                direction: .left,
+                blocks: blocks,
+                gridGroups: threeCol.gridGroups,
+                displayedLinkItemIDs: { _ in [] }
+            ),
+            .prose(blockID: topProse.id, atEnd: true)
+        )
+        XCTAssertEqual(
+            SegmentedEditorNavigation.step(
+                from: .atomicBlock(blockID: imgs[1].id),
+                direction: .up,
+                blocks: blocks,
+                gridGroups: threeCol.gridGroups,
+                displayedLinkItemIDs: { _ in [] }
+            ),
+            .prose(blockID: topProse.id, atEnd: true)
+        )
+        XCTAssertEqual(
+            SegmentedEditorNavigation.step(
+                from: .atomicBlock(blockID: imgs[3].id),
+                direction: .down,
+                blocks: blocks,
+                gridGroups: threeCol.gridGroups,
+                displayedLinkItemIDs: { _ in [] }
+            ),
+            .prose(blockID: bottomProse.id, atEnd: false)
+        )
+        XCTAssertEqual(
+            SegmentedEditorNavigation.step(
+                from: .atomicBlock(blockID: imgs[4].id),
+                direction: .right,
+                blocks: blocks,
+                gridGroups: threeCol.gridGroups,
+                displayedLinkItemIDs: { _ in [] }
+            ),
+            .prose(blockID: bottomProse.id, atEnd: false)
+        )
+
+        // 2-column grid: row 0 = [0, 1], row 1 = [2, 3], row 2 = [4]
+        XCTAssertEqual(
+            SegmentedEditorNavigation.step(
+                from: .atomicBlock(blockID: imgs[0].id),
+                direction: .down,
+                blocks: blocks,
+                gridGroups: twoCol.gridGroups,
+                displayedLinkItemIDs: { _ in [] }
+            ),
+            .atomicBlock(blockID: imgs[2].id)
+        )
+        XCTAssertEqual(
+            SegmentedEditorNavigation.step(
+                from: .atomicBlock(blockID: imgs[3].id),
+                direction: .down,
+                blocks: blocks,
+                gridGroups: twoCol.gridGroups,
+                displayedLinkItemIDs: { _ in [] }
+            ),
+            .atomicBlock(blockID: imgs[4].id)
+        )
+
+        // Without surrounding prose, outer gallery boundaries remain gap boundaries while interior boundaries do not.
+        let galleryOnly = Array(imgs.prefix(3))
+        let galleryOnlyLayout = EditorDisplayProjection.project(
+            blocks: galleryOnly,
+            columnCount: 3,
+            resolveAssetPath: { _ in nil }
+        )
+        let gapBoundaries = (0...galleryOnly.count).filter { idx in
+            SegmentedEditorNavigation.isGapBoundary(
+                at: idx,
+                in: galleryOnly,
+                gridGroups: galleryOnlyLayout.gridGroups,
+                displayedLinkItemIDs: { _ in [] }
+            )
+        }
+        XCTAssertEqual(gapBoundaries, [0, 3])
+        XCTAssertEqual(
+            SegmentedEditorNavigation.step(
+                from: .atomicBlock(blockID: galleryOnly[0].id),
+                direction: .up,
+                blocks: galleryOnly,
+                gridGroups: galleryOnlyLayout.gridGroups,
+                displayedLinkItemIDs: { _ in [] }
+            ),
+            .gapCursor(.before(blockID: galleryOnly[0].id))
+        )
+        XCTAssertEqual(
+            SegmentedEditorNavigation.step(
+                from: .atomicBlock(blockID: galleryOnly[2].id),
+                direction: .down,
+                blocks: galleryOnly,
+                gridGroups: galleryOnlyLayout.gridGroups,
+                displayedLinkItemIDs: { _ in [] }
+            ),
+            .gapCursor(.trailing)
+        )
+
+        // LinkRowSelection.steppingFocus ignores horizontal directions.
+        let rowA = UUID()
+        let rowB = UUID()
+        let rowSel = LinkRowSelection(single: rowA)
+        XCTAssertEqual(rowSel.steppingFocus(direction: .left, in: [rowA, rowB]), rowSel)
+        XCTAssertEqual(rowSel.steppingFocus(direction: .right, in: [rowA, rowB]), rowSel)
+        XCTAssertEqual(rowSel.steppingFocus(direction: .down, in: [rowA, rowB])?.selectedIDs, [rowA, rowB])
+    }
+
+    func testSessionAtomicSelectionBumpsResponderTokenAndImageGalleryReflectsUnsavedBlocks() {
+        let session = SegmentedEditorSession()
+        session.allowsEditing = true
+        session.loadFromBody(
+            """
+            # Photos
+
+            ![First](one.png)
+
+            ![Audio](note.m4a)
+
+            ![Second](two.jpg)
+
+            ![Third](three.webp)
+            """,
+            preserveBlockIDs: false
+        )
+
+        let attachments = session.parsed.blocks.compactMap { block -> UUID? in
+            if case .attachment(let id, _, _) = block { return id }
+            return nil
+        }
+        XCTAssertEqual(attachments.count, 4)
+
+        let beforeToken = session.responderFocusToken
+        session.setSelection(.atomicBlock(blockID: attachments[0]))
+        XCTAssertEqual(session.responderFocusToken, beforeToken + 1)
+        XCTAssertTrue(session.selectionRequiresCommandResponder)
+
+        // Deleting an image unsaved (onEdit returns false) still updates imageGallerySession from parsed.blocks.
+        session.onEdit = { _, _ in false }
+        let galleryBefore = session.imageGallerySession(startingAt: attachments[2], resolveAssetPath: { _ in nil })
+        XCTAssertEqual(galleryBefore?.items.map(\.assetPath), ["one.png", "two.jpg", "three.webp"])
+        XCTAssertEqual(galleryBefore?.items.map(\.alt), ["First", "Second", "Third"])
+        XCTAssertEqual(galleryBefore?.initialIndex, 1)
+
+        XCTAssertTrue(session.deleteAtomicBlock(blockID: attachments[0]))
+        let galleryAfter = session.imageGallerySession(startingAt: attachments[3], resolveAssetPath: { _ in nil })
+        XCTAssertEqual(galleryAfter?.items.map(\.assetPath), ["two.jpg", "three.webp"])
+        XCTAssertEqual(galleryAfter?.initialIndex, 1)
+
+        // Horizontal movement is ignored when pluginBlockFocus is active.
+        let pluginID = UUID()
+        session.parsed.blocks.append(.pluginBlock(id: pluginID, language: "demo", rawCode: "x", fence: "```"))
+        session.setSelection(.pluginBlockFocus(blockID: pluginID))
+        XCTAssertFalse(session.handleResponderMove(direction: .left, extendingSelection: false))
+        XCTAssertFalse(session.handleResponderMove(direction: .right, extendingSelection: false))
+    }
 }
