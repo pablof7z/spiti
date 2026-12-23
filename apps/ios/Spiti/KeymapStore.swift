@@ -894,13 +894,15 @@ final class KeymapStore: ObservableObject {
         }
         var overrides: [OverrideRecord]
         var presets: [LauncherPreset]
+        var pipelines: [CommandPipeline]?
     }
 
     private let defaults: UserDefaults
     let isMac: Bool
 
-    @Published private(set) var overrides: [CommandTarget: KeymapOverride] = [:]
-    @Published private(set) var presets: [LauncherPreset] = []
+    @Published var overrides: [CommandTarget: KeymapOverride] = [:]
+    @Published var presets: [LauncherPreset] = []
+    @Published var pipelines: [CommandPipeline] = []
     @Published private(set) var dynamicLayoutCommands: [DynamicLayoutCommand] = []
     @Published private(set) var navigationModifiers: NavigationModifierMap = .defaults
 
@@ -921,6 +923,7 @@ final class KeymapStore: ObservableObject {
         let loaded = Self.load(from: defaults)
         self.overrides = loaded.overrides
         self.presets = loaded.presets
+        self.pipelines = loaded.pipelines
         self.navigationModifiers = Self.loadNavigationModifiers(from: defaults)
     }
 
@@ -1061,6 +1064,10 @@ final class KeymapStore: ObservableObject {
            let preset = preset(id: id) {
             return preset.title
         }
+        if case .pipeline(let id) = target,
+           let pipeline = pipeline(id: id) {
+            return pipeline.title
+        }
         if let cached = overrides[target]?.lastKnownTitle, !cached.isEmpty {
             return cached
         }
@@ -1068,7 +1075,7 @@ final class KeymapStore: ObservableObject {
         case .command(let id):
             return id
         case .parameterizedCommand(let id, let args):
-            let summary = args.sorted { $0.key < $1.key }.map(\.value).joined(separator: " ")
+            let summary = args.sorted { $0.key < $1.key }.map(\.value.displayText).joined(separator: " ")
             return summary.isEmpty ? id : "\(id) (\(summary))"
         case .path(let path):
             return path.rawValue
@@ -1080,6 +1087,8 @@ final class KeymapStore: ObservableObject {
             return "New from Template"
         case .launcherPreset:
             return "Deleted Launcher Command"
+        case .pipeline:
+            return "Deleted Composite Command"
         }
     }
 
@@ -1137,7 +1146,7 @@ final class KeymapStore: ObservableObject {
                 return prunedPaths.contains(definedAt) || prunedPaths.contains(anchor)
             case .template(let path, let scope):
                 return prunedPaths.contains(path) || (scope.map { prunedPaths.contains($0) } ?? false)
-            case .command, .parameterizedCommand, .launcherPreset:
+            case .command, .parameterizedCommand, .launcherPreset, .pipeline:
                 return false
             }
         }
@@ -1202,7 +1211,7 @@ final class KeymapStore: ObservableObject {
                 } else {
                     updatedTarget = target
                 }
-            case .command, .parameterizedCommand, .launcherPreset:
+            case .command, .parameterizedCommand, .launcherPreset, .pipeline:
                 updatedTarget = target
             }
 
@@ -1296,73 +1305,45 @@ final class KeymapStore: ObservableObject {
         persistAndNotify()
     }
 
-    // MARK: - Launcher Presets (Atomic Ownership)
-
-    func preset(id: UUID) -> LauncherPreset? {
-        presets.first(where: { $0.id == id })
-    }
-
-    func savePreset(_ preset: LauncherPreset) {
-        guard !preset.title.isEmpty else { return }
-        if let index = presets.firstIndex(where: { $0.id == preset.id }) {
-            presets[index] = preset
-        } else {
-            presets.insert(preset, at: 0)
-        }
-        if case .custom(let binding, _) = overrides[.launcherPreset(id: preset.id)] {
-            overrides[.launcherPreset(id: preset.id)] = .custom(binding: binding, lastKnownTitle: preset.title)
-        }
-        persistAndNotify()
-    }
-
-    /// Atomically removes the preset and any shortcut override bound to it.
-    func deletePreset(id: UUID) {
-        let removedPreset = presets.contains(where: { $0.id == id })
-        presets.removeAll(where: { $0.id == id })
-        let removedOverride = overrides.removeValue(forKey: .launcherPreset(id: id)) != nil
-        if removedPreset || removedOverride {
-            persistAndNotify()
-        }
-    }
-
     // MARK: - Persistence & Menu System Rebuild
 
     func notifyMenuSystemChanged() {
         UIMenuSystem.main.setNeedsRebuild()
     }
 
-    private func persistAndNotify() {
-        Self.save(overrides: overrides, presets: presets, to: defaults)
+    func persistAndNotify() {
+        Self.save(overrides: overrides, presets: presets, pipelines: pipelines, to: defaults)
         notifyMenuSystemChanged()
     }
 
-    private static func load(from defaults: UserDefaults) -> (overrides: [CommandTarget: KeymapOverride], presets: [LauncherPreset]) {
+    private static func load(from defaults: UserDefaults) -> (overrides: [CommandTarget: KeymapOverride], presets: [LauncherPreset], pipelines: [CommandPipeline]) {
         guard let data = defaults.data(forKey: storageKey),
               let payload = try? JSONDecoder().decode(PersistedPayload.self, from: data)
         else {
-            return ([:], [])
+            return ([:], [], [])
         }
         var map: [CommandTarget: KeymapOverride] = [:]
         map.reserveCapacity(payload.overrides.count)
         for record in payload.overrides {
             map[record.target] = record.override
         }
-        return (map, payload.presets)
+        return (map, payload.presets, payload.pipelines ?? [])
     }
 
     private static func save(
         overrides: [CommandTarget: KeymapOverride],
         presets: [LauncherPreset],
+        pipelines: [CommandPipeline],
         to defaults: UserDefaults
     ) {
-        if overrides.isEmpty && presets.isEmpty {
+        if overrides.isEmpty && presets.isEmpty && pipelines.isEmpty {
             defaults.removeObject(forKey: storageKey)
             return
         }
         let records = overrides
             .map { PersistedPayload.OverrideRecord(target: $0.key, override: $0.value) }
             .sorted { $0.target.storageID < $1.target.storageID }
-        let payload = PersistedPayload(overrides: records, presets: presets)
+        let payload = PersistedPayload(overrides: records, presets: presets, pipelines: pipelines)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         if let data = try? encoder.encode(payload) {

@@ -1677,13 +1677,16 @@ pub async fn execute_hook(
                 }
                 return HookExecutionResult { entry };
             };
-            let context_json = serde_json::to_string(&invocation_ctx).ok();
+            let rendered_arg_values: serde_json::Map<String, serde_json::Value> = rendered_args
+                .into_iter()
+                .map(|(k, v)| (k, serde_json::Value::String(v)))
+                .collect();
             let params = MacUiRunParams {
                 id: normalized_command_id.clone(),
                 activate: app_cmd.activate,
                 path: Some(note_path.clone()),
-                payload: context_json,
-                arguments: rendered_args,
+                invocation_context: Some(invocation_ctx),
+                arguments: rendered_arg_values,
             };
             match tokio::time::timeout(
                 timeout_dur,
@@ -5443,6 +5446,7 @@ esac
             r#"{"enabled":true}"#.into(),
             "Pablo".into(),
             "human".into(),
+            None,
         )?;
         assert!(action_res.ok && action_res.did_mutate);
         let mut payloads = Vec::new();
@@ -5490,6 +5494,7 @@ esac
             r#"{"agent":"lumen-815-agy"}"#.into(),
             "mosaico-hook".into(),
             "agent".into(),
+            None,
         )?;
         tokio::time::sleep(Duration::from_millis(200)).await;
         let count_after_agent = fs::read_to_string(&capture_file)
@@ -5510,6 +5515,7 @@ esac
             r#"{"enabled":false}"#.into(),
             "Pablo".into(),
             "human".into(),
+            None,
         )?;
         let mut payloads_after_clear = Vec::new();
         for _ in 0..30 {

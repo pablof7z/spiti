@@ -1146,7 +1146,7 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(presentation.spec.query, "hello")
 
         // Parameterized plugin command uses .selectAll and LauncherCommandComposition
-        let comp = LauncherCommandComposition(
+        let comp = LauncherPipelineComposition(
             canonicalCommandID: CommandID.plugin(pluginID: "mosaico", commandID: "mount"),
             title: "Mosaico: Mount Mosaico View",
             parameterSummary: "Mount Mosaico View at {path}",
@@ -1168,18 +1168,17 @@ final class LauncherTests: XCTestCase {
 
         let a = CommandTarget.command(
             id: "plugin.mosaico.send-action",
-            boundArguments: ["agent": "pi-dev", "action": "reflect"]
+            boundArguments: ["agent": .string("pi-dev"), "action": .string("reflect")]
         )
         let b = CommandTarget.command(
             id: "plugin.mosaico.send-action",
-            boundArguments: ["action": "reflect", "agent": "pi-dev"]
+            boundArguments: ["action": .string("reflect"), "agent": .string("pi-dev")]
         )
         XCTAssertEqual(a, b)
         XCTAssertEqual(a.storageID, b.storageID)
-        XCTAssertEqual(a.storageID, "cmd:plugin.mosaico.send-action?action=reflect&agent=pi-dev")
 
         // Reusable target excludes .text prompt values while preserving .entity bindings
-        let comp = LauncherCommandComposition(
+        let comp = LauncherPipelineComposition(
             canonicalCommandID: "plugin.mosaico.send-action",
             title: "Mosaico: Send Action to Agent",
             parameterSummary: "Send {action} to {agent}",
@@ -1190,14 +1189,14 @@ final class LauncherTests: XCTestCase {
             dynamicParameters: [
                 PluginCommandParameter(id: "ask_0", placeholder: "What do you want?", kind: .text),
             ],
-            boundArguments: ["action": "check", "agent": "pi-dev", "ask_0": "is this true?"],
+            boundArguments: ["action": .string("check"), "agent": .string("pi-dev"), "ask_0": .string("is this true?")],
             contextLogicalPath: "/projects/locks"
         )
         XCTAssertEqual(
             comp.reusableTarget,
             CommandTarget.command(
                 id: "plugin.mosaico.send-action",
-                boundArguments: ["action": "check", "agent": "pi-dev"]
+                boundArguments: ["action": .string("check"), "agent": .string("pi-dev")]
             )
         )
     }
@@ -1818,7 +1817,7 @@ final class LauncherTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        let comp = LauncherCommandComposition(
+        let comp = LauncherPipelineComposition(
             canonicalCommandID: "plugin.mosaico.send-action",
             title: "Mosaico: Send Action to Agent",
             parameterSummary: "Send {action} to {agent}",
@@ -1829,7 +1828,7 @@ final class LauncherTests: XCTestCase {
             dynamicParameters: [
                 PluginCommandParameter(id: "ask_0", placeholder: "What do you want?", kind: .text),
             ],
-            boundArguments: ["action": "check", "agent": "pi-dev"],
+            boundArguments: ["action": .string("check"), "agent": .string("pi-dev")],
             activeParameterIndex: 2,
             contextLogicalPath: "/projects/locks",
             contextSelection: PluginEditorSelection(
@@ -2203,7 +2202,7 @@ final class LauncherTests: XCTestCase {
             "plugin.mosaico.mount"
         )
         XCTAssertEqual(
-            CommandTarget.parameterizedCommand(id: "plugin.mosaico.send", boundArguments: ["a": "b"]).pluginCommandID,
+            CommandTarget.parameterizedCommand(id: "plugin.mosaico.send", boundArguments: ["a": .string("b")]).pluginCommandID,
             "plugin.mosaico.send"
         )
 

@@ -177,7 +177,7 @@ public final class PadUIPlugin:
                 subtitle: "Start an anchored comment thread on the current note",
                 systemImage: "text.bubble",
                 perform: { [weak context] invocation, _ in
-                    guard let context else { return }
+                    guard let context else { return nil }
                     let targetPath = invocation.logicalPath ?? activePath
                     let range: Range<Int>
                     if let sel = invocation.selection, sel.logicalPath == targetPath {
@@ -187,14 +187,8 @@ public final class PadUIPlugin:
                     } else {
                         range = 0..<0
                     }
-                    context.editor.presentEditorOverlay(
-                        PluginEditorOverlay(
-                            id: "pad.new",
-                            pluginID: pid,
-                            logicalPath: targetPath,
-                            anchorRange: range
-                        )
-                    )
+                    context.editor.presentEditorOverlay(PluginEditorOverlay(id: "pad.new", pluginID: pid, logicalPath: targetPath, anchorRange: range))
+                    return nil
                 }
             ),
             PluginLauncherCommand(
@@ -203,8 +197,9 @@ public final class PadUIPlugin:
                 subtitle: "Show or hide the annotation toolbar for this note",
                 systemImage: "highlighter",
                 perform: { [weak self, weak context] invocation, _ in
-                    guard let self, let context else { return }
+                    guard let self, let context else { return nil }
                     self.toggleAnnotationToolbar(for: invocation.logicalPath ?? activePath, context: context)
+                    return nil
                 }
             ),
         ]

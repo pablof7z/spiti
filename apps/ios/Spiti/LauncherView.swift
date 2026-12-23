@@ -17,7 +17,7 @@ struct LauncherView: View {
     let scopedCommandsProvider: (CanonicalLogicalPath) -> [LauncherCommand]
     let resolveCommandForTarget: (_ target: CommandTarget) -> LauncherCommand?
     let onRunCommand: (LauncherCommand, _ typedTitle: String?, _ disposition: OpenDisposition?) -> Void
-    let onRunComposedCommand: (LauncherCommandComposition, _ disposition: OpenDisposition?) -> Void
+    let onRunComposedCommand: (LauncherPipelineComposition, _ disposition: OpenDisposition?) -> Void
     let onDismiss: () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -84,7 +84,7 @@ struct LauncherView: View {
         scopedCommandsProvider: @escaping (CanonicalLogicalPath) -> [LauncherCommand],
         resolveCommandForTarget: @escaping (_ target: CommandTarget) -> LauncherCommand?,
         onRunCommand: @escaping (LauncherCommand, _ typedTitle: String?, _ disposition: OpenDisposition?) -> Void,
-        onRunComposedCommand: @escaping (LauncherCommandComposition, _ disposition: OpenDisposition?) -> Void,
+        onRunComposedCommand: @escaping (LauncherPipelineComposition, _ disposition: OpenDisposition?) -> Void,
         onDismiss: @escaping () -> Void
     ) {
         self.store = store
@@ -392,7 +392,7 @@ struct LauncherView: View {
             let allTrackedTargets = Set(pinnedTargetsSnapshot).union(historySnapshot.keys)
             for target in allTrackedTargets where commandsByTarget[target] == nil {
                 switch target {
-                case .scopedCommand, .quickAction, .template, .launcherPreset, .parameterizedCommand:
+                case .scopedCommand, .quickAction, .template, .launcherPreset, .parameterizedCommand, .pipeline:
                     if let resolved = resolveCommandForTarget(target) {
                         commandsByTarget[target] = resolved
                     }
@@ -687,8 +687,11 @@ struct LauncherView: View {
 
     // MARK: - Composable Plugin Command Pills & Scoped Completion
 
-    private func compositionDisplayLabel(_ comp: LauncherCommandComposition) -> String {
-        store.pluginHost.formattedParameterizedTitle(
+    private func compositionDisplayLabel(_ comp: LauncherPipelineComposition) -> String {
+        if comp.steps.count > 1 {
+            return comp.steps.map(\.title).joined(separator: " | ")
+        }
+        return store.pluginHost.formattedParameterizedTitle(
             canonicalCommandID: comp.canonicalCommandID,
             fallbackTitle: comp.title,
             parameterSummary: comp.parameterSummary,
@@ -699,102 +702,48 @@ struct LauncherView: View {
     }
 
     @ViewBuilder
-    private func compositionHeaderPrefix(_ comp: LauncherCommandComposition) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                if let logicalPath = comp.contextLogicalPath, !logicalPath.isEmpty {
-                    let displayName = URL(fileURLWithPath: logicalPath).lastPathComponent
-                    HStack(spacing: 4) {
-                        Image(systemName: "doc.text")
-                            .font(.system(size: 11, weight: .medium))
-                        Text(displayName.isEmpty ? logicalPath : displayName)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color(uiColor: .secondarySystemFill))
-                    )
-                    .accessibilityIdentifier("launcher-composition-context-badge")
-                }
-
-                if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == comp.canonicalCommandID }) {
-                    Text("\(hostCmd.pluginDisplayName):")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-
-                ForEach(Array(comp.allParameters.enumerated()), id: \.element.id) { idx, param in
-                    let isActive = (idx == comp.activeParameterIndex)
-                    if param.kind == .text && isActive {
-                        EmptyView()
-                    } else if let boundValue = comp.boundArguments[param.id], !boundValue.isEmpty {
-                        let label = store.pluginHost.displayTitle(
-                            for: comp.canonicalCommandID,
-                            parameterID: param.id,
-                            value: boundValue
-                        ) ?? boundValue
-                        Button {
-                            compositionMutationToken &+= 1
-                            var updated = comp
-                            updated.activeParameterIndex = idx
-                            presentation.composition = updated
-                            presentation.spec.query = ""
-                            isSearchFocused = true
-                        } label: {
-                            Text(label)
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(Color(uiColor: .tertiarySystemFill))
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("launcher-composition-pill-\(param.id)")
-                    } else if isActive {
-                        Text(param.placeholder)
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(Color.spitiAccent.opacity(0.10))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .stroke(Color.spitiAccent.opacity(0.65), lineWidth: 1.25)
-                            )
-                            .accessibilityIdentifier("launcher-composition-pill-active-\(param.id)")
-                    } else {
-                        Text(param.placeholder)
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
-                                    .foregroundStyle(Color(uiColor: .separator))
-                            )
-                    }
-                }
+    private func compositionHeaderPrefix(_ comp: LauncherPipelineComposition) -> some View {
+        LauncherPipelineHeaderView(
+            composition: comp,
+            pluginHost: store.pluginHost,
+            onFocusSlot: { stepIndex, paramIdx in
+                compositionMutationToken &+= 1
+                var updated = comp
+                updated.isPickingNextPipeCommand = false
+                updated.activeStepIndex = stepIndex
+                updated.activeParameterIndex = paramIdx
+                presentation.composition = updated
+                presentation.spec.query = ""
+                isSearchFocused = true
+            },
+            onTapPipe: {
+                compositionMutationToken &+= 1
+                var updated = comp
+                updated.isPickingNextPipeCommand = true
+                presentation.composition = updated
+                presentation.spec.query = ""
+                isSearchFocused = true
             }
-        }
-        .frame(maxWidth: 420)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("launcher-composition-header")
+        )
     }
 
     @ViewBuilder
-    private func compositionResultsView(_ comp: LauncherCommandComposition) -> some View {
-        if let activeParam = comp.activeParameter {
+    private func compositionResultsView(_ comp: LauncherPipelineComposition) -> some View {
+        if comp.isPickingNextPipeCommand {
+            LauncherPipePickerListView(
+                composition: comp,
+                candidates: store.pluginHost.executableCommandDescriptors(),
+                query: query,
+                onSelectCommand: { descriptor in
+                    compositionMutationToken &+= 1
+                    var updated = comp
+                    updated.appendPipedCommand(descriptor)
+                    presentation.composition = updated
+                    presentation.spec.query = ""
+                    isSearchFocused = true
+                }
+            )
+        } else if let activeParam = comp.activeParameter {
             switch activeParam.kind {
             case .entity:
                 if compositionCompletions.isEmpty && !isLoadingCompletions {
@@ -974,6 +923,29 @@ struct LauncherView: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
                 .accessibilityIdentifier("launcher-composition-ready-row")
+
+                if comp.steps.count > 1 {
+                    Button {
+                        let saved = comp.makeSavedPipeline()
+                        keymap.savePipeline(saved)
+                        onDismiss()
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "star")
+                                .font(.system(size: 14, weight: .medium))
+                                .frame(width: 22)
+                            Text("Save as Composite Command")
+                                .font(.system(size: 13.5, weight: .medium))
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .accessibilityIdentifier("launcher-composition-save-pipeline-row")
+                }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
@@ -1015,7 +987,7 @@ struct LauncherView: View {
     }
 
     private func resolvedCompositionDisposition(
-        for comp: LauncherCommandComposition,
+        for comp: LauncherPipelineComposition,
         explicitModifiers: NavigationModifiers?
     ) -> OpenDisposition? {
         guard let hostCmd = store.pluginHost.launcherCommands().first(where: {
@@ -1050,12 +1022,12 @@ struct LauncherView: View {
         // Changing a base parameter invalidates any previously bound dynamic parameter values
         // (e.g., switching ActionA -> ActionB clears stale `ask_0` text).
         let editedBaseParam = comp.baseParameters.contains(where: { $0.id == activeParam.id })
-        if editedBaseParam && comp.boundArguments[activeParam.id] != completion.id {
+        if editedBaseParam && comp.boundArguments[activeParam.id]?.stringValue != completion.id {
             for dyn in comp.dynamicParameters {
-                comp.boundArguments.removeValue(forKey: dyn.id)
+                comp.activeStep.boundArguments.removeValue(forKey: dyn.id)
             }
         }
-        comp.boundArguments[activeParam.id] = completion.id
+        comp.activeStep.boundArguments[activeParam.id] = .literal(.string(completion.id))
         compositionMutationToken &+= 1
         let token = compositionMutationToken
         let cmdID = comp.canonicalCommandID
@@ -1069,8 +1041,8 @@ struct LauncherView: View {
                   presentation.composition?.canonicalCommandID == cmdID else { return }
             comp.dynamicParameters = nextDynamic
             let all = comp.allParameters
-            if let nextUnbound = all.firstIndex(where: {
-                (comp.boundArguments[$0.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if let nextUnbound = all.firstIndex(where: { param in
+                !param.isOptional && (comp.activeStep.boundArguments[param.id] == nil)
             }) {
                 comp.activeParameterIndex = nextUnbound
             } else {
@@ -1087,6 +1059,22 @@ struct LauncherView: View {
         explicitModifiers: NavigationModifiers? = nil
     ) {
         guard var comp = presentation.composition else { return }
+        if comp.isPickingNextPipeCommand {
+            let upstream = comp.upstreamFields(before: comp.steps.count)
+            let ranked = LauncherPipelineComposition.rankPipeCandidates(
+                store.pluginHost.executableCommandDescriptors(),
+                upstreamFields: upstream,
+                query: query
+            )
+            if let chosen = ranked.first?.descriptor {
+                compositionMutationToken &+= 1
+                comp.appendPipedCommand(chosen)
+                presentation.composition = comp
+                presentation.spec.query = ""
+                isSearchFocused = true
+            }
+            return
+        }
         if let activeParam = comp.activeParameter {
             switch activeParam.kind {
             case .entity:
@@ -1102,16 +1090,16 @@ struct LauncherView: View {
                 )?.rawValue ?? query.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !resolved.isEmpty else { return }
                 if comp.baseParameters.contains(where: { $0.id == activeParam.id }),
-                   comp.boundArguments[activeParam.id] != resolved {
+                   comp.boundArguments[activeParam.id]?.stringValue != resolved {
                     for dyn in comp.dynamicParameters {
-                        comp.boundArguments.removeValue(forKey: dyn.id)
+                        comp.activeStep.boundArguments.removeValue(forKey: dyn.id)
                     }
                 }
-                comp.boundArguments[activeParam.id] = resolved
+                comp.activeStep.boundArguments[activeParam.id] = .literal(.string(resolved))
             case .text:
                 let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }
-                comp.boundArguments[activeParam.id] = trimmed
+                comp.activeStep.boundArguments[activeParam.id] = .literal(.string(trimmed))
             }
             compositionMutationToken &+= 1
             let token = compositionMutationToken
@@ -1126,8 +1114,8 @@ struct LauncherView: View {
                       presentation.composition?.canonicalCommandID == cmdID else { return }
                 comp.dynamicParameters = nextDynamic
                 let all = comp.allParameters
-                if let nextUnbound = all.firstIndex(where: {
-                    (comp.boundArguments[$0.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if let nextUnbound = all.firstIndex(where: { param in
+                    !param.isOptional && (comp.activeStep.boundArguments[param.id] == nil)
                 }) {
                     comp.activeParameterIndex = nextUnbound
                     presentation.composition = comp
@@ -1138,7 +1126,7 @@ struct LauncherView: View {
                 comp.activeParameterIndex = all.count
                 presentation.composition = comp
                 presentation.spec.query = ""
-                if executeIfReady {
+                if executeIfReady && comp.isFullyBound {
                     let disposition = resolvedCompositionDisposition(for: comp, explicitModifiers: explicitModifiers)
                     clearMacKeyModifiers()
                     isSearchFocused = false
@@ -1146,7 +1134,7 @@ struct LauncherView: View {
                     onRunComposedCommand(comp, disposition)
                 }
             }
-        } else if executeIfReady {
+        } else if executeIfReady && comp.isFullyBound {
             let disposition = resolvedCompositionDisposition(for: comp, explicitModifiers: explicitModifiers)
             clearMacKeyModifiers()
             isSearchFocused = false

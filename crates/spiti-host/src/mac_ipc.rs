@@ -5,9 +5,9 @@
 //! (`target_os = "ios"` without `target_abi = "macabi"`), exports compile as
 //! no-op stubs so Apple UniFFI Swift bindings remain identical across all slices.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
 
+use notes_peer::plugins::spiti_plugin_api::{CommandDescriptor, CommandInvocationContext};
 use serde::{Deserialize, Serialize};
 
 /// Foreign async callback implemented by Swift (`WorkspacePool`) to execute
@@ -29,16 +29,16 @@ pub fn new_ui_command_bridge_slot() -> UiCommandBridgeSlot {
 }
 
 /// Typed `params` payload for `{"command":"run","params":{...}}` sent to `MacUiCommandBridge`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MacUiRunParams {
     pub id: String,
     pub activate: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub payload: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub arguments: BTreeMap<String, String>,
+    pub invocation_context: Option<CommandInvocationContext>,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub arguments: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Typed wire request envelope sent to `MacUiCommandBridge::handle_command_json`.
@@ -50,13 +50,15 @@ pub struct MacUiCommandRequest<P> {
 }
 
 /// Typed wire response returned by `MacUiCommandBridge::handle_command_json`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct MacUiCommandResponse {
     pub ok: bool,
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
-    pub result: Option<String>,
+    pub result: Option<serde_json::Value>,
+    #[serde(default)]
+    pub commands: Option<Vec<CommandDescriptor>>,
     #[serde(default)]
     pub unavailable: bool,
 }

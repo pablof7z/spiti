@@ -734,7 +734,7 @@ struct MacHookRuleEditorView: View {
             paramCompletions = [:]
             return
         }
-        let bound = draft.appCommand?.arguments ?? [:]
+        let bound = (draft.appCommand?.arguments ?? [:]).mapValues(CommandValue.string)
         let dyn = await host.dynamicParameters(for: commandID, boundArguments: bound)
         dynamicParams = dyn
         var nextCompletions: [String: [PluginCommandCompletion]] = [:]

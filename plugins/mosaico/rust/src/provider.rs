@@ -192,6 +192,41 @@ struct LiveSessionRecord {
 pub struct DispatchActionPromptResult {
     pub event_id: String,
     pub dispatched_new_session: bool,
+    pub agent: String,
+    pub channel: String,
+    pub uri: String,
+}
+
+fn percent_encode_uri_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if unreserved {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+pub(crate) fn format_mosaico_channel_uri(channel: &str, agent: &str) -> String {
+    let clean_channel = strip_hash_prefix(channel.trim()).trim_matches('/');
+    let encoded_channel = clean_channel
+        .split('/')
+        .filter(|seg| !seg.is_empty())
+        .map(percent_encode_uri_component)
+        .collect::<Vec<_>>()
+        .join("/");
+    let clean_agent = agent.trim().trim_start_matches('@');
+    if clean_agent.is_empty() {
+        format!("mosaico://{encoded_channel}/")
+    } else {
+        format!(
+            "mosaico://{encoded_channel}/?agent={}",
+            percent_encode_uri_component(clean_agent)
+        )
+    }
 }
 
 pub struct MosaicoPathProvider {
@@ -237,7 +272,7 @@ impl MosaicoPathProvider {
         route_group_id: &str,
         channel_group_ids: &[String],
         message: &str,
-    ) -> Result<(String, String), PluginError> {
+    ) -> Result<(String, String, PublicKey), PluginError> {
         let nonce = LocalSigner::generate().public_key().to_hex();
         let backend_hex = backend_pk.to_hex();
         let mut dispatch_draft = EventBuilder::new()
@@ -269,7 +304,7 @@ impl MosaicoPathProvider {
             self.client
                 .publish_group_event(relay, route_group_id, prompt_draft)?;
 
-        Ok((dispatch_event_id, prompt_event_id))
+        Ok((dispatch_event_id, prompt_event_id, spawned_pubkey))
     }
 
     fn find_backend_for_agent<'a>(
@@ -331,9 +366,19 @@ impl MosaicoPathProvider {
                 session.pubkey,
                 message,
             )?;
+            let channel = channels
+                .iter()
+                .find(|c| c.group_id == *group_id)
+                .map(|c| strip_hash_prefix(&c.display_path).to_string())
+                .unwrap_or_else(|| group_id.clone());
+            let agent = session.dto.handle.clone();
+            let uri = format_mosaico_channel_uri(&channel, &agent);
             return Ok(DispatchActionPromptResult {
                 event_id,
                 dispatched_new_session: false,
+                agent,
+                channel,
+                uri,
             });
         }
 
@@ -367,7 +412,7 @@ impl MosaicoPathProvider {
             .resolve_group_id(&workspace, &channels)
             .unwrap_or_else(|| strip_hash_prefix(&workspace).to_string());
 
-        let (_, prompt_event_id) = self.dispatch_to_backend_agent(
+        let (_, prompt_event_id, spawned_pubkey) = self.dispatch_to_backend_agent(
             opts.relay.as_deref(),
             backend.pubkey,
             target,
@@ -377,9 +422,26 @@ impl MosaicoPathProvider {
             message,
         )?;
 
+        let hydrated = self.hydrate_missing_profiles(&opts, &profiles, &[spawned_pubkey]);
+        let resolved_agent = hydrated
+            .get(&spawned_pubkey)
+            .map(|p| p.handle.trim())
+            .filter(|h| !h.is_empty() && !h.starts_with("npub1"))
+            .map(ToString::to_string)
+            .unwrap_or_else(|| target.to_string());
+        let resolved_channel = channels
+            .iter()
+            .find(|c| c.group_id == route_group_id)
+            .map(|c| strip_hash_prefix(&c.display_path).to_string())
+            .unwrap_or_else(|| strip_hash_prefix(&workspace).to_string());
+        let uri = format_mosaico_channel_uri(&resolved_channel, &resolved_agent);
+
         Ok(DispatchActionPromptResult {
             event_id: prompt_event_id,
             dispatched_new_session: true,
+            agent: resolved_agent,
+            channel: resolved_channel,
+            uri,
         })
     }
 
@@ -1628,7 +1690,7 @@ impl PathProvider for MosaicoPathProvider {
                     extra_channels.push(route_group_id.clone());
                 }
 
-                let (dispatch_event_id, prompt_event_id) = self.dispatch_to_backend_agent(
+                let (dispatch_event_id, prompt_event_id, _) = self.dispatch_to_backend_agent(
                     opts.relay.as_deref(),
                     backend.pubkey,
                     target,

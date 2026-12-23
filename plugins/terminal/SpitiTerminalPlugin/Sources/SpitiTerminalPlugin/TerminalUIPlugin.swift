@@ -59,6 +59,7 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
                 dispositionSupport: .allPaneTargets(default: .newTab),
                 perform: { [weak self] _, disposition in
                     self?.openTerminal(disposition: disposition ?? .newTab, context: context)
+                    return nil
                 }
             ),
         ]

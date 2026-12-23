@@ -965,7 +965,8 @@ final class PluginHostTests: XCTestCase {
             actionId: "set_agent",
             payloadJson: #"{"agent":"flint-138-agy"}"#,
             author: "pablo",
-            role: "human"
+            role: "human",
+            invocationContextJson: nil
         )
         store.pluginHost.bumpNoteDataRevision()
 
@@ -1175,7 +1176,7 @@ final class PluginHostTests: XCTestCase {
                         title: "Bad Action",
                         subtitle: nil,
                         systemImage: "hammer",
-                        perform: { _, _ in }
+                        perform: { _, _ in nil }
                     )
                 ]
             }
@@ -1205,9 +1206,9 @@ final class PluginHostTests: XCTestCase {
     func testWorkspaceCommandRouterZeroWindowDescriptorsAndDispatcherWaiter() async {
         final class MockDispatcher: WorkspaceCommandDispatcher, CommandTargetCatalog {
             var dispatched: [CommandTarget] = []
-            func dispatch(_ target: CommandTarget, input: String?) -> CommandDispatchResult {
+            func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
                 dispatched.append(target)
-                return .executed
+                return .executed(nil)
             }
             func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
                 ResolvedCommandTargetInfo(title: "Mock", subtitle: nil, systemImage: "command", isStale: false)
@@ -1215,10 +1216,25 @@ final class PluginHostTests: XCTestCase {
         }
 
         let router = WorkspaceCommandRouter()
-        router.setAppHandler(AppCommandHandler(
-            canOpenSettings: { true },
-            openSettings: {},
-            openNewWindow: {}
+        router.registerAppCommand(AppCommandRegistration(
+            id: CommandID.settings,
+            title: "Settings",
+            description: "Open Settings",
+            executionMode: "foreground",
+            producesOutput: false,
+            isAvailable: { true },
+            unavailableReason: { nil },
+            perform: { _ in .executed(nil) }
+        ))
+        router.registerAppCommand(AppCommandRegistration(
+            id: CommandID.newWindow,
+            title: "New Window",
+            description: "Open a new window",
+            executionMode: "foreground",
+            producesOutput: false,
+            isAvailable: { true },
+            unavailableReason: { nil },
+            perform: { _ in .executed(nil) }
         ))
 
         // At zero windows: app-scoped commands available; window-scoped commands unavailable with reason.
@@ -1562,7 +1578,8 @@ final class PluginHostTests: XCTestCase {
                 actionID: String,
                 payloadJSON: String,
                 author: String,
-                role: String
+                role: String,
+                invocationContext: CommandValue?
             ) async throws -> PluginNoteActionResult {
                 try await withCheckedThrowingContinuation { continuation in
                     pendingContinuations.append((logicalPath, continuation))

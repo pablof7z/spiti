@@ -288,9 +288,14 @@ public final class MosaicoUIPlugin:
                     PluginCommandParameter(id: "action", placeholder: "action", kind: .entity),
                     PluginCommandParameter(id: "agent", placeholder: "agent", kind: .entity),
                 ],
+                outputFields: [
+                    PluginCommandOutputField(id: "uri", label: "Channel URI", semanticType: .uri),
+                    PluginCommandOutputField(id: "agent", label: "Agent", semanticType: .string),
+                    PluginCommandOutputField(id: "channel", label: "Channel", semanticType: .string),
+                ],
                 perform: { [weak self] invocation, _ in
-                    guard let self else { return }
-                    self.performSendAction(invocation: invocation, context: context)
+                    guard let self else { return nil }
+                    return try await self.performSendAction(invocation: invocation, context: context)
                 }
             ),
             PluginLauncherCommand(
@@ -300,15 +305,15 @@ public final class MosaicoUIPlugin:
                 systemImage: "plus.rectangle.on.folder",
                 parameterSummary: "Mount Mosaico View at {path}",
                 parameters: [
-                    PluginCommandParameter(id: "path", placeholder: "mosaico", kind: .path),
+                    PluginCommandParameter(id: "path", placeholder: "mosaico", kind: .path, semanticType: .path),
                 ],
                 perform: { invocation, _ in
                     let scopePath = invocation.logicalPath ?? context.selectedLogicalPath
-                    let rawPath = invocation.boundArguments["path"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let rawPath = invocation.stringArgument("path") ?? ""
                     guard !rawPath.isEmpty,
                           let targetPath = try? context.canonicalMountPath(rawPath, relativeTo: scopePath),
                           !context.workspace.pathExists(targetPath) else {
-                        return
+                        return nil
                     }
                     context.presentSheet(
                         AnyView(
@@ -330,6 +335,7 @@ public final class MosaicoUIPlugin:
                             }
                         )
                     )
+                    return nil
                 }
             ),
         ]
@@ -343,6 +349,7 @@ public final class MosaicoUIPlugin:
                     dispositionSupport: .allPaneTargets(default: .currentPane),
                     perform: { _, disposition in
                         context.navigation.openPath("\(primary.logicalPath)/channels", disposition: disposition)
+                        return nil
                     }
                 )
             )
@@ -355,6 +362,7 @@ public final class MosaicoUIPlugin:
                     dispositionSupport: .allPaneTargets(default: .currentPane),
                     perform: { _, disposition in
                         context.navigation.openPath("\(primary.logicalPath)/sessions", disposition: disposition)
+                        return nil
                     }
                 )
             )
@@ -366,7 +374,7 @@ public final class MosaicoUIPlugin:
                 subtitle: "Reload active agents and channels",
                 systemImage: "arrow.clockwise",
                 perform: { [weak self] _, _ in
-                    guard let self else { return }
+                    guard let self else { return nil }
                     let currentMounts = context.mountPoints(for: self.pluginID).filter(\.available)
                     let key = currentMounts.map(\.logicalPath).sorted().joined(separator: "|")
                     self.rosterFetchTask?.cancel()
@@ -381,6 +389,7 @@ public final class MosaicoUIPlugin:
                             context: context
                         )
                     }
+                    return nil
                 }
             )
         )
@@ -391,7 +400,7 @@ public final class MosaicoUIPlugin:
         commandID: String,
         parameterID: String,
         query: String,
-        boundArguments: [String: String],
+        boundArguments: [String: CommandValue],
         context: any PluginHostContext
     ) async -> [PluginCommandCompletion] {
         guard commandID == "send-action" else { return [] }
@@ -456,11 +465,11 @@ public final class MosaicoUIPlugin:
 
     public func dynamicParameters(
         for commandID: String,
-        boundArguments: [String: String],
+        boundArguments: [String: CommandValue],
         context: any PluginHostContext
     ) async -> [PluginCommandParameter] {
         guard commandID == "send-action",
-              let actionID = boundArguments["action"],
+              let actionID = boundArguments["action"]?.stringValue,
               !actionID.isEmpty else {
             return []
         }
@@ -479,30 +488,36 @@ public final class MosaicoUIPlugin:
     public func displayTitle(
         for commandID: String,
         parameterID: String,
-        value: String,
+        value: CommandValue,
         context: any PluginHostContext
     ) -> String? {
-        guard commandID == "send-action" else { return nil }
+        guard commandID == "send-action", let raw = value.stringValue else { return nil }
         switch parameterID {
         case "action":
             return MosaicoActionsStore.loadActions(context: context)
-                .first(where: { $0.id.caseInsensitiveCompare(value) == .orderedSame })?
-                .title ?? value
+                .first(where: { $0.id.caseInsensitiveCompare(raw) == .orderedSame })?
+                .title ?? raw
         case "agent":
-            return value
+            return raw
         default:
             return nil
         }
     }
 
+    private struct MosaicoActionDispatchError: LocalizedError {
+        let errorDescription: String?
+    }
+
     private func performSendAction(
         invocation: PluginCommandInvocation,
         context: any PluginHostContext
-    ) {
-        guard let logicalPath = invocation.logicalPath ?? context.selectedLogicalPath,
-              let actionID = invocation.boundArguments["action"],
-              let agent = invocation.boundArguments["agent"] else {
-            return
+    ) async throws -> CommandValue? {
+        guard let logicalPath = invocation.logicalPath ?? context.selectedLogicalPath else {
+            throw MosaicoActionDispatchError(errorDescription: "No active note selected for Mosaico action.")
+        }
+        guard let actionID = invocation.stringArgument("action"),
+              let agent = invocation.stringArgument("agent") else {
+            throw MosaicoActionDispatchError(errorDescription: "Missing required action or agent parameter.")
         }
         var payload: [String: Any] = [
             "action": actionID,
@@ -514,39 +529,35 @@ public final class MosaicoUIPlugin:
                 payload["selection"] = sel.selectedText
             }
         }
-        for (k, v) in invocation.boundArguments where k.hasPrefix("ask_") {
-            payload[k] = v
-        }
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let json = String(data: data, encoding: .utf8) else {
-            return
-        }
-        let pluginID = self.pluginID
-        Task { @MainActor in
-            do {
-                let result = try await context.noteData.invokeNoteAction(
-                    for: logicalPath,
-                    pluginID: pluginID,
-                    actionID: "send-action",
-                    payloadJSON: json,
-                    author: "",
-                    role: "human"
-                )
-                if !result.ok {
-                    presentActionError(
-                        title: "Could Not Send Mosaico Action",
-                        message: result.payloadJSON.isEmpty ? "The action could not be dispatched." : result.payloadJSON,
-                        context: context
-                    )
-                }
-            } catch {
-                presentActionError(
-                    title: "Could Not Send Mosaico Action",
-                    message: error.localizedDescription,
-                    context: context
-                )
+        for (k, v) in invocation.arguments where k.hasPrefix("ask_") {
+            if let s = v.stringValue {
+                payload[k] = s
             }
         }
+        if let ws = invocation.stringArgument("workspace") {
+            payload["workspace"] = ws
+        }
+        if let relay = invocation.stringArgument("relay") {
+            payload["relay"] = relay
+        }
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        guard let json = String(data: data, encoding: .utf8) else {
+            throw MosaicoActionDispatchError(errorDescription: "Could not encode Mosaico action payload.")
+        }
+        let result = try await context.noteData.invokeNoteAction(
+            for: logicalPath,
+            pluginID: pluginID,
+            actionID: "send-action",
+            payloadJSON: json,
+            author: "",
+            role: "human",
+            invocationContext: invocation.invocationContext
+        )
+        if !result.ok {
+            let msg = result.payloadJSON.isEmpty ? "The action could not be dispatched." : result.payloadJSON
+            throw MosaicoActionDispatchError(errorDescription: msg)
+        }
+        return try? CommandValue.decodeJSONString(result.payloadJSON)
     }
 
     private func presentActionError(

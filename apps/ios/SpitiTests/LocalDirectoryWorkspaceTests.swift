@@ -235,7 +235,6 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         )))
         XCTAssertTrue(mailOK.ok)
         XCTAssertEqual(openedSystemURLs.map(\.absoluteString), ["mailto:alice@example.com"])
-        XCTAssertNil(pool.pendingURIDelivery)
         XCTAssertNil(pool.pendingDeepLinkDelivery)
 
         systemOpenResult = false
@@ -280,18 +279,39 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         XCTAssertEqual(pool.pendingDeepLinkDelivery?.deepLink.itemID, "todo-42")
         XCTAssertEqual(pool.pendingDeepLinkDelivery?.deepLink.disposition, .newTab)
 
-        // 5. Web URI routes to in-app browser (.web) and --new-window routes to detached open.
+        // 5. Web URI routes through `workspace.open-uri` on WorkspaceCommandRouter and --new-window routes to detached open.
+        final class RecordingDispatcher: WorkspaceCommandDispatcher, CommandTargetCatalog {
+            var dispatched: [(CommandTarget, CommandInvocationInput)] = []
+            func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
+                dispatched.append((target, input))
+                return .executed(.object(["pane": .string("pane-1"), "uri": input.arguments["uri"] ?? .null]))
+            }
+            func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
+                ResolvedCommandTargetInfo(title: "Rec", subtitle: nil, systemImage: "command", isStale: false)
+            }
+        }
+        let isolatedRouter = WorkspaceCommandRouter()
+        pool.commandRouter = isolatedRouter
+        let recorder = RecordingDispatcher()
+        let recToken = isolatedRouter.register(
+            sceneID: "local-dir-uri-test-\(primaryID.uuidString)",
+            dispatcher: recorder,
+            capabilities: CommandMenuCapabilities(hasActiveWorkspace: true),
+            catalog: recorder
+        )
+        defer {
+            isolatedRouter.unregister(sceneID: "local-dir-uri-test-\(primaryID.uuidString)", token: recToken)
+        }
+
         let webResp = await pool.handleCommand(.openURI(MacAppOpenURICommand(
             uri: "https://example.com/docs",
             disposition: .split(.right),
             activate: false
         )))
         XCTAssertTrue(webResp.ok)
-        XCTAssertEqual(pool.pendingURIDelivery?.windowID, primaryID)
-        XCTAssertEqual(
-            pool.pendingURIDelivery?.target,
-            .web(URL(string: "https://example.com/docs")!, .split(.right))
-        )
+        XCTAssertEqual(recorder.dispatched.last?.0, .command(id: CommandID.openURI))
+        XCTAssertEqual(recorder.dispatched.last?.1.stringArgument("uri"), "https://example.com/docs")
+        XCTAssertEqual(recorder.dispatched.last?.1.disposition, .split(.right))
 
         let webNewWin = await pool.handleCommand(.openURI(MacAppOpenURICommand(
             uri: "https://example.com/window",
@@ -327,11 +347,9 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             activate: false
         )))
         XCTAssertTrue(pluginResp.ok)
-        XCTAssertEqual(pool.pendingURIDelivery?.windowID, primaryID)
-        XCTAssertEqual(
-            pool.pendingURIDelivery?.target,
-            .plugin(stubPane.navigationTarget, .newTab)
-        )
+        XCTAssertEqual(recorder.dispatched.last?.0, .command(id: CommandID.openURI))
+        XCTAssertEqual(recorder.dispatched.last?.1.stringArgument("uri"), "demo://item/abc")
+        XCTAssertEqual(recorder.dispatched.last?.1.disposition, .newTab)
 
         let pluginNewWin = await pool.handleCommand(.openURI(MacAppOpenURICommand(
             uri: "demo://item/abc",

@@ -77,7 +77,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     private let sidebarAccessoriesEnabled: Bool
     private weak var store: WorkspaceStore?
     private let sceneRegistry = SceneRegistry<ScenePluginRouter>()
-    private var activeSceneOverrideID: String?
+    @TaskLocal private static var activeSceneID: String?
     private var presentedSheetSceneID: String?
     private var noteIndexCancellable: AnyCancellable?
     private var lastSyncedPeerID: ObjectIdentifier?
@@ -241,15 +241,16 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         sceneRegistry.unregister(sceneID: sceneID, token: token)
     }
 
-    func withActiveScene<T>(_ sceneID: String, perform body: () -> T) -> T {
-        let previous = activeSceneOverrideID
-        activeSceneOverrideID = sceneID
-        defer { activeSceneOverrideID = previous }
-        return body()
+    func withActiveScene<T>(_ sceneID: String, perform body: () throws -> T) rethrows -> T {
+        try Self.$activeSceneID.withValue(sceneID, operation: body)
+    }
+
+    func withActiveScene<T>(_ sceneID: String, perform body: () async throws -> T) async rethrows -> T {
+        try await Self.$activeSceneID.withValue(sceneID, operation: body)
     }
 
     fileprivate var activeSceneRouter: ScenePluginRouter? {
-        if let overrideID = activeSceneOverrideID, let entry = sceneRegistry.entry(for: overrideID) {
+        if let overrideID = Self.activeSceneID, let entry = sceneRegistry.entry(for: overrideID) {
             return entry
         }
         return sceneRegistry.activeEntry
@@ -473,6 +474,34 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 do {
                     let data = try peer.queryPlugin(pluginId: pluginID, queryId: queryID, paramsJson: paramsJSON)
                     continuation.resume(returning: data)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    func invokePluginAction(
+        pluginID: String,
+        actionID: String,
+        paramsJSON: String
+    ) async throws -> PluginGlobalActionResult {
+        guard let peer = store?.notes else {
+            throw FfiPluginError.NotFound(detail: pluginID)
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let res = try peer.invokePluginAction(
+                        pluginId: pluginID,
+                        actionId: actionID,
+                        paramsJson: paramsJSON
+                    )
+                    continuation.resume(returning: PluginGlobalActionResult(
+                        ok: res.ok,
+                        message: res.message,
+                        payloadJSON: res.payloadJson
+                    ))
                 } catch {
                     continuation.resume(throwing: error)
                 }
@@ -802,12 +831,39 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return nil
     }
 
+    func executableCommandDescriptors() -> [ExecutableCommandDescriptor] {
+        let pluginDescriptors = launcherCommands().map { hostCmd in
+            ExecutableCommandDescriptor(
+                id: hostCmd.canonicalCommandID,
+                title: "\(hostCmd.pluginDisplayName): \(hostCmd.command.title)",
+                subtitle: hostCmd.command.subtitle,
+                systemImage: hostCmd.command.systemImage,
+                parameterSummary: hostCmd.command.parameterSummary,
+                parameters: hostCmd.command.parameters,
+                outputFields: hostCmd.command.outputFields,
+                dispositionSupport: hostCmd.command.dispositionSupport,
+                scope: "path",
+                executionMode: "ui",
+                source: "mac_app"
+            )
+        }
+        return BuiltInExecutableCommands.all + pluginDescriptors
+    }
+
     func completeLauncherArgument(
         canonicalCommandID: String,
         parameterID: String,
         query: String,
-        boundArguments: [String: String]
+        boundArguments: [String: CommandValue]
     ) async -> [PluginCommandCompletion] {
+        let builtIn = BuiltInExecutableCommands.completeArgument(
+            commandID: canonicalCommandID,
+            parameterID: parameterID,
+            query: query
+        )
+        if !builtIn.isEmpty {
+            return builtIn
+        }
         guard let resolved = resolveLauncherProvider(canonicalCommandID: canonicalCommandID) else {
             return []
         }
@@ -822,7 +878,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     func dynamicParameters(
         for canonicalCommandID: String,
-        boundArguments: [String: String]
+        boundArguments: [String: CommandValue]
     ) async -> [PluginCommandParameter] {
         guard let resolved = resolveLauncherProvider(canonicalCommandID: canonicalCommandID) else {
             return []
@@ -840,19 +896,19 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         fallbackTitle: String,
         parameterSummary: String?,
         parameters: [PluginCommandParameter],
-        boundArguments: [String: String],
+        boundArguments: [String: CommandValue],
         includePluginPrefix: Bool
     ) -> String {
         guard let summary = parameterSummary, !summary.isEmpty else { return fallbackTitle }
         var rendered = summary
         for param in parameters {
             let token = "{\(param.id)}"
-            if let value = boundArguments[param.id], !value.isEmpty {
+            if let value = boundArguments[param.id], value.isBoundValue {
                 let label = displayTitle(
                     for: canonicalCommandID,
                     parameterID: param.id,
                     value: value
-                ) ?? value
+                ) ?? value.displayText
                 rendered = rendered.replacingOccurrences(of: token, with: label)
             }
         }
@@ -867,8 +923,15 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     func displayTitle(
         for canonicalCommandID: String,
         parameterID: String,
-        value: String
+        value: CommandValue
     ) -> String? {
+        if let builtIn = BuiltInExecutableCommands.displayTitle(
+            commandID: canonicalCommandID,
+            parameterID: parameterID,
+            value: value
+        ) {
+            return builtIn
+        }
         guard let resolved = resolveLauncherProvider(canonicalCommandID: canonicalCommandID) else {
             return nil
         }
@@ -974,7 +1037,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func presentSheet(_ view: AnyView) {
-        let targetSceneID = activeSceneOverrideID ?? sceneRegistry.activeSceneID
+        let targetSceneID = Self.activeSceneID ?? sceneRegistry.activeSceneID
         presentedSheetSceneID = targetSceneID
         activeSceneRouter?.presentSheet(IdentifiedPluginSheet(view: view))
     }
@@ -1288,7 +1351,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         invalidateActiveEditorToolbars()
     }
 
-    fileprivate var hostStore: WorkspaceStore? { store }
+    var hostStore: WorkspaceStore? { store }
 
     private static func mapBinding(_ b: FfiMountBinding) -> PluginMountBinding {
         PluginMountBinding(
@@ -1332,141 +1395,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             readable: p.capabilities.readable,
             streamable: p.capabilities.streamable,
             writable: p.capabilities.writable
-        )
-    }
-}
-
-@MainActor
-final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
-    private weak var host: SpitiPluginHost?
-
-    init(host: SpitiPluginHost) {
-        self.host = host
-    }
-
-    var dataRevision: Int {
-        host?.noteDataRevision ?? 0
-    }
-
-    var documentRevision: Int {
-        (host?.hostStore?.revisionTick ?? 0) &+ (host?.noteDataRevision ?? 0)
-    }
-
-    func readEntries(for logicalPath: String, pluginID: String) throws -> [PluginNoteEntry] {
-        guard let peer = host?.hostStore?.notes else { return [] }
-        let entries = try peer.readPluginNoteEntries(logicalPath: logicalPath, pluginId: pluginID)
-        return entries.map { PluginNoteEntry(key: $0.key, valueJSON: $0.valueJson) }
-    }
-
-    func upsertEntry(for logicalPath: String, pluginID: String, key: String, valueJSON: String) throws {
-        guard let peer = host?.hostStore?.notes else { return }
-        try peer.upsertPluginNoteEntry(
-            logicalPath: logicalPath,
-            pluginId: pluginID,
-            key: key,
-            valueJson: valueJSON
-        )
-        peer.nudgeSync()
-        host?.bumpNoteDataRevision()
-    }
-
-    func deleteEntry(for logicalPath: String, pluginID: String, key: String) throws -> Bool {
-        guard let peer = host?.hostStore?.notes else { return false }
-        let removed = try peer.deletePluginNoteEntry(
-            logicalPath: logicalPath,
-            pluginId: pluginID,
-            key: key
-        )
-        if removed {
-            peer.nudgeSync()
-            host?.bumpNoteDataRevision()
-        }
-        return removed
-    }
-
-    func createTextAnchor(for logicalPath: String, utf16Start: UInt32, utf16End: UInt32) throws -> PluginTextAnchor {
-        guard let peer = host?.hostStore?.notes else {
-            throw WorkspaceError.Save
-        }
-        let anchor = try peer.createTextAnchor(
-            logicalPath: logicalPath,
-            utf16Start: utf16Start,
-            utf16End: utf16End
-        )
-        return Self.mapAnchor(anchor)
-    }
-
-    func resolveTextAnchors(
-        for logicalPath: String,
-        anchors: [PluginTextAnchor]
-    ) throws -> [PluginResolvedTextAnchor] {
-        guard let peer = host?.hostStore?.notes, !anchors.isEmpty else { return [] }
-        let ffiAnchors = anchors.map {
-            FfiTextAnchor(
-                startCursor: $0.startCursor,
-                endCursor: $0.endCursor,
-                exact: $0.exact,
-                prefix: $0.prefix,
-                suffix: $0.suffix,
-                hintUtf16Start: $0.hintUTF16Start
-            )
-        }
-        let resolved = try peer.resolveTextAnchors(logicalPath: logicalPath, anchors: ffiAnchors)
-        return resolved.map { item in
-            let status: PluginResolvedAnchorStatus
-            switch item.status {
-            case .resolved: status = .resolved
-            case .fallback: status = .fallback
-            case .orphaned: status = .orphaned
-            }
-            return PluginResolvedTextAnchor(
-                status: status,
-                utf16Start: item.utf16Start,
-                utf16End: item.utf16End,
-                exact: item.exact
-            )
-        }
-    }
-
-    func invokeNoteAction(
-        for logicalPath: String,
-        pluginID: String,
-        actionID: String,
-        payloadJSON: String,
-        author: String,
-        role: String
-    ) async throws -> PluginNoteActionResult {
-        guard let peer = host?.hostStore?.notes else {
-            throw WorkspaceError.Save
-        }
-        let result = try await Task.detached(priority: .userInitiated) {
-            try peer.invokePluginNoteAction(
-                logicalPath: logicalPath,
-                pluginId: pluginID,
-                actionId: actionID,
-                payloadJson: payloadJSON,
-                author: author,
-                role: role
-            )
-        }.value
-        if result.didMutate && actionID != "list" && result.ok {
-            peer.nudgeSync()
-            host?.bumpNoteDataRevision()
-        }
-        return PluginNoteActionResult(
-            ok: result.ok,
-            payloadJSON: result.payloadJson
-        )
-    }
-
-    private static func mapAnchor(_ a: FfiTextAnchor) -> PluginTextAnchor {
-        PluginTextAnchor(
-            startCursor: Data(a.startCursor),
-            endCursor: Data(a.endCursor),
-            exact: a.exact,
-            prefix: a.prefix,
-            suffix: a.suffix,
-            hintUTF16Start: a.hintUtf16Start
         )
     }
 }

@@ -247,7 +247,7 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
 
     @objc private func handleCloseCommand() {
         MainActor.assumeIsolated {
-            WorkspaceCommandRouter.shared.dispatch(.command(id: CommandID.close))
+            WorkspaceCommandRouter.shared.dispatchInteractive(.command(id: CommandID.close))
         }
     }
 }
@@ -532,19 +532,21 @@ struct SpitiApp: App {
         .commands {
             let _ = {
                 #if targetEnvironment(macCatalyst)
-                WorkspaceCommandRouter.shared.setAppHandler(AppCommandHandler(
+                WorkspaceCommandRouter.shared.configureAppCommands(
+                    opener: AppWindowOpener(
+                        openNewWindow: { openWindow(id: "workspace") },
+                        openWorkspaceWindow: { location in openWindow(id: "workspace", value: location) },
+                        openFolderPicker: { presentMacOpenFolderPicker() }
+                    ),
                     canOpenSettings: { canOpenSettings },
-                    openSettings: { openSettingsWindow() },
-                    openNewWindow: { openWindow(id: "workspace") },
-                    openWorkspaceWindow: { location in openWindow(id: "workspace", value: location) },
-                    openFolder: { presentMacOpenFolderPicker() }
-                ))
+                    openSettings: { openSettingsWindow() }
+                )
                 #else
-                WorkspaceCommandRouter.shared.setAppHandler(AppCommandHandler(
+                WorkspaceCommandRouter.shared.configureAppCommands(
+                    opener: AppWindowOpener(openNewWindow: { openWindow(id: "workspace") }),
                     canOpenSettings: { false },
-                    openSettings: {},
-                    openNewWindow: { openWindow(id: "workspace") }
-                ))
+                    openSettings: {}
+                )
                 #endif
             }()
             SpitiCommands(canOpenSettings: canOpenSettings)
@@ -681,7 +683,6 @@ private struct WorkspaceWindowHost: View {
     @State private var loadState: AppLoadState = .loading
     @State private var incomingURL: URL?
     @State private var pendingDeepLink: SpitiNoteDeepLink?
-    @State private var pendingURITarget: WorkspacePool.PendingURIDelivery.Target?
     @State private var uriErrorAlert: String?
     @State private var activeLocation: WorkspaceLocation = .legacyRoot
     @State private var showingSettings = false
@@ -805,16 +806,11 @@ private struct WorkspaceWindowHost: View {
             }
             #endif
         }
-        .onChange(of: pool.pendingURIDelivery) { _, delivery in
+        .onChange(of: pool.pendingIncomingURL) { _, delivery in
             guard let delivery, delivery.windowID == windowID else { return }
-            pool.consumePendingURIDelivery(delivery.token)
+            pool.consumePendingIncomingURL(delivery.token)
             closeSettings()
-            switch delivery.target {
-            case .incomingURL(let url):
-                incomingURL = url
-            case .web, .plugin:
-                pendingURITarget = delivery.target
-            }
+            incomingURL = delivery.url
             #if targetEnvironment(macCatalyst)
             if delivery.activate, let hostedScene {
                 UIApplication.shared.requestSceneSessionActivation(
@@ -997,7 +993,6 @@ private struct WorkspaceWindowHost: View {
                 sync: sync,
                 incomingURL: $incomingURL,
                 pendingDeepLink: $pendingDeepLink,
-                pendingURITarget: $pendingURITarget,
                 joinedGroups: pool.groupRegistry.sortedGroups,
                 activeGroupLocation: activeLocation,
                 windowSceneID: windowSceneID,
@@ -1546,7 +1541,6 @@ private struct SpitiRoot: View {
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @Binding var incomingURL: URL?
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
-    @Binding var pendingURITarget: WorkspacePool.PendingURIDelivery.Target?
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
     var windowSceneID: String? = nil
@@ -1600,7 +1594,6 @@ private struct SpitiRoot: View {
                     onActiveLayoutChanged: onActiveLayoutChanged,
                     tryFocusOtherWindowOwningLayout: tryFocusOtherWindowOwningLayout,
                     pendingDeepLink: $pendingDeepLink,
-                    pendingURITarget: $pendingURITarget,
                     onDeepLinkNoteMissing: {
                         alertState = RootAlert(
                             title: "Note Unavailable",

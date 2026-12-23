@@ -241,136 +241,6 @@ public struct PluginMountBinding: Identifiable, Hashable, Sendable {
     }
 }
 
-/// Typed parameter slot declared by a composable `PluginLauncherCommand`.
-public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable, Sendable {
-    public enum Kind: String, Equatable, Hashable, Codable, Sendable {
-        /// Discrete choice completed live via `PluginLauncherCommandProviding.completeLauncherArgument`.
-        case entity
-        /// Workspace logical path input (resolved relative to the active scope).
-        case path
-        /// Free-text inline omnibar prompt (for example `{ask:...}` questions).
-        case text
-    }
-
-    public let id: String
-    public let placeholder: String
-    public let kind: Kind
-
-    public init(id: String, placeholder: String, kind: Kind) {
-        self.id = id
-        self.placeholder = placeholder
-        self.kind = kind
-    }
-}
-
-/// One live completion candidate returned for an `.entity` parameter slot in the omnibar.
-public struct PluginCommandCompletion: Identifiable, Equatable, Hashable, Sendable {
-    public let id: String
-    public let title: String
-    public let subtitle: String?
-    public let systemImage: String?
-    public let badge: String?
-    public let section: String?
-
-    public init(
-        id: String,
-        title: String,
-        subtitle: String? = nil,
-        systemImage: String? = nil,
-        badge: String? = nil,
-        section: String? = nil
-    ) {
-        self.id = id
-        self.title = title
-        self.subtitle = subtitle
-        self.systemImage = systemImage
-        self.badge = badge
-        self.section = section
-    }
-}
-
-/// Runtime context and bound arguments passed to `PluginLauncherCommand.perform`.
-public struct PluginCommandInvocation: Equatable, Sendable {
-    public let logicalPath: String?
-    public let selection: PluginEditorSelection?
-    public let boundArguments: [String: String]
-
-    public init(
-        logicalPath: String? = nil,
-        selection: PluginEditorSelection? = nil,
-        boundArguments: [String: String] = [:]
-    ) {
-        self.logicalPath = logicalPath
-        self.selection = selection
-        self.boundArguments = boundArguments
-    }
-}
-
-/// Declares which open dispositions a plugin launcher command supports.
-public struct PluginDispositionSupport: Equatable, Hashable, Sendable {
-    public let defaultDisposition: PluginOpenDisposition
-    public let supported: Set<PluginOpenDisposition>
-
-    public init(
-        defaultDisposition: PluginOpenDisposition,
-        supported: Set<PluginOpenDisposition>
-    ) {
-        self.defaultDisposition = defaultDisposition
-        self.supported = supported.union([defaultDisposition])
-    }
-
-    public static func allPaneTargets(
-        default defaultDisposition: PluginOpenDisposition = .currentPane
-    ) -> PluginDispositionSupport {
-        PluginDispositionSupport(
-            defaultDisposition: defaultDisposition,
-            supported: [.currentPane, .backgroundTab, .newTab, .splitRight, .splitBelow, .newWindow]
-        )
-    }
-
-    public static let windowOnly = PluginDispositionSupport(
-        defaultDisposition: .currentPane,
-        supported: [.currentPane, .newWindow]
-    )
-}
-
-/// Command contributed by an enabled plugin to the unified `⌘P` launcher.
-public struct PluginLauncherCommand: Identifiable {
-    public let id: String
-    public let title: String
-    public let subtitle: String?
-    public let systemImage: String
-    /// Natural-language summary template with `{param_id}` slots (e.g. `"Send {action} to {agent}"`).
-    public let parameterSummary: String?
-    public let parameters: [PluginCommandParameter]
-    public let dispositionSupport: PluginDispositionSupport?
-    public let perform: @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) -> Void
-
-    public var acceptsPathParameter: Bool {
-        parameters.contains { $0.kind == .path }
-    }
-
-    public init(
-        id: String,
-        title: String,
-        subtitle: String? = nil,
-        systemImage: String,
-        parameterSummary: String? = nil,
-        parameters: [PluginCommandParameter] = [],
-        dispositionSupport: PluginDispositionSupport? = nil,
-        perform: @escaping @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) -> Void
-    ) {
-        self.id = id
-        self.title = title
-        self.subtitle = subtitle
-        self.systemImage = systemImage
-        self.parameterSummary = parameterSummary
-        self.parameters = parameters
-        self.dispositionSupport = dispositionSupport
-        self.perform = perform
-    }
-}
-
 /// Native inspector tab rendered inside NavigationSplitView's `.inspector(isPresented:)`.
 public struct PluginInspectorTab: Identifiable {
     public let id: String
@@ -768,8 +638,30 @@ public protocol PluginNoteDataHost: AnyObject {
         actionID: String,
         payloadJSON: String,
         author: String,
-        role: String
+        role: String,
+        invocationContext: CommandValue?
     ) async throws -> PluginNoteActionResult
+}
+
+public extension PluginNoteDataHost {
+    func invokeNoteAction(
+        for logicalPath: String,
+        pluginID: String,
+        actionID: String,
+        payloadJSON: String,
+        author: String,
+        role: String
+    ) async throws -> PluginNoteActionResult {
+        try await invokeNoteAction(
+            for: logicalPath,
+            pluginID: pluginID,
+            actionID: actionID,
+            payloadJSON: payloadJSON,
+            author: author,
+            role: role,
+            invocationContext: nil
+        )
+    }
 }
 
 /// Focused sub-protocol for window-scoped editor selection, decorations, toolbar modes, and anchored overlays.
@@ -805,7 +697,8 @@ public final class NoopPluginNoteDataHost: PluginNoteDataHost {
         actionID: String,
         payloadJSON: String,
         author: String,
-        role: String
+        role: String,
+        invocationContext: CommandValue?
     ) async throws -> PluginNoteActionResult {
         PluginNoteActionResult(ok: false, payloadJSON: "{}")
     }
@@ -1045,6 +938,7 @@ public protocol PluginHostContext: AnyObject {
     func setPluginGroupSettingsJSON(_ settingsJSON: String, for pluginID: String) throws
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data
+    func invokePluginAction(pluginID: String, actionID: String, paramsJSON: String) async throws -> PluginGlobalActionResult
     func mountPoints(for pluginID: String) -> [PluginMountPoint]
     func mountBindings(for pluginID: String) -> [PluginMountBinding]
     func upsertMount(_ binding: PluginMountBinding) throws
@@ -1082,6 +976,9 @@ public extension PluginHostContext {
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws {}
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
         Data()
+    }
+    func invokePluginAction(pluginID: String, actionID: String, paramsJSON: String) async throws -> PluginGlobalActionResult {
+        PluginGlobalActionResult(ok: false, message: "Plugin actions unavailable", payloadJSON: "{}")
     }
     func mountBindings(for pluginID: String) -> [PluginMountBinding] { [] }
     func upsertMount(_ binding: PluginMountBinding) throws {}
@@ -1269,66 +1166,6 @@ public protocol PluginInspectorTabProviding: SpitiUIPlugin {
 @MainActor
 public protocol PluginMentionProviding: SpitiUIPlugin {
     func mentionEntities(query: String, context: any PluginHostContext) -> [MentionEntity]
-}
-
-/// Opt-in capability for contributing commands to the unified `⌘P` launcher.
-@MainActor
-public protocol PluginLauncherCommandProviding: SpitiUIPlugin {
-    func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand]
-
-    /// Async completion provider for `.entity` parameter slots in the omnibar.
-    func completeLauncherArgument(
-        commandID: String,
-        parameterID: String,
-        query: String,
-        boundArguments: [String: String],
-        context: any PluginHostContext
-    ) async -> [PluginCommandCompletion]
-
-    /// Dynamic trailing parameter slots appended once earlier arguments are bound
-    /// (for example `{ask:...}` inline text prompts for a chosen action).
-    func dynamicParameters(
-        for commandID: String,
-        boundArguments: [String: String],
-        context: any PluginHostContext
-    ) async -> [PluginCommandParameter]
-
-    /// Synchronous display label resolver for persisted pins, recents, and hotkeys.
-    func displayTitle(
-        for commandID: String,
-        parameterID: String,
-        value: String,
-        context: any PluginHostContext
-    ) -> String?
-}
-
-public extension PluginLauncherCommandProviding {
-    func completeLauncherArgument(
-        commandID: String,
-        parameterID: String,
-        query: String,
-        boundArguments: [String: String],
-        context: any PluginHostContext
-    ) async -> [PluginCommandCompletion] {
-        []
-    }
-
-    func dynamicParameters(
-        for commandID: String,
-        boundArguments: [String: String],
-        context: any PluginHostContext
-    ) async -> [PluginCommandParameter] {
-        []
-    }
-
-    func displayTitle(
-        for commandID: String,
-        parameterID: String,
-        value: String,
-        context: any PluginHostContext
-    ) -> String? {
-        nil
-    }
 }
 
 /// Opt-in capability for contributing actions to the host path `...` overflow menu.

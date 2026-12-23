@@ -6,28 +6,13 @@ import SpitiPluginKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum AvatarInitials {
-    static func from(_ name: String) -> String {
-        let tokens = name
-            .split(whereSeparator: \.isWhitespace)
-            .map { token in
-                String(token.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
-            }
-            .filter { !$0.isEmpty }
-        guard let first = tokens.first?.first else { return "?" }
-        if tokens.count >= 2, let last = tokens.last?.first {
-            return String([first, last]).uppercased()
-        }
-        return String(first).uppercased()
-    }
-}
-
 enum SettingsDestination: Hashable {
     case profile
     case editor
     case quickCapture // iOS only
     case groups
     case storage // Mac Catalyst only
+    case compositeCommands
     case hooks // Mac Catalyst only
     case nostr
     case plugin(String)
@@ -173,6 +158,15 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings-quick-capture-row")
                     }
 
+                    NavigationLink(value: SettingsDestination.compositeCommands) {
+                        HStack(spacing: SettingsSidebarMetrics.rowSpacing) {
+                            SettingsIconBadge(systemImage: "arrow.triangle.branch", color: .indigo, size: SettingsSidebarMetrics.iconBadgeSize)
+                            Text("Composite Commands").foregroundStyle(Color(.label))
+                        }
+                    }
+                    .settingsSidebarRowInsets()
+                    .accessibilityIdentifier("settings-composite-commands-row")
+
                     if DevicePlatform.isMac {
                         NavigationLink(value: SettingsDestination.storage) {
                             HStack(spacing: SettingsSidebarMetrics.rowSpacing) {
@@ -313,6 +307,8 @@ struct SettingsView: View {
             .id(store.groupID)
         case .storage:
             StorageSettingsView(store: store, changeFolder: changeFolder)
+        case .compositeCommands:
+            CommandPipelineSettingsView(store: store)
         case .hooks:
             #if targetEnvironment(macCatalyst)
             MacHooksSettingsView(
@@ -942,6 +938,15 @@ struct AdvancedSettingsView: View {
                 }
 
                 if hitchWatchdogEnabled || reportCount > 0 {
+                    NavigationLink(value: SettingsDestination.compositeCommands) {
+                        HStack(spacing: SettingsSidebarMetrics.rowSpacing) {
+                            SettingsIconBadge(systemImage: "arrow.triangle.branch", color: .indigo, size: SettingsSidebarMetrics.iconBadgeSize)
+                            Text("Composite Commands").foregroundStyle(Color(.label))
+                        }
+                    }
+                    .settingsSidebarRowInsets()
+                    .accessibilityIdentifier("settings-composite-commands-row")
+
                     if DevicePlatform.isMac {
                         Button {
                             UIPasteboard.general.string = logsPath
@@ -2324,32 +2329,6 @@ extension View {
         } else {
             self
         }
-    }
-}
-
-struct SettingsIconBadge: View {
-    let systemImage: String
-    let color: Color
-    var size: CGFloat = 29
-    @ScaledMetric(relativeTo: .body) private var scaledDelta: CGFloat = 0
-
-    private var clampedSize: CGFloat {
-        let floor = min(size, 24)
-        return min(max(size + scaledDelta, floor), 40)
-    }
-
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: clampedSize * 0.24, style: .continuous)
-                .fill(color)
-            Image(systemName: systemImage)
-                .resizable()
-                .scaledToFit()
-                .frame(width: clampedSize * 0.56, height: clampedSize * 0.56)
-                .foregroundStyle(.white)
-        }
-        .frame(width: clampedSize, height: clampedSize)
-        .accessibilityHidden(true)
     }
 }
 

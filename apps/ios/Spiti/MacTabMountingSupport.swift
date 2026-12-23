@@ -184,6 +184,8 @@ struct MacWorkspaceTabStripBar: View {
             }
         case .empty:
             return ("doc.text", nil, nil, nil)
+        case .pendingURI:
+            return ("hourglass", nil, nil, nil)
         case .whatsNew:
             return ("sparkles", nil, nil, nil)
         case .pendingUpdates:

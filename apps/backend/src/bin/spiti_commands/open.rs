@@ -36,7 +36,7 @@ const IPC_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
 const COMPLETION_TIMEOUT: Duration = Duration::from_millis(500);
 
-use spiti_host::mac_ipc::MacUiCommandRequest;
+use spiti_host::mac_ipc::{MacUiCommandRequest, MacUiCommandResponse};
 
 #[derive(Debug, Serialize)]
 struct NavigateParams<'a> {
@@ -66,17 +66,6 @@ struct OpenUriParams<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     disposition: Option<&'static str>,
     activate: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct AppCommandResponse {
-    ok: bool,
-    #[serde(default)]
-    error: Option<String>,
-    #[serde(default)]
-    result: Option<String>,
-    #[serde(default)]
-    commands: Option<Vec<CommandDescriptor>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -398,6 +387,8 @@ pub(crate) async fn run_app_command(
         );
     }
 
+    let parsed_arguments = parse_run_arguments(&args.args)?;
+
     let daemon_owned = discovery
         .commands
         .iter()
@@ -405,14 +396,28 @@ pub(crate) async fn run_app_command(
         .cloned();
 
     if let Some(desc) = daemon_owned {
-        return execute_daemon_plugin_command(daemon_socket, selector, &desc.id, &args).await;
+        return execute_daemon_plugin_command(
+            daemon_socket,
+            selector,
+            &desc.id,
+            &args,
+            &parsed_arguments,
+        )
+        .await;
     }
 
     // Fallback: if daemon wasn't reachable for discovery or predates `list_commands`,
     // check if `command_id` matches a compiled Rust plugin action (`plugin.<id>.<action>`).
     if let Some((plugin_id, action)) = parse_compiled_daemon_plugin_command(&command_id) {
-        return execute_daemon_plugin_action(daemon_socket, selector, &plugin_id, &action, &args)
-            .await;
+        return execute_daemon_plugin_action(
+            daemon_socket,
+            selector,
+            &plugin_id,
+            &action,
+            &args,
+            &parsed_arguments,
+        )
+        .await;
     }
 
     let request = spiti_host::mac_ipc::MacUiCommandRequest {
@@ -421,20 +426,68 @@ pub(crate) async fn run_app_command(
             id: command_id.clone(),
             activate: !args.background,
             path: args.path.clone(),
-            payload: args.payload.clone(),
-            arguments: Default::default(),
+            invocation_context: None,
+            arguments: parsed_arguments,
         }),
     };
     let response = send_app_command(&request, args.background, "run").await?;
-    if args.json {
-        let out = serde_json::json!({
+    render_command_result(&command_id, response.result.as_ref(), args.json)
+}
+
+fn parse_run_arguments(raw_args: &[String]) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let mut map = serde_json::Map::new();
+    for token in raw_args {
+        let (key, value) = if let Some((k, v)) = token.split_once(":=") {
+            let trimmed_key = k.trim();
+            if trimmed_key.is_empty() {
+                bail!("invalid argument '{token}': key cannot be empty");
+            }
+            let parsed: serde_json::Value = serde_json::from_str(v)
+                .with_context(|| format!("invalid JSON value for argument '{trimmed_key}': {v}"))?;
+            (trimmed_key.to_owned(), parsed)
+        } else if let Some((k, v)) = token.split_once('=') {
+            let trimmed_key = k.trim();
+            if trimmed_key.is_empty() {
+                bail!("invalid argument '{token}': key cannot be empty");
+            }
+            (
+                trimmed_key.to_owned(),
+                serde_json::Value::String(v.to_owned()),
+            )
+        } else {
+            bail!("invalid argument '{token}': expected `key=value` or `key:=<json>`");
+        };
+        if map.contains_key(&key) {
+            bail!("duplicate argument key '{key}'");
+        }
+        map.insert(key, value);
+    }
+    Ok(map)
+}
+
+fn render_command_result(
+    command_id: &str,
+    result: Option<&serde_json::Value>,
+    as_json: bool,
+) -> Result<()> {
+    let mut out = stdout().lock();
+    if as_json {
+        let envelope = serde_json::json!({
             "ok": true,
             "command": command_id,
-            "result": response.result,
+            "result": result.cloned().unwrap_or(serde_json::Value::Null),
         });
-        writeln!(stdout().lock(), "{}", serde_json::to_string_pretty(&out)?)?;
-    } else if let Some(result) = response.result {
-        writeln!(stdout().lock(), "{result}")?;
+        writeln!(out, "{}", serde_json::to_string_pretty(&envelope)?)?;
+        return Ok(());
+    }
+    match result {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::String(s)) => {
+            writeln!(out, "{s}")?;
+        }
+        Some(other) => {
+            writeln!(out, "{}", serde_json::to_string_pretty(other)?)?;
+        }
     }
     Ok(())
 }
@@ -456,6 +509,7 @@ async fn execute_daemon_plugin_command(
     selector: Option<&str>,
     command_id: &str,
     args: &RunArgs,
+    parsed_arguments: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<()> {
     let rest = command_id
         .strip_prefix("plugin.")
@@ -463,7 +517,15 @@ async fn execute_daemon_plugin_command(
     let (plugin_id, action) = rest
         .split_once('.')
         .context("daemon command must use plugin.<plugin_id>.<action>")?;
-    execute_daemon_plugin_action(daemon_socket, selector, plugin_id, action, args).await
+    execute_daemon_plugin_action(
+        daemon_socket,
+        selector,
+        plugin_id,
+        action,
+        args,
+        parsed_arguments,
+    )
+    .await
 }
 
 async fn execute_daemon_plugin_action(
@@ -472,17 +534,17 @@ async fn execute_daemon_plugin_action(
     plugin_id: &str,
     action: &str,
     args: &RunArgs,
+    parsed_arguments: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<()> {
+    let command_id = format!("plugin.{plugin_id}.{action}");
     let path = args
         .path
         .as_deref()
         .map(str::trim)
         .filter(|p| !p.is_empty())
-        .with_context(|| {
-            format!("`spiti run plugin.{plugin_id}.{action}` requires `--path <PATH>`")
-        })?
+        .with_context(|| format!("`spiti run {command_id}` requires `--path <PATH>`"))?
         .to_owned();
-    let payload_json = args.payload.clone().unwrap_or_else(|| "{}".to_string());
+    let payload_json = serde_json::Value::Object(parsed_arguments.clone()).to_string();
     let author = args
         .author
         .clone()
@@ -502,8 +564,20 @@ async fn execute_daemon_plugin_action(
         },
     )
     .await?;
-    writeln!(stdout().lock(), "{}", serde_json::to_string_pretty(&resp)?)?;
-    Ok(())
+    let ok = resp
+        .get("ok")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
+    let inner = resp.get("result");
+    if !ok {
+        let detail = inner
+            .and_then(|v| v.get("error").and_then(serde_json::Value::as_str))
+            .map(ToOwned::to_owned)
+            .or_else(|| inner.map(|v| v.to_string()))
+            .unwrap_or_else(|| format!("command '{command_id}' failed"));
+        bail!("{detail}");
+    }
+    render_command_result(&command_id, inner, args.json)
 }
 
 async fn discover_commands(daemon_socket: &Path, io_timeout: Duration) -> DiscoveryReport {
@@ -884,7 +958,7 @@ fn resolve_app_socket_path() -> Result<PathBuf> {
 }
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
-async fn send_once(sock_path: &Path, payload: &[u8]) -> std::io::Result<AppCommandResponse> {
+async fn send_once(sock_path: &Path, payload: &[u8]) -> std::io::Result<MacUiCommandResponse> {
     let mut stream = UnixStream::connect(sock_path).await?;
     stream.write_all(payload).await?;
     stream.flush().await?;
@@ -910,7 +984,7 @@ async fn send_app_command<P: Serialize>(
     request: &MacUiCommandRequest<P>,
     background: bool,
     verb: &str,
-) -> Result<AppCommandResponse> {
+) -> Result<MacUiCommandResponse> {
     let sock_path = resolve_app_socket_path()?;
     let mut payload = serde_json::to_vec(request)?;
     payload.push(b'\n');

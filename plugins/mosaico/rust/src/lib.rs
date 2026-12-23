@@ -256,10 +256,119 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 serde_json::to_vec(&serde_json::json!({ "rendered": rendered }))
                     .map_err(|e| PluginError::ProviderFailure(e.to_string()))
             }
+            "read_channel" => {
+                #[derive(serde::Deserialize)]
+                struct ReadChannelParams {
+                    channel: String,
+                    #[serde(default)]
+                    relay: Option<String>,
+                }
+                let params: ReadChannelParams = serde_json::from_str(params_json).map_err(|e| {
+                    PluginError::InvalidAction(format!("invalid read_channel params JSON: {e}"))
+                })?;
+                let rel_path = direct_channel_rel_path(&params.channel)?;
+                let ctx = direct_provider_context(params.relay.as_deref());
+                let artifact = self.provider.read(&ctx, &rel_path)?;
+                let payload_val: serde_json::Value = serde_json::from_slice(&artifact.bytes)
+                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+                serde_json::to_vec(&serde_json::json!({
+                    "cursor": artifact.cursor,
+                    "payload": payload_val,
+                }))
+                .map_err(|e| PluginError::ProviderFailure(e.to_string()))
+            }
+            "poll_channel" => {
+                #[derive(serde::Deserialize)]
+                struct PollChannelParams {
+                    channel: String,
+                    #[serde(default)]
+                    since_cursor: Option<String>,
+                    #[serde(default)]
+                    relay: Option<String>,
+                }
+                let params: PollChannelParams = serde_json::from_str(params_json).map_err(|e| {
+                    PluginError::InvalidAction(format!("invalid poll_channel params JSON: {e}"))
+                })?;
+                let rel_path = direct_channel_rel_path(&params.channel)?;
+                let ctx = direct_provider_context(params.relay.as_deref());
+                let delta = self.provider.poll_delta(
+                    &ctx,
+                    &rel_path,
+                    params.since_cursor.as_deref(),
+                    std::time::Duration::from_secs(25),
+                )?;
+                let envelope = match delta {
+                    Some(d) => {
+                        let payload_val = d.payload.as_ref().and_then(|p| {
+                            serde_json::from_slice::<serde_json::Value>(&p.bytes).ok()
+                        });
+                        serde_json::json!({
+                            "changed": true,
+                            "cursor": d.cursor,
+                            "payload": payload_val,
+                        })
+                    }
+                    None => serde_json::json!({ "changed": false }),
+                };
+                serde_json::to_vec(&envelope)
+                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))
+            }
             other => Err(PluginError::NotFound(format!(
                 "unsupported Mosaico query: {other}"
             ))),
         }
+    }
+
+    fn invoke_plugin_action(
+        &self,
+        action_id: &str,
+        params_json: &str,
+    ) -> Result<spiti_plugin_api::PluginGlobalActionResult, PluginError> {
+        let provider_action_id = match action_id {
+            "send_channel_message" => "send_to_session",
+            "answer_channel_question" => "answer_question",
+            other => {
+                return Err(PluginError::NotFound(format!(
+                    "unsupported Mosaico plugin action: {other}"
+                )));
+            }
+        };
+        let parsed: serde_json::Value = serde_json::from_str(params_json).map_err(|e| {
+            PluginError::InvalidAction(format!("invalid {action_id} params JSON: {e}"))
+        })?;
+        let channel = parsed
+            .get("channel")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| PluginError::InvalidAction("missing required `channel`".into()))?;
+        let relay = parsed
+            .get("relay")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let rel_path = direct_channel_rel_path(channel)?;
+        let ctx = direct_provider_context(relay);
+        let res = self.provider.invoke(
+            &ctx,
+            &rel_path,
+            spiti_plugin_api::ProviderAction {
+                action_id: provider_action_id.to_string(),
+                payload_json: params_json.to_string(),
+            },
+        )?;
+        let updated_payload = res.updated_payload.as_ref().and_then(|p| {
+            let val = serde_json::from_slice::<serde_json::Value>(&p.bytes).ok()?;
+            Some(serde_json::json!({
+                "cursor": p.cursor,
+                "payload": val,
+            }))
+        });
+        Ok(spiti_plugin_api::PluginGlobalActionResult {
+            ok: res.ok,
+            message: res.message,
+            payload_json: updated_payload
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "{}".to_string()),
+        })
     }
 
     fn owned_property_descriptors(&self) -> Vec<PluginPropertyDescriptor> {
@@ -575,7 +684,9 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     ok: true,
                     payload_json: serde_json::json!({
                         "action_id": action.id,
-                        "agent": agent,
+                        "agent": dispatched.agent,
+                        "channel": dispatched.channel,
+                        "uri": dispatched.uri,
                         "event_id": dispatched.event_id,
                         "dispatched_new_session": dispatched.dispatched_new_session,
                     })
@@ -586,6 +697,26 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 "unsupported Mosaico note action: {other}"
             ))),
         }
+    }
+}
+
+fn direct_channel_rel_path(raw_channel: &str) -> Result<String, PluginError> {
+    let trimmed = raw_channel.trim().trim_start_matches('#').trim_matches('/');
+    if trimmed.is_empty() {
+        return Err(PluginError::InvalidAction("channel cannot be empty".into()));
+    }
+    Ok(format!("channels/{trimmed}"))
+}
+
+fn direct_provider_context(relay: Option<&str>) -> spiti_plugin_api::ProviderContext {
+    let options_json = match relay {
+        Some(r) => serde_json::json!({ "relay": r }).to_string(),
+        None => "{}".to_string(),
+    };
+    spiti_plugin_api::ProviderContext {
+        group_id: "direct".to_string(),
+        mount_id: "direct".to_string(),
+        options_json,
     }
 }
 

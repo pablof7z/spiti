@@ -648,7 +648,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
                 visibility: visibility,
                 excludedModifiers: excludedModifiers
             )
-        case .empty:
+        case .empty, .pendingURI:
             return NavigationHoverTarget(
                 id: id,
                 destinationLabel: "",

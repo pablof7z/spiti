@@ -1,0 +1,249 @@
+import SpitiPluginKit
+import SwiftUI
+
+/// Native Settings screen for authoring, editing, and hotkey-binding multi-step `CommandPipeline`s.
+struct CommandPipelineSettingsView: View {
+    @ObservedObject var store: WorkspaceStore
+    @ObservedObject private var keymap = KeymapStore.shared
+    @State private var editingPipeline: CommandPipeline?
+    @State private var isCreatingNew = false
+
+    private var availableCommands: [ExecutableCommandDescriptor] {
+        store.pluginHost.executableCommandDescriptors()
+    }
+
+    var body: some View {
+        List {
+            if keymap.pipelines.isEmpty {
+                Section {
+                    ContentUnavailableView(
+                        "No Composite Commands",
+                        systemImage: "arrow.triangle.branch",
+                        description: Text("Chain commands with | in Command P or create a reusable multi-step flow here.")
+                    )
+                }
+            } else {
+                Section("Saved Composite Commands") {
+                    ForEach(keymap.pipelines) { pipeline in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(pipeline.title)
+                                    .font(.body.weight(.medium))
+                                Text("\(pipeline.steps.count) \(pipeline.steps.count == 1 ? "step" : "steps")")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if let binding = keymap.binding(for: .pipeline(id: pipeline.id)) {
+                                Text(binding.displayString)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 5))
+                            }
+                            Button("Edit") {
+                                isCreatingNew = false
+                                editingPipeline = pipeline
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                keymap.deletePipeline(id: pipeline.id)
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Composite Commands")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    isCreatingNew = true
+                    editingPipeline = CommandPipeline(
+                        title: "",
+                        steps: [
+                            CommandPipelineStep(
+                                commandID: availableCommands.first?.id ?? CommandID.openURI
+                            )
+                        ]
+                    )
+                } label: {
+                    Label("New Composite Command", systemImage: "plus")
+                }
+            }
+        }
+        .sheet(item: $editingPipeline) { draft in
+            NavigationStack {
+                CommandPipelineEditorSheet(
+                    initialPipeline: draft,
+                    isNew: isCreatingNew,
+                    commands: availableCommands,
+                    pluginHost: store.pluginHost,
+                    onSave: { saved in
+                        keymap.savePipeline(saved)
+                        editingPipeline = nil
+                    },
+                    onDelete: isCreatingNew ? nil : {
+                        keymap.deletePipeline(id: draft.id)
+                        editingPipeline = nil
+                    },
+                    onCancel: {
+                        editingPipeline = nil
+                    }
+                )
+            }
+            .frame(minWidth: 520, minHeight: 500)
+        }
+    }
+}
+
+private struct CommandPipelineEditorSheet: View {
+    @State private var pipeline: CommandPipeline
+    let isNew: Bool
+    let commands: [ExecutableCommandDescriptor]
+    let pluginHost: SpitiPluginHost
+    let onSave: (CommandPipeline) -> Void
+    let onDelete: (() -> Void)?
+    let onCancel: () -> Void
+
+    init(
+        initialPipeline: CommandPipeline,
+        isNew: Bool,
+        commands: [ExecutableCommandDescriptor],
+        pluginHost: SpitiPluginHost,
+        onSave: @escaping (CommandPipeline) -> Void,
+        onDelete: (() -> Void)?,
+        onCancel: @escaping () -> Void
+    ) {
+        _pipeline = State(initialValue: initialPipeline)
+        self.isNew = isNew
+        self.commands = commands
+        self.pluginHost = pluginHost
+        self.onSave = onSave
+        self.onDelete = onDelete
+        self.onCancel = onCancel
+    }
+
+    private var canSave: Bool {
+        !pipeline.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !pipeline.steps.isEmpty
+    }
+
+    var body: some View {
+        Form {
+            Section("Name") {
+                TextField("e.g. Send to agy & Open Split", text: $pipeline.title)
+            }
+
+            ForEach(Array(pipeline.steps.enumerated()), id: \.element.id) { index, step in
+                Section {
+                    CommandStepEditorView(
+                        commands: commands,
+                        selectedCommandID: step.commandID,
+                        bindingMode: .pipelineUpstream(upstreamFields(before: index)),
+                        onSelectCommand: { newID in
+                            let upstream = upstreamFields(before: index)
+                            let autoBindings = commands
+                                .first(where: { $0.id == newID })?
+                                .matchingAutoBindings(from: upstream) ?? [:]
+                            pipeline.steps[index].commandID = newID
+                            pipeline.steps[index].arguments = autoBindings
+                        },
+                        argumentBinding: { paramID in
+                            pipeline.steps[index].arguments[paramID]
+                        },
+                        onChangeArgument: { paramID, newBinding in
+                            if let newBinding {
+                                pipeline.steps[index].arguments[paramID] = newBinding
+                            } else {
+                                pipeline.steps[index].arguments.removeValue(forKey: paramID)
+                            }
+                        },
+                        completeArgument: { cmdID, paramID, query, bound in
+                            await pluginHost.completeLauncherArgument(
+                                canonicalCommandID: cmdID,
+                                parameterID: paramID,
+                                query: query,
+                                boundArguments: bound
+                            )
+                        },
+                        dynamicParameters: { cmdID, bound in
+                            await pluginHost.dynamicParameters(
+                                for: cmdID,
+                                boundArguments: bound
+                            )
+                        }
+                    )
+                } header: {
+                    HStack {
+                        Text("Step \(index + 1)")
+                        Spacer()
+                        if pipeline.steps.count > 1 {
+                            Button(role: .destructive) {
+                                pipeline.steps.remove(at: index)
+                            } label: {
+                                Text("Remove")
+                                    .font(.caption)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Section {
+                Button {
+                    let upstream = upstreamFields(before: pipeline.steps.count)
+                    let ranked = LauncherPipelineComposition.rankPipeCandidates(
+                        commands,
+                        upstreamFields: upstream,
+                        query: ""
+                    )
+                    let nextCmd = ranked.first?.descriptor ?? BuiltInExecutableCommands.openURI
+                    let autoBindings = nextCmd.matchingAutoBindings(from: upstream)
+                    pipeline.steps.append(
+                        CommandPipelineStep(commandID: nextCmd.id, arguments: autoBindings)
+                    )
+                } label: {
+                    Label("Add Step", systemImage: "plus.circle")
+                }
+            }
+
+            if let onDelete {
+                Section {
+                    Button("Delete Composite Command", role: .destructive, action: onDelete)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle(isNew ? "New Composite Command" : "Edit Composite Command")
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel", action: onCancel)
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save") {
+                    onSave(pipeline)
+                }
+                .disabled(!canSave)
+            }
+        }
+    }
+
+    private func upstreamFields(before index: Int) -> [PipelineUpstreamField] {
+        var result: [PipelineUpstreamField] = []
+        for idx in 0..<min(index, pipeline.steps.count) {
+            let stepID = pipeline.steps[idx].commandID
+            if let desc = commands.first(where: { $0.id == stepID }) {
+                for field in desc.outputFields {
+                    result.append(PipelineUpstreamField(stepIndex: idx, commandTitle: desc.title, field: field))
+                }
+            }
+        }
+        return result
+    }
+}

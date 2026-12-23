@@ -85,7 +85,7 @@ final class ActiveSceneTracker {
 final class SceneRegistry<Entry> {
     private struct Slot {
         let token: UUID
-        let entry: Entry
+        var entry: Entry
     }
 
     private let tracker: ActiveSceneTracker
@@ -103,6 +103,12 @@ final class SceneRegistry<Entry> {
             insertionOrder.append(sceneID)
         }
         return token
+    }
+
+    func update(sceneID: String, token: UUID, _ mutate: (inout Entry) -> Void) {
+        guard var slot = entriesByScene[sceneID], slot.token == token else { return }
+        mutate(&slot.entry)
+        entriesByScene[sceneID] = slot
     }
 
     func unregister(sceneID: String, token: UUID? = nil) {

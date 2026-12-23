@@ -287,21 +287,13 @@ async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
     assert_eq!(comp_ids, json_ids);
 
     // 3. Add a highlight and a reply through the same CLI used by agents.
-    let pad = |action: &str, payload: &str| {
-        let output = run_spiti(
-            &daemon_sock,
-            &app_sock,
-            &[
-                "run",
-                action,
-                "--path",
-                "/inbox/review",
-                "--payload",
-                payload,
-                "-g",
-                "testgroup",
-            ],
-        );
+    let pad = |action: &str, kv_args: &[String]| {
+        let mut cli_args: Vec<&str> = vec!["run", action];
+        for arg in kv_args {
+            cli_args.push(arg.as_str());
+        }
+        cli_args.extend_from_slice(&["--path", "/inbox/review", "--json", "-g", "testgroup"]);
+        let output = run_spiti(&daemon_sock, &app_sock, &cli_args);
         assert!(
             output.status.success(),
             "{action} failed: {}",
@@ -309,13 +301,19 @@ async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
         );
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
-    let created = pad("plugin.pad.create", r#"{"utf16_start":0,"utf16_end":8}"#);
+    let created = pad(
+        "plugin.pad.create",
+        &["utf16_start:=0".to_string(), "utf16_end:=8".to_string()],
+    );
     let mark = &created["result"]["thread"];
     let id = mark["id"].as_str().unwrap();
     assert_eq!(mark["messages"], json!([]));
     let replied = pad(
         "plugin.pad.reply",
-        &json!({"thread_id": id, "body": "Unified run works"}).to_string(),
+        &[
+            format!("thread_id={id}"),
+            "body=Unified run works".to_string(),
+        ],
     );
     assert_eq!(replied["result"]["thread"]["id"], id);
     assert_eq!(replied["result"]["thread"]["anchor"], mark["anchor"]);
@@ -325,9 +323,15 @@ async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
     );
     pad(
         "plugin.pad.metadata",
-        &json!({"thread_id": id, "metadata": {"source": "pilot"}}).to_string(),
+        &[
+            format!("thread_id={id}"),
+            r#"metadata:={"source":"pilot"}"#.to_string(),
+        ],
     );
-    let listed = pad("plugin.pad.list", r#"{"metadata":{"source":"pilot"}}"#);
+    let listed = pad(
+        "plugin.pad.list",
+        &[r#"metadata:={"source":"pilot"}"#.to_string()],
+    );
     assert_eq!(listed["result"]["threads"].as_array().unwrap().len(), 1);
     assert_eq!(listed["result"]["threads"][0]["id"], id);
     assert_eq!(

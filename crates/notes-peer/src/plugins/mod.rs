@@ -260,6 +260,21 @@ impl PluginRegistry {
         })
     }
 
+    /// Executes a mount-independent write action against a compiled plugin with panic containment.
+    pub fn invoke_plugin_action(
+        &self,
+        plugin_id: &str,
+        action_id: &str,
+        params_json: &str,
+    ) -> Result<spiti_plugin_api::PluginGlobalActionResult, PluginError> {
+        let plugin = self
+            .get(plugin_id)
+            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+        call_plugin(plugin_id, "invoke_plugin_action", || {
+            plugin.invoke_plugin_action(action_id, params_json)
+        })
+    }
+
     /// Runs a note-scoped plugin action with capability check and panic containment.
     pub fn invoke_note_action(
         &self,

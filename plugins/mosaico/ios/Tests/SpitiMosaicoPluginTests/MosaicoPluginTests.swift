@@ -273,7 +273,7 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertFalse(collectSubviews(in: c1.view).isEmpty)
     }
 
-    func testMosaicoUIPluginLauncherCommandsNavigateToChannels() {
+    func testMosaicoUIPluginLauncherCommandsNavigateToChannels() async throws {
         let ctx = MockMosaicoHostContext()
         let plugin = MosaicoUIPlugin(processState: .init())
         let commands = plugin.launcherCommands(context: ctx)
@@ -281,13 +281,13 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertNotNil(openChannels)
         XCTAssertEqual(openChannels?.title, "Open Channels")
         XCTAssertEqual(openChannels?.dispositionSupport, .allPaneTargets(default: .currentPane))
-        openChannels?.perform(PluginCommandInvocation(), nil)
-        openChannels?.perform(PluginCommandInvocation(), .splitRight)
+        _ = try await openChannels?.perform(PluginCommandInvocation(), nil)
+        _ = try await openChannels?.perform(PluginCommandInvocation(), .splitRight)
         XCTAssertEqual(ctx.openedPaths, ["/projects/spiti/mosaico/channels", "/projects/spiti/mosaico/channels"])
         XCTAssertEqual(ctx.openedDispositions, [nil, .splitRight])
     }
 
-    func testMountMosaicoViewPromptsWhenNoNewPathAndOpensSheetForNewPath() {
+    func testMountMosaicoViewPromptsWhenNoNewPathAndOpensSheetForNewPath() async throws {
         let ctx = MockMosaicoHostContext()
         ctx.canonicalMountPaths = [
             "/projects/spiti/mosaico": "/projects/spiti/mosaico",
@@ -299,17 +299,39 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertEqual(mountCmd?.acceptsPathParameter, true)
 
         // Invoked without a path -> does not present sheet
-        mountCmd?.perform(PluginCommandInvocation(), nil)
+        _ = try await mountCmd?.perform(PluginCommandInvocation(), nil)
         XCTAssertEqual(ctx.presentedSheetCount, 0)
 
         // Invoked with an already-existing path -> does not present sheet
-        mountCmd?.perform(PluginCommandInvocation(boundArguments: ["path": "/projects/spiti/mosaico"]), nil)
+        _ = try await mountCmd?.perform(PluginCommandInvocation(arguments: ["path": .string("/projects/spiti/mosaico")]), nil)
         XCTAssertEqual(ctx.presentedSheetCount, 0)
 
         // Invoked with a non-existent path -> presents native mount editor sheet
-        mountCmd?.perform(PluginCommandInvocation(boundArguments: ["path": "agents"]), nil)
+        _ = try await mountCmd?.perform(PluginCommandInvocation(arguments: ["path": .string("agents")]), nil)
         XCTAssertEqual(ctx.requestedMountScope, "/projects/spiti")
         XCTAssertEqual(ctx.presentedSheetCount, 1)
+    }
+
+    func testMosaicoURLRoutingResolvesChannelAndAgentPane() {
+        let plugin = MosaicoUIPlugin(processState: .init())
+        let url = URL(string: "mosaico://infrastructure/?agent=@delta-123-agy")!
+        guard case .pane(let pane) = plugin.resolveURL(url) else {
+            return XCTFail("Expected mosaico:// channel URL to resolve to a plugin pane")
+        }
+        XCTAssertEqual(pane.descriptor.pluginID, "mosaico")
+        XCTAssertEqual(pane.descriptor.paneKind, MosaicoURLParser.channelPaneKind)
+        XCTAssertEqual(pane.descriptor.title, "#infrastructure")
+        let payload = MosaicoChannelPanePayload.decode(from: pane.descriptor.payloadJSON)
+        XCTAssertEqual(payload, MosaicoChannelPanePayload(channel: "infrastructure", agent: "delta-123-agy"))
+
+        let nested = URL(string: "mosaico:///household/android?agent=nova-988-agy")!
+        guard case .pane(let nestedPane) = plugin.resolveURL(nested) else {
+            return XCTFail("Expected triple-slash nested mosaico:/// URL to resolve")
+        }
+        let nestedPayload = MosaicoChannelPanePayload.decode(from: nestedPane.descriptor.payloadJSON)
+        XCTAssertEqual(nestedPayload, MosaicoChannelPanePayload(channel: "household/android", agent: "nova-988-agy"))
+
+        XCTAssertEqual(plugin.resolveURL(URL(string: "https://example.com")!), .unhandled)
     }
 
     func testMosaicoActionsSettingsAndEditorMountNativeControls() {

@@ -189,6 +189,23 @@ impl From<PluginNoteActionResult> for FfiPluginNoteActionResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiPluginGlobalActionResult {
+    pub ok: bool,
+    pub message: Option<String>,
+    pub payload_json: String,
+}
+
+impl From<spiti_plugin_api::PluginGlobalActionResult> for FfiPluginGlobalActionResult {
+    fn from(r: spiti_plugin_api::PluginGlobalActionResult) -> Self {
+        Self {
+            ok: r.ok,
+            message: r.message,
+            payload_json: r.payload_json,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiPluginDescriptor {
     pub id: String,
     pub display_name: String,
@@ -1031,6 +1048,19 @@ impl LocalNotes {
         Ok(bytes)
     }
 
+    /// Executes a mount-independent write action against a compiled plugin.
+    pub fn invoke_plugin_action(
+        &self,
+        plugin_id: String,
+        action_id: String,
+        params_json: String,
+    ) -> Result<FfiPluginGlobalActionResult, FfiPluginError> {
+        let result =
+            self.plugin_registry()
+                .invoke_plugin_action(&plugin_id, &action_id, &params_json)?;
+        Ok(result.into())
+    }
+
     /// Returns canonical lowercase keys for all note properties owned by compiled plugins.
     pub fn plugin_owned_property_keys(&self) -> Vec<String> {
         self.plugin_registry().owned_property_keys()
@@ -1186,7 +1216,18 @@ impl LocalNotes {
         payload_json: String,
         author: String,
         role: String,
+        invocation_context_json: Option<String>,
     ) -> Result<FfiPluginNoteActionResult, FfiPluginError> {
+        let invocation_context = match invocation_context_json {
+            Some(ref raw) if !raw.trim().is_empty() => {
+                let parsed: spiti_plugin_api::CommandInvocationContext = serde_json::from_str(raw)
+                    .map_err(|e| FfiPluginError::InvalidAction {
+                        detail: format!("invalid invocation_context_json: {e}"),
+                    })?;
+                Some(parsed)
+            }
+            _ => None,
+        };
         self.invoke_plugin_note_action_with_context(
             logical_path,
             plugin_id,
@@ -1194,7 +1235,7 @@ impl LocalNotes {
             payload_json,
             author,
             role,
-            None,
+            invocation_context,
         )
     }
 }
@@ -1761,6 +1802,7 @@ mod tests {
                 "{}".to_string(),
                 "tester".to_string(),
                 "human".to_string(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(
@@ -1777,6 +1819,7 @@ mod tests {
                 "{}".to_string(),
                 "tester".to_string(),
                 "human".to_string(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(
@@ -1814,6 +1857,7 @@ mod tests {
                 r#"{"ok":true}"#.to_string(),
                 "tester".to_string(),
                 "human".to_string(),
+                None,
             )
             .expect("subsequent healthy action must succeed");
         assert!(ok.ok);
