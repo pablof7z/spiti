@@ -1914,9 +1914,11 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         actorID: $0.actorID, selectionOnly: $0.selectionOnly
                     )
                 },
-                highlights: parent.liveHighlights.map {
+                highlights: projection.source == parent.markdown ? parent.liveHighlights.map {
                     $0.mapped(to: display($0.range))
-                }
+                } : [],
+                expectedDisplayText: parent.liveHighlights.isEmpty ? nil : projection.displayText,
+                drawsPendingText: projection.displayText == projection.source
             )
         }
 

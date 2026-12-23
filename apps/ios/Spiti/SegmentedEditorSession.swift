@@ -2002,6 +2002,8 @@ final class SegmentedEditorSession {
     func highlights(for blockID: UUID) -> [AuthoredRange] {
         guard !liveHighlights.isEmpty, let source = sourceRange(for: blockID) else { return [] }
         return liveHighlights.compactMap { highlight in
+            // The sync event can arrive one view update before the editor adopts its body.
+            if let step = highlight.step, step.committedBody != persistedBody { return nil }
             if highlight.range.isEmpty {
                 // Paragraph separators may disappear with a deleted block. Attach its
                 // author to the closest surviving prose boundary in that case.

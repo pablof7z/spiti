@@ -164,7 +164,7 @@ final class Spec010FeatureTests: XCTestCase {
         overlay.frame = editor.bounds
         editor.addSubview(overlay)
         let step = EditPlaybackStep(batch: "test", index: 1, arrives: now + .seconds(2),
-                                    departs: nil, previousText: "A paragraph awaiting deletion.\n")
+                                    departs: nil, previousText: "A paragraph awaiting deletion.\n", committedBody: editor.text)
         let mark = AuthoredRange(author: "@editor", range: 7..<7, started: now + .seconds(3), step: step)
         overlay.update(markers: [], highlights: [mark])
         let preview = editor.subviews.compactMap { $0 as? UITextView }.first
@@ -179,7 +179,7 @@ final class Spec010FeatureTests: XCTestCase {
         let now = ContinuousClock.now
         func mark(_ range: Range<Int>, _ index: Int, _ old: String) -> AuthoredRange {
             AuthoredRange(author: "@editor", range: range,
-                          step: EditPlaybackStep(batch: "b", index: index, arrives: now, departs: nil, previousText: old))
+                          step: EditPlaybackStep(batch: "b", index: index, arrives: now, departs: nil, previousText: old, committedBody: ""))
         }
         let marks = [mark(0..<3, 0, "red"), mark(11..<15, 1, "blue")]
         for selection in [NSRange(location: 7, length: 0), NSRange(location: 5, length: 4)] {
@@ -188,6 +188,38 @@ final class Spec010FeatureTests: XCTestCase {
         let longer = [mark(0..<6, 0, "red"), mark(14..<18, 1, "blue")]
         XCTAssertEqual(LiveCursor.relocate(NSRange(location: 5, length: 4), from: "red middle blue",
                                            to: "orange middle gold", using: longer), NSRange(location: 8, length: 4))
+    }
+
+    @MainActor
+    func testMarksArrivingBeforeCommittedTextWaitForTheCorrectParagraphs() throws {
+        let now = ContinuousClock.now
+        let old = "The red boat crossed the harbor in the rain.\n\nThe ferry left at dawn."
+        let committed = "The green boat crossed the harbor in the sunshine.\n\nThe ferry left at noon."
+        let actor = try XCTUnwrap(LiveEditActor(change: PeerNoteChange(
+            id: "batch", timestampMs: 0, authorId: nil, authorName: nil, agentSessionId: "session",
+            agentSessionTitle: nil, actorSystem: nil, actorId: nil, actorHandle: "@actor",
+            isLocalDevice: false, isFolderSync: false, isRestore: false,
+            markdown: committed, previousMarkdown: old, addedLines: 0, removedLines: 0
+        )))
+        let targets = [("red", "green"), ("rain", "sunshine"), ("dawn", "noon")].map { from, to in
+            let range = (old as NSString).range(of: from)
+            return EditTarget(start: UInt32(range.location), end: UInt32(NSMaxRange(range)), inserted: UInt32(to.utf16.count))
+        }
+        var highlights = LiveEditHighlights()
+        XCTAssertTrue(highlights.apply(targets: targets, from: old, to: committed, batch: "b", actor: actor, now: now))
+        let editor = MarkdownInputTextView()
+        editor.frame = CGRect(x: 0, y: 0, width: 400, height: 240)
+        editor.text = old
+        let overlay = CollaboratorMarkerOverlay(textView: editor)
+        overlay.frame = editor.bounds
+        editor.addSubview(overlay)
+        overlay.update(markers: [], highlights: highlights.ranges, expectedDisplayText: committed)
+        XCTAssertNil(editor.subviews.compactMap { $0 as? UITextView }.first)
+        editor.text = committed
+        overlay.update(markers: [], highlights: highlights.ranges, expectedDisplayText: committed)
+        let preview = try XCTUnwrap(editor.subviews.compactMap { $0 as? UITextView }.first)
+        XCTAssertEqual(preview.text, "The green boat crossed the harbor in the rain.\n\nThe ferry left at dawn.")
+        overlay.localInputBegan()
     }
 
     @MainActor
@@ -201,9 +233,9 @@ final class Spec010FeatureTests: XCTestCase {
         let overlay = CollaboratorMarkerOverlay(textView: editor)
         overlay.frame = editor.bounds
         editor.addSubview(overlay)
-        let first = EditPlaybackStep(batch: "b", index: 0, arrives: now, departs: now + .seconds(2), previousText: "Red")
+        let first = EditPlaybackStep(batch: "b", index: 0, arrives: now, departs: now + .seconds(2), previousText: "Red", committedBody: editor.text)
         let second = EditPlaybackStep(batch: "b", index: 1, arrives: now + .seconds(2), departs: nil,
-                                      previousText: String(repeating: "A deleted paragraph.\n", count: 8))
+                                      previousText: String(repeating: "A deleted paragraph.\n", count: 8), committedBody: editor.text)
         overlay.update(markers: [], highlights: [
             AuthoredRange(author: "@agent", range: 0..<5, started: now, step: first),
             AuthoredRange(author: "@agent", range: 7..<7, started: now + .seconds(3), step: second),

@@ -36,6 +36,7 @@ struct EditPlaybackStep: Equatable {
     let arrives: ContinuousClock.Instant
     let departs: ContinuousClock.Instant?
     let previousText: String
+    let committedBody: String
 }
 
 struct AuthoredRange: Equatable {
@@ -145,7 +146,7 @@ struct LiveEditHighlights: Equatable {
             let reveal = arrives + (index == 0 ? .zero : .milliseconds(360))
             let end = reveal + .seconds(AuthoredRange.typingSeconds(Int(target.inserted))) + .milliseconds(120)
             timeline.append(EditPlaybackStep(batch: batch, index: index, arrives: arrives,
-                                             departs: index == targets.count - 1 ? nil : end, previousText: previousText))
+                                             departs: index == targets.count - 1 ? nil : end, previousText: previousText, committedBody: new))
             arrives = end
         }
         for (index, splice) in zip(ordered, splices).reversed() {
@@ -318,8 +319,16 @@ final class CollaboratorMarkerOverlay: UIView {
 
     required init?(coder: NSCoder) { fatalError("Use init(textView:)") }
 
-    func update(markers: [LiveCollaboratorMarker], highlights: [AuthoredRange]) {
-        guard self.markers != markers || self.highlights != highlights else { return }
+    private var expectedDisplayText: String?
+    private var awaitingCommittedText = false
+    private var drawsPendingText = true
+
+    func update(markers: [LiveCollaboratorMarker], highlights: [AuthoredRange],
+                expectedDisplayText: String? = nil, drawsPendingText: Bool = true) {
+        guard self.markers != markers || self.highlights != highlights || awaitingCommittedText
+                || self.expectedDisplayText != expectedDisplayText || self.drawsPendingText != drawsPendingText else { return }
+        self.expectedDisplayText = expectedDisplayText
+        self.drawsPendingText = drawsPendingText
         self.markers = markers
         self.highlights = highlights
         pending = []
@@ -419,9 +428,19 @@ final class CollaboratorMarkerOverlay: UIView {
             preview.attributedText = text
             pending = words
         }
-        preview.layoutManager.ensureLayout(for: preview.textContainer)
-        let height = preview.layoutManager.usedRect(for: preview.textContainer).maxY + preview.textContainerInset.top
-        return height <= editor.bounds.height + 1
+        // Measure the entire intermediate paragraph. A UITextView may constrain
+        // its container to its visible height, even when unread glyphs remain.
+        let container = preview.textContainer
+        let inset = preview.textContainerInset
+        let width = editor.bounds.width - inset.left - inset.right
+        guard width > 0 else { return false }
+        container.heightTracksTextView = false
+        container.size = CGSize(width: width, height: .greatestFiniteMagnitude)
+        let layout = preview.layoutManager
+        layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: preview.textStorage.length))
+        let laidOut = layout.characterRange(forGlyphRange: layout.glyphRange(for: container), actualGlyphRange: nil)
+        let height = layout.usedRect(for: container).maxY + inset.top + inset.bottom
+        return NSMaxRange(laidOut) == preview.textStorage.length && height <= editor.bounds.height + 1
     }
 
     private static let visibleOverlays = NSHashTable<CollaboratorMarkerOverlay>.weakObjects()
@@ -613,7 +632,16 @@ final class CollaboratorMarkerOverlay: UIView {
     @discardableResult
     private func advancePlayback() -> Bool {
         guard let textView, let layout = textView.layoutManager as? SegmentedPillLayoutManager else { return false }
-        let body = textView.text ?? ""
+        let body = textView.textStorage.string
+        awaitingCommittedText = expectedDisplayText.map { !$0.utf16.elementsEqual(body.utf16) } ?? false
+        if awaitingCommittedText {
+            _ = updatePreview([], for: textView)
+            layout.concealedCharacters = []
+            displayed = []
+            removeCursors()
+            setNeedsDisplay()
+            return false
+        }
         let length = (body as NSString).length
         var hidden: [NSRange] = []
         let now = clock.now
@@ -633,7 +661,9 @@ final class CollaboratorMarkerOverlay: UIView {
                 mark.showsActor = now >= step.arrives && (step.departs.map { now < $0 } ?? true)
                 if let started = mark.started, now < started {
                     waiting = true
-                    words.append(PendingText(range: mark.range, original: step.previousText))
+                    if drawsPendingText {
+                        words.append(PendingText(range: mark.range, original: step.previousText))
+                    }
                     return mark.mapped(to: mark.range.lowerBound..<mark.range.lowerBound)
                 }
                 if let departs = step.departs, now < departs { waiting = true }
