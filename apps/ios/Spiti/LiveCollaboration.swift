@@ -2,15 +2,24 @@ import Foundation
 import NotesPeer
 import UIKit
 
+extension PeerPresence {
+    var externalActorID: String? {
+        guard case let .external(system, id, _) = presentity else { return nil }
+        return "\(system):\(id)"
+    }
+}
+
 struct LiveEditActor: Equatable {
     let id: String
     let name: String
 
     init?(change: PeerNoteChange) {
         guard let session = change.agentSessionId else { return nil }
-        // Display handles and session titles can change between writes. Prefer
-        // the enrolled signing identity, then the originating agent session.
-        id = change.authorId.flatMap { $0.hasPrefix("npub1") ? $0 : nil } ?? session
+        if let system = change.actorSystem, let actor = change.actorId {
+            id = "\(system):\(actor)"
+        } else {
+            id = "agent:" + (change.authorId.flatMap { $0.hasPrefix("npub1") ? $0 : nil } ?? session)
+        }
         if let handle = change.actorHandle {
             name = handle
         } else if let title = change.agentSessionTitle {
@@ -37,7 +46,8 @@ struct AuthoredRange: Equatable {
         guard let started, !reduceMotion else { return range.upperBound }
         let elapsed = started.duration(to: now)
         let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-        let progress = min(1, max(0, seconds - 0.65) / min(7, max(0.1, Double(range.count) / 36)))
+        let duration = min(7, max(min(0.8, Double(range.count) * 0.15), Double(range.count) / 24))
+        let progress = min(1, max(0, seconds) / max(duration, 0.001))
         guard progress < 1 else { return range.upperBound }
         return max(range.lowerBound, LiveCursor.boundary(atOrBefore: range.lowerBound + Int(progress * Double(range.count)), in: text))
     }
@@ -176,6 +186,7 @@ struct LiveCollaboratorMarker: Equatable {
     let editing: Bool
     let range: Range<Int>
     let showNameUntil: ContinuousClock.Instant
+    var actorID: String? = nil
 }
 
 @MainActor
@@ -298,7 +309,7 @@ final class CollaboratorMarkerOverlay: UIView {
             let clampedStart = min(marker.range.lowerBound, body.length)
             let clampedEnd = min(max(clampedStart, marker.range.upperBound), body.length)
             guard let range = textRange(clampedStart..<clampedEnd, in: textView) else { continue }
-            let color = CollaboratorColor.forName(marker.name)
+            let color = CollaboratorColor.forName(marker.actorID ?? marker.name)
             if clampedEnd > clampedStart {
                 paint(range, in: textView, color: color.withAlphaComponent(0.24))
             }
@@ -334,8 +345,8 @@ final class CollaboratorMarkerOverlay: UIView {
         let alpha: CGFloat = UIAccessibility.isReduceMotionEnabled
             ? 1
             : min(1, CGFloat(Double(time.components.attoseconds) / 2e17 + Double(time.components.seconds) * 5))
-        let agent = marker.name == "Agent" || marker.name.hasPrefix("Agent · ") || marker.name.hasPrefix("@")
-        drawName(agent ? "✦ \(marker.name)" : marker.name, color: CollaboratorColor.forName(marker.name),
+        let agent = marker.actorID != nil || marker.name == "Agent" || marker.name.hasPrefix("Agent · ") || marker.name.hasPrefix("@")
+        drawName(agent ? "✦ \(marker.name)" : marker.name, color: CollaboratorColor.forName(marker.actorID ?? marker.name),
                  alpha: alpha, at: caret, avoiding: localCaret, inside: viewport)
     }
 

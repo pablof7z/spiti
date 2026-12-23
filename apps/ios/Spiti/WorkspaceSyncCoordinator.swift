@@ -484,7 +484,8 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                 name: peer.name,
                 editing: peer.editing,
                 range: range,
-                showNameUntil: showUntil
+                showNameUntil: showUntil,
+                actorID: peer.externalActorID
             ))
         }
         lastPeerSelection = lastPeerSelection.filter { activeEndpoints.contains($0.key) }
@@ -535,7 +536,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
             return
         }
         #endif
-        guard sharingEnabled, active, !ProcessInfo.isBenchmarkIsolated, store.roster?.currentMember != nil else {
+        guard active, !ProcessInfo.isBenchmarkIsolated else {
             collaborators = []
             liveMarkers = []
             lastPeerSelection.removeAll()
@@ -550,16 +551,6 @@ final class WorkspaceSyncCoordinator: ObservableObject {
             self?.refreshActivity()
             var revision: UInt64 = 0
             while !Task.isCancelled {
-                do {
-                    try await notes.startPresence()
-                    break
-                } catch WorkspaceError.ApprovalRequired {
-                    return
-                } catch {
-                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                }
-            }
-            while !Task.isCancelled {
                 self?.applyPresence(from: notes)
                 // UniFFI's suspended Rust future needs an explicit wake on cancellation.
                 revision = await withTaskCancellationHandler {
@@ -569,9 +560,20 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                 }
             }
         }
+        guard sharingEnabled, store.roster?.currentMember != nil else { return }
         groupPresenceUpdates = Task { [weak self] in
             await previousPause?.value
             guard !Task.isCancelled else { return }
+            while !Task.isCancelled {
+                do {
+                    try await notes.startPresence()
+                    break
+                } catch WorkspaceError.ApprovalRequired {
+                    return
+                } catch {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                }
+            }
             var revision: UInt64 = 0
             while !Task.isCancelled {
                 self?.applyGroupPresence(from: notes)

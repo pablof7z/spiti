@@ -138,6 +138,8 @@ struct RecentWire {
 struct GroupFrame {
     #[serde(default)]
     slots: Vec<GroupSlotWire>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ready: BTreeMap<Uuid, (Uuid, String)>,
     #[serde(default)]
     recent: Vec<RecentWire>,
 }
@@ -172,11 +174,19 @@ struct RemoteGroup {
 
 #[derive(Default)]
 struct PresenceState {
+    ready: BTreeMap<Uuid, (Uuid, String)>,
     own_endpoint: Option<EndpointId>,
     viewed_room: Option<String>,
     local_slots: BTreeMap<SlotKey, LocalSlot>,
     local_recent: BTreeMap<String, RecentWire>,
     remote_group: BTreeMap<EndpointId, RemoteGroup>,
+}
+
+/// A short-lived edit announcement. Each viewer confirms its own input was saved.
+pub struct EditPreview {
+    session: Uuid,
+    pub observed: bool,
+    viewers: Vec<(Option<EndpointId>, Uuid)>,
 }
 
 pub(crate) struct Presence {
@@ -313,6 +323,20 @@ impl Presence {
         activity: PresenceActivity,
         ttl: Duration,
     ) -> Result<()> {
+        self.publish_external_selection(room, system, id, name, activity, ttl, None)?;
+        Ok(())
+    }
+
+    pub(crate) fn publish_external_selection(
+        &self,
+        room: String,
+        system: String,
+        id: String,
+        name: String,
+        activity: PresenceActivity,
+        ttl: Duration,
+        range: Option<(u32, u32)>,
+    ) -> Result<EditPreview> {
         ensure!(room.starts_with("note/"), "invalid presence room");
         let system = validate_system(&system)?;
         let id = validate_id(&id)?;
@@ -342,8 +366,31 @@ impl Presence {
         let session = state
             .local_slots
             .get(&key)
-            .map(|slot| slot.session)
+            .filter(|_| range.is_none())
+            .map(|s| s.session)
             .unwrap_or_else(Uuid::new_v4);
+        let mut viewers = Vec::new();
+        if let Some(slot) = state.local_slots.get(&SlotKey::LocalMember)
+            && slot.room == room
+        {
+            viewers.push((None, slot.session));
+        }
+        let mut observed = !viewers.is_empty()
+            || state
+                .local_slots
+                .iter()
+                .any(|(k, slot)| k != &key && slot.room == room);
+        for (endpoint, remote) in &state.remote_group {
+            for slot in &remote.frame.slots {
+                if slot.room != room {
+                    continue;
+                }
+                observed = true;
+                if slot.presentity == Presentity::Member {
+                    viewers.push((Some(*endpoint), slot.session));
+                }
+            }
+        }
         let presentity = Presentity::External {
             system,
             id,
@@ -362,8 +409,8 @@ impl Presence {
                 name: name.clone(),
                 editing,
                 activity,
-                selection_start: None,
-                selection_end: None,
+                selection_start: range.map(|r| r.0),
+                selection_end: range.map(|r| r.1),
                 expires_at: Some(now_instant + ttl),
             },
         );
@@ -371,7 +418,83 @@ impl Presence {
         prune_recent(&mut state.local_recent, now_ms);
         self.bump_local_group();
         self.publish_locked(&state);
-        Ok(())
+        Ok(EditPreview {
+            session,
+            observed,
+            viewers,
+        })
+    }
+
+    pub fn acknowledge_previews(&self, room: &str, markdown: &str) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let Some(member) = state
+            .local_slots
+            .get(&SlotKey::LocalMember)
+            .filter(|s| s.room == room)
+        else {
+            return;
+        };
+        let member = member.session;
+        let digest = blake3::hash(markdown.as_bytes()).to_hex().to_string();
+        let ids = state
+            .local_slots
+            .values()
+            .filter(|s| {
+                s.room == room && s.selection_start.is_some() && s.presentity != Presentity::Member
+            })
+            .map(|s| s.session)
+            .chain(
+                state
+                    .remote_group
+                    .values()
+                    .flat_map(|g| &g.frame.slots)
+                    .filter(|s| {
+                        s.room == room
+                            && s.selection_start.is_some()
+                            && s.presentity != Presentity::Member
+                    })
+                    .map(|s| s.session),
+            );
+        let next = ids
+            .take(MAX_ACTIVE_SLOTS_PER_PEER)
+            .map(|id| (id, (member, digest.clone())))
+            .collect();
+        if state.ready != next {
+            state.ready = next;
+            self.bump_local_group();
+        }
+    }
+
+    pub fn preview_ready(&self, preview: &EditPreview, markdown: &str) -> bool {
+        let Ok(state) = self.state.lock() else {
+            return false;
+        };
+        let digest = blake3::hash(markdown.as_bytes()).to_hex().to_string();
+        preview.viewers.iter().all(|(endpoint, member)| {
+            let ready = if endpoint.is_none() {
+                Some(&state.ready)
+            } else {
+                endpoint
+                    .and_then(|id| state.remote_group.get(&id))
+                    .map(|g| &g.frame.ready)
+            };
+            ready
+                .and_then(|r| r.get(&preview.session))
+                .is_some_and(|(m, d)| m == member && d == &digest)
+        })
+    }
+
+    pub(crate) fn finish_preview(&self, preview: &EditPreview) {
+        if let Ok(mut state) = self.state.lock() {
+            state
+                .local_slots
+                .retain(|_, slot| slot.session != preview.session);
+            state.ready.remove(&preview.session);
+            self.bump_local_group();
+            self.publish_locked(&state);
+        }
     }
 
     pub fn clear_external(&self, room: &str, system: &str, id: &str) -> bool {
@@ -479,7 +602,11 @@ impl Presence {
                 .then_with(|| a.room.cmp(&b.room))
         });
         recent.truncate(MAX_RECENT_NOTES_PER_PEER);
-        GroupFrame { slots, recent }
+        GroupFrame {
+            slots,
+            recent,
+            ready: state.ready.clone(),
+        }
     }
 
     pub fn visible(&self) -> Vec<PeerPresence> {
@@ -529,20 +656,21 @@ impl Presence {
         // 1. Build fine-grained visible list for viewed_room (includes cursor selections).
         let mut visible_peers = Vec::new();
         if let Some(viewed_room) = state.viewed_room.as_deref() {
-            if let Some(own) = state.own_endpoint {
-                let own_str = own.to_string();
-                for slot in state.local_slots.values() {
-                    if slot.room == viewed_room && !matches!(slot.presentity, Presentity::Member) {
-                        visible_peers.push(PeerPresence {
-                            endpoint: own_str.clone(),
-                            presentity: slot.presentity.clone(),
-                            name: slot.name.clone(),
-                            editing: slot.editing,
-                            activity: slot.activity.clone(),
-                            selection_start: slot.selection_start,
-                            selection_end: slot.selection_end,
-                        });
-                    }
+            let own_str = state
+                .own_endpoint
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| "local".into());
+            for slot in state.local_slots.values() {
+                if slot.room == viewed_room && !matches!(slot.presentity, Presentity::Member) {
+                    visible_peers.push(PeerPresence {
+                        endpoint: own_str.clone(),
+                        presentity: slot.presentity.clone(),
+                        name: slot.name.clone(),
+                        editing: slot.editing,
+                        activity: slot.activity.clone(),
+                        selection_start: slot.selection_start,
+                        selection_end: slot.selection_end,
+                    });
                 }
             }
             for (endpoint, group) in &state.remote_group {
@@ -1138,7 +1266,15 @@ fn decode_group(bytes: &[u8]) -> Result<GroupFrame> {
                     name,
                 });
             }
-            Ok(GroupFrame { slots, recent })
+            ensure!(
+                raw.ready.len() <= MAX_ACTIVE_SLOTS_PER_PEER,
+                "too many editor acknowledgements"
+            );
+            Ok(GroupFrame {
+                slots,
+                recent,
+                ready: raw.ready,
+            })
         }
         None => Ok(GroupFrame::default()),
         _ => bail!("invalid group presence"),
@@ -1154,6 +1290,7 @@ mod tests {
     fn group_frame_roundtrips_external_presentity_and_clamps_future_timestamps() -> Result<()> {
         let now_ms = unix_now_ms();
         let frame = GroupFrame {
+            ready: BTreeMap::new(),
             slots: vec![GroupSlotWire {
                 room: format!("note/{}", Uuid::new_v4()),
                 session: Uuid::new_v4(),
@@ -1244,6 +1381,7 @@ mod tests {
             selection_end: Some(1),
         };
         sub.update(GroupFrame {
+            ready: BTreeMap::new(),
             slots: vec![slot.clone()],
             recent: Vec::new(),
         })?;
@@ -1253,6 +1391,7 @@ mod tests {
         slot.selection_start = Some(10);
         slot.selection_end = Some(15);
         sub.update(GroupFrame {
+            ready: BTreeMap::new(),
             slots: vec![slot],
             recent: Vec::new(),
         })?;

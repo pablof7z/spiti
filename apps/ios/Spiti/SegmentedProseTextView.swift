@@ -1917,7 +1917,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         name: $0.name,
                         editing: $0.editing,
                         range: display($0.range),
-                        showNameUntil: $0.showNameUntil
+                        showNameUntil: $0.showNameUntil,
+                        actorID: $0.actorID
                     )
                 },
                 highlights: parent.liveHighlights.map {

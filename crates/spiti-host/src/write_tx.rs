@@ -29,11 +29,32 @@ pub struct EditSession {
 }
 
 impl EditSession {
+    pub fn display_actor(&self) -> CommitActor {
+        if let Some(actor) = &self.actor {
+            return actor.clone();
+        }
+        let id = self
+            .agent_proof
+            .as_ref()
+            .map(|p| &p.npub)
+            .unwrap_or(&self.id);
+        let name = self
+            .title
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.id);
+        CommitActor {
+            system: "agent".into(),
+            id: id.chars().filter(|c| !c.is_control()).take(128).collect(),
+            handle: name.chars().filter(|c| !c.is_control()).take(60).collect(),
+        }
+    }
+
     pub fn to_commit_attribution(&self) -> AgentCommitAttribution {
         AgentCommitAttribution {
             session_id: self.id.clone(),
             session_title: self.title.clone(),
-            actor: self.actor.clone(),
+            actor: Some(self.display_actor()),
         }
     }
 
@@ -353,6 +374,20 @@ pub(crate) fn validate_staged_writes(
     Ok(None)
 }
 
+pub(crate) fn validate_agent_membership(store: &CheckpointStore, npub: &str) -> Result<()> {
+    if store.contains(notes_peer::group::PEOPLE_ROOM)? {
+        let roster =
+            notes_peer::group::People::load(&store.load(notes_peer::group::PEOPLE_ROOM)?.document)?;
+        if roster.is_nostr_group() {
+            ensure!(
+                roster.is_active_npub(npub),
+                "agent npub is not an active member of this group"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Commits all staged note creates/updates/deletes atomically in a single SQLite transaction,
 /// projects them to disk, and advances per-session read baselines.
 pub(crate) fn commit_staged_writes(
@@ -390,17 +425,7 @@ pub(crate) fn commit_staged_writes(
         })
         .transpose()?;
     let actor_loro_peer_id = if let Some(ref npub) = canonical_actor_npub {
-        if store.contains(notes_peer::group::PEOPLE_ROOM)? {
-            let roster = notes_peer::group::People::load(
-                &store.load(notes_peer::group::PEOPLE_ROOM)?.document,
-            )?;
-            if roster.is_nostr_group() {
-                ensure!(
-                    roster.is_active_npub(npub),
-                    "agent npub is not an active member of this group"
-                );
-            }
-        }
+        validate_agent_membership(store, npub)?;
         let peer_id = store.agent_loro_peer_id(npub)?;
         let _ = notes_peer::group::register_loro_peer_for_npub(store, peer_id, npub)?;
         Some(peer_id)

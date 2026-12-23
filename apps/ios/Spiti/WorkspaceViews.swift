@@ -4772,6 +4772,7 @@ struct WorkspaceDocumentScreen: View {
                 return DocumentToolbarCollaborator(
                     endpoint: peer.endpoint,
                     name: peer.name,
+                    colorKey: peer.externalActorID ?? peer.name,
                     label: label,
                     isExternal: isExternal,
                     avatarByteCount: avatarByteCount
@@ -5597,6 +5598,7 @@ struct WorkspaceDocumentScreen: View {
 private struct DocumentToolbarCollaborator: Equatable, Identifiable {
     let endpoint: String
     let name: String
+    let colorKey: String
     let label: String
     let isExternal: Bool
     let avatarByteCount: Int
@@ -5759,6 +5761,7 @@ private struct DocumentToolbarModifier: ViewModifier {
         let participants = state.collaborators.prefix(2).map { peer in
             (
                 name: peer.name,
+                colorKey: peer.colorKey,
                 avatar: peer.isExternal ? nil : actions.avatarForCollaborator(peer.endpoint, peer.name)
             )
         }

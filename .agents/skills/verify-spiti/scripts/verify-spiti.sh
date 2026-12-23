@@ -430,6 +430,7 @@ cmd_drive() {
   case "$feature" in
     prose-typing)
       only_testing=(
+        "-only-testing:SpitiTests/Spec010FeatureTests/testAgentPlaybackShowsCursorBeforeTextAndKeepsIdentityAfterLocalEdit"
         "-only-testing:SpitiTests/MarkdownNativeEditorTests/testNativePlainTypingFastPathMatchesFullStyleByteForByteAcrossRichDocument"
         "-only-testing:SpitiTests/MarkdownNativeEditorTests/testNativePlainTypingTimingProbeOn8400CharRichDocument"
         "-only-testing:SpitiTests/MarkdownNativeEditorTests/testTypingLatencyOnLargeDocumentStaysFast"

@@ -64,14 +64,14 @@ enum CollaboratorColor {
 
     static func avatarStripImage(names: [String], overflow: Int, colorScheme: ColorScheme) -> UIImage {
         avatarStripImage(
-            participants: names.map { ($0, nil) },
+            participants: names.map { ($0, $0, nil) },
             overflow: overflow,
             colorScheme: colorScheme
         )
     }
 
     static func avatarStripImage(
-        participants: [(name: String, avatar: UIImage?)],
+        participants: [(name: String, colorKey: String, avatar: UIImage?)],
         overflow: Int,
         colorScheme: ColorScheme
     ) -> UIImage {
@@ -103,7 +103,7 @@ enum CollaboratorColor {
             var x: CGFloat = 0
             for participant in participants {
                 let rect = CGRect(x: x, y: 0, width: diameter, height: diameter)
-                let color = forName(participant.name)
+                let color = forName(participant.colorKey)
                 if let avatar = participant.avatar {
                     let circle = UIBezierPath(ovalIn: rect.insetBy(dx: 0.75, dy: 0.75))
                     cg.saveGState()

@@ -383,6 +383,12 @@ struct SegmentedNoteEditor: View {
         )
     }
 
+    private func acknowledgeAgentSelection() {
+        guard liveMarkers.contains(where: { $0.actorID != nil }),
+              session.path == path, session.flushPendingPersist() else { return }
+        store.notes.acknowledgeEditPreview(path: path, markdown: store.text(for: path))
+    }
+
     private func isDraftPromotion(from previousPath: String?, to newPath: String) -> Bool {
         guard let previousPath,
               previousPath.hasSuffix("__draft__.md"),
@@ -1756,8 +1762,12 @@ struct SegmentedNoteEditor: View {
         } message: {
             Text("Your text is still in the quick-note field. Copy it before leaving this note.")
         }
+        .onChange(of: liveMarkers, initial: true) { _, _ in
+            acknowledgeAgentSelection()
+        }
         .onChange(of: bodyText) { _, newValue in
             session.receiveExternalBody(newValue)
+            acknowledgeAgentSelection()
         }
         .onChange(of: focusTitleTrigger) { _, newVal in
             guard newVal != lastFocusTitleTrigger, allowsEditing else { return }

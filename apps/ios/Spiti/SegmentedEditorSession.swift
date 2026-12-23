@@ -1124,7 +1124,7 @@ final class SegmentedEditorSession {
         if pendingPersistScope != .document {
             pendingPersistScope = scope
         }
-        if persistDebounceNanoseconds == 0 {
+        if persistDebounceNanoseconds == 0 || liveMarkers.contains(where: { $0.actorID != nil }) {
             _ = flushPendingPersist()
             return
         }
@@ -1937,7 +1937,8 @@ final class SegmentedEditorSession {
                 name: marker.name,
                 editing: marker.editing,
                 range: (marker.range.lowerBound - source.location)..<(min(NSMaxRange(source), marker.range.upperBound) - source.location),
-                showNameUntil: marker.showNameUntil
+                showNameUntil: marker.showNameUntil,
+                actorID: marker.actorID
             )
         }
     }

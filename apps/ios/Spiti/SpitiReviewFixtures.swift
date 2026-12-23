@@ -73,18 +73,9 @@ enum SpitiReviewFixtures {
                         let previous = store.text(for: path)
                         let next = previous.replacingOccurrences(of: "Need to buy:", with: paragraph + "\n\nNeed to buy:")
                         guard next != previous else { return }
-                        let onReload = store.didReloadFromRemote
-                        store.didReloadFromRemote = { previous, updated, history in
-                            var changes = history
-                            if !changes.isEmpty {
-                                changes[0].agentSessionId = "review-session"
-                                changes[0].actorHandle = "@sable"
-                            }
-                            onReload?(previous, updated, changes)
-                        }
-                        _ = try? store.notes.saveNote(path: path, markdown: next)
+                        _ = try? store.notes.saveNoteWithAgentSession(path: path, markdown: next,
+                            sessionId: "review-session", sessionTitle: "@sable")
                         try? store.reload()
-                        store.didReloadFromRemote = onReload
                     }
                 }
             }

@@ -1643,6 +1643,12 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)
     }
 
+    pub fn acknowledge_edit_preview(&self, path: String, markdown: String) {
+        if let Ok(Some(room)) = self.note_room(&path) {
+            self.peer.presence.acknowledge_previews(&room, &markdown);
+        }
+    }
+
     pub fn clear_external_presence(
         &self,
         path: String,
@@ -2132,6 +2138,38 @@ impl LocalNotes {
 }
 
 impl LocalNotes {
+    pub fn announce_edit(
+        &self,
+        room: String,
+        system: String,
+        id: String,
+        name: String,
+        start: u32,
+        end: u32,
+    ) -> Result<crate::presence::EditPreview> {
+        self.peer.presence.publish_external_selection(
+            room,
+            system,
+            id,
+            name,
+            PresenceActivity::Editing,
+            Duration::from_secs(5),
+            Some((start, end)),
+        )
+    }
+
+    pub fn finish_edit_preview(&self, preview: &crate::presence::EditPreview) {
+        self.peer.presence.finish_preview(preview);
+    }
+
+    pub fn edit_preview_ready(
+        &self,
+        preview: &crate::presence::EditPreview,
+        markdown: &str,
+    ) -> bool {
+        self.peer.presence.preview_ready(preview, markdown)
+    }
+
     /// Publishes a local control-socket or plugin write to `SyncHub.data_revision` so
     /// co-hosted UI observers (`wait_for_sync_change`) reload immediately without a relay round trip.
     pub fn notify_local_data_changed(&self) {

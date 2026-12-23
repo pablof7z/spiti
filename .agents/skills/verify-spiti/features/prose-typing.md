@@ -13,6 +13,8 @@ Fast-burst prose typing lets a household member write smoothly in long Markdown 
 - `prose-persist-coalescing` coalesces rapid prose edits into debounced saves and flushes pending edits before leaving Edit mode.
 - `prose-no-nsfontmanager` confirms zero `NSFontManager` calls exist in `apps/ios/Spiti/` (avoiding Catalyst font-panel overhead on keystrokes).
 
+An agent replacing a word with `spiti edit --replace red green` selects the word in the open note for one second before the editor reveals the replacement. Editing the selected word during the pause gives the agent a conflict with the current Markdown. Editing elsewhere preserves both changes. The typing cursor and completed text retain the same actor color.
+
 ## How to get to it (user POV)
 
 - Open any note on iPhone, iPad, or Mac Catalyst (notes open directly editable in always-live `SegmentedNoteEditor`) and tap or click directly inside a prose paragraph to type continuously.

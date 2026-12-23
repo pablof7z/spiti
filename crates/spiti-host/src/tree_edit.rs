@@ -121,51 +121,20 @@ enum ResolvedTarget {
 
 const CLI_EXTERNAL_PRESENCE_TTL_SECS: u64 = 5;
 
-fn presence_display_name(session: Option<&EditSession>) -> String {
-    if let Some(actor) = session.and_then(|s| s.actor.as_ref()) {
-        return actor.handle.clone();
-    }
-    let title = session
-        .and_then(|s| s.title.as_deref())
-        .map(str::trim)
-        .filter(|t| !t.is_empty());
-    match title {
-        Some(title) => {
-            let clean: String = title.chars().filter(|c| !c.is_control()).take(48).collect();
-            if clean.is_empty() {
-                "Agent".to_owned()
-            } else {
-                format!("Agent · {clean}")
-            }
-        }
-        None => "Agent".to_owned(),
-    }
-}
-
 pub(crate) fn publish_session_external_presence(
     peer: &LocalNotes,
     path: &str,
     session: Option<&EditSession>,
 ) {
-    let Some(session) = session else {
+    let Some(session) = session.filter(|s| s.id != crate::hooks::HOOK_LOOPBACK_SESSION_ID) else {
         return;
     };
-    if session.id == crate::hooks::HOOK_LOOPBACK_SESSION_ID {
-        return;
-    }
-    let (system, id, name) = match session.actor.as_ref() {
-        Some(actor) => (actor.system.clone(), actor.id.clone(), actor.handle.clone()),
-        None => (
-            "agent".to_owned(),
-            session.id.clone(),
-            presence_display_name(Some(session)),
-        ),
-    };
+    let actor = session.display_actor();
     let _ = peer.publish_external_presence(
         path.to_owned(),
-        system,
-        id,
-        name,
+        actor.system,
+        actor.id,
+        actor.handle,
         PresenceActivity::Editing,
         CLI_EXTERNAL_PRESENCE_TTL_SECS,
     );
@@ -1020,7 +989,7 @@ async fn apply_tree_changes(
         bail!("edit patch map cannot be empty");
     }
 
-    let _edit_guard = edit_lock.lock().await;
+    let mut edit_guard = edit_lock.lock().await;
 
     let commit_message = session.map(EditSession::commit_message);
     let effective_baseline_session_id = baseline_session_id
@@ -1029,7 +998,8 @@ async fn apply_tree_changes(
         .or_else(|| session.map(|s| s.id.trim()).filter(|s| !s.is_empty()));
 
     // Phase 1: Plan all mutations in-memory against the current checkpoint store.
-    let plan_outcome = workspace.with_checkpoint(|store, files| -> Result<PlanResult> {
+    let plan = |pending: &[PendingPreview]| {
+        workspace.with_checkpoint(|store, files| -> Result<PlanResult> {
         let mut overlay = WorkspaceOverlay::load(store)?;
         let initial_resolver = overlay.path_resolver();
         let mut blocked: Vec<TreeEditResult> = Vec::new();
@@ -1722,6 +1692,14 @@ async fn apply_tree_changes(
                 proof.verify(now_ms)
             })
             .transpose()?;
+        if let Some(agent) = session.filter(|s| s.id != crate::hooks::HOOK_LOOPBACK_SESSION_ID) {
+            if let Some(npub) = &verified_agent_npub {
+                crate::write_tx::validate_agent_membership(store, npub)?;
+            }
+            if let Some(outcome) = check_edit_previews(store, peer, agent, &expanded_writes, pending)? {
+                return Ok(outcome);
+            }
+        }
         let committed = commit_staged_writes(
             store,
             files,
@@ -1773,9 +1751,37 @@ async fn apply_tree_changes(
             presence_paths,
             plugin_mutations,
         })
-    })?;
+    })
+    };
+    let outcome = plan(&[])?;
+    let plan_outcome = if let PlanResult::Preview(pending) = outcome {
+        drop(edit_guard);
+        if pending.iter().any(|p| p.lease.observed) {
+            // Give the editor time to receive the selection and flush pending input,
+            // then leave it selected for a full second. No write lock spans either wait.
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+            while pending
+                .iter()
+                .any(|p| !peer.edit_preview_ready(&p.lease, &p.intent.original))
+                && tokio::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        edit_guard = edit_lock.lock().await;
+        let result = plan(&pending);
+        for preview in &pending {
+            peer.finish_edit_preview(&preview.lease);
+        }
+        result?
+    } else {
+        outcome
+    };
+    let _edit_guard = edit_guard;
 
     match plan_outcome {
+        PlanResult::Preview(_) => unreachable!("an announced edit was already replanned"),
         PlanResult::Blocked(results) => Ok(TreeEditResponse { results }),
         PlanResult::DryRun(results) => Ok(TreeEditResponse { results }),
         PlanResult::Committed {
@@ -1862,7 +1868,10 @@ fn apply_note_patch(
                 path: overlay.display_path(note_path),
                 status: "conflict".into(),
                 change_id: None,
-                message: Some("replace.old text was not found in note body".into()),
+                message: Some(current_content_message(
+                    "replace.old text was not found in note body",
+                    &updated,
+                )),
                 candidates: None,
             });
             return Ok(());
@@ -1872,8 +1881,9 @@ fn apply_note_patch(
                 path: overlay.display_path(note_path),
                 status: "ambiguous".into(),
                 change_id: None,
-                message: Some(format!(
-                    "replace.old matched {count} times; provide more surrounding context"
+                message: Some(current_content_message(
+                    &format!("replace.old matched {count} times; provide more surrounding context"),
+                    &updated,
                 )),
                 candidates: None,
             });
@@ -1977,7 +1987,180 @@ fn append_items_to_note(
     Ok(join_lines_with_trailing_nl(&lines))
 }
 
+fn current_content_message(reason: &str, markdown: &str) -> String {
+    format!(
+        "{reason}\nCurrent SHA-256: {}\nCurrent Markdown:\n{markdown}",
+        sha256_hex(markdown)
+    )
+}
+
+struct PendingPreview {
+    intent: EditIntent,
+    lease: notes_peer::presence::EditPreview,
+}
+
+struct EditIntent {
+    path: String,
+    room: String,
+    original: String,
+    start: u32,
+    end: u32,
+    first: Option<loro::ID>,
+    last: Option<loro::ID>,
+    removed: String,
+    inserted: String,
+}
+
+impl EditIntent {
+    fn same_target(&self, other: &Self) -> bool {
+        self.first == other.first
+            && self.last == other.last
+            && self.removed == other.removed
+            && self.inserted == other.inserted
+    }
+}
+
+fn check_edit_previews(
+    store: &CheckpointStore,
+    peer: &LocalNotes,
+    agent: &EditSession,
+    writes: &[ExpandedStagedWrite],
+    pending: &[PendingPreview],
+) -> Result<Option<PlanResult>> {
+    let intents = edit_intents(store, writes)?;
+    if pending.is_empty() {
+        let actor = agent.display_actor();
+        let mut previews: Vec<PendingPreview> = Vec::new();
+        for intent in intents {
+            let lease = match peer.announce_edit(
+                intent.room.clone(),
+                actor.system.clone(),
+                actor.id.clone(),
+                actor.handle.clone(),
+                intent.start,
+                intent.end,
+            ) {
+                Ok(lease) => lease,
+                Err(error) => {
+                    for preview in previews {
+                        peer.finish_edit_preview(&preview.lease);
+                    }
+                    return Err(error);
+                }
+            };
+            previews.push(PendingPreview { intent, lease });
+        }
+        if previews.iter().any(|p| p.lease.observed) {
+            return Ok(Some(PlanResult::Preview(previews)));
+        }
+        for preview in previews {
+            peer.finish_edit_preview(&preview.lease);
+        }
+    } else {
+        for preview in pending {
+            let current = intents.iter().find(|i| i.room == preview.intent.room);
+            let reason = match current {
+                Some(i) if i.same_target(&preview.intent) && intents.len() == pending.len() => {
+                    if peer.edit_preview_ready(&preview.lease, &i.original) {
+                        continue;
+                    }
+                    "An editor has not confirmed that its current text is saved."
+                }
+                _ => "The selected passage changed during the edit preview.",
+            };
+            let latest = store
+                .load(&preview.intent.room)?
+                .document
+                .get_text("content")
+                .to_string();
+            return Ok(Some(PlanResult::Blocked(vec![TreeEditResult {
+                path: preview.intent.path.clone(),
+                status: "conflict".into(),
+                change_id: None,
+                message: Some(current_content_message(reason, &latest)),
+                candidates: None,
+            }])));
+        }
+    }
+    Ok(None)
+}
+
+fn edit_intents(
+    store: &CheckpointStore,
+    writes: &[ExpandedStagedWrite],
+) -> Result<Vec<EditIntent>> {
+    let mut intents = Vec::new();
+    if !writes
+        .iter()
+        .any(|w| w.original.is_some() && w.current.is_some())
+    {
+        return Ok(intents);
+    }
+    let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+    let claims = catalog.claims();
+    for w in writes {
+        let (Some(old), Some(new)) = (&w.original, &w.current) else {
+            continue;
+        };
+        let Some(entry) = claims.get(&w.path.comparison_key()).and_then(|v| v.first()) else {
+            continue;
+        };
+        let body = |s: &str| match notes_peer::markdown::editor_frontmatter(s.into()) {
+            notes_peer::markdown::EditorFrontmatter::Parsed { body, .. }
+            | notes_peer::markdown::EditorFrontmatter::Absent { body, .. } => body,
+            _ => s.into(),
+        };
+        let before = body(old);
+        let after = body(new);
+        if before == after {
+            continue;
+        }
+        let prefix: usize = before
+            .chars()
+            .zip(after.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(c, _)| c.len_utf8())
+            .sum();
+        let suffix: usize = before[prefix..]
+            .chars()
+            .rev()
+            .zip(after[prefix..].chars().rev())
+            .take_while(|(a, b)| a == b)
+            .map(|(c, _)| c.len_utf8())
+            .sum();
+        let end = before.len() - suffix;
+        let base = old.len() - before.len();
+        let room = format!("note/{}", entry.document);
+        let checkpoint = store.load(&room)?;
+        let text = checkpoint.document.get_text("content");
+        let from = old[..base + prefix].chars().count();
+        let to = old[..base + end].chars().count();
+        let anchor = |offset: usize| {
+            text.get_cursor(offset, Default::default())
+                .and_then(|c| c.id)
+        };
+        let (first, last) = if from == to {
+            (from.checked_sub(1).and_then(anchor), anchor(from))
+        } else {
+            (anchor(from), anchor(to - 1))
+        };
+        intents.push(EditIntent {
+            path: canonical_tree_path(&w.path),
+            room,
+            original: old.clone(),
+            start: before[..prefix].encode_utf16().count() as u32,
+            end: before[..end].encode_utf16().count() as u32,
+            first,
+            last,
+            removed: before[prefix..end].into(),
+            inserted: after[prefix..after.len() - suffix].into(),
+        });
+    }
+    Ok(intents)
+}
+
 enum PlanResult {
+    Preview(Vec<PendingPreview>),
     Blocked(Vec<TreeEditResult>),
     DryRun(Vec<TreeEditResult>),
     Committed {
@@ -2776,6 +2959,136 @@ mod nostr_agent_tests {
     use notes_peer::nostr_identity::{NostrKeypair, SignedAgentProof};
     use std::sync::Arc;
     use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn observed_agent_replacement_selects_then_rechecks_the_passage() -> Result<()> {
+        let dir = tempdir()?;
+        let state = dir.path().join("workspace.sqlite");
+        let markdown = dir.path().join("markdown");
+        std::fs::create_dir_all(&markdown)?;
+        let app = LocalNotes::open(state.to_string_lossy().into_owned())?;
+        app.create_group_with_nostr(
+            "Preview test",
+            "Reader",
+            &NostrKeypair::generate().nsec(),
+            true,
+        )?;
+        let (store, host) = LocalNotes::attach_live_peer(&state, None).unwrap();
+        let ws = FolderWorkspace::from_shared_store(store, &state, &markdown)?;
+        let lock = tokio::sync::Mutex::new(());
+        let force = ForceFlags::default();
+        let agent = EditSession {
+            id: "agent-a".into(),
+            title: Some("Agent A".into()),
+            actor: None,
+            agent_proof: None,
+        };
+        let path = "test.md";
+        let patch = |patch| OrderedPatches(vec![("/test".into(), patch)]);
+        let replace = |old: &str, new: &str| {
+            patch(NodePatch {
+                replace: Some(crate::outline::ReplaceSpec {
+                    old: old.into(),
+                    new: new.into(),
+                }),
+                ..Default::default()
+            })
+        };
+        let created = apply_tree_edit(
+            &ws,
+            &host,
+            &lock,
+            patch(NodePatch {
+                content: Some(ContentInput::Markdown("# Test\n🍋 red boat\n".into())),
+                ..Default::default()
+            }),
+            false,
+            &force,
+            None,
+            None,
+        )
+        .await?;
+        assert!(!created.has_blocked());
+        app.set_open_note(Some(path.into()), "Reader".into(), false, None, None);
+        for (old, new, human_old, human_new, conflict) in [
+            ("red", "green", "boat", "ship", false),
+            ("green", "white", "green", "blue", true),
+        ] {
+            let snapshots = || app.note_edit_snapshot(path.into()).unwrap().markdown;
+            let original = snapshots();
+            let position = original[..original.find(old).unwrap()]
+                .encode_utf16()
+                .count() as u32;
+            let write = apply_tree_edit(
+                &ws,
+                &host,
+                &lock,
+                replace(old, new),
+                false,
+                &force,
+                Some(&agent),
+                None,
+            );
+            let viewer = async {
+                tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                    loop {
+                        if let Some(cursor) = app
+                            .collaborators()
+                            .into_iter()
+                            .find(|c| c.selection_start.is_some())
+                        {
+                            assert_eq!(
+                                (cursor.selection_start, cursor.selection_end),
+                                (Some(position), Some(position + old.len() as u32))
+                            );
+                            assert_eq!(cursor.name, "Agent A");
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("editor received the preview");
+                app.acknowledge_edit_preview(path.into(), original.clone());
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                assert_eq!(snapshots(), original);
+                let human = apply_tree_edit(
+                    &ws,
+                    &host,
+                    &lock,
+                    replace(human_old, human_new),
+                    false,
+                    &force,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(!human.has_blocked(), "{human:?}");
+                app.acknowledge_edit_preview(path.into(), snapshots());
+            };
+            let started = tokio::time::Instant::now();
+            let (response, ()) = tokio::join!(write, viewer);
+            assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+            let response = response?;
+            assert_eq!(response.has_blocked(), conflict, "{response:?}");
+            let current = snapshots();
+            assert!(current.contains(human_new));
+            if conflict {
+                assert!(!current.contains(new));
+                assert!(
+                    response.results[0]
+                        .message
+                        .as_deref()
+                        .unwrap()
+                        .contains(&current)
+                );
+            } else {
+                assert!(current.contains(new));
+            }
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn agent_cli_edits_and_filtered_list_attribute_distinctly_from_host_user() -> Result<()> {
