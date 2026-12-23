@@ -4,12 +4,14 @@ The unified Launcher (`⌘P` on Mac Catalyst and iPadOS, plus the sidebar launch
 
 ## Sub-features
 
-- `command-registry-and-keymap`: `CommandTarget` (`command`, `parameterizedCommand`, `path`, `scopedCommand`, `quickAction`, `launcherPreset`) backed by `KeymapStore` (`spiti.keymap.v2`), `WorkspaceCommandRouter` (active-scene-first dispatch with `AppCommandHandler` fallback), and dynamic `CommandMenu("Shortcuts")`.
+- `command-registry-and-keymap`: `CommandTarget` (`command`, `parameterizedCommand`, `path`, `scopedCommand`, `quickAction`, `launcherPreset`) backed by `KeymapStore` (`spiti.keymap.v2`), `WorkspaceCommandRouter` (scene-aware async dispatch and app command registration), and dynamic `CommandMenu("Shortcuts")`.
 - `inline-hotkey-recording`: Highlight any bindable item in `LauncherView` and press `⌘⇧K` (or right-click → `Assign Hotkey…`) to mount the inline `HotkeyCaptureView` (`Esc` cancels without dismissing and restores `UITextField` focus, `⌫` clears, conflicts prompt `Replace` / `Cancel`).
 - `launcher-meta-commands`: Run `"Save Current Launcher View as Command…"` to save `{tab, scopePath, query}` as a `LauncherPreset` (cursor at `.end`), re-runnable or bindable to a hotkey to open or mutate an already-open Launcher in-place, with inline `Rename Command…` and `Delete Command` context-menu actions.
-- `composable-parameterized-commands`: Plugins declare ordered `PluginCommandParameter` slots (`.entity`, `.path`, `.text`) plus async `completeLauncherArgument` and `dynamicParameters` on `SpitiUIPlugin`. Selecting a parameterized command (e.g. `Mosaico: Send {action} to {agent}`) enters inline pill composition (`LauncherCommandComposition`) with `Tab`/`Enter` completion, `Backspace` rollback, inline trailing `.text` prompts (e.g. `{ask:...}`), and first-class partial application (`⌥P` pin / `⇧⌘K` hotkey freezes bound arguments while resolving active note path & selection dynamically at invocation time).
+- `composable-parameterized-commands`: Plugins declare ordered `PluginCommandParameter` slots (`.entity`, `.path`, `.text`) plus async `completeLauncherArgument` and `dynamicParameters` on `SpitiUIPlugin`. Selecting a parameterized command (e.g. `Mosaico: Send {action} to {agent}`) enters inline pill composition (`LauncherPipelineComposition`) with `Tab`/`Enter` completion, `Backspace` rollback, inline trailing `.text` prompts (e.g. `{ask:...}`), and first-class partial application (`⌥P` pin / `⇧⌘K` hotkey freezes bound arguments while resolving active note path & selection dynamically at invocation time).
 - `omnibar-hotkey-lifecycle`: Deleting, archiving, or moving notes/folders/views/layouts automatically releases or re-keys path/layout shortcuts in `KeymapStore`; `"Reset All Hotkeys"` is available as a confirmed omnibar command, and Mac Navigation Modifiers live in **Settings → Editor**.
 - **URL actions**. Paste an absolute URL to see its available destinations and Copy Link. Return sends HTTP(S) addresses to the built-in browser, claimed links to their plugin panes, and other supported URLs to the system. On Mac, two TTS29 tabs can stay pinned to different items.
+
+- **Composite Commands**. Pipe the output of one command into another with `|`, or save and edit the steps in **Settings → Composite Commands**. An input can be fixed, prompted before execution, or bound to an earlier step’s output. Use `spiti run --list --json` to discover command IDs and `spiti run <id> key=value key:=json --json` for structured output.
 
 ## How to get to it (user POV)
 
@@ -22,7 +24,7 @@ The unified Launcher (`⌘P` on Mac Catalyst and iPadOS, plus the sidebar launch
 
 Preconditions: `.agents/skills/verify-spiti/scripts/verify-spiti.sh doctor` exits `0`.
 
-- Run Launcher & Keymap verification on Mac Catalyst: `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive command-palette --platform mac --config Debug` → `summary.json` reports `guardrails_exit_code: 0`, `xcodebuild_exit_code: 0`, and all `LauncherTests` and `KeymapStoreTests` passing. The drive also covers absolute URL routing without a source note, plugin and system dispatch, and bare-host browser address handling.
+- Run Launcher & Keymap verification on Mac Catalyst: `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive command-palette --platform mac --config Debug` → `summary.json` reports `guardrails_exit_code: 0`, `xcodebuild_exit_code: 0`, and passing `LauncherTests`, `CommandPipelineTests`, and `KeymapStoreTests`. The drive also covers absolute URL routing without a source note, plugin and system dispatch, and bare-host browser address handling.
 - On a disposable iPhone simulator, run `BlockWorkspaceWorkflowTests/testCompactOmnibarShowsURLActionsAndOpensBuiltInBrowser` through the `SpitiUIReview` scheme. The test captures malformed and declined URLs, the available web actions, and the built-in browser.
 - **Layer 1 — Omnibar primitive baselines (`Debug-O`, `-O`):**
   ```sh

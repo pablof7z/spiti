@@ -103,7 +103,13 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     func testPipelineFailureRollsBackPendingPane() async {
-        var rolledBackTargets: [String] = []
+        let snapshot = CommandPipelineRunner.SnapshotContext(
+            mode: .interactive, logicalPath: "/note", selection: nil, invocationContext: nil, disposition: nil
+        )
+        let execution = CommandPipelineExecution(snapshot: snapshot)
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
+        let originalTab = controller.activeTabID
+        let existingPane = controller.activePaneID
         let steps: [CommandPipelineStep] = [
             CommandPipelineStep(
                 commandID: CommandID.openURI,
@@ -117,20 +123,28 @@ final class CommandPipelineTests: XCTestCase {
 
         let result = await CommandPipelineRunner.run(
             steps: steps,
-            snapshot: .init(mode: .interactive, logicalPath: "/note", selection: nil, invocationContext: nil, disposition: nil),
+            snapshot: snapshot,
             executeStep: { idx, _, _, _ in
                 if idx == 0 {
-                    return .executed(.object(["pane": .string("pending-pane-42"), "uri": .null]))
+                    _ = controller.openOrReuseTargetPane(
+                        selection: .pendingURI(title: "Waiting"), explicitTargetName: nil,
+                        disposition: .backgroundTab, widthSpec: nil, rootContainerWidth: 1200
+                    ) { pane in
+                        execution.onFailure { controller.closePendingPane(id: pane) }
+                    }
+                    XCTAssertEqual(controller.tabs.count, 2)
+                    return .executed(nil)
                 }
                 return .failed(reason: "Daemon offline")
             },
-            rollbackPendingPanes: { targets in
-                rolledBackTargets.append(contentsOf: targets)
-            }
+            rollback: execution.rollback
         )
 
         XCTAssertEqual(result, .failed(reason: "Daemon offline"))
-        XCTAssertEqual(rolledBackTargets, ["pending-pane-42"])
+        XCTAssertEqual(controller.tabs.count, 1)
+        XCTAssertEqual(controller.activeTabID, originalTab)
+        XCTAssertEqual(controller.activePaneID, existingPane)
+        XCTAssertEqual(controller.activePane.selection, .note(path: "a.md"))
     }
 
     func testPipeAutoBindingSkipsUntypedStringAndRanksMatchesFirst() {
@@ -197,28 +211,145 @@ final class CommandPipelineTests: XCTestCase {
 
     func testCommandPipelineSettingsViewMountsNativeUIKitList() throws {
         let store = try WorkspaceStore.makeInMemoryForTests()
-        let host = UIHostingController(
-            rootView: NavigationStack {
-                CommandPipelineSettingsView(store: store)
+        let suite = "CommandPipelineTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let keymap = KeymapStore(defaults: defaults)
+        keymap.savePipeline(CommandPipeline(title: "Open reference", steps: [
+            CommandPipelineStep(commandID: CommandID.openURI)
+        ]))
+
+        withMountedViews(NavigationStack {
+            CommandPipelineSettingsView(store: store, keymap: keymap)
+        }) { views in
+            XCTAssertTrue(views.contains { $0 is UICollectionView })
+            XCTAssertTrue(views.contains { $0 is UICollectionViewListCell })
+            XCTAssertTrue(views.contains { $0 is UINavigationBar })
+        }
+    }
+
+    func testPipelineEditorMountsNativeFormWithSeparateParameterRows() throws {
+        let store = try WorkspaceStore.makeInMemoryForTests()
+        let pipeline = CommandPipeline(title: "Open reference", steps: [
+            CommandPipelineStep(commandID: CommandID.openURI)
+        ])
+        withMountedViews(NavigationStack {
+            CommandPipelineEditorSheet(
+                initialPipeline: pipeline,
+                isNew: true,
+                commands: [BuiltInExecutableCommands.openURI],
+                pluginHost: store.pluginHost,
+                onSave: { _ in },
+                onDelete: nil,
+                onCancel: {}
+            )
+        }) { views in
+            XCTAssertTrue(views.contains { $0 is UICollectionView })
+            XCTAssertGreaterThanOrEqual(views.filter { $0 is UICollectionViewListCell }.count, 4)
+            XCTAssertTrue(views.contains { $0 is UITextField })
+            XCTAssertTrue(views.contains { $0 is UINavigationBar })
+        }
+    }
+
+    func testPipelineOmnibarMountsNativePickerListAndScrollableHeader() throws {
+        let store = try WorkspaceStore.makeInMemoryForTests()
+        let command = BuiltInExecutableCommands.openURI
+        let composition = LauncherPipelineComposition(
+            canonicalCommandID: command.id,
+            title: command.title,
+            parameterSummary: command.parameterSummary,
+            baseParameters: command.parameters,
+            outputFields: command.outputFields
+        )
+        withMountedViews(VStack {
+            LauncherPipelineHeaderView(
+                composition: composition,
+                pluginHost: store.pluginHost,
+                onFocusSlot: { _, _ in },
+                onTapPipe: {}
+            )
+            LauncherPipePickerListView(
+                composition: composition,
+                candidates: [command],
+                query: "",
+                onSelectCommand: { _ in }
+            )
+        }) { views in
+            XCTAssertTrue(views.contains { $0 is UICollectionView })
+            XCTAssertTrue(views.contains { $0 is UICollectionViewListCell })
+            XCTAssertTrue(views.contains { $0 is UIScrollView && !($0 is UICollectionView) })
+        }
+    }
+
+    func testRemovingEarlierStepReindexesSurvivingOutputBindings() {
+        var pipeline = CommandPipeline(title: "Example", steps: [
+            CommandPipelineStep(commandID: "first"),
+            CommandPipelineStep(commandID: "second"),
+            CommandPipelineStep(commandID: "last", arguments: [
+                "removed": .output(stepIndex: 0, field: "old"),
+                "kept": .output(stepIndex: 1, field: "uri"),
+            ]),
+        ])
+        pipeline.removeStep(at: 0)
+        XCTAssertEqual(pipeline.steps[1].arguments, ["kept": .output(stepIndex: 0, field: "uri")])
+    }
+
+    func testMissingLaterPromptStopsPipelineBeforeSideEffects() async {
+        let steps = [
+            CommandPipelineStep(commandID: "first"),
+            CommandPipelineStep(commandID: "second", arguments: ["message": .ask]),
+        ]
+        let result = await CommandPipelineRunner.run(
+            steps: steps,
+            snapshot: .init(mode: .programmatic, logicalPath: nil, selection: nil, invocationContext: nil, disposition: nil),
+            executeStep: { _, _, _, _ in
+                XCTFail("No step should execute when a required input is missing")
+                return .executed(nil)
             }
         )
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 480))
+        guard case .failed(let reason) = result else { return XCTFail("Expected failure") }
+        XCTAssertTrue(reason.contains("1.message"))
+    }
+
+    func testSavedPromptSelectionAdvancesAcrossSteps() {
+        let prompt = PluginCommandParameter(id: "name", placeholder: "Name", kind: .text, isOptional: true)
+        let steps = ["first", "second"].map { id in
+            LauncherCompositionStep(
+                canonicalCommandID: id, title: id, baseParameters: [prompt],
+                boundArguments: ["name": .ask]
+            )
+        }
+        var composition = LauncherPipelineComposition(steps: steps)
+        composition.selectNextUnboundParameter()
+        XCTAssertEqual(composition.activeStepIndex, 0)
+        composition.activeStep.boundArguments["name"] = .literal(.string("first"))
+        composition.selectNextUnboundParameter()
+        XCTAssertEqual(composition.activeStepIndex, 1)
+        XCTAssertEqual(composition.activeParameter?.id, "name")
+        composition.activeStep.boundArguments["name"] = .literal(.string("second"))
+        composition.selectNextUnboundParameter()
+        XCTAssertTrue(composition.isFullyBound)
+        XCTAssertNil(composition.activeParameter)
+    }
+
+    func testPendingCommandPaneMountsNativeActivityIndicator() {
+        withMountedViews(PendingCommandPane(title: "Waiting for command")) { views in
+            XCTAssertTrue(views.contains { $0 is UIActivityIndicatorView })
+        }
+    }
+
+    private func withMountedViews<Content: View>(_ content: Content, inspect: ([UIView]) -> Void) {
+        let host = UIHostingController(rootView: content)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 640))
         window.rootViewController = host
         window.makeKeyAndVisible()
+        defer { window.isHidden = true }
         host.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 
-        func findCollectionView(in view: UIView) -> UICollectionView? {
-            if let cv = view as? UICollectionView { return cv }
-            for sub in view.subviews {
-                if let found = findCollectionView(in: sub) { return found }
-            }
-            return nil
+        func hierarchy(_ view: UIView) -> [UIView] {
+            [view] + view.subviews.flatMap(hierarchy)
         }
-
-        XCTAssertNotNil(
-            findCollectionView(in: host.view),
-            "CommandPipelineSettingsView must render a native SwiftUI List backed by UICollectionView"
-        )
+        inspect(hierarchy(window))
     }
 }

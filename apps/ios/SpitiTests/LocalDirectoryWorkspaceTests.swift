@@ -257,7 +257,10 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
 
         // Register a primary window for in-app routing tests.
         let primaryID = UUID()
-        pool.registerWindow(primaryID, location: .legacyRoot, isActive: true, isDetached: false)
+        pool.registerWindow(
+            primaryID, location: .legacyRoot, isActive: true,
+            windowSceneID: "local-dir-uri-test-\(primaryID.uuidString)"
+        )
 
         // 3. Explicit unlinked workspace returns failure instead of falling back to active workspace.
         let unlinked = await pool.handleCommand(.openURI(MacAppOpenURICommand(
@@ -319,11 +322,8 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             activate: false
         )))
         XCTAssertTrue(webNewWin.ok)
-        XCTAssertEqual(pool.pendingDetachedOpen?.windowID, primaryID)
-        XCTAssertEqual(
-            pool.pendingDetachedOpen?.target.selection,
-            .web(url: "https://example.com/window")
-        )
+        XCTAssertEqual(recorder.dispatched.last?.1.disposition, .newWindow)
+        XCTAssertEqual(recorder.dispatched.last?.1.resolvedURI?.destination, .browser)
 
         // 6. Plugin URI routes to .plugin delivery (and --new-window to detached plugin pane).
         let stubPane = PluginURLPane(
@@ -357,11 +357,8 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             activate: false
         )))
         XCTAssertTrue(pluginNewWin.ok)
-        XCTAssertEqual(pool.pendingDetachedOpen?.windowID, primaryID)
-        XCTAssertEqual(
-            pool.pendingDetachedOpen?.target.selection,
-            .pluginPane(stubPane.descriptor)
-        )
+        XCTAssertEqual(recorder.dispatched.last?.1.disposition, .newWindow)
+        XCTAssertEqual(recorder.dispatched.last?.1.resolvedURI?.destination, .plugin(stubPane))
     }
     #endif
 }

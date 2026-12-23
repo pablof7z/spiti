@@ -1667,7 +1667,7 @@ struct WorkspaceRootView: View {
             )
             .accessibilityIdentifier("empty-workspace-view")
         case .pendingURI(let title):
-            ProgressView(title)
+            PendingCommandPane(title: title)
         case .whatsNew, .pendingUpdates:
             EmptyView()
         }
@@ -1701,13 +1701,13 @@ struct WorkspaceRootView: View {
         openWindow(id: "detached", value: request)
     }
 
-    private var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? {
+    var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? {
         { selection, autoFocus, webTitle in
             openTargetInDetachedWindow(selection, autoFocus: autoFocus, webTitle: webTitle)
         }
     }
     #else
-    private var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? {
+    var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? {
         nil
     }
     #endif
@@ -2413,7 +2413,7 @@ struct WorkspaceRootView: View {
             Task { @MainActor in
                 var args: [String: CommandValue] = [:]
                 if let typedTitle, !typedTitle.isEmpty { args["title"] = .string(typedTitle) }
-                _ = await dispatchCommandTargetAsync(target, input: .interactive(arguments: args, disposition: disposition))
+                _ = await routeWorkspaceCommand(target, input: .interactive(arguments: args, disposition: disposition))
             }
         }
     }
@@ -2561,12 +2561,16 @@ struct WorkspaceRootView: View {
                             args[pathParam.id] = .string(resolved)
                         }
                     }
-                    runPluginLauncherCommand(
-                        hostCmd,
-                        boundArguments: args,
-                        disposition: disposition,
-                        contextLogicalPath: store.pathCatalog.displayLogicalPath(for: canonicalScope)
+                    let logicalPath = store.pathCatalog.displayLogicalPath(for: canonicalScope)
+                    let target = CommandTarget.command(id: hostCmd.canonicalCommandID)
+                    let invocation = CommandInvocationInput.interactive(
+                        logicalPath: logicalPath,
+                        arguments: args,
+                        disposition: disposition
                     )
+                    Task { @MainActor in
+                        _ = await routeWorkspaceCommand(target, input: invocation)
+                    }
                 }
             }
         }
@@ -2746,7 +2750,7 @@ struct WorkspaceRootView: View {
                 dispositionSupport: dispositionSupport
             ) { disposition in
                 Task { @MainActor in
-                    _ = await dispatchCommandTargetAsync(.command(id: id), input: .interactive(disposition: disposition))
+                    _ = await routeWorkspaceCommand(.command(id: id), input: .interactive(disposition: disposition))
                 }
             }
         }
@@ -3077,7 +3081,7 @@ struct WorkspaceRootView: View {
                 dispositionSupport: cmd.dispositionSupport?.dispositionSupport ?? .none,
                 perform: { disposition in
                     Task { @MainActor in
-                        _ = await dispatchCommandTargetAsync(.command(id: hostCmd.canonicalCommandID), input: .interactive(disposition: disposition))
+                        _ = await routeWorkspaceCommand(.command(id: hostCmd.canonicalCommandID), input: .interactive(disposition: disposition))
                     }
                 }
             )
@@ -3099,7 +3103,7 @@ struct WorkspaceRootView: View {
             )
         ) { _, _ in
             Task { @MainActor in
-                _ = await dispatchCommandTargetAsync(.launcherPreset(id: preset.id), input: .interactive())
+                _ = await routeWorkspaceCommand(.launcherPreset(id: preset.id), input: .interactive())
             }
         }
     }
@@ -3118,85 +3122,12 @@ struct WorkspaceRootView: View {
         )
     }
 
-    private func runPluginLauncherCommand(
-        _ hostCmd: SpitiPluginHost.HostPluginLauncherCommand,
-        boundArguments: [String: CommandValue] = [:],
-        disposition: OpenDisposition? = nil,
-        contextLogicalPath: String? = nil
-    ) {
-        let invokingSceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
-        let hostSelectedPath = store.pluginHost.selectedLogicalPath
-        let snapPath: String?
-        let snapSel: PluginEditorSelection?
-        if let contextLogicalPath {
-            snapPath = contextLogicalPath
-            let matchesSelected = hostSelectedPath.map { CanonicalLogicalPath($0) } == CanonicalLogicalPath(contextLogicalPath)
-            snapSel = matchesSelected ? store.pluginHost.editor.currentSelection : nil
-        } else {
-            snapPath = hostSelectedPath
-            snapSel = store.pluginHost.editor.currentSelection
-        }
-        let wasOpen = launcherSession.isOpen
-        let openToken = launcherSession.presentation.selectionToken
-        Task { @MainActor in
-            let dynamic = await store.pluginHost.dynamicParameters(
-                for: hostCmd.canonicalCommandID,
-                boundArguments: boundArguments
-            )
-            // If launched from an open launcher and the user dismissed or replaced it while
-            // dynamicParameters was in flight, abort instead of resurrecting or running stale work.
-            if wasOpen && (!launcherSession.isOpen || launcherSession.presentation.selectionToken != openToken) {
-                return
-            }
-            let allParams = hostCmd.command.parameters + dynamic
-            if let firstUnboundIndex = allParams.firstIndex(where: {
-                (boundArguments[$0.id]?.displayText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }) {
-                let activeParam = allParams[firstUnboundIndex]
-                let initialQuery = activeParam.kind == .path ? activeParam.placeholder : ""
-                launcherSession.open(LauncherPresentationState(
-                    spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: initialQuery),
-                    querySelection: initialQuery.isEmpty ? .end : .selectAll,
-                    selectionToken: UUID(),
-                    composition: LauncherPipelineComposition(
-                        canonicalCommandID: hostCmd.canonicalCommandID,
-                        title: hostCmd.command.title,
-                        parameterSummary: hostCmd.command.parameterSummary,
-                        baseParameters: hostCmd.command.parameters,
-                        dynamicParameters: dynamic,
-                        boundArguments: boundArguments,
-                        activeParameterIndex: firstUnboundIndex,
-                        contextLogicalPath: snapPath,
-                        contextSelection: snapSel
-                    )
-                ))
-                return
-            }
-
-            let invoke = {
-                let invocation = PluginCommandInvocation(
-                    logicalPath: snapPath,
-                    selection: snapSel,
-                    arguments: boundArguments
-                )
-                Task { @MainActor in
-                    do {
-                        _ = try await store.pluginHost.withActiveScene(invokingSceneID) {
-                            try await hostCmd.command.perform(invocation, disposition?.pluginOpenDisposition)
-                        }
-                    } catch {
-                        showCommandPaletteToast(error.localizedDescription)
-                    }
-                }
-            }
-            if !usesSidebarNavigation && launcherSession.isOpen {
-                pendingLauncherAction = invoke
-                launcherSession.dismiss()
-            } else {
-                launcherSession.dismiss()
-                invoke()
-            }
-        }
+    private func routeWorkspaceCommand(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
+        await WorkspaceCommandRouter.shared.dispatch(
+            target,
+            input: input,
+            sceneID: commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
+        )
     }
 
     private func executeComposedPluginCommand(
@@ -3208,8 +3139,15 @@ struct WorkspaceRootView: View {
             logicalPath: composition.contextLogicalPath,
             disposition: disposition
         )
+        let snapshot = CommandPipelineRunner.SnapshotContext(
+            mode: .interactive,
+            logicalPath: composition.contextLogicalPath,
+            selection: composition.contextSelection,
+            invocationContext: nil,
+            disposition: disposition
+        )
         Task { @MainActor in
-            _ = await executePipelineSteps(steps, input: input)
+            _ = await executePipelineSteps(steps, input: input, capturedContext: snapshot)
         }
     }
 
@@ -3233,7 +3171,7 @@ struct WorkspaceRootView: View {
                 )
             ) { _, disposition in
                 Task { @MainActor in
-                    _ = await dispatchCommandTargetAsync(
+                    _ = await routeWorkspaceCommand(
                         target,
                         input: .interactive(disposition: disposition)
                     )
@@ -3282,7 +3220,7 @@ struct WorkspaceRootView: View {
                 )
             ) { _, disposition in
                 Task { @MainActor in
-                    _ = await dispatchCommandTargetAsync(
+                    _ = await routeWorkspaceCommand(
                         .pipeline(id: pipeline.id),
                         input: .interactive(disposition: disposition)
                     )
@@ -3347,16 +3285,20 @@ struct WorkspaceRootView: View {
                     openEntry(startPath, disposition: disposition)
                 }
                 return .executed(nil)
+            #if !targetEnvironment(macCatalyst)
             case CommandID.settings:
                 openSettings()
                 return .executed(nil)
+            #endif
             case CommandID.resetAllHotkeys:
                 confirmingResetAllHotkeys = true
                 return .executed(nil)
+            #if !targetEnvironment(macCatalyst)
             case CommandID.addDevice:
                 guard let openAddDevice else { return .unavailable(reason: "Device pairing unavailable") }
                 openAddDevice()
                 return .executed(nil)
+            #endif
             case CommandID.back:
                 guard canGoBack else { return .unavailable(reason: "Cannot go back") }
                 goBackInSidebar()
@@ -3416,22 +3358,6 @@ struct WorkspaceRootView: View {
                 #else
                 return .unavailable(reason: "Detached windows unavailable")
                 #endif
-            case CommandID.openFolder:
-                #if targetEnvironment(macCatalyst)
-                guard WorkspaceCommandRouter.shared.openFolderPickerIfAvailable() else {
-                    return .unavailable(reason: "Folder picker unavailable")
-                }
-                return .executed(nil)
-                #else
-                return .unavailable(reason: "Open Folder is available on Mac")
-                #endif
-            case CommandID.newWindow:
-                #if targetEnvironment(macCatalyst)
-                openWindow(id: "workspace")
-                return .executed(nil)
-                #else
-                return .unavailable(reason: "New window unavailable")
-                #endif
             case CommandID.close:
                 if let action = macClosePaneOrTabAction {
                     action()
@@ -3462,13 +3388,6 @@ struct WorkspaceRootView: View {
                 guard let action = macFocusPaneAction else { return .unavailable(reason: "Split panes unavailable") }
                 action(.down)
                 return .executed(nil)
-            case CommandID.editorToggleToolbar:
-                #if targetEnvironment(macCatalyst)
-                EditorPreferencesStore.shared.toggleToolbar()
-                return .executed(nil)
-                #else
-                return .unavailable(reason: "Editor toolbar toggle is only available on Mac")
-                #endif
             case CommandID.layoutNew:
                 launcherSession.dismiss()
                 presentNewLayoutSheet(initialRootPath: nil)
@@ -3504,15 +3423,6 @@ struct WorkspaceRootView: View {
                     action(tabIdx)
                     return .executed(nil)
                 }
-                if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }) {
-                    var args: [String: CommandValue] = [:]
-                    if let input, !input.isEmpty,
-                       let pathParam = hostCmd.command.parameters.first(where: { $0.kind == .path }) {
-                        args[pathParam.id] = .string(input)
-                    }
-                    runPluginLauncherCommand(hostCmd, boundArguments: args, disposition: disposition)
-                    return .executed(nil)
-                }
                 if let cmd = buildGlobalLauncherCommands().first(where: { $0.target == target }) {
                     cmd.perform(input, disposition)
                     return .executed(nil)
@@ -3522,14 +3432,8 @@ struct WorkspaceRootView: View {
                 return .unavailable(reason: label)
             }
 
-        case .parameterizedCommand(let id, let boundArguments):
-            if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }) {
-                runPluginLauncherCommand(hostCmd, boundArguments: boundArguments, disposition: disposition)
-                return .executed(nil)
-            }
-            let label = KeymapStore.shared.title(for: target)
-            showCommandPaletteToast("Command unavailable: \(label)")
-            return .unavailable(reason: label)
+        case .parameterizedCommand:
+            return .unavailable(reason: "Parameterized commands require asynchronous dispatch")
 
         case .path(let canonicalPath):
             switch store.resolveTarget(forLogicalPath: canonicalPath.rawValue) {
@@ -3598,7 +3502,7 @@ struct WorkspaceRootView: View {
             return .executed(nil)
         case .pipeline:
             Task { @MainActor in
-                _ = await dispatchCommandTargetAsync(target, input: .interactive(disposition: disposition))
+                _ = await routeWorkspaceCommand(target, input: .interactive(disposition: disposition))
             }
             return .executed(nil)
         }

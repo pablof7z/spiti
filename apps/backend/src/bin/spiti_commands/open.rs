@@ -437,25 +437,19 @@ pub(crate) async fn run_app_command(
 fn parse_run_arguments(raw_args: &[String]) -> Result<serde_json::Map<String, serde_json::Value>> {
     let mut map = serde_json::Map::new();
     for token in raw_args {
-        let (key, value) = if let Some((k, v)) = token.split_once(":=") {
-            let trimmed_key = k.trim();
-            if trimmed_key.is_empty() {
-                bail!("invalid argument '{token}': key cannot be empty");
-            }
-            let parsed: serde_json::Value = serde_json::from_str(v)
-                .with_context(|| format!("invalid JSON value for argument '{trimmed_key}': {v}"))?;
-            (trimmed_key.to_owned(), parsed)
-        } else if let Some((k, v)) = token.split_once('=') {
-            let trimmed_key = k.trim();
-            if trimmed_key.is_empty() {
-                bail!("invalid argument '{token}': key cannot be empty");
-            }
-            (
-                trimmed_key.to_owned(),
-                serde_json::Value::String(v.to_owned()),
-            )
-        } else {
+        let Some((raw_key, raw_value)) = token.split_once('=') else {
             bail!("invalid argument '{token}': expected `key=value` or `key:=<json>`");
+        };
+        let typed_key = raw_key.strip_suffix(':');
+        let key = typed_key.unwrap_or(raw_key).trim().to_owned();
+        if key.is_empty() {
+            bail!("invalid argument '{token}': key cannot be empty");
+        }
+        let value = if typed_key.is_some() {
+            serde_json::from_str(raw_value)
+                .with_context(|| format!("invalid JSON value for argument '{key}'"))?
+        } else {
+            serde_json::Value::String(raw_value.to_owned())
         };
         if map.contains_key(&key) {
             bail!("duplicate argument key '{key}'");

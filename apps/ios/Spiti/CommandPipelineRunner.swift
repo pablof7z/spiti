@@ -1,14 +1,35 @@
 import Foundation
 import SpitiPluginKit
 
+@MainActor
+final class CommandPipelineExecution {
+    let snapshot: CommandPipelineRunner.SnapshotContext
+    private var rollbackActions: [@MainActor () -> Void] = []
+
+    init(snapshot: CommandPipelineRunner.SnapshotContext) {
+        self.snapshot = snapshot
+    }
+
+    func onFailure(_ action: @escaping @MainActor () -> Void) {
+        rollbackActions.append(action)
+    }
+
+    func rollback() {
+        for action in rollbackActions.reversed() {
+            action()
+        }
+        rollbackActions.removeAll()
+    }
+}
+
 /// Pure, headless sequential executor for `[CommandPipelineStep]`.
 ///
 /// Guarantees:
 /// - Snapshots `(logicalPath, selection, invocationContext)` once BEFORE Step 0 so a pane-opening
 ///   step cannot clobber the active note context for downstream steps.
 /// - Fails cleanly if any `.ask` parameter was not provided up-front.
-/// - Short-circuits immediately on `.failed` or `.unavailable`, invoking `onRollbackPendingPanes`
-///   for any `.pendingURI` panes opened during the run so no spinning pane is orphaned.
+/// - Short-circuits immediately on `.failed` or `.unavailable`, invoking the rollback operation
+///   to undo reversible effects registered by command owners.
 enum CommandPipelineRunner {
     struct SnapshotContext: Sendable {
         let mode: CommandInvocationMode
@@ -34,20 +55,36 @@ enum CommandPipelineRunner {
             _ arguments: [String: CommandValue],
             _ snapshot: SnapshotContext
         ) async -> CommandDispatchResult,
-        rollbackPendingPanes: @MainActor (_ paneTargets: [String]) -> Void = { _ in }
+        rollback: @MainActor () -> Void = {}
     ) async -> CommandDispatchResult {
         guard !steps.isEmpty else {
             return .failed(reason: "Pipeline has no steps.")
         }
 
+        let prompts = steps.enumerated().flatMap { index, step in
+            step.arguments.keys.sorted().compactMap { parameterID -> (Int, String)? in
+                guard case .ask = step.arguments[parameterID] else { return nil }
+                return (index, parameterID)
+            }
+        }
+        let promptCounts = Dictionary(grouping: prompts, by: { $0.1 }).mapValues(\.count)
+        var promptInputs: [String: CommandValue] = [:]
+        for (index, parameterID) in prompts {
+            let key = runtimeInputKey(stepIndex: index, parameterID: parameterID)
+            let fallback = promptCounts[parameterID] == 1 ? runtimeInputs[parameterID] : nil
+            guard let input = runtimeInputs[key] ?? fallback, input.isBoundValue else {
+                return .failed(reason: "Missing required runtime input '\(key)' for step \(index + 1).")
+            }
+            promptInputs[key] = input
+        }
+
         var outputs: [CommandValue?] = []
         outputs.reserveCapacity(steps.count)
-        var pendingPaneTargets: [String] = []
         var lastResult: CommandDispatchResult = .executed(nil)
 
         for (stepIndex, step) in steps.enumerated() {
             if Task.isCancelled {
-                rollbackPendingPanes(pendingPaneTargets)
+                rollback()
                 return .failed(reason: "Pipeline cancelled.")
             }
 
@@ -58,27 +95,18 @@ enum CommandPipelineRunner {
                     resolvedArgs[paramID] = value
                 case .ask:
                     let scopedKey = runtimeInputKey(stepIndex: stepIndex, parameterID: paramID)
-                    if let provided = runtimeInputs[scopedKey] ?? runtimeInputs[paramID], provided.isBoundValue {
-                        resolvedArgs[paramID] = provided
-                    } else {
-                        rollbackPendingPanes(pendingPaneTargets)
-                        return .failed(reason: "Missing required runtime input '\(paramID)' for step \(stepIndex + 1).")
-                    }
+                    resolvedArgs[paramID] = promptInputs[scopedKey]
                 case .output(let sourceIndex, let field):
                     guard sourceIndex >= 0, sourceIndex < outputs.count,
                           let upstreamValue = outputs[sourceIndex],
                           let extracted = upstreamValue.field(field),
                           extracted.isBoundValue else {
-                        rollbackPendingPanes(pendingPaneTargets)
+                        rollback()
                         return .failed(reason: "Step \(stepIndex + 1) could not read '\(field)' from Step \(sourceIndex + 1).")
                     }
                     resolvedArgs[paramID] = extracted
                 }
             }
-
-            // Track if this step is opening an empty pending pane so we can roll it back on downstream failure.
-            let isOpeningPendingPane = CommandID.normalize(step.commandID) == CommandID.openURI
-                && (resolvedArgs["uri"]?.isBoundValue != true)
 
             let stepResult = await executeStep(stepIndex, step.commandID, resolvedArgs, snapshot)
             lastResult = stepResult
@@ -86,13 +114,8 @@ enum CommandPipelineRunner {
             switch stepResult {
             case .executed(let value):
                 outputs.append(value)
-                if isOpeningPendingPane,
-                   let pane = value?.field("pane")?.stringValue,
-                   !pane.isEmpty {
-                    pendingPaneTargets.append(pane)
-                }
             case .failed, .unavailable, .staleTarget:
-                rollbackPendingPanes(pendingPaneTargets)
+                rollback()
                 return stepResult
             }
         }

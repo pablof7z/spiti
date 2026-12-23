@@ -55,8 +55,26 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         self.steps = steps
     }
 
-    /// Returns all `(stepIndex, parameterID)` pairs marked `.ask` in execution order
-    /// so interactive callers can collect every runtime prompt up-front before Step 0 mutates state.
+    mutating func removeStep(at index: Int) {
+        steps.remove(at: index)
+        for stepIndex in steps.indices {
+            steps[stepIndex].arguments = steps[stepIndex].arguments.compactMapValues { argument in
+                guard case .output(let sourceIndex, let field) = argument else { return argument }
+                if sourceIndex == index { return nil }
+                return .output(stepIndex: sourceIndex > index ? sourceIndex - 1 : sourceIndex, field: field)
+            }
+        }
+    }
+
+    var commandID: String { "pipeline:\(id.uuidString.lowercased())" }
+
+    static func id(forCommandID commandID: String) -> UUID? {
+        guard let value = commandID.split(separator: ":", maxSplits: 1).last,
+              commandID.hasPrefix("pipeline:") else { return nil }
+        return UUID(uuidString: String(value))
+    }
+
+    /// Returns runtime prompts in execution order.
     func askSlots() -> [(stepIndex: Int, parameterID: String)] {
         var result: [(Int, String)] = []
         for (idx, step) in steps.enumerated() {

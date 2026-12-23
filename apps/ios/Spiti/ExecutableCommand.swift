@@ -31,6 +31,21 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
         return schema
     }
 
+    func appCommandDescriptor(available: Bool, unavailableReason: String? = nil) -> AppCommandDescriptor {
+        AppCommandDescriptor(
+            id: id,
+            title: title,
+            description: subtitle ?? title,
+            scope: scope,
+            executionMode: executionMode,
+            inputSchema: inputSchema,
+            producesOutput: producesOutput,
+            available: available,
+            unavailableReason: unavailableReason,
+            source: source
+        )
+    }
+
     /// True if any parameter accepts a non-`.string` semantic type emitted by `upstreamFields`.
     func matchingAutoBindings(
         from upstreamFields: [PipelineUpstreamField]
@@ -48,13 +63,9 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
 
 /// Authoritative catalog of built-in parameterized commands (single source of truth).
 enum BuiltInExecutableCommands {
-    static let openURIDispositionOptions: [(id: String, title: String, subtitle: String)] = [
-        ("current-pane", "Current Pane", "Navigate the active pane"),
-        ("split-right", "Split Right", "Open in a vertical split to the right"),
-        ("split-below", "Split Below", "Open in a horizontal split below"),
-        ("new-tab", "New Tab", "Open in a new foreground tab"),
-        ("background-tab", "Background Tab", "Open in a new background tab"),
-        ("new-window", "New Window", "Open in a new window"),
+    static let openURIDispositionOptions: [OpenDisposition] = [
+        .currentPane, .split(.right), .split(.left), .split(.down), .split(.up),
+        .newTab, .backgroundTab, .newWindow,
     ]
 
     static let openURI = ExecutableCommandDescriptor(
@@ -123,13 +134,15 @@ enum BuiltInExecutableCommands {
         }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return openURIDispositionOptions
-            .filter { q.isEmpty || $0.title.lowercased().contains(q) || $0.id.contains(q) }
-            .map { opt in
-                PluginCommandCompletion(
-                    id: opt.id,
-                    title: opt.title,
-                    subtitle: opt.subtitle,
-                    systemImage: "rectangle.split.2x1",
+            .compactMap { disposition in
+                guard let id = disposition.wireValue else { return nil }
+                let presentation = disposition.presentation(surface: .launcher, support: .none)
+                guard q.isEmpty || presentation.actionTitle.lowercased().contains(q) || id.contains(q) else { return nil }
+                return PluginCommandCompletion(
+                    id: id,
+                    title: presentation.actionTitle,
+                    subtitle: nil,
+                    systemImage: presentation.systemImage,
                     section: "Open Disposition"
                 )
             }
@@ -145,22 +158,6 @@ enum BuiltInExecutableCommands {
               let raw = value.stringValue else {
             return nil
         }
-        return openURIDispositionOptions.first { $0.id == raw.lowercased() }?.title ?? raw
-    }
-
-    static func parseDisposition(_ raw: String?) -> OpenDisposition? {
-        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !normalized.isEmpty else {
-            return nil
-        }
-        switch normalized {
-        case "current-pane", "current": return .currentPane
-        case "split-right", "right": return .split(.right)
-        case "split-below", "below", "down": return .split(.down)
-        case "new-tab", "tab": return .newTab
-        case "background-tab", "background": return .backgroundTab
-        case "new-window", "window": return .newWindow
-        default: return nil
-        }
+        return OpenDisposition(wireValue: raw)?.presentation(surface: .launcher, support: .none).actionTitle ?? raw
     }
 }

@@ -141,7 +141,8 @@ extension WorkspaceLayoutController {
         explicitTargetName: String?,
         disposition: OpenDisposition,
         widthSpec: PaneWidthSpec?,
-        rootContainerWidth: CGFloat
+        rootContainerWidth: CGFloat,
+        onPendingPaneCreated: (UUID) -> Void = { _ in }
     ) -> String {
         let trimmedTarget = explicitTargetName?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -149,10 +150,12 @@ extension WorkspaceLayoutController {
 
         // 1. Reuse existing pane when `target` matches an open pane name or UUID.
         if let target = nonEmptyTarget, let existing = findPane(matchingTarget: target) {
-            if existing.tabID != activeTabID {
+            if disposition != .backgroundTab && existing.tabID != activeTabID {
                 selectTab(id: existing.tabID)
             }
-            navigatePane(id: existing.paneID, to: selection)
+            if !selection.isPendingURI {
+                navigatePane(id: existing.paneID, to: selection)
+            }
             if disposition != .backgroundTab {
                 focusPane(id: existing.paneID)
             }
@@ -167,11 +170,14 @@ extension WorkspaceLayoutController {
         }
 
         // 2. Otherwise open a new or current pane according to `disposition`.
+        let originalPaneID = activePaneID
         let resolvedPaneID: UUID
         switch disposition {
-        case .currentPane, .externalApp:
+        case .currentPane, .externalApp, .newWindow:
             let paneID = activePaneID
-            navigatePane(id: paneID, to: selection)
+            if !selection.isPendingURI {
+                navigatePane(id: paneID, to: selection)
+            }
             resolvedPaneID = paneID
         case .split(let direction):
             let sourceID = activePaneID
@@ -181,7 +187,7 @@ extension WorkspaceLayoutController {
                 placement: direction.splitPlacement,
                 opening: selection
             )
-            if !didSplit {
+            if !didSplit && !selection.isPendingURI {
                 navigatePane(id: sourceID, to: selection)
             }
             resolvedPaneID = activePaneID
@@ -191,10 +197,6 @@ extension WorkspaceLayoutController {
         case .backgroundTab:
             let newTabID = createBackgroundTab(opening: selection)
             resolvedPaneID = tabs.first(where: { $0.id == newTabID })?.activePaneID ?? activePaneID
-        case .newWindow:
-            let paneID = activePaneID
-            navigatePane(id: paneID, to: selection)
-            resolvedPaneID = paneID
         }
 
         if let target = nonEmptyTarget {
@@ -209,19 +211,15 @@ extension WorkspaceLayoutController {
                 rootContainerWidth: rootContainerWidth
             )
         }
+        if selection.isPendingURI && resolvedPaneID != originalPaneID {
+            onPendingPaneCreated(resolvedPaneID)
+        }
         return nonEmptyTarget ?? resolvedPaneID.uuidString
     }
 
-    /// Closes any pane still showing `.pendingURI` created by a pipeline that failed or cancelled.
-    func closePendingPanes(matchingTargets targets: [String]) {
-        for target in targets {
-            guard let found = findPane(matchingTarget: target),
-                  let tab = tabs.first(where: { $0.id == found.tabID }),
-                  let pane = tab.root.pane(id: found.paneID),
-                  pane.selection.isPendingURI else {
-                continue
-            }
-            closePane(id: found.paneID)
-        }
+    /// Rolls back a pane created by the current command if it is still pending.
+    func closePendingPane(id: UUID) {
+        guard tabs.contains(where: { $0.root.pane(id: id)?.selection.isPendingURI == true }) else { return }
+        closePane(id: id)
     }
 }

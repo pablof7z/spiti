@@ -327,8 +327,7 @@ final class WorkspaceLayoutController: ObservableObject {
 
     @discardableResult
     func closePane(id: UUID) -> Bool {
-        let tabIdx = activeTabIndex
-        guard tabs[tabIdx].root.containsPane(id: id) else { return false }
+        guard let tabIdx = tabs.firstIndex(where: { $0.root.containsPane(id: id) }) else { return false }
         flushPane(id: id)
         unregisterFlushHandler(for: id)
         let tabID = tabs[tabIdx].id

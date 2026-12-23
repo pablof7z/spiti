@@ -938,15 +938,6 @@ struct AdvancedSettingsView: View {
                 }
 
                 if hitchWatchdogEnabled || reportCount > 0 {
-                    NavigationLink(value: SettingsDestination.compositeCommands) {
-                        HStack(spacing: SettingsSidebarMetrics.rowSpacing) {
-                            SettingsIconBadge(systemImage: "arrow.triangle.branch", color: .indigo, size: SettingsSidebarMetrics.iconBadgeSize)
-                            Text("Composite Commands").foregroundStyle(Color(.label))
-                        }
-                    }
-                    .settingsSidebarRowInsets()
-                    .accessibilityIdentifier("settings-composite-commands-row")
-
                     if DevicePlatform.isMac {
                         Button {
                             UIPasteboard.general.string = logsPath

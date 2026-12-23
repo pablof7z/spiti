@@ -4,7 +4,7 @@ import SwiftUI
 /// Native Settings screen for authoring, editing, and hotkey-binding multi-step `CommandPipeline`s.
 struct CommandPipelineSettingsView: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject private var keymap = KeymapStore.shared
+    @ObservedObject var keymap: KeymapStore = .shared
     @State private var editingPipeline: CommandPipeline?
     @State private var isCreatingNew = false
 
@@ -97,12 +97,14 @@ struct CommandPipelineSettingsView: View {
                     }
                 )
             }
+            #if targetEnvironment(macCatalyst)
             .frame(minWidth: 520, minHeight: 500)
+            #endif
         }
     }
 }
 
-private struct CommandPipelineEditorSheet: View {
+struct CommandPipelineEditorSheet: View {
     @State private var pipeline: CommandPipeline
     let isNew: Bool
     let commands: [ExecutableCommandDescriptor]
@@ -145,7 +147,7 @@ private struct CommandPipelineEditorSheet: View {
                     CommandStepEditorView(
                         commands: commands,
                         selectedCommandID: step.commandID,
-                        bindingMode: .pipelineUpstream(upstreamFields(before: index)),
+                        upstreamFields: upstreamFields(before: index),
                         onSelectCommand: { newID in
                             let upstream = upstreamFields(before: index)
                             let autoBindings = commands
@@ -185,7 +187,7 @@ private struct CommandPipelineEditorSheet: View {
                         Spacer()
                         if pipeline.steps.count > 1 {
                             Button(role: .destructive) {
-                                pipeline.steps.remove(at: index)
+                                pipeline.removeStep(at: index)
                             } label: {
                                 Text("Remove")
                                     .font(.caption)

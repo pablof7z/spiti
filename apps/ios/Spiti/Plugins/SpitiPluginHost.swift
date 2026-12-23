@@ -832,7 +832,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func executableCommandDescriptors() -> [ExecutableCommandDescriptor] {
-        let pluginDescriptors = launcherCommands().map { hostCmd in
+        BuiltInExecutableCommands.all + pluginExecutableCommandDescriptors()
+    }
+
+    func pluginExecutableCommandDescriptors() -> [ExecutableCommandDescriptor] {
+        launcherCommands().map { hostCmd in
             ExecutableCommandDescriptor(
                 id: hostCmd.canonicalCommandID,
                 title: "\(hostCmd.pluginDisplayName): \(hostCmd.command.title)",
@@ -842,12 +846,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 parameters: hostCmd.command.parameters,
                 outputFields: hostCmd.command.outputFields,
                 dispositionSupport: hostCmd.command.dispositionSupport,
-                scope: "path",
+                scope: hostCmd.command.acceptsPathParameter ? "path" : "window",
                 executionMode: "ui",
                 source: "mac_app"
             )
         }
-        return BuiltInExecutableCommands.all + pluginDescriptors
     }
 
     func completeLauncherArgument(

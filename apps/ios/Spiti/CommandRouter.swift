@@ -16,6 +16,8 @@ struct CommandInvocationInput: Equatable, Sendable {
     var arguments: [String: CommandValue]
     var invocationContext: CommandValue?
     var disposition: OpenDisposition?
+    var pipelineExecution: CommandPipelineExecution?
+    var resolvedURI: ResolvedWorkspaceURL?
 
     init(
         mode: CommandInvocationMode = .interactive,
@@ -303,6 +305,21 @@ final class WorkspaceCommandRouter: ObservableObject {
                 return .executed(nil)
             }
         ))
+        if let command = CommandRegistry.builtInsByID[CommandID.editorToggleToolbar] {
+            registerAppCommand(AppCommandRegistration(
+                id: command.id,
+                title: command.title,
+                description: command.subtitle ?? command.title,
+                executionMode: "ui",
+                producesOutput: false,
+                isAvailable: { true },
+                unavailableReason: { nil },
+                perform: { _ in
+                    EditorPreferencesStore.shared.toggleToolbar()
+                    return .executed(nil)
+                }
+            ))
+        }
         if let openFolder = opener.openFolderPicker {
             registerAppCommand(AppCommandRegistration(
                 id: CommandID.openFolder,
@@ -323,6 +340,10 @@ final class WorkspaceCommandRouter: ObservableObject {
 
     func registerAppCommand(_ registration: AppCommandRegistration) {
         appCommands[CommandID.normalize(registration.id)] = registration
+    }
+
+    func isAppScopedCommand(_ id: String) -> Bool {
+        appCommands[CommandID.normalize(id)] != nil
     }
 
     @discardableResult
@@ -438,14 +459,16 @@ final class WorkspaceCommandRouter: ObservableObject {
     @discardableResult
     func dispatch(
         _ target: CommandTarget,
-        input: CommandInvocationInput = .interactive()
+        input: CommandInvocationInput = .interactive(),
+        sceneID: String? = nil
     ) async -> CommandDispatchResult {
         let (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)
         var effectiveInput = input
         effectiveInput.arguments = mergedArgs
 
         #if targetEnvironment(macCatalyst)
-        if case .command(let id) = normalizedTarget,
+        if sceneID == nil,
+           case .command(let id) = normalizedTarget,
            id == CommandID.close,
            let keySceneID = ActiveSceneTracker.shared.currentKeySceneID(),
            sceneRegistry.entry(for: keySceneID) == nil {
@@ -466,6 +489,12 @@ final class WorkspaceCommandRouter: ObservableObject {
             return await registration.perform(effectiveInput)
         }
 
+        if let sceneID {
+            guard let dispatcher = sceneRegistry.entry(for: sceneID)?.dispatcher else {
+                return .unavailable(reason: "Requested workspace window is unavailable")
+            }
+            return await dispatcher.dispatch(normalizedTarget, input: effectiveInput)
+        }
         if let dispatcher = activeSceneEntry?.dispatcher {
             return await dispatcher.dispatch(normalizedTarget, input: effectiveInput)
         }
@@ -508,24 +537,18 @@ final class WorkspaceCommandRouter: ObservableObject {
 
         // 2. Built-in parameterized commands (single source of truth: BuiltInExecutableCommands)
         for exec in BuiltInExecutableCommands.all {
-            byID[exec.id] = AppCommandDescriptor(
-                id: exec.id,
-                title: exec.title,
-                description: exec.subtitle ?? "",
-                scope: exec.scope,
-                executionMode: exec.executionMode,
-                inputSchema: exec.inputSchema,
-                producesOutput: exec.producesOutput,
+            byID[exec.id] = exec.appCommandDescriptor(
                 available: hasWindow,
-                unavailableReason: hasWindow ? nil : noWindowReason,
-                source: exec.source
+                unavailableReason: hasWindow ? nil : noWindowReason
             )
         }
 
         // 3. Window/path built-in commands from `CommandRegistry`
-        for spec in builtInWindowCommandSpecs(hasWindow: hasWindow, caps: caps, noWindowReason: noWindowReason) {
-            if byID[spec.id] == nil {
-                byID[spec.id] = spec
+        for command in CommandRegistry.builtIns where byID[command.id] == nil {
+            if let discovery = command.discovery {
+                byID[command.id] = discovery.descriptor(
+                    id: command.id, title: command.title, hasWindow: hasWindow, caps: caps
+                )
             }
         }
 
@@ -536,57 +559,26 @@ final class WorkspaceCommandRouter: ObservableObject {
             }
         }
 
-        return byID.values.sorted { $0.id < $1.id }
-    }
-
-    private func builtInWindowCommandSpecs(
-        hasWindow: Bool,
-        caps: CommandMenuCapabilities,
-        noWindowReason: String
-    ) -> [AppCommandDescriptor] {
-        let pairs: [(id: String, title: String, desc: String, scope: String, avail: Bool, reason: String?)] = [
-            (CommandID.newNote, "New Note", "Create a new note in the active workspace", "window", caps.hasActiveWorkspace, caps.hasActiveWorkspace ? nil : noWindowReason),
-            (CommandID.newNoteRoot, "New Note at Root", "Create a new note at the workspace root", "window", caps.hasActiveWorkspace, caps.hasActiveWorkspace ? nil : noWindowReason),
-            (CommandID.newContact, "New Contact", "Create a new contact note", "window", caps.hasNewContact, caps.hasNewContact ? nil : noWindowReason),
-            (CommandID.newView, "New View", "Create a new dynamic View", "window", caps.hasNewView, caps.hasNewView ? nil : noWindowReason),
-            (CommandID.saveNote, "Save Note", "Flush and save the active note", "path", caps.canEditActiveNote, caps.canEditActiveNote ? nil : "No editable note active"),
-            (CommandID.close, "Close", "Close the active pane, tab, or window", "window", true, nil),
-            (CommandID.launcher, "Open Command Palette", "Open the unified Cmd+P launcher", "window", hasWindow, hasWindow ? nil : noWindowReason),
-            (CommandID.searchWorkspace, "Search Workspace", "Open workspace search", "window", hasWindow, hasWindow ? nil : noWindowReason),
-            (CommandID.back, "Back", "Navigate back in pane history", "window", caps.canGoBack, caps.canGoBack ? nil : "No back history"),
-            (CommandID.forward, "Forward", "Navigate forward in pane history", "window", caps.canGoForward, caps.canGoForward ? nil : "No forward history"),
-            (CommandID.toggleSidebar, "Toggle Sidebar", "Show or hide the workspace sidebar", "window", caps.hasToggleSidebar, caps.hasToggleSidebar ? nil : noWindowReason),
-            (CommandID.toggleProperties, "Toggle Properties", "Show or hide note properties", "path", caps.hasToggleProperties, caps.hasToggleProperties ? nil : "No active note"),
-            (CommandID.newTab, "New Tab", "Open a new workspace tab", "window", caps.hasNewTab, caps.hasNewTab ? nil : noWindowReason),
-            (CommandID.newBrowserTab, "New Browser Tab", "Open a new in-app browser tab", "window", caps.hasNewBrowserTab, caps.hasNewBrowserTab ? nil : noWindowReason),
-            (CommandID.splitVertically, "Split Right", "Split the active pane vertically", "window", caps.hasSplitVertically, caps.hasSplitVertically ? nil : noWindowReason),
-            (CommandID.splitHorizontally, "Split Below", "Split the active pane horizontally", "window", caps.hasSplitHorizontally, caps.hasSplitHorizontally ? nil : noWindowReason),
-            (CommandID.focusPaneLeft, "Focus Pane Left", "Move focus to the pane on the left", "window", caps.hasFocusPane, caps.hasFocusPane ? nil : noWindowReason),
-            (CommandID.focusPaneRight, "Focus Pane Right", "Move focus to the pane on the right", "window", caps.hasFocusPane, caps.hasFocusPane ? nil : noWindowReason),
-            (CommandID.focusPaneUp, "Focus Pane Up", "Move focus to the pane above", "window", caps.hasFocusPane, caps.hasFocusPane ? nil : noWindowReason),
-            (CommandID.focusPaneDown, "Focus Pane Down", "Move focus to the pane below", "window", caps.hasFocusPane, caps.hasFocusPane ? nil : noWindowReason),
-            (CommandID.previousTab, "Previous Tab", "Switch to the previous tab", "window", caps.hasPreviousTab, caps.hasPreviousTab ? nil : noWindowReason),
-            (CommandID.nextTab, "Next Tab", "Switch to the next tab", "window", caps.hasNextTab, caps.hasNextTab ? nil : noWindowReason),
-            (CommandID.goHome, "Go Home", "Navigate to workspace home", "window", hasWindow, hasWindow ? nil : noWindowReason),
-            (CommandID.calendarToday, "Calendar Today", "Jump calendar view to today", "window", hasWindow, hasWindow ? nil : noWindowReason),
-            (CommandID.editorToggleBold, "Toggle Bold", "Toggle bold formatting in editor", "path", caps.canFormatProse, caps.canFormatProse ? nil : "No editable prose active"),
-            (CommandID.editorToggleBullet, "Toggle Bullet List", "Toggle bullet list in editor", "path", caps.canFormatProse, caps.canFormatProse ? nil : "No editable prose active"),
-            (CommandID.editorToggleChecklist, "Toggle Checklist", "Toggle checklist in editor", "path", caps.canFormatProse, caps.canFormatProse ? nil : "No editable prose active"),
-        ]
-        return pairs.map { p in
-            AppCommandDescriptor(
-                id: p.id,
-                title: p.title,
-                description: p.desc,
-                scope: p.scope,
+        for pipeline in KeymapStore.shared.pipelines {
+            let inputSchema = Dictionary(uniqueKeysWithValues: pipeline.askSlots().map { slot in
+                let key = CommandPipelineRunner.runtimeInputKey(stepIndex: slot.stepIndex, parameterID: slot.parameterID)
+                return (key, CommandValue.string("value"))
+            })
+            byID[pipeline.commandID] = AppCommandDescriptor(
+                id: pipeline.commandID,
+                title: pipeline.title,
+                description: "Run the saved command steps",
+                scope: "window",
                 executionMode: "ui",
-                inputSchema: [:],
-                producesOutput: false,
-                available: p.avail,
-                unavailableReason: p.reason,
+                inputSchema: inputSchema,
+                producesOutput: pipeline.steps.last.flatMap { byID[$0.commandID] }?.producesOutput ?? false,
+                available: hasWindow,
+                unavailableReason: hasWindow ? nil : noWindowReason,
                 source: "mac_app"
             )
         }
+
+        return byID.values.sorted { $0.id < $1.id }
     }
 
     private var activeSceneEntry: SceneEntry? {

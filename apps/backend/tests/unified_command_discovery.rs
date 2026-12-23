@@ -312,14 +312,14 @@ async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
         "plugin.pad.reply",
         &[
             format!("thread_id={id}"),
-            "body=Unified run works".to_string(),
+            "body=Unified run works := literally".to_string(),
         ],
     );
     assert_eq!(replied["result"]["thread"]["id"], id);
     assert_eq!(replied["result"]["thread"]["anchor"], mark["anchor"]);
     assert_eq!(
         replied["result"]["thread"]["messages"][0]["body"],
-        "Unified run works"
+        "Unified run works := literally"
     );
     pad(
         "plugin.pad.metadata",

@@ -151,7 +151,7 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
                 .lowercased()
             let parsedDisposition: OpenDisposition?
             if let rawDisposition, !rawDisposition.isEmpty {
-                guard let mapped = Self.parseDisposition(rawDisposition) else { return nil }
+                guard let mapped = OpenDisposition(wireValue: rawDisposition) else { return nil }
                 parsedDisposition = mapped
             } else {
                 parsedDisposition = nil
@@ -181,7 +181,7 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
             .lowercased()
         let parsedDisposition: OpenDisposition?
         if let rawDisposition, !rawDisposition.isEmpty {
-            guard let mapped = Self.parseDisposition(rawDisposition) else { return nil }
+            guard let mapped = OpenDisposition(wireValue: rawDisposition) else { return nil }
             parsedDisposition = mapped
         } else {
             parsedDisposition = nil
@@ -203,7 +203,7 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
         if let itemID {
             queryItems.append(URLQueryItem(name: "item", value: itemID))
         }
-        if let disposition, let value = Self.dispositionQueryValue(disposition) {
+        if let disposition, let value = disposition.wireValue {
             queryItems.append(URLQueryItem(name: "disposition", value: value))
         }
         if !queryItems.isEmpty {
@@ -226,7 +226,7 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
         if let itemID {
             queryItems.append(URLQueryItem(name: "item", value: itemID))
         }
-        if let disposition, let value = Self.dispositionQueryValue(disposition) {
+        if let disposition, let value = disposition.wireValue {
             queryItems.append(URLQueryItem(name: "disposition", value: value))
         }
         components.queryItems = queryItems
@@ -272,7 +272,7 @@ struct SpitiFolderDeepLink: Equatable, Hashable, Sendable {
         let rawDisposition = items.first(where: { $0.name == "disposition" })?.value?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        let parsedDisposition = rawDisposition.flatMap { $0.isEmpty ? nil : SpitiNoteDeepLink.parseDisposition($0) }
+        let parsedDisposition = OpenDisposition(wireValue: rawDisposition)
 
         self.folderPath = rawPath
         self.relativePath = (rawFile?.isEmpty == false) ? rawFile : nil
@@ -307,52 +307,6 @@ extension SpitiNoteDeepLink {
         let inner = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !inner.isEmpty, WorkspacePath.normalize("\(inner).md") != nil else { return nil }
         return "/\(inner)"
-    }
-
-    static func parseDisposition(_ raw: String) -> OpenDisposition? {
-        switch raw {
-        case "current", "current-pane":
-            return .currentPane
-        case "new-tab":
-            return .newTab
-        case "background-tab":
-            return .backgroundTab
-        case "new-window":
-            return .newWindow
-        case "split", "split-right":
-            return .split(.right)
-        case "split-left":
-            return .split(.left)
-        case "split-down":
-            return .split(.down)
-        case "split-up":
-            return .split(.up)
-        default:
-            return nil
-        }
-    }
-
-    private static func dispositionQueryValue(_ disposition: OpenDisposition) -> String? {
-        switch disposition {
-        case .currentPane:
-            return "current"
-        case .newTab:
-            return "new-tab"
-        case .backgroundTab:
-            return "background-tab"
-        case .newWindow:
-            return "new-window"
-        case .split(.right):
-            return "split-right"
-        case .split(.left):
-            return "split-left"
-        case .split(.down):
-            return "split-down"
-        case .split(.up):
-            return "split-up"
-        case .externalApp:
-            return nil
-        }
     }
 }
 

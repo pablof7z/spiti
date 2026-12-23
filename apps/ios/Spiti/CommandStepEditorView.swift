@@ -1,23 +1,20 @@
 import SpitiPluginKit
 import SwiftUI
 
-/// Binding mode for `CommandStepEditorView` so Pipelines and Hooks share one native
-/// command picker and parameter editor without duplicating UI.
-enum CommandStepBindingMode: Equatable {
-    case pipelineUpstream([PipelineUpstreamField])
-    case hookEventTemplates
-}
-
-/// Shared native SwiftUI command picker + parameter editor for composite pipelines and hooks.
 struct CommandStepEditorView: View {
     let commands: [ExecutableCommandDescriptor]
     let selectedCommandID: String
-    let bindingMode: CommandStepBindingMode
+    let upstreamFields: [PipelineUpstreamField]
     let onSelectCommand: (String) -> Void
     let argumentBinding: (String) -> CommandStepArgument?
     let onChangeArgument: (String, CommandStepArgument?) -> Void
     let completeArgument: (String, String, String, [String: CommandValue]) async -> [PluginCommandCompletion]
     let dynamicParameters: (String, [String: CommandValue]) async -> [PluginCommandParameter]
+
+    private struct StepInputs: Equatable {
+        let commandID: String
+        let arguments: [String: CommandValue]
+    }
 
     @State private var dynamicParams: [PluginCommandParameter] = []
     @State private var completionsByParam: [String: [PluginCommandCompletion]] = [:]
@@ -42,7 +39,7 @@ struct CommandStepEditorView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        Group {
             Picker("Command", selection: Binding(
                 get: { CommandID.normalize(selectedCommandID) },
                 set: { onSelectCommand($0) }
@@ -76,16 +73,17 @@ struct CommandStepEditorView: View {
                 parameterRow(param)
             }
         }
-        .task(id: "\(selectedCommandID)|\(literalArguments.count)") {
-            guard let cmd = selectedCommand else {
-                dynamicParams = []
-                completionsByParam = [:]
-                return
-            }
+        .task(id: StepInputs(commandID: selectedCommandID, arguments: literalArguments)) {
+            dynamicParams = []
+            completionsByParam = [:]
+            guard let cmd = selectedCommand else { return }
             let literal = literalArguments
-            dynamicParams = await dynamicParameters(cmd.id, literal)
-            for param in cmd.parameters where param.kind == .entity {
+            let dynamic = await dynamicParameters(cmd.id, literal)
+            guard !Task.isCancelled else { return }
+            dynamicParams = dynamic
+            for param in (cmd.parameters + dynamic) where param.kind == .entity {
                 let items = await completeArgument(cmd.id, param.id, "", literal)
+                guard !Task.isCancelled else { return }
                 completionsByParam[param.id] = items
             }
         }
@@ -94,72 +92,52 @@ struct CommandStepEditorView: View {
     @ViewBuilder
     private func parameterRow(_ param: PluginCommandParameter) -> some View {
         let current = argumentBinding(param.id)
-        VStack(alignment: .leading, spacing: 4) {
+        LabeledContent {
             HStack {
-                Text(param.id)
-                    .font(.subheadline.weight(.medium))
-                if param.isOptional {
-                    Text("Optional")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                switch current {
+                case .literal(let value):
+                    literalEditor(for: param, value: value.displayText)
+                case nil:
+                    literalEditor(for: param, value: "")
+                case .ask, .output:
+                    EmptyView()
                 }
-                Spacer()
                 sourceMenu(for: param, current: current)
             }
-
-            switch current {
-            case .ask:
-                Text("Prompts in Omnibar when run")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            case .output(let stepIndex, let field):
-                Text("Bound to Step \(stepIndex + 1) → \(field)")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-            case .literal(let value):
-                literalEditor(for: param, value: value.displayText)
-            case nil:
-                literalEditor(for: param, value: "")
-            }
+        } label: {
+            Text(param.isOptional ? "\(param.placeholder) (optional)" : param.placeholder)
         }
-        .padding(.vertical, 4)
     }
 
-    @ViewBuilder
     private func sourceMenu(
         for param: PluginCommandParameter,
         current: CommandStepArgument?
     ) -> some View {
-        switch bindingMode {
-        case .pipelineUpstream(let upstream):
-            Menu {
-                Button("Fixed value") {
-                    if case .literal = current { return }
-                    onChangeArgument(param.id, .literal(.string("")))
-                }
-                Button("Ask when run") {
-                    onChangeArgument(param.id, .ask)
-                }
-                if !upstream.isEmpty {
-                    Divider()
-                    ForEach(upstream) { up in
-                        Button(up.displayLabel) {
-                            onChangeArgument(param.id, .output(stepIndex: up.stepIndex, field: up.field.id))
-                        }
-                    }
-                }
-                if param.isOptional {
-                    Divider()
-                    Button("Unset", role: .destructive) {
-                        onChangeArgument(param.id, nil)
-                    }
-                }
-            } label: {
-                Text(sourceLabel(current))
-                    .font(.caption.weight(.medium))
+        Menu {
+            Button("Fixed value") {
+                if case .literal = current { return }
+                onChangeArgument(param.id, .literal(.string("")))
             }
-        case .hookEventTemplates:
-            EmptyView()
+            Button("Ask when run") {
+                onChangeArgument(param.id, .ask)
+            }
+            if !upstreamFields.isEmpty {
+                Divider()
+                ForEach(upstreamFields) { upstream in
+                    Button(upstream.displayLabel) {
+                        onChangeArgument(param.id, .output(stepIndex: upstream.stepIndex, field: upstream.field.id))
+                    }
+                }
+            }
+            if param.isOptional {
+                Divider()
+                Button("Unset", role: .destructive) {
+                    onChangeArgument(param.id, nil)
+                }
+            }
+        } label: {
+            Text(sourceLabel(current))
+                .font(.caption.weight(.medium))
         }
     }
 

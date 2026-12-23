@@ -155,7 +155,7 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
         if trimmed.isEmpty {
             return nil
         }
-        guard let parsed = SpitiNoteDeepLink.parseDisposition(trimmed) else {
+        guard let parsed = OpenDisposition(wireValue: trimmed) else {
             throw MacAppCommandError.invalidParameter("Invalid disposition: \(trimmed)")
         }
         return parsed

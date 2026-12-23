@@ -212,7 +212,11 @@ enum CommandTarget: Codable, Hashable, Sendable {
     case pipeline(id: UUID)
 
     static func globalCommand(_ id: String) -> CommandTarget {
-        .command(id: CommandID.normalize(id))
+        let normalized = CommandID.normalize(id)
+        if let pipelineID = CommandPipeline.id(forCommandID: normalized) {
+            return .pipeline(id: pipelineID)
+        }
+        return .command(id: normalized)
     }
 
     /// Canonical factory that collapses empty `boundArguments` to `.command(id:)` so
@@ -242,12 +246,14 @@ enum CommandTarget: Codable, Hashable, Sendable {
         merging explicitArguments: [String: CommandValue]
     ) -> (target: CommandTarget, arguments: [String: CommandValue]) {
         switch self {
+        case .command(let id):
+            return (.globalCommand(id), explicitArguments)
         case .parameterizedCommand(let id, let bound):
             var merged = bound
-            for (k, v) in explicitArguments where v.isBoundValue {
+            for (k, v) in explicitArguments {
                 merged[k] = v
             }
-            return (.command(id: CommandID.normalize(id)), merged)
+            return (.globalCommand(id), merged)
         default:
             return (self, explicitArguments)
         }

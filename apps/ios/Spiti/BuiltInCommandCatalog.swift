@@ -1,0 +1,447 @@
+import Foundation
+
+struct BuiltInCommandDiscovery: Equatable, Sendable {
+    enum Scope: String, Sendable {
+        case window
+        case path
+    }
+
+    var scope: Scope
+    var description: String
+    var capability: (KeyPath<CommandMenuCapabilities, Bool> & Sendable)? = nil
+    var unavailableReason: String? = nil
+    var requiresWindow = true
+
+    func descriptor(id: String, title: String, hasWindow: Bool, caps: CommandMenuCapabilities) -> AppCommandDescriptor {
+        let reason: String?
+        if requiresWindow && !hasWindow {
+            reason = "No active workspace window"
+        } else if let capability, !caps[keyPath: capability] {
+            reason = unavailableReason ?? "Command unavailable in the active workspace"
+        } else {
+            reason = nil
+        }
+        return AppCommandDescriptor(
+            id: id, title: title, description: description, scope: scope.rawValue,
+            executionMode: "ui", inputSchema: [:], producesOutput: false,
+            available: reason == nil, unavailableReason: reason, source: "mac_app"
+        )
+    }
+}
+
+struct BuiltInCommandDefinition: Identifiable, Equatable, Sendable {
+    let id: String
+    let title: String
+    let subtitle: String?
+    let scope: KeymapScope
+    let host: ShortcutHost
+    let isMacOnly: Bool
+    let macDefault: HotkeyBinding?
+    let iPadDefault: HotkeyBinding?
+
+    var discovery: BuiltInCommandDiscovery? = nil
+
+    var target: CommandTarget {
+        .command(id: id)
+    }
+
+    func defaultBinding(isMac: Bool) -> HotkeyBinding? {
+        isMac ? macDefault : iPadDefault
+    }
+}
+
+/// Authoritative registry of built-in Spiti+ commands with default bindings and shortcut hosts.
+enum CommandRegistry {
+    static let builtIns: [BuiltInCommandDefinition] = [
+        // General
+        BuiltInCommandDefinition(
+            id: CommandID.newNote, title: "New Note", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("n"), modifiers: .command),
+            iPadDefault: HotkeyBinding(key: .character("n"), modifiers: .command),
+            discovery: .init(scope: .window, description: "Create a new note in the active workspace", capability: \.hasActiveWorkspace)
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.newTemplate, title: "New Template", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Create a new template note in the current scope", capability: \.hasActiveWorkspace, unavailableReason: "No active workspace")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.newWindow, title: "New Window", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: HotkeyBinding(key: .character("n"), modifiers: [.command, .shift]),
+            iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.openFolder, title: "Open Folder…", subtitle: "Open any local directory as a workspace",
+            scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: HotkeyBinding(key: .character("o"), modifiers: [.command, .shift]),
+            iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.saveNote, title: "Save Note", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("s"), modifiers: .command),
+            iPadDefault: HotkeyBinding(key: .character("s"), modifiers: .command),
+            discovery: .init(scope: .path, description: "Flush and save the active note", capability: \.canEditActiveNote, unavailableReason: "No editable note active")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.insertInlineView, title: "Insert Inline View", subtitle: "Embed a live View in the current note",
+            scope: .global, host: .viewLocal, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.insertKanbanColumn, title: "Insert Kanban Column", subtitle: "Embed a Kanban board column in the current note",
+            scope: .global, host: .viewLocal, isMacOnly: false,
+            macDefault: nil,
+            iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.settings, title: "Settings", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character(","), modifiers: .command),
+            iPadDefault: HotkeyBinding(key: .character(","), modifiers: .command)
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.resetAllHotkeys, title: "Reset All Hotkeys", subtitle: "Restore all keyboard shortcuts to defaults",
+            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            macDefault: nil,
+            iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.addDevice, title: "Add a Device", subtitle: "Create a pairing link for another device",
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: nil,
+            iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.close, title: "Close", subtitle: "Pane, tab, or window",
+            scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: HotkeyBinding(key: .character("w"), modifiers: .command),
+            iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Close the active pane, tab, or window", requiresWindow: false)
+        ),
+
+        // Search & Launcher
+        BuiltInCommandDefinition(
+            id: CommandID.launcher, title: "Launcher", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("p"), modifiers: .command),
+            iPadDefault: HotkeyBinding(key: .character("p"), modifiers: .command),
+            discovery: .init(scope: .window, description: "Open the unified Cmd+P launcher")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.searchWorkspace, title: "Search", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("f"), modifiers: [.command, .shift]),
+            iPadDefault: HotkeyBinding(key: .character("f"), modifiers: [.command, .shift]),
+            discovery: .init(scope: .window, description: "Open workspace search")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.launcherTogglePin, title: "Pin Result in Launcher", subtitle: nil,
+            scope: .launcher, host: .launcher, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("p"), modifiers: .option),
+            iPadDefault: HotkeyBinding(key: .character("p"), modifiers: .option)
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.launcherRecordHotkey, title: "Record Hotkey in Launcher", subtitle: "Assign shortcut to highlighted item",
+            scope: .launcher, host: .launcher, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("k"), modifiers: [.command, .shift]),
+            iPadDefault: HotkeyBinding(key: .character("k"), modifiers: [.command, .shift])
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.launcherSavePreset, title: "Save Current Launcher View as Command…", subtitle: "Save tab, scope, and query as a reusable command",
+            scope: .launcher, host: .launcher, isMacOnly: false,
+            macDefault: nil,
+            iPadDefault: nil
+        ),
+
+        // Navigation
+        BuiltInCommandDefinition(
+            id: CommandID.back, title: "Back", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("["), modifiers: .command),
+            iPadDefault: HotkeyBinding(key: .character("["), modifiers: .command),
+            discovery: .init(scope: .window, description: "Navigate back in pane history", capability: \.canGoBack, unavailableReason: "No back history")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.forward, title: "Forward", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("]"), modifiers: .command),
+            iPadDefault: HotkeyBinding(key: .character("]"), modifiers: .command),
+            discovery: .init(scope: .window, description: "Navigate forward in pane history", capability: \.canGoForward, unavailableReason: "No forward history")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.focusLocationBar, title: "Focus Location Bar", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("l"), modifiers: .command),
+            iPadDefault: HotkeyBinding(key: .character("l"), modifiers: .command)
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.toggleSidebar, title: "Toggle Sidebar", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: HotkeyBinding(key: .character("b"), modifiers: [.command, .shift]),
+            iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Show or hide the workspace sidebar", capability: \.hasToggleSidebar)
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.toggleProperties, title: "Toggle Properties", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: HotkeyBinding(key: .character("i"), modifiers: [.command, .option]),
+            iPadDefault: nil,
+            discovery: .init(scope: .path, description: "Show or hide note properties", capability: \.hasToggleProperties, unavailableReason: "No active note")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.toggleHiddenPaths, title: "Show Hidden Paths", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("."), modifiers: [.command, .shift]),
+            iPadDefault: HotkeyBinding(key: .character("."), modifiers: [.command, .shift])
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.goHome, title: "Home", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: nil,
+            iPadDefault: HotkeyBinding(key: .character("1"), modifiers: .command),
+            discovery: .init(scope: .window, description: "Navigate to workspace home")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.calendarToday, title: "Jump to Today", subtitle: "Calendar view",
+            scope: .global, host: .viewLocal, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .control]),
+            iPadDefault: HotkeyBinding(key: .character("t"), modifiers: .command),
+            discovery: .init(scope: .window, description: "Jump calendar view to today")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.layoutNew, title: "Layout: New Layout…", subtitle: "Create a live workspace layout",
+            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.layoutEditCurrent, title: "Layout: Edit Current Layout…", subtitle: "Rename, change icon, or edit workspace roots",
+            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.layoutDeleteCurrent, title: "Layout: Delete Current Layout…", subtitle: "Remove the active custom layout",
+            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil
+        ),
+
+        // Tabs (Mac)
+        BuiltInCommandDefinition(
+            id: CommandID.newTab, title: "New Tab", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: HotkeyBinding(key: .character("t"), modifiers: .command),
+            iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Open a new workspace tab", capability: \.hasNewTab)
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.reopenClosedTab, title: "Reopen Closed Tab", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .shift]),
+            iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Reopen the most recently closed tab or split pane", capability: \.hasReopenClosedTab, unavailableReason: "No recently closed tab")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.newBrowserTab, title: "New Browser Tab", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .option]),
+            iPadDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .option]),
+            discovery: .init(scope: .window, description: "Open a new in-app browser tab", capability: \.hasNewBrowserTab)
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.previousTab, title: "Previous Tab", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: HotkeyBinding(key: .character("["), modifiers: [.command, .shift]),
+            iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Switch to the previous tab", capability: \.hasPreviousTab)
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.nextTab, title: "Next Tab", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: HotkeyBinding(key: .character("]"), modifiers: [.command, .shift]),
+            iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Switch to the next tab", capability: \.hasNextTab)
+        ),
+    ] + (0..<9).map { index in
+        BuiltInCommandDefinition(
+            id: CommandID.numberedTabIDs[index],
+            title: "Tab \(index + 1)",
+            subtitle: nil,
+            scope: .global,
+            host: .menuBar,
+            isMacOnly: true,
+            macDefault: HotkeyBinding(key: .character("\(index + 1)"), modifiers: .command),
+            iPadDefault: nil
+        )
+    } + [
+        // Split Panes (Mac)
+        BuiltInCommandDefinition(
+            id: CommandID.splitVertically, title: "Split Vertically", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: HotkeyBinding(key: .character("d"), modifiers: .command),
+            iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Split the active pane vertically", capability: \.hasSplitVertically)
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.splitHorizontally, title: "Split Horizontally", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: HotkeyBinding(key: .character("d"), modifiers: [.command, .shift]),
+            iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Split the active pane horizontally", capability: \.hasSplitHorizontally)
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.focusPaneLeft, title: "Focus Pane Left", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: HotkeyBinding(key: .leftArrow, modifiers: [.command, .option]),
+            iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Move focus to the pane on the left", capability: \.hasFocusPane)
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.focusPaneRight, title: "Focus Pane Right", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: HotkeyBinding(key: .rightArrow, modifiers: [.command, .option]),
+            iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Move focus to the pane on the right", capability: \.hasFocusPane)
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.focusPaneUp, title: "Focus Pane Up", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: HotkeyBinding(key: .upArrow, modifiers: [.command, .option]),
+            iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Move focus to the pane above", capability: \.hasFocusPane)
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.focusPaneDown, title: "Focus Pane Down", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: HotkeyBinding(key: .downArrow, modifiers: [.command, .option]),
+            iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Move focus to the pane below", capability: \.hasFocusPane)
+        ),
+
+        // Editor
+        BuiltInCommandDefinition(
+            id: CommandID.editorToggleBold, title: "Editor: Toggle Bold", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("b"), modifiers: .command),
+            iPadDefault: HotkeyBinding(key: .character("b"), modifiers: .command),
+            discovery: .init(scope: .path, description: "Toggle bold formatting in editor", capability: \.canFormatProse, unavailableReason: "No editable prose active")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorToggleBullet, title: "Editor: Toggle Bullet List", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("8"), modifiers: [.command, .shift]),
+            iPadDefault: HotkeyBinding(key: .character("8"), modifiers: [.command, .shift]),
+            discovery: .init(scope: .path, description: "Toggle bullet list in editor", capability: \.canFormatProse, unavailableReason: "No editable prose active")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorToggleChecklist, title: "Editor: Toggle Checklist", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("l"), modifiers: [.command, .shift]),
+            iPadDefault: HotkeyBinding(key: .character("l"), modifiers: [.command, .shift]),
+            discovery: .init(scope: .path, description: "Toggle checklist in editor", capability: \.canFormatProse, unavailableReason: "No editable prose active")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorHeading1, title: "Editor: Heading 1", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("1"), modifiers: [.command, .option]),
+            iPadDefault: HotkeyBinding(key: .character("1"), modifiers: [.command, .option]),
+            discovery: .init(scope: .window, description: "Format the active line as Heading 1", capability: \.canEditActiveNote, unavailableReason: "No editable note active")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorHeading2, title: "Editor: Heading 2", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("2"), modifiers: [.command, .option]),
+            iPadDefault: HotkeyBinding(key: .character("2"), modifiers: [.command, .option]),
+            discovery: .init(scope: .window, description: "Format the active line as Heading 2", capability: \.canEditActiveNote, unavailableReason: "No editable note active")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorHeading3, title: "Editor: Heading 3", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("3"), modifiers: [.command, .option]),
+            iPadDefault: HotkeyBinding(key: .character("3"), modifiers: [.command, .option]),
+            discovery: .init(scope: .window, description: "Format the active line as Heading 3", capability: \.canEditActiveNote, unavailableReason: "No editable note active")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorBody, title: "Editor: Body", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("0"), modifiers: [.command, .option]),
+            iPadDefault: HotkeyBinding(key: .character("0"), modifiers: [.command, .option]),
+            discovery: .init(scope: .window, description: "Format the active line as Body text", capability: \.canEditActiveNote, unavailableReason: "No editable note active")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorCreatePage, title: "Editor: Create Page from Selection", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Promote the selected text or line into a linked child page", capability: \.canEditActiveNote, unavailableReason: "No editable note active")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorAttachPhoto, title: "Editor: Attach Photo", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Insert a photo from your library into the active note", capability: \.canEditActiveNote, unavailableReason: "No editable note active")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorTakePhoto, title: "Editor: Take Photo", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorRecordVoiceNote, title: "Editor: Record Voice Note", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Record and attach a voice note to the active note", capability: \.canEditActiveNote, unavailableReason: "No editable note active")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorChooseFile, title: "Editor: Choose File", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Attach a file to the active note", capability: \.canEditActiveNote, unavailableReason: "No editable note active")
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorToggleToolbar, title: "Editor: Toggle Toolbar", subtitle: "Show or hide the Mac editor toolbar",
+            scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: nil, iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.newNoteRoot, title: "New Note at Root", subtitle: nil,
+            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Create a new note at the workspace root", capability: \.hasActiveWorkspace)
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.newContact, title: "New Contact", subtitle: nil,
+            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Create a new contact note", capability: \.hasNewContact)
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.newView, title: "New View", subtitle: nil,
+            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil,
+            discovery: .init(scope: .window, description: "Create a new dynamic View", capability: \.hasNewView)
+        ),
+    ]
+
+    static let builtInsByID: [String: BuiltInCommandDefinition] = {
+        var map: [String: BuiltInCommandDefinition] = [:]
+        for def in builtIns {
+            map[def.id] = def
+        }
+        return map
+    }()
+
+    static func definition(for target: CommandTarget) -> BuiltInCommandDefinition? {
+        guard case .command(let id) = target else { return nil }
+        return builtInsByID[id]
+    }
+
+    static func scope(for target: CommandTarget) -> KeymapScope {
+        definition(for: target)?.scope ?? .global
+    }
+
+    static func host(for target: CommandTarget) -> ShortcutHost {
+        definition(for: target)?.host ?? .dynamicShortcutsMenu
+    }
+}

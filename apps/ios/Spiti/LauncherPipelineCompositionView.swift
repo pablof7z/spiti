@@ -52,18 +52,10 @@ struct LauncherPipelineHeaderView: View {
                         .padding(.vertical, 3)
                         .background(Color.spitiAccent, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 } else if composition.canPipeNextStep {
-                    Button(action: onTapPipe) {
-                        Text("+ |")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 4)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(Color(uiColor: .secondarySystemFill))
-                            )
-                    }
-                    .buttonStyle(.plain)
+                    Button("+ |", action: onTapPipe)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityLabel("Add Pipeline Step")
                     .accessibilityIdentifier("launcher-composition-pipe-button")
                 }
             }

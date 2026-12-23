@@ -23,16 +23,19 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
         return allParameters[activeParameterIndex]
     }
 
-    var isFullyBound: Bool {
-        allParameters.allSatisfy { param in
-            if param.isOptional { return true }
-            guard let binding = boundArguments[param.id] else { return false }
-            switch binding {
-            case .literal(let v): return v.isBoundValue
-            case .output: return true
-            case .ask: return false
+    var firstUnboundParameterIndex: Int? {
+        allParameters.firstIndex { parameter in
+            switch boundArguments[parameter.id] {
+            case .ask: return true
+            case .literal(let value): return !parameter.isOptional && !value.isBoundValue
+            case .output: return false
+            case nil: return !parameter.isOptional
             }
         }
+    }
+
+    var isFullyBound: Bool {
+        firstUnboundParameterIndex == nil && !boundArguments.values.contains(.ask)
     }
 
     /// Flat `[String: CommandValue]` projection of literal bindings for completion/dynamic-param queries.
@@ -179,6 +182,18 @@ struct LauncherPipelineComposition: Equatable, Sendable {
 
     var isFullyBound: Bool {
         !isPickingNextPipeCommand && steps.allSatisfy(\.isFullyBound)
+    }
+
+    /// Advance across the complete draft so every required input is collected before running.
+    mutating func selectNextUnboundParameter() {
+        for index in steps.indices {
+            if let parameter = steps[index].firstUnboundParameterIndex {
+                activeStepIndex = index
+                activeParameterIndex = parameter
+                return
+            }
+        }
+        activeParameterIndex = allParameters.count
     }
 
     var canPipeNextStep: Bool {

@@ -90,25 +90,7 @@ extension WorkspaceRootView {
     /// Projects active Swift UI plugin commands into wire `AppCommandDescriptor`s with real
     /// `producesOutput` and `inputSchema: [String: CommandValue]`.
     func buildActivePluginCommandDescriptors() -> [AppCommandDescriptor] {
-        store.pluginHost.launcherCommands().map { hostCmd in
-            let schema = Dictionary(
-                uniqueKeysWithValues: hostCmd.command.parameters.map {
-                    ($0.id, CommandValue.string($0.semanticType.rawValue))
-                }
-            )
-            return AppCommandDescriptor(
-                id: hostCmd.canonicalCommandID,
-                title: hostCmd.command.title,
-                description: hostCmd.command.subtitle ?? hostCmd.command.title,
-                scope: hostCmd.command.acceptsPathParameter ? "path" : "window",
-                executionMode: "ui",
-                inputSchema: schema,
-                producesOutput: hostCmd.command.producesOutput,
-                available: true,
-                unavailableReason: nil,
-                source: "mac_app"
-            )
-        }
+        store.pluginHost.pluginExecutableCommandDescriptors().map { $0.appCommandDescriptor(available: true) }
     }
 
     /// Pure execution path for plugin launcher commands (used by interactive Omnibar,
@@ -167,8 +149,12 @@ extension WorkspaceRootView {
     func executeOpenURICommand(input: CommandInvocationInput) -> CommandDispatchResult {
         let rawURI = input.stringArgument("uri")
         let explicitTarget = input.stringArgument("target")
-        let disposition = BuiltInExecutableCommands.parseDisposition(input.stringArgument("disposition"))
-            ?? input.disposition
+        let rawDisposition = input.arguments["disposition"]
+        let parsedDisposition = OpenDisposition(wireValue: rawDisposition?.stringValue)
+        if let rawDisposition, rawDisposition != .null, parsedDisposition == nil {
+            return .failed(reason: "Invalid open disposition: \(rawDisposition.displayText)")
+        }
+        let disposition = parsedDisposition ?? input.disposition
             ?? .currentPane
         let widthSpec = PaneWidthSpec.parse(input.stringArgument("width"))
 
@@ -176,7 +162,7 @@ extension WorkspaceRootView {
         let resolvedURIValue: CommandValue
 
         if let rawURI {
-            if let resolved = WorkspaceNavigator.resolveURL(rawURI, pluginHost: store.pluginHost) {
+            if let resolved = input.resolvedURI ?? WorkspaceNavigator.resolveURL(rawURI, pluginHost: store.pluginHost) {
                 switch resolved.destination {
                 case .browser:
                     resolvedSelection = .web(url: resolved.url.absoluteString)
@@ -196,20 +182,37 @@ extension WorkspaceRootView {
                 return .failed(reason: "Unsupported or invalid URI: \(rawURI)")
             }
         } else {
+            #if !targetEnvironment(macCatalyst)
+            return .unavailable(reason: "Opening an empty pane is available on Mac.")
+            #else
             let title = explicitTarget.map { "Waiting for \($0)…" } ?? "Waiting for command…"
             resolvedSelection = .pendingURI(title: title)
             resolvedURIValue = .null
+            #endif
         }
 
-        let resolvedPaneTarget: String
+        let resolvedPaneTarget: CommandValue
         #if targetEnvironment(macCatalyst)
-        resolvedPaneTarget = layoutController.openOrReuseTargetPane(
+        if disposition == .newWindow {
+            guard rawURI != nil, let openInNewWindow = macOpenInNewWindowHandler else {
+                return .failed(reason: "Opening a window requires a URI.")
+            }
+            openInNewWindow(resolvedSelection, false, nil)
+            return .executed(.object(["pane": .null, "uri": resolvedURIValue]))
+        }
+        let target = layoutController.openOrReuseTargetPane(
             selection: resolvedSelection,
             explicitTargetName: explicitTarget,
             disposition: disposition,
             widthSpec: widthSpec,
-            rootContainerWidth: macSplitContainerSize.width
+            rootContainerWidth: macSplitContainerSize.width,
+            onPendingPaneCreated: { paneID in
+                input.pipelineExecution?.onFailure {
+                    layoutController.closePendingPane(id: paneID)
+                }
+            }
         )
+        resolvedPaneTarget = .string(target)
         #else
         if case .note(let path) = resolvedSelection {
             openEntry(path, disposition: disposition)
@@ -222,11 +225,11 @@ extension WorkspaceRootView {
                 revealIfOpen: false
             )
         }
-        resolvedPaneTarget = explicitTarget ?? "main"
+        resolvedPaneTarget = .null
         #endif
 
         return .executed(.object([
-            "pane": .string(resolvedPaneTarget),
+            "pane": resolvedPaneTarget,
             "uri": resolvedURIValue,
         ]))
     }
@@ -236,40 +239,40 @@ extension WorkspaceRootView {
     func executePipelineSteps(
         _ steps: [CommandPipelineStep],
         input: CommandInvocationInput,
-        runtimeInputs: [String: CommandValue] = [:]
+        runtimeInputs: [String: CommandValue] = [:],
+        capturedContext: CommandPipelineRunner.SnapshotContext? = nil
     ) async -> CommandDispatchResult {
         let snapshotPath = input.logicalPath ?? store.pluginHost.selectedLogicalPath
         let snapshotSelection = store.pluginHost.editor.currentSelection
-        let snapshot = CommandPipelineRunner.SnapshotContext(
+        let snapshot = capturedContext ?? CommandPipelineRunner.SnapshotContext(
             mode: input.mode,
             logicalPath: snapshotPath,
             selection: snapshotSelection,
             invocationContext: input.invocationContext,
             disposition: input.disposition
         )
+        let execution = CommandPipelineExecution(snapshot: snapshot)
+        let sceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
         let result = await CommandPipelineRunner.run(
             steps: steps,
             snapshot: snapshot,
             runtimeInputs: runtimeInputs,
             executeStep: { _, commandID, arguments, snap in
-                let stepInput = CommandInvocationInput(
+                var stepInput = CommandInvocationInput(
                     mode: .programmatic,
                     logicalPath: snap.logicalPath,
                     arguments: arguments,
                     invocationContext: snap.invocationContext,
-                    disposition: BuiltInExecutableCommands.parseDisposition(arguments["disposition"]?.stringValue)
+                    disposition: OpenDisposition(wireValue: arguments["disposition"]?.stringValue) ?? snap.disposition
                 )
-                return await dispatchCommandTargetAsync(
+                stepInput.pipelineExecution = execution
+                return await WorkspaceCommandRouter.shared.dispatch(
                     .command(id: commandID),
                     input: stepInput,
-                    overrideSelection: snap.selection
+                    sceneID: sceneID
                 )
             },
-            rollbackPendingPanes: { pendingTargets in
-                #if targetEnvironment(macCatalyst)
-                layoutController.closePendingPanes(matchingTargets: pendingTargets)
-                #endif
-            }
+            rollback: execution.rollback
         )
         if input.mode == .interactive {
             switch result {
@@ -288,8 +291,7 @@ extension WorkspaceRootView {
     /// `spiti run`, hooks, Omnibar, and `CommandPipelineRunner`).
     func dispatchCommandTargetAsync(
         _ target: CommandTarget,
-        input: CommandInvocationInput,
-        overrideSelection: PluginEditorSelection? = nil
+        input: CommandInvocationInput
     ) async -> CommandDispatchResult {
         let (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)
         var effectiveInput = input
@@ -305,7 +307,15 @@ extension WorkspaceRootView {
                 return executeOpenURICommand(input: effectiveInput)
             }
             if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == normID }) {
-                let selection = overrideSelection ?? store.pluginHost.editor.currentSelection
+                let selection: PluginEditorSelection?
+                if let execution = effectiveInput.pipelineExecution {
+                    selection = execution.snapshot.selection
+                } else if let path = effectiveInput.logicalPath,
+                          CanonicalLogicalPath(path) != store.pluginHost.selectedLogicalPath.map({ CanonicalLogicalPath($0) }) {
+                    selection = nil
+                } else {
+                    selection = store.pluginHost.editor.currentSelection
+                }
                 let outcome = await executePluginLauncherCommand(
                     hostCmd,
                     input: effectiveInput,
@@ -357,6 +367,9 @@ extension WorkspaceRootView {
             )
 
         case .pipeline(let pipelineID):
+            guard effectiveInput.pipelineExecution == nil else {
+                return .failed(reason: "A composite command cannot contain another composite command.")
+            }
             guard let pipeline = KeymapStore.shared.pipeline(id: pipelineID) else {
                 let label = KeymapStore.shared.title(for: normalizedTarget)
                 if effectiveInput.mode == .interactive {
@@ -367,40 +380,46 @@ extension WorkspaceRootView {
             let askSlots = pipeline.askSlots()
             if effectiveInput.mode == .interactive, !askSlots.isEmpty {
                 let snapPath = effectiveInput.logicalPath ?? store.pluginHost.selectedLogicalPath
-                let snapSel = overrideSelection ?? store.pluginHost.editor.currentSelection
+                let snapSel = store.pluginHost.editor.currentSelection
                 let descriptors = store.pluginHost.executableCommandDescriptors()
-                let compSteps: [LauncherCompositionStep] = pipeline.steps.map { step in
-                    let desc = descriptors.first(where: { $0.id == step.commandID })
-                    let params = desc?.parameters ?? []
-                    let firstAskIdx = params.firstIndex { param in
-                        if case .ask = step.arguments[param.id] { return true }
-                        return false
-                    } ?? params.count
-                    return LauncherCompositionStep(
+                var compSteps: [LauncherCompositionStep] = []
+                for step in pipeline.steps {
+                    let desc = descriptors.first { $0.id == step.commandID }
+                    let literalArgs = step.arguments.compactMapValues { argument -> CommandValue? in
+                        guard case .literal(let value) = argument else { return nil }
+                        return value
+                    }
+                    var dynamic = await store.pluginHost.dynamicParameters(for: step.commandID, boundArguments: literalArgs)
+                    let base = desc?.parameters ?? []
+                    let known = Set((base + dynamic).map(\.id))
+                    for id in step.arguments.keys.sorted() where !known.contains(id) {
+                        guard case .ask = step.arguments[id] else { continue }
+                        dynamic.append(PluginCommandParameter(id: id, placeholder: id, kind: .text))
+                    }
+                    compSteps.append(LauncherCompositionStep(
                         id: step.id,
                         canonicalCommandID: step.commandID,
                         title: desc?.title ?? step.commandID,
                         parameterSummary: desc?.parameterSummary,
-                        baseParameters: params,
+                        baseParameters: base,
+                        dynamicParameters: dynamic,
                         outputFields: desc?.outputFields ?? [],
-                        boundArguments: step.arguments,
-                        activeParameterIndex: firstAskIdx
-                    )
+                        boundArguments: step.arguments
+                    ))
                 }
-                let firstAskStep = askSlots[0].stepIndex
+                var composition = LauncherPipelineComposition(
+                    steps: compSteps,
+                    savedPipelineID: pipeline.id,
+                    savedPipelineTitle: pipeline.title,
+                    contextLogicalPath: snapPath,
+                    contextSelection: snapSel
+                )
+                composition.selectNextUnboundParameter()
                 launcherSession.open(LauncherPresentationState(
                     spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
                     querySelection: .end,
                     selectionToken: UUID(),
-                    composition: LauncherPipelineComposition(
-                        steps: compSteps,
-                        activeStepIndex: firstAskStep,
-                        isPickingNextPipeCommand: false,
-                        savedPipelineID: pipeline.id,
-                        savedPipelineTitle: pipeline.title,
-                        contextLogicalPath: snapPath,
-                        contextSelection: snapSel
-                    )
+                    composition: composition
                 ))
                 return .executed(nil)
             }

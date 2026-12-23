@@ -45,15 +45,11 @@ extension WorkspacePool {
             logicalPath: command.path,
             arguments: command.arguments,
             invocationContext: command.invocationContext,
-            disposition: BuiltInExecutableCommands.parseDisposition(command.arguments["disposition"]?.stringValue)
+            disposition: OpenDisposition(wireValue: command.arguments["disposition"]?.stringValue)
         )
 
         // Foreground window-scoped commands open one workspace window if none is open and wait for readiness.
-        let isRegisteredAppCmd = command.id == CommandID.newWindow
-            || command.id == CommandID.openFolder
-            || command.id == CommandID.settings
-            || command.id == CommandID.addDevice
-        if !router.hasActiveDispatcher && !isRegisteredAppCmd {
+        if !router.hasActiveDispatcher && !router.isAppScopedCommand(command.id) {
             if !command.activate {
                 return .unavailable("No active workspace window")
             }
@@ -149,36 +145,6 @@ extension WorkspacePool {
             return opened ? .success : .failure("No handler available for URI: \(command.uri)")
 
         case .browser, .plugin:
-            if command.disposition == .newWindow {
-                let windowID: UUID
-                switch await ensurePrimaryWindow(activate: command.activate) {
-                case .ready(let id):
-                    windowID = id
-                case .failed(let message):
-                    return .failure(message)
-                }
-                let selection: WorkspaceSidebarSelection
-                if case .plugin(let pane) = resolved.destination {
-                    selection = .pluginPane(pane.descriptor)
-                } else {
-                    selection = .web(url: resolved.url.absoluteString)
-                }
-                pendingDetachedOpen = PendingDetachedOpen(
-                    windowID: windowID,
-                    target: DetachedWindowTarget(
-                        location: targetLocation,
-                        sidebarSelection: selection,
-                        autoFocus: false
-                    ),
-                    activate: command.activate
-                )
-                if command.activate {
-                    MacAppCommandServer.activateApplication()
-                }
-                return .success
-            }
-
-            // Route scene pane placement through the single unified `workspace.open-uri` command.
             let windowID: UUID
             switch await ensurePrimaryWindow(activate: command.activate) {
             case .ready(let id):
@@ -194,22 +160,19 @@ extension WorkspacePool {
                 }
             }
             var args: [String: CommandValue] = ["uri": .string(resolved.url.absoluteString)]
-            if let disp = command.disposition {
-                args["disposition"] = .string(Self.dispositionArgumentString(disp))
+            if let disposition = command.disposition?.wireValue {
+                args["disposition"] = .string(disposition)
             }
             let target = CommandTarget.command(id: CommandID.openURI, boundArguments: args)
-            let runInput = CommandInvocationInput.programmatic(
+            var runInput = CommandInvocationInput.programmatic(
                 arguments: args,
                 disposition: command.disposition
             )
-            let dispatchResult: CommandDispatchResult
-            if let sceneID = windowSceneIDs[windowID], let host = session?.store.pluginHost {
-                dispatchResult = await host.withActiveScene(sceneID) {
-                    await router.dispatch(target, input: runInput)
-                }
-            } else {
-                dispatchResult = await router.dispatch(target, input: runInput)
+            runInput.resolvedURI = resolved
+            guard let sceneID = windowSceneIDs[windowID] else {
+                return .unavailable("Requested workspace window is unavailable")
             }
+            let dispatchResult = await router.dispatch(target, input: runInput, sceneID: sceneID)
             switch dispatchResult {
             case .executed(let value):
                 if command.activate {
@@ -223,17 +186,6 @@ extension WorkspacePool {
             case .staleTarget(let label):
                 return .unavailable("Stale command target: \(label)")
             }
-        }
-    }
-
-    private static func dispositionArgumentString(_ disposition: OpenDisposition) -> String {
-        switch disposition {
-        case .currentPane, .externalApp: return "current-pane"
-        case .split(.right), .split(.left): return "split-right"
-        case .split(.down), .split(.up): return "split-below"
-        case .newTab: return "new-tab"
-        case .backgroundTab: return "background-tab"
-        case .newWindow: return "new-window"
         }
     }
 }

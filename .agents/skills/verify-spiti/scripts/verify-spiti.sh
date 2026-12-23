@@ -502,6 +502,7 @@ cmd_drive() {
     command-palette)
       only_testing=(
         "-only-testing:SpitiTests/LauncherTests"
+        "-only-testing:SpitiTests/CommandPipelineTests"
         "-only-testing:SpitiTests/KeymapStoreTests"
         "-only-testing:SpitiTests/WorkspaceNavigatorTests/testAbsoluteNoteURLUsesSystemHandlerEvenWithoutAValidSource"
         "-only-testing:SpitiTests/WorkspaceNavigatorTests/testOpenResolvedURLUsesThePluginPaneAndOriginalURLForExternalOpen"

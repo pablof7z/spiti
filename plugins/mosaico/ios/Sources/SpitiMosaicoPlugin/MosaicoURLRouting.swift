@@ -6,10 +6,12 @@ import SwiftUI
 public struct MosaicoChannelPanePayload: Codable, Equatable, Hashable, Sendable {
     public let channel: String
     public let agent: String?
+    public let relay: String?
 
-    public init(channel: String, agent: String? = nil) {
+    public init(channel: String, agent: String? = nil, relay: String? = nil) {
         self.channel = channel
         self.agent = agent
+        self.relay = relay
     }
 
     public func encodedJSON() -> String {
@@ -30,13 +32,19 @@ public struct MosaicoChannelPanePayload: Codable, Equatable, Hashable, Sendable 
 /// from a sidebar mount (`logicalPath`) or directly from a `mosaico://` URI pane without a mount.
 public enum MosaicoChannelSource: Equatable, Hashable, Sendable {
     case mounted(logicalPath: String)
-    case direct(channel: String)
+    case direct(channel: String, relay: String? = nil)
 
     public var identityKey: String {
         switch self {
         case .mounted(let path): return "mounted:\(path)"
-        case .direct(let channel): return "direct:\(channel)"
+        case .direct(let channel, let relay): return "direct:\(relay ?? ""):\(channel)"
         }
+    }
+
+    private func directParameters(channel: String, relay: String?) -> [String: Any] {
+        var parameters: [String: Any] = ["channel": channel]
+        parameters["relay"] = relay
+        return parameters
     }
 
     private struct DirectReadEnvelope: Decodable {
@@ -64,8 +72,8 @@ public enum MosaicoChannelSource: Equatable, Hashable, Sendable {
             let artifact = try await context.readVirtualResource(at: logicalPath)
             let decoded = try JSONDecoder().decode(MosaicoChannelPayload.self, from: artifact.bytes)
             return (decoded, artifact.cursor)
-        case .direct(let channel):
-            let paramsData = try JSONSerialization.data(withJSONObject: ["channel": channel])
+        case .direct(let channel, let relay):
+            let paramsData = try JSONSerialization.data(withJSONObject: directParameters(channel: channel, relay: relay))
             let paramsJSON = String(data: paramsData, encoding: .utf8) ?? "{}"
             let bytes = try await context.queryPlugin(
                 pluginID: "mosaico",
@@ -94,8 +102,8 @@ public enum MosaicoChannelSource: Equatable, Hashable, Sendable {
                 return nil
             }
             return (decoded, delta.cursor)
-        case .direct(let channel):
-            var body: [String: Any] = ["channel": channel]
+        case .direct(let channel, let relay):
+            var body = directParameters(channel: channel, relay: relay)
             if let sinceCursor {
                 body["since_cursor"] = sinceCursor
             }
@@ -138,10 +146,11 @@ public enum MosaicoChannelSource: Equatable, Hashable, Sendable {
                     try? JSONDecoder().decode(MosaicoChannelPayload.self, from: $0.bytes)
                 }
                 return (updated, result.updatedPayload?.cursor, result.ok ? nil : (result.message ?? "Send failed"))
-            case .direct(let channel):
-                let body = try JSONSerialization.data(
-                    withJSONObject: ["channel": channel, "target": target, "message": message]
-                )
+            case .direct(let channel, let relay):
+                var params = directParameters(channel: channel, relay: relay)
+                params["target"] = target
+                params["message"] = message
+                let body = try JSONSerialization.data(withJSONObject: params)
                 let json = String(data: body, encoding: .utf8) ?? "{}"
                 let result = try await context.invokePluginAction(
                     pluginID: "mosaico",
@@ -186,14 +195,11 @@ public enum MosaicoChannelSource: Equatable, Hashable, Sendable {
                     try? JSONDecoder().decode(MosaicoChannelPayload.self, from: $0.bytes)
                 }
                 return (updated, result.updatedPayload?.cursor, result.ok ? nil : (result.message ?? "Could not submit answer"))
-            case .direct(let channel):
-                let body = try JSONSerialization.data(
-                    withJSONObject: [
-                        "channel": channel,
-                        "question_event_id": questionEventID,
-                        "answers": encodedAnswers,
-                    ]
-                )
+            case .direct(let channel, let relay):
+                var params = directParameters(channel: channel, relay: relay)
+                params["question_event_id"] = questionEventID
+                params["answers"] = encodedAnswers
+                let body = try JSONSerialization.data(withJSONObject: params)
                 let json = String(data: body, encoding: .utf8) ?? "{}"
                 let result = try await context.invokePluginAction(
                     pluginID: "mosaico",
@@ -253,7 +259,13 @@ public enum MosaicoURLParser {
             return norm.isEmpty ? nil : norm
         }
 
-        return MosaicoChannelPanePayload(channel: channel, agent: normalizedAgent)
+        let relay = components.queryItems?.first(where: { $0.name == "relay" })?.value
+        if let relay {
+            guard let relayURL = URLComponents(string: relay),
+                  let scheme = relayURL.scheme?.lowercased(), ["ws", "wss"].contains(scheme),
+                  relayURL.host?.isEmpty == false else { return nil }
+        }
+        return MosaicoChannelPanePayload(channel: channel, agent: normalizedAgent, relay: relay)
     }
 }
 
@@ -303,7 +315,7 @@ extension MosaicoUIPlugin: PluginURLHandling, PluginPaneProviding {
         }
         return AnyView(
             MosaicoChannelView(
-                source: .direct(channel: payload.channel),
+                source: .direct(channel: payload.channel, relay: payload.relay),
                 context: context,
                 initialTargetHandle: payload.agent
             )

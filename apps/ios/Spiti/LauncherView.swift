@@ -1040,14 +1040,7 @@ struct LauncherView: View {
             guard compositionMutationToken == token,
                   presentation.composition?.canonicalCommandID == cmdID else { return }
             comp.dynamicParameters = nextDynamic
-            let all = comp.allParameters
-            if let nextUnbound = all.firstIndex(where: { param in
-                !param.isOptional && (comp.activeStep.boundArguments[param.id] == nil)
-            }) {
-                comp.activeParameterIndex = nextUnbound
-            } else {
-                comp.activeParameterIndex = all.count
-            }
+            comp.selectNextUnboundParameter()
             presentation.composition = comp
             presentation.spec.query = ""
             isSearchFocused = true
@@ -1113,17 +1106,7 @@ struct LauncherView: View {
                 guard compositionMutationToken == token,
                       presentation.composition?.canonicalCommandID == cmdID else { return }
                 comp.dynamicParameters = nextDynamic
-                let all = comp.allParameters
-                if let nextUnbound = all.firstIndex(where: { param in
-                    !param.isOptional && (comp.activeStep.boundArguments[param.id] == nil)
-                }) {
-                    comp.activeParameterIndex = nextUnbound
-                    presentation.composition = comp
-                    presentation.spec.query = ""
-                    isSearchFocused = true
-                    return
-                }
-                comp.activeParameterIndex = all.count
+                comp.selectNextUnboundParameter()
                 presentation.composition = comp
                 presentation.spec.query = ""
                 if executeIfReady && comp.isFullyBound {
@@ -1132,6 +1115,8 @@ struct LauncherView: View {
                     isSearchFocused = false
                     historyStore.recordUse(target: comp.reusableTarget)
                     onRunComposedCommand(comp, disposition)
+                } else {
+                    isSearchFocused = true
                 }
             }
         } else if executeIfReady && comp.isFullyBound {

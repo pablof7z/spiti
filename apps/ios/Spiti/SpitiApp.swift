@@ -429,6 +429,7 @@ struct SpitiApp: App {
         SpitiReviewFixtures.configurePool(pool)
         #endif
         #if targetEnvironment(macCatalyst)
+        pool.registerPoolAppCommands()
         SpitiMacAppDelegate.bindPool(pool)
         #endif
         if !Self.isRunningUnitTestHost && !ProcessInfo.isBenchmarkIsolated {

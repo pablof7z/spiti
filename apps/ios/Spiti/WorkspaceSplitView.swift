@@ -1361,9 +1361,7 @@ struct WorkspaceSplitView: View {
             .accessibilityIdentifier("empty-workspace-view")
 
         case .pendingURI(let title):
-            ProgressView(title.isEmpty ? "Waiting for command…" : title)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .accessibilityIdentifier("pending-uri-pane-view")
+            PendingCommandPane(title: title)
 
         case .whatsNew(let markdown):
             #if targetEnvironment(macCatalyst)
@@ -2239,9 +2237,7 @@ struct WorkspaceSplitView: View {
             .accessibilityIdentifier("empty-workspace-view")
 
         case .pendingURI(let title):
-            ProgressView(title.isEmpty ? "Waiting for command…" : title)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .accessibilityIdentifier("pending-uri-pane-view")
+            PendingCommandPane(title: title)
 
         case .whatsNew(let markdown):
             MacWhatsNewTabView(markdown: markdown, store: store)
