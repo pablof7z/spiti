@@ -274,14 +274,12 @@ final class CollaboratorMarkerOverlay: UIView {
 
         for highlight in displayed where highlight.range.upperBound <= body.length {
             if let actor = highlight.actor,
-               let range = self.textRange(highlight.range.upperBound..<highlight.range.upperBound, in: textView) {
-                let caret = textView.textInputView.convert(textView.caretRect(for: range.end), to: self)
-                if caret.intersects(viewport) {
-                    let color = CollaboratorColor.forName(actor.id)
-                    color.setFill()
-                    UIBezierPath(rect: CGRect(x: caret.midX - 1, y: caret.minY, width: 2, height: caret.height)).fill()
-                    drawName("✦ \(actor.name)", color: color, alpha: 1, at: caret, avoiding: localCaret, inside: viewport)
-                }
+               let caret = authoredCaret(for: highlight.range, in: body, textView: textView),
+               caret.intersects(bounds) {
+                let color = CollaboratorColor.forName(actor.id)
+                color.setFill()
+                UIBezierPath(rect: caret).fill()
+                drawName("✦ \(actor.name)", color: color, alpha: 1, at: caret, avoiding: localCaret, inside: viewport)
             }
             if highlight.range.isEmpty {
                 if let range = self.textRange(highlight.range.lowerBound..<highlight.range.lowerBound, in: textView) {
@@ -321,6 +319,24 @@ final class CollaboratorMarkerOverlay: UIView {
                          cornerRadius: 1).fill()
             drawName(marker, at: caret, avoiding: localCaret, inside: viewport)
         }
+    }
+
+    private func authoredCaret(for range: Range<Int>, in body: NSString, textView: UITextView) -> CGRect? {
+        // Anchor to the last painted glyph. A passage ending in a paragraph break
+        // has its insertion point on the next line, sometimes outside this view.
+        let last = body.rangeOfCharacter(from: .whitespacesAndNewlines.inverted, options: .backwards, range: NSRange(range))
+        if last.location != NSNotFound {
+            let glyph = body.rangeOfComposedCharacterSequence(at: last.location)
+            if let textRange = textRange(glyph.location..<NSMaxRange(glyph), in: textView),
+               let selection = textView.selectionRects(for: textRange).last(where: { !$0.rect.isEmpty }) {
+                let rect = textView.textInputView.convert(selection.rect, to: self)
+                let x = selection.writingDirection == .rightToLeft ? rect.minX : rect.maxX
+                return CGRect(x: x - 1, y: rect.minY, width: 2, height: rect.height)
+            }
+        }
+        guard let start = textView.position(from: textView.beginningOfDocument, offset: range.lowerBound) else { return nil }
+        let rect = textView.textInputView.convert(textView.caretRect(for: start), to: self)
+        return CGRect(x: rect.midX - 1, y: rect.minY, width: 2, height: rect.height)
     }
 
     private func textRange(_ offsets: Range<Int>, in textView: UITextView) -> UITextRange? {
