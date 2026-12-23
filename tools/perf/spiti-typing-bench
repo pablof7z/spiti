@@ -21,6 +21,7 @@ import hashlib
 import json
 import math
 import os
+import plistlib
 import re
 import select
 import shutil
@@ -37,6 +38,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HUD_SRC = REPO_ROOT / "tools" / "perf" / "hud" / "BenchCountdownHUD.swift"
 DRIVER_SRC = REPO_ROOT / "tools" / "perf" / "driver" / "TypingEventDriver.swift"
+DRIVER_APP = Path.home() / "Applications" / "Spiti Typing Driver.app"
 BIN_CACHE = Path("/tmp/spiti-typing-bench-bin")
 DEFAULT_DD = Path("/tmp/spiti-typing-bench-dd")
 DEFAULT_OUT_ROOT = Path("/tmp/spiti-typing-bench-evidence")
@@ -55,8 +57,59 @@ def compile_helper(src: Path, out_bin: Path, extra_frameworks=()):
     return out_bin
 
 
-def local_preflight(driver_bin: Path) -> dict:
-    res = subprocess.run([str(driver_bin), "--preflight"], capture_output=True, text=True)
+def install_driver(identity: str) -> None:
+    DRIVER_APP.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".spiti-typing-driver-", dir=DRIVER_APP.parent) as stage:
+        app = Path(stage) / DRIVER_APP.name
+        contents = app / "Contents"
+        executable = contents / "MacOS" / "TypingEventDriver"
+        executable.parent.mkdir(parents=True)
+        with (contents / "Info.plist").open("wb") as file:
+            plistlib.dump({
+                "CFBundleName": "Spiti Typing Driver",
+                "CFBundleIdentifier": "app.pfer.spiti.typing-driver",
+                "CFBundleExecutable": executable.name,
+                "CFBundlePackageType": "APPL",
+                "CFBundleVersion": "1",
+                "LSBackgroundOnly": True,
+            }, file)
+        subprocess.run(["xcrun", "swiftc", "-O", str(DRIVER_SRC), "-o", str(executable)], check=True)
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", identity, str(app)], check=True)
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(app)], check=True)
+        previous = Path(stage) / "previous.app"
+        if DRIVER_APP.exists():
+            DRIVER_APP.rename(previous)
+        try:
+            app.rename(DRIVER_APP)
+        except OSError:
+            if previous.exists():
+                previous.rename(DRIVER_APP)
+            raise
+    print(f"[bench] Installed {DRIVER_APP}")
+    print("[bench] Enable Spiti Typing Driver in System Settings → Privacy & Security → Accessibility and Input Monitoring.")
+
+
+def run_driver(*args: str) -> subprocess.CompletedProcess:
+    if not DRIVER_APP.is_dir():
+        return subprocess.CompletedProcess(args, 2, "", f"Missing {DRIVER_APP}. Run --install-driver SIGNING_IDENTITY on this Mac.")
+    with tempfile.TemporaryDirectory(prefix="spiti-typing-driver-") as directory:
+        stdout, stderr, status = (Path(directory) / name for name in ("stdout", "stderr", "status"))
+        stdout.touch()
+        stderr.touch()
+        launch = subprocess.run([
+            "/usr/bin/open", "-g", "-j", "-n", "-W", "-a", str(DRIVER_APP),
+            "--stdout", str(stdout), "--stderr", str(stderr),
+            "--env", f"SPITI_TYPING_DRIVER_STATUS={status}", "--args", *args,
+        ], capture_output=True, text=True)
+        if launch.returncode != 0:
+            return launch
+        if not status.exists():
+            return subprocess.CompletedProcess(args, 1, stdout.read_text(), stderr.read_text() or "Typing driver exited without reporting a status.")
+        return subprocess.CompletedProcess(args, int(status.read_text()), stdout.read_text(), stderr.read_text())
+
+
+def local_preflight() -> dict:
+    res = run_driver("--preflight")
     try:
         return json.loads(res.stdout.strip())
     except Exception:
@@ -65,14 +118,7 @@ def local_preflight(driver_bin: Path) -> dict:
 
 def probe_m1() -> tuple[bool, str]:
     """Check if M1-laptop.local is reachable, unlocked, awake, and AX-trusted."""
-    remote_check = (
-        "swift -e 'import ApplicationServices; import CoreGraphics; import Foundation; "
-        "let ax = AXIsProcessTrusted(); "
-        "let s = CGSessionCopyCurrentDictionary() as? [String: Any]; "
-        "let locked = (s?[\"CGSSessionScreenIsLocked\"] as? Int ?? 0) == 1; "
-        "let asleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0; "
-        "print(\"AX=\\(ax) LOCKED=\\(locked) ASLEEP=\\(asleep)\")'"
-    )
+    remote_check = "cd ~/Work/household && tools/perf/spiti-typing-bench --host local --preflight"
     try:
         res = subprocess.run(
             ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "m1", remote_check],
@@ -82,12 +128,10 @@ def probe_m1() -> tuple[bool, str]:
         )
     except Exception as e:
         return False, f"ssh probe failed: {e}"
-    if res.returncode != 0:
-        return False, f"ssh exit {res.returncode}: {res.stderr.strip()}"
     out = res.stdout.strip()
-    if "AX=true LOCKED=false ASLEEP=false" in out:
+    if res.returncode == 0:
         return True, out
-    return False, out or "preflight not ready"
+    return False, out or res.stderr.strip() or f"ssh exit {res.returncode}"
 
 
 class FloatingHUD:
@@ -531,8 +575,17 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=None, help="Evidence output directory")
     parser.add_argument("--label", type=str, default="run", help="Run label (e.g. before, after)")
     parser.add_argument("--compare", nargs=2, metavar=("BEFORE_JSON", "AFTER_JSON"), help="Compare two report.json files")
+    parser.add_argument("--install-driver", metavar="SIGNING_IDENTITY", help="Install the local driver app with this codesigning identity")
+    parser.add_argument("--preflight", action="store_true", help="Check the local driver permissions and display without sending input")
     args = parser.parse_args()
 
+    if args.install_driver:
+        install_driver(args.install_driver)
+        return 0
+    if args.preflight:
+        pre = local_preflight()
+        print(json.dumps(pre))
+        return 0 if pre.get("ready") else 2
     if args.compare:
         compare_reports(Path(args.compare[0]), Path(args.compare[1]))
         return 0
@@ -574,15 +627,12 @@ def main() -> int:
             return 2
         print(f"[bench] M1-laptop.local unavailable for GUI typing ({m1_reason}); falling back to local Mac with floating HUD.", flush=True)
 
-    # 2. Compile out-of-process helpers
-    driver_bin = compile_helper(DRIVER_SRC, BIN_CACHE / "TypingEventDriver", ("AppKit", "ApplicationServices", "CoreGraphics", "QuartzCore"))
-    hud_bin = None if args.no_hud else compile_helper(HUD_SRC, BIN_CACHE / "BenchCountdownHUD", ("AppKit", "ApplicationServices", "CoreGraphics"))
-
-    # 3. Local preflight
-    pre = local_preflight(driver_bin)
+    # 2. Check the installed driver before compiling the HUD or app.
+    pre = local_preflight()
     if not pre.get("ready"):
         print(f"[bench] ERROR: Local host preflight failed: {json.dumps(pre)}", file=sys.stderr)
         return 2
+    hud_bin = None if args.no_hud else compile_helper(HUD_SRC, BIN_CACHE / "BenchCountdownHUD", ("AppKit", "ApplicationServices", "CoreGraphics"))
 
     # 4. Build app BEFORE countdown so user isn't interrupted during compilation
     owned_derived_data: Path | None = None
@@ -644,7 +694,7 @@ def main() -> int:
                 time.sleep(0.25)
                 continue
             # Check HID idle time: if user is actively typing/moving mouse, hold countdown.
-            idle_r = subprocess.run([str(driver_bin), "--hid-idle"], capture_output=True, text=True)
+            idle_r = run_driver("--hid-idle")
             try:
                 idle_s = float(idle_r.stdout.strip())
             except Exception:
@@ -742,13 +792,13 @@ def main() -> int:
                 raise KeyboardInterrupt("Aborted by user via HUD")
             if args.mode == "omnibar":
                 if time.time() - last_open_launcher >= 4.0:
-                    subprocess.run([str(driver_bin), "--activate", str(app_proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    run_driver("--activate", str(app_proc.pid))
                     time.sleep(0.2)
-                    subprocess.run([str(driver_bin), "--open-launcher", str(app_proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    run_driver("--open-launcher", str(app_proc.pid))
                     last_open_launcher = time.time()
             else:
                 if time.time() - last_activate >= 1.0:
-                    subprocess.run([str(driver_bin), "--activate", str(app_proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    run_driver("--activate", str(app_proc.pid))
                     last_activate = time.time()
             if metrics_path.exists():
                 try:
@@ -786,7 +836,6 @@ def main() -> int:
         # Run open-loop CGEvent driver
         if args.mode == "omnibar":
             drv_cmd = [
-                str(driver_bin),
                 "--pid", str(app_proc.pid),
                 "--mode", "omnibar",
                 "--cadence-ms", str(args.cadence_ms),
@@ -794,14 +843,13 @@ def main() -> int:
             ]
         else:
             drv_cmd = [
-                str(driver_bin),
                 "--pid", str(app_proc.pid),
                 "--chars", str(args.chars),
                 "--warmup", str(args.warmup),
                 "--cadence-ms", str(args.cadence_ms),
                 "--hover-stride", str(args.hover_stride),
             ]
-        drv_res = subprocess.run(drv_cmd, capture_output=True, text=True)
+        drv_res = run_driver(*drv_cmd)
         try:
             driver_data = json.loads(drv_res.stdout.strip().splitlines()[-1])
         except Exception:

@@ -13,6 +13,8 @@ let syntheticMagicTag: Int64 = 0x5350495449 // "SPITI"
 
 struct PreflightResult: Encodable {
     let ax_trusted: Bool
+    let can_post_events: Bool
+    let can_monitor_input: Bool
     let screen_locked: Bool
     let display_asleep: Bool
     let load_avg_1m: Double
@@ -41,15 +43,19 @@ func currentHIDIdleSeconds() -> Double {
 
 func runPreflight() -> Int32 {
     let axTrusted = AXIsProcessTrusted()
+    let canPostEvents = CGPreflightPostEventAccess()
+    let canMonitorInput = CGPreflightListenEventAccess()
     let session = CGSessionCopyCurrentDictionary() as? [String: Any]
     let screenLocked = (session?["CGSSessionScreenIsLocked"] as? Int ?? 0) == 1
     let displayAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
     let load1m = currentLoadAvg1m()
     let idleS = currentHIDIdleSeconds()
-    let ready = axTrusted && !screenLocked && !displayAsleep
+    let ready = axTrusted && canPostEvents && canMonitorInput && !screenLocked && !displayAsleep
 
     let result = PreflightResult(
         ax_trusted: axTrusted,
+        can_post_events: canPostEvents,
+        can_monitor_input: canMonitorInput,
         screen_locked: screenLocked,
         display_asleep: displayAsleep,
         load_avg_1m: (load1m * 100).rounded() / 100,
@@ -102,9 +108,13 @@ func postKey(source: CGEventSource?, pid: pid_t, keycode: CGKeyCode, flags: CGEv
     return true
 }
 
+func isSpitiTarget(pid: pid_t) -> Bool {
+    NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "app.pfer.spiti"
+}
+
 func openLauncher(pid: pid_t) -> Int32 {
     guard AXIsProcessTrusted() else { return 2 }
-    guard NSRunningApplication(processIdentifier: pid) != nil else { return 3 }
+    guard isSpitiTarget(pid: pid) else { return 3 }
     setFrontmost(pid: pid)
     let deadline = Date().addingTimeInterval(3.0)
     while Date() < deadline {
@@ -124,8 +134,8 @@ func runOmnibarDrive(pid: pid_t, cadenceMs: Double, eventsOutPath: String?) -> I
         if let data = try? JSONEncoder().encode(res), let str = String(data: data, encoding: .utf8) { print(str) }
         return 2
     }
-    guard NSRunningApplication(processIdentifier: pid) != nil else {
-        let res = DriveResult(chars_sent: 0, hover_events_sent: 0, cadence_ms: cadenceMs, duration_s: 0, aborted_reason: "pid_not_found")
+    guard isSpitiTarget(pid: pid) else {
+        let res = DriveResult(chars_sent: 0, hover_events_sent: 0, cadence_ms: cadenceMs, duration_s: 0, aborted_reason: "spiti_target_not_found")
         if let data = try? JSONEncoder().encode(res), let str = String(data: data, encoding: .utf8) { print(str) }
         return 3
     }
@@ -485,8 +495,8 @@ func runDrive(pid: pid_t, chars: Int, cadenceMs: Double, hoverStride: Int, warmu
         if let data = try? JSONEncoder().encode(res), let str = String(data: data, encoding: .utf8) { print(str) }
         return 2
     }
-    guard NSRunningApplication(processIdentifier: pid) != nil else {
-        let res = DriveResult(chars_sent: 0, hover_events_sent: 0, cadence_ms: cadenceMs, duration_s: 0, aborted_reason: "pid_not_found")
+    guard isSpitiTarget(pid: pid) else {
+        let res = DriveResult(chars_sent: 0, hover_events_sent: 0, cadence_ms: cadenceMs, duration_s: 0, aborted_reason: "spiti_target_not_found")
         if let data = try? JSONEncoder().encode(res), let str = String(data: data, encoding: .utf8) { print(str) }
         return 3
     }
@@ -590,6 +600,7 @@ func main() -> Int32 {
         return 0
     }
     if let idx = args.firstIndex(of: "--activate"), idx + 1 < args.count, let pid = pid_t(args[idx + 1]) {
+        guard isSpitiTarget(pid: pid) else { return 3 }
         setFrontmost(pid: pid)
         return 0
     }
@@ -636,4 +647,13 @@ func main() -> Int32 {
     return runDrive(pid: pid, chars: chars, cadenceMs: cadenceMs, hoverStride: hoverStride, warmupChars: warmupChars)
 }
 
-exit(main())
+let status = main()
+if let statusPath = ProcessInfo.processInfo.environment["SPITI_TYPING_DRIVER_STATUS"] {
+    do {
+        try String(status).write(toFile: statusPath, atomically: true, encoding: .utf8)
+    } catch {
+        fputs("Could not write driver exit status: \(error)\n", stderr)
+        exit(1)
+    }
+}
+exit(status)
