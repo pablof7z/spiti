@@ -32,8 +32,9 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    cli_path::{display_path_without_catalog, resolve_existing_with_hint},
-    config::{HookAction, HookConfig, HookEvent, slugify_group_name},
+    cli_path::{display_path_without_catalog, missing_note_error, resolve_existing_with_hint},
+    config::{HookAction, HookConfig, HookEvent, slugify_group_name, validate_hooks},
+    daemon::GroupManager,
     hook_store::ActiveHookSnapshot,
     search_engine::{
         SearchEngineNote, SearchEngineRequest, SearchRoster, engine_presence,
@@ -940,6 +941,133 @@ impl HookPayload {
                 None
             },
         }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HookTestMatchOutcome {
+    pub matched: bool,
+    pub reason: String,
+    pub payload: HookPayload,
+}
+
+/// Evaluates an unsaved draft hook against a live note in `manager` without
+/// launching any hook command or plugin action.
+pub async fn test_hook_match(
+    manager: &GroupManager,
+    hook: HookConfig,
+    group: Option<&str>,
+    path: &str,
+    event: HookEvent,
+    origin: Option<&str>,
+) -> Result<HookTestMatchOutcome> {
+    validate_hooks(std::slice::from_ref(&hook))?;
+    let entry = manager.resolve(group).await?;
+    let group_id = entry.group_id;
+    let group_name = entry.name.read().await.clone();
+    let markdown_dir = entry.markdown_dir.clone();
+    let workspace = entry.workspace.clone();
+    let peer = entry.peer.clone();
+    let local_endpoint: EndpointId = peer.endpoint_id().parse()?;
+
+    let hook_for_build = hook.clone();
+    let path_for_build = path.to_owned();
+    let origin_for_build = origin.map(str::to_owned);
+    let (ctx, scope, archived) = tokio::task::spawn_blocking(move || {
+        workspace.with_checkpoint(|store, _| {
+            let catalog = HookSearchCatalog::load(store)?;
+            let (logical, existing, hint) = catalog.resolve_note_with_hint(&path_for_build)?;
+            let Some(claim) = existing else {
+                bail!("{}", missing_note_error(&logical, hint.as_ref()));
+            };
+            let storage_path = claim.path.as_str().to_owned();
+            let mut ctx = build_note_context_from_store(
+                &peer,
+                store,
+                &catalog,
+                group_id,
+                group_name,
+                &markdown_dir,
+                local_endpoint,
+                claim.document,
+                storage_path.clone(),
+                event,
+                false,
+            )?;
+            if let Some(raw_origin) = origin_for_build.as_deref() {
+                match raw_origin.trim().to_ascii_lowercase().as_str() {
+                    "human_ui" | "human" => {
+                        ctx.edit_origin = EditOrigin::HumanUi;
+                        ctx.is_local_device = true;
+                        ctx.agent_session_id = None;
+                    }
+                    "remote" => {
+                        ctx.edit_origin = EditOrigin::Remote;
+                        ctx.is_local_device = false;
+                        ctx.agent_session_id = None;
+                    }
+                    "cli_agent" | "agent" => {
+                        ctx.edit_origin = EditOrigin::CliAgent;
+                        ctx.is_local_device = true;
+                        ctx.agent_session_id = Some("test-agent".to_owned());
+                    }
+                    "hook_loopback" | "loopback" => {
+                        ctx.edit_origin = EditOrigin::HookLoopback;
+                        ctx.is_local_device = true;
+                        ctx.agent_session_id = Some(HOOK_LOOPBACK_SESSION_ID.to_owned());
+                    }
+                    _ => {}
+                }
+            }
+            let scope = catalog.scope(
+                store,
+                hook_for_build.view_path.as_deref(),
+                &storage_path,
+                None,
+            )?;
+            let archived = scope.is_archived();
+            let query = if !archived && hook_for_build.has_search_query() {
+                Some((scope, ctx.search_roster.clone()))
+            } else {
+                None
+            };
+            Ok((ctx, query, archived))
+        })
+    })
+    .await
+    .context("hook test-match worker task failed")??;
+
+    let payload = HookPayload::from_context(&hook, &ctx);
+    let fast = evaluate_hook(&hook, &ctx);
+    if archived || !fast.matched {
+        return Ok(HookTestMatchOutcome {
+            matched: false,
+            reason: if archived {
+                "note is archived".to_owned()
+            } else {
+                fast.reason.unwrap_or_else(|| "did not match".to_owned())
+            },
+            payload,
+        });
+    }
+
+    if let Some((scope, roster)) = scope {
+        let matched = evaluate_search_query(&hook, &ctx, &roster, scope).await?;
+        Ok(HookTestMatchOutcome {
+            matched,
+            reason: if matched {
+                "matched fast filters and View/where query".to_owned()
+            } else {
+                "note did not match hook where/view_path query".to_owned()
+            },
+            payload,
+        })
+    } else {
+        Ok(HookTestMatchOutcome {
+            matched: true,
+            reason: "matched hook filters".to_owned(),
+            payload,
+        })
     }
 }
 

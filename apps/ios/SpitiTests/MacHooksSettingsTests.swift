@@ -4,34 +4,76 @@ import UIKit
 import XCTest
 @testable import Spiti
 
-private final class StubHooksTransport: MacHooksHostTransport, @unchecked Sendable {
-    var handler: (([String: Any]) throws -> Data)
-    private(set) var recordedRequests: [[String: Any]] = []
+private final class StubHooksService: MacHooksService, @unchecked Sendable {
+    var statusHandler: (() throws -> HooksStatusModel)?
+    var reloadHandler: (() throws -> HookApplyOutcomeModel)?
+    var setEnabledHandler: ((String, String?, Bool) throws -> HookApplyOutcomeModel)?
+    var saveHookHandler: ((String, String?, HookConfigModel) throws -> HookApplyOutcomeModel)?
+    var testMatchHandler: ((HookConfigModel, String?, String, HookEventKind, HookTestOrigin) throws -> HookTestMatchOutcome)?
 
-    init(handler: @escaping ([String: Any]) throws -> Data) {
-        self.handler = handler
+    private(set) var savedDrafts: [HookConfigModel] = []
+
+    func status() async throws -> HooksStatusModel {
+        guard let handler = statusHandler else {
+            throw MacHooksClientError.hostUnavailable("No stub status handler")
+        }
+        return try handler()
     }
 
-    func sendRequest(_ requestJSON: Data) async throws -> Data {
-        let obj = (try JSONSerialization.jsonObject(with: requestJSON) as? [String: Any]) ?? [:]
-        recordedRequests.append(obj)
-        return try handler(obj)
+    func reloadFromDisk() async throws -> HookApplyOutcomeModel {
+        guard let handler = reloadHandler else {
+            throw MacHooksClientError.hostUnavailable("No stub reload handler")
+        }
+        return try handler()
+    }
+
+    func setEnabled(
+        expectedRevision: String,
+        hookID: String?,
+        enabled: Bool
+    ) async throws -> HookApplyOutcomeModel {
+        guard let handler = setEnabledHandler else {
+            throw MacHooksClientError.hostUnavailable("No stub setEnabled handler")
+        }
+        return try handler(expectedRevision, hookID, enabled)
+    }
+
+    func saveHook(
+        expectedRevision: String,
+        originalID: String?,
+        draft: HookConfigModel
+    ) async throws -> HookApplyOutcomeModel {
+        savedDrafts.append(draft)
+        guard let handler = saveHookHandler else {
+            throw MacHooksClientError.hostUnavailable("No stub saveHook handler")
+        }
+        return try handler(expectedRevision, originalID, draft)
+    }
+
+    func testMatch(
+        draft: HookConfigModel,
+        group: String?,
+        path: String,
+        event: HookEventKind,
+        origin: HookTestOrigin
+    ) async throws -> HookTestMatchOutcome {
+        guard let handler = testMatchHandler else {
+            throw MacHooksClientError.hostUnavailable("No stub testMatch handler")
+        }
+        return try handler(draft, group, path, event, origin)
     }
 }
 
 @MainActor
 final class MacHooksSettingsTests: XCTestCase {
-    private func sampleStatusJSON(
+    private func sampleStatus(
         revision: String = "rev-11112222",
         savedRevision: String? = nil,
         hooksEnabled: Bool = true,
         ruleEnabled: Bool = true,
         diskChanged: Bool = false
-    ) -> [String: Any] {
-        [
-            "ok": true,
-            "host_kind": "embedded_mac_app",
-            "socket_path": "/tmp/spiti.sock",
+    ) throws -> HooksStatusModel {
+        let json: [String: Any] = [
             "config_path": "/tmp/config.json",
             "companion_hooks_path": "/tmp/hooks.json",
             "hooks_log_path": "/tmp/hooks.log.jsonl",
@@ -63,21 +105,24 @@ final class MacHooksSettingsTests: XCTestCase {
             ],
             "recent_logs": [],
         ]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        return try JSONDecoder().decode(HooksStatusModel.self, from: data)
     }
 
-    func testRefreshAndReconnectAfterHostUnavailable() async throws {
+    func testRefreshRecoversAfterHostUnavailable() async throws {
         var available = false
-        let transport = StubHooksTransport { _ in
+        let service = StubHooksService()
+        service.statusHandler = {
             if !available {
-                throw MacHooksClientError.hostUnavailable("Hook host is unavailable.")
+                throw MacHooksClientError.hostUnavailable("Spiti+ local host is not running.")
             }
-            return try JSONSerialization.data(withJSONObject: self.sampleStatusJSON(revision: "rev-live99"))
+            return try self.sampleStatus(revision: "rev-live99")
         }
-        let vm = MacHooksSettingsViewModel(transport: transport)
+        let vm = MacHooksSettingsViewModel(service: service)
 
         await vm.refresh()
         XCTAssertNil(vm.status)
-        XCTAssertEqual(vm.errorMessage, "Hook host is unavailable.")
+        XCTAssertEqual(vm.errorMessage, "Spiti+ local host is not running.")
 
         available = true
         await vm.refresh()
@@ -87,23 +132,19 @@ final class MacHooksSettingsTests: XCTestCase {
     }
 
     func testConflictAndValidationRejectionPreserveDraftAndSurfaceError() async throws {
-        let transport = StubHooksTransport { req in
-            let op = req["op"] as? String
-            if op == "hooks_status" {
-                return try JSONSerialization.data(withJSONObject: self.sampleStatusJSON(revision: "rev-1"))
-            }
-            let outcome: [String: Any] = [
-                "ok": true,
-                "saved": false,
-                "activated": false,
-                "conflict": true,
-                "error": "hooks configuration changed externally",
-                "status": self.sampleStatusJSON(revision: "rev-1", savedRevision: "rev-2", diskChanged: true),
-            ]
-            return try JSONSerialization.data(withJSONObject: outcome)
+        let service = StubHooksService()
+        service.statusHandler = { try self.sampleStatus(revision: "rev-1") }
+        service.saveHookHandler = { _, _, _ in
+            HookApplyOutcomeModel(
+                saved: false,
+                activated: false,
+                conflict: true,
+                error: "hooks configuration changed externally",
+                status: try self.sampleStatus(revision: "rev-1", savedRevision: "rev-2", diskChanged: true)
+            )
         }
 
-        let vm = MacHooksSettingsViewModel(transport: transport)
+        let vm = MacHooksSettingsViewModel(service: service)
         await vm.refresh()
 
         var draft = try XCTUnwrap(vm.status?.hooks.first?.config)
@@ -113,30 +154,29 @@ final class MacHooksSettingsTests: XCTestCase {
         XCTAssertTrue(vm.conflictDetected)
         XCTAssertEqual(vm.errorMessage, "hooks configuration changed externally")
 
-        // Verify the request preserved the argument with spaces as a single array element.
-        let saveReq = try XCTUnwrap(transport.recordedRequests.last)
-        let sentHook = try XCTUnwrap(saveReq["hook"] as? [String: Any])
-        XCTAssertEqual(sentHook["command"] as? [String], ["/bin/echo", "stays one single arg"])
+        // Verify the draft preserved the argument with spaces as a single array element.
+        let sentDraft = try XCTUnwrap(service.savedDrafts.last)
+        XCTAssertEqual(sentDraft.command, ["/bin/echo", "stays one single arg"])
     }
 
     func testPerRuleResumeUnderGlobalPauseShowsEffectivelyPaused() async throws {
-        let transport = StubHooksTransport { req in
-            let op = req["op"] as? String
-            if op == "hooks_status" {
-                return try JSONSerialization.data(
-                    withJSONObject: self.sampleStatusJSON(revision: "rev-1", hooksEnabled: false, ruleEnabled: false)
-                )
-            }
-            let outcome: [String: Any] = [
-                "ok": true,
-                "saved": true,
-                "activated": true,
-                "conflict": false,
-                "status": self.sampleStatusJSON(revision: "rev-2", hooksEnabled: false, ruleEnabled: true),
-            ]
-            return try JSONSerialization.data(withJSONObject: outcome)
+        let service = StubHooksService()
+        service.statusHandler = {
+            try self.sampleStatus(revision: "rev-1", hooksEnabled: false, ruleEnabled: false)
         }
-        let vm = MacHooksSettingsViewModel(transport: transport)
+        service.setEnabledHandler = { expectedRev, hookID, enabled in
+            XCTAssertEqual(expectedRev, "rev-1")
+            XCTAssertEqual(hookID, "demo-hook")
+            XCTAssertEqual(enabled, true)
+            return HookApplyOutcomeModel(
+                saved: true,
+                activated: true,
+                conflict: false,
+                error: nil,
+                status: try self.sampleStatus(revision: "rev-2", hooksEnabled: false, ruleEnabled: true)
+            )
+        }
+        let vm = MacHooksSettingsViewModel(service: service)
         await vm.refresh()
         await vm.setRuleEnabled(hookID: "demo-hook", enabled: true)
 
@@ -146,19 +186,20 @@ final class MacHooksSettingsTests: XCTestCase {
         XCTAssertTrue(vm.statusBanner?.contains("paused globally") == true)
     }
 
-    func testMatchSendsUnsavedDraftWithChosenEventAndOrigin() async throws {
-        let transport = StubHooksTransport { req in
-            XCTAssertEqual(req["op"] as? String, "hook_test_match")
-            XCTAssertEqual(req["path"] as? String, "/notes/sample")
-            XCTAssertEqual(req["event"] as? String, "note.created")
-            XCTAssertEqual(req["origin"] as? String, "hook_loopback")
-            return try JSONSerialization.data(withJSONObject: [
-                "ok": true,
-                "matched": false,
-                "reason": "hook loopback edit ignored",
-            ])
+    func testMatchEvaluatesUnsavedDraftWithChosenEventAndOrigin() async throws {
+        let service = StubHooksService()
+        service.testMatchHandler = { draft, group, path, event, origin in
+            XCTAssertEqual(draft.id, "unsaved-draft")
+            XCTAssertEqual(group, "personal")
+            XCTAssertEqual(path, "/notes/sample")
+            XCTAssertEqual(event, .noteCreated)
+            XCTAssertEqual(origin, .hookLoopback)
+            return HookTestMatchOutcome(
+                matched: false,
+                reason: "hook loopback edit ignored"
+            )
         }
-        let vm = MacHooksSettingsViewModel(transport: transport)
+        let vm = MacHooksSettingsViewModel(service: service)
         let draft = HookConfigModel(id: "unsaved-draft", command: ["/bin/true"])
         await vm.testMatch(
             draft: draft,
@@ -197,11 +238,9 @@ final class MacHooksSettingsTests: XCTestCase {
         XCTAssertEqual(decoded.pluginAction?.arguments["action"], "expand")
         XCTAssertEqual(decoded.pluginAction?.arguments["agent"], "pi-dev")
 
-        let vm = MacHooksSettingsViewModel(
-            transport: StubHooksTransport { _ in
-                try JSONSerialization.data(withJSONObject: self.sampleStatusJSON())
-            }
-        )
+        let service = StubHooksService()
+        service.statusHandler = { try self.sampleStatus() }
+        let vm = MacHooksSettingsViewModel(service: service)
         let item = ManagedHookRecord(
             config: pluginHook,
             source: .hooksJson,
@@ -231,6 +270,73 @@ final class MacHooksSettingsTests: XCTestCase {
         XCTAssertTrue(contains(host.view) { $0 is UISegmentedControl }, "Hook editor must mount native UISegmentedControl for Run mode")
         XCTAssertTrue(contains(host.view) { $0 is UITextField }, "Hook editor must mount native UITextField for plugin action arguments")
         window.isHidden = true
+    }
+
+    func testInProcessBridgeRoundTripAndStoppedHostErrorMapping() async throws {
+        // Keep socket path well below macOS's 104-byte sun_path limit.
+        let dir = URL(
+            fileURLWithPath: "/tmp/sh-\(UUID().uuidString.prefix(8))",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let socketPath = dir.appendingPathComponent("spiti.sock").path
+        let configPath = dir.appendingPathComponent("config.json").path
+        let hooksPath = dir.appendingPathComponent("hooks.json")
+
+        let initialHooks: [[String: Any]] = [[
+            "id": "bridge-hook",
+            "enabled": true,
+            "group": "personal",
+            "events": ["note.saved"],
+            "paths": ["notes/**"],
+            "ignore_local": true,
+            "ignore_agent_edits": true,
+            "debounce_secs": 5,
+            "timeout_secs": 30,
+            "command": ["/bin/echo", "hello world"],
+        ]]
+        try JSONSerialization.data(withJSONObject: initialHooks).write(to: hooksPath)
+
+        let bridge = MacControlHostBridge()
+        let service = InProcessMacHooksService(bridge: bridge)
+
+        // Stopped bridge reports hostUnavailable via UniFFI MacHooksError.HostNotRunning.
+        do {
+            _ = try await service.reloadFromDisk()
+            XCTFail("Expected hostUnavailable when bridge is stopped")
+        } catch let err as MacHooksClientError {
+            guard case .hostUnavailable = err else {
+                return XCTFail("Expected hostUnavailable, got \(err)")
+            }
+        }
+
+        XCTAssertTrue(bridge.start(socketPath: socketPath, configPath: configPath))
+        defer { bridge.stop() }
+
+        let status = try await service.status()
+        XCTAssertEqual(status.hooks.map(\.id), ["bridge-hook"])
+        XCTAssertEqual(status.hooks.first?.config.command, ["/bin/echo", "hello world"])
+
+        let toggled = try await service.setEnabled(
+            expectedRevision: status.activeRevision,
+            hookID: "bridge-hook",
+            enabled: false
+        )
+        XCTAssertTrue(toggled.activated)
+        XCTAssertEqual(toggled.status.hooks.first?.effectiveEnabled, false)
+
+        var draft = try XCTUnwrap(toggled.status.hooks.first?.config)
+        draft.debounceSecs = 17
+        let saved = try await service.saveHook(
+            expectedRevision: toggled.status.activeRevision,
+            originalID: "bridge-hook",
+            draft: draft
+        )
+        XCTAssertTrue(saved.saved)
+        XCTAssertTrue(saved.activated)
+        XCTAssertEqual(saved.status.hooks.first?.config.debounceSecs, 17)
     }
 }
 #endif

@@ -41,18 +41,8 @@ struct MacHooksSettingsView: View {
 
     @ViewBuilder
     private var hostSection: some View {
-        Section("Execution Host") {
+        Section("Status") {
             if let status = viewModel.status {
-                LabeledContent("Host", value: status.hostDisplayName)
-                if let socket = status.socketPath {
-                    LabeledContent("Socket") {
-                        Text(socket)
-                            .font(.footnote.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                }
                 LabeledContent("Active Revision") {
                     Text(status.shortActiveRevision)
                         .font(.footnote.monospaced())
@@ -99,22 +89,22 @@ struct MacHooksSettingsView: View {
             } else if viewModel.isLoading {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("Connecting to hook host…")
+                    Text("Loading hooks…")
                         .foregroundStyle(.secondary)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Hook Host Unavailable", systemImage: "exclamationmark.triangle.fill")
+                    Label("Hooks Unavailable", systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                         .font(.subheadline.weight(.semibold))
-                    Text(viewModel.errorMessage ?? "Spiti+ could not reach the local hook host.")
+                    Text(viewModel.errorMessage ?? "Spiti+ could not load the local hooks store.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Button("Retry Connection") {
+                    Button("Retry") {
                         Task { await viewModel.refresh() }
                     }
                     .buttonStyle(.bordered)
-                    .accessibilityIdentifier("hooks-retry-connection-button")
+                    .accessibilityIdentifier("hooks-retry-button")
                 }
                 .padding(.vertical, 4)
             }
@@ -137,7 +127,7 @@ struct MacHooksSettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.red)
                     if viewModel.conflictDetected {
-                        Button("Reload Host State") {
+                        Button("Reload from Disk") {
                             Task { await viewModel.reloadFromDisk() }
                         }
                         .buttonStyle(.bordered)
@@ -585,7 +575,7 @@ struct MacHookRuleEditorView: View {
                             .foregroundStyle(.red)
                             .accessibilityIdentifier("hook-editor-error-label")
                         if viewModel.conflictDetected {
-                            Button("Reload Host State") {
+                            Button("Reload from Disk") {
                                 Task { await viewModel.reloadFromDisk() }
                             }
                             .buttonStyle(.bordered)

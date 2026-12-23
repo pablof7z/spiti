@@ -63,8 +63,6 @@ pub struct ManagedHookView {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HooksStatusReport {
-    pub host_kind: String,
-    pub socket_path: Option<String>,
     pub config_path: String,
     pub companion_hooks_path: String,
     pub hooks_log_path: String,
@@ -94,8 +92,6 @@ pub struct HookConfigStore {
     config_path: PathBuf,
     companion_hooks_path: PathBuf,
     hooks_log_path: PathBuf,
-    host_kind: String,
-    socket_path: Option<PathBuf>,
     error_store: Arc<HookErrorStore>,
     write_lock: tokio::sync::Mutex<()>,
     saved_revision: Mutex<String>,
@@ -110,8 +106,6 @@ impl HookConfigStore {
         config_path: PathBuf,
         hooks_log_path: PathBuf,
         error_store: Arc<HookErrorStore>,
-        host_kind: impl Into<String>,
-        socket_path: Option<PathBuf>,
         hooks_enabled: bool,
         hooks: Vec<HookConfig>,
     ) -> Self {
@@ -137,8 +131,6 @@ impl HookConfigStore {
             config_path,
             companion_hooks_path,
             hooks_log_path,
-            host_kind: host_kind.into(),
-            socket_path,
             error_store,
             write_lock: tokio::sync::Mutex::new(()),
             saved_revision: Mutex::new(disk_rev),
@@ -217,11 +209,6 @@ impl HookConfigStore {
             .collect();
 
         HooksStatusReport {
-            host_kind: self.host_kind.clone(),
-            socket_path: self
-                .socket_path
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned()),
             config_path: self.config_path.to_string_lossy().into_owned(),
             companion_hooks_path: self.companion_hooks_path.to_string_lossy().into_owned(),
             hooks_log_path: self.hooks_log_path.to_string_lossy().into_owned(),
@@ -752,8 +739,6 @@ mod tests {
             config_path.clone(),
             log_path.clone(),
             Arc::new(HookErrorStore::new(dir.path().join("hook-errors.json"))),
-            "embedded_mac_app",
-            None,
             loaded.hooks_enabled,
             loaded.hooks,
         );
@@ -810,8 +795,6 @@ mod tests {
             config_path.clone(),
             dir.path().join("hooks.log.jsonl"),
             Arc::new(HookErrorStore::new(dir.path().join("hook-errors.json"))),
-            "embedded_mac_app",
-            None,
             loaded.hooks_enabled,
             loaded.hooks,
         );
@@ -851,8 +834,6 @@ mod tests {
             config_path.clone(),
             dir.path().join("hooks.log.jsonl"),
             Arc::new(HookErrorStore::new(dir.path().join("hook-errors.json"))),
-            "embedded_mac_app",
-            None,
             loaded.hooks_enabled,
             loaded.hooks,
         );
@@ -887,8 +868,6 @@ mod tests {
             config_path.clone(),
             dir.path().join("hooks.log.jsonl"),
             Arc::new(HookErrorStore::new(dir.path().join("hook-errors.json"))),
-            "embedded_mac_app",
-            None,
             loaded.hooks_enabled,
             loaded.hooks,
         );

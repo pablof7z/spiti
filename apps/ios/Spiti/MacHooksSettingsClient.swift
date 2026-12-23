@@ -1,6 +1,6 @@
 #if targetEnvironment(macCatalyst)
-import Darwin
 import Foundation
+import SpitiHost
 import SwiftUI
 
 enum HookEventKind: String, CaseIterable, Codable, Identifiable, Hashable {
@@ -293,8 +293,6 @@ struct ManagedHookRecord: Decodable, Equatable, Identifiable {
 }
 
 struct HooksStatusModel: Decodable, Equatable {
-    let hostKind: String
-    let socketPath: String?
     let configPath: String
     let companionHooksPath: String
     let hooksLogPath: String
@@ -307,8 +305,6 @@ struct HooksStatusModel: Decodable, Equatable {
     let recentLogs: [HookLogRecord]
 
     enum CodingKeys: String, CodingKey {
-        case hostKind = "host_kind"
-        case socketPath = "socket_path"
         case configPath = "config_path"
         case companionHooksPath = "companion_hooks_path"
         case hooksLogPath = "hooks_log_path"
@@ -319,14 +315,6 @@ struct HooksStatusModel: Decodable, Equatable {
         case hooksEnabled = "hooks_enabled"
         case hooks
         case recentLogs = "recent_logs"
-    }
-
-    var hostDisplayName: String {
-        switch hostKind {
-        case "embedded_mac_app": return "Spiti+ Mac App (Embedded Host)"
-        case "standalone_daemon": return "Spiti Daemon"
-        default: return hostKind
-        }
     }
 
     var shortActiveRevision: String { String(activeRevision.prefix(8)) }
@@ -348,120 +336,148 @@ struct HookTestMatchOutcome: Codable, Equatable {
 
 enum MacHooksClientError: LocalizedError, Equatable {
     case hostUnavailable(String)
-    case unauthorized(String)
     case invalidDraft(String)
     case hostRejected(String)
 
     var errorDescription: String? {
         switch self {
         case .hostUnavailable(let msg): return msg
-        case .unauthorized(let msg): return msg
         case .invalidDraft(let msg): return msg
         case .hostRejected(let msg): return msg
         }
     }
 }
 
-protocol MacHooksHostTransport: Sendable {
-    func sendRequest(_ requestJSON: Data) async throws -> Data
+protocol MacHooksService: Sendable {
+    func status() async throws -> HooksStatusModel
+    func reloadFromDisk() async throws -> HookApplyOutcomeModel
+    func setEnabled(
+        expectedRevision: String,
+        hookID: String?,
+        enabled: Bool
+    ) async throws -> HookApplyOutcomeModel
+    func saveHook(
+        expectedRevision: String,
+        originalID: String?,
+        draft: HookConfigModel
+    ) async throws -> HookApplyOutcomeModel
+    func testMatch(
+        draft: HookConfigModel,
+        group: String?,
+        path: String,
+        event: HookEventKind,
+        origin: HookTestOrigin
+    ) async throws -> HookTestMatchOutcome
 }
 
-struct UnixSocketMacHooksTransport: MacHooksHostTransport {
-    let socketPath: String
+struct InProcessMacHooksService: MacHooksService {
+    private let bridge: MacControlHostBridge
 
-    init(socketPath: String = MacControlHostBridge.defaultSocketPath) {
-        self.socketPath = socketPath
+    init(bridge: MacControlHostBridge = .shared) {
+        self.bridge = bridge
     }
 
-    func sendRequest(_ requestJSON: Data) async throws -> Data {
-        let path = socketPath
-        return try await withCheckedThrowingContinuation { continuation in
+    func status() async throws -> HooksStatusModel {
+        do {
+            return try await runInProcess {
+                try bridge.hooksStatusJSON()
+            }
+        } catch MacHooksClientError.hostUnavailable {
+            if bridge.start() {
+                return try await runInProcess {
+                    try bridge.hooksStatusJSON()
+                }
+            }
+            throw MacHooksClientError.hostUnavailable("Spiti+ local host is not running.")
+        }
+    }
+
+    func reloadFromDisk() async throws -> HookApplyOutcomeModel {
+        try await runInProcess {
+            try bridge.hooksReloadJSON()
+        }
+    }
+
+    func setEnabled(
+        expectedRevision: String,
+        hookID: String?,
+        enabled: Bool
+    ) async throws -> HookApplyOutcomeModel {
+        try await runInProcess {
+            try bridge.hookSetEnabledJSON(
+                expectedRevision: expectedRevision,
+                hookID: hookID,
+                enabled: enabled
+            )
+        }
+    }
+
+    func saveHook(
+        expectedRevision: String,
+        originalID: String?,
+        draft: HookConfigModel
+    ) async throws -> HookApplyOutcomeModel {
+        let hookJSON = try Self.encodeDraftJSON(draft)
+        return try await runInProcess {
+            try bridge.hookSaveJSON(
+                expectedRevision: expectedRevision,
+                originalID: originalID,
+                hookJSON: hookJSON
+            )
+        }
+    }
+
+    func testMatch(
+        draft: HookConfigModel,
+        group: String?,
+        path: String,
+        event: HookEventKind,
+        origin: HookTestOrigin
+    ) async throws -> HookTestMatchOutcome {
+        let hookJSON = try Self.encodeDraftJSON(draft)
+        let trimmedGroup = group?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedGroup = (trimmedGroup?.isEmpty == false) ? trimmedGroup : nil
+        return try await runInProcess {
+            try bridge.hookTestMatchJSON(
+                hookJSON: hookJSON,
+                group: normalizedGroup,
+                path: path,
+                event: event.rawValue,
+                origin: origin.rawValue
+            )
+        }
+    }
+
+    private static func encodeDraftJSON(_ draft: HookConfigModel) throws -> String {
+        let data = try JSONEncoder().encode(draft)
+        guard let str = String(data: data, encoding: .utf8) else {
+            throw MacHooksClientError.invalidDraft("Could not encode hook draft.")
+        }
+        return str
+    }
+
+    private func runInProcess<T: Decodable & Sendable>(
+        _ work: @escaping @Sendable () throws -> String
+    ) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    let response = try Self.sendSync(socketPath: path, payload: requestJSON)
-                    continuation.resume(returning: response)
+                    let json = try work()
+                    let decoded = try JSONDecoder().decode(T.self, from: Data(json.utf8))
+                    continuation.resume(returning: decoded)
+                } catch let err as MacHooksError {
+                    switch err {
+                    case .HostNotRunning(let detail):
+                        continuation.resume(throwing: MacHooksClientError.hostUnavailable(detail))
+                    case .OperationFailed(let detail):
+                        continuation.resume(throwing: MacHooksClientError.hostRejected(detail))
+                    }
                 } catch {
                     continuation.resume(throwing: error)
                 }
             }
         }
     }
-
-    private static func sendSync(socketPath: String, payload: Data) throws -> Data {
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else {
-            throw MacHooksClientError.hostUnavailable("Could not create Unix socket (errno \(errno)).")
-        }
-        defer { close(fd) }
-
-        var timeout = timeval(tv_sec: 10, tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        let pathBytes = Array(socketPath.utf8)
-        let maxLen = MemoryLayout.size(ofValue: addr.sun_path) - 1
-        guard pathBytes.count <= maxLen else {
-            throw MacHooksClientError.hostUnavailable("Control socket path is too long.")
-        }
-        withUnsafeMutableBytes(of: &addr.sun_path) { rawBuf in
-            rawBuf.initializeMemory(as: UInt8.self, repeating: 0)
-            for (i, byte) in pathBytes.enumerated() {
-                rawBuf[i] = byte
-            }
-        }
-
-        let connectRes = withUnsafePointer(to: &addr) { ptr -> Int32 in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
-                connect(fd, saPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        guard connectRes == 0 else {
-            throw MacHooksClientError.hostUnavailable(
-                "Hook host is unavailable at \(socketPath). Confirm Spiti+ is running its local host."
-            )
-        }
-
-        var line = payload
-        line.append(0x0A)
-        try line.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            var written = 0
-            while written < raw.count {
-                let n = Darwin.write(fd, base.advanced(by: written), raw.count - written)
-                if n <= 0 {
-                    throw MacHooksClientError.hostUnavailable("Failed writing request to hook host.")
-                }
-                written += n
-            }
-        }
-        Darwin.shutdown(fd, SHUT_WR)
-
-        var response = Data()
-        var chunk = [UInt8](repeating: 0, count: 4096)
-        while true {
-            let n = Darwin.read(fd, &chunk, chunk.count)
-            if n > 0 {
-                response.append(contentsOf: chunk[0..<n])
-                if response.contains(0x0A) { break }
-            } else if n == 0 {
-                break
-            } else {
-                throw MacHooksClientError.hostUnavailable("Lost connection waiting for hook host reply.")
-            }
-        }
-        guard !response.isEmpty else {
-            throw MacHooksClientError.hostUnavailable("Hook host closed connection without replying.")
-        }
-        return response
-    }
-}
-
-private struct HostRPCEnvelope: Decodable {
-    let ok: Bool
-    let error: String?
-    let message: String?
 }
 
 @MainActor
@@ -475,18 +491,17 @@ final class MacHooksSettingsViewModel: ObservableObject {
     @Published private(set) var lastTestResult: HookTestMatchOutcome?
     @Published private(set) var isTestingMatch = false
 
-    private let transport: MacHooksHostTransport
+    private let service: MacHooksService
 
-    init(transport: MacHooksHostTransport = UnixSocketMacHooksTransport()) {
-        self.transport = transport
+    init(service: MacHooksService = InProcessMacHooksService()) {
+        self.service = service
     }
 
     func refresh() async {
         isLoading = true
         defer { isLoading = false }
         do {
-            let data = try await send(["op": "hooks_status"])
-            let decoded = try JSONDecoder().decode(HooksStatusModel.self, from: data)
+            let decoded = try await service.status()
             status = decoded
             errorMessage = nil
             conflictDetected = decoded.diskChanged
@@ -499,8 +514,7 @@ final class MacHooksSettingsViewModel: ObservableObject {
         isApplying = true
         defer { isApplying = false }
         do {
-            let data = try await send(["op": "hooks_reload"])
-            let outcome = try JSONDecoder().decode(HookApplyOutcomeModel.self, from: data)
+            let outcome = try await service.reloadFromDisk()
             status = outcome.status
             conflictDetected = outcome.conflict
             if let err = outcome.error {
@@ -528,17 +542,12 @@ final class MacHooksSettingsViewModel: ObservableObject {
     private func setEnabled(expectedRevision: String, hookID: String?, enabled: Bool) async {
         isApplying = true
         defer { isApplying = false }
-        var body: [String: Any] = [
-            "op": "hook_set_enabled",
-            "expected_revision": expectedRevision,
-            "enabled": enabled,
-        ]
-        if let hookID {
-            body["hook_id"] = hookID
-        }
         do {
-            let data = try await send(body)
-            let outcome = try JSONDecoder().decode(HookApplyOutcomeModel.self, from: data)
+            let outcome = try await service.setEnabled(
+                expectedRevision: expectedRevision,
+                hookID: hookID,
+                enabled: enabled
+            )
             status = outcome.status
             conflictDetected = outcome.conflict
             if let err = outcome.error {
@@ -562,27 +571,18 @@ final class MacHooksSettingsViewModel: ObservableObject {
     @discardableResult
     func saveHook(originalID: String?, draft: HookConfigModel) async -> Bool {
         guard let rev = status?.activeRevision else {
-            errorMessage = "Hook host is not loaded. Refresh before applying changes."
+            errorMessage = "Hooks store is not loaded. Refresh before applying changes."
             return false
         }
         isApplying = true
         defer { isApplying = false }
 
         do {
-            let hookData = try JSONEncoder().encode(draft)
-            guard let hookObj = try JSONSerialization.jsonObject(with: hookData) as? [String: Any] else {
-                throw MacHooksClientError.invalidDraft("Could not encode hook draft.")
-            }
-            var req: [String: Any] = [
-                "op": "hook_save",
-                "expected_revision": rev,
-                "hook": hookObj,
-            ]
-            if let originalID {
-                req["original_id"] = originalID
-            }
-            let data = try await send(req)
-            let outcome = try JSONDecoder().decode(HookApplyOutcomeModel.self, from: data)
+            let outcome = try await service.saveHook(
+                expectedRevision: rev,
+                originalID: originalID,
+                draft: draft
+            )
             status = outcome.status
             conflictDetected = outcome.conflict
             if let err = outcome.error {
@@ -611,41 +611,18 @@ final class MacHooksSettingsViewModel: ObservableObject {
         defer { isTestingMatch = false }
         lastTestResult = nil
         do {
-            let hookData = try JSONEncoder().encode(draft)
-            guard let hookObj = try JSONSerialization.jsonObject(with: hookData) as? [String: Any] else {
-                throw MacHooksClientError.invalidDraft("Could not encode hook draft.")
-            }
-            var req: [String: Any] = [
-                "op": "hook_test_match",
-                "hook": hookObj,
-                "path": path,
-                "event": event.rawValue,
-                "origin": origin.rawValue,
-            ]
-            if let group = group?.trimmingCharacters(in: .whitespacesAndNewlines), !group.isEmpty {
-                req["group"] = group
-            }
-            let data = try await send(req)
-            let outcome = try JSONDecoder().decode(HookTestMatchOutcome.self, from: data)
+            let outcome = try await service.testMatch(
+                draft: draft,
+                group: group,
+                path: path,
+                event: event,
+                origin: origin
+            )
             lastTestResult = outcome
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
         }
-    }
-
-    private func send(_ dict: [String: Any]) async throws -> Data {
-        let reqData = try JSONSerialization.data(withJSONObject: dict)
-        let raw = try await transport.sendRequest(reqData)
-        let envelope = try JSONDecoder().decode(HostRPCEnvelope.self, from: raw)
-        if !envelope.ok {
-            let message = envelope.message ?? envelope.error ?? "Hook host rejected request."
-            if envelope.error == "unauthorized" {
-                throw MacHooksClientError.unauthorized(message)
-            }
-            throw MacHooksClientError.hostRejected(message)
-        }
-        return raw
     }
 }
 #endif

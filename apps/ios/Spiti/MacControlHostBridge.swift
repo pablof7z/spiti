@@ -78,5 +78,53 @@ final class MacControlHostBridge: @unchecked Sendable {
         lock.unlock()
         server.stop()
     }
+
+    func hooksStatusJSON() throws -> String {
+        try server.hooksStatusJson()
+    }
+
+    func hooksReloadJSON() throws -> String {
+        try server.hooksReloadJson()
+    }
+
+    func hookSetEnabledJSON(
+        expectedRevision: String,
+        hookID: String?,
+        enabled: Bool
+    ) throws -> String {
+        try server.hookSetEnabledJson(
+            expectedRevision: expectedRevision,
+            hookId: hookID,
+            enabled: enabled
+        )
+    }
+
+    func hookSaveJSON(
+        expectedRevision: String,
+        originalID: String?,
+        hookJSON: String
+    ) throws -> String {
+        try server.hookSaveJson(
+            expectedRevision: expectedRevision,
+            originalId: originalID,
+            hookJson: hookJSON
+        )
+    }
+
+    func hookTestMatchJSON(
+        hookJSON: String,
+        group: String?,
+        path: String,
+        event: String,
+        origin: String?
+    ) throws -> String {
+        try server.hookTestMatchJson(
+            hookJson: hookJSON,
+            group: group,
+            path: path,
+            event: event,
+            origin: origin
+        )
+    }
 }
 #endif

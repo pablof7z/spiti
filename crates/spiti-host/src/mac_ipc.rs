@@ -215,11 +215,31 @@ struct ControlHostState {
         std::collections::BTreeMap<uuid::Uuid, (std::path::PathBuf, std::path::PathBuf)>,
 }
 
-/// Embedded `ControlRequest` Unix-domain socket host for Mac Catalyst (`Spiti+.app`).
+#[derive(Debug, uniffi::Error)]
+pub enum MacHooksError {
+    HostNotRunning { detail: String },
+    OperationFailed { detail: String },
+}
+
+impl std::fmt::Display for MacHooksError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::HostNotRunning { detail } | Self::OperationFailed { detail } => {
+                f.write_str(detail)
+            }
+        }
+    }
+}
+
+impl std::error::Error for MacHooksError {}
+
+/// Embedded `ControlRequest` Unix-domain socket host and in-process hook host for
+/// Mac Catalyst (`Spiti+.app`).
 ///
-/// Serves the full `spiti` CLI protocol (`ls`, `read`, `edit`, `apply`, `prop`, `move`,
-/// `watch`, `search`, `presence`, `hooks`, `list-groups`) in-process using the exact
-/// same live `LocalNotes` / `CheckpointStore` instances as the Mac UI.
+/// Serves the `spiti` CLI protocol (`ls`, `read`, `edit`, `apply`, `prop`, `move`,
+/// `watch`, `search`, `presence`, `list-groups`) in-process using the exact same
+/// live `LocalNotes` / `CheckpointStore` instances as the Mac UI, and exposes
+/// direct in-process UniFFI methods for managing hooks without socket IPC.
 #[derive(uniffi::Object)]
 pub struct MacControlHostServer {
     #[cfg(any(target_os = "macos", target_os = "linux", target_abi = "macabi"))]
@@ -323,8 +343,6 @@ impl MacControlHostServer {
                 cfg_path,
                 hooks_log_path,
                 error_store,
-                "embedded_mac_app",
-                Some(path.to_path_buf()),
                 hooks_enabled,
                 hooks,
             ));
@@ -492,10 +510,251 @@ impl MacControlHostServer {
             }
         }
     }
+
+    /// Returns the current in-process hook status report as JSON.
+    pub fn hooks_status_json(&self) -> Result<String, MacHooksError> {
+        #[cfg(any(target_os = "macos", target_os = "linux", target_abi = "macabi"))]
+        {
+            let manager = self.running_manager()?;
+            let store = manager
+                .hook_store()
+                .ok_or_else(|| MacHooksError::HostNotRunning {
+                    detail: "Hooks store is not configured on this host.".into(),
+                })?;
+            serde_json::to_string(&store.status()).map_err(|err| MacHooksError::OperationFailed {
+                detail: err.to_string(),
+            })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_abi = "macabi")))]
+        {
+            Err(MacHooksError::HostNotRunning {
+                detail: "Hooks are only supported on macOS.".into(),
+            })
+        }
+    }
+
+    /// Reloads hooks from disk and activates them in-process, returning `HookApplyOutcome` JSON.
+    pub fn hooks_reload_json(&self) -> Result<String, MacHooksError> {
+        #[cfg(any(target_os = "macos", target_os = "linux", target_abi = "macabi"))]
+        {
+            self.run_hook_async(|manager| async move {
+                let store =
+                    manager
+                        .hook_store()
+                        .cloned()
+                        .ok_or_else(|| MacHooksError::HostNotRunning {
+                            detail: "Hooks store is not configured on this host.".into(),
+                        })?;
+                let outcome = store.reload_from_disk().await.map_err(|err| {
+                    MacHooksError::OperationFailed {
+                        detail: format!("{err:#}"),
+                    }
+                })?;
+                serde_json::to_string(&outcome).map_err(|err| MacHooksError::OperationFailed {
+                    detail: err.to_string(),
+                })
+            })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_abi = "macabi")))]
+        {
+            Err(MacHooksError::HostNotRunning {
+                detail: "Hooks are only supported on macOS.".into(),
+            })
+        }
+    }
+
+    /// Toggles global hooks (`hook_id == None`) or a single hook rule (`hook_id == Some(id)`)
+    /// in-process with CAS, returning `HookApplyOutcome` JSON.
+    pub fn hook_set_enabled_json(
+        &self,
+        expected_revision: String,
+        hook_id: Option<String>,
+        enabled: bool,
+    ) -> Result<String, MacHooksError> {
+        #[cfg(any(target_os = "macos", target_os = "linux", target_abi = "macabi"))]
+        {
+            self.run_hook_async(move |manager| async move {
+                let store =
+                    manager
+                        .hook_store()
+                        .cloned()
+                        .ok_or_else(|| MacHooksError::HostNotRunning {
+                            detail: "Hooks store is not configured on this host.".into(),
+                        })?;
+                let outcome = store
+                    .set_enabled(&expected_revision, hook_id.as_deref(), enabled)
+                    .await
+                    .map_err(|err| MacHooksError::OperationFailed {
+                        detail: format!("{err:#}"),
+                    })?;
+                serde_json::to_string(&outcome).map_err(|err| MacHooksError::OperationFailed {
+                    detail: err.to_string(),
+                })
+            })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_abi = "macabi")))]
+        {
+            let _ = (expected_revision, hook_id, enabled);
+            Err(MacHooksError::HostNotRunning {
+                detail: "Hooks are only supported on macOS.".into(),
+            })
+        }
+    }
+
+    /// Saves and activates a hook rule in-process with CAS, returning `HookApplyOutcome` JSON.
+    pub fn hook_save_json(
+        &self,
+        expected_revision: String,
+        original_id: Option<String>,
+        hook_json: String,
+    ) -> Result<String, MacHooksError> {
+        #[cfg(any(target_os = "macos", target_os = "linux", target_abi = "macabi"))]
+        {
+            let hook: crate::config::HookConfig =
+                serde_json::from_str(&hook_json).map_err(|err| MacHooksError::OperationFailed {
+                    detail: format!("invalid hook draft: {err}"),
+                })?;
+            self.run_hook_async(move |manager| async move {
+                let store =
+                    manager
+                        .hook_store()
+                        .cloned()
+                        .ok_or_else(|| MacHooksError::HostNotRunning {
+                            detail: "Hooks store is not configured on this host.".into(),
+                        })?;
+                let outcome = store
+                    .save_hook(&expected_revision, original_id.as_deref(), hook)
+                    .await
+                    .map_err(|err| MacHooksError::OperationFailed {
+                        detail: format!("{err:#}"),
+                    })?;
+                serde_json::to_string(&outcome).map_err(|err| MacHooksError::OperationFailed {
+                    detail: err.to_string(),
+                })
+            })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_abi = "macabi")))]
+        {
+            let _ = (expected_revision, original_id, hook_json);
+            Err(MacHooksError::HostNotRunning {
+                detail: "Hooks are only supported on macOS.".into(),
+            })
+        }
+    }
+
+    /// Evaluates an unsaved draft hook against a live note in-process without running
+    /// any hook command or plugin action, returning `HookTestMatchOutcome` JSON.
+    pub fn hook_test_match_json(
+        &self,
+        hook_json: String,
+        group: Option<String>,
+        path: String,
+        event: String,
+        origin: Option<String>,
+    ) -> Result<String, MacHooksError> {
+        #[cfg(any(target_os = "macos", target_os = "linux", target_abi = "macabi"))]
+        {
+            let hook: crate::config::HookConfig =
+                serde_json::from_str(&hook_json).map_err(|err| MacHooksError::OperationFailed {
+                    detail: format!("invalid hook draft: {err}"),
+                })?;
+            let event: crate::config::HookEvent =
+                serde_json::from_value(serde_json::Value::String(event)).map_err(|err| {
+                    MacHooksError::OperationFailed {
+                        detail: format!("invalid hook event: {err}"),
+                    }
+                })?;
+            self.run_hook_async(move |manager| async move {
+                let outcome = crate::hooks::test_hook_match(
+                    &manager,
+                    hook,
+                    group.as_deref(),
+                    &path,
+                    event,
+                    origin.as_deref(),
+                )
+                .await
+                .map_err(|err| MacHooksError::OperationFailed {
+                    detail: format!("{err:#}"),
+                })?;
+                serde_json::to_string(&outcome).map_err(|err| MacHooksError::OperationFailed {
+                    detail: err.to_string(),
+                })
+            })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_abi = "macabi")))]
+        {
+            let _ = (hook_json, group, path, event, origin);
+            Err(MacHooksError::HostNotRunning {
+                detail: "Hooks are only supported on macOS.".into(),
+            })
+        }
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_abi = "macabi"))]
 impl MacControlHostServer {
+    fn running_manager(&self) -> Result<Arc<crate::daemon::GroupManager>, MacHooksError> {
+        let guard = self
+            .state
+            .lock()
+            .map_err(|_| MacHooksError::HostNotRunning {
+                detail: "Spiti+ host lock is poisoned.".into(),
+            })?;
+        guard
+            .running
+            .as_ref()
+            .map(|r| Arc::clone(&r.manager))
+            .ok_or_else(|| MacHooksError::HostNotRunning {
+                detail: "Spiti+ local host is not running.".into(),
+            })
+    }
+
+    fn run_hook_async<F, Fut>(&self, f: F) -> Result<String, MacHooksError>
+    where
+        F: FnOnce(Arc<crate::daemon::GroupManager>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<String, MacHooksError>> + Send + 'static,
+    {
+        use std::time::Duration;
+        let guard = self
+            .state
+            .lock()
+            .map_err(|_| MacHooksError::HostNotRunning {
+                detail: "Spiti+ host lock is poisoned.".into(),
+            })?;
+        let running = guard
+            .running
+            .as_ref()
+            .ok_or_else(|| MacHooksError::HostNotRunning {
+                detail: "Spiti+ local host is not running.".into(),
+            })?;
+        let runtime = running
+            .runtime
+            .as_ref()
+            .ok_or_else(|| MacHooksError::HostNotRunning {
+                detail: "Spiti+ host runtime is unavailable.".into(),
+            })?;
+        let manager = Arc::clone(&running.manager);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = runtime.spawn(async move {
+            let _ = tx.send(f(manager).await);
+        });
+        drop(guard);
+        match rx.recv_timeout(Duration::from_secs(15)) {
+            Ok(result) => result,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                handle.abort();
+                Err(MacHooksError::OperationFailed {
+                    detail: "Timed out waiting for hooks operation.".into(),
+                })
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err(MacHooksError::HostNotRunning {
+                    detail: "Spiti+ local host stopped before completing hooks operation.".into(),
+                })
+            }
+        }
+    }
     fn stop_running_locked(running: &mut Option<RunningControlHost>) {
         if let Some(mut srv) = running.take() {
             if let Some(tx) = srv.shutdown_tx.take() {
@@ -672,5 +931,225 @@ mod tests {
         host.stop();
         assert!(!sock.exists());
         assert!(ui_peer.notes().is_ok());
+    }
+
+    #[tokio::test]
+    async fn mac_control_host_manages_hooks_in_process_without_socket_rpcs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let state_path = dir.path().join("workspace.sqlite");
+        let md_dir = dir.path().join("notes");
+        let sock = dir.path().join("control.sock");
+        let cfg_path = dir.path().join("config.json");
+        let hooks_path = dir.path().join("hooks.json");
+        let group_id = uuid::Uuid::new_v4();
+
+        let ui_peer = notes_peer::LocalNotes::open(state_path.to_string_lossy().into_owned())
+            .expect("open ui LocalNotes");
+        ui_peer
+            .create_group("Personal".to_owned(), "Test".to_owned(), true)
+            .unwrap();
+        assert!(
+            ui_peer
+                .create_note_if_absent(
+                    "notes/sample.md".to_owned(),
+                    "---\nstatus: in-progress\n---\n\n# Sample\n".to_owned(),
+                )
+                .unwrap()
+                .saved
+        );
+
+        let initial_hook = serde_json::json!([{
+            "id": "demo-hook",
+            "enabled": true,
+            "group": "personal",
+            "events": ["note.saved"],
+            "paths": ["notes/**"],
+            "ignore_local": true,
+            "ignore_agent_edits": true,
+            "debounce_secs": 5,
+            "timeout_secs": 30,
+            "command": ["/bin/true"]
+        }]);
+        std::fs::write(
+            &hooks_path,
+            serde_json::to_vec_pretty(&initial_hook).unwrap(),
+        )
+        .unwrap();
+
+        let host = MacControlHostServer::new();
+        assert!(host.start(
+            sock.to_string_lossy().into_owned(),
+            Some(cfg_path.to_string_lossy().into_owned()),
+        ));
+        assert!(host.register_group(
+            group_id.to_string(),
+            state_path.to_string_lossy().into_owned(),
+            md_dir.to_string_lossy().into_owned(),
+        ));
+
+        // 1. In-process status returns the configured hook with no socket_path or host_kind fields.
+        let status: serde_json::Value =
+            serde_json::from_str(&host.hooks_status_json().unwrap()).unwrap();
+        assert!(status.get("socket_path").is_none());
+        assert!(status.get("host_kind").is_none());
+        let rev = status["active_revision"].as_str().unwrap().to_owned();
+        assert_eq!(status["hooks"][0]["config"]["id"], "demo-hook");
+
+        // 2. Toggle rule in-process.
+        let toggled: serde_json::Value = serde_json::from_str(
+            &host
+                .hook_set_enabled_json(rev, Some("demo-hook".into()), false)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(toggled["activated"], true);
+        assert_eq!(toggled["status"]["hooks"][0]["effective_enabled"], false);
+
+        // 3. Save hook in-process and reload from disk after an external edit.
+        let rev2 = toggled["status"]["active_revision"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let edited_hook = serde_json::json!({
+            "id": "demo-hook",
+            "enabled": true,
+            "group": "personal",
+            "events": ["note.saved"],
+            "paths": ["notes/**"],
+            "ignore_local": true,
+            "ignore_agent_edits": true,
+            "debounce_secs": 11,
+            "timeout_secs": 30,
+            "command": ["/bin/echo", "arg with spaces"]
+        })
+        .to_string();
+        let saved: serde_json::Value = serde_json::from_str(
+            &host
+                .hook_save_json(rev2, Some("demo-hook".into()), edited_hook)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["saved"], true);
+        assert_eq!(saved["activated"], true);
+        assert_eq!(saved["status"]["hooks"][0]["config"]["debounce_secs"], 11);
+
+        let disk_hook = serde_json::json!([{
+            "id": "demo-hook",
+            "enabled": true,
+            "group": "personal",
+            "events": ["note.saved"],
+            "paths": ["notes/**"],
+            "ignore_local": true,
+            "ignore_agent_edits": true,
+            "debounce_secs": 22,
+            "timeout_secs": 30,
+            "command": ["/bin/true"]
+        }]);
+        std::fs::write(&hooks_path, serde_json::to_vec_pretty(&disk_hook).unwrap()).unwrap();
+        let reloaded: serde_json::Value =
+            serde_json::from_str(&host.hooks_reload_json().unwrap()).unwrap();
+        assert_eq!(reloaded["activated"], true);
+        assert_eq!(
+            reloaded["status"]["hooks"][0]["config"]["debounce_secs"],
+            22
+        );
+
+        // 4. Test-match unsaved draft in-process never launches the hook executable.
+        let marker = dir.path().join("must-not-exist.marker");
+        let script = dir.path().join("touch-marker.sh");
+        std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let draft = serde_json::json!({
+            "id": "draft-only",
+            "enabled": true,
+            "group": "personal",
+            "events": ["note.saved"],
+            "paths": ["notes/**"],
+            "ignore_local": true,
+            "ignore_agent_edits": true,
+            "debounce_secs": 0,
+            "timeout_secs": 30,
+            "command": [script.to_string_lossy()]
+        })
+        .to_string();
+
+        let matched: serde_json::Value = serde_json::from_str(
+            &host
+                .hook_test_match_json(
+                    draft.clone(),
+                    Some("personal".into()),
+                    "/notes/sample".into(),
+                    "note.saved".into(),
+                    Some("human_ui".into()),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(matched["matched"], true, "{matched}");
+
+        let loopback: serde_json::Value = serde_json::from_str(
+            &host
+                .hook_test_match_json(
+                    draft.clone(),
+                    Some("personal".into()),
+                    "/notes/sample".into(),
+                    "note.saved".into(),
+                    Some("hook_loopback".into()),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(loopback["matched"], false, "{loopback}");
+        assert!(
+            !marker.exists(),
+            "hook_test_match_json must never launch the hook executable"
+        );
+
+        // 5. Invalid JSON / event errors map to OperationFailed.
+        assert!(matches!(
+            host.hook_save_json("rev".into(), None, "{not-json".into()),
+            Err(MacHooksError::OperationFailed { .. })
+        ));
+        assert!(matches!(
+            host.hook_test_match_json(
+                draft,
+                Some("personal".into()),
+                "/notes/sample".into(),
+                "note.bogus".into(),
+                None,
+            ),
+            Err(MacHooksError::OperationFailed { .. })
+        ));
+
+        // 6. Socket rejects all 5 removed hook RPC ops.
+        for payload in [
+            r#"{"op":"hooks_status"}"#,
+            r#"{"op":"hooks_reload"}"#,
+            r#"{"op":"hook_set_enabled","expected_revision":"r","enabled":false}"#,
+            r#"{"op":"hook_save","expected_revision":"r","hook":{"id":"x","command":["/bin/true"]}}"#,
+            r#"{"op":"hook_test_match","hook":{"id":"x","command":["/bin/true"]},"path":"/notes/sample"}"#,
+        ] {
+            let mut s = UnixStream::connect(&sock).await.unwrap();
+            s.write_all(payload.as_bytes()).await.unwrap();
+            s.write_all(b"\n").await.unwrap();
+            let mut resp = String::new();
+            BufReader::new(s).read_line(&mut resp).await.unwrap();
+            let val: serde_json::Value = serde_json::from_str(&resp).unwrap();
+            assert_eq!(val["ok"], false, "expected rejection for {payload}: {val}");
+            assert_eq!(
+                val["error"], "invalid_request",
+                "expected invalid_request for {payload}: {val}"
+            );
+        }
+
+        // 7. Stopped host reports HostNotRunning.
+        host.stop();
+        assert!(matches!(
+            host.hooks_status_json(),
+            Err(MacHooksError::HostNotRunning { .. })
+        ));
     }
 }

@@ -16,14 +16,9 @@ use uuid::Uuid;
 
 use crate::{
     cli_path::{display_storage_path, missing_note_error, resolve_existing_with_hint},
-    config::{HookConfig, HookEvent, validate_hooks},
     daemon::GroupManager,
     force::{ForceFlags, ForceOption},
     guarded_edit::{self, GuardedRequest},
-    hooks::{
-        EditOrigin, HookPayload, HookSearchCatalog, build_note_context_from_store, evaluate_hook,
-        evaluate_search_query,
-    },
     outline::OrderedPatches,
     search_engine::{SearchEngineRequest, SearchRoster, engine_presence},
     tree_edit,
@@ -163,34 +158,6 @@ pub enum ControlRequest {
         #[serde(default)]
         timeout_secs: Option<u64>,
     },
-    HooksStatus,
-    HookSave {
-        expected_revision: String,
-        #[serde(default)]
-        original_id: Option<String>,
-        hook: HookConfig,
-    },
-    HookSetEnabled {
-        expected_revision: String,
-        #[serde(default)]
-        hook_id: Option<String>,
-        enabled: bool,
-    },
-    HooksReload,
-    HookTestMatch {
-        hook: HookConfig,
-        #[serde(default)]
-        group: Option<String>,
-        path: String,
-        #[serde(default = "default_test_hook_event")]
-        event: HookEvent,
-        #[serde(default)]
-        origin: Option<String>,
-    },
-}
-
-fn default_test_hook_event() -> HookEvent {
-    HookEvent::NoteSaved
 }
 
 fn default_presence_ttl_secs() -> u64 {
@@ -1197,257 +1164,6 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
             }
         }
         ControlRequest::Watch { .. } => unreachable!("Watch is handled in handle_connection"),
-        ControlRequest::HooksStatus => match manager.hook_store() {
-            Some(store) => ControlResponse::Ok {
-                ok: true,
-                body: serde_json::to_value(store.status()).unwrap_or_default(),
-            },
-            None => ControlResponse::Error {
-                ok: false,
-                error: "hooks_unavailable".into(),
-                message: "hooks store is not configured on this host".into(),
-            },
-        },
-        ControlRequest::HookSave {
-            expected_revision,
-            original_id,
-            hook,
-        } => match manager.hook_store() {
-            Some(store) => match store
-                .save_hook(&expected_revision, original_id.as_deref(), hook)
-                .await
-            {
-                Ok(outcome) => ControlResponse::Ok {
-                    ok: true,
-                    body: serde_json::to_value(outcome).unwrap_or_default(),
-                },
-                Err(err) => ControlResponse::Error {
-                    ok: false,
-                    error: "hook_save_failed".into(),
-                    message: format!("{err:#}"),
-                },
-            },
-            None => ControlResponse::Error {
-                ok: false,
-                error: "hooks_unavailable".into(),
-                message: "hooks store is not configured on this host".into(),
-            },
-        },
-        ControlRequest::HookSetEnabled {
-            expected_revision,
-            hook_id,
-            enabled,
-        } => match manager.hook_store() {
-            Some(store) => match store
-                .set_enabled(&expected_revision, hook_id.as_deref(), enabled)
-                .await
-            {
-                Ok(outcome) => ControlResponse::Ok {
-                    ok: true,
-                    body: serde_json::to_value(outcome).unwrap_or_default(),
-                },
-                Err(err) => ControlResponse::Error {
-                    ok: false,
-                    error: "hook_toggle_failed".into(),
-                    message: format!("{err:#}"),
-                },
-            },
-            None => ControlResponse::Error {
-                ok: false,
-                error: "hooks_unavailable".into(),
-                message: "hooks store is not configured on this host".into(),
-            },
-        },
-        ControlRequest::HooksReload => match manager.hook_store() {
-            Some(store) => match store.reload_from_disk().await {
-                Ok(outcome) => ControlResponse::Ok {
-                    ok: true,
-                    body: serde_json::to_value(outcome).unwrap_or_default(),
-                },
-                Err(err) => ControlResponse::Error {
-                    ok: false,
-                    error: "hooks_reload_failed".into(),
-                    message: format!("{err:#}"),
-                },
-            },
-            None => ControlResponse::Error {
-                ok: false,
-                error: "hooks_unavailable".into(),
-                message: "hooks store is not configured on this host".into(),
-            },
-        },
-        ControlRequest::HookTestMatch {
-            hook,
-            group,
-            path,
-            event,
-            origin,
-        } => {
-            if let Err(err) = validate_hooks(std::slice::from_ref(&hook)) {
-                return ControlResponse::Error {
-                    ok: false,
-                    error: "invalid_hook".into(),
-                    message: format!("{err:#}"),
-                };
-            }
-            let entry = match manager.resolve(group.as_deref()).await {
-                Ok(entry) => entry,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "group_not_found".into(),
-                        message: err.to_string(),
-                    };
-                }
-            };
-            let group_id = entry.group_id;
-            let group_name = entry.name.read().await.clone();
-            let markdown_dir = entry.markdown_dir.clone();
-            let workspace = entry.workspace.clone();
-            let peer = entry.peer.clone();
-            let local_endpoint: iroh::EndpointId = match peer.endpoint_id().parse() {
-                Ok(ep) => ep,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "endpoint_invalid".into(),
-                        message: err.to_string(),
-                    };
-                }
-            };
-            let hook_for_build = hook.clone();
-            let path_for_build = path.clone();
-            let origin_for_build = origin.clone();
-            let built = tokio::task::spawn_blocking(move || {
-                workspace.with_checkpoint(|store, _| {
-                    let catalog = HookSearchCatalog::load(store)?;
-                    let (logical, existing, hint) =
-                        catalog.resolve_note_with_hint(&path_for_build)?;
-                    let Some(claim) = existing else {
-                        anyhow::bail!("{}", missing_note_error(&logical, hint.as_ref()));
-                    };
-                    let storage_path = claim.path.as_str().to_owned();
-                    let mut ctx = build_note_context_from_store(
-                        &peer,
-                        store,
-                        &catalog,
-                        group_id,
-                        group_name,
-                        &markdown_dir,
-                        local_endpoint,
-                        claim.document,
-                        storage_path.clone(),
-                        event,
-                        false,
-                    )?;
-                    if let Some(raw_origin) = origin_for_build.as_deref() {
-                        match raw_origin.trim().to_ascii_lowercase().as_str() {
-                            "human_ui" | "human" => {
-                                ctx.edit_origin = EditOrigin::HumanUi;
-                                ctx.is_local_device = true;
-                                ctx.agent_session_id = None;
-                            }
-                            "remote" => {
-                                ctx.edit_origin = EditOrigin::Remote;
-                                ctx.is_local_device = false;
-                                ctx.agent_session_id = None;
-                            }
-                            "cli_agent" | "agent" => {
-                                ctx.edit_origin = EditOrigin::CliAgent;
-                                ctx.is_local_device = true;
-                                ctx.agent_session_id = Some("test-agent".to_owned());
-                            }
-                            "hook_loopback" | "loopback" => {
-                                ctx.edit_origin = EditOrigin::HookLoopback;
-                                ctx.is_local_device = true;
-                                ctx.agent_session_id = Some("mosaico-hook".to_owned());
-                            }
-                            _ => {}
-                        }
-                    }
-                    let scope = catalog.scope(
-                        store,
-                        hook_for_build.view_path.as_deref(),
-                        &storage_path,
-                        None,
-                    )?;
-                    let archived = scope.is_archived();
-                    let query = if !archived && hook_for_build.has_search_query() {
-                        Some((scope, ctx.search_roster.clone()))
-                    } else {
-                        None
-                    };
-                    Ok((ctx, query, archived))
-                })
-            })
-            .await;
-
-            let (ctx, scope, archived) = match built {
-                Ok(Ok(pair)) => pair,
-                Ok(Err(err)) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "test_match_failed".into(),
-                        message: format!("{err:#}"),
-                    };
-                }
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "test_match_failed".into(),
-                        message: err.to_string(),
-                    };
-                }
-            };
-
-            let payload = HookPayload::from_context(&hook, &ctx);
-            let fast = evaluate_hook(&hook, &ctx);
-            if archived || !fast.matched {
-                return ControlResponse::Ok {
-                    ok: true,
-                    body: serde_json::json!({
-                        "matched": false,
-                        "reason": if archived { "note is archived".to_owned() } else { fast.reason.unwrap_or_else(|| "did not match".to_owned()) },
-                        "payload": payload,
-                    }),
-                };
-            }
-
-            if let Some((scope, roster)) = scope {
-                match evaluate_search_query(&hook, &ctx, &roster, scope).await {
-                    Ok(true) => ControlResponse::Ok {
-                        ok: true,
-                        body: serde_json::json!({
-                            "matched": true,
-                            "reason": "matched fast filters and View/where query",
-                            "payload": payload,
-                        }),
-                    },
-                    Ok(false) => ControlResponse::Ok {
-                        ok: true,
-                        body: serde_json::json!({
-                            "matched": false,
-                            "reason": "note did not match hook where/view_path query",
-                            "payload": payload,
-                        }),
-                    },
-                    Err(err) => ControlResponse::Error {
-                        ok: false,
-                        error: "search_error".into(),
-                        message: format!("{err:#}"),
-                    },
-                }
-            } else {
-                ControlResponse::Ok {
-                    ok: true,
-                    body: serde_json::json!({
-                        "matched": true,
-                        "reason": "matched hook filters",
-                        "payload": payload,
-                    }),
-                }
-            }
-        }
     }
 }
 
@@ -1496,12 +1212,7 @@ async fn dispatch_watch(
 #[cfg(all(unix, test))]
 mod tests {
     use super::*;
-    use crate::{
-        config::HookAction,
-        hook_store::HookConfigStore,
-        hooks::{HookErrorStore, hook_errors_path_for_log},
-        workspace_peer::FolderWorkspace,
-    };
+    use crate::workspace_peer::FolderWorkspace;
     use notes_peer::LocalNotes;
     use tempfile::TempDir;
 
@@ -1524,61 +1235,17 @@ mod tests {
         let peer = Arc::new(LocalNotes::open(state_path.to_str().unwrap().to_owned())?);
         peer.create_group("Personal".into(), "Pablo".into(), true)?;
         let ws = Arc::new(FolderWorkspace::open(&state_path, &md_dir)?);
-        ws.write_live_note(
-            &notes_peer::workspace_path::WorkspacePath::parse("notes/sample.md")?,
-            "---\nstatus: in-progress\n---\n\n# Sample\n",
-            None,
-        )?;
-
-        let cfg_path = dir.path().join("config.json");
-        let hooks_path = dir.path().join("hooks.json");
-        let log_path = dir.path().join("hooks.log.jsonl");
-        let initial_hook = HookConfig {
-            id: "demo-hook".into(),
-            enabled: true,
-            group: Some("personal".into()),
-            events: vec![HookEvent::NoteSaved],
-            paths: vec!["notes/**".into()],
-            frontmatter: Default::default(),
-            where_clause: None,
-            view_path: None,
-            view_as: None,
-            time_zone: None,
-            as_member: None,
-            ignore_local: true,
-            ignore_agent_edits: true,
-            debounce_secs: 5,
-            timeout_secs: 30,
-            include_body: false,
-            include_diff: false,
-            action: HookAction::Command(vec!["/bin/true".into()]),
-        };
-        fs::write(
-            &hooks_path,
-            serde_json::to_vec_pretty(&vec![initial_hook.clone()])?,
-        )?;
-
         let socket_path = dir.path().join("spiti.sock");
-        let error_store = Arc::new(HookErrorStore::new(hook_errors_path_for_log(&log_path)));
-        let store = Arc::new(HookConfigStore::new(
-            cfg_path,
-            log_path,
-            error_store,
-            "embedded_mac_app",
-            Some(socket_path.clone()),
-            true,
-            vec![initial_hook],
-        ));
-        let manager = Arc::new(GroupManager::from_single(ws, peer, md_dir)?.with_hook_store(store));
+        let manager = Arc::new(GroupManager::from_single(ws, peer, md_dir)?);
         Ok((manager, socket_path))
     }
 
     #[tokio::test]
-    async fn control_socket_enforces_peer_uid_on_allowed_and_denied_writes() -> Result<()> {
+    async fn control_socket_enforces_peer_uid_on_allowed_and_denied_requests() -> Result<()> {
         let dir = TempDir::new()?;
         let (manager, socket_path) = setup_test_manager(&dir)?;
 
-        // 1. Allowed UID: HooksStatus + HookSave succeed
+        // 1. Allowed UID: ListGroups succeeds
         let server = ControlSocketServer::bind(&socket_path, manager.clone())?;
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
@@ -1587,27 +1254,14 @@ mod tests {
                 .await;
         });
 
-        let status = send_rpc(&socket_path, &ControlRequest::HooksStatus).await?;
-        assert_eq!(status["ok"], true);
-        let rev = status["active_revision"].as_str().unwrap().to_owned();
-
-        let toggle = send_rpc(
-            &socket_path,
-            &ControlRequest::HookSetEnabled {
-                expected_revision: rev,
-                hook_id: Some("demo-hook".into()),
-                enabled: false,
-            },
-        )
-        .await?;
-        assert_eq!(toggle["ok"], true);
-        assert_eq!(toggle["activated"], true);
-        assert_eq!(toggle["status"]["hooks"][0]["effective_enabled"], false);
+        let allowed = send_rpc(&socket_path, &ControlRequest::ListGroups).await?;
+        assert_eq!(allowed["ok"], true);
+        assert_eq!(allowed["groups"].as_array().map(Vec::len), Some(1));
 
         let _ = shutdown_tx.send(());
         let _ = task.await;
 
-        // 2. Denied UID: socket rejects a mismatched account before processing the write
+        // 2. Denied UID: socket rejects a mismatched account before dispatching
         let denied_uid = current_euid().wrapping_add(1);
         let denied_server =
             ControlSocketServer::bind(&socket_path, manager.clone())?.with_allowed_uid(denied_uid);
@@ -1618,91 +1272,12 @@ mod tests {
                 .await;
         });
 
-        let denied = send_rpc(&socket_path, &ControlRequest::HooksStatus).await?;
+        let denied = send_rpc(&socket_path, &ControlRequest::ListGroups).await?;
         assert_eq!(denied["ok"], false);
         assert_eq!(denied["error"], "unauthorized");
 
         let _ = shutdown_tx2.send(());
         let _ = task2.await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn hook_test_match_evaluates_unsaved_draft_and_never_executes_command() -> Result<()> {
-        let dir = TempDir::new()?;
-        let (manager, socket_path) = setup_test_manager(&dir)?;
-        let marker = dir.path().join("must-not-exist.marker");
-        let script = dir.path().join("touch-marker.sh");
-        fs::write(&script, format!("#!/bin/sh\ntouch {}\n", marker.display()))?;
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
-
-        let server = ControlSocketServer::bind(&socket_path, manager)?;
-        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
-            let _ = server
-                .run_until_shutdown(shutdown_rx, std::time::Duration::from_secs(2))
-                .await;
-        });
-
-        // Unsaved draft hook with custom event & path glob
-        let draft = HookConfig {
-            id: "draft-only".into(),
-            enabled: true,
-            group: Some("personal".into()),
-            events: vec![HookEvent::NoteSaved],
-            paths: vec!["notes/**".into()],
-            frontmatter: Default::default(),
-            where_clause: None,
-            view_path: None,
-            view_as: None,
-            time_zone: None,
-            as_member: None,
-            ignore_local: true,
-            ignore_agent_edits: true,
-            debounce_secs: 0,
-            timeout_secs: 30,
-            include_body: false,
-            include_diff: false,
-            action: HookAction::Command(vec![script.to_string_lossy().into_owned()]),
-        };
-
-        // Human UI origin matches
-        let matched = send_rpc(
-            &socket_path,
-            &ControlRequest::HookTestMatch {
-                hook: draft.clone(),
-                group: Some("personal".into()),
-                path: "/notes/sample".into(),
-                event: HookEvent::NoteSaved,
-                origin: Some("human_ui".into()),
-            },
-        )
-        .await?;
-        assert_eq!(matched["ok"], true, "{matched}");
-        assert_eq!(matched["matched"], true, "{matched}");
-
-        // Hook loopback origin is suppressed
-        let loopback = send_rpc(
-            &socket_path,
-            &ControlRequest::HookTestMatch {
-                hook: draft,
-                group: Some("personal".into()),
-                path: "/notes/sample".into(),
-                event: HookEvent::NoteSaved,
-                origin: Some("hook_loopback".into()),
-            },
-        )
-        .await?;
-        assert_eq!(loopback["ok"], true, "{loopback}");
-        assert_eq!(loopback["matched"], false, "{loopback}");
-
-        assert!(
-            !marker.exists(),
-            "HookTestMatch must never launch the hook executable"
-        );
-
-        let _ = shutdown_tx.send(());
-        let _ = task.await;
         Ok(())
     }
 }
