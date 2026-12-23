@@ -69,14 +69,6 @@ private struct ShareCaptureSheetView: View {
         workspaces.first { $0.id == selectedWorkspaceID } ?? workspaces.first
     }
 
-    private var folderOptions: [String] {
-        var paths = currentWorkspace?.logicalFolderPaths ?? ["/"]
-        if !paths.contains(selectedFolderPath) {
-            paths.append(selectedFolderPath)
-        }
-        return paths
-    }
-
     var body: some View {
         NavigationStack {
             Form {
@@ -110,10 +102,19 @@ private struct ShareCaptureSheetView: View {
                                 }
                             }
 
-                            Picker("Folder", selection: $selectedFolderPath) {
-                                ForEach(folderOptions, id: \.self) { folder in
-                                    Text(folder == "/" ? "Workspace Root (/)" : folder)
-                                        .tag(folder)
+                            NavigationLink {
+                                ShareFolderTreePickerView(
+                                    folderPaths: currentWorkspace?.logicalFolderPaths ?? ["/"],
+                                    selectedFolderPath: $selectedFolderPath
+                                )
+                            } label: {
+                                HStack {
+                                    Text("Folder")
+                                    Spacer()
+                                    Text(selectedFolderPath == "/" ? "Workspace Root (/)" : selectedFolderPath)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
                                 }
                             }
                         }
@@ -210,5 +211,59 @@ private struct ShareCaptureSheetView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+/// Hierarchical, searchable folder tree picker for `SpitiShareExtension` built on
+/// `CaptureFolderTree` (matching Spiti's collapsible folder tree without importing `NotesPeer`).
+private struct ShareFolderTreePickerView: View {
+    let folderPaths: [String]
+    @Binding var selectedFolderPath: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var searchText = ""
+
+    private var filteredNodes: [CaptureFolderTreeNode] {
+        CaptureFolderTree.filtered(CaptureFolderTree.build(from: folderPaths), matching: searchText)
+    }
+
+    var body: some View {
+        List {
+            if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button {
+                    selectedFolderPath = "/"
+                    dismiss()
+                } label: {
+                    HStack {
+                        Label("Workspace Root (/)", systemImage: "house")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if selectedFolderPath == "/" {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(.tint)
+                        }
+                    }
+                }
+            }
+
+            OutlineGroup(filteredNodes, children: \.children) { node in
+                Button {
+                    selectedFolderPath = node.logicalPath
+                    dismiss()
+                } label: {
+                    HStack {
+                        Label(node.name, systemImage: "folder")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if selectedFolderPath.caseInsensitiveCompare(node.logicalPath) == .orderedSame {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(.tint)
+                        }
+                    }
+                }
+            }
+        }
+        .searchable(text: $searchText, prompt: "Search folders")
+        .navigationTitle("Choose Folder")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

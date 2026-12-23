@@ -1,28 +1,49 @@
 import SpitiCaptureKit
 import SwiftUI
 
+/// Bridges host-level workspace tree loading and App Group snapshot publishing into `QuickCaptureSettingsView`.
+struct QuickCaptureSettingsHost {
+    let loadStore: (WorkspaceLocation) async -> WorkspaceStore?
+    let onChanged: () -> Void
+
+    @MainActor
+    static func make(pool: WorkspacePool) -> Self {
+        Self(
+            loadStore: { (try? await pool.openSession(for: $0))?.store },
+            onChanged: { CaptureIndexPublisher.publish(from: pool) }
+        )
+    }
+}
+
+/// Configures the default Quick Share destination by reusing `WorkspaceSidebarOutlineView`
+/// (`.pathMultiPicker` with single-selection semantics) rather than a custom path picker.
 struct QuickCaptureSettingsView: View {
     @ObservedObject var store: WorkspaceStore
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation?
     @ObservedObject var preferences: QuickCapturePreferences
-    var onChanged: (() -> Void)?
+    var host: QuickCaptureSettingsHost? = nil
 
     @State private var selectedWorkspaceID: CaptureWorkspaceID?
-    @State private var folderPathInput: String
+    @State private var selectedLogicalPath: String
+    @State private var activeTreeStore: WorkspaceStore?
+    @State private var isLoadingWorkspaceTree = false
+    @State private var searchText = ""
+    @State private var expandedTreeNodeIDs: Set<String> = []
+    @State private var dummySelection: WorkspaceSidebarSelection?
 
     init(
         store: WorkspaceStore,
         joinedGroups: [JoinedGroupEntry],
         activeGroupLocation: WorkspaceLocation?,
         preferences: QuickCapturePreferences,
-        onChanged: (() -> Void)? = nil
+        host: QuickCaptureSettingsHost? = nil
     ) {
         self.store = store
         self.joinedGroups = joinedGroups
         self.activeGroupLocation = activeGroupLocation
         self.preferences = preferences
-        self.onChanged = onChanged
+        self.host = host
 
         let initialWorkspaceID: CaptureWorkspaceID?
         if let saved = preferences.defaultDestination?.workspaceID {
@@ -35,104 +56,204 @@ struct QuickCaptureSettingsView: View {
             initialWorkspaceID = nil
         }
         _selectedWorkspaceID = State(initialValue: initialWorkspaceID)
-        _folderPathInput = State(initialValue: preferences.defaultDestination?.logicalFolderPath ?? "/")
+        _selectedLogicalPath = State(initialValue: preferences.defaultDestination?.logicalFolderPath ?? "/")
     }
 
-    private var availableWorkspaces: [(id: CaptureWorkspaceID, name: String)] {
+    private var availableWorkspaces: [(id: CaptureWorkspaceID, location: WorkspaceLocation, name: String)] {
         let synced = joinedGroups.filter { !$0.location.isLocalFolder }
         if !synced.isEmpty {
             return synced.map {
-                (CaptureWorkspaceID(rawValue: $0.location.storageIdentifier), $0.name)
+                (CaptureWorkspaceID(rawValue: $0.location.storageIdentifier), $0.location, $0.name)
             }
         }
         if let active = activeGroupLocation {
-            return [(CaptureWorkspaceID(rawValue: active.storageIdentifier), store.groupName ?? "Personal")]
+            return [(CaptureWorkspaceID(rawValue: active.storageIdentifier), active, store.groupName ?? "Personal")]
         }
         return []
     }
 
-    private var suggestedFolders: [String] {
-        let isActiveWorkspace = activeGroupLocation.map {
-            $0.storageIdentifier == selectedWorkspaceID?.rawValue
-        } ?? false
-        if isActiveWorkspace {
-            return store.logicalFolderPaths()
-        }
-        if let selectedWorkspaceID,
-           let snapshot = (try? CaptureSpool.shared())?.readSnapshot(),
-           let summary = snapshot.workspaces.first(where: { $0.id == selectedWorkspaceID }) {
-            return summary.logicalFolderPaths
-        }
-        return ["/"]
+    private var displayedStore: WorkspaceStore {
+        activeTreeStore ?? store
+    }
+
+    private var selectedFilterPaths: Set<String> {
+        let canonical = CanonicalLogicalPath(selectedLogicalPath)
+        return canonical.isRoot ? [] : [canonical.authoredPath]
     }
 
     var body: some View {
-        Form {
-            Section {
-                if !availableWorkspaces.isEmpty {
-                    Picker("Workspace", selection: Binding(
-                        get: { selectedWorkspaceID ?? availableWorkspaces[0].id },
-                        set: { selectedWorkspaceID = $0 }
-                    )) {
-                        ForEach(availableWorkspaces, id: \.id) { workspace in
-                            Text(workspace.name).tag(workspace.id)
-                        }
-                    }
-                    .accessibilityIdentifier("quick-capture-workspace-picker")
-                }
+        let filtered = WorkspaceSidebarTree.filtered(displayedStore.sidebarTree, matching: searchText)
+        let effectiveExpanded = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? expandedTreeNodeIDs
+            : expandedTreeNodeIDs.union(filtered.expandedIDs)
 
-                TextField("Folder Path (e.g. /inbox)", text: $folderPathInput)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .accessibilityIdentifier("quick-capture-folder-field")
-            } header: {
-                Text("Default Destination")
-            } footer: {
-                Text("Items sent with “Quick Share to Spiti” land as new notes here immediately with one tap.")
-            }
-
-            if !suggestedFolders.isEmpty {
-                Section("Existing Folders") {
-                    ForEach(suggestedFolders, id: \.self) { folder in
-                        Button {
-                            folderPathInput = folder
-                            commitSelection()
-                        } label: {
-                            HStack {
-                                Label(
-                                    folder == "/" ? "Workspace Root (/)" : folder,
-                                    systemImage: folder == "/" ? "house" : "folder"
-                                )
-                                .foregroundStyle(Color(.label))
-                                Spacer()
-                                if CanonicalLogicalPath(folderPathInput) == CanonicalLogicalPath(folder) {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(Color.spitiAccent)
-                                }
+        VStack(spacing: 0) {
+            VStack(spacing: 10) {
+                if availableWorkspaces.count > 1 {
+                    HStack {
+                        Text("Workspace")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("Workspace", selection: Binding(
+                            get: { selectedWorkspaceID ?? availableWorkspaces[0].id },
+                            set: { newID in
+                                selectedWorkspaceID = newID
+                                selectedLogicalPath = "/"
+                                commitSelection()
+                            }
+                        )) {
+                            ForEach(availableWorkspaces, id: \.id) { workspace in
+                                Text(workspace.name).tag(workspace.id)
                             }
                         }
+                        .labelsHidden()
+                        .accessibilityIdentifier("quick-capture-workspace-picker")
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField("Search folders & notes", text: $searchText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("quick-capture-search-field")
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+
+                HStack(spacing: 8) {
+                    Label(
+                        selectedLogicalPath == "/" ? "Workspace Root (/)" : selectedLogicalPath,
+                        systemImage: selectedLogicalPath == "/" ? "house" : "folder"
+                    )
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .accessibilityIdentifier("quick-capture-selected-path")
+                    Spacer(minLength: 4)
+                    if selectedLogicalPath != "/" {
+                        Button("Use Root") {
+                            selectedLogicalPath = "/"
+                            commitSelection()
+                        }
+                        .font(.footnote)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
                     }
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            if isLoadingWorkspaceTree {
+                ProgressView("Loading folders…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if filtered.nodes.isEmpty {
+                ContentUnavailableView(
+                    "No Matching Folders",
+                    systemImage: "folder",
+                    description: Text("Try a different search term.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                WorkspaceSidebarOutlineView(
+                    mode: .pathMultiPicker,
+                    tree: filtered.nodes,
+                    pinnedItems: [],
+                    assetRevisionTick: displayedStore.assetRevisionTick,
+                    unseenPaths: [],
+                    hasUnseenContacts: false,
+                    folderIconImage: { displayedStore.folderIconImage(forDirectory: $0) },
+                    noteIconImage: { displayedStore.noteIconImage(forPath: $0, frontmatterIcon: $1) },
+                    selection: $dummySelection,
+                    expandedNodeIDs: Binding(
+                        get: { effectiveExpanded },
+                        set: { expandedTreeNodeIDs = $0 }
+                    ),
+                    selectedFilterPaths: selectedFilterPaths,
+                    onToggleFilterPath: { canonicalPath in
+                        let normalized = CanonicalLogicalPath(canonicalPath).authoredPath
+                        if CanonicalLogicalPath(selectedLogicalPath) == CanonicalLogicalPath(normalized) {
+                            selectedLogicalPath = "/"
+                        } else {
+                            selectedLogicalPath = normalized
+                        }
+                        commitSelection()
+                    },
+                    onSelect: { _ in },
+                    onOpenPinned: { _ in },
+                    onSetPinned: { _, _ in },
+                    onCreateNote: { _ in },
+                    onDeleteNotes: { _ in },
+                    onMoveNode: { _, _, _ in }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityIdentifier("quick-capture-path-tree")
+            }
         }
+        .background(Color(uiColor: .systemBackground))
         .navigationTitle("Quick Share")
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: selectedWorkspaceID) { _, _ in
-            commitSelection()
+        .task(id: selectedWorkspaceID) {
+            await loadSelectedWorkspaceStore()
         }
-        .onSubmit {
-            commitSelection()
-        }
-        .onDisappear {
-            commitSelection()
+        .onAppear {
+            expandAncestorsForSelection()
         }
     }
 
+    private func loadSelectedWorkspaceStore() async {
+        guard let selectedWorkspaceID else {
+            activeTreeStore = store
+            expandAncestorsForSelection()
+            return
+        }
+        if activeGroupLocation?.storageIdentifier == selectedWorkspaceID.rawValue {
+            activeTreeStore = store
+            expandAncestorsForSelection()
+            return
+        }
+        guard let targetLocation = availableWorkspaces.first(where: { $0.id == selectedWorkspaceID })?.location,
+              let loader = host?.loadStore else {
+            activeTreeStore = store
+            expandAncestorsForSelection()
+            return
+        }
+        isLoadingWorkspaceTree = true
+        let loaded = await loader(targetLocation)
+        activeTreeStore = loaded ?? store
+        isLoadingWorkspaceTree = false
+        expandAncestorsForSelection()
+    }
+
+    private func expandAncestorsForSelection() {
+        let selected = selectedFilterPaths
+        guard !selected.isEmpty else { return }
+        expandedTreeNodeIDs.formUnion(
+            WorkspaceSidebarTree.ancestorIDs(forFilterPaths: selected, in: displayedStore.sidebarTree)
+        )
+    }
+
     private func commitSelection() {
-        let canonical = CanonicalLogicalPath(folderPathInput)
-        let normalized = canonical.authoredPath
-        if folderPathInput != normalized {
-            folderPathInput = normalized
+        let normalized = CanonicalLogicalPath(selectedLogicalPath).authoredPath
+        if selectedLogicalPath != normalized {
+            selectedLogicalPath = normalized
         }
         guard let workspaceID = selectedWorkspaceID ?? availableWorkspaces.first?.id else {
             return
@@ -141,6 +262,6 @@ struct QuickCaptureSettingsView: View {
             workspaceID: workspaceID,
             logicalFolderPath: normalized
         )
-        onChanged?()
+        host?.onChanged()
     }
 }

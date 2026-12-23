@@ -44,7 +44,7 @@ struct SettingsView: View {
     let createGroup: (String, String) async throws -> Void
     let joinGroup: (NotesInvite) async throws -> Void
     let leaveGroup: (JoinedGroupEntry) async throws -> Void
-    var onQuickCaptureSettingsChanged: (() -> Void)? = nil
+    var quickCaptureHost: QuickCaptureSettingsHost? = nil
     let pairingCoordinator: DevicePairingCoordinator
     let acceptPairingLink: (DevicePairingLink) async throws -> Int
     var promoteLocalWorkspace: ((String, String) async throws -> Void)? = nil
@@ -295,7 +295,7 @@ struct SettingsView: View {
                 joinedGroups: joinedGroups,
                 activeGroupLocation: activeGroupLocation,
                 preferences: .shared,
-                onChanged: onQuickCaptureSettingsChanged
+                host: quickCaptureHost
             )
         case .groups:
             GroupsListView(
@@ -435,7 +435,7 @@ struct SettingsView: View {
                                 joinedGroups: joinedGroups,
                                 activeGroupLocation: activeGroupLocation,
                                 preferences: .shared,
-                                onChanged: onQuickCaptureSettingsChanged
+                                host: quickCaptureHost
                             )
                         } label: {
                             HStack(spacing: 12) {

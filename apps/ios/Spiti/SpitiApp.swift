@@ -1085,9 +1085,7 @@ private struct WorkspaceWindowHost: View {
                             closeSettings()
                         }
                     },
-                    onQuickCaptureSettingsChanged: {
-                        CaptureIndexPublisher.publish(from: pool)
-                    },
+                    quickCaptureHost: .make(pool: pool),
                     pairingCoordinator: pool.pairingCoordinator,
                     acceptPairingLink: { link in
                         let result = try await pool.acceptPairing(link, from: sync, in: windowID)

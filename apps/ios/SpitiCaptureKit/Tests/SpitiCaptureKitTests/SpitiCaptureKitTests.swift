@@ -122,4 +122,20 @@ final class SpitiCaptureKitTests: XCTestCase {
             XCTAssertEqual(error as? CaptureSpoolError, .emptyCapture)
         }
     }
+
+    func testCaptureFolderTreeBuildsAndFiltersHierarchy() {
+        let nodes = CaptureFolderTree.build(from: [
+            "/",
+            "/projects/spiti/work",
+            "/projects/spiti",
+            "/inbox",
+        ])
+        XCTAssertEqual(nodes.map(\.logicalPath), ["/inbox", "/projects"])
+        XCTAssertEqual(nodes[1].children?.map(\.logicalPath), ["/projects/spiti"])
+        XCTAssertEqual(nodes[1].children?[0].children?.map(\.logicalPath), ["/projects/spiti/work"])
+
+        let filtered = CaptureFolderTree.filtered(nodes, matching: "work")
+        XCTAssertEqual(filtered.map(\.logicalPath), ["/projects"])
+        XCTAssertEqual(filtered[0].children?[0].children?.map(\.logicalPath), ["/projects/spiti/work"])
+    }
 }
