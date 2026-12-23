@@ -8,6 +8,7 @@ final class EditorFlushHandle {
     var flush: (() -> Void)?
     var dismissEditing: (() -> Void)?
     var captureBlockInsertion: (() -> SegmentedEditorSession.CapturedBlockInsertion?)?
+    var promoteDraftPath: ((String) -> Void)?
 }
 
 struct SegmentedNoteEditor: View {
@@ -656,6 +657,9 @@ struct SegmentedNoteEditor: View {
         }
         flushHandle?.flush = { [weak session] in
             session?.flushPendingPersist()
+        }
+        flushHandle?.promoteDraftPath = { [weak session] newPath in
+            session?.promoteDraftPath(newPath)
         }
         flushHandle?.captureBlockInsertion = { [weak session] in session?.captureBlockInsertion() }
         flushHandle?.dismissEditing = { [weak session] in

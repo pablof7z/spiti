@@ -871,6 +871,75 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertFalse(saved.base === original.base)
     }
 
+    func testReentrantFlushDuringDraftAutoCommitDoesNotTriggerConflictAndCapturesSnapshot() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try WorkspaceStore(rootDirectory: directory)
+        let draft = NewNoteDraft(directory: "", explicitPath: nil, fallbackSlug: "note", initialMarkdown: "", displayTitle: "New Note")
+
+        let session = SegmentedEditorSession()
+        session.store = store
+        session.path = "__draft__.md"
+        session.persistDebounceNanoseconds = 350_000_000
+        session.loadFromBody("")
+
+        var activePath: String? = nil
+        var draftSource = ""
+        var conflictCount = 0
+        var onEditCallCount = 0
+
+        session.onEdit = { [weak session] original, body in
+            onEditCallCount += 1
+            let snapshot = session?.snapshotForEdit()
+            if let path = activePath, store.exists(path) {
+                guard let snapshot,
+                      let source = store.editorSource(for: path, snapshot: snapshot, displaying: original) else {
+                    conflictCount += 1
+                    return false
+                }
+                let updated = NoteDocument(source).replacingBody(with: body)
+                store.applyEditorEdit(path, from: snapshot, markdown: updated)
+                return true
+            }
+            draftSource = NoteDocument(draftSource).replacingBody(with: body)
+            if NewNoteDraft.shouldAutoCommitWhileEditing(initialMarkdown: draft.initialMarkdown, currentMarkdown: draftSource) {
+                guard let created = try? store.commitNewNoteDraft(draft, markdown: draftSource) else {
+                    XCTFail("Expected draft commit to succeed")
+                    return false
+                }
+                activePath = created
+                session?.promoteDraftPath(created)
+                // Mirror WorkspaceLayoutController.navigatePane -> flushPane re-entering flushPendingPersist.
+                _ = session?.flushPendingPersist()
+            }
+            return true
+        }
+
+        // Type title, then jump into body and type prose before debounced flush commits the draft.
+        session.updateTitle("My AI psychosis")
+        XCTAssertTrue(session.flushPendingPersist())
+        XCTAssertNil(activePath)
+
+        session.jumpFromTitleIntoBody(carrying: "")
+        guard case .prose(let proseID, _) = session.parsed.blocks.first else {
+            return XCTFail("Expected prose block after jumping from title")
+        }
+        session.updateProse(blockID: proseID, text: "We all take")
+        XCTAssertTrue(session.flushPendingPersist())
+
+        let createdPath = try XCTUnwrap(activePath)
+        XCTAssertEqual(conflictCount, 0, "Re-entrant flush during draft auto-commit must not raise a conflict")
+        XCTAssertEqual(onEditCallCount, 2, "Re-entrant flush must be a no-op while the outer commit is in flight")
+        XCTAssertEqual(session.path, createdPath)
+        XCTAssertEqual(session.snapshotForEdit()?.markdown, "# My AI psychosis\n\nWe all take\n")
+
+        // Immediately type another character before SwiftUI re-renders SegmentedNoteEditor.
+        session.updateProse(blockID: proseID, text: "We all take t")
+        XCTAssertTrue(session.flushPendingPersist())
+        XCTAssertEqual(conflictCount, 0)
+        XCTAssertEqual(store.text(for: createdPath), "# My AI psychosis\n\nWe all take t\n")
+    }
+
     func testFlushPendingPersistPreservesFastDebouncedEditsBeforeLeavingEditMode() {
         let session = SegmentedEditorSession()
         var saved = "# Title\n\nInitial prose\n"

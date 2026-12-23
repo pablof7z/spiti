@@ -5410,6 +5410,7 @@ struct WorkspaceDocumentScreen: View {
                 targetPath: target,
                 initialText: draftSource.isEmpty ? pendingSubNote.initialBody : draftSource
             )
+            editorFlushHandle.promoteDraftPath?(target)
             hasEditedSinceLastExplicitSave = true
             return target
         }
@@ -5421,10 +5422,13 @@ struct WorkspaceDocumentScreen: View {
                     activePath = created
                     activeDraft = nil
                     isEditing = true
+                    editorFlushHandle.promoteDraftPath?(created)
                     sync.showNote(created, editing: isEditorFocused)
                     onDraftCommitted?(created)
                 } else {
-                    activePath = store.createNote(inDirectory: currentDirectory, title: "Attachment", body: NoteDocument(draftSource).body)
+                    let created = store.createNote(inDirectory: currentDirectory, title: "Attachment", body: NoteDocument(draftSource).body)
+                    activePath = created
+                    editorFlushHandle.promoteDraftPath?(created)
                 }
             }
         }
@@ -5469,6 +5473,7 @@ struct WorkspaceDocumentScreen: View {
                 targetPath: target,
                 initialText: newBody
             )
+            editorFlushHandle.promoteDraftPath?(target)
             hasEditedSinceLastExplicitSave = true
             return
         }
@@ -5513,6 +5518,7 @@ struct WorkspaceDocumentScreen: View {
         pendingDraftSaveTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(750))
             guard !Task.isCancelled else { return }
+            editorFlushHandle.flush?()
             commitDraftIfReady(force: false)
         }
     }
@@ -5539,6 +5545,7 @@ struct WorkspaceDocumentScreen: View {
         activePath = created
         activeDraft = nil
         isEditing = true
+        editorFlushHandle.promoteDraftPath?(created)
         sync.showNote(created, editing: isEditorFocused)
         if notifyRoute {
             onDraftCommitted?(created)

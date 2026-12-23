@@ -624,6 +624,7 @@ final class SegmentedEditorSession {
     @ObservationIgnored var persistDebounceNanoseconds: UInt64 = 350_000_000
     @ObservationIgnored private var pendingPersistTask: Task<Void, Never>?
     @ObservationIgnored private var pendingPersistScope: PersistenceScope?
+    @ObservationIgnored private var isPersistingBody: Bool = false
 
     var hasPendingPersist: Bool {
         pendingPersistScope != nil
@@ -716,10 +717,18 @@ final class SegmentedEditorSession {
     }
 
     func snapshotForEdit() -> PeerNoteEditSnapshot? {
-        if pendingPersistScope == nil || editSnapshot == nil {
+        if (!isPersistingBody && pendingPersistScope == nil) || editSnapshot == nil {
             refreshEditSnapshot()
         }
         return editSnapshot
+    }
+
+    func promoteDraftPath(_ newPath: String) {
+        guard path != newPath else { return }
+        path = newPath
+        if !isPersistingBody {
+            refreshEditSnapshot()
+        }
     }
 
     private func refreshEditSnapshot() {
@@ -747,7 +756,7 @@ final class SegmentedEditorSession {
     }
 
     private func adoptSavedEditorBody() {
-        if editSnapshot != nil, let body = storedEditorBody, body != persistedBody {
+        if let body = storedEditorBody, body != persistedBody {
             loadFromBody(body)
         } else {
             refreshEditSnapshot()
@@ -1206,6 +1215,7 @@ final class SegmentedEditorSession {
 
     @discardableResult
     func flushPendingPersist() -> Bool {
+        guard !isPersistingBody else { return true }
         pendingPersistTask?.cancel()
         pendingPersistTask = nil
         guard let scope = pendingPersistScope else { return true }
@@ -1220,16 +1230,20 @@ final class SegmentedEditorSession {
         selectionBefore: UndoSelection? = nil,
         selectionAfter: UndoSelection? = nil
     ) -> Bool {
+        guard !isPersistingBody else { return true }
         pendingPersistTask?.cancel()
         pendingPersistTask = nil
         let effectiveScope: PersistenceScope = (pendingPersistScope == .document || scope == .document) ? .document : .checklist
-        _ = effectiveScope
-
+        pendingPersistScope = nil
+        isPersistingBody = true
         let saved = commitParsedDocument(
             parsed, undoActionName: undoActionName, isStructural: isStructural,
             selectionBefore: selectionBefore, selectionAfter: selectionAfter
         )
-        pendingPersistScope = saved ? nil : effectiveScope
+        isPersistingBody = false
+        if !saved && pendingPersistScope == nil {
+            pendingPersistScope = effectiveScope
+        }
         return saved
     }
 
