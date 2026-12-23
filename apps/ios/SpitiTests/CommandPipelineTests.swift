@@ -210,7 +210,7 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     func testCommandPipelineSettingsViewMountsNativeUIKitList() throws {
-        let store = try WorkspaceStore.makeInMemoryForTests()
+        let store = try makeWorkspaceStore()
         let suite = "CommandPipelineTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -229,7 +229,7 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     func testPipelineEditorMountsNativeFormWithSeparateParameterRows() throws {
-        let store = try WorkspaceStore.makeInMemoryForTests()
+        let store = try makeWorkspaceStore()
         let pipeline = CommandPipeline(title: "Open reference", steps: [
             CommandPipelineStep(commandID: CommandID.openURI)
         ])
@@ -252,7 +252,7 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     func testPipelineOmnibarMountsNativePickerListAndScrollableHeader() throws {
-        let store = try WorkspaceStore.makeInMemoryForTests()
+        let store = try makeWorkspaceStore()
         let command = BuiltInExecutableCommands.openURI
         let composition = LauncherPipelineComposition(
             canonicalCommandID: command.id,
@@ -336,6 +336,14 @@ final class CommandPipelineTests: XCTestCase {
         withMountedViews(PendingCommandPane(title: "Waiting for command")) { views in
             XCTAssertTrue(views.contains { $0 is UIActivityIndicatorView })
         }
+    }
+
+    private func makeWorkspaceStore() throws -> WorkspaceStore {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-command-pipeline-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        return try WorkspaceStore(rootDirectory: directory)
     }
 
     private func withMountedViews<Content: View>(_ content: Content, inspect: ([UIView]) -> Void) {

@@ -3365,7 +3365,7 @@ struct WorkspaceRootView: View {
                 }
                 #if targetEnvironment(macCatalyst)
                 if !showsSidebar {
-                    SpitiCommands.closeActiveMacWindow()
+                    MacMenuBarBridge.shared.closeWindow(sceneID: commandBridge.registeredSceneID ?? windowSceneID)
                     return .executed(nil)
                 }
                 return .unavailable(reason: "Nothing open to close")

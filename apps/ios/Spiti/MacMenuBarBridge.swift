@@ -1,6 +1,7 @@
 #if targetEnvironment(macCatalyst)
 import Foundation
 import OSLog
+import UIKit
 
 /// Loads the embedded native AppKit `SpitiMacBridge.bundle` once per process and exposes
 /// shared access for both the menu-bar status item and the live modifier monitor.
@@ -127,6 +128,19 @@ final class MacMenuBarBridge {
         fn(instance, selector, initiallyVisible, openBlock, newWindowBlock, quitBlock)
 
         isLoaded = true
+    }
+
+    func closeWindow(sceneID: String? = nil) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let target: UIWindowScene?
+        if let sceneID {
+            target = scenes.first { $0.session.persistentIdentifier == sceneID }
+        } else {
+            let foreground = scenes.filter { $0.activationState == .foregroundActive }
+            target = foreground.first { $0.windows.contains(where: \.isKeyWindow) } ?? foreground.first
+        }
+        guard let target else { return }
+        UIApplication.shared.requestSceneSessionDestruction(target.session, options: nil, errorHandler: nil)
     }
 
     func setWindowVisible(_ visible: Bool) {

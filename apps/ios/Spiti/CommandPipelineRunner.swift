@@ -2,12 +2,16 @@ import Foundation
 import SpitiPluginKit
 
 @MainActor
-final class CommandPipelineExecution {
+final class CommandPipelineExecution: Equatable {
     let snapshot: CommandPipelineRunner.SnapshotContext
     private var rollbackActions: [@MainActor () -> Void] = []
 
     init(snapshot: CommandPipelineRunner.SnapshotContext) {
         self.snapshot = snapshot
+    }
+
+    nonisolated static func == (lhs: CommandPipelineExecution, rhs: CommandPipelineExecution) -> Bool {
+        lhs === rhs
     }
 
     func onFailure(_ action: @escaping @MainActor () -> Void) {

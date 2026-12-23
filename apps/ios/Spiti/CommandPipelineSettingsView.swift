@@ -139,7 +139,8 @@ struct CommandPipelineEditorSheet: View {
     var body: some View {
         Form {
             Section("Name") {
-                TextField("e.g. Send to agy & Open Split", text: $pipeline.title)
+                TextField("Name", text: $pipeline.title)
+                    .accessibilityIdentifier("pipeline-name-field")
             }
 
             ForEach(Array(pipeline.steps.enumerated()), id: \.element.id) { index, step in

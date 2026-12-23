@@ -1732,6 +1732,38 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testCreatesAndReopensCompositeCommand() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "linked-settings"
+        app.launch()
+
+        openSettings(app)
+        let commands = app.buttons["settings-composite-commands-row"].firstMatch
+        XCTAssertTrue(scrollToFind(commands, in: app), app.debugDescription)
+        commands.tap()
+
+        let create = app.buttons["New Composite Command"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 5), app.debugDescription)
+        create.tap()
+        let editor = app.navigationBars["New Composite Command"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5), app.debugDescription)
+        let name = app.textFields["pipeline-name-field"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5), app.debugDescription)
+        name.tap()
+        name.typeText("Open reference")
+        capture("Composite command editor", in: app)
+        editor.buttons["Save"].tap()
+
+        XCTAssertTrue(app.staticTexts["Open reference"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Edit"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Edit Composite Command"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.textFields["pipeline-name-field"].firstMatch.value as? String, "Open reference")
+        capture("Saved composite command", in: app)
+    }
+
+    @MainActor
     func testNotesFolderSettingsAndPickerCancellation() throws {
         #if !targetEnvironment(macCatalyst)
         throw XCTSkip("Storage settings are Mac-only.")

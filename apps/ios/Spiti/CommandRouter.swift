@@ -472,7 +472,7 @@ final class WorkspaceCommandRouter: ObservableObject {
            id == CommandID.close,
            let keySceneID = ActiveSceneTracker.shared.currentKeySceneID(),
            sceneRegistry.entry(for: keySceneID) == nil {
-            SpitiCommands.closeActiveMacWindow()
+            MacMenuBarBridge.shared.closeWindow()
             return .executed(nil)
         }
         #endif
@@ -501,7 +501,7 @@ final class WorkspaceCommandRouter: ObservableObject {
 
         #if targetEnvironment(macCatalyst)
         if case .command(let id) = normalizedTarget, id == CommandID.close {
-            SpitiCommands.closeActiveMacWindow()
+            MacMenuBarBridge.shared.closeWindow()
             return .executed(nil)
         }
         #endif

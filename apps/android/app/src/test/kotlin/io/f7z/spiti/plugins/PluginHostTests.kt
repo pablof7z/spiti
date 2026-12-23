@@ -102,9 +102,8 @@ class PluginHostTests {
             uiPlugins = listOf(crashingPlugin, healthyPlugin),
             scope = TestScope(StandardTestDispatcher()),
         )
-        // Hooks run safely even if invoked when plugins are disabled or throwing.
         assertTrue(host.editorDecorations("/README").isEmpty())
         assertTrue(host.mentionEntities("").isEmpty())
-        assertTrue(host.launcherCommands().isEmpty())
+        assertEquals(listOf("plugin.healthy.ping"), host.launcherCommands().map { it.canonicalCommandId })
     }
 }

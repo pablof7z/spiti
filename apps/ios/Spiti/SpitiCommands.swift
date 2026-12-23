@@ -470,16 +470,4 @@ struct SpitiCommands: Commands {
             }
         }
     }
-
-    #if targetEnvironment(macCatalyst)
-    @MainActor
-    static func closeActiveMacWindow() {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let targetScene = scenes.first(where: { scene in
-            scene.activationState == .foregroundActive && scene.windows.contains(where: \.isKeyWindow)
-        }) ?? scenes.first(where: { $0.activationState == .foregroundActive })
-        guard let targetScene else { return }
-        UIApplication.shared.requestSceneSessionDestruction(targetScene.session, options: nil, errorHandler: nil)
-    }
-    #endif
 }
