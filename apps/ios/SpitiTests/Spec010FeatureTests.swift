@@ -175,6 +175,79 @@ final class Spec010FeatureTests: XCTestCase {
         XCTAssertEqual(editor.text, "Green.\nDone.")
     }
 
+    func testBatchRelocatesBothSelectionEndpointsAcrossUnchangedText() {
+        let now = ContinuousClock.now
+        func mark(_ range: Range<Int>, _ index: Int, _ old: String) -> AuthoredRange {
+            AuthoredRange(author: "@editor", range: range,
+                          step: EditPlaybackStep(batch: "b", index: index, arrives: now, departs: nil, previousText: old))
+        }
+        let marks = [mark(0..<3, 0, "red"), mark(11..<15, 1, "blue")]
+        for selection in [NSRange(location: 7, length: 0), NSRange(location: 5, length: 4)] {
+            XCTAssertEqual(LiveCursor.relocate(selection, from: "red middle blue", to: "tan middle gold", using: marks), selection)
+        }
+        let longer = [mark(0..<6, 0, "red"), mark(14..<18, 1, "blue")]
+        XCTAssertEqual(LiveCursor.relocate(NSRange(location: 5, length: 4), from: "red middle blue",
+                                           to: "orange middle gold", using: longer), NSRange(location: 8, length: 4))
+    }
+
+    @MainActor
+    func testShortDeletionRowKeepsOtherWordTyping() throws {
+        let now = ContinuousClock.now
+        let editor = MarkdownInputTextView()
+        editor.text = "Green. Done."
+        let width: CGFloat = 240
+        let height = editor.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        editor.frame = CGRect(x: 0, y: 0, width: width, height: height)
+        let overlay = CollaboratorMarkerOverlay(textView: editor)
+        overlay.frame = editor.bounds
+        editor.addSubview(overlay)
+        let first = EditPlaybackStep(batch: "b", index: 0, arrives: now, departs: now + .seconds(2), previousText: "Red")
+        let second = EditPlaybackStep(batch: "b", index: 1, arrives: now + .seconds(2), departs: nil,
+                                      previousText: String(repeating: "A deleted paragraph.\n", count: 8))
+        overlay.update(markers: [], highlights: [
+            AuthoredRange(author: "@agent", range: 0..<5, started: now, step: first),
+            AuthoredRange(author: "@agent", range: 7..<7, started: now + .seconds(3), step: second),
+        ])
+        let layout = try XCTUnwrap(editor.layoutManager as? SegmentedPillLayoutManager)
+        XCTAssertFalse(layout.concealedCharacters.isEmpty)
+        XCTAssertNil(editor.subviews.compactMap { $0 as? UITextView }.first)
+        overlay.localInputBegan()
+        XCTAssertTrue(layout.concealedCharacters.isEmpty)
+    }
+
+    @MainActor
+    func testFirstProseLineUsesDocumentViewportForPreviewAndRestingBadge() throws {
+        let viewport = UIScrollView(frame: CGRect(x: 0, y: 0, width: 350, height: 450))
+        let editor = MarkdownInputTextView()
+        editor.frame = CGRect(x: 12, y: 160, width: 320, height: 44)
+        editor.text = "green"
+        viewport.addSubview(editor)
+        let overlay = CollaboratorMarkerOverlay(textView: editor)
+        overlay.frame = editor.bounds
+        editor.addSubview(overlay)
+        let change = PeerNoteChange(id: "batch", timestampMs: 0, authorId: nil, authorName: nil,
+            agentSessionId: "session", agentSessionTitle: nil, actorSystem: "test", actorId: "agent",
+            actorHandle: "@actor", isLocalDevice: false, isFolderSync: false, isRestore: false,
+            markdown: "", previousMarkdown: nil, addedLines: 0, removedLines: 0)
+        let actor = try XCTUnwrap(LiveEditActor(change: change))
+        func assertBadgeAboveFirstLine() throws {
+            func label(in root: UIView) -> UILabel? {
+                if let label = root as? UILabel, label.text == "✦ @actor" { return label }
+                return root.subviews.lazy.compactMap { label(in: $0) }.first
+            }
+            let badge = try XCTUnwrap(label(in: viewport))
+            let frame = badge.convert(badge.bounds, to: viewport)
+            XCTAssertLessThan(frame.minY, editor.frame.minY)
+            XCTAssertTrue(viewport.bounds.contains(frame))
+            XCTAssertFalse(viewport.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil)?.isDescendant(of: badge.superview!) == true)
+        }
+        overlay.update(markers: [LiveCollaboratorMarker(endpoint: "agent", name: "@actor", editing: true,
+                        range: 0..<5, showNameUntil: .now + .seconds(2), actorID: actor.id)], highlights: [])
+        try assertBadgeAboveFirstLine()
+        overlay.update(markers: [], highlights: [AuthoredRange(author: actor.name, range: 0..<5, actor: actor)])
+        try assertBadgeAboveFirstLine()
+    }
+
     func testLiveEditHighlightsDiffAndCursorProjection() {
         var highlights = LiveEditHighlights()
         let old = "Hello world"

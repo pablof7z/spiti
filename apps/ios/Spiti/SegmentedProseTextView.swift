@@ -1347,9 +1347,14 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 needsRefreshAfterComposition = true
                 return
             }
-            let selection = preservingCursor
-                ? SourceDifference(from: projection.source, to: markdown).relocate(sourceSelection)
-                : NSRange(location: 0, length: 0)
+            let selection: NSRange
+            if preservingCursor {
+                let current = sourceSelection
+                selection = LiveCursor.relocate(current, from: projection.source, to: markdown, using: parent.liveHighlights)
+                    ?? SourceDifference(from: projection.source, to: markdown).relocate(current)
+            } else {
+                selection = NSRange(location: 0, length: 0)
+            }
             show(markdown, selection: selection)
             delimiterPairState.reset()
             if !preservingCursor { sourceCaret = nil }
@@ -2572,7 +2577,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
-            markerOverlay?.setNeedsDisplay()
+            markerOverlay?.updateCursorPositions()
             guard !isApplyingInternalEdit, pendingNativeFastEdit == nil, self.textView?.isComposing != true else { return }
             let pendingNativeTextChange = textView.textStorage.length != projection.displayText.utf16.count
             if !pendingNativeTextChange, textView.selectedRange.length == 0 {
