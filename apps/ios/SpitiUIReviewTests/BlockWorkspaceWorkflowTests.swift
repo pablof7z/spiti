@@ -752,28 +752,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    private func setPinned(_ pinned: Bool, in app: XCUIApplication, wasPinned: Bool? = nil) {
-        openGeneralPageSettings(in: app)
-        let toggle = app.switches["note-pin-action"].firstMatch
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5), app.debugDescription)
-        let isOn = (toggle.value as? String) == "1"
-        if let wasPinned {
-            XCTAssertEqual(isOn, wasPinned, "Expected the pin state to survive reopening Page Settings")
-        }
-        if isOn != pinned {
-            let control = toggle.switches.firstMatch
-            XCTAssertTrue(control.isHittable, app.debugDescription)
-            control.tap()
-        }
-        let expected = NSPredicate(format: "value == %@", pinned ? "1" : "0")
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: expected, object: toggle)], timeout: 5), .completed, app.debugDescription)
-        let generalBack = app.navigationBars["General"].buttons["BackButton"]
-        if generalBack.exists {
-            generalBack.tap()
-        }
-        let close = app.buttons["path-settings-close"].firstMatch
-        XCTAssertTrue(close.waitForExistence(timeout: 5), app.debugDescription)
-        close.tap()
+    private func setPinned(_ pinned: Bool, in app: XCUIApplication) {
+        runPaletteCommand(pinned ? "Pin Note" : "Unpin Note", in: app)
     }
 
     private func openHomeTab(_ app: XCUIApplication) {
@@ -870,22 +850,31 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         if UIDevice.current.userInterfaceIdiom == .pad {
             app.typeKey("f", modifierFlags: [.command, .shift])
         } else {
+            runPaletteCommand("Search", in: app)
+        }
+    }
+
+    @MainActor
+    private func runPaletteCommand(_ title: String, in app: XCUIApplication) {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            app.typeKey("p", modifierFlags: [.command])
+        } else {
             let drawerButton = app.buttons["scope-title-button"]
             XCTAssertTrue(drawerButton.waitForExistence(timeout: 10), app.debugDescription)
             drawerButton.tap()
             let launcher = app.buttons["sidebar-drawer-launcher-button"].firstMatch
             XCTAssertTrue(launcher.waitForExistence(timeout: 5), app.debugDescription)
             launcher.tap()
-            let input = app.textFields["launcher-input"].firstMatch
-            XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
-            input.typeText("Search")
-            let searchCommand = app.descendants(matching: .any)
-                .matching(identifier: "launcher-row-cmd:action")
-                .matching(NSPredicate(format: "label CONTAINS[c] 'Search'"))
-                .firstMatch
-            XCTAssertTrue(searchCommand.waitForExistence(timeout: 5), app.debugDescription)
-            searchCommand.tap()
         }
+        let input = app.textFields["launcher-input"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
+        input.typeText(title)
+        let command = app.descendants(matching: .any)
+            .matching(identifier: "launcher-row-cmd:action")
+            .matching(NSPredicate(format: "label CONTAINS[c] %@", title))
+            .firstMatch
+        XCTAssertTrue(command.waitForExistence(timeout: 5), app.debugDescription)
+        command.tap()
     }
 
     @MainActor
@@ -1294,13 +1283,12 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(link.isHittable, app.debugDescription)
         link.tap()
         assertOpenedNote(in: app, containing: "Opens directly from README.")
+        setPinned(true, in: app)
         let menu = app.buttons["note-actions"].firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 5), app.debugDescription)
         menu.tap()
         capture("Note actions", in: app)
-        setPinned(true, in: app, wasPinned: false)
 
-        menu.tap()
         let properties = app.buttons["note-properties-toggle"].firstMatch
         XCTAssertTrue(properties.waitForExistence(timeout: 5), app.debugDescription)
         properties.tap()
@@ -1319,11 +1307,12 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Note emoji changed", in: app)
         app.navigationBars["Info"].buttons["Done"].tap()
 
-        setPinned(false, in: app, wasPinned: true)
+        setPinned(false, in: app)
         openGeneralPageSettings(in: app)
 
         let delete = app.buttons["note-delete-action"].firstMatch
         XCTAssertTrue(scrollToFind(delete, in: app), app.debugDescription)
+        XCTAssertEqual(app.switches.count, 0, "Pin and archive belong outside Path Settings")
         capture("Delete action in General", in: app)
         try audit(app)
         delete.tap()
@@ -1495,8 +1484,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
 
         // Pin Project 1 -> appears in Pinned sidebar section before Notes tree
-        let menu = app.buttons["note-actions"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 5))
         setPinned(true, in: app)
 
         let pinnedHeader = app.descendants(matching: .any)["sidebar-section-pinned"].firstMatch
@@ -1505,7 +1492,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(pinnedHeader.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(pinnedItem.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(notesHeader.exists)
-        XCTAssertLessThan(searchRow.frame.maxY, pinnedHeader.frame.minY)
         XCTAssertLessThan(pinnedHeader.frame.minY, pinnedItem.frame.minY)
         XCTAssertLessThan(pinnedItem.frame.maxY, notesHeader.frame.minY)
         capture("Sidebar with Pinned section before Notes tree", in: app)

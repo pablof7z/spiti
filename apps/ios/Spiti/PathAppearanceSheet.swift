@@ -72,11 +72,11 @@ struct PathSettingsSheet: View {
     }
 
     private var showsGeneralSection: Bool {
-        let history = notePath.map { store.exists($0) && store.supportsChangeHistory } ?? false
-        let archive = capabilities.contains(.archive) && notePath != nil
-        let pin = capabilities.contains(.pin) && notePath != nil
-        let delete = capabilities.contains(.delete) && notePath != nil
-        return history || archive || pin || delete || showsTitleProperties
+        guard let notePath else { return false }
+        return (store.exists(notePath) && store.supportsChangeHistory)
+            || capabilities.contains(.delete)
+            || showsTitleProperties
+            || (capabilities.contains(.archive) && store.archivedAncestorPath(for: notePath) != nil)
     }
 
     private var showsAdvancedSection: Bool {
@@ -326,7 +326,7 @@ struct PathSettingsSheet: View {
     }
 }
 
-/// Host General section: changes, pin, archive, subtitle keys, and delete.
+/// Host General section: changes, archived parent, subtitle keys, and delete.
 private struct PathGeneralChangesContentView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
@@ -339,7 +339,6 @@ private struct PathGeneralChangesContentView: View {
     let onOpenPath: ((String) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
     @State private var failure: String?
     @State private var confirmDelete = false
 
@@ -362,30 +361,13 @@ private struct PathGeneralChangesContentView: View {
                     .accessibilityIdentifier("note-changes")
                 }
             }
-            if let notePath, capabilities.contains(.pin) || capabilities.contains(.archive) {
+            if let notePath, capabilities.contains(.archive),
+               let ancestor = store.archivedAncestorPath(for: notePath) {
                 Section {
-                    if capabilities.contains(.pin) {
-                        Toggle("Pinned", isOn: Binding(
-                            get: { store.isPinned(path: notePath, in: activeWorkspaceLayoutID) },
-                            set: { setPinned($0, path: notePath) }
-                        ))
-                        .toggleStyle(.switch)
-                        .accessibilityIdentifier("note-pin-action")
+                    Button("Show archived parent") {
+                        onOpenPath?(ancestor)
                     }
-                    if capabilities.contains(.archive) {
-                        Toggle("Archived", isOn: Binding(
-                            get: { store.isDirectlyArchived(path: notePath) },
-                            set: { setArchived($0, path: notePath) }
-                        ))
-                        .toggleStyle(.switch)
-                        .accessibilityIdentifier("note-archive-action")
-                        if let ancestor = store.archivedAncestorPath(for: notePath) {
-                            Button("Show archived parent") {
-                                onOpenPath?(ancestor)
-                            }
-                            .accessibilityIdentifier("note-open-archived-parent-action")
-                        }
-                    }
+                    .accessibilityIdentifier("note-open-archived-parent-action")
                 }
             }
             if showsTitleProperties {
@@ -442,32 +424,12 @@ private struct PathGeneralChangesContentView: View {
         }
     }
 
-    private func setPinned(_ pinned: Bool, path: String) {
-        let shellTarget = PathActionPolicy.target(for: path, in: store)
-        guard PathActionPolicy.authorize(.pin, for: shellTarget, in: store) else { return }
-        do {
-            try store.setPinned(pinned, path: path, in: activeWorkspaceLayoutID)
-        } catch {
-            failure = error.localizedDescription
-        }
-    }
-
     private func deleteNote(_ path: String) {
         let shellTarget = PathActionPolicy.target(for: path, in: store)
         guard PathActionPolicy.authorize(.delete, for: shellTarget, in: store) else { return }
         do {
             try store.softDelete(path)
             dismiss()
-        } catch {
-            failure = error.localizedDescription
-        }
-    }
-
-    private func setArchived(_ archived: Bool, path: String) {
-        let shellTarget = PathActionPolicy.target(for: path, in: store)
-        guard PathActionPolicy.authorize(.archive, for: shellTarget, in: store) else { return }
-        do {
-            try store.setArchived(archived, path: path)
         } catch {
             failure = error.localizedDescription
         }
