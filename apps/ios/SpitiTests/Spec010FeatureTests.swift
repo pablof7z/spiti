@@ -129,6 +129,33 @@ final class Spec010FeatureTests: XCTestCase {
         XCTAssertEqual(edit.visibleEnd(at: start + .seconds(10), in: text, reduceMotion: false), text.utf16.count)
         edits.apply(splice: TextSplice(start: 3, removed: 0, inserted: 2), author: nil)
         XCTAssertEqual(edits.ranges.map(\.actor), [actor, actor])
+        XCTAssertEqual(edits.ranges.map(\.showsActor), [false, true])
+    }
+
+    func testOnlyLatestEditShowsEachActorAfterOrderedAndSingleSpliceEdits() throws {
+        func actor(_ id: String) throws -> LiveEditActor {
+            let change = PeerNoteChange(id: id, timestampMs: 0, authorId: nil, authorName: nil,
+                agentSessionId: id, agentSessionTitle: nil, actorSystem: "test", actorId: id,
+                actorHandle: "@\(id)", isLocalDevice: false, isFolderSync: false, isRestore: false,
+                markdown: "", previousMarkdown: nil, addedLines: 0, removedLines: 0)
+            return try XCTUnwrap(LiveEditActor(change: change))
+        }
+        let first = try actor("first")
+        let second = try actor("second")
+        var edits = LiveEditHighlights()
+        let targets = [EditTarget(start: 4, end: 7, inserted: 5)]
+        XCTAssertTrue(edits.apply(targets: targets, from: "red sky", to: "red cloud", batch: "batch", actor: first))
+
+        edits.apply(splice: TextSplice(start: 0, removed: 3, inserted: 4), author: first.name, actor: first)
+        edits.apply(splice: TextSplice(start: 4, removed: 0, inserted: 1), author: second.name, actor: second)
+        edits.finishPlayback()
+        XCTAssertEqual(edits.ranges.map(\.actor), [first, second, first])
+        XCTAssertEqual(edits.ranges.map(\.showsActor), [true, true, false])
+
+        edits.apply(splice: TextSplice(start: 10, removed: 1, inserted: 0), author: first.name, actor: first)
+        XCTAssertEqual(edits.ranges.map(\.actor), [first, second, first, first])
+        XCTAssertEqual(edits.ranges.map(\.showsActor), [false, true, false, true])
+        XCTAssertTrue(edits.ranges.last?.range.isEmpty == true)
     }
 
     func testOrderedAgentEditsKeepSeparateRangesAndPlayInCommandOrder() throws {

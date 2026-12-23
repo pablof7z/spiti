@@ -103,7 +103,7 @@ struct LiveEditHighlights: Equatable {
     mutating func finishPlayback() {
         for index in ranges.indices {
             if let step = ranges[index].step {
-                ranges[index].showsActor = step.departs == nil
+                ranges[index].showsActor = ranges[index].showsActor && step.departs == nil
             }
             ranges[index].started = nil
             ranges[index].step = nil
@@ -177,17 +177,28 @@ struct LiveEditHighlights: Equatable {
             }
             var survivors: [AuthoredRange] = []
             let prefixEnd = min(start, highlight.range.upperBound)
-            if highlight.range.lowerBound < prefixEnd {
-                survivors.append(highlight.mapped(to: highlight.range.lowerBound..<prefixEnd))
-            }
             let suffixStart = max(end, highlight.range.lowerBound)
-            if suffixStart < highlight.range.upperBound {
+            let hasSuffix = suffixStart < highlight.range.upperBound
+            if highlight.range.lowerBound < prefixEnd {
+                var prefix = highlight.mapped(to: highlight.range.lowerBound..<prefixEnd)
+                if hasSuffix {
+                    prefix.showsActor = false
+                }
+                survivors.append(prefix)
+            }
+            if hasSuffix {
                 survivors.append(highlight.mapped(to: (suffixStart + delta)..<(highlight.range.upperBound + delta)))
             }
             return survivors
         }
 
-        if let author, !author.isEmpty {
+        if let author, !author.isEmpty, splice.inserted > 0 || splice.removed > 0 {
+            // Ordered steps manage attribution as a batch, in command order.
+            if let actor, step == nil {
+                for index in ranges.indices where ranges[index].actor?.id == actor.id {
+                    ranges[index].showsActor = false
+                }
+            }
             if splice.inserted > 0 {
                 ranges.append(AuthoredRange(author: author, range: start..<(start + splice.inserted), actor: actor, started: actor == nil ? nil : started, step: step))
             } else if splice.removed > 0 {
@@ -225,6 +236,57 @@ struct LiveEditHighlights: Equatable {
         if ranges.count > 256 {
             ranges.removeFirst(ranges.count - 256)
         }
+    }
+}
+
+extension SegmentedDocument {
+    func liveHighlights(
+        _ highlights: [AuthoredRange],
+        for blockID: UUID,
+        in source: NSRange,
+        body: String
+    ) -> [AuthoredRange] {
+        highlights.compactMap { highlight in
+            // The sync event can arrive one view update before the editor adopts its body.
+            if let step = highlight.step, step.committedBody != body { return nil }
+            if highlight.range.isEmpty {
+                // Paragraph separators may disappear with a deleted block. Attach its
+                // author to the closest surviving prose boundary in that case.
+                let offset = highlight.range.lowerBound
+                let closest = zip(blocks, blockRanges)
+                    .lazy.compactMap { block, range -> (block: UUID, local: Int, distance: Int)? in
+                        guard case .prose = block else { return nil }
+                        let anchor = min(max(offset, range.location), NSMaxRange(range))
+                        return (block.id, anchor - range.location, abs(anchor - offset))
+                    }
+                    .min { $0.distance < $1.distance }
+                guard let closest, closest.block == blockID else { return nil }
+                return highlight.mapped(to: closest.local..<closest.local)
+            }
+            let lower = max(source.location, highlight.range.lowerBound)
+            let upper = min(NSMaxRange(source), highlight.range.upperBound)
+            guard lower < upper else { return nil }
+            var mark = highlight.mapped(to: (lower - source.location)..<(upper - source.location))
+            if lower != highlight.range.lowerBound || upper != highlight.range.upperBound {
+                // A structural change spanning multiple widgets has no single local text layout.
+                mark.showsActor = mark.showsActor && mark.step?.departs == nil &&
+                    !hasLaterProse(in: upper..<highlight.range.upperBound)
+                mark.step = nil
+                mark.started = nil
+            }
+            return mark
+        }
+    }
+
+    private func hasLaterProse(in range: Range<Int>) -> Bool {
+        guard !range.isEmpty else { return false }
+        for (block, source) in zip(blocks, blockRanges) {
+            if source.location >= range.upperBound { break }
+            if case .prose = block, max(range.lowerBound, source.location) < min(range.upperBound, NSMaxRange(source)) {
+                return true
+            }
+        }
+        return false
     }
 }
 
@@ -568,8 +630,7 @@ final class CollaboratorMarkerOverlay: UIView {
             cursor.place(name: name, color: color, alpha: alpha, caret: caret, avoiding: local, in: viewport)
         }
         for mark in displayed {
-            let inspecting = editor.isFirstResponder && mark.range.contains(editor.selectedRange.location)
-            guard mark.showsActor || inspecting, let actor = mark.actor,
+            guard mark.showsActor, let actor = mark.actor,
                   !markers.contains(where: { $0.actorID == actor.id }),
                   let end = viewportCaret(for: mark.range, viewport: viewport) else { continue }
             let caret = interpolatedCaret(mark, end: end, now: now, viewport: viewport)
@@ -653,12 +714,12 @@ final class CollaboratorMarkerOverlay: UIView {
             var mark = highlight
             if let step = mark.step {
                 if interruptedBatches.contains(step.batch) {
-                    mark.showsActor = step.departs == nil
+                    mark.showsActor = mark.showsActor && step.departs == nil
                     mark.started = nil
                     mark.step = nil
                     return mark
                 }
-                mark.showsActor = now >= step.arrives && (step.departs.map { now < $0 } ?? true)
+                mark.showsActor = mark.showsActor && now >= step.arrives && (step.departs.map { now < $0 } ?? true)
                 if let started = mark.started, now < started {
                     waiting = true
                     if drawsPendingText {
