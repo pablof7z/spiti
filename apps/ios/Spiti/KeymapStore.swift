@@ -648,7 +648,7 @@ enum CommandRegistry {
         BuiltInCommandDefinition(
             id: CommandID.calendarToday, title: "Jump to Today", subtitle: "Calendar view",
             scope: .global, host: .viewLocal, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .shift]),
+            macDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .control]),
             iPadDefault: HotkeyBinding(key: .character("t"), modifiers: .command)
         ),
         BuiltInCommandDefinition(
@@ -672,6 +672,12 @@ enum CommandRegistry {
             id: CommandID.newTab, title: "New Tab", subtitle: nil,
             scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .character("t"), modifiers: .command),
+            iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.reopenClosedTab, title: "Reopen Closed Tab", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .shift]),
             iPadDefault: nil
         ),
         BuiltInCommandDefinition(

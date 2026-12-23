@@ -5,9 +5,12 @@ import SpitiPluginKit
 
 @MainActor
 final class WorkspaceLayoutController: ObservableObject {
+    static let maxClosedHistoryCount = 25
+
     @Published private(set) var activeLayoutID: WorkspaceLayoutID
     @Published private(set) var tabs: [WorkspaceTab]
     @Published private(set) var activeTabID: UUID
+    @Published private(set) var closedHistoryByLayout: [WorkspaceLayoutID: [ClosedWorkspaceEntry]] = [:]
     @Published var expandedNodeIDs: Set<String> = []
 
     private let layoutStore: WorkspaceLayoutStore?
@@ -103,6 +106,10 @@ final class WorkspaceLayoutController: ObservableObject {
 
     var canClosePaneOrTab: Bool {
         !isSingleTabSinglePane || activeSelection != .empty
+    }
+
+    var canReopenClosedTab: Bool {
+        !(closedHistoryByLayout[activeLayoutID]?.isEmpty ?? true)
     }
 
     // MARK: - Flush Registration
@@ -321,8 +328,20 @@ final class WorkspaceLayoutController: ObservableObject {
         guard tabs[tabIdx].root.containsPane(id: id) else { return false }
         flushPane(id: id)
         unregisterFlushHandler(for: id)
+        let tabID = tabs[tabIdx].id
         let result = tabs[tabIdx].root.removingPane(id: id)
         if let remaining = result.node {
+            if let metadata = result.removedMetadata,
+               let sanitizedPane = metadata.pane.sanitizedForClosedHistory() {
+                pushClosedEntry(.pane(ClosedPaneSnapshot(
+                    tabID: tabID,
+                    pane: sanitizedPane,
+                    siblingAnchorPaneID: metadata.siblingAnchorPaneID,
+                    axis: metadata.axis,
+                    placement: metadata.placement,
+                    ratio: metadata.ratio
+                )))
+            }
             tabs[tabIdx].root = remaining
             if tabs[tabIdx].activePaneID == id {
                 tabs[tabIdx].activePaneID = result.fallbackFocusID ?? remaining.firstLeafID
@@ -332,7 +351,7 @@ final class WorkspaceLayoutController: ObservableObject {
             return true
         }
         // Removing the only pane in this tab: close the tab if another tab exists.
-        if closeTab(id: tabs[tabIdx].id) {
+        if closeTab(id: tabID) {
             return true
         }
         if activeSelection != .empty {
@@ -361,6 +380,9 @@ final class WorkspaceLayoutController: ObservableObject {
         let tabIdx = activeTabIndex
         flushPane(id: paneID)
         unregisterFlushHandler(for: paneID)
+        if let sanitizedTab = tabs[tabIdx].sanitizedForClosedHistory() {
+            pushClosedEntry(.tab(ClosedTabSnapshot(tab: sanitizedTab, index: tabIdx)))
+        }
         tabs[tabIdx].root = tabs[tabIdx].root.updatingPane(id: paneID) { pane in
             pane.selection = .empty
             pane.webTitle = nil
@@ -432,10 +454,14 @@ final class WorkspaceLayoutController: ObservableObject {
         guard tabs.count > 1, let idx = tabs.firstIndex(where: { $0.id == id }) else {
             return false
         }
-        let closingLeaves = tabs[idx].root.allLeaves
+        let closingTab = tabs[idx]
+        let closingLeaves = closingTab.root.allLeaves
         for leaf in closingLeaves {
             flushPane(id: leaf.id)
             unregisterFlushHandler(for: leaf.id)
+        }
+        if let sanitizedTab = closingTab.sanitizedForClosedHistory() {
+            pushClosedEntry(.tab(ClosedTabSnapshot(tab: sanitizedTab, index: idx)))
         }
         tabs.remove(at: idx)
         if activeTabID == id {
@@ -450,12 +476,21 @@ final class WorkspaceLayoutController: ObservableObject {
     func closeOtherTabs(keeping id: UUID) {
         guard let keep = tabs.first(where: { $0.id == id }) else { return }
         var closedIDs: [UUID] = []
-        for tab in tabs where tab.id != id {
+        var closedSnapshots: [ClosedTabSnapshot] = []
+        for (idx, tab) in tabs.enumerated() where tab.id != id {
             for leaf in tab.root.allLeaves {
                 flushPane(id: leaf.id)
                 unregisterFlushHandler(for: leaf.id)
                 closedIDs.append(leaf.id)
             }
+            if let sanitizedTab = tab.sanitizedForClosedHistory() {
+                closedSnapshots.append(ClosedTabSnapshot(tab: sanitizedTab, index: idx))
+            }
+        }
+        if closedSnapshots.count == 1 {
+            pushClosedEntry(.tab(closedSnapshots[0]))
+        } else if closedSnapshots.count > 1 {
+            pushClosedEntry(.tabBatch(closedSnapshots))
         }
         tabs = [keep]
         activeTabID = keep.id
@@ -463,6 +498,133 @@ final class WorkspaceLayoutController: ObservableObject {
             onPanesClosed?(closedIDs)
         }
         persistImmediately()
+    }
+
+    @discardableResult
+    func reopenClosedTab() -> Bool {
+        guard var stack = closedHistoryByLayout[activeLayoutID],
+              let entry = stack.popLast() else {
+            return false
+        }
+        if stack.isEmpty {
+            closedHistoryByLayout.removeValue(forKey: activeLayoutID)
+        } else {
+            closedHistoryByLayout[activeLayoutID] = stack
+        }
+
+        flushPane(id: activePaneID)
+
+        switch entry {
+        case .tab(let snapshot):
+            let restored = deduplicatingIDs(in: snapshot.tab)
+            insertRestoredTab(restored, at: snapshot.index)
+            activeTabID = restored.id
+
+        case .pane(let snapshot):
+            let restoredPane = deduplicatingID(in: snapshot.pane)
+            if let tabIdx = tabs.firstIndex(where: { $0.id == snapshot.tabID }),
+               tabs[tabIdx].root.containsPane(id: snapshot.siblingAnchorPaneID) {
+                tabs[tabIdx].root = tabs[tabIdx].root.splittingPane(
+                    id: snapshot.siblingAnchorPaneID,
+                    axis: snapshot.axis,
+                    placement: snapshot.placement,
+                    newPane: restoredPane,
+                    ratio: snapshot.ratio
+                )
+                tabs[tabIdx].activePaneID = restoredPane.id
+                activeTabID = tabs[tabIdx].id
+            } else {
+                let fallbackTab = WorkspaceTab(root: .leaf(restoredPane), activePaneID: restoredPane.id)
+                insertRestoredTab(fallbackTab, at: tabs.count)
+                activeTabID = fallbackTab.id
+            }
+
+        case .tabBatch(let snapshots):
+            guard !snapshots.isEmpty else { return false }
+            let ordered = snapshots.sorted { $0.index < $1.index }
+            var firstRestoredID: UUID?
+            for snapshot in ordered {
+                let restored = deduplicatingIDs(in: snapshot.tab)
+                insertRestoredTab(restored, at: snapshot.index)
+                if firstRestoredID == nil {
+                    firstRestoredID = restored.id
+                }
+            }
+            if let firstRestoredID {
+                activeTabID = firstRestoredID
+            }
+        }
+
+        persistImmediately()
+        return true
+    }
+
+    private func pushClosedEntry(_ entry: ClosedWorkspaceEntry) {
+        var stack = closedHistoryByLayout[activeLayoutID] ?? []
+        stack.append(entry)
+        if stack.count > Self.maxClosedHistoryCount {
+            stack.removeFirst(stack.count - Self.maxClosedHistoryCount)
+        }
+        closedHistoryByLayout[activeLayoutID] = stack
+    }
+
+    private func insertRestoredTab(_ tab: WorkspaceTab, at preferredIndex: Int) {
+        if isSingleTabSinglePane && activeSelection == .empty {
+            tabs = [tab]
+            return
+        }
+        let clampedIndex = min(max(0, preferredIndex), tabs.count)
+        tabs.insert(tab, at: clampedIndex)
+    }
+
+    private func openPaneIDs() -> Set<UUID> {
+        if isSingleTabSinglePane && activeSelection == .empty {
+            return []
+        }
+        return Set(tabs.flatMap { $0.root.allLeaves.map(\.id) })
+    }
+
+    private func deduplicatingID(in pane: WorkspacePaneState) -> WorkspacePaneState {
+        guard openPaneIDs().contains(pane.id) else { return pane }
+        return WorkspacePaneState(
+            id: UUID(),
+            selection: pane.selection,
+            webTitle: pane.webTitle,
+            detailNavPath: pane.detailNavPath,
+            history: pane.history,
+            historyIndex: pane.historyIndex,
+            pendingAutoFocusPath: pane.pendingAutoFocusPath
+        )
+    }
+
+    private func deduplicatingIDs(in tab: WorkspaceTab) -> WorkspaceTab {
+        let existingTabIDs: Set<UUID> = (isSingleTabSinglePane && activeSelection == .empty)
+            ? []
+            : Set(tabs.map(\.id))
+        var existingPaneIDs = openPaneIDs()
+        let resolvedTabID = existingTabIDs.contains(tab.id) ? UUID() : tab.id
+        var resolvedActivePaneID = tab.activePaneID
+        let resolvedRoot = tab.root.mappingLeaves { pane in
+            guard existingPaneIDs.contains(pane.id) else {
+                existingPaneIDs.insert(pane.id)
+                return pane
+            }
+            let newID = UUID()
+            existingPaneIDs.insert(newID)
+            if resolvedActivePaneID == pane.id {
+                resolvedActivePaneID = newID
+            }
+            return WorkspacePaneState(
+                id: newID,
+                selection: pane.selection,
+                webTitle: pane.webTitle,
+                detailNavPath: pane.detailNavPath,
+                history: pane.history,
+                historyIndex: pane.historyIndex,
+                pendingAutoFocusPath: pane.pendingAutoFocusPath
+            )
+        }
+        return WorkspaceTab(id: resolvedTabID, root: resolvedRoot, activePaneID: resolvedActivePaneID)
     }
 
     // MARK: - Navigation & History
@@ -698,6 +860,7 @@ final class WorkspaceLayoutController: ObservableObject {
     @discardableResult
     func deleteLayout(id layoutID: WorkspaceLayoutID) -> Bool {
         guard !layoutID.isDefault else { return false }
+        closedHistoryByLayout.removeValue(forKey: layoutID)
         let leafIDs: [UUID]
         if layoutID == activeLayoutID {
             flushAllPanes()
@@ -746,19 +909,15 @@ final class WorkspaceLayoutController: ObservableObject {
         var changed = false
         for idx in tabs.indices {
             tabs[idx].root = tabs[idx].root.mappingLeaves { pane in
-                var updated = pane
-                if let remapped = pane.selection.remappedForMovedPaths(lowerMap) {
-                    updated.selection = remapped
+                let result = pane.remappingMovedPaths(lowerMap)
+                if result.changed {
                     changed = true
                 }
-                updated.history = pane.history.map { entry in
-                    if let remapped = entry.selection.remappedForMovedPaths(lowerMap) {
-                        return WorkspaceHistoryEntry(selection: remapped)
-                    }
-                    return entry
-                }
-                return updated
+                return result.pane
             }
+        }
+        reconcileClosedHistory { entry in
+            remapClosedEntry(entry, lowerMap: lowerMap)
         }
         if changed {
             persistImmediately()
@@ -776,32 +935,15 @@ final class WorkspaceLayoutController: ObservableObject {
         var changed = false
         for idx in tabs.indices {
             tabs[idx].root = tabs[idx].root.mappingLeaves { pane in
-                var updated = pane
-                let previousHistoryCount = updated.history.count
-                let removedBeforeOrAtIndex = updated.history.prefix(updated.historyIndex + 1).filter { entry in
-                    entry.selection.isDeleted(in: lowerDeleted)
-                }.count
-                updated.history.removeAll { entry in
-                    entry.selection.isDeleted(in: lowerDeleted)
-                }
-                if updated.history.count != previousHistoryCount {
-                    changed = true
-                    if updated.history.isEmpty {
-                        updated.history = [WorkspaceHistoryEntry(selection: fallbackSelection)]
-                        updated.historyIndex = 0
-                    } else {
-                        updated.historyIndex = min(
-                            updated.history.count - 1,
-                            max(0, updated.historyIndex - removedBeforeOrAtIndex)
-                        )
-                    }
-                }
-                if updated.selection.isDeleted(in: lowerDeleted) {
-                    updated.navigate(to: fallbackSelection, recordHistory: false)
+                let result = pane.pruningDeletedNotes(lowerDeleted, fallbackSelection: fallbackSelection)
+                if result.changed {
                     changed = true
                 }
-                return updated
+                return result.pane
             }
+        }
+        reconcileClosedHistory { entry in
+            pruneDeletedNotesInClosedEntry(entry, lowerDeleted: lowerDeleted)
         }
         if changed {
             persistImmediately()
@@ -810,8 +952,8 @@ final class WorkspaceLayoutController: ObservableObject {
 
     func reconcileDeletedNotes(against store: WorkspaceStore) {
         var missingPaths = Set<String>()
-        for tab in tabs {
-            for leaf in tab.root.allLeaves {
+        func collectMissing(from leaves: [WorkspacePaneState]) {
+            for leaf in leaves {
                 if case .note(let path) = leaf.selection,
                    !store.exists(path),
                    !store.pluginHost.isKnownVirtualOrUnavailablePath(path) {
@@ -824,6 +966,14 @@ final class WorkspaceLayoutController: ObservableObject {
                         missingPaths.insert(path)
                     }
                 }
+            }
+        }
+        for tab in tabs {
+            collectMissing(from: tab.root.allLeaves)
+        }
+        for stack in closedHistoryByLayout.values {
+            for entry in stack {
+                collectMissing(from: entry.allLeaves)
             }
         }
         if !missingPaths.isEmpty {
@@ -863,8 +1013,97 @@ final class WorkspaceLayoutController: ObservableObject {
                 return updated
             }
         }
+        reconcileDeletedNotes(against: store)
         if changed {
             persistImmediately()
+        }
+    }
+
+    private func reconcileClosedHistory(_ transform: (ClosedWorkspaceEntry) -> ClosedWorkspaceEntry?) {
+        guard !closedHistoryByLayout.isEmpty else { return }
+        var updatedMap: [WorkspaceLayoutID: [ClosedWorkspaceEntry]] = [:]
+        var changed = false
+        for (layoutID, stack) in closedHistoryByLayout {
+            let newStack = stack.compactMap(transform)
+            if newStack != stack {
+                changed = true
+            }
+            if !newStack.isEmpty {
+                updatedMap[layoutID] = newStack
+            }
+        }
+        if changed {
+            closedHistoryByLayout = updatedMap
+        }
+    }
+
+    private func remapClosedEntry(
+        _ entry: ClosedWorkspaceEntry,
+        lowerMap: [String: String]
+    ) -> ClosedWorkspaceEntry {
+        switch entry {
+        case .tab(let snapshot):
+            let updatedRoot = snapshot.tab.root.mappingLeaves { $0.remappingMovedPaths(lowerMap).pane }
+            let updatedTab = WorkspaceTab(id: snapshot.tab.id, root: updatedRoot, activePaneID: snapshot.tab.activePaneID)
+            return .tab(ClosedTabSnapshot(tab: updatedTab, index: snapshot.index))
+        case .pane(let snapshot):
+            let updatedPane = snapshot.pane.remappingMovedPaths(lowerMap).pane
+            return .pane(ClosedPaneSnapshot(
+                tabID: snapshot.tabID,
+                pane: updatedPane,
+                siblingAnchorPaneID: snapshot.siblingAnchorPaneID,
+                axis: snapshot.axis,
+                placement: snapshot.placement,
+                ratio: snapshot.ratio
+            ))
+        case .tabBatch(let snapshots):
+            let updated = snapshots.map { snapshot -> ClosedTabSnapshot in
+                let updatedRoot = snapshot.tab.root.mappingLeaves { $0.remappingMovedPaths(lowerMap).pane }
+                let updatedTab = WorkspaceTab(id: snapshot.tab.id, root: updatedRoot, activePaneID: snapshot.tab.activePaneID)
+                return ClosedTabSnapshot(tab: updatedTab, index: snapshot.index)
+            }
+            return .tabBatch(updated)
+        }
+    }
+
+    private func pruneDeletedNotesInClosedEntry(
+        _ entry: ClosedWorkspaceEntry,
+        lowerDeleted: Set<String>
+    ) -> ClosedWorkspaceEntry? {
+        func pruneTab(_ tab: WorkspaceTab) -> WorkspaceTab? {
+            let prunedRoot = tab.root.mappingLeaves { pane in
+                pane.pruningDeletedNotes(lowerDeleted, fallbackSelection: .empty).pane
+            }
+            let prunedTab = WorkspaceTab(id: tab.id, root: prunedRoot, activePaneID: tab.activePaneID)
+            return prunedTab.sanitizedForClosedHistory()
+        }
+
+        switch entry {
+        case .tab(let snapshot):
+            guard let surviving = pruneTab(snapshot.tab) else { return nil }
+            return .tab(ClosedTabSnapshot(tab: surviving, index: snapshot.index))
+        case .pane(let snapshot):
+            let pruned = snapshot.pane.pruningDeletedNotes(lowerDeleted, fallbackSelection: .empty)
+            guard !pruned.selectionWasDeleted,
+                  let surviving = pruned.pane.sanitizedForClosedHistory() else {
+                return nil
+            }
+            return .pane(ClosedPaneSnapshot(
+                tabID: snapshot.tabID,
+                pane: surviving,
+                siblingAnchorPaneID: snapshot.siblingAnchorPaneID,
+                axis: snapshot.axis,
+                placement: snapshot.placement,
+                ratio: snapshot.ratio
+            ))
+        case .tabBatch(let snapshots):
+            let surviving: [ClosedTabSnapshot] = snapshots.compactMap { snapshot in
+                guard let tab = pruneTab(snapshot.tab) else { return nil }
+                return ClosedTabSnapshot(tab: tab, index: snapshot.index)
+            }
+            if surviving.isEmpty { return nil }
+            if surviving.count == 1 { return .tab(surviving[0]) }
+            return .tabBatch(surviving)
         }
     }
 
@@ -872,18 +1111,7 @@ final class WorkspaceLayoutController: ObservableObject {
 
     func currentSnapshot() -> WorkspaceLayoutSnapshot {
         let persistentTabs: [WorkspaceTab] = tabs.compactMap { tab in
-            var root: SplitNode? = tab.root
-            var activeID = tab.activePaneID
-            for leaf in tab.root.allLeaves where leaf.selection.isTransientUpdatePane {
-                guard let current = root else { break }
-                let result = current.removingPane(id: leaf.id)
-                root = result.node
-                if activeID == leaf.id, let fallback = result.fallbackFocusID ?? result.node?.firstLeafID {
-                    activeID = fallback
-                }
-            }
-            guard let remainingRoot = root else { return nil }
-            return WorkspaceTab(id: tab.id, root: remainingRoot, activePaneID: activeID)
+            tab.strippingLeaves(where: { $0.selection.isTransientUpdatePane })
         }
         let resolvedTabs = persistentTabs.isEmpty ? tabs : persistentTabs
         let resolvedActiveID = resolvedTabs.contains(where: { $0.id == activeTabID })

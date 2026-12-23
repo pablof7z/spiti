@@ -680,6 +680,7 @@ struct WorkspaceRootView: View {
             hasNewContact: true,
             hasNewView: true,
             hasNewTab: macNewTabAction != nil,
+            hasReopenClosedTab: macReopenClosedTabAction != nil,
             hasNewBrowserTab: openBrowserTabAction != nil,
             hasSplitVertically: macSplitVerticallyAction != nil,
             hasSplitHorizontally: macSplitHorizontallyAction != nil,
@@ -2095,6 +2096,18 @@ struct WorkspaceRootView: View {
         #endif
     }
 
+    private var macReopenClosedTabAction: (() -> Void)? {
+        #if targetEnvironment(macCatalyst)
+        layoutController.canReopenClosedTab ? {
+            if layoutController.reopenClosedTab() {
+                sidebarSelection = layoutController.activeSelection
+            }
+        } : nil
+        #else
+        nil
+        #endif
+    }
+
     private func openInAppBrowser(url: URL, disposition: OpenDisposition? = nil) {
         let selection: WorkspaceSidebarSelection = .web(url: url.absoluteString)
         #if targetEnvironment(macCatalyst)
@@ -3000,6 +3013,10 @@ struct WorkspaceRootView: View {
             addDispatched(CommandID.newTab, title: "New Tab", category: .window, systemImage: "plus.square.on.square",
                 keywords: ["tab", "open", "new"])
         }
+        if macReopenClosedTabAction != nil {
+            addDispatched(CommandID.reopenClosedTab, title: "Reopen Closed Tab", category: .window, systemImage: "arrow.uturn.backward.square",
+                keywords: ["reopen", "undo", "closed", "tab", "restore", "pane"])
+        }
         if macSplitVerticallyAction != nil {
             addDispatched(CommandID.splitVertically, title: "Split Right", subtitle: "Split vertically",
                 category: .window, systemImage: "rectangle.split.2x1",
@@ -3429,6 +3446,10 @@ struct WorkspaceRootView: View {
                 return .executed
             case CommandID.newTab:
                 guard let action = macNewTabAction else { return .unavailable(reason: "Tabs unavailable") }
+                action()
+                return .executed
+            case CommandID.reopenClosedTab:
+                guard let action = macReopenClosedTabAction else { return .unavailable(reason: "No recently closed tab") }
                 action()
                 return .executed
             case CommandID.newBrowserTab:

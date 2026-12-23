@@ -416,4 +416,28 @@ final class KeymapStoreTests: XCTestCase {
             return false
         }))
     }
+
+    func testReopenClosedTabUsesShiftCmdTWithoutConflictingWithCalendarToday() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertEqual(CommandID.normalize(CommandID.reopenClosedTab), CommandID.reopenClosedTab)
+
+        let macStore = KeymapStore(defaults: defaults, isMac: true)
+        XCTAssertEqual(
+            macStore.binding(for: .command(id: CommandID.reopenClosedTab)),
+            HotkeyBinding(key: .character("t"), modifiers: [.command, .shift])
+        )
+        XCTAssertEqual(
+            macStore.binding(for: .command(id: CommandID.calendarToday)),
+            HotkeyBinding(key: .character("t"), modifiers: [.command, .control])
+        )
+
+        let ipadStore = KeymapStore(defaults: defaults, isMac: false)
+        XCTAssertNil(ipadStore.binding(for: .command(id: CommandID.reopenClosedTab)))
+        XCTAssertEqual(
+            ipadStore.binding(for: .command(id: CommandID.calendarToday)),
+            HotkeyBinding(key: .character("t"), modifiers: .command)
+        )
+    }
 }

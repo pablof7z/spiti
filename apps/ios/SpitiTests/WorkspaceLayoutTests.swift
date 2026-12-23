@@ -382,4 +382,257 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertEqual(controller.activeTab.paneCount, 1)
         XCTAssertEqual(controller.activeSelection, .note(path: "notes/c.md"))
     }
+
+    func testReopenClosedTabRestoresIndexSplitGeometryAndNavigationHistory() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let layoutStore = WorkspaceLayoutStore(rootDirectory: dir)
+        let controller = WorkspaceLayoutController(
+            layoutStore: layoutStore,
+            initialSelection: .note(path: "notes/a.md")
+        )
+        XCTAssertFalse(controller.canReopenClosedTab)
+        XCTAssertFalse(controller.reopenClosedTab())
+
+        // Tab 1: notes/b0.md -> notes/b1.md with a vertical split at 0.35 ratio
+        let tabBID = controller.createTab(opening: .note(path: "notes/b0.md"))
+        controller.navigateActivePane(to: .note(path: "notes/b1.md"))
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "notes/b2.md")))
+        if case .split(let splitID, _, _, _, _) = controller.activeTab.root {
+            controller.updateSplitRatio(splitID: splitID, ratio: 0.35)
+        } else {
+            XCTFail("Expected split root")
+        }
+
+        // Tab 2: notes/c.md
+        _ = controller.createTab(opening: .note(path: "notes/c.md"))
+        XCTAssertEqual(controller.tabs.count, 3)
+
+        // Close middle tab B
+        XCTAssertTrue(controller.closeTab(id: tabBID))
+        XCTAssertEqual(controller.tabs.count, 2)
+        XCTAssertTrue(controller.canReopenClosedTab)
+
+        // Reopen B: returns at index 1 with split ratio 0.35 and navigation history intact
+        XCTAssertTrue(controller.reopenClosedTab())
+        XCTAssertEqual(controller.tabs.count, 3)
+        XCTAssertEqual(controller.activeTabIndex, 1)
+        XCTAssertEqual(controller.activeTab.paneCount, 2)
+        if case .split(_, let axis, let ratio, let first, _) = controller.activeTab.root {
+            XCTAssertEqual(axis, .vertical)
+            XCTAssertEqual(ratio, 0.35, accuracy: 0.001)
+            let firstPaneID = first.firstLeafID
+            controller.focusPane(id: firstPaneID)
+            XCTAssertEqual(controller.activeSelection, .note(path: "notes/b1.md"))
+            XCTAssertTrue(controller.goBackInActivePane())
+            XCTAssertEqual(controller.activeSelection, .note(path: "notes/b0.md"))
+        } else {
+            XCTFail("Expected restored split tree")
+        }
+        XCTAssertFalse(controller.canReopenClosedTab)
+
+        // Single-tab last-pane reset to .empty is also undoable and replaces the empty slot
+        let single = WorkspaceLayoutController(
+            layoutStore: nil,
+            initialSelection: .note(path: "notes/only.md")
+        )
+        XCTAssertTrue(single.closeActivePaneOrTab())
+        XCTAssertEqual(single.activeSelection, .empty)
+        XCTAssertTrue(single.canReopenClosedTab)
+        XCTAssertTrue(single.reopenClosedTab())
+        XCTAssertEqual(single.tabs.count, 1)
+        XCTAssertEqual(single.activeSelection, .note(path: "notes/only.md"))
+    }
+
+    func testReopenClosedSplitPaneRestoresIntoParentAndFallsBackWhenParentGone() {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "notes/left.md"))
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "notes/right.md")))
+        if case .split(let splitID, _, _, _, _) = controller.activeTab.root {
+            controller.updateSplitRatio(splitID: splitID, ratio: 0.4)
+        }
+        let rightPaneID = controller.activePaneID
+        XCTAssertEqual(controller.activeSelection, .note(path: "notes/right.md"))
+
+        // Close right pane via closeActivePaneOrTab
+        XCTAssertTrue(controller.closeActivePaneOrTab())
+        XCTAssertEqual(controller.activeTab.paneCount, 1)
+        XCTAssertEqual(controller.activeSelection, .note(path: "notes/left.md"))
+        XCTAssertTrue(controller.canReopenClosedTab)
+
+        // Reopen restores right pane into the same tab at 0.4 ratio
+        XCTAssertTrue(controller.reopenClosedTab())
+        XCTAssertEqual(controller.tabs.count, 1)
+        XCTAssertEqual(controller.activeTab.paneCount, 2)
+        XCTAssertEqual(controller.activeSelection, .note(path: "notes/right.md"))
+        XCTAssertEqual(controller.activePaneID, rightPaneID)
+        if case .split(_, let axis, let ratio, _, _) = controller.activeTab.root {
+            XCTAssertEqual(axis, .vertical)
+            XCTAssertEqual(ratio, 0.4, accuracy: 0.001)
+        } else {
+            XCTFail("Expected re-split root")
+        }
+
+        // Now close the pane, then open another tab and close the original tab,
+        // then reopen twice: first reopens the original tab, second re-splits the pane back into it!
+        let parentTabID = controller.activeTabID
+        XCTAssertTrue(controller.closePane(id: rightPaneID))
+        _ = controller.createTab(opening: .note(path: "notes/other.md"))
+        XCTAssertTrue(controller.closeTab(id: parentTabID))
+
+        // Reopen 1: restores parentTabID
+        XCTAssertTrue(controller.reopenClosedTab())
+        XCTAssertEqual(controller.activeTabID, parentTabID)
+        XCTAssertEqual(controller.activeTab.paneCount, 1)
+
+        // Reopen 2: parentTabID + sibling are back, so rightPane re-splits into parentTabID
+        XCTAssertTrue(controller.reopenClosedTab())
+        XCTAssertEqual(controller.activeTabID, parentTabID)
+        XCTAssertEqual(controller.activeTab.paneCount, 2)
+        XCTAssertEqual(controller.activeSelection, .note(path: "notes/right.md"))
+
+        // Fallback when parent tab is no longer open
+        let c3 = WorkspaceLayoutController(initialSelection: .note(path: "notes/p1.md"))
+        XCTAssertTrue(c3.splitActivePane(axis: .vertical, opening: .note(path: "notes/p2.md")))
+        XCTAssertTrue(c3.closePane(id: c3.activePaneID)) // pushes p2
+        let keepTab = c3.createTab(opening: .note(path: "notes/keep.md"))
+        c3.selectTab(at: 0)
+        c3.navigateActivePane(to: .empty, recordHistory: false)
+        XCTAssertTrue(c3.closeTab(id: c3.tabs[0].id)) // empty tab is suppressed, so p2 remains top of stack
+        XCTAssertEqual(c3.tabs.count, 1)
+        XCTAssertEqual(c3.activeTabID, keepTab)
+        XCTAssertTrue(c3.reopenClosedTab()) // parent tab is gone -> opens p2 as a new tab
+        XCTAssertEqual(c3.tabs.count, 2)
+        XCTAssertEqual(c3.activeSelection, .note(path: "notes/p2.md"))
+    }
+
+    func testReopenSplitPaneAfterResettingLastPaneReSplitsParentTab() {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "notes/a.md"))
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "notes/b.md")))
+        XCTAssertTrue(controller.closeActivePaneOrTab()) // closes pane b
+        XCTAssertTrue(controller.closeActivePaneOrTab()) // resets last pane a to .empty
+        XCTAssertTrue(controller.reopenClosedTab())      // restores a (replaces empty placeholder)
+        XCTAssertTrue(controller.reopenClosedTab())      // re-splits b into restored tab
+        XCTAssertEqual(controller.tabs.count, 1)
+        XCTAssertEqual(controller.activeTab.paneCount, 2)
+        XCTAssertEqual(controller.activeSelection, .note(path: "notes/b.md"))
+    }
+
+    func testReopenClosedOtherTabsRestoresBatchAtomically() {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "notes/0.md"))
+        let tab1 = controller.createTab(opening: .note(path: "notes/1.md"))
+        _ = controller.createTab(opening: .note(path: "notes/2.md"))
+        _ = controller.createTab(opening: .note(path: "notes/3.md"))
+
+        controller.closeOtherTabs(keeping: tab1)
+        XCTAssertEqual(controller.tabs.count, 1)
+        XCTAssertEqual(controller.activeSelection, .note(path: "notes/1.md"))
+        XCTAssertTrue(controller.canReopenClosedTab)
+
+        XCTAssertTrue(controller.reopenClosedTab())
+        XCTAssertEqual(controller.tabs.map(\.activePane.selection), [
+            .note(path: "notes/0.md"),
+            .note(path: "notes/1.md"),
+            .note(path: "notes/2.md"),
+            .note(path: "notes/3.md"),
+        ])
+        XCTAssertFalse(controller.canReopenClosedTab)
+    }
+
+    func testReopenClosedTabSuppressesEmptyTransientAndCapsHistory() {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "notes/base.md"))
+        let emptyTab = controller.createTab(opening: .empty)
+        XCTAssertTrue(controller.closeTab(id: emptyTab))
+        XCTAssertFalse(controller.canReopenClosedTab, "Empty tab must not be recorded")
+
+        let whatsNewTab = controller.createTab(opening: .whatsNew(markdown: "# What's New"))
+        XCTAssertTrue(controller.closeTab(id: whatsNewTab))
+        XCTAssertFalse(controller.canReopenClosedTab, "Transient update tab must not be recorded")
+
+        let total = WorkspaceLayoutController.maxClosedHistoryCount + 5
+        for idx in 0..<total {
+            let tabID = controller.createTab(opening: .note(path: "notes/item-\(idx).md"))
+            XCTAssertTrue(controller.closeTab(id: tabID))
+        }
+        XCTAssertEqual(
+            controller.closedHistoryByLayout[controller.activeLayoutID]?.count,
+            WorkspaceLayoutController.maxClosedHistoryCount
+        )
+
+        var reopenedPaths: [String] = []
+        while controller.reopenClosedTab() {
+            if case .note(let path) = controller.activeSelection {
+                reopenedPaths.append(path)
+            }
+        }
+        XCTAssertEqual(reopenedPaths.count, WorkspaceLayoutController.maxClosedHistoryCount)
+        XCTAssertEqual(reopenedPaths.first, "notes/item-\(total - 1).md")
+        XCTAssertEqual(reopenedPaths.last, "notes/item-5.md")
+    }
+
+    func testClosedTabHistoryIsPerLayoutAndClearedOnDeleteLayout() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let layoutStore = WorkspaceLayoutStore(rootDirectory: dir)
+        let controller = WorkspaceLayoutController(
+            layoutStore: layoutStore,
+            initialSelection: .note(path: "notes/default.md")
+        )
+        let workID = WorkspaceLayoutID(rawValue: "work")
+        controller.switchLayout(to: workID, fallbackSelection: .note(path: "notes/work-home.md"))
+        let closedInWork = controller.createTab(opening: .note(path: "notes/work-task.md"))
+        XCTAssertTrue(controller.closeTab(id: closedInWork))
+        XCTAssertTrue(controller.canReopenClosedTab)
+
+        // Switching back to default isolates closed history
+        controller.switchLayout(to: .default)
+        XCTAssertFalse(controller.canReopenClosedTab)
+
+        // Switching back to work still has its closed tab
+        controller.switchLayout(to: workID)
+        XCTAssertTrue(controller.canReopenClosedTab)
+
+        // Deleting work clears its closed history
+        XCTAssertTrue(controller.deleteLayout(id: workID))
+        XCTAssertNil(controller.closedHistoryByLayout[workID])
+    }
+
+    func testClosedTabHistoryReconcilesMovedAndDeletedNotes() throws {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "notes/base.md"))
+
+        let movedTab = controller.createTab(opening: .note(path: "notes/old-history.md"))
+        controller.navigateActivePane(to: .note(path: "notes/old.md"))
+        XCTAssertTrue(controller.closeTab(id: movedTab))
+
+        let deletedTab = controller.createTab(opening: .note(path: "notes/doomed.md"))
+        XCTAssertTrue(controller.closeTab(id: deletedTab))
+
+        controller.remapMovedPaths([
+            "notes/old.md": "notes/renamed.md",
+            "notes/old-history.md": "notes/renamed-history.md",
+        ])
+        controller.handleDeletedNotes(["notes/doomed.md"])
+
+        // Doomed tab was pruned; first reopen gets the renamed tab with remapped back history
+        XCTAssertTrue(controller.reopenClosedTab())
+        XCTAssertEqual(controller.activeSelection, .note(path: "notes/renamed.md"))
+        XCTAssertTrue(controller.goBackInActivePane())
+        XCTAssertEqual(controller.activeSelection, .note(path: "notes/renamed-history.md"))
+        XCTAssertFalse(controller.canReopenClosedTab)
+
+        // Verify reconcileDeletedNotes(against:) also prunes closed entries removed from WorkspaceStore
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("notes/keep.md", text: "# Keep\n")
+
+        let syncController = WorkspaceLayoutController(initialSelection: .note(path: "notes/keep.md"))
+        let goneTab = syncController.createTab(opening: .note(path: "notes/sync-deleted.md"))
+        XCTAssertTrue(syncController.closeTab(id: goneTab))
+        XCTAssertTrue(syncController.canReopenClosedTab)
+
+        syncController.reconcileDeletedNotes(against: store)
+        XCTAssertFalse(syncController.canReopenClosedTab)
+    }
 }

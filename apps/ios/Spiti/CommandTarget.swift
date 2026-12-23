@@ -42,6 +42,7 @@ enum CommandID {
 
     // Tabs (Mac)
     static let newTab = "tabs.new"
+    static let reopenClosedTab = "tabs.reopen-closed"
     static let newBrowserTab = "tabs.new-browser"
     static let previousTab = "tabs.previous"
     static let nextTab = "tabs.next"

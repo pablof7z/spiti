@@ -17,6 +17,7 @@ struct CommandMenuCapabilities: Equatable, Sendable {
     var hasNewContact: Bool = false
     var hasNewView: Bool = false
     var hasNewTab: Bool = false
+    var hasReopenClosedTab: Bool = false
     var hasNewBrowserTab: Bool = false
     var hasSplitVertically: Bool = false
     var hasSplitHorizontally: Bool = false
@@ -476,6 +477,16 @@ final class WorkspaceCommandRouter: ObservableObject {
                 reason: hasWindow ? (caps.hasNewTab ? nil : "Tabs unavailable") : noWindowReason
             ),
             Spec(
+                id: CommandID.reopenClosedTab,
+                title: "Reopen Closed Tab",
+                description: "Reopen the most recently closed tab or split pane",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.hasReopenClosedTab,
+                reason: hasWindow ? (caps.hasReopenClosedTab ? nil : "No recently closed tab") : noWindowReason
+            ),
+            Spec(
                 id: CommandID.splitVertically,
                 title: "Split Vertically",
                 description: "Split the active pane vertically",
@@ -878,6 +889,12 @@ struct SpitiCommands: Commands {
             }
             .hotkeyShortcut(shortcut(for: CommandID.newTab))
             .disabled(!capabilities.hasNewTab)
+
+            Button("Reopen Closed Tab") {
+                router.dispatch(.command(id: CommandID.reopenClosedTab))
+            }
+            .hotkeyShortcut(shortcut(for: CommandID.reopenClosedTab))
+            .disabled(!capabilities.hasReopenClosedTab)
 
             Button("Split Vertically") {
                 router.dispatch(.command(id: CommandID.splitVertically))

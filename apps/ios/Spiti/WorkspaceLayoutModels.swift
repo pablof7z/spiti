@@ -204,6 +204,69 @@ struct WorkspacePaneState: Equatable, Identifiable {
         return true
     }
 
+    var isRestorableInClosedHistory: Bool {
+        selection.persistedSelection != .empty && !selection.isTransientUpdatePane
+    }
+
+    func sanitizedForClosedHistory() -> WorkspacePaneState? {
+        guard isRestorableInClosedHistory else { return nil }
+        var copy = self
+        copy.selection = selection.persistedSelection
+        copy.detailNavPath = []
+        copy.pendingAutoFocusPath = nil
+        return copy
+    }
+
+    func remappingMovedPaths(_ lowerMap: [String: String]) -> (pane: WorkspacePaneState, changed: Bool) {
+        var updated = self
+        var changed = false
+        if let remapped = selection.remappedForMovedPaths(lowerMap) {
+            updated.selection = remapped
+            changed = true
+        }
+        updated.history = history.map { entry in
+            if let remapped = entry.selection.remappedForMovedPaths(lowerMap) {
+                changed = true
+                return WorkspaceHistoryEntry(selection: remapped)
+            }
+            return entry
+        }
+        return (updated, changed)
+    }
+
+    func pruningDeletedNotes(
+        _ lowerDeleted: Set<String>,
+        fallbackSelection: WorkspaceSidebarSelection
+    ) -> (pane: WorkspacePaneState, selectionWasDeleted: Bool, changed: Bool) {
+        var updated = self
+        var changed = false
+        let previousHistoryCount = updated.history.count
+        let removedBeforeOrAtIndex = updated.history.prefix(updated.historyIndex + 1).filter { entry in
+            entry.selection.isDeleted(in: lowerDeleted)
+        }.count
+        updated.history.removeAll { entry in
+            entry.selection.isDeleted(in: lowerDeleted)
+        }
+        if updated.history.count != previousHistoryCount {
+            changed = true
+            if updated.history.isEmpty {
+                updated.history = [WorkspaceHistoryEntry(selection: fallbackSelection)]
+                updated.historyIndex = 0
+            } else {
+                updated.historyIndex = min(
+                    updated.history.count - 1,
+                    max(0, updated.historyIndex - removedBeforeOrAtIndex)
+                )
+            }
+        }
+        let selectionWasDeleted = updated.selection.isDeleted(in: lowerDeleted)
+        if selectionWasDeleted {
+            updated.navigate(to: fallbackSelection, recordHistory: false)
+            changed = true
+        }
+        return (updated, selectionWasDeleted, changed)
+    }
+
     @MainActor
     func displayTitle(using store: WorkspaceStore) -> String {
         switch selection {
@@ -387,23 +450,44 @@ indirect enum SplitNode: Equatable, Identifiable {
         }
     }
 
-    func removingPane(id targetID: UUID) -> (node: SplitNode?, fallbackFocusID: UUID?) {
+    struct RemovedPaneMetadata: Equatable {
+        let pane: WorkspacePaneState
+        let siblingAnchorPaneID: UUID
+        let axis: SplitAxis
+        let placement: SplitPlacement
+        let ratio: Double
+    }
+
+    func removingPane(id targetID: UUID) -> (node: SplitNode?, fallbackFocusID: UUID?, removedMetadata: RemovedPaneMetadata?) {
         switch self {
         case .leaf(let pane):
             if pane.id == targetID {
-                return (nil, nil)
+                return (nil, nil, nil)
             }
-            return (self, nil)
+            return (self, nil, nil)
         case .split(let id, let axis, let ratio, let first, let second):
             if first.containsPane(id: targetID) {
                 let result = first.removingPane(id: targetID)
                 if let remainingFirst = result.node {
                     return (
                         .split(id: id, axis: axis, ratio: ratio, first: remainingFirst, second: second),
-                        result.fallbackFocusID ?? remainingFirst.lastLeafID
+                        result.fallbackFocusID ?? remainingFirst.lastLeafID,
+                        result.removedMetadata
                     )
                 } else {
-                    return (second, second.firstLeafID)
+                    let metadata: RemovedPaneMetadata?
+                    if case .leaf(let removedPane) = first {
+                        metadata = RemovedPaneMetadata(
+                            pane: removedPane,
+                            siblingAnchorPaneID: second.firstLeafID,
+                            axis: axis,
+                            placement: .before,
+                            ratio: ratio
+                        )
+                    } else {
+                        metadata = nil
+                    }
+                    return (second, second.firstLeafID, metadata)
                 }
             }
             if second.containsPane(id: targetID) {
@@ -411,13 +495,26 @@ indirect enum SplitNode: Equatable, Identifiable {
                 if let remainingSecond = result.node {
                     return (
                         .split(id: id, axis: axis, ratio: ratio, first: first, second: remainingSecond),
-                        result.fallbackFocusID ?? remainingSecond.firstLeafID
+                        result.fallbackFocusID ?? remainingSecond.firstLeafID,
+                        result.removedMetadata
                     )
                 } else {
-                    return (first, first.lastLeafID)
+                    let metadata: RemovedPaneMetadata?
+                    if case .leaf(let removedPane) = second {
+                        metadata = RemovedPaneMetadata(
+                            pane: removedPane,
+                            siblingAnchorPaneID: first.lastLeafID,
+                            axis: axis,
+                            placement: .after,
+                            ratio: ratio
+                        )
+                    } else {
+                        metadata = nil
+                    }
+                    return (first, first.lastLeafID, metadata)
                 }
             }
-            return (self, nil)
+            return (self, nil, nil)
         }
     }
 
@@ -571,6 +668,63 @@ struct WorkspaceTab: Equatable, Identifiable {
             return "\(base) (\(paneCount))"
         }
         return base
+    }
+
+    func strippingLeaves(where shouldRemove: (WorkspacePaneState) -> Bool) -> WorkspaceTab? {
+        var remainingRoot: SplitNode? = root
+        var resolvedActiveID = activePaneID
+        for leaf in root.allLeaves where shouldRemove(leaf) {
+            guard let current = remainingRoot else { break }
+            let result = current.removingPane(id: leaf.id)
+            remainingRoot = result.node
+            if resolvedActiveID == leaf.id,
+               let fallback = result.fallbackFocusID ?? result.node?.firstLeafID {
+                resolvedActiveID = fallback
+            }
+        }
+        guard let finalRoot = remainingRoot else { return nil }
+        return WorkspaceTab(id: id, root: finalRoot, activePaneID: resolvedActiveID)
+    }
+
+    func sanitizedForClosedHistory() -> WorkspaceTab? {
+        guard let stripped = strippingLeaves(where: { !$0.isRestorableInClosedHistory }) else {
+            return nil
+        }
+        let cleanedRoot = stripped.root.mappingLeaves { pane in
+            pane.sanitizedForClosedHistory() ?? pane
+        }
+        return WorkspaceTab(id: stripped.id, root: cleanedRoot, activePaneID: stripped.activePaneID)
+    }
+}
+
+struct ClosedTabSnapshot: Equatable {
+    let tab: WorkspaceTab
+    let index: Int
+}
+
+struct ClosedPaneSnapshot: Equatable {
+    let tabID: UUID
+    let pane: WorkspacePaneState
+    let siblingAnchorPaneID: UUID
+    let axis: SplitAxis
+    let placement: SplitPlacement
+    let ratio: Double
+}
+
+enum ClosedWorkspaceEntry: Equatable {
+    case tab(ClosedTabSnapshot)
+    case pane(ClosedPaneSnapshot)
+    case tabBatch([ClosedTabSnapshot])
+
+    var allLeaves: [WorkspacePaneState] {
+        switch self {
+        case .tab(let snapshot):
+            return snapshot.tab.root.allLeaves
+        case .pane(let snapshot):
+            return [snapshot.pane]
+        case .tabBatch(let snapshots):
+            return snapshots.flatMap { $0.tab.root.allLeaves }
+        }
     }
 }
 
