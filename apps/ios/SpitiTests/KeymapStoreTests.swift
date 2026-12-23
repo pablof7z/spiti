@@ -103,6 +103,38 @@ final class KeymapStoreTests: XCTestCase {
         XCTAssertTrue(store.customShortcutEntries.isEmpty)
     }
 
+    func testPreviouslySavedLauncherPresetKeepsItsSubtreeScope() throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let id = UUID()
+        let storedPayload = """
+        {
+          "overrides": [],
+          "presets": [{
+            "id": "\(id.uuidString)",
+            "title": "Project searches",
+            "spec": {"tab": 4, "scopePath": "/projects/spiti", "query": "notes"}
+          }]
+        }
+        """
+        defaults.set(Data(storedPayload.utf8), forKey: KeymapStore.storageKey)
+
+        let store = KeymapStore(defaults: defaults, isMac: true)
+        let preset = try XCTUnwrap(store.preset(id: id))
+        XCTAssertEqual(preset.spec.pathScope, LauncherPathScope(path: CanonicalLogicalPath("/projects/spiti")))
+        XCTAssertEqual(preset.spec.tab, .paths)
+        XCTAssertEqual(preset.spec.query, "notes")
+
+        var actionsPreset = preset
+        actionsPreset.spec.pathScope?.mode = .actions
+        store.savePreset(actionsPreset)
+        let reloaded = KeymapStore(defaults: defaults, isMac: true)
+        XCTAssertEqual(reloaded.preset(id: id), actionsPreset)
+        let savedData = try XCTUnwrap(defaults.data(forKey: KeymapStore.storageKey))
+        XCTAssertFalse(String(decoding: savedData, as: UTF8.self).contains("\"scopePath\""))
+    }
+
     func testLauncherOpenSuppressionBlocksReservedKeysAndActiveLauncherBindings() {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }

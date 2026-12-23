@@ -77,21 +77,14 @@ pub fn resolve_start_page_storage_path(
         return Some(found);
     }
 
-    let mut top_level: Vec<&WorkspacePath> = existing_paths
+    existing_paths
         .iter()
-        .filter(|wp| {
+        .min_by_key(|wp| {
             let lp = resolver.logical_for_storage(wp);
-            lp.parent().is_some_and(|p| p.is_root())
+            let top_level = lp.parent().is_some_and(|p| p.is_root());
+            (!top_level, wp.comparison_key())
         })
-        .collect();
-    top_level.sort_by(|a, b| a.comparison_key().cmp(&b.comparison_key()));
-    if let Some(first) = top_level.first() {
-        return Some((*first).clone());
-    }
-
-    let mut all: Vec<&WorkspacePath> = existing_paths.iter().collect();
-    all.sort_by(|a, b| a.comparison_key().cmp(&b.comparison_key()));
-    all.first().map(|wp| (*wp).clone())
+        .cloned()
 }
 
 /// Resolves the active start page storage path directly from `store`.
@@ -295,6 +288,18 @@ mod tests {
         assert_eq!(
             resolve_start_page_storage_path(Some(&lp("/missing")), &existing),
             Some(wp("books.md"))
+        );
+
+        let nested = vec![wp("books/zeta.md"), wp("books/alpha.md")];
+        assert_eq!(
+            resolve_start_page_storage_path(None, &nested),
+            Some(wp("books/alpha.md"))
+        );
+        let mut with_top_level = nested;
+        with_top_level.push(wp("journal.md"));
+        assert_eq!(
+            resolve_start_page_storage_path(None, &with_top_level),
+            Some(wp("journal.md"))
         );
 
         let with_home = vec![wp("books.md"), wp("home.md")];

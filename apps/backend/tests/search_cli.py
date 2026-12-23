@@ -5,14 +5,19 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from zoneinfo import ZoneInfo
 
 
 def run(argv, *, data=None, check=True):
-    return subprocess.run(argv, input=data, text=True, capture_output=True,
-                          check=check, timeout=30)
+    result = subprocess.run(argv, input=data, text=True, capture_output=True, timeout=30)
+    if check and result.returncode:
+        print(result.stdout, end="", file=sys.stderr)
+        print(result.stderr, end="", file=sys.stderr)
+        result.check_returncode()
+    return result
 
 
 def exercise(cli, engine):
@@ -103,7 +108,7 @@ def exercise_search(cli, socket, group, daemon_flags):
         ),
         "/projects/move-other/outside": note("# Outside\n\n- [ ] Wrong path #option1\n"),
         "/contacts/plumber": note("# Niki Plumber\n", type="contact"),
-        "/": note("# Workspace Home\n\nRoot folder readme-token overview.\n"),
+        "/home": note("# Workspace Home\n\nRoot folder readme-token overview.\n"),
         f"/{prefix}": note("# Move Overview\n\nFolder readme-token overview.\n"),
         "/views/move-overview": note(
             '# Move Overview View\n\n'
@@ -277,8 +282,8 @@ def exercise_search(cli, socket, group, daemon_flags):
     ), matching_calendar
     assert search(["--text", "unmatchable fixture string"])["matchingCount"] == 0
     readme_hits = search(["--text", "readme-token"])
-    assert readme_hits["matchingNotePaths"] == ["/", f"/{prefix}"], readme_hits
-    assert sorted(entry["path"] for entry in readme_hits["entries"]) == ["/", f"/{prefix}"], readme_hits
+    assert readme_hits["matchingNotePaths"] == ["/home", f"/{prefix}"], readme_hits
+    assert sorted(entry["path"] for entry in readme_hits["entries"]) == ["/home", f"/{prefix}"], readme_hits
     assert "readme.md" not in json.dumps(readme_hits).lower(), readme_hits
     folder_view_hits = search(["--view", "/views/move-overview"])
     assert f"/{prefix}" in folder_view_hits["matchingNotePaths"], folder_view_hits
