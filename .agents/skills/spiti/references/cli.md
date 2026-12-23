@@ -8,7 +8,7 @@ These examples assume `note.md` contains `Old text` and `/notes/packing` has a c
 
 ```sh
 spiti edit /notes/example --content-file note.md -g "$group"
-spiti edit /notes/example --replace "Old text" "New text" -g "$group"
+spiti edit /notes/example --replace "Old text" "New text" --replace "second passage" "new wording" -g "$group"
 spiti read /notes/packing --json --depth 2 -g "$group"
 spiti edit /notes/packing/checklist --add "Bring a map" -g "$group"
 spiti read /notes/packing --json --depth 2 -g "$group"

@@ -820,15 +820,15 @@ pub(crate) struct EditArgs {
     )]
     pub(crate) unset_prop: Vec<String>,
 
-    /// Replace exact text OLD with NEW inside TREE_PATH
+    /// Replace exact text OLD with NEW. Repeat for ordered changes to distinct passages.
     #[arg(
         long,
-        action = ArgAction::Set,
+        action = ArgAction::Append,
         num_args = 2,
         value_names = ["OLD", "NEW"],
         allow_hyphen_values = true
     )]
-    pub(crate) replace: Option<Vec<String>>,
+    pub(crate) replace: Vec<String>,
 
     /// Replace note body from FILE (or `-` for stdin; body only — pass properties via `--prop` / `--prop-json`)
     #[arg(long = "content-file", value_name = "FILE")]
@@ -1669,7 +1669,7 @@ mod tests {
     }
 
     #[test]
-    fn edit_rejects_repeated_replace_and_delete_conflicts() {
+    fn edit_accepts_ordered_replacements_and_rejects_delete_conflicts() {
         let repeated = parse_cli_from([
             "spiti",
             "edit",
@@ -1681,7 +1681,13 @@ mod tests {
             "c",
             "d",
         ]);
-        assert!(matches!(repeated, ParseOutcome::UsageError(_)));
+        let ParseOutcome::Run(cli) = repeated else {
+            panic!("ordered replacements should parse");
+        };
+        let Some(Command::Edit(args)) = cli.command else {
+            panic!("expected edit command");
+        };
+        assert_eq!(args.replace, ["a", "b", "c", "d"]);
 
         let delete_add = parse_cli_from(["spiti", "edit", "/n", "--delete", "--add", "x"]);
         assert!(matches!(delete_add, ParseOutcome::UsageError(_)));

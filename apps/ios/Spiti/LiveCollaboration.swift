@@ -30,11 +30,22 @@ struct LiveEditActor: Equatable {
     }
 }
 
+struct EditPlaybackStep: Equatable {
+    let batch: String
+    let index: Int
+    let arrives: ContinuousClock.Instant
+    let departs: ContinuousClock.Instant?
+    let previousText: String
+}
+
 struct AuthoredRange: Equatable {
     let author: String
     var range: Range<Int>
     var actor: LiveEditActor? = nil
     var started: ContinuousClock.Instant? = nil
+
+    var step: EditPlaybackStep? = nil
+    var showsActor = true
 
     func mapped(to range: Range<Int>) -> Self {
         var mapped = self
@@ -42,11 +53,15 @@ struct AuthoredRange: Equatable {
         return mapped
     }
 
+    static func typingSeconds(_ length: Int) -> Double {
+        min(7, max(min(0.8, Double(length) * 0.15), Double(length) / 24))
+    }
+
     func visibleEnd(at now: ContinuousClock.Instant, in text: String, reduceMotion: Bool) -> Int {
         guard let started, !reduceMotion else { return range.upperBound }
         let elapsed = started.duration(to: now)
         let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-        let duration = min(7, max(min(0.8, Double(range.count) * 0.15), Double(range.count) / 24))
+        let duration = Self.typingSeconds(range.count)
         let progress = min(1, max(0, seconds) / max(duration, 0.001))
         guard progress < 1 else { return range.upperBound }
         return max(range.lowerBound, LiveCursor.boundary(atOrBefore: range.lowerBound + Int(progress * Double(range.count)), in: text))
@@ -84,7 +99,65 @@ struct LiveEditHighlights: Equatable {
         ranges = []
     }
 
-    mutating func apply(splice: TextSplice, author: String?, actor: LiveEditActor? = nil) {
+    mutating func finishPlayback() {
+        for index in ranges.indices {
+            if let step = ranges[index].step {
+                ranges[index].showsActor = step.departs == nil
+            }
+            ranges[index].started = nil
+            ranges[index].step = nil
+        }
+    }
+
+    /// The peer records each target in the original body's UTF-16 coordinates.
+    /// Check the unchanged gaps as a coalesced history revision may have a different base.
+    mutating func apply(targets: [EditTarget], from old: String, to new: String, batch: String,
+                        actor: LiveEditActor, now: ContinuousClock.Instant = .now) -> Bool {
+        guard !targets.isEmpty else { return false }
+        let before = old as NSString
+        let after = new as NSString
+        let ordered = targets.indices.sorted { targets[$0].start < targets[$1].start }
+        var previousEnd = 0
+        var nextEnd = 0
+        var splices: [TextSplice] = []
+        for index in ordered {
+            let target = targets[index]
+            let start = Int(target.start), end = Int(target.end), inserted = Int(target.inserted)
+            guard start >= previousEnd, end >= start, end <= before.length else { return false }
+            let gap = start - previousEnd
+            guard nextEnd + gap + inserted <= after.length,
+                  before.substring(with: NSRange(location: previousEnd, length: gap)) ==
+                  after.substring(with: NSRange(location: nextEnd, length: gap)) else { return false }
+            splices.append(TextSplice(start: start, removed: end - start, inserted: inserted))
+            previousEnd = end
+            nextEnd += gap + inserted
+        }
+        guard before.substring(from: previousEnd) == after.substring(from: nextEnd) else { return false }
+
+        finishPlayback()
+        for index in ranges.indices where ranges[index].actor?.id == actor.id {
+            ranges[index].showsActor = false
+        }
+        var arrives = now
+        var timeline: [EditPlaybackStep] = []
+        for (index, target) in targets.enumerated() {
+            let previousText = before.substring(with: NSRange(location: Int(target.start), length: Int(target.end - target.start)))
+            let reveal = arrives + (index == 0 ? .zero : .milliseconds(360))
+            let end = reveal + .seconds(AuthoredRange.typingSeconds(Int(target.inserted))) + .milliseconds(120)
+            timeline.append(EditPlaybackStep(batch: batch, index: index, arrives: arrives,
+                                             departs: index == targets.count - 1 ? nil : end, previousText: previousText))
+            arrives = end
+        }
+        for (index, splice) in zip(ordered, splices).reversed() {
+            let step = timeline[index]
+            let start = step.arrives + (index == 0 ? .zero : .milliseconds(360))
+            apply(splice: splice, author: actor.name, actor: actor, started: start, step: step)
+        }
+        return true
+    }
+
+    mutating func apply(splice: TextSplice, author: String?, actor: LiveEditActor? = nil,
+                        started: ContinuousClock.Instant = .now, step: EditPlaybackStep? = nil) {
         let start = splice.start
         let end = start + splice.removed
         let delta = splice.inserted - splice.removed
@@ -115,9 +188,9 @@ struct LiveEditHighlights: Equatable {
 
         if let author, !author.isEmpty {
             if splice.inserted > 0 {
-                ranges.append(AuthoredRange(author: author, range: start..<(start + splice.inserted), actor: actor, started: actor == nil ? nil : .now))
+                ranges.append(AuthoredRange(author: author, range: start..<(start + splice.inserted), actor: actor, started: actor == nil ? nil : started, step: step))
             } else if splice.removed > 0 {
-                ranges.append(AuthoredRange(author: author, range: start..<start, actor: actor))
+                ranges.append(AuthoredRange(author: author, range: start..<start, actor: actor, started: step == nil ? nil : started, step: step))
             }
         }
 
@@ -187,6 +260,7 @@ struct LiveCollaboratorMarker: Equatable {
     let range: Range<Int>
     let showNameUntil: ContinuousClock.Instant
     var actorID: String? = nil
+    var selectionOnly = false
 }
 
 @MainActor
@@ -213,6 +287,7 @@ final class CollaboratorMarkerOverlay: UIView {
         guard self.markers != markers || self.highlights != highlights else { return }
         self.markers = markers
         self.highlights = highlights
+        interruptedBatches.formIntersection(highlights.compactMap { $0.step?.batch })
         refreshPlayback()
         fadeTask?.cancel()
         let deadlines = Set(markers.map(\.showNameUntil)).filter { $0 > clock.now }.sorted()
@@ -230,17 +305,120 @@ final class CollaboratorMarkerOverlay: UIView {
         }
     }
 
+    private var interruptedBatches = Set<String>()
+    private static let animatingOverlays = NSHashTable<CollaboratorMarkerOverlay>.weakObjects()
+
+    func localInputBegan() {
+        for overlay in Self.animatingOverlays.allObjects where overlay.editorViewport === editorViewport {
+            overlay.interruptedBatches.formUnion(overlay.highlights.compactMap { $0.step?.batch })
+            overlay.refreshPlayback()
+        }
+    }
+
     private var playback: Task<Void, Never>?
     private var displayed: [AuthoredRange] = []
+    private var pendingWords: [(AuthoredRange, String, Bool)] = []
+    private static let visibleOverlays = NSHashTable<CollaboratorMarkerOverlay>.weakObjects()
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            Self.visibleOverlays.add(self)
+        } else {
+            removeFlight()
+            Self.visibleOverlays.remove(self)
+        }
+    }
+
+    private final class CursorFlight: UIView {
+        weak var owner: CollaboratorMarkerOverlay?
+        var caret = CGRect.zero
+        var actor: LiveEditActor?
+
+        override func draw(_ rect: CGRect) {
+            guard let actor else { return }
+            let color = CollaboratorColor.forName(actor.id)
+            color.setFill()
+            UIBezierPath(rect: caret).fill()
+            owner?.drawName("✦ \(actor.name)", color: color, alpha: 1, at: caret, avoiding: nil, inside: bounds)
+        }
+    }
+
+    private weak var flight: CursorFlight?
+
+    private var editorViewport: UIScrollView? {
+        var ancestor = textView?.superview
+        while let view = ancestor {
+            if let scroll = view as? UIScrollView { return scroll }
+            ancestor = view.superview
+        }
+        return nil
+    }
+
+    private func positionMovingCaret(at now: ContinuousClock.Instant) {
+        guard !UIAccessibility.isReduceMotionEnabled, let viewport = editorViewport,
+              let destination = displayed.first(where: { mark in
+                  guard let step = mark.step, step.index > 0 else { return false }
+                  return mark.showsActor && now >= step.arrives && now < step.arrives + .milliseconds(200)
+              }), let step = destination.step,
+              let end = viewportCaret(for: destination.range, viewport: viewport)
+        else { removeFlight(); return }
+
+        for overlay in Self.visibleOverlays.allObjects where overlay.editorViewport === viewport {
+            guard let previous = overlay.highlights.last(where: { $0.step?.batch == step.batch && $0.step?.index == step.index - 1 }),
+                  let start = overlay.viewportCaret(for: previous.range, viewport: viewport) else { continue }
+            let layer = flight ?? CursorFlight()
+            if layer.superview == nil {
+                layer.isOpaque = false
+                layer.isUserInteractionEnabled = false
+                layer.accessibilityElementsHidden = true
+                layer.owner = self
+                viewport.addSubview(layer)
+                flight = layer
+            }
+            layer.frame = viewport.bounds
+            let elapsed = step.arrives.duration(to: now)
+            let t = CGFloat(elapsed.components.attoseconds) / 2e17
+            let progress = t * t * (3 - 2 * t)
+            let caret = CGRect(x: start.minX + (end.minX - start.minX) * progress,
+                               y: start.minY + (end.minY - start.minY) * progress,
+                               width: 2, height: end.height)
+            layer.caret = layer.convert(caret, from: viewport)
+            layer.actor = destination.actor
+            layer.setNeedsDisplay()
+            return
+        }
+        removeFlight()
+    }
+
+    private func viewportCaret(for range: Range<Int>, viewport: UIScrollView) -> CGRect? {
+        guard let textView else { return nil }
+        let body = (textView.text ?? "") as NSString
+        guard range.upperBound <= body.length,
+              let caret = authoredCaret(for: range, in: body, textView: textView) else { return nil }
+        let position = viewport.convert(caret, from: self)
+        return viewport.bounds.intersects(position) ? position : nil
+    }
+
+    private func removeFlight() {
+        flight?.removeFromSuperview()
+        flight = nil
+    }
 
     private func refreshPlayback() {
         playback?.cancel()
         playback = nil
+        Self.animatingOverlays.remove(self)
         guard advancePlayback() else { return }
+        Self.animatingOverlays.add(self)
         playback = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
-                guard self?.advancePlayback() == true else { return }
+                guard let self else { return }
+                if !self.advancePlayback() {
+                    Self.animatingOverlays.remove(self)
+                    return
+                }
             }
         }
     }
@@ -251,17 +429,41 @@ final class CollaboratorMarkerOverlay: UIView {
         let body = textView.text ?? ""
         let length = (body as NSString).length
         var hidden: [NSRange] = []
+        let now = clock.now
+        let reduced = UIAccessibility.isReduceMotionEnabled
+        var waiting = false
+        pendingWords = []
         displayed = highlights.compactMap { highlight in
             guard highlight.range.upperBound <= length else { return nil }
-            let end = highlight.visibleEnd(at: clock.now, in: body, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+            var mark = highlight
+            if let step = mark.step {
+                if interruptedBatches.contains(step.batch) {
+                    mark.showsActor = step.departs == nil
+                    mark.started = nil
+                    mark.step = nil
+                    return mark
+                }
+                mark.showsActor = now >= step.arrives && (step.departs.map { now < $0 } ?? true)
+                if let started = mark.started, now < started {
+                    waiting = true
+                    if !mark.range.isEmpty {
+                        hidden.append(NSRange(mark.range))
+                        pendingWords.append((mark, step.previousText, now >= step.arrives))
+                    }
+                    return mark.mapped(to: mark.range.lowerBound..<mark.range.lowerBound)
+                }
+                if let departs = step.departs, now < departs { waiting = true }
+            }
+            let end = mark.visibleEnd(at: now, in: body, reduceMotion: reduced)
             if end < highlight.range.upperBound {
                 hidden.append(NSRange(location: end, length: highlight.range.upperBound - end))
             }
-            return highlight.mapped(to: highlight.range.lowerBound..<end)
+            return mark.mapped(to: mark.range.lowerBound..<end)
         }
+        positionMovingCaret(at: now)
         layout.concealedCharacters = hidden
         setNeedsDisplay()
-        return !hidden.isEmpty
+        return waiting || !hidden.isEmpty
     }
 
     override func draw(_ rect: CGRect) {
@@ -272,8 +474,24 @@ final class CollaboratorMarkerOverlay: UIView {
         }
         let body = (textView.text ?? "") as NSString
 
+        // Keep the old word readable until its turn. Clip the preview to the
+        // committed glyph boxes so it cannot cover neighboring text or receive input.
+        for (highlight, oldWord, selected) in pendingWords {
+            guard highlight.range.upperBound <= body.length, !highlight.range.isEmpty,
+                  let range = textRange(highlight.range, in: textView),
+                  let box = textView.selectionRects(for: range).first(where: { !$0.rect.isEmpty }) else { continue }
+            let frame = textView.textInputView.convert(box.rect, to: self)
+            if selected, let actor = highlight.actor {
+                paint(range, in: textView, color: CollaboratorColor.forName(actor.id).withAlphaComponent(0.24))
+            }
+            let attributes = textView.textStorage.attributes(at: highlight.range.lowerBound, effectiveRange: nil)
+            (oldWord as NSString).draw(with: frame, options: [.truncatesLastVisibleLine], attributes: attributes, context: nil)
+        }
+
         for highlight in displayed where highlight.range.upperBound <= body.length {
-            if let actor = highlight.actor,
+            let inspecting = textView.isFirstResponder && highlight.range.contains(textView.selectedRange.location)
+            let previewing = markers.contains { $0.actorID != nil && $0.actorID == highlight.actor?.id }
+            if (highlight.showsActor || inspecting), !previewing, let actor = highlight.actor, flight?.actor != actor,
                let caret = authoredCaret(for: highlight.range, in: body, textView: textView),
                caret.intersects(bounds) {
                 let color = CollaboratorColor.forName(actor.id)
@@ -282,6 +500,7 @@ final class CollaboratorMarkerOverlay: UIView {
                 drawName("✦ \(actor.name)", color: color, alpha: 1, at: caret, avoiding: localCaret, inside: viewport)
             }
             if highlight.range.isEmpty {
+                guard highlight.showsActor, highlight.step == nil else { continue }
                 if let range = self.textRange(highlight.range.lowerBound..<highlight.range.lowerBound, in: textView) {
                     let caret = textView.textInputView.convert(textView.caretRect(for: range.end), to: self)
                     if caret.intersects(viewport) {
@@ -309,8 +528,9 @@ final class CollaboratorMarkerOverlay: UIView {
             guard let range = textRange(clampedStart..<clampedEnd, in: textView) else { continue }
             let color = CollaboratorColor.forName(marker.actorID ?? marker.name)
             if clampedEnd > clampedStart {
-                paint(range, in: textView, color: color.withAlphaComponent(0.24))
+                paint(range, in: textView, color: color.withAlphaComponent(marker.selectionOnly ? 0.12 : 0.24))
             }
+            guard !marker.selectionOnly else { continue }
             let caret = textView.textInputView.convert(textView.caretRect(for: range.end), to: self)
             guard caret.intersects(viewport) else { continue }
             color.setFill()
@@ -383,7 +603,7 @@ final class CollaboratorMarkerOverlay: UIView {
         let width = min(viewport.width * 0.6, name.size(withAttributes: attributes).width + 12)
         let height = font.lineHeight + 5
         guard width > 12 else { return }
-        let x = min(max(viewport.minX, caret.midX + 4), viewport.maxX - width)
+        let x = min(max(viewport.minX, caret.midX), viewport.maxX - width)
         var y = caret.minY - height - 2
         let tagAbove = CGRect(x: x, y: y, width: width, height: height)
         if y < viewport.minY || localCaret.map({ $0.insetBy(dx: -8, dy: -10).intersects(tagAbove) }) == true {
@@ -391,15 +611,7 @@ final class CollaboratorMarkerOverlay: UIView {
         }
         y = min(max(viewport.minY, y), max(viewport.minY, viewport.maxY - height))
         let fallback = CGRect(x: x, y: y, width: width, height: height)
-        let candidates = [
-            CGRect(x: caret.maxX + 4, y: caret.midY - height / 2, width: width, height: height),
-            CGRect(x: x, y: caret.maxY + 1, width: width, height: height),
-            tagAbove
-        ]
-        let tag = candidates.first { candidate in
-            viewport.contains(candidate) && !coversText(candidate) &&
-                localCaret?.intersects(candidate) != true
-        } ?? fallback
+        let tag = fallback
         UIColor.secondarySystemBackground.withAlphaComponent(alpha).setFill()
         UIBezierPath(roundedRect: tag, cornerRadius: 5).fill()
         color.withAlphaComponent(0.20 * alpha).setFill()
@@ -407,20 +619,4 @@ final class CollaboratorMarkerOverlay: UIView {
         name.draw(in: tag.insetBy(dx: 6, dy: 2), withAttributes: attributes)
     }
 
-    private func coversText(_ candidate: CGRect) -> Bool {
-        guard let textView else { return false }
-        let box = convert(candidate, to: textView).offsetBy(
-            dx: -textView.textContainerInset.left, dy: -textView.textContainerInset.top
-        )
-        let layout = textView.layoutManager
-        let glyphs = layout.glyphRange(forBoundingRect: box, in: textView.textContainer)
-        var covered = false
-        layout.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, _, stop in
-            if !used.isEmpty && used.intersects(box) {
-                covered = true
-                stop.pointee = true
-            }
-        }
-        return covered
-    }
 }

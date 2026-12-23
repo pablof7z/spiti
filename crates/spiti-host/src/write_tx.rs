@@ -163,10 +163,52 @@ impl NoteSplice {
     }
 }
 
+/// A caller-specified target in the unmodified Markdown, in UTF-8 bytes.
+#[derive(Clone, Debug)]
+pub(crate) struct LocatedReplacement {
+    pub start: usize,
+    pub old: String,
+    pub new: String,
+}
+
+impl LocatedReplacement {
+    pub fn end(&self) -> usize {
+        self.start + self.old.len()
+    }
+
+    pub fn right_to_left(batch: &[Self]) -> Vec<&Self> {
+        let mut ordered: Vec<_> = batch.iter().collect();
+        ordered.sort_unstable_by_key(|r| std::cmp::Reverse(r.start));
+        ordered
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum NoteEdit {
     Markdown(String),
-    Splice(NoteSplice),
+    Replacements(Vec<LocatedReplacement>),
+}
+
+pub(crate) fn editor_body(markdown: &str) -> String {
+    match notes_peer::markdown::editor_frontmatter(markdown.into()) {
+        notes_peer::markdown::EditorFrontmatter::Parsed { body, .. }
+        | notes_peer::markdown::EditorFrontmatter::Absent { body, .. } => body,
+        _ => markdown.into(),
+    }
+}
+
+pub(crate) fn edit_target(
+    start: usize,
+    old: &str,
+    new: &str,
+    body: &str,
+) -> notes_peer::presence::EditTarget {
+    let start = body[..start].encode_utf16().count() as u32;
+    notes_peer::presence::EditTarget {
+        start,
+        end: start + old.encode_utf16().count() as u32,
+        inserted: new.encode_utf16().count() as u32,
+    }
 }
 
 pub(crate) struct StagedWrite<'a> {
@@ -649,7 +691,13 @@ pub(crate) fn commit_staged_writes(
                         NoteEdit::Markdown(markdown) => {
                             text_container.update(markdown, Default::default())?
                         }
-                        NoteEdit::Splice(splice) => splice.apply(&text_container)?,
+                        NoteEdit::Replacements(batch) => {
+                            for r in LocatedReplacement::right_to_left(batch) {
+                                for splice in NoteSplice::for_replacement(r.start, &r.old, &r.new) {
+                                    splice.apply(&text_container)?;
+                                }
+                            }
+                        }
                     }
                 }
                 ensure!(
@@ -672,6 +720,20 @@ pub(crate) fn commit_staged_writes(
             }
             meta.insert("updated_at_ms", LoroValue::I64(ts))?;
             if let Some(msg) = commit_message {
+                let attributed;
+                let msg = if let [NoteEdit::Replacements(batch)] = write.edits {
+                    let body = editor_body(&existing_text);
+                    let base = existing_text.len() - body.len();
+                    let targets: Vec<_> = batch
+                        .iter()
+                        .filter(|r| r.start >= base)
+                        .map(|r| edit_target(r.start - base, &r.old, &r.new, &body))
+                        .collect();
+                    attributed = notes_peer::history::format_commit_with_targets(msg, &targets);
+                    &attributed
+                } else {
+                    msg
+                };
                 note_cp.document.set_next_commit_message(msg);
             }
             note_cp.document.commit();

@@ -185,7 +185,7 @@ struct HouseholdRoster: Codable, Equatable {
                 editing: peer.editing,
                 activity: peer.activity,
                 selectionStart: peer.selectionStart,
-                selectionEnd: peer.selectionEnd
+                selectionEnd: peer.selectionEnd, editTargets: peer.editTargets
             )
             if let existing = bestByKey[key] {
                 let prefersNew =

@@ -27,8 +27,9 @@ use crate::{
     },
     workspace_peer::FolderWorkspace,
     write_tx::{
-        EditSession, ExpandedStagedWrite, NoteEdit, NoteSplice, StagedWrite, commit_staged_writes,
-        expand_staged_writes_with_checked_sync, sha256_hex, validate_staged_writes,
+        EditSession, ExpandedStagedWrite, LocatedReplacement, NoteEdit, StagedWrite,
+        commit_staged_writes, expand_staged_writes_with_checked_sync, sha256_hex,
+        validate_staged_writes,
     },
 };
 
@@ -153,7 +154,7 @@ fn is_note_creation_patch(patch: &NodePatch) -> bool {
     patch.delete != Some(true)
         && patch.move_to.is_none()
         && patch.checked.is_none()
-        && patch.replace.is_none()
+        && patch.replace.is_empty()
         && patch.add.is_none()
         && (patch.content.is_some() || !patch.properties.is_empty())
 }
@@ -303,7 +304,12 @@ impl WorkspaceOverlay {
         }
     }
 
-    fn replace_text(&mut self, path: &WorkspacePath, text: String, splices: Vec<NoteSplice>) {
+    fn replace_text(
+        &mut self,
+        path: &WorkspacePath,
+        text: String,
+        replacements: Vec<LocatedReplacement>,
+    ) {
         let entry = self
             .notes
             .get_mut(&path.comparison_key())
@@ -314,9 +320,7 @@ impl WorkspaceOverlay {
         {
             entry.edits.push(NoteEdit::Markdown(previous.clone()));
         }
-        entry
-            .edits
-            .extend(splices.into_iter().map(NoteEdit::Splice));
+        entry.edits.push(NoteEdit::Replacements(replacements));
         entry.current = Some(text);
         entry.dirty = true;
     }
@@ -1140,7 +1144,7 @@ async fn apply_tree_changes(
                     let (fm_props, plugin_props) = partition_properties(&patch.properties)?;
                     let has_note_edits = patch.content.is_some()
                         || patch.add.is_some()
-                        || patch.replace.is_some()
+                        || !patch.replace.is_empty()
                         || !fm_props.is_empty();
                     let blocked_before = blocked.len();
                     if has_note_edits
@@ -1235,7 +1239,7 @@ async fn apply_tree_changes(
                     }
                     if !patch.properties.is_empty()
                         || patch.content.is_some()
-                        || patch.replace.is_some()
+                        || !patch.replace.is_empty()
                         || patch.checked.is_some()
                     {
                         bail!(
@@ -1368,7 +1372,7 @@ async fn apply_tree_changes(
                             && (child_exists
                                 || patch.content.is_some()
                                 || patch.add.is_some()
-                                || patch.replace.is_some()
+                                || !patch.replace.is_empty()
                                 || !fm_props.is_empty());
                         if route_checked_to_child
                             && let Some(target_checked) = patch.checked
@@ -1383,7 +1387,7 @@ async fn apply_tree_changes(
                         }
                         let needs_child_edit = patch.content.is_some()
                             || patch.add.is_some()
-                            || patch.replace.is_some()
+                            || !patch.replace.is_empty()
                             || !fm_props.is_empty();
                         if needs_child_edit {
                             let child_text = overlay
@@ -1411,7 +1415,7 @@ async fn apply_tree_changes(
                         }
                     } else if photo.is_some() || patch.requires_child_file() {
                         // Case 2: Transparent promotion of an inline item to an Option A child note!
-                        if patch.replace.is_some() {
+                        if !patch.replace.is_empty() {
                             let target_display = LogicalPath::parse(raw_path)
                                 .map(|l| l.as_str().to_owned())
                                 .unwrap_or_else(|_| raw_path.to_owned());
@@ -1858,45 +1862,66 @@ fn apply_note_patch(
     blocked: &mut Vec<TreeEditResult>,
 ) -> Result<()> {
     let mut updated = current_text;
-    if let Some(replace) = &patch.replace {
+    if !patch.replace.is_empty() {
         let fm = parse_validated_frontmatter(&updated)?;
-        let body = fm.body();
-        let body_offset = fm.body_start();
-        let count = body.matches(&replace.old).count();
-        if count == 0 {
-            blocked.push(TreeEditResult {
+        let mut replacements = Vec::new();
+        for (index, replace) in patch.replace.iter().enumerate() {
+            let conflict = |status: &str, detail: &str| TreeEditResult {
                 path: overlay.display_path(note_path),
-                status: "conflict".into(),
+                status: status.into(),
                 change_id: None,
                 message: Some(current_content_message(
+                    &format!("Replacement {}: {detail}", index + 1),
+                    &updated,
+                )),
+                candidates: None,
+            };
+            if replace.old.is_empty() {
+                blocked.push(conflict("ambiguous", "replace.old must contain text"));
+                return Ok(());
+            }
+            let body = fm.body();
+            let Some(offset) = body.find(&replace.old) else {
+                blocked.push(conflict(
+                    "conflict",
                     "replace.old text was not found in note body",
-                    &updated,
-                )),
-                candidates: None,
+                ));
+                return Ok(());
+            };
+            let next_char = offset + replace.old.chars().next().unwrap().len_utf8();
+            if body[next_char..].contains(&replace.old) {
+                blocked.push(conflict(
+                    "ambiguous",
+                    "replace.old matched multiple times; provide more surrounding context",
+                ));
+                return Ok(());
+            }
+            let start = fm.body_start() + offset;
+            let end = start + replace.old.len();
+            if replacements
+                .iter()
+                .any(|r: &LocatedReplacement| r.start < end && start < r.end())
+            {
+                blocked.push(conflict(
+                    "conflict",
+                    "replacement overlaps an earlier target",
+                ));
+                return Ok(());
+            }
+            replacements.push(LocatedReplacement {
+                start,
+                old: replace.old.clone(),
+                new: replace.new.clone(),
             });
-            return Ok(());
         }
-        if count > 1 {
-            blocked.push(TreeEditResult {
-                path: overlay.display_path(note_path),
-                status: "ambiguous".into(),
-                change_id: None,
-                message: Some(current_content_message(
-                    &format!("replace.old matched {count} times; provide more surrounding context"),
-                    &updated,
-                )),
-                candidates: None,
-            });
-            return Ok(());
+        let mut result = updated.clone();
+        for r in LocatedReplacement::right_to_left(&replacements) {
+            result.replace_range(r.start..r.end(), &r.new);
         }
-        let replaced_body = body.replacen(&replace.old, &replace.new, 1);
-        ensure_no_leading_frontmatter(&replaced_body, fm.has_frontmatter())?;
-        let offset = body.find(&replace.old).expect("matched one replacement");
-        updated = fm.replacing_body_verbatim(&replaced_body);
+        ensure_no_leading_frontmatter(&result[fm.body_start()..], fm.has_frontmatter())?;
+        updated = result;
         if patch.content.is_none() {
-            let splices =
-                NoteSplice::for_replacement(body_offset + offset, &replace.old, &replace.new);
-            overlay.replace_text(note_path, updated.clone(), splices);
+            overlay.replace_text(note_path, updated.clone(), replacements);
         }
     }
     if let Some(new_content) = &patch.content {
@@ -2003,16 +2028,19 @@ struct EditIntent {
     path: String,
     room: String,
     original: String,
-    start: u32,
-    end: u32,
+    targets: Vec<GuardedTarget>,
+}
+
+struct GuardedTarget {
+    range: notes_peer::presence::EditTarget,
     first: Option<loro::ID>,
     last: Option<loro::ID>,
     removed: String,
     inserted: String,
 }
 
-impl EditIntent {
-    fn same_target(&self, other: &Self) -> bool {
+impl GuardedTarget {
+    fn same_passage(&self, other: &Self) -> bool {
         self.first == other.first
             && self.last == other.last
             && self.removed == other.removed
@@ -2037,8 +2065,7 @@ fn check_edit_previews(
                 actor.system.clone(),
                 actor.id.clone(),
                 actor.handle.clone(),
-                intent.start,
-                intent.end,
+                intent.targets.iter().map(|t| t.range.clone()).collect(),
             ) {
                 Ok(lease) => lease,
                 Err(error) => {
@@ -2060,13 +2087,24 @@ fn check_edit_previews(
         for preview in pending {
             let current = intents.iter().find(|i| i.room == preview.intent.room);
             let reason = match current {
-                Some(i) if i.same_target(&preview.intent) && intents.len() == pending.len() => {
-                    if peer.edit_preview_ready(&preview.lease, &i.original) {
+                Some(i)
+                    if i.targets.len() == preview.intent.targets.len()
+                        && intents.len() == pending.len() =>
+                {
+                    if let Some(index) = i
+                        .targets
+                        .iter()
+                        .zip(&preview.intent.targets)
+                        .position(|(now, before)| !now.same_passage(before))
+                    {
+                        format!("Replacement {} changed during the edit preview.", index + 1)
+                    } else if peer.edit_preview_ready(&preview.lease, &i.original) {
                         continue;
+                    } else {
+                        "An editor has not confirmed that its current text is saved.".into()
                     }
-                    "An editor has not confirmed that its current text is saved."
                 }
-                _ => "The selected passage changed during the edit preview.",
+                _ => "The selected passage changed during the edit preview.".into(),
             };
             let latest = store
                 .load(&preview.intent.room)?
@@ -2077,7 +2115,7 @@ fn check_edit_previews(
                 path: preview.intent.path.clone(),
                 status: "conflict".into(),
                 change_id: None,
-                message: Some(current_content_message(reason, &latest)),
+                message: Some(current_content_message(&reason, &latest)),
                 candidates: None,
             }])));
         }
@@ -2105,55 +2143,67 @@ fn edit_intents(
         let Some(entry) = claims.get(&w.path.comparison_key()).and_then(|v| v.first()) else {
             continue;
         };
-        let body = |s: &str| match notes_peer::markdown::editor_frontmatter(s.into()) {
-            notes_peer::markdown::EditorFrontmatter::Parsed { body, .. }
-            | notes_peer::markdown::EditorFrontmatter::Absent { body, .. } => body,
-            _ => s.into(),
-        };
-        let before = body(old);
-        let after = body(new);
+        let before = crate::write_tx::editor_body(old);
+        let after = crate::write_tx::editor_body(new);
         if before == after {
             continue;
         }
-        let prefix: usize = before
-            .chars()
-            .zip(after.chars())
-            .take_while(|(a, b)| a == b)
-            .map(|(c, _)| c.len_utf8())
-            .sum();
-        let suffix: usize = before[prefix..]
-            .chars()
-            .rev()
-            .zip(after[prefix..].chars().rev())
-            .take_while(|(a, b)| a == b)
-            .map(|(c, _)| c.len_utf8())
-            .sum();
-        let end = before.len() - suffix;
-        let base = old.len() - before.len();
         let room = format!("note/{}", entry.document);
         let checkpoint = store.load(&room)?;
         let text = checkpoint.document.get_text("content");
-        let from = old[..base + prefix].chars().count();
-        let to = old[..base + end].chars().count();
-        let anchor = |offset: usize| {
-            text.get_cursor(offset, Default::default())
-                .and_then(|c| c.id)
+        let base = old.len() - before.len();
+        let target = |offset: usize, removed: &str, inserted: &str| {
+            let from = old[..base + offset].chars().count();
+            let to = from + removed.chars().count();
+            let anchor = |index: usize| {
+                text.get_cursor(index, Default::default())
+                    .and_then(|c| c.id)
+            };
+            let (first, last) = if from == to {
+                (from.checked_sub(1).and_then(anchor), anchor(from))
+            } else {
+                (anchor(from), anchor(to - 1))
+            };
+            GuardedTarget {
+                range: crate::write_tx::edit_target(offset, removed, inserted, &before),
+                first,
+                last,
+                removed: removed.into(),
+                inserted: inserted.into(),
+            }
         };
-        let (first, last) = if from == to {
-            (from.checked_sub(1).and_then(anchor), anchor(from))
+        let targets = if let [NoteEdit::Replacements(batch)] = w.edits.as_slice()
+            && batch.iter().all(|r| r.start >= base)
+        {
+            batch
+                .iter()
+                .map(|r| target(r.start - base, &r.old, &r.new))
+                .collect()
         } else {
-            (anchor(from), anchor(to - 1))
+            let prefix: usize = before
+                .chars()
+                .zip(after.chars())
+                .take_while(|(a, b)| a == b)
+                .map(|(c, _)| c.len_utf8())
+                .sum();
+            let suffix: usize = before[prefix..]
+                .chars()
+                .rev()
+                .zip(after[prefix..].chars().rev())
+                .take_while(|(a, b)| a == b)
+                .map(|(c, _)| c.len_utf8())
+                .sum();
+            vec![target(
+                prefix,
+                &before[prefix..before.len() - suffix],
+                &after[prefix..after.len() - suffix],
+            )]
         };
         intents.push(EditIntent {
             path: canonical_tree_path(&w.path),
             room,
             original: old.clone(),
-            start: before[..prefix].encode_utf16().count() as u32,
-            end: before[..end].encode_utf16().count() as u32,
-            first,
-            last,
-            removed: before[prefix..end].into(),
-            inserted: after[prefix..after.len() - suffix].into(),
+            targets,
         });
     }
     Ok(intents)

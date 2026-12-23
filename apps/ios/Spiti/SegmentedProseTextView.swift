@@ -1902,7 +1902,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         editing: $0.editing,
                         range: display($0.range),
                         showNameUntil: $0.showNameUntil,
-                        actorID: $0.actorID
+                        actorID: $0.actorID, selectionOnly: $0.selectionOnly
                     )
                 },
                 highlights: parent.liveHighlights.map {
@@ -2568,6 +2568,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
+            markerOverlay?.setNeedsDisplay()
             guard !isApplyingInternalEdit, pendingNativeFastEdit == nil, self.textView?.isComposing != true else { return }
             let pendingNativeTextChange = textView.textStorage.length != projection.displayText.utf16.count
             if !pendingNativeTextChange, textView.selectedRange.length == 0 {
@@ -2636,6 +2637,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             if isApplyingInternalEdit { return true }
+            markerOverlay?.localInputBegan()
             guard self.textView?.isComposing != true else { return true }
             if (text == "\n" || text == "\t"), isAutocompleteVisible,
                autocompletePopover.acceptCurrentSelection() { return false }

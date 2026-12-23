@@ -227,6 +227,31 @@ impl Drop for TestDaemon {
 }
 
 #[test]
+fn cli_batch_replacements_use_the_original_text_and_leave_failed_batches_unapplied() {
+    let d = TestDaemon::start();
+    let setup = json!({"test": {"content": "🍋 red boat\n\nblue sea"}});
+    assert_eq!(d.run_spiti(&["apply"], Some(&setup.to_string()), None).0, 0);
+    let edit = |args: &[&str]| {
+        let mut command = vec!["edit", "/test"];
+        command.extend_from_slice(args);
+        d.run_spiti(&command, None, Some("captain"))
+    };
+    let (code, out, err) = edit(&["--replace", "blue", "red", "--replace", "red", "green"]);
+    assert_eq!(code, 0, "{out} {err}");
+    let expected = d.read_disk("test.md").unwrap();
+    assert!(expected.contains("🍋 green boat\n\nred sea"));
+    for (old, conflict) in [("missing", "not found"), ("green boat", "overlaps")] {
+        let (code, out, err) = edit(&["--replace", "green", "white", "--replace", old, "x"]);
+        assert_eq!(code, 3, "{out} {err}");
+        assert!(
+            out.contains("Replacement 2") && out.contains(conflict),
+            "{out}"
+        );
+        assert_eq!(d.read_disk("test.md").unwrap(), expected);
+    }
+}
+
+#[test]
 fn cli_read_accepts_workspace_urls_and_preserves_logical_path_behavior() {
     let d = TestDaemon::start();
     let setup = json!({"test/my note": {"content": ["# Linked note"]}});

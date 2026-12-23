@@ -63,6 +63,14 @@ pub enum PresenceActivity {
     Working { status: Option<String> },
 }
 
+/// A replacement in the pre-edit note body. All three lengths and offsets use UTF-16.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct EditTarget {
+    pub start: u32,
+    pub end: u32,
+    pub inserted: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct PeerPresence {
     pub endpoint: String,
@@ -72,6 +80,8 @@ pub struct PeerPresence {
     pub activity: PresenceActivity,
     pub selection_start: Option<u32>,
     pub selection_end: Option<u32>,
+    #[uniffi(default = [])]
+    pub edit_targets: Vec<EditTarget>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +134,8 @@ struct GroupSlotWire {
     selection_start: Option<u32>,
     #[serde(default)]
     selection_end: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    edit_targets: Vec<EditTarget>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +176,7 @@ struct LocalSlot {
     activity: PresenceActivity,
     selection_start: Option<u32>,
     selection_end: Option<u32>,
+    edit_targets: Vec<EditTarget>,
     expires_at: Option<Instant>,
 }
 
@@ -279,6 +292,7 @@ impl Presence {
                     activity,
                     selection_start,
                     selection_end,
+                    edit_targets: Vec::new(),
                     expires_at: None,
                 },
             );
@@ -323,7 +337,7 @@ impl Presence {
         activity: PresenceActivity,
         ttl: Duration,
     ) -> Result<()> {
-        self.publish_external_selection(room, system, id, name, activity, ttl, None)?;
+        self.publish_external_selection(room, system, id, name, activity, ttl, Vec::new())?;
         Ok(())
     }
 
@@ -335,7 +349,7 @@ impl Presence {
         name: String,
         activity: PresenceActivity,
         ttl: Duration,
-        range: Option<(u32, u32)>,
+        edit_targets: Vec<EditTarget>,
     ) -> Result<EditPreview> {
         ensure!(room.starts_with("note/"), "invalid presence room");
         let system = validate_system(&system)?;
@@ -363,6 +377,7 @@ impl Presence {
                 "too many active presence slots"
             );
         }
+        let range = edit_targets.first().map(|t| (t.start, t.end));
         let session = state
             .local_slots
             .get(&key)
@@ -411,6 +426,7 @@ impl Presence {
                 activity,
                 selection_start: range.map(|r| r.0),
                 selection_end: range.map(|r| r.1),
+                edit_targets,
                 expires_at: Some(now_instant + ttl),
             },
         );
@@ -593,6 +609,7 @@ impl Presence {
                 activity: slot.activity.clone(),
                 selection_start: slot.selection_start,
                 selection_end: slot.selection_end,
+                edit_targets: slot.edit_targets.clone(),
             })
             .collect();
         let mut recent: Vec<RecentWire> = state.local_recent.values().cloned().collect();
@@ -670,6 +687,7 @@ impl Presence {
                         activity: slot.activity.clone(),
                         selection_start: slot.selection_start,
                         selection_end: slot.selection_end,
+                        edit_targets: slot.edit_targets.clone(),
                     });
                 }
             }
@@ -685,6 +703,7 @@ impl Presence {
                             activity: slot.activity.clone(),
                             selection_start: slot.selection_start,
                             selection_end: slot.selection_end,
+                            edit_targets: slot.edit_targets.clone(),
                         });
                     }
                 }
@@ -709,6 +728,7 @@ impl Presence {
                             activity: slot.activity.clone(),
                             selection_start: None,
                             selection_end: None,
+                            edit_targets: Vec::new(),
                         },
                     );
                 }
@@ -742,6 +762,7 @@ impl Presence {
                         activity: slot.activity.clone(),
                         selection_start: None,
                         selection_end: None,
+                        edit_targets: Vec::new(),
                     },
                 );
             }
@@ -838,6 +859,7 @@ fn add_active_summary(
     entry.active.push(PeerPresence {
         selection_start: None,
         selection_end: None,
+        edit_targets: Vec::new(),
         ..peer
     });
 }
@@ -1196,8 +1218,7 @@ async fn exchange_group(
 }
 
 async fn send_group_update(stream: &mut PeerStream, frame: &GroupFrame) -> Result<BatchId> {
-    let ephemeral = EphemeralStore::new(FRAME_STORE_TIMEOUT);
-    ephemeral.set("group", LoroValue::from(serde_json::to_vec(frame)?));
+    let updates = encode_group(frame)?;
     let mut id = [0; 8];
     id.copy_from_slice(&Uuid::new_v4().as_bytes()[..8]);
     let batch_id = BatchId(id);
@@ -1205,11 +1226,32 @@ async fn send_group_update(stream: &mut PeerStream, frame: &GroupFrame) -> Resul
         .send(&ProtocolMessage::DocUpdate {
             crdt: KIND,
             room_id: GROUP_PRESENCE_ROOM.into(),
-            updates: vec![ephemeral.encode_all()],
+            updates: vec![updates],
             batch_id,
         })
         .await?;
     Ok(batch_id)
+}
+
+fn encode_group(frame: &GroupFrame) -> Result<Vec<u8>> {
+    let encode = |frame: &GroupFrame| -> Result<Vec<u8>> {
+        let ephemeral = EphemeralStore::new(FRAME_STORE_TIMEOUT);
+        ephemeral.set("group", LoroValue::from(serde_json::to_vec(frame)?));
+        Ok(ephemeral.encode_all())
+    };
+    let bytes = encode(frame)?;
+    if bytes.len() <= PRESENCE_LIMIT_V2
+        || frame.slots.iter().all(|slot| slot.edit_targets.is_empty())
+    {
+        return Ok(bytes);
+    }
+    // A very large batch still previews its primary selection. Its commit
+    // carries the full list for playback without using the presence frame budget.
+    let mut compact = frame.clone();
+    for slot in &mut compact.slots {
+        slot.edit_targets.clear();
+    }
+    encode(&compact)
 }
 
 fn decode_group(bytes: &[u8]) -> Result<GroupFrame> {
@@ -1251,6 +1293,7 @@ fn decode_group(bytes: &[u8]) -> Result<GroupFrame> {
                     activity,
                     selection_start,
                     selection_end,
+                    edit_targets: slot.edit_targets,
                 });
             }
             let mut recent = Vec::with_capacity(raw.recent.len());
@@ -1304,8 +1347,20 @@ mod tests {
                 activity: PresenceActivity::Working {
                     status: Some("Editing note".into()),
                 },
-                selection_start: None,
-                selection_end: None,
+                selection_start: Some(12),
+                selection_end: Some(15),
+                edit_targets: vec![
+                    EditTarget {
+                        start: 12,
+                        end: 15,
+                        inserted: 5,
+                    },
+                    EditTarget {
+                        start: 2,
+                        end: 4,
+                        inserted: 0,
+                    },
+                ],
             }],
             recent: vec![RecentWire {
                 room: format!("note/{}", Uuid::new_v4()),
@@ -1324,6 +1379,18 @@ mod tests {
         assert_eq!(decoded.slots, frame.slots);
         assert_eq!(decoded.recent.len(), 1);
         assert!(decoded.recent[0].last_seen_ms <= unix_now_ms() + MAX_FUTURE_SKEW_MS);
+        let mut large = frame;
+        large.slots[0].edit_targets.resize(
+            5_000,
+            EditTarget {
+                start: 9,
+                end: 10,
+                inserted: 2,
+            },
+        );
+        let compact = decode_group(&encode_group(&large)?)?;
+        assert_eq!(compact.slots[0].selection_start, Some(12));
+        assert!(compact.slots[0].edit_targets.is_empty());
         Ok(())
     }
 
@@ -1379,6 +1446,7 @@ mod tests {
             activity: PresenceActivity::Editing,
             selection_start: Some(1),
             selection_end: Some(1),
+            edit_targets: Vec::new(),
         };
         sub.update(GroupFrame {
             ready: BTreeMap::new(),

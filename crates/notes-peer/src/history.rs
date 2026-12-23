@@ -6,6 +6,7 @@ use loro::{ID, LoroDoc, LoroValue, ValueOrContainer, VersionVector};
 use serde::{Deserialize, Serialize};
 
 use crate::group::{PeerAuthor, People};
+use crate::presence::EditTarget;
 
 pub const RESTORE_COMMIT_MESSAGE: &str = "restore";
 pub const USER_SAVE_COMMIT_MESSAGE: &str = "user-save";
@@ -79,6 +80,8 @@ struct CommitAttributionV2 {
     title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     actor: Option<CommitActor>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    targets: Vec<EditTarget>,
 }
 
 pub fn is_non_content_commit_message(msg: Option<&str>) -> bool {
@@ -383,6 +386,7 @@ pub fn format_commit_attribution(attribution: &AgentCommitAttribution) -> String
         sid: clean_id,
         title: clean_title,
         actor: clean_actor,
+        targets: Vec::new(),
     };
     match serde_json::to_string(&payload) {
         Ok(json) => format!("{AGENT_SESSION_V2_PREFIX}{json}"),
@@ -390,7 +394,26 @@ pub fn format_commit_attribution(attribution: &AgentCommitAttribution) -> String
     }
 }
 
+/// Attach per-note edit targets only to the commit that changed that note.
+pub fn format_commit_with_targets(message: &str, targets: &[EditTarget]) -> String {
+    let Some(mut payload) = message
+        .strip_prefix(AGENT_SESSION_V2_PREFIX)
+        .and_then(|json| serde_json::from_str::<CommitAttributionV2>(json).ok())
+    else {
+        return message.into();
+    };
+    payload.targets = targets.to_vec();
+    format!(
+        "{AGENT_SESSION_V2_PREFIX}{}",
+        serde_json::to_string(&payload).expect("serializable commit attribution")
+    )
+}
+
 pub fn parse_commit_attribution(message: Option<&str>) -> Option<AgentCommitAttribution> {
+    parse_commit(message).map(|(actor, _)| actor)
+}
+
+fn parse_commit(message: Option<&str>) -> Option<(AgentCommitAttribution, Vec<EditTarget>)> {
     let msg = message?;
     if let Some(v2_json) = msg.strip_prefix(AGENT_SESSION_V2_PREFIX) {
         let payload: CommitAttributionV2 = serde_json::from_str(v2_json).ok()?;
@@ -402,11 +425,14 @@ pub fn parse_commit_attribution(message: Option<&str>) -> Option<AgentCommitAttr
         let actor = payload
             .actor
             .and_then(|actor| CommitActor::new(&actor.system, &actor.id, &actor.handle));
-        return Some(AgentCommitAttribution {
-            session_id,
-            session_title,
-            actor,
-        });
+        return Some((
+            AgentCommitAttribution {
+                session_id,
+                session_title,
+                actor,
+            },
+            payload.targets,
+        ));
     }
     let rest = msg.strip_prefix(AGENT_SESSION_PREFIX)?;
     let (id, title) = match rest.split_once(':') {
@@ -417,11 +443,14 @@ pub fn parse_commit_attribution(message: Option<&str>) -> Option<AgentCommitAttr
         return None;
     }
     let title = sanitize_session_title(Some(title));
-    Some(AgentCommitAttribution {
-        session_id: id.to_owned(),
-        session_title: title,
-        actor: None,
-    })
+    Some((
+        AgentCommitAttribution {
+            session_id: id.to_owned(),
+            session_title: title,
+            actor: None,
+        },
+        Vec::new(),
+    ))
 }
 
 pub fn parse_agent_session_message(message: Option<&str>) -> (Option<String>, Option<String>) {
@@ -449,6 +478,7 @@ pub struct NoteChange {
     pub previous_markdown: Option<String>,
     pub added_lines: u32,
     pub removed_lines: u32,
+    pub edit_targets: Vec<EditTarget>,
 }
 
 #[derive(Clone)]
@@ -461,6 +491,7 @@ struct RawBucket {
     agent_session_id: Option<String>,
     agent_session_title: Option<String>,
     actor: Option<CommitActor>,
+    edit_targets: Vec<EditTarget>,
     vv: VersionVector,
 }
 
@@ -473,6 +504,7 @@ struct MaterializedVersion {
     agent_session_id: Option<String>,
     agent_session_title: Option<String>,
     actor: Option<CommitActor>,
+    edit_targets: Vec<EditTarget>,
     markdown: String,
 }
 
@@ -521,11 +553,16 @@ pub fn extract_note_changes_with_limit(
             vv.insert(meta.id.peer, end_counter);
         }
         let is_restore = meta.message.as_deref() == Some(RESTORE_COMMIT_MESSAGE);
-        let attribution = parse_commit_attribution(meta.message.as_deref());
-        let (agent_session_id, agent_session_title, actor) = match attribution {
-            Some(attr) => (Some(attr.session_id), attr.session_title, attr.actor),
-            None => (None, None, None),
-        };
+        let (agent_session_id, agent_session_title, actor, edit_targets) =
+            match parse_commit(meta.message.as_deref()) {
+                Some((attr, targets)) => (
+                    Some(attr.session_id),
+                    attr.session_title,
+                    attr.actor,
+                    targets,
+                ),
+                None => (None, None, None, Vec::new()),
+            };
         let ts_ms = if meta.timestamp > 0 {
             meta.timestamp.saturating_mul(1000)
         } else {
@@ -535,6 +572,8 @@ pub fn extract_note_changes_with_limit(
 
         let should_merge = buckets.last().is_some_and(|last| {
             !is_restore
+                && edit_targets.is_empty()
+                && last.edit_targets.is_empty()
                 && !last.is_restore
                 && last.peer_id == meta.id.peer
                 && last.agent_session_id == agent_session_id
@@ -568,6 +607,7 @@ pub fn extract_note_changes_with_limit(
                 agent_session_id,
                 agent_session_title,
                 actor,
+                edit_targets,
                 vv: vv.clone(),
             });
         }
@@ -620,6 +660,8 @@ pub fn extract_note_changes_with_limit(
         // Second pass coalesce for legacy commits whose timestamp came from note.updated_at_ms.
         let should_merge_legacy = versions.last().is_some_and(|last| {
             !bucket.is_restore
+                && bucket.edit_targets.is_empty()
+                && last.edit_targets.is_empty()
                 && !last.is_restore
                 && last.peer_id == bucket.peer_id
                 && last.agent_session_id == bucket.agent_session_id
@@ -653,6 +695,7 @@ pub fn extract_note_changes_with_limit(
                 agent_session_id: bucket.agent_session_id.clone(),
                 agent_session_title: bucket.agent_session_title.clone(),
                 actor: bucket.actor.clone(),
+                edit_targets: bucket.edit_targets.clone(),
                 markdown,
             });
         }
@@ -685,6 +728,7 @@ pub fn extract_note_changes_with_limit(
             agent_session_title: current.agent_session_title.clone(),
             actor_system: current.actor.as_ref().map(|a| a.system.clone()),
             actor_id: current.actor.as_ref().map(|a| a.id.clone()),
+            edit_targets: current.edit_targets.clone(),
             actor_handle: current.actor.as_ref().map(|a| a.handle.clone()),
             is_local_device: current.peer_id == local_author,
             is_folder_sync,
@@ -1269,6 +1313,52 @@ mod tests {
         assert_eq!(meta.created_by_name.as_deref(), Some("Agent · Triage"));
         assert_eq!(meta.updated_by_id.as_deref(), Some("agent:sess-1"));
         assert_eq!(meta.updated_by_name.as_deref(), Some("Agent · Triage"));
+    }
+
+    #[test]
+    fn history_recovers_ordered_targets_after_sync_without_coalescing_adjacent_edits() -> Result<()>
+    {
+        let doc = LoroDoc::new();
+        doc.set_record_timestamp(true);
+        let text = doc.get_text("content");
+        let actor = format_commit_attribution(&AgentCommitAttribution {
+            session_id: "s1".into(),
+            session_title: None,
+            actor: CommitActor::new("agent", "a", "Ada"),
+        });
+        text.insert(0, "red blue")?;
+        doc.set_next_commit_message(&actor);
+        doc.commit();
+
+        let targets = vec![
+            EditTarget {
+                start: 4,
+                end: 8,
+                inserted: 4,
+            },
+            EditTarget {
+                start: 0,
+                end: 3,
+                inserted: 5,
+            },
+        ];
+        text.update("green gold", Default::default())?;
+        doc.set_next_commit_message(&format_commit_with_targets(&actor, &targets));
+        doc.commit();
+        text.insert(10, ".")?;
+        doc.set_next_commit_message(&actor);
+        doc.commit();
+
+        let reader = LoroDoc::new();
+        reader.import(&doc.export(ExportMode::Snapshot)?)?;
+        let changes = extract_note_changes(&reader, 0, iroh::SecretKey::generate().public(), None)?;
+        assert_eq!(changes.len(), 3);
+        assert!(changes[0].edit_targets.is_empty());
+        assert_eq!(changes[1].edit_targets, targets);
+        assert_eq!(changes[1].previous_markdown.as_deref(), Some("red blue"));
+        assert_eq!(changes[1].markdown, "green gold");
+        assert_eq!(changes[1].actor_handle.as_deref(), Some("Ada"));
+        Ok(())
     }
 
     #[test]

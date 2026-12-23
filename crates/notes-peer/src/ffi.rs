@@ -284,6 +284,8 @@ pub struct PeerNoteChange {
     pub previous_markdown: Option<String>,
     pub added_lines: u32,
     pub removed_lines: u32,
+    #[uniffi(default = [])]
+    pub edit_targets: Vec<crate::presence::EditTarget>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
@@ -2144,8 +2146,7 @@ impl LocalNotes {
         system: String,
         id: String,
         name: String,
-        start: u32,
-        end: u32,
+        targets: Vec<crate::presence::EditTarget>,
     ) -> Result<crate::presence::EditPreview> {
         self.peer.presence.publish_external_selection(
             room,
@@ -2154,7 +2155,7 @@ impl LocalNotes {
             name,
             PresenceActivity::Editing,
             Duration::from_secs(5),
-            Some((start, end)),
+            targets,
         )
     }
 
@@ -3144,6 +3145,7 @@ impl LocalNotes {
                 previous_markdown: change.previous_markdown,
                 added_lines: change.added_lines,
                 removed_lines: change.removed_lines,
+                edit_targets: change.edit_targets,
             })
             .collect())
     }

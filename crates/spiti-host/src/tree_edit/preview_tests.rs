@@ -29,10 +29,10 @@ async fn observed_agent_replacement_selects_then_rechecks_the_passage() -> Resul
     let patch = |patch| OrderedPatches(vec![("/test".into(), patch)]);
     let replace = |old: &str, new: &str| {
         patch(NodePatch {
-            replace: Some(crate::outline::ReplaceSpec {
+            replace: vec![crate::outline::ReplaceSpec {
                 old: old.into(),
                 new: new.into(),
-            }),
+            }],
             ..Default::default()
         })
     };
@@ -52,9 +52,9 @@ async fn observed_agent_replacement_selects_then_rechecks_the_passage() -> Resul
     .await?;
     assert!(!created.has_blocked());
     app.set_open_note(Some(path.into()), "Reader".into(), false, None, None);
-    for (old, new, human_old, human_new, conflict) in [
-        ("red", "green", "boat", "ship", false),
-        ("green", "white", "green", "blue", true),
+    for (title, old, new, human_old, human_new, conflict) in [
+        ("Test", "red", "green", "boat", "ship", false),
+        ("Demo", "green", "white", "green", "blue", true),
     ] {
         let snapshots = || app.note_edit_snapshot(path.into()).unwrap().markdown;
         let original = snapshots();
@@ -65,7 +65,19 @@ async fn observed_agent_replacement_selects_then_rechecks_the_passage() -> Resul
             &ws,
             &host,
             &lock,
-            replace(old, new),
+            patch(NodePatch {
+                replace: vec![
+                    crate::outline::ReplaceSpec {
+                        old: title.into(),
+                        new: if conflict { "Next" } else { "Demo" }.into(),
+                    },
+                    crate::outline::ReplaceSpec {
+                        old: old.into(),
+                        new: new.into(),
+                    },
+                ],
+                ..Default::default()
+            }),
             false,
             &force,
             Some(&agent),
@@ -81,8 +93,11 @@ async fn observed_agent_replacement_selects_then_rechecks_the_passage() -> Resul
                     {
                         assert_eq!(
                             (cursor.selection_start, cursor.selection_end),
-                            (Some(position), Some(position + old.len() as u32))
+                            (Some(2), Some(6))
                         );
+                        assert_eq!(cursor.edit_targets.len(), 2);
+                        assert_eq!(cursor.edit_targets[1].start, position);
+                        assert_eq!(cursor.edit_targets[1].end, position + old.len() as u32);
                         assert_eq!(cursor.name, "Agent A");
                         break;
                     }
@@ -118,6 +133,7 @@ async fn observed_agent_replacement_selects_then_rechecks_the_passage() -> Resul
         assert!(current.contains(human_new));
         if conflict {
             assert!(!current.contains(new));
+            assert!(current.contains("# Demo"));
             assert!(
                 response.results[0]
                     .message
@@ -127,6 +143,15 @@ async fn observed_agent_replacement_selects_then_rechecks_the_passage() -> Resul
             );
         } else {
             assert!(current.contains(new));
+            let changes = app.note_changes(path.into())?;
+            let committed = changes
+                .iter()
+                .find(|c| c.actor_handle.as_deref() == Some("Agent A"))
+                .expect("committed edit carries the agent attribution");
+            assert_eq!(committed.edit_targets.len(), 2);
+            assert_eq!(committed.edit_targets[0].start, 2);
+            assert_eq!(committed.edit_targets[1].start, position);
+            assert_eq!(committed.edit_targets[1].inserted, new.len() as u32);
         }
     }
     Ok(())

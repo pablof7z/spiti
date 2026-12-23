@@ -27,7 +27,7 @@ A flat JSON object keyed by `TreePath` in `spiti edit --json`:
 | `checked` | `bool` (optional) | Sets `- [ ]` (`false`) or `- [x]` (`true`) on a checklist item. |
 | `content` | `string \| ContentBlock[]` (optional) | Plain Markdown string OR array mixing Markdown strings and `{ "checkboxes" \| "bullets": "<Title>", "items": [ItemSpec] }`. |
 | `add` | `ItemSpec[]` (optional) | Appends items (plain strings or `NodePatch` objects) to the targeted section/list (creates `## <Title>` if targeting a new section with `title`). |
-| `replace` | `{ "old": string, "new": string }` (optional) | Targeted substring replacement in the targeted note's Markdown prose (fails with `conflict` if `old` is absent or matches multiple times). |
+| `replace` | One `{ "old": string, "new": string }` object or an ordered array of these objects (optional) | Each nonempty `old` must occur exactly once in the original body. Overlapping targets or a missing match block the entire edit. Repeated matches are ambiguous. |
 | `delete` | `bool` (optional) | When `true`, deletes the targeted item (including its indented branch/continuation lines, and removes its companion file if unreferenced elsewhere) or deletes the targeted note. |
 | `<other key>` | `string \| number \| bool \| null` | Maps 1:1 to single-line YAML frontmatter on the target note/item. `null` unsets the key. Arrays/nested objects are rejected with a clear validation error to preserve iOS `NoteDocument` compatibility (tags belong as body `#tags`). |
 

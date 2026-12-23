@@ -18,6 +18,31 @@ pub struct ReplaceSpec {
     pub new: String,
 }
 
+// Established JSON patches use an object for a single replacement.
+fn read_replacements<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ReplaceSpec>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Input {
+        Single(ReplaceSpec),
+        Batch(Vec<ReplaceSpec>),
+    }
+    Ok(match Option::<Input>::deserialize(d)? {
+        Some(Input::Single(one)) => vec![one],
+        Some(Input::Batch(many)) => many,
+        None => Vec::new(),
+    })
+}
+
+fn write_replacements<S: serde::Serializer>(
+    replacements: &[ReplaceSpec],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match replacements {
+        [one] => one.serialize(serializer),
+        many => many.serialize(serializer),
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum ContentInput {
@@ -92,8 +117,13 @@ pub struct NodePatch {
     pub content: Option<ContentInput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub add: Option<Vec<ItemInput>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replace: Option<ReplaceSpec>,
+    #[serde(
+        default,
+        deserialize_with = "read_replacements",
+        serialize_with = "write_replacements",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub replace: Vec<ReplaceSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,7 +141,7 @@ impl NodePatch {
     pub fn requires_child_file(&self) -> bool {
         self.content.is_some()
             || self.add.is_some()
-            || self.replace.is_some()
+            || !self.replace.is_empty()
             || self.properties.values().any(|v| !v.is_null())
     }
 }

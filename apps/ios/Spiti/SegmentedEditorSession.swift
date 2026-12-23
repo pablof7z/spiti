@@ -1984,14 +1984,17 @@ final class SegmentedEditorSession {
     func markers(for blockID: UUID) -> [LiveCollaboratorMarker] {
         guard !liveMarkers.isEmpty, let source = sourceRange(for: blockID) else { return [] }
         return liveMarkers.compactMap { marker in
-            guard marker.range.lowerBound >= source.location, marker.range.lowerBound <= NSMaxRange(source) else { return nil }
+            let lower = max(source.location, marker.range.lowerBound)
+            let upper = min(NSMaxRange(source), marker.range.upperBound)
+            guard lower < upper || (marker.range.isEmpty && lower == upper) else { return nil }
             return LiveCollaboratorMarker(
                 endpoint: marker.endpoint,
                 name: marker.name,
                 editing: marker.editing,
-                range: (marker.range.lowerBound - source.location)..<(min(NSMaxRange(source), marker.range.upperBound) - source.location),
+                range: (lower - source.location)..<(upper - source.location),
                 showNameUntil: marker.showNameUntil,
-                actorID: marker.actorID
+                actorID: marker.actorID,
+                selectionOnly: marker.selectionOnly || upper < marker.range.upperBound
             )
         }
     }
@@ -1999,9 +2002,23 @@ final class SegmentedEditorSession {
     func highlights(for blockID: UUID) -> [AuthoredRange] {
         guard !liveHighlights.isEmpty, let source = sourceRange(for: blockID) else { return [] }
         return liveHighlights.compactMap { highlight in
+            if highlight.range.isEmpty {
+                // Paragraph separators may disappear with a deleted block. Attach its
+                // author to the closest surviving prose boundary in that case.
+                let offset = highlight.range.lowerBound
+                let closest = zip(persistedDocument.blocks, persistedDocument.blockRanges)
+                    .lazy.compactMap { block, range -> (block: UUID, local: Int, distance: Int)? in
+                        guard case .prose = block else { return nil }
+                        let anchor = min(max(offset, range.location), NSMaxRange(range))
+                        return (block.id, anchor - range.location, abs(anchor - offset))
+                    }
+                    .min { $0.distance < $1.distance }
+                guard let closest, closest.block == blockID else { return nil }
+                return highlight.mapped(to: closest.local..<closest.local)
+            }
             let lower = max(source.location, highlight.range.lowerBound)
             let upper = min(NSMaxRange(source), highlight.range.upperBound)
-            guard lower < upper || (highlight.range.isEmpty && lower == upper) else { return nil }
+            guard lower < upper else { return nil }
             return highlight.mapped(to: (lower - source.location)..<(upper - source.location))
         }
     }

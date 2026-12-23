@@ -365,6 +365,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     func recordLocalBodyEdit(from oldBody: String, to newBody: String, for path: String) {
         guard openPath == path, !highlightsState.ranges.isEmpty,
               let splice = TextSplice.diff(from: oldBody, to: newBody) else { return }
+        highlightsState.finishPlayback()
         highlightsState.apply(splice: splice, author: nil)
         if reviewOverridePath != path, liveHighlights != highlightsState.ranges {
             liveHighlights = highlightsState.ranges
@@ -415,7 +416,16 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                 let next = NoteDocument(change.markdown).body
                 if let delta = TextSplice.diff(from: body, to: next) {
                     let actor = LiveEditActor(change: change)
-                    highlightsState.apply(splice: delta, author: actor?.name ?? change.authorName, actor: actor)
+                    if let actor, !change.editTargets.isEmpty {
+                        if !highlightsState.apply(targets: change.editTargets, from: body, to: next, batch: change.id, actor: actor) {
+                            // Coordinates belong to another base. A broad diff could assign
+                            // unchanged prose to this actor, so only remap existing marks.
+                            highlightsState.finishPlayback()
+                            highlightsState.apply(splice: delta, author: nil)
+                        }
+                    } else {
+                        highlightsState.apply(splice: delta, author: actor?.name ?? change.authorName, actor: actor)
+                    }
                 }
                 body = next
             }
@@ -487,6 +497,13 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                 showNameUntil: showUntil,
                 actorID: peer.externalActorID
             ))
+            for target in peer.editTargets.dropFirst() where target.end >= target.start {
+                nextMarkers.append(LiveCollaboratorMarker(
+                    endpoint: peer.endpoint, name: peer.name, editing: peer.editing,
+                    range: Int(target.start)..<Int(target.end), showNameUntil: showUntil,
+                    actorID: peer.externalActorID, selectionOnly: true
+                ))
+            }
         }
         lastPeerSelection = lastPeerSelection.filter { activeEndpoints.contains($0.key) }
         if liveMarkers != nextMarkers {

@@ -1486,10 +1486,11 @@ async fn run_edit(socket: &Path, group: Option<String>, args: EditArgs) -> Resul
     for key in args.unset_prop {
         patch.properties.insert(key, serde_json::Value::Null);
     }
-    if let Some(mut parts) = args.replace {
-        let new = parts.pop().context("--replace requires OLD and NEW")?;
-        let old = parts.pop().context("--replace requires OLD and NEW")?;
-        patch.replace = Some(ReplaceSpec { old, new });
+    for pair in args.replace.chunks_exact(2) {
+        patch.replace.push(ReplaceSpec {
+            old: pair[0].clone(),
+            new: pair[1].clone(),
+        });
     }
     if let Some(file) = args.content_file {
         let text = read_file_or_stdin(&file)?;

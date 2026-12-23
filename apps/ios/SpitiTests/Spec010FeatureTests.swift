@@ -131,6 +131,29 @@ final class Spec010FeatureTests: XCTestCase {
         XCTAssertEqual(edits.ranges.map(\.actor), [actor, actor])
     }
 
+    func testOrderedAgentEditsKeepSeparateRangesAndPlayInCommandOrder() throws {
+        let change = PeerNoteChange(id: "batch", timestampMs: 0, authorId: nil, authorName: nil,
+            agentSessionId: "session", agentSessionTitle: nil, actorSystem: "test", actorId: "agent",
+            actorHandle: "@actor", isLocalDevice: false, isFolderSync: false, isRestore: false,
+            markdown: "", previousMarkdown: nil, addedLines: 0, removedLines: 0)
+        let actor = try XCTUnwrap(LiveEditActor(change: change))
+        let targets = [EditTarget(start: 11, end: 15, inserted: 5), EditTarget(start: 3, end: 6, inserted: 1)]
+        var highlights = LiveEditHighlights()
+        let old = "🏠 red and blue"
+        let new = "🏠 X and green"
+        XCTAssertTrue(highlights.apply(targets: targets, from: old, to: new, batch: change.id, actor: actor))
+        XCTAssertEqual(highlights.ranges.map(\.range), [3..<4, 9..<14])
+        XCTAssertEqual(highlights.ranges.compactMap { $0.step?.index }, [1, 0])
+        let first = try XCTUnwrap(highlights.ranges.last?.step)
+        XCTAssertLessThan(first.arrives, try XCTUnwrap(highlights.ranges.first?.started))
+        let saved = highlights
+        XCTAssertFalse(highlights.apply(targets: targets, from: old, to: "🏠 X and extra green", batch: "other", actor: actor))
+        XCTAssertEqual(highlights, saved)
+        highlights.finishPlayback()
+        XCTAssertEqual(highlights.ranges.map(\.showsActor), [true, false])
+        XCTAssertEqual(highlights.ranges.compactMap(\.actor), [actor, actor])
+    }
+
     func testLiveEditHighlightsDiffAndCursorProjection() {
         var highlights = LiveEditHighlights()
         let old = "Hello world"
