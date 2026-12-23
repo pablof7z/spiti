@@ -336,6 +336,7 @@ struct WorkspaceRootView: View {
     let activeGroupLocation: WorkspaceLocation
     let switchGroup: (JoinedGroupEntry) async throws -> Void
     let openSettings: () -> Void
+    let closeSettingsForNavigation: (() -> Void)?
     var openAddDevice: (() -> Void)? = nil
     var openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
     var windowSceneID: String? = nil
@@ -361,6 +362,7 @@ struct WorkspaceRootView: View {
         activeGroupLocation: WorkspaceLocation,
         switchGroup: @escaping (JoinedGroupEntry) async throws -> Void,
         openSettings: @escaping () -> Void,
+        closeSettingsForNavigation: (() -> Void)? = nil,
         openAddDevice: (() -> Void)? = nil,
         openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil,
         windowSceneID: String? = nil,
@@ -379,6 +381,7 @@ struct WorkspaceRootView: View {
         self.activeGroupLocation = activeGroupLocation
         self.switchGroup = switchGroup
         self.openSettings = openSettings
+        self.closeSettingsForNavigation = closeSettingsForNavigation
         self.openAddDevice = openAddDevice
         self.openGroupInNewWindow = openGroupInNewWindow
         self.windowSceneID = windowSceneID
@@ -630,6 +633,12 @@ struct WorkspaceRootView: View {
             pendingLauncherAction = { continuation.resume() }
             launcherSession.dismiss()
         }
+    }
+
+    func prepareURICommandNavigation() async {
+        closeSettingsForNavigation?()
+        showingTreeSheet = false
+        await dismissLauncherBeforeCommand()
     }
 
     var body: some View {
@@ -1368,7 +1377,7 @@ struct WorkspaceRootView: View {
             onRunCommand: { command, typedTitle, disposition in
                 let keepsLauncherOpen: Bool = {
                     if case .launcherPreset = command.target { return true }
-                    return store.pluginHost.isParameterizedLauncherCommand(command.target)
+                    return WorkspaceCommandRouter.shared.isParameterizedCommand(command.target, pluginHost: store.pluginHost)
                 }()
                 if usesSidebarNavigation {
                     if keepsLauncherOpen {
@@ -2041,7 +2050,7 @@ struct WorkspaceRootView: View {
     private func openInAppBrowser(url: URL, disposition: OpenDisposition? = nil) {
         let selection: WorkspaceSidebarSelection = .web(url: url.absoluteString)
         #if targetEnvironment(macCatalyst)
-        let effectiveDisposition = disposition ?? .newTab
+        let effectiveDisposition = disposition ?? WorkspaceNavigator.browserDefaultDisposition
         if usesSidebarNavigation {
             WorkspaceNavigator.execute(
                 selection: selection,
@@ -3144,20 +3153,6 @@ struct WorkspaceRootView: View {
         }
     }
 
-    private func formattedParameterizedTitle(
-        hostCmd: SpitiPluginHost.HostPluginLauncherCommand,
-        boundArguments: [String: CommandValue]
-    ) -> String {
-        store.pluginHost.formattedParameterizedTitle(
-            canonicalCommandID: hostCmd.canonicalCommandID,
-            fallbackTitle: hostCmd.command.title,
-            parameterSummary: hostCmd.command.parameterSummary,
-            parameters: hostCmd.command.parameters,
-            boundArguments: boundArguments,
-            includePluginPrefix: true
-        )
-    }
-
     private func routeWorkspaceCommand(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
         await WorkspaceCommandRouter.shared.dispatch(
             target,
@@ -3190,20 +3185,27 @@ struct WorkspaceRootView: View {
     private func resolveLauncherCommand(for target: CommandTarget) -> LauncherCommand? {
         switch target {
         case .parameterizedCommand(let id, let boundArguments):
-            guard let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }) else {
-                return nil
-            }
-            let title = formattedParameterizedTitle(hostCmd: hostCmd, boundArguments: boundArguments)
+            let router = WorkspaceCommandRouter.shared
+            guard let descriptor = router.parameterizedDescriptor(id: id, pluginHost: store.pluginHost) else { return nil }
+            let title = router.formattedParameterizedTitle(
+                pluginHost: store.pluginHost,
+                canonicalCommandID: descriptor.id,
+                fallbackTitle: descriptor.title,
+                parameterSummary: descriptor.parameterSummary,
+                parameters: descriptor.parameters,
+                boundArguments: boundArguments,
+                includePluginPrefix: true
+            )
             return LauncherCommand(
                 descriptor: LauncherCommandDescriptor(
                     target: target,
                     title: title,
-                    subtitle: "Runs on active note",
+                    subtitle: descriptor.subtitle,
                     category: .navigation,
-                    systemImage: hostCmd.command.systemImage,
-                    keywords: ["plugin", title] + boundArguments.values.map(\.displayText),
+                    systemImage: descriptor.systemImage,
+                    keywords: [title] + boundArguments.values.map(\.displayText),
                     footerVerb: "run",
-                    dispositionSupport: hostCmd.command.dispositionSupport?.dispositionSupport ?? .none
+                    dispositionSupport: descriptor.dispositionSupport?.dispositionSupport ?? .none
                 )
             ) { _, disposition in
                 Task { @MainActor in
@@ -3564,12 +3566,12 @@ struct WorkspaceRootView: View {
 
     private func resolveCatalogInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
         switch target {
-        case .parameterizedCommand(let id, let boundArguments):
-            if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }) {
+        case .parameterizedCommand:
+            if let command = resolveLauncherCommand(for: target) {
                 return ResolvedCommandTargetInfo(
-                    title: formattedParameterizedTitle(hostCmd: hostCmd, boundArguments: boundArguments),
-                    subtitle: "Runs on active note",
-                    systemImage: hostCmd.command.systemImage,
+                    title: command.descriptor.title,
+                    subtitle: command.descriptor.subtitle,
+                    systemImage: command.descriptor.systemImage,
                     isStale: false
                 )
             }

@@ -857,14 +857,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         query: String,
         boundArguments: [String: CommandValue]
     ) async -> [PluginCommandCompletion] {
-        let builtIn = BuiltInExecutableCommands.completeArgument(
-            commandID: canonicalCommandID,
-            parameterID: parameterID,
-            query: query
-        )
-        if !builtIn.isEmpty {
-            return builtIn
-        }
         guard let resolved = resolveLauncherProvider(canonicalCommandID: canonicalCommandID) else {
             return []
         }
@@ -891,48 +883,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         )
     }
 
-    /// Single shared formatter for parameterized command labels across Launcher pills, pins, recents, and keymaps.
-    func formattedParameterizedTitle(
-        canonicalCommandID: String,
-        fallbackTitle: String,
-        parameterSummary: String?,
-        parameters: [PluginCommandParameter],
-        boundArguments: [String: CommandValue],
-        includePluginPrefix: Bool
-    ) -> String {
-        guard let summary = parameterSummary, !summary.isEmpty else { return fallbackTitle }
-        var rendered = summary
-        for param in parameters {
-            let token = "{\(param.id)}"
-            if let value = boundArguments[param.id], value.isBoundValue {
-                let label = displayTitle(
-                    for: canonicalCommandID,
-                    parameterID: param.id,
-                    value: value
-                ) ?? value.displayText
-                rendered = rendered.replacingOccurrences(of: token, with: label)
-            }
-        }
-        if includePluginPrefix,
-           let hostCmd = launcherCommands().first(where: { $0.canonicalCommandID == canonicalCommandID }) {
-            let prefix = "\(hostCmd.pluginDisplayName): "
-            return rendered.hasPrefix(prefix) ? rendered : "\(prefix)\(rendered)"
-        }
-        return rendered
-    }
-
     func displayTitle(
         for canonicalCommandID: String,
         parameterID: String,
         value: CommandValue
     ) -> String? {
-        if let builtIn = BuiltInExecutableCommands.displayTitle(
-            commandID: canonicalCommandID,
-            parameterID: parameterID,
-            value: value
-        ) {
-            return builtIn
-        }
         guard let resolved = resolveLauncherProvider(canonicalCommandID: canonicalCommandID) else {
             return nil
         }

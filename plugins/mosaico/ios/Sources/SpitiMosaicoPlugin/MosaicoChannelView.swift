@@ -179,25 +179,15 @@ public struct MosaicoChannelView: View {
 
     @MainActor
     private func pollLoop() async {
-        var backoffMs: UInt64 = 1_500
-        while !Task.isCancelled {
-            do {
-                if let delta = try await source.poll(context: context, sinceCursor: lastCursor) {
-                    lastCursor = delta.cursor
-                    payload = delta.payload
-                    if selectedTarget.isEmpty {
-                        selectedTarget = initialTarget ?? delta.payload.onlineAgents.first?.handle ?? ""
-                    }
-                    backoffMs = 1_500
-                } else {
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                }
-            } catch {
-                if Task.isCancelled { break }
-                try? await Task.sleep(nanoseconds: backoffMs * 1_000_000)
-                backoffMs = min(backoffMs * 2, 15_000)
+        await MosaicoDeltaPoller.pollLoop(currentCursor: { lastCursor }, next: { cursor in
+            try await source.poll(context: context, sinceCursor: cursor)
+        }, onUpdate: { incoming, cursor in
+            lastCursor = cursor
+            payload = incoming
+            if selectedTarget.isEmpty {
+                selectedTarget = initialTarget ?? incoming.onlineAgents.first?.handle ?? ""
             }
-        }
+        })
     }
 
     @MainActor

@@ -148,14 +148,12 @@ extension WorkspacePool {
                 return .failure(message)
             }
             let router = commandRouter
-            var args: [String: CommandValue] = ["uri": .string(resolved.url.absoluteString)]
-            if let disposition = command.disposition?.wireValue {
-                args["disposition"] = .string(disposition)
-            }
-            let target = CommandTarget.command(id: CommandID.openURI, boundArguments: args)
+            let disposition = command.disposition ?? (resolved.destination == .browser ? WorkspaceNavigator.browserDefaultDisposition : nil)
+            let args: [String: CommandValue] = ["uri": .string(resolved.url.absoluteString)]
+            let target = CommandTarget.command(id: CommandID.openURI)
             var runInput = CommandInvocationInput.programmatic(
                 arguments: args,
-                disposition: command.disposition
+                disposition: disposition
             )
             runInput.resolvedURI = resolved
             let clock = ContinuousClock()

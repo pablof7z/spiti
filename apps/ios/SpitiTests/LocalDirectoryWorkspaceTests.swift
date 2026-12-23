@@ -325,6 +325,12 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         XCTAssertEqual(recorder.dispatched.last?.1.disposition, .newWindow)
         XCTAssertEqual(recorder.dispatched.last?.1.resolvedURI?.destination, .browser)
 
+        let webDefault = await pool.handleCommand(.openURI(MacAppOpenURICommand(
+            uri: "https://example.com/default", activate: false
+        )))
+        XCTAssertTrue(webDefault.ok)
+        XCTAssertEqual(recorder.dispatched.last?.1.disposition, .newTab)
+
         // 6. Plugin URI routes to .plugin delivery (and --new-window to detached plugin pane).
         let stubPane = PluginURLPane(
             descriptor: PluginPaneDescriptor(

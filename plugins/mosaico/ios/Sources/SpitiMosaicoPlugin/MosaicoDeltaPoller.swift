@@ -13,24 +13,30 @@ enum MosaicoDeltaPoller {
         idleRetryNanoseconds: UInt64 = 1_000_000_000,
         onUpdate: @MainActor (Payload, String) -> Void
     ) async {
+        await pollLoop(currentCursor: currentCursor, idleRetryNanoseconds: idleRetryNanoseconds, next: { cursor in
+            guard let delta = try await context.pollVirtualDelta(at: logicalPath, sinceCursor: cursor, timeoutMs: timeoutMs),
+                  let updated = delta.payload else { return nil }
+            let payload = try JSONDecoder().decode(Payload.self, from: updated.bytes)
+            return (payload, delta.cursor)
+        }, onUpdate: onUpdate)
+    }
+
+    static func pollLoop<Payload>(
+        currentCursor: @MainActor () -> String?,
+        idleRetryNanoseconds: UInt64 = 1_000_000_000,
+        next: @MainActor (String?) async throws -> (payload: Payload, cursor: String)?,
+        onUpdate: @MainActor (Payload, String) -> Void
+    ) async {
         while !Task.isCancelled {
-            let cursor = currentCursor()
-            if let delta = try? await context.pollVirtualDelta(
-                at: logicalPath,
-                sinceCursor: cursor,
-                timeoutMs: timeoutMs
-            ) {
-                if let updated = delta.payload,
-                   let decoded = try? JSONDecoder().decode(Payload.self, from: updated.bytes) {
-                    onUpdate(decoded, delta.cursor)
-                }
+            if let delta = try? await next(currentCursor()), !Task.isCancelled {
+                onUpdate(delta.payload, delta.cursor)
             } else {
                 try? await Task.sleep(nanoseconds: idleRetryNanoseconds)
             }
         }
     }
 
-    private struct AnswerQuestionRequestBody: Encodable {
+    struct AnswerQuestionRequestBody: Encodable {
         let question_event_id: String
         let answers: [MosaicoQuestionAnswer]
     }

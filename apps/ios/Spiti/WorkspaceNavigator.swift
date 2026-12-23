@@ -776,6 +776,8 @@ enum WorkspaceOwnedURI {
 /// Single execution entry point for opening workspace links across iOS and Mac Catalyst.
 @MainActor
 enum WorkspaceNavigator {
+    static let browserDefaultDisposition: OpenDisposition = .newTab
+
     nonisolated static func resolveURL(
         _ address: String,
         inferring browserAddress: WorkspaceWebAddress? = nil,

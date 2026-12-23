@@ -1040,25 +1040,13 @@ extension KeymapStore {
 
     func savePreset(_ preset: LauncherPreset) {
         guard !preset.title.isEmpty else { return }
-        if let index = presets.firstIndex(where: { $0.id == preset.id }) {
-            presets[index] = preset
-        } else {
-            presets.insert(preset, at: 0)
-        }
-        if case .custom(let binding, _) = overrides[.launcherPreset(id: preset.id)] {
-            overrides[.launcherPreset(id: preset.id)] = .custom(binding: binding, lastKnownTitle: preset.title)
-        }
-        persistAndNotify()
+        Self.upsert(preset, in: &presets)
+        persistSavedCommand(.launcherPreset(id: preset.id), title: preset.title)
     }
 
     /// Atomically removes the preset and any shortcut override bound to it.
     func deletePreset(id: UUID) {
-        let removedPreset = presets.contains(where: { $0.id == id })
-        presets.removeAll(where: { $0.id == id })
-        let removedOverride = overrides.removeValue(forKey: .launcherPreset(id: id)) != nil
-        if removedPreset || removedOverride {
-            persistAndNotify()
-        }
+        deleteSavedCommand(id: id, target: .launcherPreset(id: id), from: \.presets)
     }
 
     // MARK: - Composite Command Pipelines
@@ -1069,26 +1057,45 @@ extension KeymapStore {
 
     func savePipeline(_ pipeline: CommandPipeline) {
         guard !pipeline.title.isEmpty, !pipeline.steps.isEmpty else { return }
-        if let index = pipelines.firstIndex(where: { $0.id == pipeline.id }) {
-            pipelines[index] = CommandPipeline(
-                id: pipeline.id, title: pipeline.title, steps: pipeline.steps,
-                commandID: pipelines[index].commandID
+        Self.upsert(pipeline, in: &pipelines) { existing, update in
+            CommandPipeline(
+                id: existing.id, title: update.title, steps: update.steps, commandID: existing.commandID
             )
-        } else {
-            pipelines.insert(pipeline, at: 0)
         }
-        if case .custom(let binding, _) = overrides[.pipeline(id: pipeline.id)] {
-            overrides[.pipeline(id: pipeline.id)] = .custom(binding: binding, lastKnownTitle: pipeline.title)
-        }
-        persistAndNotify()
+        persistSavedCommand(.pipeline(id: pipeline.id), title: pipeline.title)
     }
 
     /// Atomically removes the composite pipeline and any shortcut override bound to it.
     func deletePipeline(id: UUID) {
-        let removedPipeline = pipelines.contains(where: { $0.id == id })
-        pipelines.removeAll(where: { $0.id == id })
-        let removedOverride = overrides.removeValue(forKey: .pipeline(id: id)) != nil
-        if removedPipeline || removedOverride {
+        deleteSavedCommand(id: id, target: .pipeline(id: id), from: \.pipelines)
+    }
+
+    private static func upsert<Record: Identifiable>(
+        _ record: Record, in records: inout [Record],
+        replacing: (Record, Record) -> Record = { _, replacement in replacement }
+    ) {
+        if let index = records.firstIndex(where: { $0.id == record.id }) {
+            records[index] = replacing(records[index], record)
+        } else {
+            records.insert(record, at: 0)
+        }
+    }
+
+    private func persistSavedCommand(_ target: CommandTarget, title: String) {
+        if case .custom(let binding, _) = overrides[target] {
+            overrides[target] = .custom(binding: binding, lastKnownTitle: title)
+        }
+        persistAndNotify()
+    }
+
+    private func deleteSavedCommand<Record: Identifiable>(
+        id: UUID, target: CommandTarget,
+        from records: ReferenceWritableKeyPath<KeymapStore, [Record]>
+    ) where Record.ID == UUID {
+        let count = self[keyPath: records].count
+        self[keyPath: records].removeAll { $0.id == id }
+        let removedOverride = overrides.removeValue(forKey: target) != nil
+        if self[keyPath: records].count != count || removedOverride {
             persistAndNotify()
         }
     }

@@ -691,7 +691,8 @@ struct LauncherView: View {
         if comp.steps.count > 1 {
             return comp.steps.map(\.title).joined(separator: " | ")
         }
-        return store.pluginHost.formattedParameterizedTitle(
+        return WorkspaceCommandRouter.shared.formattedParameterizedTitle(
+            pluginHost: store.pluginHost,
             canonicalCommandID: comp.canonicalCommandID,
             fallbackTitle: comp.title,
             parameterSummary: comp.parameterSummary,
@@ -969,7 +970,8 @@ struct LauncherView: View {
         let bound = comp.boundArguments
         isLoadingCompletions = true
         Task { @MainActor in
-            let items = await store.pluginHost.completeLauncherArgument(
+            let items = await WorkspaceCommandRouter.shared.completeArgument(
+                pluginHost: store.pluginHost,
                 canonicalCommandID: cmdID,
                 parameterID: paramID,
                 query: q,
@@ -1590,7 +1592,7 @@ struct LauncherView: View {
         }
         guard let item = selectedItem else { return }
         let isParameterized = item.target.map {
-            store.pluginHost.isParameterizedLauncherCommand($0)
+            WorkspaceCommandRouter.shared.isParameterizedCommand($0, pluginHost: store.pluginHost)
         } ?? false
         switch LauncherRanker.tabTransition(
             for: item,

@@ -80,11 +80,12 @@ struct LauncherPipelineHeaderView: View {
                 let label: String = {
                     switch binding {
                     case .literal(let v):
-                        return pluginHost.displayTitle(
+                        return WorkspaceCommandRouter.shared.displayArgument(
+                            pluginHost: pluginHost,
                             for: step.canonicalCommandID,
                             parameterID: param.id,
                             value: v
-                        ) ?? v.displayText
+                        )
                     case .output(let srcIdx, let field):
                         return "$\(srcIdx + 1).\(field)"
                     case .ask:
@@ -129,6 +130,21 @@ struct LauncherPipelineHeaderView: View {
                             .foregroundStyle(Color(uiColor: .separator))
                     )
             }
+        }
+        let optionalSlots = Array(step.allParameters.enumerated()).filter { index, parameter in
+            parameter.isOptional && step.boundArguments[parameter.id] == nil
+                && !(isActiveStep && index == step.activeParameterIndex)
+        }
+        if !optionalSlots.isEmpty {
+            Menu {
+                ForEach(optionalSlots, id: \.element.id) { index, parameter in
+                    Button(parameter.placeholder) { onFocusSlot(stepIndex, index) }
+                }
+            } label: {
+                Label("Arguments", systemImage: "slider.horizontal.3")
+                    .labelStyle(.iconOnly)
+            }
+            .accessibilityIdentifier("launcher-composition-options-\(stepIndex)")
         }
     }
 }
@@ -181,6 +197,7 @@ struct LauncherPipePickerListView: View {
                 .buttonStyle(.plain)
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
+                .accessibilityIdentifier("launcher-pipe-candidate-\(entry.descriptor.id)")
             }
         }
         .listStyle(.plain)

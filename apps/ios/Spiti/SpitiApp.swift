@@ -1564,6 +1564,7 @@ private struct SpitiRoot: View {
                     activeGroupLocation: activeGroupLocation,
                     switchGroup: switchGroup,
                     openSettings: openSettings,
+                    closeSettingsForNavigation: closeSettings,
                     openAddDevice: openAddDevice,
                     openGroupInNewWindow: openGroupInNewWindow,
                     windowSceneID: windowSceneID,

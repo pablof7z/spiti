@@ -32,195 +32,6 @@ public struct MosaicoChannelPanePayload: Codable, Equatable, Hashable, Sendable 
     }
 }
 
-/// Unified channel transport so `MosaicoChannelView` works identically whether opened
-/// from a sidebar mount (`logicalPath`) or directly from a `mosaico://` URI pane without a mount.
-public enum MosaicoChannelSource: Equatable, Hashable, Sendable {
-    case mounted(logicalPath: String)
-    case direct(channel: String, relay: String? = nil)
-
-    public var identityKey: String {
-        switch self {
-        case .mounted(let path): return "mounted:\(path)"
-        case .direct(let channel, let relay): return "direct:\(relay ?? ""):\(channel)"
-        }
-    }
-
-    private func directParameters(channel: String, relay: String?) -> [String: Any] {
-        var parameters: [String: Any] = ["channel": channel]
-        parameters["relay"] = relay
-        return parameters
-    }
-
-    private struct DirectReadEnvelope: Decodable {
-        let cursor: String?
-        let payload: MosaicoChannelPayload
-    }
-
-    private struct DirectPollEnvelope: Decodable {
-        let changed: Bool
-        let cursor: String?
-        let payload: MosaicoChannelPayload?
-    }
-
-    private struct DirectActionPayloadEnvelope: Decodable {
-        let cursor: String?
-        let payload: MosaicoChannelPayload?
-    }
-
-    @MainActor
-    public func read(
-        context: any PluginHostContext
-    ) async throws -> (payload: MosaicoChannelPayload, cursor: String?) {
-        switch self {
-        case .mounted(let logicalPath):
-            let artifact = try await context.readVirtualResource(at: logicalPath)
-            let decoded = try JSONDecoder().decode(MosaicoChannelPayload.self, from: artifact.bytes)
-            return (decoded, artifact.cursor)
-        case .direct(let channel, let relay):
-            let paramsData = try JSONSerialization.data(withJSONObject: directParameters(channel: channel, relay: relay))
-            let paramsJSON = String(data: paramsData, encoding: .utf8) ?? "{}"
-            let bytes = try await context.queryPlugin(
-                pluginID: "mosaico",
-                queryID: "read_channel",
-                paramsJSON: paramsJSON
-            )
-            let envelope = try JSONDecoder().decode(DirectReadEnvelope.self, from: bytes)
-            return (envelope.payload, envelope.cursor)
-        }
-    }
-
-    @MainActor
-    public func poll(
-        context: any PluginHostContext,
-        sinceCursor: String?
-    ) async throws -> (payload: MosaicoChannelPayload, cursor: String)? {
-        switch self {
-        case .mounted(let logicalPath):
-            guard let delta = try await context.pollVirtualDelta(
-                at: logicalPath,
-                sinceCursor: sinceCursor,
-                timeoutMs: 25_000
-            ),
-            let bytes = delta.payload?.bytes,
-            let decoded = try? JSONDecoder().decode(MosaicoChannelPayload.self, from: bytes) else {
-                return nil
-            }
-            return (decoded, delta.cursor)
-        case .direct(let channel, let relay):
-            var body = directParameters(channel: channel, relay: relay)
-            if let sinceCursor {
-                body["since_cursor"] = sinceCursor
-            }
-            let paramsData = try JSONSerialization.data(withJSONObject: body)
-            let paramsJSON = String(data: paramsData, encoding: .utf8) ?? "{}"
-            let bytes = try await context.queryPlugin(
-                pluginID: "mosaico",
-                queryID: "poll_channel",
-                paramsJSON: paramsJSON
-            )
-            let envelope = try JSONDecoder().decode(DirectPollEnvelope.self, from: bytes)
-            guard envelope.changed,
-                  let decoded = envelope.payload,
-                  let cursor = envelope.cursor else {
-                return nil
-            }
-            return (decoded, cursor)
-        }
-    }
-
-    @MainActor
-    public func sendReply(
-        context: any PluginHostContext,
-        target: String,
-        message: String
-    ) async -> (updated: MosaicoChannelPayload?, cursor: String?, error: String?) {
-        do {
-            switch self {
-            case .mounted(let logicalPath):
-                let body = try JSONSerialization.data(
-                    withJSONObject: ["target": target, "message": message]
-                )
-                let json = String(data: body, encoding: .utf8) ?? "{}"
-                let result = try await context.invokeVirtualAction(
-                    at: logicalPath,
-                    actionID: "send_to_session",
-                    payloadJSON: json
-                )
-                let updated = result.updatedPayload.flatMap {
-                    try? JSONDecoder().decode(MosaicoChannelPayload.self, from: $0.bytes)
-                }
-                return (updated, result.updatedPayload?.cursor, result.ok ? nil : (result.message ?? "Send failed"))
-            case .direct(let channel, let relay):
-                var params = directParameters(channel: channel, relay: relay)
-                params["target"] = target
-                params["message"] = message
-                let body = try JSONSerialization.data(withJSONObject: params)
-                let json = String(data: body, encoding: .utf8) ?? "{}"
-                let result = try await context.invokePluginAction(
-                    pluginID: "mosaico",
-                    actionID: "send_channel_message",
-                    paramsJSON: json
-                )
-                let envelope = result.payloadJSON.data(using: .utf8).flatMap {
-                    try? JSONDecoder().decode(DirectActionPayloadEnvelope.self, from: $0)
-                }
-                return (envelope?.payload, envelope?.cursor, result.ok ? nil : (result.message ?? "Send failed"))
-            }
-        } catch {
-            return (nil, nil, error.localizedDescription)
-        }
-    }
-
-    @MainActor
-    public func answerQuestion(
-        context: any PluginHostContext,
-        questionEventID: String,
-        answers: [MosaicoQuestionAnswer]
-    ) async -> (updated: MosaicoChannelPayload?, cursor: String?, error: String?) {
-        let encodedAnswers = answers.map { ans -> [String: Any] in
-            ["question_id": ans.questionId, "values": ans.values]
-        }
-        do {
-            switch self {
-            case .mounted(let logicalPath):
-                let body = try JSONSerialization.data(
-                    withJSONObject: [
-                        "question_event_id": questionEventID,
-                        "answers": encodedAnswers,
-                    ]
-                )
-                let json = String(data: body, encoding: .utf8) ?? "{}"
-                let result = try await context.invokeVirtualAction(
-                    at: logicalPath,
-                    actionID: "answer_question",
-                    payloadJSON: json
-                )
-                let updated = result.updatedPayload.flatMap {
-                    try? JSONDecoder().decode(MosaicoChannelPayload.self, from: $0.bytes)
-                }
-                return (updated, result.updatedPayload?.cursor, result.ok ? nil : (result.message ?? "Could not submit answer"))
-            case .direct(let channel, let relay):
-                var params = directParameters(channel: channel, relay: relay)
-                params["question_event_id"] = questionEventID
-                params["answers"] = encodedAnswers
-                let body = try JSONSerialization.data(withJSONObject: params)
-                let json = String(data: body, encoding: .utf8) ?? "{}"
-                let result = try await context.invokePluginAction(
-                    pluginID: "mosaico",
-                    actionID: "answer_channel_question",
-                    paramsJSON: json
-                )
-                let envelope = result.payloadJSON.data(using: .utf8).flatMap {
-                    try? JSONDecoder().decode(DirectActionPayloadEnvelope.self, from: $0)
-                }
-                return (envelope?.payload, envelope?.cursor, result.ok ? nil : (result.message ?? "Could not submit answer"))
-            }
-        } catch {
-            return (nil, nil, error.localizedDescription)
-        }
-    }
-}
-
 /// Pure parser for `mosaico://<channel>[/<subchannel>][/?agent=<handle>]` (and triple-slash form).
 public enum MosaicoURLParser {
     public static let scheme = "mosaico"
@@ -313,7 +124,7 @@ extension MosaicoUIPlugin: PluginURLHandling, PluginPaneProviding {
             return nil
         }
         guard let payload = MosaicoChannelPanePayload.decode(from: descriptor.payloadJSON),
-              let channel = payload.channelID ?? payload.channel else {
+              payload.channelID != nil || payload.channel != nil else {
             return AnyView(
                 ContentUnavailableView(
                     "Invalid Mosaico Link",
@@ -324,7 +135,7 @@ extension MosaicoUIPlugin: PluginURLHandling, PluginPaneProviding {
         }
         return AnyView(
             MosaicoChannelView(
-                source: .direct(channel: channel, relay: payload.relay),
+                source: .direct(channel: payload.channel, relay: payload.relay, groupID: payload.channelID),
                 context: context,
                 initialTargetHandle: payload.agent,
                 initialTargetKey: payload.agentKey

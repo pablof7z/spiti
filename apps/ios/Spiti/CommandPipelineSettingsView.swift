@@ -169,7 +169,8 @@ struct CommandPipelineEditorSheet: View {
                             }
                         },
                         completeArgument: { cmdID, paramID, query, bound in
-                            await pluginHost.completeLauncherArgument(
+                            await WorkspaceCommandRouter.shared.completeArgument(
+                                pluginHost: pluginHost,
                                 canonicalCommandID: cmdID,
                                 parameterID: paramID,
                                 query: query,

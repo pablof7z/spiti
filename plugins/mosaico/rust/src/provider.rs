@@ -247,55 +247,112 @@ fn displayed_agent_handle(handle: &str) -> Option<String> {
         .then(|| handle.to_string())
 }
 
+#[derive(Clone, Copy)]
+enum MosaicoChannel<'a> {
+    Name(&'a str),
+    GroupID(&'a str),
+}
+
+#[derive(Clone, Copy)]
+enum MosaicoReadTarget<'a> {
+    Channel(MosaicoChannel<'a>),
+    Mounted {
+        context: &'a ProviderContext,
+        path: &'a str,
+    },
+}
+
+impl<'a> MosaicoReadTarget<'a> {
+    fn mounted(context: &'a ProviderContext, path: &'a str) -> Self {
+        match path.strip_prefix("channels/") {
+            Some(channel) => Self::Channel(MosaicoChannel::Name(channel)),
+            None => Self::Mounted { context, path },
+        }
+    }
+
+    fn direct_channel(
+        channel: Option<&'a str>,
+        group_id: Option<&'a str>,
+    ) -> Result<Self, PluginError> {
+        if let Some(id) = group_id.filter(|id| !id.is_empty()) {
+            return Ok(Self::Channel(MosaicoChannel::GroupID(id)));
+        }
+        let name = channel
+            .map(|name| name.trim().trim_start_matches('#').trim_matches('/'))
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| {
+                PluginError::InvalidAction("A channel name or group ID is required.".into())
+            })?;
+        Ok(Self::Channel(MosaicoChannel::Name(name)))
+    }
+
+    fn channel(self) -> Option<MosaicoChannel<'a>> {
+        match self {
+            Self::Channel(channel) => Some(channel),
+            Self::Mounted { .. } => None,
+        }
+    }
+
+    fn session(self) -> Option<&'a str> {
+        match self {
+            Self::Mounted { path, .. } => path.strip_prefix("sessions/"),
+            Self::Channel(_) => None,
+        }
+    }
+}
+
 pub struct MosaicoPathProvider {
     client: Arc<MosaicoNip29Client>,
 }
 
 impl MosaicoPathProvider {
-    fn direct_channel_request(
-        channel: &str,
-        relay: Option<&str>,
-    ) -> Result<(ProviderContext, String), PluginError> {
-        let channel = channel.trim().trim_start_matches('#').trim_matches('/');
-        if channel.is_empty() {
-            return Err(PluginError::InvalidAction("channel cannot be empty".into()));
+    fn direct_channel_options(relay: Option<&str>) -> MosaicoMountOptions {
+        MosaicoMountOptions {
+            relay: relay.map(str::to_string),
+            ..MosaicoMountOptions::default()
         }
-        let ctx = ProviderContext {
-            group_id: "direct".to_string(),
-            mount_id: "direct".to_string(),
-            options_json: serde_json::json!({ "relay": relay }).to_string(),
-        };
-        Ok((ctx, format!("channels/{channel}")))
     }
 
     pub fn read_direct_channel(
         &self,
-        channel: &str,
+        channel: Option<&str>,
+        group_id: Option<&str>,
         relay: Option<&str>,
     ) -> Result<ArtifactPayload, PluginError> {
-        let (ctx, path) = Self::direct_channel_request(channel, relay)?;
-        self.read(&ctx, &path)
+        self.read_target(
+            &Self::direct_channel_options(relay),
+            MosaicoReadTarget::direct_channel(channel, group_id)?,
+        )
     }
 
     pub fn poll_direct_channel(
         &self,
-        channel: &str,
+        channel: Option<&str>,
+        group_id: Option<&str>,
         relay: Option<&str>,
         since_cursor: Option<&str>,
         timeout: Duration,
     ) -> Result<Option<ProviderDelta>, PluginError> {
-        let (ctx, path) = Self::direct_channel_request(channel, relay)?;
-        self.poll_delta(&ctx, &path, since_cursor, timeout)
+        self.poll_target(
+            &Self::direct_channel_options(relay),
+            MosaicoReadTarget::direct_channel(channel, group_id)?,
+            since_cursor,
+            timeout,
+        )
     }
 
     pub fn invoke_direct_channel(
         &self,
-        channel: &str,
+        channel: Option<&str>,
+        group_id: Option<&str>,
         relay: Option<&str>,
         action: ProviderAction,
     ) -> Result<ProviderActionResult, PluginError> {
-        let (ctx, path) = Self::direct_channel_request(channel, relay)?;
-        self.invoke(&ctx, &path, action)
+        self.invoke_target(
+            &Self::direct_channel_options(relay),
+            MosaicoReadTarget::direct_channel(channel, group_id)?,
+            action,
+        )
     }
 
     pub fn new(client: Arc<MosaicoNip29Client>) -> Self {
@@ -1419,56 +1476,8 @@ impl PathProvider for MosaicoPathProvider {
             });
         }
 
-        if let Some(slug) = rel.strip_prefix("channels/") {
-            let channels = self.load_channels(&opts)?;
-            let profiles = self.load_profiles(&opts)?;
-            let channel_display = ensure_hash_prefix(slug);
-            let group_id = self
-                .resolve_group_id(slug, &channels)
-                .ok_or_else(|| PluginError::NotFound(format!("channel {channel_display}")))?;
-            let channel_definition = channels.iter().find(|c| c.group_id == group_id);
-            let about = channel_definition
-                .map(|c| c.about.clone())
-                .unwrap_or_default();
-            let channel_display = channel_definition
-                .map(|c| c.display_path.clone())
-                .unwrap_or(channel_display);
-            let (messages, raw_cursor) =
-                self.fetch_channel_message_dtos(&opts, &group_id, CHAT_BACKFILL_LIMIT, &profiles)?;
-            let sessions = self
-                .load_sessions(&opts, &profiles, &channels)
-                .unwrap_or_default();
-            let online_agents: Vec<MosaicoSessionSummaryDto> = sessions
-                .into_iter()
-                .filter(|s| {
-                    s.dto.running
-                        && s.dto
-                            .channels
-                            .iter()
-                            .any(|ch| ch.eq_ignore_ascii_case(&channel_display))
-                })
-                .map(|s| s.dto)
-                .collect();
-            let cursor_token = raw_cursor.format_token();
-            let dto = MosaicoChannelPayloadDto {
-                channel: channel_display,
-                about,
-                online_agents,
-                messages,
-            };
-            let bytes = serde_json::to_vec(&dto)
-                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-            return Ok(ArtifactPayload {
-                resource_kind: "mosaico.channel".to_string(),
-                content_type: "application/json".to_string(),
-                bytes,
-                cursor: Some(cursor_token),
-                capabilities: NodeCapabilities {
-                    readable: true,
-                    streamable: true,
-                    writable: true,
-                },
-            });
+        if let Some(channel) = rel.strip_prefix("channels/") {
+            return self.read_channel(&opts, MosaicoChannel::Name(channel));
         }
 
         if let Some(raw_handle) = rel.strip_prefix("sessions/") {
@@ -1570,13 +1579,104 @@ impl PathProvider for MosaicoPathProvider {
         since_cursor: Option<&str>,
         timeout: Duration,
     ) -> Result<Option<ProviderDelta>, PluginError> {
-        let rel = validate_rel_path(rel_path)?;
-        let opts = Self::parse_options(ctx);
+        let target = MosaicoReadTarget::mounted(ctx, validate_rel_path(rel_path)?);
+        self.poll_target(&Self::parse_options(ctx), target, since_cursor, timeout)
+    }
 
+    fn invoke(
+        &self,
+        ctx: &ProviderContext,
+        rel_path: &str,
+        action: ProviderAction,
+    ) -> Result<ProviderActionResult, PluginError> {
+        let target = MosaicoReadTarget::mounted(ctx, validate_rel_path(rel_path)?);
+        self.invoke_target(&Self::parse_options(ctx), target, action)
+    }
+}
+
+impl MosaicoPathProvider {
+    fn read_target(
+        &self,
+        opts: &MosaicoMountOptions,
+        target: MosaicoReadTarget<'_>,
+    ) -> Result<ArtifactPayload, PluginError> {
+        match target {
+            MosaicoReadTarget::Channel(slug) => self.read_channel(opts, slug),
+            MosaicoReadTarget::Mounted { context, path } => self.read(context, path),
+        }
+    }
+
+    fn channel_group_id(
+        &self,
+        target: MosaicoChannel<'_>,
+        channels: &[ResolvedChannel],
+    ) -> Result<String, PluginError> {
+        match target {
+            MosaicoChannel::GroupID(id) => Ok(id.to_string()),
+            MosaicoChannel::Name(name) => self.resolve_group_id(name, channels).ok_or_else(|| {
+                PluginError::NotFound(format!("channel {}", ensure_hash_prefix(name)))
+            }),
+        }
+    }
+
+    fn read_channel(
+        &self,
+        opts: &MosaicoMountOptions,
+        target: MosaicoChannel<'_>,
+    ) -> Result<ArtifactPayload, PluginError> {
+        let channels = self.load_channels(opts)?;
+        let profiles = self.load_profiles(opts)?;
+        let group_id = self.channel_group_id(target, &channels)?;
+        let channel_definition = channels.iter().find(|c| c.group_id == group_id);
+        let about = channel_definition
+            .map(|c| c.about.clone())
+            .unwrap_or_default();
+        let channel_display = channel_definition
+            .map(|c| c.display_path.clone())
+            .unwrap_or_else(|| "Mosaico Channel".to_string());
+        let (messages, raw_cursor) =
+            self.fetch_channel_message_dtos(&opts, &group_id, CHAT_BACKFILL_LIMIT, &profiles)?;
+        let sessions = self
+            .load_sessions(&opts, &profiles, &channels)
+            .unwrap_or_default();
+        let online_agents: Vec<MosaicoSessionSummaryDto> = sessions
+            .into_iter()
+            .filter(|session| session.dto.running && session.group_ids.contains(&group_id))
+            .map(|session| session.dto)
+            .collect();
+        let cursor_token = raw_cursor.format_token();
+        let dto = MosaicoChannelPayloadDto {
+            channel: channel_display,
+            about,
+            online_agents,
+            messages,
+        };
+        let bytes =
+            serde_json::to_vec(&dto).map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+        Ok(ArtifactPayload {
+            resource_kind: "mosaico.channel".to_string(),
+            content_type: "application/json".to_string(),
+            bytes,
+            cursor: Some(cursor_token),
+            capabilities: NodeCapabilities {
+                readable: true,
+                streamable: true,
+                writable: true,
+            },
+        })
+    }
+
+    fn poll_target(
+        &self,
+        opts: &MosaicoMountOptions,
+        destination: MosaicoReadTarget<'_>,
+        since_cursor: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Option<ProviderDelta>, PluginError> {
         // Check immediately for updates that arrived between `read()` and `poll_delta()`
         // (avoids losing edge-triggered `Notify` wakeups).
         if since_cursor.is_some() {
-            let current = self.read(ctx, rel)?;
+            let current = self.read_target(opts, destination)?;
             if current.cursor.as_deref() != since_cursor {
                 let cursor = current
                     .cursor
@@ -1591,13 +1691,9 @@ impl PathProvider for MosaicoPathProvider {
         }
 
         let channels = self.load_channels(&opts)?;
-        let (group_ids, include_statuses) = if let Some(slug) = rel.strip_prefix("channels/") {
-            let channel_display = ensure_hash_prefix(slug);
-            let gid = self
-                .resolve_group_id(slug, &channels)
-                .ok_or_else(|| PluginError::NotFound(format!("channel {channel_display}")))?;
-            (vec![gid], false)
-        } else if let Some(raw_handle) = rel.strip_prefix("sessions/") {
+        let (group_ids, include_statuses) = if let Some(channel) = destination.channel() {
+            (vec![self.channel_group_id(channel, &channels)?], false)
+        } else if let Some(raw_handle) = destination.session() {
             let handle = raw_handle.trim_start_matches('@');
             let mut session_opts = opts.clone();
             session_opts.include_stopped_sessions = true;
@@ -1619,7 +1715,7 @@ impl PathProvider for MosaicoPathProvider {
             timeout,
         )?;
 
-        let refreshed = self.read(ctx, rel)?;
+        let refreshed = self.read_target(opts, destination)?;
         if refreshed.cursor.as_deref() == since_cursor {
             return Ok(None);
         }
@@ -1634,14 +1730,12 @@ impl PathProvider for MosaicoPathProvider {
         }))
     }
 
-    fn invoke(
+    fn invoke_target(
         &self,
-        ctx: &ProviderContext,
-        rel_path: &str,
+        opts: &MosaicoMountOptions,
+        destination: MosaicoReadTarget<'_>,
         action: ProviderAction,
     ) -> Result<ProviderActionResult, PluginError> {
-        let rel = validate_rel_path(rel_path)?;
-        let opts = Self::parse_options(ctx);
         let payload: Value = serde_json::from_str(&action.payload_json)
             .map_err(|e| PluginError::InvalidAction(format!("invalid payload_json: {e}")))?;
 
@@ -1686,10 +1780,8 @@ impl PathProvider for MosaicoPathProvider {
                         ))
                     })?;
 
-                let group_id = if let Some(slug) = rel.strip_prefix("channels/") {
-                    self.resolve_group_id(slug, &channels).ok_or_else(|| {
-                        PluginError::NotFound(format!("channel {}", ensure_hash_prefix(slug)))
-                    })?
+                let group_id = if let Some(channel) = destination.channel() {
+                    self.channel_group_id(channel, &channels)?
                 } else if let Some(gid) = target_session.and_then(|s| s.group_ids.first().cloned())
                 {
                     gid
@@ -1706,7 +1798,7 @@ impl PathProvider for MosaicoPathProvider {
                     target_pk,
                     message,
                 )?;
-                let updated = self.read(ctx, rel).ok();
+                let updated = self.read_target(opts, destination).ok();
                 Ok(ProviderActionResult {
                     ok: true,
                     message: Some(format!("Sent to @{target} ({event_id})")),
@@ -1805,25 +1897,22 @@ impl PathProvider for MosaicoPathProvider {
                 let channels = self.load_channels(&session_opts)?;
                 let profiles = self.load_profiles(&session_opts)?;
 
-                let candidate_group_ids: Vec<String> =
-                    if let Some(slug) = rel.strip_prefix("channels/") {
-                        let gid = self.resolve_group_id(slug, &channels).ok_or_else(|| {
-                            PluginError::NotFound(format!("channel {}", ensure_hash_prefix(slug)))
-                        })?;
-                        vec![gid]
-                    } else if let Some(raw_handle) = rel.strip_prefix("sessions/") {
-                        let handle = raw_handle.trim_start_matches('@');
-                        let sessions = self.load_sessions(&session_opts, &profiles, &channels)?;
-                        let found = sessions
-                            .into_iter()
-                            .find(|s| s.dto.handle.eq_ignore_ascii_case(handle))
-                            .ok_or_else(|| PluginError::NotFound(format!("session @{handle}")))?;
-                        found.group_ids
-                    } else {
-                        return Err(PluginError::InvalidAction(
-                            "answer_question requires a channel or session path".to_string(),
-                        ));
-                    };
+                let candidate_group_ids: Vec<String> = if let Some(channel) = destination.channel()
+                {
+                    vec![self.channel_group_id(channel, &channels)?]
+                } else if let Some(raw_handle) = destination.session() {
+                    let handle = raw_handle.trim_start_matches('@');
+                    let sessions = self.load_sessions(&session_opts, &profiles, &channels)?;
+                    let found = sessions
+                        .into_iter()
+                        .find(|s| s.dto.handle.eq_ignore_ascii_case(handle))
+                        .ok_or_else(|| PluginError::NotFound(format!("session @{handle}")))?;
+                    found.group_ids
+                } else {
+                    return Err(PluginError::InvalidAction(
+                        "answer_question requires a channel or session path".to_string(),
+                    ));
+                };
 
                 let mut matched: Option<(String, Arc<Event>)> = None;
                 for gid in &candidate_group_ids {
@@ -1889,7 +1978,7 @@ impl PathProvider for MosaicoPathProvider {
                     &target_group_id,
                     draft,
                 )?;
-                let updated = self.read(ctx, rel).ok();
+                let updated = self.read_target(opts, destination).ok();
                 Ok(ProviderActionResult {
                     ok: true,
                     message: Some(format!("Answered question ({event_id})")),

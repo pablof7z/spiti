@@ -371,8 +371,8 @@ extension WorkspaceRootView {
                     ))
                     return .executed(nil)
                 }
-                if effectiveInput.mode == .interactive {
-                    launcherSession.dismiss()
+                if effectiveInput.mode == .interactive || effectiveInput.resolvedURI != nil {
+                    await prepareURICommandNavigation()
                 }
                 return await executeOpenURICommand(input: effectiveInput)
             }

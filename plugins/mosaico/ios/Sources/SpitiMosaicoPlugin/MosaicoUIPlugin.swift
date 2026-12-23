@@ -558,7 +558,7 @@ public final class MosaicoUIPlugin:
             let msg = result.payloadJSON.isEmpty ? "The action could not be dispatched." : result.payloadJSON
             throw MosaicoCommandError(errorDescription: msg)
         }
-        return try? CommandValue.decodeJSONString(result.payloadJSON)
+        return try CommandValue.decodeJSONString(result.payloadJSON)
     }
 
     private func presentActionError(

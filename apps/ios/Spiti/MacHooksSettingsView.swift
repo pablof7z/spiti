@@ -739,7 +739,8 @@ struct MacHookRuleEditorView: View {
         var nextCompletions: [String: [PluginCommandCompletion]] = [:]
         let allParams = commandParameters + dyn
         for param in allParams where param.kind == .entity {
-            nextCompletions[param.id] = await host.completeLauncherArgument(
+            nextCompletions[param.id] = await WorkspaceCommandRouter.shared.completeArgument(
+                pluginHost: host,
                 canonicalCommandID: commandID,
                 parameterID: param.id,
                 query: "",

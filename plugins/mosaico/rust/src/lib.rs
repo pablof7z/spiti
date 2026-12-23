@@ -259,16 +259,19 @@ impl SpitiRustPlugin for MosaicoPlugin {
             "read_channel" => {
                 #[derive(serde::Deserialize)]
                 struct ReadChannelParams {
-                    channel: String,
+                    channel: Option<String>,
+                    channel_id: Option<String>,
                     #[serde(default)]
                     relay: Option<String>,
                 }
                 let params: ReadChannelParams = serde_json::from_str(params_json).map_err(|e| {
                     PluginError::InvalidAction(format!("invalid read_channel params JSON: {e}"))
                 })?;
-                let artifact = self
-                    .provider
-                    .read_direct_channel(&params.channel, params.relay.as_deref())?;
+                let artifact = self.provider.read_direct_channel(
+                    params.channel.as_deref(),
+                    params.channel_id.as_deref(),
+                    params.relay.as_deref(),
+                )?;
                 let payload_val: serde_json::Value = serde_json::from_slice(&artifact.bytes)
                     .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
                 serde_json::to_vec(&serde_json::json!({
@@ -280,7 +283,8 @@ impl SpitiRustPlugin for MosaicoPlugin {
             "poll_channel" => {
                 #[derive(serde::Deserialize)]
                 struct PollChannelParams {
-                    channel: String,
+                    channel: Option<String>,
+                    channel_id: Option<String>,
                     #[serde(default)]
                     since_cursor: Option<String>,
                     #[serde(default)]
@@ -290,7 +294,8 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     PluginError::InvalidAction(format!("invalid poll_channel params JSON: {e}"))
                 })?;
                 let delta = self.provider.poll_direct_channel(
-                    &params.channel,
+                    params.channel.as_deref(),
+                    params.channel_id.as_deref(),
                     params.relay.as_deref(),
                     params.since_cursor.as_deref(),
                     std::time::Duration::from_secs(25),
@@ -334,10 +339,8 @@ impl SpitiRustPlugin for MosaicoPlugin {
         let parsed: serde_json::Value = serde_json::from_str(params_json).map_err(|e| {
             PluginError::InvalidAction(format!("invalid {action_id} params JSON: {e}"))
         })?;
-        let channel = parsed
-            .get("channel")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| PluginError::InvalidAction("missing required `channel`".into()))?;
+        let channel = parsed.get("channel").and_then(serde_json::Value::as_str);
+        let channel_id = parsed.get("channel_id").and_then(serde_json::Value::as_str);
         let relay = parsed
             .get("relay")
             .and_then(serde_json::Value::as_str)
@@ -345,6 +348,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
             .filter(|s| !s.is_empty());
         let res = self.provider.invoke_direct_channel(
             channel,
+            channel_id,
             relay,
             spiti_plugin_api::ProviderAction {
                 action_id: provider_action_id.to_string(),
