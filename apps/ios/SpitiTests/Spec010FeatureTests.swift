@@ -154,6 +154,27 @@ final class Spec010FeatureTests: XCTestCase {
         XCTAssertEqual(highlights.ranges.compactMap(\.actor), [actor, actor])
     }
 
+    @MainActor
+    func testLaterDeletionStaysReadableDuringPlaybackAndLocalInputShowsCommittedText() {
+        let now = ContinuousClock.now
+        let editor = MarkdownInputTextView()
+        editor.frame = CGRect(x: 0, y: 0, width: 350, height: 280)
+        editor.text = "Green.\nDone."
+        let overlay = CollaboratorMarkerOverlay(textView: editor)
+        overlay.frame = editor.bounds
+        editor.addSubview(overlay)
+        let step = EditPlaybackStep(batch: "test", index: 1, arrives: now + .seconds(2),
+                                    departs: nil, previousText: "A paragraph awaiting deletion.\n")
+        let mark = AuthoredRange(author: "@editor", range: 7..<7, started: now + .seconds(3), step: step)
+        overlay.update(markers: [], highlights: [mark])
+        let preview = editor.subviews.compactMap { $0 as? UITextView }.first
+        XCTAssertEqual(preview?.text, "Green.\nA paragraph awaiting deletion.\nDone.")
+        XCTAssertEqual(editor.text, "Green.\nDone.")
+        overlay.localInputBegan()
+        XCTAssertNil(preview?.superview)
+        XCTAssertEqual(editor.text, "Green.\nDone.")
+    }
+
     func testLiveEditHighlightsDiffAndCursorProjection() {
         var highlights = LiveEditHighlights()
         let old = "Hello world"

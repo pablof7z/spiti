@@ -310,7 +310,8 @@ final class CollaboratorMarkerOverlay: UIView {
     private static let animatingOverlays = NSHashTable<CollaboratorMarkerOverlay>.weakObjects()
 
     func localInputBegan() {
-        for overlay in Self.animatingOverlays.allObjects where overlay.editorViewport === editorViewport {
+        let viewport = editorViewport
+        for overlay in Self.animatingOverlays.allObjects where overlay === self || (viewport != nil && viewport === overlay.editorViewport) {
             overlay.interruptedBatches.formUnion(overlay.highlights.compactMap { $0.step?.batch })
             overlay.refreshPlayback()
         }
