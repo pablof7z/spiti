@@ -644,6 +644,13 @@ struct WorkspaceRootView: View {
         return sidebarSelection ?? (store.defaultSelection)
     }
 
+    private var defaultScopedNewNoteDirectory: String {
+        let layout = store.layout(id: layoutController.activeLayoutID)
+        let uniqueRoots = WorkspaceSidebarTree.deduplicatedRootScopes(from: layout.rootPaths)
+        guard uniqueRoots.count == 1 else { return "" }
+        return CanonicalLogicalPath(uniqueRoots[0]).relativeDirectoryPath
+    }
+
     private var activeNewNoteDirectory: String {
         if !usesSidebarNavigation, let last = compactNavPath.last {
             switch last {
@@ -652,7 +659,7 @@ struct WorkspaceRootView: View {
             case .newDraft(let draft):
                 return draft.directory
             case .search, .web:
-                return ""
+                return defaultScopedNewNoteDirectory
             }
         }
         switch sidebarSelection ?? (store.defaultSelection) {
@@ -661,7 +668,7 @@ struct WorkspaceRootView: View {
         case .newDraft(let draft):
             return draft.directory
         case .empty, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
-            return ""
+            return defaultScopedNewNoteDirectory
         }
     }
 
@@ -947,19 +954,10 @@ struct WorkspaceRootView: View {
                 initialRootNode?.title
                     ?? WorkspacePath.displayName(forDirectory: CanonicalLogicalPath(rootPath).relativeDirectoryPath)
             }
-            let initialIcon: String? = {
-                guard let raw = initialRootNode?.icon?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !raw.isEmpty,
-                      WorkspacePath.attachmentKind(for: raw) != .image else {
-                    return nil
-                }
-                return raw
-            }()
             let initialRoots: [String] = presentation.initialRootPath.map { [$0] } ?? []
             LayoutEditorSheet(
                 existingLayout: presentation.existingLayout,
                 initialName: initialName,
-                initialIcon: initialIcon,
                 initialRootPaths: initialRoots,
                 nextOrder: store.nextCustomLayoutOrder,
                 sidebarTree: store.sidebarTree,
@@ -2896,9 +2894,10 @@ struct WorkspaceRootView: View {
                 WorkspaceSidebarTree.node(forLogicalPath: rootPath, in: store.sidebarTree)?.title
                     ?? WorkspacePath.displayName(forDirectory: CanonicalLogicalPath(rootPath).relativeDirectoryPath)
             }
+            let label = SidebarSwitcherLayoutPresentation.displayLabel(for: layout, sidebarTree: store.sidebarTree)
             addDispatched(
                 cmdID,
-                title: "Layout: Switch to \(layout.name)",
+                title: "Layout: Switch to \(label)",
                 subtitle: rootTitles.isEmpty ? "Full workspace" : rootTitles.joined(separator: ", "),
                 category: .navigation,
                 systemImage: "square.grid.2x2",

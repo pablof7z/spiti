@@ -476,9 +476,7 @@ struct WorkspaceSplitView: View {
             },
             selection: $selection,
             expandedNodeIDs: sidebarExpandedBinding,
-            isMultiRoot: projection.isMultiRoot,
-            scopedRootDirectory: projection.scopedRootDirectory,
-            scopedRootNodeID: projection.scopedRootNodeID,
+            projectionKind: projection.kind,
             emptyRootsLayoutName: projection.isMissingAllConfiguredRoots ? activeLayout.name : nil,
             onAddRootsForEmptyLayout: projection.isMissingAllConfiguredRoots ? { onEditLayout?(activeLayout) } : nil,
             onSwitchToDefaultLayout: projection.isMissingAllConfiguredRoots ? { onSelectLayout?(.default) } : nil,
@@ -487,6 +485,7 @@ struct WorkspaceSplitView: View {
             onOpenFolderInNewLayout: onOpenFolderInNewLayout,
             hoistRootPath: projection.hoistRootPath,
             onSelectHoistRoot: { targetRootPath in
+                guard !projection.isCustomScoped else { return }
                 hoistState.applyNavigation(
                     selection: selection,
                     origin: .breadcrumbOverride(targetRootPath),
@@ -496,21 +495,25 @@ struct WorkspaceSplitView: View {
             },
             onSelect: { target in
                 pendingSidebarNavigationTarget = selection == target ? nil : target
-                hoistState.applyNavigation(
-                    selection: target,
-                    origin: .sidebar,
-                    tree: tree
-                )
+                if !projection.isCustomScoped {
+                    hoistState.applyNavigation(
+                        selection: target,
+                        origin: .sidebar,
+                        tree: tree
+                    )
+                }
                 onSelectHistoryTarget(target)
             },
             onOpenPinned: { entry in
                 let target: WorkspaceSidebarSelection = .note(path: entry.path)
                 pendingSidebarNavigationTarget = selection == target ? nil : target
-                hoistState.applyNavigation(
-                    selection: target,
-                    origin: .sidebar,
-                    tree: tree
-                )
+                if !projection.isCustomScoped {
+                    hoistState.applyNavigation(
+                        selection: target,
+                        origin: .sidebar,
+                        tree: tree
+                    )
+                }
                 onOpenEntry(entry.path)
             },
             onSetPinned: { path, isPinned in
@@ -625,6 +628,8 @@ struct WorkspaceSplitView: View {
                         layouts: store.layouts,
                         activeLayoutID: resolvedActiveLayoutID,
                         sidebarTree: tree,
+                        folderIconImage: { store.folderIconImage(forDirectory: $0) },
+                        noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
                         onSelectLayout: onSelectLayout
                     )
                 }

@@ -133,9 +133,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     selection: drawerSelection,
                     expandedNodeIDs: $expandedNodeIDs,
                     scrollToSelectionToken: scrollToSelectionToken,
-                    isMultiRoot: projection.isMultiRoot,
-                    scopedRootDirectory: projection.scopedRootDirectory,
-                    scopedRootNodeID: projection.scopedRootNodeID,
+                    projectionKind: projection.kind,
                     emptyRootsLayoutName: projection.isMissingAllConfiguredRoots ? activeLayout.name : nil,
                     onAddRootsForEmptyLayout: onEditLayout.map { handler in
                         { handler(activeLayout) }
@@ -143,7 +141,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     onSwitchToDefaultLayout: onSwitchToDefaultLayout,
                     hoistRootPath: projection.hoistRootPath,
                     onSelectHoistRoot: { targetRootPath in
-                        guard !projection.isMultiRoot else { return }
+                        guard !projection.isCustomScoped else { return }
                         hoistState.applyNavigation(
                             selection: currentSelection,
                             origin: .breadcrumbOverride(targetRootPath),
@@ -158,7 +156,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         }
                     },
                     onSelect: { target in
-                        if !projection.isMultiRoot {
+                        if !projection.isCustomScoped {
                             hoistState.applyNavigation(
                                 selection: target,
                                 origin: .sidebar,
@@ -169,7 +167,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     },
                     onOpenPinned: { entry in
                         let target: WorkspaceSidebarSelection = .note(path: entry.path)
-                        if !projection.isMultiRoot {
+                        if !projection.isCustomScoped {
                             hoistState.applyNavigation(
                                 selection: target,
                                 origin: .sidebar,

@@ -901,16 +901,16 @@ impl CheckpointStore {
         Ok(self
             .db
             .prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM room_checkpoint WHERE room = ? AND applied_version != ?)",
+                "SELECT EXISTS(SELECT 1 FROM room_checkpoint WHERE room = ? AND (applied_version != ? OR confirmed_coverage IS NOT NULL))",
             )?
             .query_row(params![room, VersionVector::default().encode()], |row| row.get(0))?)
     }
 
-    /// Returns all `note/*` rooms that have a non-empty applied version in a single SQL query.
+    /// Returns all `note/*` rooms that have a non-empty applied version or confirmed sync coverage in a single SQL query.
     pub(crate) fn present_note_rooms(&self) -> Result<std::collections::HashSet<String>> {
         let empty = VersionVector::default().encode();
         let mut stmt = self.db.prepare_cached(
-            "SELECT room FROM room_checkpoint WHERE room LIKE 'note/%' AND applied_version != ?",
+            "SELECT room FROM room_checkpoint WHERE room LIKE 'note/%' AND (applied_version != ? OR confirmed_coverage IS NOT NULL)",
         )?;
         let rows = stmt.query_map(params![empty], |row| row.get::<_, String>(0))?;
         let mut out = std::collections::HashSet::new();
@@ -937,7 +937,7 @@ impl CheckpointStore {
                 .db
                 .prepare_cached(
                     "SELECT COUNT(sc.room),
-                            COALESCE(SUM(CASE WHEN rc.applied_version IS NOT NULL AND rc.applied_version != ?1 THEN 1 ELSE 0 END), 0)
+                            COALESCE(SUM(CASE WHEN rc.applied_version IS NOT NULL AND (rc.applied_version != ?1 OR rc.confirmed_coverage IS NOT NULL) THEN 1 ELSE 0 END), 0)
                      FROM search_catalog sc
                      LEFT JOIN room_checkpoint rc ON rc.room = sc.room",
                 )?
@@ -946,7 +946,7 @@ impl CheckpointStore {
         }
         let mut stmt = self.db.prepare_cached(
             "SELECT sc.path,
-                    (rc.applied_version IS NOT NULL AND rc.applied_version != ?1) AS has_doc
+                    (rc.applied_version IS NOT NULL AND (rc.applied_version != ?1 OR rc.confirmed_coverage IS NOT NULL)) AS has_doc
              FROM search_catalog sc
              LEFT JOIN room_checkpoint rc ON rc.room = sc.room",
         )?;

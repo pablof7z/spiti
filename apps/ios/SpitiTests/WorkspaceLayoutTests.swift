@@ -191,12 +191,16 @@ final class WorkspaceLayoutTests: XCTestCase {
 
         let singleRootProjection = WorkspaceSidebarTree.project(
             tree: [projectsNode],
-            rootPaths: ["/projects"],
+            rootPaths: ["/projects", "/projects/"],
             hoistState: WorkspaceSidebarHoistState(hoistRootPath: "projects/README.md")
         )
-        XCTAssertTrue(singleRootProjection.isMultiRoot)
+        XCTAssertTrue(singleRootProjection.isCustomScoped)
         XCTAssertFalse(singleRootProjection.isMissingAllConfiguredRoots)
         XCTAssertNil(singleRootProjection.hoistRootPath)
+        XCTAssertEqual(
+            singleRootProjection.kind,
+            .singleRoot(directory: "projects", rootNodeID: projectsNode.id, rootNotePath: projectsNode.notePath)
+        )
         XCTAssertEqual(
             singleRootProjection.nodes.map(\.id),
             [mosaicoNode.id, favaNode.id, spitiNode.id],
@@ -210,17 +214,24 @@ final class WorkspaceLayoutTests: XCTestCase {
             rootPaths: ["/projects/fava"],
             hoistState: WorkspaceSidebarHoistState()
         )
-        XCTAssertTrue(emptySingleRootProjection.isMultiRoot)
+        XCTAssertTrue(emptySingleRootProjection.isCustomScoped)
         XCTAssertFalse(emptySingleRootProjection.isMissingAllConfiguredRoots)
-        XCTAssertEqual(emptySingleRootProjection.nodes.map(\.id), [favaNode.id])
-        XCTAssertNil(emptySingleRootProjection.scopedRootDirectory)
+        XCTAssertEqual(
+            emptySingleRootProjection.kind,
+            .singleRoot(directory: "projects/fava", rootNodeID: favaNode.id, rootNotePath: favaNode.notePath)
+        )
+        XCTAssertTrue(
+            emptySingleRootProjection.nodes.isEmpty,
+            "Empty single-root folder must not render a redundant root row underneath the layout header"
+        )
 
         let projection = WorkspaceSidebarTree.project(
             tree: [projectsNode],
             rootPaths: ["/projects/mosaico", "/projects/fava"],
             hoistState: WorkspaceSidebarHoistState(hoistRootPath: "projects/spiti/README.md")
         )
-        XCTAssertTrue(projection.isMultiRoot)
+        XCTAssertEqual(projection.kind, .multiRoot)
+        XCTAssertTrue(projection.isCustomScoped)
         XCTAssertFalse(projection.isMissingAllConfiguredRoots)
         XCTAssertNil(projection.hoistRootPath)
         XCTAssertNil(projection.scopedRootDirectory)
@@ -231,7 +242,8 @@ final class WorkspaceLayoutTests: XCTestCase {
             rootPaths: ["/projects/deleted"],
             hoistState: WorkspaceSidebarHoistState()
         )
-        XCTAssertTrue(missingProjection.isMultiRoot)
+        XCTAssertEqual(missingProjection.kind, .missingRoots)
+        XCTAssertTrue(missingProjection.isCustomScoped)
         XCTAssertTrue(missingProjection.isMissingAllConfiguredRoots)
         XCTAssertTrue(missingProjection.nodes.isEmpty)
 

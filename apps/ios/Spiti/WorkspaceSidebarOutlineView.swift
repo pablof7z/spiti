@@ -27,9 +27,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     @Binding var expandedNodeIDs: Set<String>
     var scrollToSelectionToken: Int = 0
     var selectedFilterPaths: Set<String> = []
-    var isMultiRoot: Bool = false
-    var scopedRootDirectory: String? = nil
-    var scopedRootNodeID: String? = nil
+    var projectionKind: WorkspaceSidebarTree.SidebarProjectionKind = .vaultRoot(hoistRootPath: nil)
     var emptyRootsLayoutName: String? = nil
     var onAddRootsForEmptyLayout: (() -> Void)? = nil
     var onSwitchToDefaultLayout: (() -> Void)? = nil
@@ -106,9 +104,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             expandedNodeIDs: expandedNodeIDs,
             scrollToSelectionToken: scrollToSelectionToken,
             selectedFilterPaths: selectedFilterPaths,
-            isMultiRoot: isMultiRoot,
-            scopedRootDirectory: scopedRootDirectory,
-            scopedRootNodeID: scopedRootNodeID,
+            projectionKind: projectionKind,
             emptyRootsLayoutName: emptyRootsLayoutName,
             hoistRootPath: hoistRootPath,
             extraContentInsets: extraContentInsets
@@ -164,9 +160,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             expandedNodeIDs: expandedNodeIDs,
             scrollToSelectionToken: scrollToSelectionToken,
             selectedFilterPaths: selectedFilterPaths,
-            isMultiRoot: isMultiRoot,
-            scopedRootDirectory: scopedRootDirectory,
-            scopedRootNodeID: scopedRootNodeID,
+            projectionKind: projectionKind,
             emptyRootsLayoutName: emptyRootsLayoutName,
             hoistRootPath: hoistRootPath,
             extraContentInsets: extraContentInsets
@@ -220,7 +214,7 @@ enum WorkspaceSidebarDropLogic {
         payload: WorkspaceSidebarDropPayload,
         target: WorkspaceSidebarDropTargetKind,
         pinnedPathsLower: Set<String>,
-        notesRootDirectory: String = "",
+        notesRootDirectory: String? = "",
         notesRootNodeID: String? = nil
     ) -> WorkspaceSidebarDropDecision? {
         switch payload {
@@ -243,7 +237,8 @@ enum WorkspaceSidebarDropLogic {
                 return .move(node: source, toDirectory: "", targetNodeID: nil)
 
             case .notesEmptyArea:
-                guard nodes.count == 1, let source = nodes.first,
+                guard let notesRootDirectory,
+                      nodes.count == 1, let source = nodes.first,
                       WorkspaceSidebarTree.canMove(node: source, toDirectory: notesRootDirectory) else {
                     return nil
                 }
@@ -1316,13 +1311,33 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var groupTitle: String = "Notes"
     private var showsTopSection: Bool { false }
     private var isFlatForestMode: Bool {
-        activeHoistContext == nil && !isMultiRoot && mode != .pathMultiPicker
+        activeHoistContext == nil && !projectionKind.isCustomScoped && mode != .pathMultiPicker
     }
     private var selectedFilterPathsLower: Set<String> = []
-    private var isMultiRoot: Bool = false
-    private var scopedRootDirectory: String? = nil
-    private var scopedRootNodeID: String? = nil
+    private var projectionKind: WorkspaceSidebarTree.SidebarProjectionKind = .vaultRoot(hoistRootPath: nil)
     private var emptyRootsLayoutName: String? = nil
+
+    private var notesRootDestinationDirectory: String? {
+        switch projectionKind {
+        case .vaultRoot:
+            return activeHoistContext?.childDirectory ?? ""
+        case .singleRoot(let directory, _, _):
+            return directory
+        case .multiRoot, .missingRoots:
+            return nil
+        }
+    }
+
+    private var notesRootDestinationNodeID: String? {
+        switch projectionKind {
+        case .vaultRoot:
+            return activeHoistContext?.rootNode.id
+        case .singleRoot(_, let nodeID, _):
+            return nodeID
+        case .multiRoot, .missingRoots:
+            return nil
+        }
+    }
     var onAddRootsForEmptyLayout: (() -> Void)?
     var onSwitchToDefaultLayout: (() -> Void)?
     var customLayoutsForMenu: [WorkspaceLayoutDefinition] = []
@@ -1577,21 +1592,16 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         expandedNodeIDs: Set<String>,
         scrollToSelectionToken: Int = 0,
         selectedFilterPaths: Set<String> = [],
-        isMultiRoot: Bool = false,
-        scopedRootDirectory: String? = nil,
-        scopedRootNodeID: String? = nil,
+        projectionKind: WorkspaceSidebarTree.SidebarProjectionKind = .vaultRoot(hoistRootPath: nil),
         emptyRootsLayoutName: String? = nil,
         hoistRootPath: String? = nil,
         extraContentInsets: UIEdgeInsets = .zero
     ) {
         let groupTitleChanged = (groupTitle != self.groupTitle)
         self.groupTitle = groupTitle
-        let isMultiRootChanged = (isMultiRoot != self.isMultiRoot)
-        let scopedRootChanged = (scopedRootDirectory != self.scopedRootDirectory || scopedRootNodeID != self.scopedRootNodeID)
+        let projectionKindChanged = (projectionKind != self.projectionKind)
         let emptyRootsChanged = (emptyRootsLayoutName != self.emptyRootsLayoutName)
-        self.isMultiRoot = isMultiRoot
-        self.scopedRootDirectory = scopedRootDirectory
-        self.scopedRootNodeID = scopedRootNodeID
+        self.projectionKind = projectionKind
         self.emptyRootsLayoutName = emptyRootsLayoutName
         desiredExtraContentInsets = extraContentInsets
         applyExtraContentInsetsIfNeeded()
@@ -1623,7 +1633,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let scrollRequested = (scrollToSelectionToken != currentScrollToSelectionToken)
         currentScrollToSelectionToken = scrollToSelectionToken
 
-        guard modeChanged || groupTitleChanged || treeChanged || hoistChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || recentlyOpenedChanged || selectedFilterPathsChanged || scrollRequested || isMultiRootChanged || scopedRootChanged || emptyRootsChanged else { return }
+        guard modeChanged || groupTitleChanged || treeChanged || hoistChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || recentlyOpenedChanged || selectedFilterPathsChanged || scrollRequested || projectionKindChanged || emptyRootsChanged else { return }
         let previousUnseenByNode = unseenKindByNodeID
         let previousUnseenLower = self.unseenPathsLower
         let previousSelectedFilterPathsLower = self.selectedFilterPathsLower
@@ -1703,10 +1713,10 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let leafCollapseInputsChanged = (selectionChanged || unseenChanged || recentlyOpenedChanged)
             && (mode == .fullSidebar || mode == .compactDrawer)
         let displayedTreeChanged = treeChanged || hoistChanged
-        if modeChanged || displayedTreeChanged || pinnedChanged || expandedChanged || leafCollapseInputsChanged {
+        if modeChanged || displayedTreeChanged || projectionKindChanged || emptyRootsChanged || pinnedChanged || expandedChanged || leafCollapseInputsChanged {
             var changedNodeIDs: [String] = []
-            if displayedTreeChanged {
-                if assetsChanged || quickActionsChanged || modeChanged || hoistChanged {
+            if displayedTreeChanged || projectionKindChanged {
+                if assetsChanged || quickActionsChanged || modeChanged || hoistChanged || projectionKindChanged {
                     changedNodeIDs = Array(nodeByID.keys)
                 } else {
                     for (nodeID, node) in nodeByID {
@@ -1739,9 +1749,9 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 }
             }
             applySnapshots(
-                treeChanged: displayedTreeChanged,
+                treeChanged: displayedTreeChanged || projectionKindChanged || emptyRootsChanged,
                 pinnedChanged: pinnedChanged,
-                expandedChanged: expandedChanged || modeChanged || leafCollapseInputsChanged || hoistChanged,
+                expandedChanged: expandedChanged || modeChanged || leafCollapseInputsChanged || hoistChanged || projectionKindChanged,
                 changedNodeIDs: changedNodeIDs,
                 changedPinnedPaths: changedPinnedPaths
             )
@@ -2955,7 +2965,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             func appendNodes(_ nodes: [WorkspaceSidebarNode], to parent: RowID?, parentKey: String, directory: String) {
                 let displayNodes: [WorkspaceSidebarNode]
                 let collapsedCount: Int
-                let allowLeafCollapse = shouldCollapseLeaves && !(isMultiRoot && scopedRootDirectory == nil && parent == nil)
+                let allowLeafCollapse = shouldCollapseLeaves && !(projectionKind == .multiRoot && parent == nil)
                 if allowLeafCollapse {
                     let window = collapseWindowForDirectory?(directory) ?? .default
                     let partition = WorkspaceSidebarTree.partitionSiblingsForDisplay(
@@ -2991,8 +3001,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     }
                 }
             }
-            let rootKey = activeHoistContext?.rootNode.id ?? scopedRootNodeID ?? "__root__"
-            let rootDirectory = activeHoistContext?.childDirectory ?? scopedRootDirectory ?? ""
+            let rootKey = notesRootDestinationNodeID ?? "__root__"
+            let rootDirectory = notesRootDestinationDirectory ?? ""
             appendNodes(nodesToShow, to: nil, parentKey: rootKey, directory: rootDirectory)
         }
         dataSource.apply(notesSnapshot, to: .notes, animatingDifferences: false)
@@ -3519,7 +3529,26 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     var layoutActions: [UIMenuElement] = []
                     if let layouts = self?.customLayoutsForMenu, !layouts.isEmpty, let onAdd = self?.onAddFolderToLayout {
                         let addChildren = layouts.map { layout in
-                            UIAction(title: layout.name, image: UIImage(systemName: "folder.badge.plus")) { _ in
+                            let resolved = SidebarSwitcherLayoutPresentation.resolvedIcon(
+                                for: layout,
+                                sidebarTree: self?.currentTree ?? [],
+                                folderIconImage: self?.folderIconImage,
+                                noteIconImage: self?.noteIconImage
+                            )
+                            let actionTitle: String
+                            let actionImage: UIImage?
+                            switch resolved {
+                            case .emoji(let emoji):
+                                actionTitle = "\(emoji) \(layout.name)"
+                                actionImage = nil
+                            case .image(let img):
+                                actionTitle = layout.name
+                                actionImage = img
+                            case nil:
+                                actionTitle = layout.name
+                                actionImage = UIImage(systemName: "folder.badge.plus")
+                            }
+                            return UIAction(title: actionTitle, image: actionImage) { _ in
                                 onAdd(scope, layout.id)
                             }
                         }
@@ -3545,13 +3574,15 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         }
                     )
                 }
-                if self?.mode == .fullSidebar, WorkspaceSidebarTree.canMove(node: node, toDirectory: "") {
+                if self?.mode == .fullSidebar,
+                   let topLevelDir = self?.notesRootDestinationDirectory,
+                   WorkspaceSidebarTree.canMove(node: node, toDirectory: topLevelDir) {
                     actions.append(
                         UIAction(
                             title: "Move to Top Level",
                             image: UIImage(systemName: "arrow.up.to.line")
                         ) { _ in
-                            self?.onMoveNode?(node, "", nil)
+                            self?.onMoveNode?(node, topLevelDir, nil)
                         }
                     )
                 }
@@ -3755,8 +3786,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             payload: payload,
             target: target,
             pinnedPathsLower: pinnedPathsLower,
-            notesRootDirectory: activeHoistContext?.childDirectory ?? scopedRootDirectory ?? "",
-            notesRootNodeID: activeHoistContext?.rootNode.id ?? scopedRootNodeID
+            notesRootDirectory: notesRootDestinationDirectory,
+            notesRootNodeID: notesRootDestinationNodeID
         ) else {
             clearDropHighlights()
             return UICollectionViewDropProposal(operation: .cancel)
@@ -3816,8 +3847,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             payload: payload,
             target: target,
             pinnedPathsLower: pinnedPathsLower,
-            notesRootDirectory: activeHoistContext?.childDirectory ?? scopedRootDirectory ?? "",
-            notesRootNodeID: activeHoistContext?.rootNode.id ?? scopedRootNodeID
+            notesRootDirectory: notesRootDestinationDirectory,
+            notesRootNodeID: notesRootDestinationNodeID
         ) else {
             return
         }

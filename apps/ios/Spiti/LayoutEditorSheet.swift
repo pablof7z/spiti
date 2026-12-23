@@ -25,7 +25,6 @@ struct LayoutEditorSheet: View {
     init(
         existingLayout: WorkspaceLayoutDefinition?,
         initialName: String? = nil,
-        initialIcon: String? = nil,
         initialRootPaths: [String] = [],
         nextOrder: UInt32 = 1,
         sidebarTree: [WorkspaceSidebarNode],
@@ -42,10 +41,10 @@ struct LayoutEditorSheet: View {
         self.onSave = onSave
         self.onDelete = onDelete
 
-        let resolvedInitialIcon = (existingLayout?.icon ?? initialIcon)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Keep `icon` as an explicit user override only (`nil` live-inherits from a single root).
+        let explicitIcon = existingLayout?.icon?.trimmingCharacters(in: .whitespacesAndNewlines)
         _name = State(initialValue: existingLayout?.name ?? initialName ?? "")
-        _icon = State(initialValue: (resolvedInitialIcon?.isEmpty == false) ? resolvedInitialIcon : nil)
+        _icon = State(initialValue: (explicitIcon?.isEmpty == false) ? explicitIcon : nil)
         _rootPaths = State(initialValue: existingLayout?.rootPaths ?? initialRootPaths)
     }
 
@@ -74,15 +73,39 @@ struct LayoutEditorSheet: View {
         }
     }
 
+    private var previewedIcon: ResolvedLayoutIcon? {
+        SidebarSwitcherLayoutPresentation.resolvedIcon(
+            explicitIcon: icon,
+            rootPaths: isDefaultLayout ? [] : rootPaths,
+            sidebarTree: sidebarTree,
+            folderIconImage: folderIconImage,
+            noteIconImage: noteIconImage
+        )
+    }
+
+    private var previewedIconText: String? {
+        if case .emoji(let emoji) = previewedIcon { return emoji }
+        return nil
+    }
+
+    private var previewedIconImage: UIImage? {
+        if case .image(let image) = previewedIcon { return image }
+        return nil
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
-                    PageIconButton(text: icon, minimumTapSize: 38) {
+                    PageIconButton(
+                        text: previewedIconText,
+                        image: previewedIconImage,
+                        minimumTapSize: 38
+                    ) {
                         isIconPickerPresented = true
                     }
                     .popover(isPresented: $isIconPickerPresented) {
-                        NoteIconEditor(icon: icon) { picked in
+                        NoteIconEditor(icon: icon ?? previewedIconText) { picked in
                             let cleaned = picked?.trimmingCharacters(in: .whitespacesAndNewlines)
                             icon = (cleaned?.isEmpty == false) ? cleaned : nil
                         }

@@ -838,73 +838,90 @@ enum WorkspaceSidebarTree {
 
     /// Builds the hoisted sidebar tree context and location breadcrumb trail for `rootNotePath`.
     /// Returns `nil` if the node does not exist in `tree` or has no children.
-    struct SidebarTreeProjection: Equatable {
-        let nodes: [WorkspaceSidebarNode]
-        let hoistRootPath: String?
-        let isMultiRoot: Bool
-        let isMissingAllConfiguredRoots: Bool
-        let scopedRootDirectory: String?
-        let scopedRootNodeID: String?
+    enum SidebarProjectionKind: Equatable {
+        /// Default layout: full vault `/` with optional auto-hoist.
+        case vaultRoot(hoistRootPath: String?)
+        /// Single-root custom layout: children flattened to depth 0, owning root directory/nodeID tracked.
+        case singleRoot(directory: String, rootNodeID: String, rootNotePath: String)
+        /// Multi-root custom layout: each configured root shown as a peer depth-0 section.
+        case multiRoot
+        /// Custom layout whose configured roots no longer exist in the tree.
+        case missingRoots
 
-        init(
-            nodes: [WorkspaceSidebarNode],
-            hoistRootPath: String?,
-            isMultiRoot: Bool,
-            isMissingAllConfiguredRoots: Bool,
-            scopedRootDirectory: String? = nil,
-            scopedRootNodeID: String? = nil
-        ) {
-            self.nodes = nodes
-            self.hoistRootPath = hoistRootPath
-            self.isMultiRoot = isMultiRoot
-            self.isMissingAllConfiguredRoots = isMissingAllConfiguredRoots
-            self.scopedRootDirectory = scopedRootDirectory
-            self.scopedRootNodeID = scopedRootNodeID
+        var isCustomScoped: Bool {
+            switch self {
+            case .vaultRoot: return false
+            case .singleRoot, .multiRoot, .missingRoots: return true
+            }
+        }
+
+        var hoistRootPath: String? {
+            if case .vaultRoot(let path) = self { return path }
+            return nil
+        }
+
+        var scopedRootDirectory: String? {
+            if case .singleRoot(let directory, _, _) = self { return directory }
+            return nil
+        }
+
+        var scopedRootNodeID: String? {
+            if case .singleRoot(_, let nodeID, _) = self { return nodeID }
+            return nil
         }
     }
 
-    /// Single owning projection boundary for both `Default` (single `/` with optional pinned auto-hoist)
-    /// and custom layouts (single-root layouts flatten their root's children to depth 0; multi-root layouts
-    /// render an ordered list of explicit directory roots with auto-hoist disabled).
+    struct SidebarTreeProjection: Equatable {
+        let nodes: [WorkspaceSidebarNode]
+        let kind: SidebarProjectionKind
+
+        var hoistRootPath: String? { kind.hoistRootPath }
+        var isCustomScoped: Bool { kind.isCustomScoped }
+        var isMissingAllConfiguredRoots: Bool { kind == .missingRoots }
+        var scopedRootDirectory: String? { kind.scopedRootDirectory }
+        var scopedRootNodeID: String? { kind.scopedRootNodeID }
+    }
+
+    /// Deduplicates normalized layout root paths case-insensitively while preserving order.
+    static func deduplicatedRootScopes(from rootPaths: [String]) -> [String] {
+        var cleaned: [String] = []
+        var seenLower = Set<String>()
+        for raw in rootPaths {
+            guard let scope = WorkspaceLayoutScope.rootScopePath(from: raw) else { continue }
+            if seenLower.insert(scope.lowercased()).inserted {
+                cleaned.append(scope)
+            }
+        }
+        return cleaned
+    }
+
+    /// Single owning projection boundary for `Default` (full `/` with optional auto-hoist),
+    /// single-root custom layouts (flattened children at depth 0), and multi-root custom layouts
+    /// (ordered peer roots with auto-hoist disabled).
     static func project(
         tree: [WorkspaceSidebarNode],
         rootPaths: [String],
         hoistState: WorkspaceSidebarHoistState
     ) -> SidebarTreeProjection {
-        let cleanedRoots = rootPaths.compactMap { WorkspaceLayoutScope.rootScopePath(from: $0) }
+        let cleanedRoots = deduplicatedRootScopes(from: rootPaths)
         guard !cleanedRoots.isEmpty else {
             return SidebarTreeProjection(
                 nodes: tree,
-                hoistRootPath: hoistState.hoistRootPath,
-                isMultiRoot: false,
-                isMissingAllConfiguredRoots: false
+                kind: .vaultRoot(hoistRootPath: hoistState.hoistRootPath)
             )
         }
 
         if cleanedRoots.count == 1 {
             guard let match = findNode(forLogicalDirectory: cleanedRoots[0], in: tree) else {
-                return SidebarTreeProjection(
-                    nodes: [],
-                    hoistRootPath: nil,
-                    isMultiRoot: true,
-                    isMissingAllConfiguredRoots: true
-                )
-            }
-            if let children = match.children, !children.isEmpty {
-                return SidebarTreeProjection(
-                    nodes: children,
-                    hoistRootPath: nil,
-                    isMultiRoot: true,
-                    isMissingAllConfiguredRoots: false,
-                    scopedRootDirectory: match.childDirectory,
-                    scopedRootNodeID: match.id
-                )
+                return SidebarTreeProjection(nodes: [], kind: .missingRoots)
             }
             return SidebarTreeProjection(
-                nodes: [match],
-                hoistRootPath: nil,
-                isMultiRoot: true,
-                isMissingAllConfiguredRoots: false
+                nodes: match.children ?? [],
+                kind: .singleRoot(
+                    directory: match.childDirectory,
+                    rootNodeID: match.id,
+                    rootNotePath: match.notePath
+                )
             )
         }
 
@@ -918,9 +935,7 @@ enum WorkspaceSidebarTree {
         }
         return SidebarTreeProjection(
             nodes: projected,
-            hoistRootPath: nil,
-            isMultiRoot: true,
-            isMissingAllConfiguredRoots: projected.isEmpty
+            kind: projected.isEmpty ? .missingRoots : .multiRoot
         )
     }
 

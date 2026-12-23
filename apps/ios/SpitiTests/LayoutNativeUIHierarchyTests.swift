@@ -89,12 +89,37 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             ),
             "🛠️ Projects"
         )
+        // Explicit frontmatter emoji takes precedence over companion folder icon.png (matches sidebar tree).
         let sampleImage = UIImage(systemName: "star.fill")!
         XCTAssertEqual(
             SidebarSwitcherLayoutPresentation.resolvedHeaderIcon(
                 layouts: inheritedLayouts,
                 activeLayoutID: projectsID,
                 sidebarTree: projectsTree,
+                folderIconImage: { $0 == "projects" ? sampleImage : nil }
+            ),
+            .emoji("🛠️")
+        )
+
+        // When frontmatter icon is nil, companion folder icon.png is inherited.
+        let imageOnlyTree = [
+            WorkspaceSidebarNode(
+                id: "projects/README.md",
+                title: "Projects",
+                notePath: "projects/README.md",
+                logicalPath: "/projects",
+                childDirectory: "projects",
+                isDirectory: true,
+                iconKind: .folder,
+                icon: nil,
+                children: nil
+            )
+        ]
+        XCTAssertEqual(
+            SidebarSwitcherLayoutPresentation.resolvedHeaderIcon(
+                layouts: inheritedLayouts,
+                activeLayoutID: projectsID,
+                sidebarTree: imageOnlyTree,
                 folderIconImage: { $0 == "projects" ? sampleImage : nil }
             ),
             .image(sampleImage)
@@ -160,7 +185,7 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             pinnedItems: [],
             selection: .constant(nil),
             expandedNodeIDs: .constant([]),
-            isMultiRoot: true,
+            projectionKind: .multiRoot,
             onSelect: { _ in },
             onOpenPinned: { _ in },
             onSetPinned: { _, _ in },
@@ -223,7 +248,7 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             pinnedItems: [],
             selection: .constant(nil),
             expandedNodeIDs: .constant([]),
-            isMultiRoot: true,
+            projectionKind: .missingRoots,
             emptyRootsLayoutName: "Mosaico",
             onAddRootsForEmptyLayout: {},
             onSwitchToDefaultLayout: {},
@@ -241,6 +266,39 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         XCTAssertTrue(
             controllers.contains(where: { $0.contentUnavailableConfiguration != nil }),
             "All-roots-deleted sidebar must configure native UIViewController.contentUnavailableConfiguration"
+        )
+    }
+
+    func testOutlineControllerUpdatesContentUnavailableWhenTransitioningFromEmptyVaultToMissingRoots() {
+        let controller = WorkspaceSidebarOutlineController()
+        let window = UIWindow(frame: CGRect(origin: .zero, size: CGSize(width: 280, height: 600)))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        controller.view.frame = window.bounds
+        controller.view.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        controller.update(
+            tree: [],
+            pinnedItems: [],
+            selection: nil,
+            expandedNodeIDs: [],
+            projectionKind: .vaultRoot(hoistRootPath: nil),
+            emptyRootsLayoutName: nil
+        )
+        XCTAssertNil(controller.contentUnavailableConfiguration)
+
+        controller.update(
+            tree: [],
+            pinnedItems: [],
+            selection: nil,
+            expandedNodeIDs: [],
+            projectionKind: .missingRoots,
+            emptyRootsLayoutName: "Projects"
+        )
+        XCTAssertNotNil(
+            controller.contentUnavailableConfiguration,
+            "Transitioning to .missingRoots with unchanged empty tree must still configure contentUnavailableConfiguration"
         )
     }
 

@@ -34,33 +34,52 @@ enum SidebarSwitcherLayoutPresentation {
     }
 
     static func resolvedIcon(
-        for layout: WorkspaceLayoutDefinition,
+        explicitIcon: String?,
+        rootPaths: [String],
         sidebarTree: [WorkspaceSidebarNode] = [],
         folderIconImage: ((String) -> UIImage?)? = nil,
         noteIconImage: ((String, String?) -> UIImage?)? = nil
     ) -> ResolvedLayoutIcon? {
-        if let explicit = layout.icon?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if let explicit = explicitIcon?.trimmingCharacters(in: .whitespacesAndNewlines),
            !explicit.isEmpty,
            WorkspacePath.attachmentKind(for: explicit) != .image {
             return .emoji(explicit)
         }
-        guard layout.rootPaths.count == 1,
-              let rootScope = WorkspaceLayoutScope.rootScopePath(from: layout.rootPaths[0]),
-              let rootNode = WorkspaceSidebarTree.node(forLogicalPath: rootScope, in: sidebarTree) else {
+        let uniqueRoots = WorkspaceSidebarTree.deduplicatedRootScopes(from: rootPaths)
+        guard uniqueRoots.count == 1,
+              let rootNode = WorkspaceSidebarTree.node(forLogicalPath: uniqueRoots[0], in: sidebarTree) else {
             return nil
         }
+        // Match WorkspaceStore.computeResolvedNoteIcon and WorkspaceSidebarOutlineController:
+        // explicit frontmatter icon (image or emoji) takes precedence over companion folder icon.png.
         if let explicitImage = noteIconImage?(rootNode.notePath, rootNode.icon) {
             return .image(explicitImage)
-        }
-        if rootNode.isDirectory, let folderImage = folderIconImage?(rootNode.childDirectory) {
-            return .image(folderImage)
         }
         if let inherited = rootNode.icon?.trimmingCharacters(in: .whitespacesAndNewlines),
            !inherited.isEmpty,
            WorkspacePath.attachmentKind(for: inherited) != .image {
             return .emoji(inherited)
         }
+        if rootNode.icon == nil, rootNode.isDirectory,
+           let folderImage = folderIconImage?(rootNode.childDirectory) {
+            return .image(folderImage)
+        }
         return nil
+    }
+
+    static func resolvedIcon(
+        for layout: WorkspaceLayoutDefinition,
+        sidebarTree: [WorkspaceSidebarNode] = [],
+        folderIconImage: ((String) -> UIImage?)? = nil,
+        noteIconImage: ((String, String?) -> UIImage?)? = nil
+    ) -> ResolvedLayoutIcon? {
+        resolvedIcon(
+            explicitIcon: layout.icon,
+            rootPaths: layout.rootPaths,
+            sidebarTree: sidebarTree,
+            folderIconImage: folderIconImage,
+            noteIconImage: noteIconImage
+        )
     }
 
     static func headerIcon(
@@ -117,6 +136,8 @@ struct SidebarLayoutsMenuSection: View {
     let layouts: [WorkspaceLayoutDefinition]
     let activeLayoutID: WorkspaceLayoutID
     var sidebarTree: [WorkspaceSidebarNode] = []
+    var folderIconImage: ((String) -> UIImage?)? = nil
+    var noteIconImage: ((String, String?) -> UIImage?)? = nil
     let onSelectLayout: (WorkspaceLayoutID) -> Void
 
     var body: some View {
@@ -124,6 +145,12 @@ struct SidebarLayoutsMenuSection: View {
         if !custom.isEmpty {
             Section("Layouts") {
                 ForEach(custom) { layout in
+                    let resolved = SidebarSwitcherLayoutPresentation.resolvedIcon(
+                        for: layout,
+                        sidebarTree: sidebarTree,
+                        folderIconImage: folderIconImage,
+                        noteIconImage: noteIconImage
+                    )
                     Button {
                         onSelectLayout(layout.id)
                     } label: {
@@ -132,6 +159,12 @@ struct SidebarLayoutsMenuSection: View {
                                 SidebarSwitcherLayoutPresentation.displayLabel(for: layout, sidebarTree: sidebarTree),
                                 systemImage: "checkmark"
                             )
+                        } else if case .image(let image) = resolved {
+                            Label {
+                                Text(layout.name)
+                            } icon: {
+                                Image(uiImage: image)
+                            }
                         } else {
                             Text(SidebarSwitcherLayoutPresentation.displayLabel(for: layout, sidebarTree: sidebarTree))
                         }

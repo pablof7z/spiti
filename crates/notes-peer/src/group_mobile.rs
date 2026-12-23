@@ -189,8 +189,12 @@ impl SyncHub {
         self.recompute(store, true, false, refresh_progress);
     }
 
-    fn note_coverage_changed(&self, store: &Mutex<CheckpointStore>) {
-        self.recompute(store, false, true, false);
+    fn note_coverage_changed(
+        &self,
+        store: &Mutex<CheckpointStore>,
+        affects_download_progress: bool,
+    ) {
+        self.recompute(store, false, true, affects_download_progress);
     }
 
     fn peer_inbound_connected(&self, id: EndpointId) {
@@ -257,7 +261,7 @@ impl SyncHub {
             .as_ref()
             .map(|d| d.received < d.total)
             .unwrap_or(true);
-        let is_downloading_missing = missing_notes && any_catching_up;
+        let is_downloading_missing = missing_notes && (any_catching_up || connected_peers > 0);
         let phase = if any_approval_required && connected_peers == 0 {
             PeerSyncPhase::ApprovalRequired
         } else if any_catching_up {
@@ -2462,7 +2466,8 @@ impl RoomStore for SharedRooms<'_> {
                     || (room.starts_with("note/") && version.is_empty());
                 sync.note_remote_data(self.store, affects_download_progress);
             } else if coverage_changed && let Some(sync) = &self.sync {
-                sync.note_coverage_changed(self.store);
+                let affects_download_progress = room.starts_with("note/") && coverage.is_none();
+                sync.note_coverage_changed(self.store, affects_download_progress);
             }
         }
         Ok(())
@@ -3238,27 +3243,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn empty_note_does_not_keep_is_downloading_missing_stuck_after_sync() -> Result<()> {
+    async fn zero_op_catalog_note_converges_download_and_initial_sync_complete() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let founder = LocalNotes::open(
-            directory
-                .path()
-                .join("founder.sqlite")
-                .to_str()
-                .unwrap()
-                .into(),
-        )?;
-        let guest = LocalNotes::open(
-            directory
-                .path()
-                .join("guest.sqlite")
-                .to_str()
-                .unwrap()
-                .into(),
-        )?;
-        founder.create_group("Empty note sync".into(), "Alex".into(), true)?;
+        let founder_path = directory.path().join("founder.sqlite");
+        let guest_path = directory.path().join("guest.sqlite");
+        let founder = LocalNotes::open(founder_path.to_str().unwrap().into())?;
+        let guest = LocalNotes::open(guest_path.to_str().unwrap().into())?;
+        founder.create_group("Zero-op note sync".into(), "Alex".into(), true)?;
         founder.save_note("README.md".into(), "Initial home".into())?;
-        founder.save_note("Empty.md".into(), String::new())?;
+
+        // Insert a genuine 0-op note into CATALOG_ROOM (no Loro ops in its note/<id> room).
+        {
+            let mut store = CheckpointStore::open(&founder_path)?;
+            let catalog_cp = store.load(CATALOG_ROOM)?;
+            let catalog = Catalog::load(&catalog_cp.document)?;
+            catalog.insert(
+                &catalog_cp.document,
+                Uuid::new_v4(),
+                &WorkspacePath::parse("ZeroOp.md")?,
+            )?;
+            store.save(CATALOG_ROOM, &catalog_cp)?;
+        }
+
         founder.start_sync().await?;
         guest
             .enroll(founder.issue_invite("Casey".into())?, true)
@@ -3266,16 +3272,69 @@ mod tests {
         guest.start_sync().await?;
 
         let guest_synced = wait_until_sync(&guest, |s| {
-            s.phase == PeerSyncPhase::Synced && s.connected_peers == 1
+            s.phase == PeerSyncPhase::Synced
+                && s.connected_peers == 1
+                && s.is_initial_sync_complete
+                && !s.is_downloading_missing
+                && s.download
+                    == Some(PeerNoteDownload {
+                        received: 2,
+                        total: 2,
+                    })
         })
         .await?;
-        assert!(
-            !guest_synced.is_downloading_missing,
-            "once catch-up finishes and phase is Synced, empty 0-op notes must not pin is_downloading_missing"
+        assert!(guest_synced.is_initial_sync_complete);
+        assert!(!guest_synced.is_downloading_missing);
+
+        // Pausing founder must not resurrect a stuck "1 of 2" waiting state on guest.
+        founder.pause().await;
+        let guest_after_pause = guest.sync_snapshot();
+        assert_eq!(
+            guest_after_pause.download,
+            Some(PeerNoteDownload {
+                received: 2,
+                total: 2,
+            })
         );
+        assert!(guest_after_pause.is_initial_sync_complete);
 
         guest.pause().await;
-        founder.pause().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn idle_peer_with_unreceived_catalog_note_still_flags_is_downloading_missing()
+    -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store_path = directory.path().join("peer.sqlite");
+        let store = Mutex::new(CheckpointStore::open(&store_path)?);
+        let peer_id = iroh::SecretKey::from_bytes(&[7u8; 32]).public();
+        {
+            let mut guard = store.lock().unwrap();
+            let catalog_cp = guard.load(CATALOG_ROOM)?;
+            let catalog = Catalog::load(&catalog_cp.document)?;
+            catalog.insert(
+                &catalog_cp.document,
+                Uuid::new_v4(),
+                &WorkspacePath::parse("Pending.md")?,
+            )?;
+            guard.save(CATALOG_ROOM, &catalog_cp)?;
+        }
+        let hub = SyncHub::default();
+        hub.note_remote_data(&store, true);
+        hub.set_peer_state(peer_id, PeerLinkState::Idle, &store);
+        let snap = hub.snapshot();
+        assert_eq!(
+            snap.download,
+            Some(PeerNoteDownload {
+                received: 0,
+                total: 1,
+            })
+        );
+        assert!(
+            snap.is_downloading_missing,
+            "connected Idle peer with genuinely unreceived note must flag is_downloading_missing"
+        );
         Ok(())
     }
 

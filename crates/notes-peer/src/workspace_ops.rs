@@ -603,21 +603,26 @@ pub(crate) fn rewrite_moved_note_links_and_save(
     let mut note_checkpoints = Vec::new();
     for (path_str, markdown) in &note_writes {
         let wp = WorkspacePath::parse(path_str)?;
-        let id = if let Some(existing) = refreshed_claims
+        let (id, is_new) = if let Some(existing) = refreshed_claims
             .get(&wp.comparison_key())
             .and_then(|g| g.first())
         {
-            existing.document
+            (existing.document, false)
         } else {
             let id = Uuid::new_v4();
             refreshed_catalog.insert(&catalog_doc.document, id, &wp)?;
-            id
+            (id, true)
         };
         let room = format!("note/{id}");
         let cp = store.load(&room)?;
         let existing_text = cp.document.get_text("content").to_string();
-        if existing_text != *markdown {
-            crate::workspace::write_note_content(&cp.document, markdown)?;
+        if is_new || existing_text != *markdown {
+            if is_new {
+                cp.document.get_map("note").insert("created", true)?;
+            }
+            if existing_text != *markdown {
+                crate::workspace::write_note_content(&cp.document, markdown)?;
+            }
             note_checkpoints.push((room, cp));
         }
     }
