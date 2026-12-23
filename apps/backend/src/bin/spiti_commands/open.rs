@@ -1041,7 +1041,7 @@ async fn send_app_command<P: Serialize>(
     _request: &MacUiCommandRequest<P>,
     _background: bool,
     verb: &str,
-) -> Result<AppCommandResponse> {
+) -> Result<MacUiCommandResponse> {
     bail!("`spiti {verb}` requires macOS");
 }
 
