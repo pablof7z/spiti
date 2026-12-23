@@ -390,11 +390,37 @@ final class CollaboratorMarkerOverlay: UIView {
             y = caret.maxY + 2
         }
         y = min(max(viewport.minY, y), max(viewport.minY, viewport.maxY - height))
-        let tag = CGRect(x: x, y: y, width: width, height: height)
+        let fallback = CGRect(x: x, y: y, width: width, height: height)
+        let candidates = [
+            CGRect(x: caret.maxX + 4, y: caret.midY - height / 2, width: width, height: height),
+            CGRect(x: x, y: caret.maxY + 1, width: width, height: height),
+            tagAbove
+        ]
+        let tag = candidates.first { candidate in
+            viewport.contains(candidate) && !coversText(candidate) &&
+                localCaret?.intersects(candidate) != true
+        } ?? fallback
         UIColor.secondarySystemBackground.withAlphaComponent(alpha).setFill()
         UIBezierPath(roundedRect: tag, cornerRadius: 5).fill()
         color.withAlphaComponent(0.20 * alpha).setFill()
         UIBezierPath(roundedRect: tag, cornerRadius: 5).fill()
         name.draw(in: tag.insetBy(dx: 6, dy: 2), withAttributes: attributes)
+    }
+
+    private func coversText(_ candidate: CGRect) -> Bool {
+        guard let textView else { return false }
+        let box = convert(candidate, to: textView).offsetBy(
+            dx: -textView.textContainerInset.left, dy: -textView.textContainerInset.top
+        )
+        let layout = textView.layoutManager
+        let glyphs = layout.glyphRange(forBoundingRect: box, in: textView.textContainer)
+        var covered = false
+        layout.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, _, stop in
+            if !used.isEmpty && used.intersects(box) {
+                covered = true
+                stop.pointee = true
+            }
+        }
+        return covered
     }
 }
