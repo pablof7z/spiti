@@ -32,6 +32,7 @@ Commands:
         pad-annotations
         split-panes
         command-palette
+        composite-commands
         archive-items
         hidden-paths
         deep-links
@@ -427,6 +428,7 @@ cmd_drive() {
   fi
 
   local -a only_testing=()
+  local scheme="Spiti"
   case "$feature" in
     prose-typing)
       only_testing=(
@@ -471,7 +473,7 @@ cmd_drive() {
     templates)
       only_testing=(
         "-only-testing:SpitiTests/TemplateTests"
-        "-only-testing:SpitiTests/PathQuickActionsTests"
+        "-only-testing:SpitiTests/PinnedCommandsTests"
       )
       ;;
     inlined-views)
@@ -510,6 +512,23 @@ cmd_drive() {
         "-only-testing:SpitiTests/WorkspaceWebLinkTests/testNavigableWebURLNormalizesHostAndLocalhostAndRejectsUnsafeSchemes"
       )
       ;;
+    composite-commands)
+      if [[ "$platform" == "ios" ]]; then
+        scheme="SpitiUIReview"
+        only_testing=(
+          "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testCreatesAndReopensCompositeCommand"
+          "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testSavesPipelineFromOmnibarPipePicker"
+        )
+      else
+        only_testing=(
+          "-only-testing:SpitiTests/CommandPipelineTests"
+          "-only-testing:SpitiTests/PinnedCommandsTests"
+          "-only-testing:SpitiTests/MacHooksSettingsTests"
+          "-only-testing:SpitiTests/MacHookFailureBannerTests"
+          "-only-testing:SpitiTests/KeymapStoreTests/testKeymapRekeyPathOverridesUpdatesTargetsNestedSubfoldersAndHandlesCollisionsDeterministically"
+        )
+      fi
+      ;;
     archive-items)
       only_testing=(
         "-only-testing:SpitiTests/ArchiveItemsTests"
@@ -529,7 +548,7 @@ cmd_drive() {
       ;;
     *)
       echo "Unknown feature: $feature" >&2
-      echo "Valid features: prose-typing, code-block-typing, tree-and-view-switching, templates, inlined-views, pad-annotations, split-panes, command-palette, archive-items, hidden-paths, deep-links, android-iphone-parity" >&2
+      echo "Valid features: prose-typing, code-block-typing, tree-and-view-switching, templates, inlined-views, pad-annotations, split-panes, command-palette, composite-commands, archive-items, hidden-paths, deep-links, android-iphone-parity" >&2
       return 2
       ;;
   esac
@@ -607,7 +626,7 @@ cmd_drive() {
   local -a cmd=(
     "$XCODE_VERIFY" test
     -project "$PROJECT_PATH"
-    -scheme Spiti
+    -scheme "$scheme"
     -configuration "$xcode_config"
     -destination "$destination"
     -resultBundlePath "$result_bundle"
