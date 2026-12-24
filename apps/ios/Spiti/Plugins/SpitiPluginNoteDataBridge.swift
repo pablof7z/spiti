@@ -2,6 +2,20 @@ import Foundation
 import NotesPeer
 import SpitiPluginKit
 
+enum PluginProviderFFI {
+    /// Provider FFI can block on remote I/O, so keep it off Swift's cooperative executor.
+    nonisolated static func call<Value: Sendable>(
+        qos: DispatchQoS.QoSClass = .userInitiated,
+        _ call: @escaping @Sendable () throws -> Value
+    ) async throws -> Value {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: qos).async {
+                continuation.resume(with: Result(catching: call))
+            }
+        }
+    }
+}
+
 /// Bridge forwarding per-note plugin CRDT operations and `invokeNoteAction` (with optional
 /// typed `invocationContext`) to `LocalNotes` off `@MainActor`.
 @MainActor
@@ -116,7 +130,7 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
             throw WorkspaceError.Save
         }
         let contextJSON = invocationContext?.encodedJSONString()
-        let result = try await Task.detached(priority: .userInitiated) {
+        let result = try await PluginProviderFFI.call {
             try peer.invokePluginNoteAction(
                 logicalPath: logicalPath,
                 pluginId: pluginID,
@@ -126,7 +140,7 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
                 role: role,
                 invocationContextJson: contextJSON
             )
-        }.value
+        }
         if result.didMutate {
             invalidate()
         }

@@ -517,23 +517,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         bumpEditorDecorationsRevision()
     }
 
-    /// Provider FFI can block on remote I/O, so keep it off Swift's cooperative executor.
-    private nonisolated static func callProvider<Value: Sendable>(
-        qos: DispatchQoS.QoSClass = .userInitiated,
-        _ call: @escaping @Sendable () throws -> Value
-    ) async throws -> Value {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: qos).async {
-                continuation.resume(with: Result(catching: call))
-            }
-        }
-    }
-
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
         guard let peer = store?.notes else {
             throw FfiPluginError.NotFound(detail: pluginID)
         }
-        return try await Self.callProvider {
+        return try await PluginProviderFFI.call {
             try peer.queryPlugin(pluginId: pluginID, queryId: queryID, paramsJson: paramsJSON)
         }
     }
@@ -546,7 +534,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         guard let peer = store?.notes else {
             throw FfiPluginError.NotFound(detail: pluginID)
         }
-        let result = try await Self.callProvider {
+        let result = try await PluginProviderFFI.call {
             try peer.invokePluginAction(pluginId: pluginID, actionId: actionID, paramsJson: paramsJSON)
         }
         return Self.mapActionResult(result)
@@ -1053,7 +1041,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         guard let peer = store?.notes else {
             return PluginVirtualPage(nodes: [], nextCursor: nil)
         }
-        let page = try await Self.callProvider {
+        let page = try await PluginProviderFFI.call {
             try peer.listVirtualChildren(logicalPath: logicalPath, cursor: cursor, limit: limit)
         }
         return PluginVirtualPage(
@@ -1066,7 +1054,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         guard let peer = store?.notes else {
             throw FfiPluginError.NotFound(detail: logicalPath)
         }
-        let payload = try await Self.callProvider {
+        let payload = try await PluginProviderFFI.call {
             try peer.readVirtualResource(logicalPath: logicalPath)
         }
         return Self.mapPayload(payload)
@@ -1080,7 +1068,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         guard let peer = store?.notes else {
             throw FfiPluginError.NotFound(detail: logicalPath)
         }
-        let result = try await Self.callProvider {
+        let result = try await PluginProviderFFI.call {
             try peer.invokeVirtualAction(
                 logicalPath: logicalPath,
                 actionId: actionID,
@@ -1104,7 +1092,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         timeoutMs: UInt32
     ) async throws -> PluginProviderDelta? {
         guard let peer = store?.notes else { return nil }
-        let delta = try await Self.callProvider(qos: .utility) {
+        let delta = try await PluginProviderFFI.call(qos: .utility) {
             try peer.pollVirtualDelta(
                 logicalPath: logicalPath,
                 sinceCursor: sinceCursor,

@@ -90,18 +90,9 @@ public enum CommandValue: Hashable, Sendable {
         }
     }
 
-    /// Resolves a top-level or dot-separated field path from an `.object` value.
-    public func field(_ name: String) -> CommandValue? {
-        let segments = name.split(separator: ".").map(String.init)
-        guard !segments.isEmpty else { return nil }
-        var cursor: CommandValue = self
-        for seg in segments {
-            guard case .object(let dict) = cursor, let next = dict[seg] else {
-                return nil
-            }
-            cursor = next
-        }
-        return cursor
+    /// Reads an object field by its exact ID.
+    public func field(_ id: String) -> CommandValue? {
+        objectValue?[id]
     }
 
     public static func decodeJSONData(_ data: Data) throws -> CommandValue {

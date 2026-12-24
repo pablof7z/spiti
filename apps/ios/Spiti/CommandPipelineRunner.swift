@@ -141,8 +141,7 @@ enum CommandPipelineRunner {
                     return .failed(reason: "Missing required runtime input '\(paramID)' for step \(stepIndex + 1).")
                 case .output(let sourceIndex, let field):
                     guard sourceIndex >= 0, sourceIndex < outputs.count,
-                          case .object(let fields)? = outputs[sourceIndex],
-                          let extracted = fields[field],
+                          let extracted = outputs[sourceIndex]?.field(field),
                           extracted.isBoundValue else {
                         rollback()
                         return .failed(reason: "Step \(stepIndex + 1) could not read '\(field)' from Step \(sourceIndex + 1).")
