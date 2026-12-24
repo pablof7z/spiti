@@ -1789,7 +1789,14 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let prompt = app.textViews["launcher-composition-text-input"].firstMatch
         XCTAssertTrue(prompt.waitForExistence(timeout: 5), app.debugDescription)
         prompt.tap()
+        #if targetEnvironment(macCatalyst)
         prompt.typeText("/3\n")
+        #else
+        prompt.typeText("/3")
+        let submit = app.buttons["launcher-composition-submit"].firstMatch
+        XCTAssertTrue(submit.waitForExistence(timeout: 5), app.debugDescription)
+        submit.tap()
+        #endif
         assertOpenedNote(in: app, containing: "Opens directly from README.")
         capture("Saved composite command invoked from Omnibar", in: app)
 

@@ -297,6 +297,7 @@ final class WorkspaceCommandRouter: ObservableObject {
     }
 
     func registerAppCommand(_ registration: AppCommandRegistration) {
+        guard DevicePlatform.isMac || CommandRegistry.builtInsByID[registration.id]?.isMacOnly != true else { return }
         appCommands[CommandID.normalize(registration.id)] = registration
     }
 

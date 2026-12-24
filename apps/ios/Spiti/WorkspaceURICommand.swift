@@ -49,8 +49,8 @@ struct OpenURIArguments {
             ),
         ],
         outputFields: [
-            PluginCommandOutputField(id: Output.pane.rawValue, label: "Pane Target", semanticType: .pane),
-            PluginCommandOutputField(id: Output.uri.rawValue, label: "URI", semanticType: .uri),
+            PluginCommandOutputField(id: Output.pane.rawValue, label: "Pane Target", semanticType: .pane, mayBeMissing: true),
+            PluginCommandOutputField(id: Output.uri.rawValue, label: "URI", semanticType: .uri, mayBeMissing: true),
         ],
         dispositionSupport: .navigable(default: .currentPane, supported: Set(supportedDispositions)),
         scope: "window",

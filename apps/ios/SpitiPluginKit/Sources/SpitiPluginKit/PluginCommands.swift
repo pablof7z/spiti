@@ -52,10 +52,14 @@ public struct PluginCommandOutputField: Identifiable, Equatable, Hashable, Codab
     public let label: String
     public let semanticType: CommandSemanticType
 
-    public init(id: String, label: String, semanticType: CommandSemanticType = .string) {
+    /// Conditional outputs remain available for explicit bindings.
+    public let mayBeMissing: Bool?
+
+    public init(id: String, label: String, semanticType: CommandSemanticType = .string, mayBeMissing: Bool? = nil) {
         self.id = id
         self.label = label
         self.semanticType = semanticType
+        self.mayBeMissing = mayBeMissing
     }
 }
 

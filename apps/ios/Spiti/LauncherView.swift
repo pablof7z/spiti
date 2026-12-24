@@ -1306,6 +1306,7 @@ struct LauncherView: View {
     private var showsFooterBar: Bool {
         pendingConflict != nil
             || recordingTarget != nil
+            || isEditingCompositionText
             || (showsKeyboardHints && horizontalSizeClass != .compact)
     }
 
@@ -1353,25 +1354,22 @@ struct LauncherView: View {
                         .fontWeight(.medium)
                         .accessibilityIdentifier("launcher-footer-recording")
                 } else if isEditingCompositionText {
+                    #if targetEnvironment(macCatalyst)
                     HStack(spacing: 12) {
-                        HStack(spacing: 5) {
-                            Text("↩")
-                                .font(.caption.weight(.semibold).monospaced())
-                                .foregroundStyle(.primary)
-                            Text("Send")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        HStack(spacing: 5) {
-                            Text("⇧↩")
-                                .font(.caption.weight(.semibold).monospaced())
-                                .foregroundStyle(.secondary)
-                            Text("New line")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                        }
+                        keyHint("↩", label: "Continue")
+                        keyHint("⇧↩", label: "New line")
                     }
+                    .font(.caption)
                     .accessibilityIdentifier("launcher-footer-composition-text")
+                    #else
+                    Button("Continue") {
+                        advanceCompositionSlot(executeIfReady: true)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.spitiAccent)
+                    .disabled(isRefreshingComposition || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("launcher-composition-submit")
+                    #endif
                 } else if let activeItem,
                           let suffix = WorkspaceNavigationPolicy.feedforwardSuffix(
                               for: activeItem.dispositionSupport,

@@ -68,7 +68,9 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
         var bindings: [String: CommandStepArgument] = [:]
         for param in parameters where param.semanticType.isTypedForPipeAutoBinding {
             // Prefer the most recent upstream step that produces a matching semantic type.
-            if let match = upstreamFields.last(where: { $0.field.semanticType == param.semanticType }) {
+            if let match = upstreamFields.last(where: {
+                $0.field.semanticType == param.semanticType && $0.field.mayBeMissing != true
+            }) {
                 bindings[param.id] = .output(stepIndex: match.stepIndex, field: match.field.id)
             }
         }

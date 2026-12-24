@@ -132,19 +132,17 @@ public struct MosaicoChannelView: View {
             }
         }
         .onChange(of: initialTargetHandle) { _, newTarget in
-            if let newTarget, !newTarget.isEmpty {
-                selectedTarget = newTarget
-            }
+            selectedTarget = newTarget ?? payload?.onlineAgents.first?.handle ?? ""
         }
         .task(id: "\(source.identityKey)#\(localSettings.revision)") {
             let key = "\(source.identityKey)#\(localSettings.revision)"
-            if loadedKey != key {
+            if loadedKey != key || payload == nil {
                 loadedKey = key
                 payload = nil
                 errorMessage = nil
                 selectedTarget = initialTargetHandle ?? ""
                 lastCursor = nil
-                await reload()
+                await reload(key: key)
             }
             if payload != nil {
                 await pollLoop()
@@ -153,11 +151,14 @@ public struct MosaicoChannelView: View {
     }
 
     @MainActor
-    private func reload() async {
+    private func reload(key: String) async {
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            if loadedKey == key { isLoading = false }
+        }
         do {
             let loaded = try await source.read(context: context)
+            guard !Task.isCancelled, loadedKey == key else { return }
             payload = loaded.payload
             lastCursor = loaded.cursor
             if selectedTarget.isEmpty {
@@ -165,6 +166,7 @@ public struct MosaicoChannelView: View {
             }
             errorMessage = nil
         } catch {
+            guard !Task.isCancelled, loadedKey == key else { return }
             errorMessage = error.localizedDescription
         }
     }
