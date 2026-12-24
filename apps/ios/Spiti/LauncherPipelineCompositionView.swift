@@ -107,18 +107,8 @@ struct LauncherPipelineHeaderView: View {
                 .accessibilityIdentifier("launcher-composition-pill-\(param.id)")
             } else if isActive {
                 Text(param.placeholder)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Color.spitiAccent.opacity(0.10))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(Color.spitiAccent.opacity(0.65), lineWidth: 1.25)
-                    )
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.spitiAccent)
                     .accessibilityIdentifier("launcher-composition-pill-active-\(param.id)")
             } else if !param.isOptional {
                 Text(param.placeholder)

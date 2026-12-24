@@ -1795,7 +1795,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
         input.typeText("Open URI")
         let picker = app.descendants(matching: .any)["launcher-pipe-picker-list"].firstMatch
-        let candidate = picker.staticTexts["Open URI"].firstMatch
+        let candidate = picker.buttons["launcher-pipe-candidate-workspace.open-uri"].firstMatch
         XCTAssertTrue(candidate.waitForExistence(timeout: 5), app.debugDescription)
         candidate.tap()
         let save = app.buttons["launcher-composition-save-pipeline-row"].firstMatch

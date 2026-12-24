@@ -291,6 +291,38 @@ final class CommandPipelineTests: XCTestCase {
         }
     }
 
+    func testOpeningCompositeCommandPresentsNativeEditorSheet() throws {
+        let store = try makeWorkspaceStore()
+        let pipeline = CommandPipeline(title: "Open reference", steps: [
+            CommandPipelineStep(commandID: CommandID.openURI)
+        ])
+        let host = UIHostingController(rootView: NavigationStack {
+            CommandPipelineSettingsView(store: store, editing: pipeline)
+        })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 680, height: 900))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.frame = window.bounds
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+
+        let editor = try XCTUnwrap(host.presentedViewController)
+        XCTAssertNotNil(editor.presentationController)
+    }
+
+    func testEmptyCompositeCommandsUsesNativeUnavailableView() throws {
+        let store = try makeWorkspaceStore()
+        let suite = "CommandPipelineTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        withMountedViews(NavigationStack {
+            CommandPipelineSettingsView(store: store, keymap: KeymapStore(defaults: defaults))
+        }) { views in
+            XCTAssertTrue(views.contains { $0 is UIContentUnavailableView })
+        }
+    }
+
     func testPipelineEditorMountsNativeFormWithSeparateParameterRows() throws {
         let store = try makeWorkspaceStore()
         let command = BuiltInExecutableCommands.openURI
@@ -316,6 +348,9 @@ final class CommandPipelineTests: XCTestCase {
             XCTAssertTrue(fields.contains { containsAccessibilityIdentifier("pipeline-name-field", in: $0) || $0.placeholder == "Name" })
             XCTAssertTrue(hasNativeToolbarItem("pipeline-cancel-button", title: "Cancel", views: views))
             XCTAssertTrue(hasNativeToolbarItem("pipeline-save-button", title: "Save", views: views))
+            XCTAssertTrue(views.compactMap { $0 as? UIButton }.contains { button in
+                button.showsMenuAsPrimaryAction || button.menu != nil
+            }, "The native form must mount a menu-backed control")
         }
     }
 
@@ -382,7 +417,7 @@ final class CommandPipelineTests: XCTestCase {
             onRunComposedCommand: { _, _ in },
             onDismiss: {}
         )) { views in
-            XCTAssertFalse(views.compactMap { $0 as? UICollectionViewListCell }.isEmpty)
+            XCTAssertGreaterThanOrEqual(views.filter { $0 is UICollectionViewListCell }.count, 2)
         }
     }
 
@@ -462,6 +497,12 @@ final class CommandPipelineTests: XCTestCase {
         composition.selectNextUnboundParameter()
         XCTAssertTrue(composition.isFullyBound)
         XCTAssertNil(composition.activeParameter)
+    }
+
+    func testPendingCommandViewMountsANativeActivityIndicator() {
+        withMountedViews(PendingCommandPane(title: "Running command")) { views in
+            XCTAssertTrue(views.contains { ($0 as? UIActivityIndicatorView)?.isAnimating == true })
+        }
     }
 
     #if targetEnvironment(macCatalyst)
