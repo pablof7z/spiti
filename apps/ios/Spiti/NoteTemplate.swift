@@ -131,10 +131,9 @@ enum TemplateRenderer {
     ) -> RenderedTemplateNote {
         let rendered = renderTemplateDraft(
             request: TemplateDraftRequest(
-                template: template, inlineBody: nil,
-                titleOverride: titleOverride, actionTitle: nil,
-                fallbackName: fallbackName,
-                properties: []
+                template: template,
+                titleOverride: titleOverride,
+                fallbackName: fallbackName
             ),
             bindings: bindings(for: context),
             propertyContext: TemplatePropertyContext(

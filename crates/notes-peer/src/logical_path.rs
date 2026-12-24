@@ -495,7 +495,7 @@ impl PathResolver {
     pub fn resolve_action_directory(&self, anchor: &LogicalPath, target: &str) -> Option<String> {
         let anchor_directory = self.resolve_scope(anchor).directory;
         let directory =
-            crate::workspace_path::quick_action_storage_directory(target, &anchor_directory)?;
+            crate::workspace_path::resolve_storage_directory(target, &anchor_directory)?;
         let mut logical = LogicalPath::parse_identity(&format!("/{directory}")).ok()?;
         let mut suffix = Vec::new();
         while !logical.is_root() {

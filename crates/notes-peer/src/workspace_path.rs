@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
 use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 use uuid::Uuid;
@@ -144,10 +145,7 @@ pub fn available_note_storage_path(
     select_note_storage_path(directory.trim_matches('/'), &slug, &existing)
 }
 
-pub(crate) fn quick_action_storage_directory(
-    target: &str,
-    anchor_directory: &str,
-) -> Option<String> {
+pub(crate) fn resolve_storage_directory(target: &str, anchor_directory: &str) -> Option<String> {
     let target = target.trim();
     if target.contains(|character: char| character == '\\' || character.is_control()) {
         return None;
@@ -179,7 +177,8 @@ pub const SETTINGS_FILE_NAME: &str = ".settings.json";
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct WorkspacePath(String);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AttachmentKind {
     Image,
     Audio,

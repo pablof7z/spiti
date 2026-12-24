@@ -1184,11 +1184,8 @@ pub struct RenderedTemplateDraft {
 #[derive(uniffi::Record)]
 pub struct TemplateDraftRequest {
     pub template: Option<NoteTemplateSource>,
-    pub inline_body: Option<String>,
     pub title_override: Option<String>,
-    pub action_title: Option<String>,
     pub fallback_name: String,
-    pub properties: Vec<TemplateDraftProperty>,
 }
 
 #[uniffi::export]
@@ -1203,39 +1200,22 @@ pub fn render_template_draft(
         .as_ref()
         .map(|template| template.body.as_str())
         .unwrap_or("");
-    let (mut heading, mut body) = bindings.render_body(template_body);
-    if body.trim().is_empty()
-        && let Some(inline) = request.inline_body
-    {
-        let (inline_heading, inline_body) = bindings.render_body(&inline);
-        if heading.is_empty() {
-            heading = inline_heading;
-        }
-        body = inline_body;
-    }
-    let action_title = request
-        .action_title
-        .map(|title| bindings.substitute(&title, None));
-    let title = [
-        request.title_override.as_deref(),
-        action_title.as_deref(),
-        Some(&heading),
-    ]
-    .into_iter()
-    .flatten()
-    .map(str::trim)
-    .find(|title| !title.is_empty())
-    .unwrap_or_default()
-    .lines()
-    .map(str::trim)
-    .collect::<Vec<_>>()
-    .join(" ");
+    let (heading, body) = bindings.render_body(template_body);
+    let title = [request.title_override.as_deref(), Some(heading.as_str())]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|title| !title.is_empty())
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
     let template_backed = request.template.is_some();
-    let mut properties = request
+    let properties = request
         .template
         .map(|template| template.properties)
         .unwrap_or_default();
-    properties.extend(request.properties);
     let markdown = apply_template_draft_properties(
         write_leading_h1(&body, &title, false),
         properties,
@@ -1272,19 +1252,6 @@ pub fn template_anchor_title(
     } else {
         title.to_owned()
     }
-}
-
-#[uniffi::export]
-pub fn quick_action_fallback_name(name: String) -> String {
-    let name = name.trim();
-    if let Some((verb, rest)) = name.split_once(char::is_whitespace)
-        && ["new", "add", "create"]
-            .iter()
-            .any(|prefix| verb.eq_ignore_ascii_case(prefix))
-    {
-        return rest.trim().to_owned();
-    }
-    name.to_owned()
 }
 
 #[derive(uniffi::Record)]
@@ -1356,11 +1323,6 @@ impl PropertyInputContext {
             .unwrap_or(candidate)
             .to_owned()
     }
-}
-
-#[uniffi::export]
-pub fn accepts_template_draft_property(key: String, template_backed: bool) -> bool {
-    accepts_draft_property(&key, template_backed)
 }
 
 fn accepts_draft_property(key: &str, template_backed: bool) -> bool {
@@ -2076,12 +2038,13 @@ mod frontmatter_tests {
     fn shared_draft_renderer_expands_builtin_tokens_once() {
         let draft = render_template_draft(
             TemplateDraftRequest {
-                template: None,
-                inline_body: Some("Report by {{user}}.".to_owned()),
+                template: Some(NoteTemplateSource {
+                    body: "# {{parent}}: {{ DATE }}\n\nReport by {{user}}.".to_owned(),
+                    variables: Vec::new(),
+                    properties: Vec::new(),
+                }),
                 title_override: None,
-                action_title: Some("{{parent}}: {{ DATE }}".to_owned()),
                 fallback_name: "Report".to_owned(),
-                properties: Vec::new(),
             },
             TemplateBindings {
                 anchor_title: "Spiti".to_owned(),
