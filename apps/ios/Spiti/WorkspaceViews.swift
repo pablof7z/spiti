@@ -1719,17 +1719,7 @@ struct WorkspaceRootView: View {
                 logicalPath: descriptor.title
             )
         case .empty:
-            ContentUnavailableView(
-                "No Notes Yet",
-                systemImage: "doc.text",
-                description: Text("Create a note to get started.")
-            )
-            .accessibilityIdentifier("empty-workspace-view")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    WorkspaceSidebarDrawerButton { showingTreeSheet = true }
-                }
-            }
+            EmptyCompactWorkspaceView(openSidebar: { showingTreeSheet = true })
         case .pendingURI(let title):
             PendingCommandPane(title: title)
         case .whatsNew, .pendingUpdates:

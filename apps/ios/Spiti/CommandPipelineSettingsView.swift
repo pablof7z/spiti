@@ -135,9 +135,11 @@ struct CommandPipelineEditorSheet: View {
     }
 
     private var bindingError: String? {
-        CommandPipeline.validateBindings(in: pipeline.steps, descriptor: { id in
+        let descriptor: (String) -> ExecutableCommandDescriptor? = { id in
             commands.first(where: { $0.id == id })
-        })
+        }
+        return CommandPipeline.unavailableStepReason(in: pipeline.steps, descriptor: descriptor)
+            ?? CommandPipeline.validateBindings(in: pipeline.steps, descriptor: descriptor)
     }
 
     private var canSave: Bool {

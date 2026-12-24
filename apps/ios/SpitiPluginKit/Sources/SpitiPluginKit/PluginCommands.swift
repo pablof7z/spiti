@@ -15,6 +15,8 @@ public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable
         case invocationPath
     }
 
+    /// Controls automatic capture of values entered for a run when saving it for reuse.
+    /// Composite Commands Settings lets the author choose a binding explicitly.
     public enum Reuse: String, Codable, Hashable, Sendable {
         case perInvocation
     }

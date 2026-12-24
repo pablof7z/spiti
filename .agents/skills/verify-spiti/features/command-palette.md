@@ -52,3 +52,5 @@ Preconditions: `.agents/skills/verify-spiti/scripts/verify-spiti.sh doctor` exit
 - `LauncherReservedKeys(isMac:)` is the single declarative source of keys reserved inside the Launcher (`Return`, `Esc`, `Tab`, arrows, `⌃N`/`⌃P`, etc.) so `KeyCommandTextField`, `KeymapStore.conflict`, and `KeymapStore.activeBinding` stay aligned.
 - While `KeymapStore.shared.isRecording` is `true`, `FloatingPaletteOverlay` suspends `.cancelAction` and `.onKeyPress(.escape)` so `Esc` cancels recording cleanly instead of dismissing the Launcher.
 - On compact iPhone, Launcher presents as a `.sheet` and defers modal commands until the sheet finishes dismissing so SwiftUI does not drop the second presentation.
+
+The Composite Commands checks mount native lists, forms, menus, sheets, and selection in SpitiTests. The managed iPhone flow drives the named Settings and Omnibar controls through the accessibility tree and verifies the opened note body and saved command.

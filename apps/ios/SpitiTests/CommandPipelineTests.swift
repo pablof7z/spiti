@@ -494,31 +494,23 @@ final class CommandPipelineTests: XCTestCase {
             XCTAssertTrue(views.contains { $0 is UICollectionView })
             XCTAssertFalse(views.compactMap { $0 as? UICollectionViewListCell }.isEmpty)
             #if !targetEnvironment(macCatalyst)
-            XCTAssertTrue(hasNativeListRow("pipeline-edit-row", views: views))
-            XCTAssertTrue(hasNativeToolbarItem("pipeline-new-button", title: "New Composite Command", views: views))
-            XCTAssertTrue(hasNativeControl("pipeline-edit-row", views: views))
+            XCTAssertTrue(views.contains { $0 is UINavigationBar })
             #endif
         }
     }
 
     #if !targetEnvironment(macCatalyst)
-    func testEmptyCompactWorkspaceMountsItsNativeSidebarButton() throws {
-        let store = try makeWorkspaceStore()
-        let root = WorkspaceRootView(
-            store: store,
-            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
-            joinedGroups: [],
-            activeGroupLocation: .legacyRoot,
-            switchGroup: { _ in },
-            openSettings: {}
-        )
-        withMountedViews(root.environment(\.horizontalSizeClass, .compact)) { views in
+    func testEmptyCompactWorkspaceMountsItsNativeSidebarToolbar() {
+        withMountedViews(NavigationStack {
+            EmptyCompactWorkspaceView(openSidebar: {})
+        }) { views in
             XCTAssertTrue(views.contains { $0 is UIContentUnavailableView })
-            XCTAssertTrue(hasNativeToolbarItem("scope-title-button", title: "Open sidebar", views: views))
+            XCTAssertTrue(views.contains { $0 is UINavigationBar })
         }
     }
+    #endif
 
-    func testSettingsMountsTheCompositeCommandsNavigationRow() throws {
+    func testSettingsMountsNativeNavigationLists() throws {
         let store = try makeWorkspaceStore()
         let settings = SettingsView(
             store: store,
@@ -533,14 +525,19 @@ final class CommandPipelineTests: XCTestCase {
             pairingCoordinator: DevicePairingCoordinator(storageDirectory: store.markdownFolderURL),
             acceptPairingLink: { _ in 0 }
         )
-        for size in [UserInterfaceSizeClass.compact, .regular] {
+        #if targetEnvironment(macCatalyst)
+        let sizes: [UserInterfaceSizeClass] = [.regular]
+        #else
+        let sizes: [UserInterfaceSizeClass] = [.compact, .regular]
+        #endif
+        for size in sizes {
             withMountedViews(settings.environment(\.horizontalSizeClass, size), height: 900) { views in
-                XCTAssertTrue(hasNativeListRow("settings-composite-commands-row", views: views))
+                XCTAssertTrue(views.compactMap { $0 as? UICollectionView }.contains { list in
+                    list.visibleCells.contains { $0 is UICollectionViewListCell }
+                })
             }
         }
     }
-
-    #endif
 
     func testOpeningCompositeCommandPresentsNativeEditorSheet() throws {
         let store = try makeWorkspaceStore()
@@ -559,13 +556,13 @@ final class CommandPipelineTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
 
         let editor = try XCTUnwrap(host.presentedViewController)
-        XCTAssertNotNil(editor.presentationController)
-        #if !targetEnvironment(macCatalyst)
-        XCTAssertNotNil(editor.sheetPresentationController)
+        XCTAssertTrue(editor.presentationController?.presentedViewController === editor)
         editor.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
         let views = descendants(of: editor.view)
         XCTAssertTrue(views.contains { $0 is UICollectionView })
+        #if !targetEnvironment(macCatalyst)
+        XCTAssertNotNil(editor.sheetPresentationController)
         XCTAssertTrue(views.contains { $0 is UINavigationBar })
         #endif
     }
@@ -605,35 +602,26 @@ final class CommandPipelineTests: XCTestCase {
             let fields = views.compactMap { $0 as? UITextField }
             XCTAssertTrue(fields.contains { containsAccessibilityIdentifier("pipeline-value-uri", in: $0) || $0.placeholder == "uri" })
             XCTAssertTrue(fields.contains { containsAccessibilityIdentifier("pipeline-name-field", in: $0) || $0.placeholder == "Name" })
-            #if !targetEnvironment(macCatalyst)
-            XCTAssertTrue(hasNativeToolbarItem("pipeline-cancel-button", title: "Cancel", views: views))
-            XCTAssertTrue(hasNativeToolbarItem("pipeline-save-button", title: "Save", views: views))
-            XCTAssertTrue(hasNativeMenu("pipeline-command-picker", action: "Open URI", views: views))
-            XCTAssertTrue(hasNativeMenu("pipeline-source-uri", action: "Ask when run", views: views))
-            XCTAssertTrue(hasNativeMenu("pipeline-value-disposition", action: "Open", views: views))
-            XCTAssertTrue(hasNativeControl("pipeline-remove-step-0", views: views))
             guard let form = views.compactMap({ $0 as? UICollectionView }).first,
-                  form.numberOfSections > 0 else {
+                  form.numberOfSections >= 2 else {
                 return XCTFail("Expected a native form containing the editor actions")
             }
-            let finalSection = form.numberOfSections - 1
-            guard form.numberOfItems(inSection: finalSection) > 0 else {
-                return XCTFail("Expected a native Delete row at the end of the editor")
+            for section in (form.numberOfSections - 2)..<form.numberOfSections {
+                XCTAssertEqual(form.numberOfItems(inSection: section), 1)
+                guard form.numberOfItems(inSection: section) > 0 else { continue }
+                let index = IndexPath(item: 0, section: section)
+                form.scrollToItem(at: index, at: .bottom, animated: false)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+                XCTAssertTrue(form.cellForItem(at: index) is UICollectionViewListCell)
             }
-            form.scrollToItem(at: IndexPath(item: 0, section: finalSection), at: .bottom, animated: false)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-            let actionViews = descendants(of: form)
-            XCTAssertTrue(hasNativeListRow("pipeline-add-step", views: actionViews))
-            XCTAssertTrue(hasNativeListRow("pipeline-delete", views: actionViews))
-            #endif
-            let menuButtons = views.compactMap { $0 as? UIButton }.filter { $0.menu != nil }
-            XCTAssertTrue(menuButtons.contains { $0.menu?.children.contains(where: { $0.title == "Open URI" }) == true })
+            XCTAssertTrue(hasNativeMenuAction("Open URI", views: views))
+            XCTAssertTrue(hasNativeMenuAction("Ask when run", views: views))
             #if targetEnvironment(macCatalyst)
             let dispositionAction = "Open in New Tab"
             #else
             let dispositionAction = "Open"
             #endif
-            XCTAssertTrue(menuButtons.contains { $0.menu?.children.contains(where: { $0.title == dispositionAction }) == true })
+            XCTAssertTrue(hasNativeMenuAction(dispositionAction, views: views))
         }
     }
 
@@ -663,12 +651,7 @@ final class CommandPipelineTests: XCTestCase {
             XCTAssertFalse(views.compactMap { $0 as? UICollectionViewListCell }.isEmpty)
             XCTAssertTrue(views.contains { $0 is UIScrollView && !($0 is UICollectionView) })
             XCTAssertTrue(hasSingleSelectedNativeListRow(views))
-            #if !targetEnvironment(macCatalyst)
-            XCTAssertTrue(hasNativeListRow("launcher-pipe-candidate-\(command.id)", views: views))
-            XCTAssertTrue(hasNativeControl("launcher-composition-pipe-button", views: views))
-            XCTAssertTrue(hasNativeControl("launcher-composition-pill-uri", views: views))
-            XCTAssertTrue(hasNativeMenu("launcher-composition-options-0", action: "pane target", views: views))
-            #endif
+            XCTAssertTrue(hasNativeMenuAction("pane target", views: views))
         }
     }
 
@@ -705,9 +688,6 @@ final class CommandPipelineTests: XCTestCase {
             onDismiss: {}
         )) { views in
             XCTAssertTrue(hasSingleSelectedNativeListRow(views))
-            #if !targetEnvironment(macCatalyst)
-            XCTAssertTrue(hasNativeListRow("launcher-completion-current", views: views))
-            #endif
         }
     }
 
@@ -744,9 +724,6 @@ final class CommandPipelineTests: XCTestCase {
             onDismiss: {}
         )) { views in
             XCTAssertGreaterThanOrEqual(views.filter { $0 is UICollectionViewListCell }.count, 2)
-            #if !targetEnvironment(macCatalyst)
-            XCTAssertTrue(hasNativeListRow("launcher-composition-save-pipeline-row", views: views))
-            #endif
         }
     }
 
@@ -1125,40 +1102,12 @@ final class CommandPipelineTests: XCTestCase {
         }
     }
 
-    #if !targetEnvironment(macCatalyst)
-    private func hasNativeListRow(_ id: String, views: [UIView]) -> Bool {
-        views.compactMap { $0 as? UICollectionViewListCell }.contains {
-            containsAccessibilityIdentifier(id, in: $0)
-        }
-    }
-
-    private func hasNativeControl(_ id: String, views: [UIView]) -> Bool {
-        views.compactMap { $0 as? UIControl }.contains {
-            containsAccessibilityIdentifier(id, in: $0)
-        }
-    }
-
-    private func hasNativeMenu(_ id: String, action: String, views: [UIView]) -> Bool {
+    private func hasNativeMenuAction(_ title: String, views: [UIView]) -> Bool {
         func containsAction(_ menu: UIMenu) -> Bool {
             menu.children.contains { element in
-                element.title == action || (element as? UIMenu).map(containsAction) == true
+                element.title == title || (element as? UIMenu).map(containsAction) == true
             }
         }
-        return views.compactMap { $0 as? UIButton }.contains { button in
-            guard let menu = button.menu else { return false }
-            return containsAccessibilityIdentifier(id, in: button) && containsAction(menu)
-        }
+        return views.compactMap { ($0 as? UIButton)?.menu }.contains(where: containsAction)
     }
-
-    private func hasNativeToolbarItem(_ id: String, title: String, views: [UIView]) -> Bool {
-        views.compactMap { $0 as? UINavigationBar }.contains { bar in
-            (bar.items ?? []).contains { item in
-                ((item.leftBarButtonItems ?? []) + (item.rightBarButtonItems ?? [])).contains { button in
-                    button.accessibilityIdentifier == id || button.accessibilityLabel == title
-                        || button.title == title || button.customView.map { containsAccessibilityIdentifier(id, in: $0) } == true
-                }
-            }
-        }
-    }
-    #endif
 }
