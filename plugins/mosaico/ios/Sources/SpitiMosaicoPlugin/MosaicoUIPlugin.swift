@@ -526,32 +526,14 @@ public final class MosaicoUIPlugin:
               let agent = invocation.stringArgument("agent") else {
             throw MosaicoCommandError(errorDescription: "Missing required action or agent parameter.")
         }
-        var payload: [String: Any] = [
-            "action": actionID,
-            "agent": agent,
-        ]
-        if let sel = invocation.selection {
-            payload["selection_offset"] = sel.utf16SourceRange.lowerBound
-            if !sel.isCollapsed {
-                payload["selection"] = sel.selectedText
-            }
-        }
-        let prompts = await dynamicParameters(
-            for: "send-action", boundArguments: invocation.arguments, context: context
-        )
-        for prompt in prompts {
-            if let answer = invocation.arguments[prompt.id]?.stringValue {
-                payload[prompt.id] = answer
-            }
-        }
-        if let ws = invocation.stringArgument("workspace") {
-            payload["workspace"] = ws
-        }
-        if let relay = invocation.stringArgument("relay") {
-            payload["relay"] = relay
-        }
-        let data = try JSONSerialization.data(withJSONObject: payload)
-        guard let json = String(data: data, encoding: .utf8) else {
+        var payload = invocation.arguments
+        payload["action"] = .string(actionID)
+        payload["agent"] = .string(agent)
+        payload["selection_offset"] = invocation.selection.map { .int(Int64($0.utf16SourceRange.lowerBound)) }
+        payload["selection"] = invocation.selection.flatMap { $0.isCollapsed ? nil : .string($0.selectedText) }
+        payload["workspace"] = invocation.stringArgument("workspace").map(CommandValue.string)
+        payload["relay"] = invocation.stringArgument("relay").map(CommandValue.string)
+        guard let json = CommandValue.object(payload).encodedJSONString() else {
             throw MosaicoCommandError(errorDescription: "Could not encode Mosaico action payload.")
         }
         let result = try await context.noteData.invokeNoteAction(
