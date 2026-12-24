@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Unit and regression tests for deterministic guardrails and diff hazard scanning in check-ios-guardrails.py."""
+
+import importlib.util
+import pathlib
+import subprocess
+import tempfile
+import unittest
+
+SCRIPT_PATH = pathlib.Path(__file__).with_name("check-ios-guardrails.py")
+SPEC = importlib.util.spec_from_file_location("check_ios_guardrails", SCRIPT_PATH)
+assert SPEC and SPEC.loader
+MOD = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MOD)
+
+
+def _init_temp_git_repo(root: pathlib.Path) -> None:
+    subprocess.run(["git", "-C", str(root), "init", "-q", "-b", "master"], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.com"], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True)
+
+
+class GuardrailsTests(unittest.TestCase):
+    def test_no_animation_timelineview_handles_multiline_block_comments_and_strings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "apps" / "ios" / "Spiti" / "Countdown.swift"
+            target.parent.mkdir(parents=True)
+            # Comments (line + block) and strings must not trigger.
+            target.write_text(
+                "import SwiftUI\n"
+                "// TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { _ in }\n"
+                "/*\n"
+                "TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { _ in }\n"
+                "*/\n"
+                "let doc = \"TimelineView(.animation)\"\n"
+                "struct Good { var body: some View { TimelineView(.periodic(from: .now, by: 1.0)) { _ in EmptyView() } } }\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(MOD.check_no_animation_timelineview(root), [])
+
+            # Single-line violation.
+            target.write_text(
+                "import SwiftUI\n"
+                "struct Bad { var body: some View { TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in EmptyView() } } }\n",
+                encoding="utf-8",
+            )
+            errors = MOD.check_no_animation_timelineview(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("no-animation-timelineview", errors[0])
+
+            # Multi-line TimelineView(\n  .animation) violation.
+            target.write_text(
+                "import SwiftUI\n"
+                "struct BadMulti {\n"
+                "  var body: some View {\n"
+                "    TimelineView(\n"
+                "      .animation(minimumInterval: 1.0 / 30.0)\n"
+                "    ) { _ in EmptyView() }\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors = MOD.check_no_animation_timelineview(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("no-animation-timelineview", errors[0])
+
+    def test_workspace_store_published_ratchet_blocks_all_bypasses_and_ignores_comments_strings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            store = root / "apps" / "ios" / "Spiti" / "WorkspaceStore.swift"
+            store.parent.mkdir(parents=True)
+            store.write_text(
+                "final class WorkspaceStore: ObservableObject {\n"
+                "    @Published private(set) var paths: [String] = []\n"
+                "    // @Published var commentedOutCounter = 0\n"
+                "    /*\n"
+                "    @Published var blockCommented = 0\n"
+                "    */\n"
+                "    let help = \"Never add @Published var foo here\"\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(MOD.check_workspace_store_published_ratchet(root), [])
+
+            # Multi-line modifier between @Published and var.
+            store.write_text(
+                "final class WorkspaceStore {\n"
+                "    @Published\n"
+                "    private(set)\n"
+                "    var sneakyCounter: Int = 0\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors = MOD.check_workspace_store_published_ratchet(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("sneakyCounter", errors[0])
+
+            # Second @Published on same line as allowlisted var.
+            store.write_text(
+                "final class WorkspaceStore {\n"
+                "    @Published var paths: [String] = []; @Published var sneakySecond: Int = 0\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors = MOD.check_workspace_store_published_ratchet(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("sneakySecond", errors[0])
+
+    def test_diff_hazards_staged_reverted_plusplus_python_comments_and_invalid_base(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _init_temp_git_repo(root)
+            (root / "apps" / "ios" / "Spiti").mkdir(parents=True)
+            (root / "apps" / "ios" / "Spiti" / "Foo.swift").write_text("struct Clean {}\n", encoding="utf-8")
+            (root / "tool.py").write_text("# init\n", encoding="utf-8")
+            (root / "poll.ts").write_text("let x = 0;\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "init"], check=True)
+
+            # 1. Staged-only hazards must be detected.
+            (root / "apps" / "ios" / "Spiti" / "Foo.swift").write_text(
+                "struct Dirty {\n  @Published var x = 0\n  func f() async { try? await Task.sleep(for: .seconds(1)) }\n}\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "-C", str(root), "add", "apps/ios/Spiti/Foo.swift"], check=True)
+            staged_res = MOD.scan_diff_hazards_from_text(MOD.collect_live_git_diff(root, "master"))
+            self.assertTrue(staged_res["requiresSignalTrace"])
+            self.assertIn("timer-or-poll-loop", {h["kind"] for h in staged_res["hazards"]})
+
+            # 2. Committed hazard later reverted in working tree must NOT report phantom hazard.
+            subprocess.run(["git", "-C", str(root), "checkout", "-q", "-b", "feat"], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "add hazard"], check=True)
+            (root / "apps" / "ios" / "Spiti" / "Foo.swift").write_text("struct Clean {}\n", encoding="utf-8")
+            reverted_res = MOD.scan_diff_hazards_from_text(MOD.collect_live_git_diff(root, "master"))
+            self.assertFalse(reverted_res["requiresSignalTrace"])
+
+            # 3. Python # comments must not trigger hazards.
+            (root / "tool.py").write_text(
+                "# init\n# Avoid time.sleep and subprocess.run in hot loops\n",
+                encoding="utf-8",
+            )
+            py_res = MOD.scan_diff_hazards_from_text(MOD.collect_live_git_diff(root, "master"))
+            self.assertFalse(py_res["requiresSignalTrace"])
+
+            # 4. Added line starting with `++ ` inside hunk must not disable rest of file.
+            (root / "poll.ts").write_text("let x = 0;\n++ x;\nwhile (true) { }\n", encoding="utf-8")
+            ts_res = MOD.scan_diff_hazards_from_text(MOD.collect_live_git_diff(root, "master"))
+            self.assertTrue(ts_res["requiresSignalTrace"])
+            self.assertIn("while-loop", {h["kind"] for h in ts_res["hazards"]})
+
+            # 5. Nonexistent base_ref must fail loudly.
+            with self.assertRaises(RuntimeError):
+                MOD.collect_live_git_diff(root, "nonexistent/ref")
+
+
+if __name__ == "__main__":
+    unittest.main()

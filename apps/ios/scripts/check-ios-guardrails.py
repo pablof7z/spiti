@@ -1721,17 +1721,365 @@ def print_structural_inventory(root: pathlib.Path) -> int:
     return 0
 
 
+def _strip_swift_comments_and_strings(text: str) -> str:
+    """Blank Swift // comments, nested /* ... */ block comments, and string literals while preserving line numbers."""
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    block_depth = 0
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if block_depth > 0:
+            if ch == "/" and nxt == "*":
+                block_depth += 1
+                out.append("  ")
+                i += 2
+            elif ch == "*" and nxt == "/":
+                block_depth -= 1
+                out.append("  ")
+                i += 2
+            elif ch == "\n":
+                out.append("\n")
+                i += 1
+            else:
+                out.append(" ")
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            block_depth = 1
+            out.append("  ")
+            i += 2
+            continue
+        if ch == "/" and nxt == "/":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        if text[i : i + 3] == '"""':
+            out.append("   ")
+            i += 3
+            while i < n:
+                if text[i : i + 3] == '"""':
+                    out.append("   ")
+                    i += 3
+                    break
+                if text[i] == "\\" and i + 1 < n:
+                    out.append("\n" if text[i + 1] == "\n" else "  ")
+                    i += 2
+                else:
+                    out.append("\n" if text[i] == "\n" else " ")
+                    i += 1
+            continue
+        if ch == '"':
+            out.append(" ")
+            i += 1
+            while i < n:
+                if text[i] == "\\" and i + 1 < n:
+                    out.append("  ")
+                    i += 2
+                elif text[i] == '"':
+                    out.append(" ")
+                    i += 1
+                    break
+                elif text[i] == "\n":
+                    out.append("\n")
+                    i += 1
+                    break
+                else:
+                    out.append(" ")
+                    i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _strip_python_line_comment(line: str) -> str:
+    """Strip # comments from a single Python line without stripping inside quotes."""
+    in_quote: str | None = None
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if in_quote:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_quote = ch
+            i += 1
+            continue
+        if ch == "#":
+            return line[:i]
+        i += 1
+    return line
+
+
+def check_no_animation_timelineview(root: pathlib.Path) -> list[str]:
+    """Ban TimelineView(.animation) across single-line and multi-line Swift calls, ignoring comments and strings."""
+    today = datetime.date.today()
+    errors: list[str] = []
+    rx = re.compile(r"\bTimelineView\s*\(\s*\.animation\b", re.MULTILINE)
+    for swift_file in iter_ios_swift_files(root):
+        rel = swift_file.relative_to(root)
+        raw_text = swift_file.read_text(encoding="utf-8", errors="replace")
+        raw_lines = raw_text.splitlines()
+        cleaned = _strip_swift_comments_and_strings(raw_text)
+        for match in rx.finditer(cleaned):
+            lineno = cleaned.count("\n", 0, match.start()) + 1
+            line = raw_lines[lineno - 1] if 1 <= lineno <= len(raw_lines) else ""
+            check_line_rule(
+                rel,
+                lineno,
+                line,
+                "no-animation-timelineview",
+                "Do not use TimelineView(.animation) for periodic/countdown UI (causes 30-120Hz SwiftUI layout churn); use .periodic(from:by:), .everyMinute, or Core Animation/implicit transitions instead.",
+                today,
+                errors,
+            )
+    return errors
+
+
+WORKSPACE_STORE_PUBLISHED_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "assetRevisionTick",
+        "autoHidePropertyKeys",
+        "avatarData",
+        "displayName",
+        "folderUnavailable",
+        "groupID",
+        "groupName",
+        "layouts",
+        "localSettings",
+        "pathMetadataTick",
+        "paths",
+        "pinnedCommandsRevisionTick",
+        "propertyRegistry",
+        "recentSearches",
+        "resolvedStartPageStoragePath",
+        "roster",
+        "sharedPathSettings",
+        "showHiddenPaths",
+        "startPageLogicalPath",
+        "unseenPaths",
+    }
+)
+
+
+def check_workspace_store_published_ratchet(root: pathlib.Path) -> list[str]:
+    """No-growth ratchet on @Published properties in WorkspaceStore.swift.
+
+    Parses comment- and string-stripped Swift source across lines so multi-line
+    attributes/modifiers and multiple declarations per line cannot bypass the ratchet.
+    """
+    today = datetime.date.today()
+    errors: list[str] = []
+    store_file = root / "apps" / "ios" / "Spiti" / "WorkspaceStore.swift"
+    if not store_file.is_file():
+        return errors
+
+    rel = store_file.relative_to(root)
+    raw_text = store_file.read_text(encoding="utf-8", errors="replace")
+    raw_lines = raw_text.splitlines()
+    cleaned = _strip_swift_comments_and_strings(raw_text)
+
+    published_var_re = re.compile(
+        r"@Published\b"
+        r"(?:\s|@\w+(?:\([^)]*\))?|\b(?:private|fileprivate|internal|public|open)(?:\s*\(\s*set\s*\))?|\b(?:nonisolated|lazy|weak|unowned|static|class|final|override)\b)*"
+        r"\bvar\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+    )
+    for match in published_var_re.finditer(cleaned):
+        prop_name = match.group(1)
+        if prop_name in WORKSPACE_STORE_PUBLISHED_ALLOWLIST:
+            continue
+        lineno = cleaned.count("\n", 0, match.start()) + 1
+        line = raw_lines[lineno - 1] if 1 <= lineno <= len(raw_lines) else ""
+        check_line_rule(
+            rel,
+            lineno,
+            line,
+            "no-new-published-workspace-store-property",
+            f"Do not add new @Published property '{prop_name}' on root WorkspaceStore (global objectWillChange blast radius). Use a non-@Published PassthroughSubject/CurrentValueSubject or scoped leaf @Observable controller instead.",
+            today,
+            errors,
+        )
+    return errors
+
+
+DIFF_HAZARD_SOURCE_SUFFIXES = frozenset(
+    {".swift", ".rs", ".py", ".ts", ".tsx", ".kt", ".mjs", ".js"}
+)
+DIFF_HAZARD_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("animation-timelineview", re.compile(r"\bTimelineView\s*\(\s*\.animation\b")),
+    ("timer-or-poll-loop", re.compile(r"\b(?:Timer\.scheduledTimer|Timer\.publish|DispatchSourceTimer|CADisplayLink|Task\.sleep|time\.sleep|tokio::time::interval)\b")),
+    ("while-loop", re.compile(r"^\s*while\b")),
+    ("ffi-wait-or-stream", re.compile(r"\b(?:wait_[a-z0-9_]+|wait_any_change|wait_session_properties|queryPlugin\s*\(|on_change)\b")),
+    ("root-invalidation-broadcast", re.compile(r"@Published\b|\bobjectWillChange\.send\s*\(")),
+    ("subprocess-spawn", re.compile(r"\b(?:subprocess\.run|subprocess\.Popen|Command::new|Process\(\))\b")),
+]
+
+
+def _is_hazard_source_path(rel_path: str) -> bool:
+    p = pathlib.Path(rel_path)
+    if p.suffix not in DIFF_HAZARD_SOURCE_SUFFIXES:
+        return False
+    lower_parts = {part.lower() for part in p.parts}
+    if lower_parts & {"tests", "spititests", "spitiuireviewtests", "fixtures"}:
+        return False
+    name = p.name.lower()
+    if name.startswith("test_") or name.endswith("tests.swift") or name.endswith("_test.rs"):
+        return False
+    return True
+
+
+def scan_diff_hazards_from_text(diff_text: str) -> dict[str, object]:
+    """Scan a unified git diff for reactive/async/invalidation hazard surfaces."""
+    hazards: list[dict[str, object]] = []
+    current_file: str | None = None
+    current_line = 0
+    in_hunk = False
+    hunk_re = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+    for raw in diff_text.splitlines():
+        if raw.startswith("diff --git "):
+            in_hunk = False
+            current_file = None
+            current_line = 0
+            continue
+        if not in_hunk and raw.startswith("+++ b/"):
+            current_file = raw[6:].strip()
+            current_line = 0
+            continue
+        if not in_hunk and raw.startswith("+++ "):
+            current_file = None
+            continue
+        hunk = hunk_re.match(raw)
+        if hunk:
+            in_hunk = True
+            current_line = int(hunk.group(1))
+            continue
+        if not in_hunk:
+            continue
+        if raw.startswith("+"):
+            added = raw[1:]
+            if current_file and _is_hazard_source_path(current_file):
+                if current_file.endswith(".py"):
+                    code = _strip_python_line_comment(added)
+                else:
+                    code = _strip_comments_preserving_strings(added)
+                for kind, rx in DIFF_HAZARD_PATTERNS:
+                    if rx.search(code):
+                        hazards.append(
+                            {
+                                "file": current_file,
+                                "line": current_line,
+                                "kind": kind,
+                                "snippet": added.strip()[:160],
+                            }
+                        )
+            current_line += 1
+        elif not raw.startswith("-"):
+            current_line += 1
+
+    return {
+        "requiresSignalTrace": len(hazards) > 0,
+        "hazards": hazards,
+    }
+
+
+def collect_live_git_diff(root: pathlib.Path, base_ref: str) -> str:
+    """Collect live diff from merge-base(base_ref, HEAD) to working tree (committed + staged + unstaged) plus untracked source files."""
+    mb = subprocess.run(
+        ["git", "-C", str(root), "merge-base", base_ref, "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if mb.returncode != 0 or not mb.stdout.strip():
+        detail = (mb.stderr or mb.stdout or f"cannot resolve base ref '{base_ref}'").strip()
+        raise RuntimeError(f"git merge-base {base_ref} HEAD failed: {detail}")
+    merge_base = mb.stdout.strip()
+
+    chunks: list[str] = []
+    live_diff = subprocess.run(
+        ["git", "-C", str(root), "diff", "--no-color", merge_base],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if live_diff.returncode != 0:
+        detail = (live_diff.stderr or live_diff.stdout).strip()
+        raise RuntimeError(f"git diff {merge_base} failed: {detail}")
+    if live_diff.stdout:
+        chunks.append(live_diff.stdout)
+
+    untracked = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if untracked.returncode == 0:
+        for rel in sorted(line.strip() for line in untracked.stdout.splitlines() if line.strip()):
+            if not _is_hazard_source_path(rel):
+                continue
+            full = root / rel
+            if not full.is_file():
+                continue
+            lines = full.read_text(encoding="utf-8", errors="replace").splitlines()
+            synthetic = [f"diff --git a/{rel} b/{rel}", f"+++ b/{rel}", f"@@ -0,0 +1,{len(lines)} @@"] + [
+                f"+{line}" for line in lines
+            ]
+            chunks.append("\n".join(synthetic))
+    return "\n".join(chunks)
+
+
+def print_diff_hazards(root: pathlib.Path, base_ref: str) -> int:
+    try:
+        diff_text = collect_live_git_diff(root, base_ref)
+    except RuntimeError as exc:
+        print(f"Spiti diff-hazards failed: {exc}", file=sys.stderr)
+        return 1
+    result = scan_diff_hazards_from_text(diff_text)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     args = argv[1:]
     inventory_mode = False
-    if "--structural-inventory" in args:
-        inventory_mode = True
-        args = [a for a in args if a != "--structural-inventory"]
-    root = pathlib.Path(args[0]).resolve() if args else ROOT
+    diff_hazards_base: str | None = None
+    filtered: list[str] = []
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg == "--structural-inventory":
+            inventory_mode = True
+            idx += 1
+        elif arg == "--diff-hazards":
+            if idx + 1 < len(args) and not args[idx + 1].startswith("-"):
+                diff_hazards_base = args[idx + 1]
+                idx += 2
+            else:
+                diff_hazards_base = "origin/master"
+                idx += 1
+        else:
+            filtered.append(arg)
+            idx += 1
+
+    root = pathlib.Path(filtered[0]).resolve() if filtered else ROOT
     if inventory_mode:
         return print_structural_inventory(root)
+    if diff_hazards_base is not None:
+        return print_diff_hazards(root, diff_hazards_base)
     errors = (
         check_swift_files(root)
+        + check_no_animation_timelineview(root)
         + check_performance_guardrails(root)
         + check_accent_color_guardrail(root)
         + check_architecture_guardrails(root)
@@ -1749,6 +2097,7 @@ def main(argv: list[str]) -> int:
         + check_no_cli_member_presence_or_v1_only_commit_msg(root)
         + check_no_hardcoded_plugin_ids_in_core(root)
         + check_plugin_host_perf_and_isolation(root)
+        + check_workspace_store_published_ratchet(root)
         + check_swift_file_line_ceiling(root)
     )
     if errors:
