@@ -912,26 +912,23 @@ final class CommandPipelineTests: XCTestCase {
 
     func testOpenURIKeepsEmbeddedDispositionUnlessAnOverrideWasSupplied() async throws {
         let store = try makeWorkspaceStore()
+        var overrides: [OpenDisposition?] = []
         let workspace = WorkspaceRootView(
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
             joinedGroups: [],
             activeGroupLocation: .legacyRoot,
             switchGroup: { _ in },
-            openSettings: {}
-        )
-        let router = WorkspaceCommandRouter.shared
-        let previous = router.openOwnedURI
-        defer { router.openOwnedURI = previous }
-        var overrides: [OpenDisposition?] = []
-        router.openOwnedURI = { route, disposition, _ in
-            guard case .note(let note) = route else {
-                return .failed(reason: "Expected a note deep link")
+            openSettings: {},
+            onOpenOwnedURI: { route, disposition, _ in
+                guard case .note(let note) = route else {
+                    return .failed(reason: "Expected a note deep link")
+                }
+                XCTAssertEqual(note.disposition, .split(.left))
+                overrides.append(disposition)
+                return .executed(nil)
             }
-            XCTAssertEqual(note.disposition, .split(.left))
-            overrides.append(disposition)
-            return .executed(nil)
-        }
+        )
 
         let uri = CommandValue.string("spiti://another-workspace/projects/spiti?disposition=split-left")
         let inherited = await workspace.executeOpenURICommand(input: .programmatic(arguments: ["uri": uri]))
