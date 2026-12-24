@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     env,
     io::{Write, stdout},
     path::Path,
@@ -13,7 +13,7 @@ use notes_peer::plugins::spiti_plugin_api::{
 use serde::{Deserialize, Serialize};
 use spiti_host::{
     control_socket::ControlRequest,
-    mac_ipc::{MacUiCommandRequest, MacUiRunParams},
+    mac_ipc::{MacUiCommandRequest, MacUiRunParams, merge_command_catalogs},
 };
 use tokio::time::timeout;
 
@@ -492,27 +492,10 @@ fn merge_discovery_results(
     endpoints.insert("daemon".to_string(), daemon.1);
     endpoints.insert("mac_app".to_string(), mac_app.1);
 
-    let mut by_id: BTreeMap<String, CommandDescriptor> = BTreeMap::new();
-    let mut collisions = BTreeSet::new();
-
-    for cmd in daemon.0 {
-        if by_id.contains_key(&cmd.id) {
-            collisions.insert(cmd.id.clone());
-        } else {
-            by_id.insert(cmd.id.clone(), cmd);
-        }
-    }
-    for cmd in mac_app.0 {
-        if by_id.contains_key(&cmd.id) {
-            collisions.insert(cmd.id.clone());
-        } else {
-            by_id.insert(cmd.id.clone(), cmd);
-        }
-    }
-
+    let (commands, collisions) = merge_command_catalogs(daemon.0.into_iter().chain(mac_app.0));
     DiscoveryReport {
         ok: collisions.is_empty(),
-        commands: by_id.into_values().collect(),
+        commands,
         endpoints,
         collisions: collisions.into_iter().collect(),
     }

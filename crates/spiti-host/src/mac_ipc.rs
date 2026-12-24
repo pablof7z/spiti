@@ -5,7 +5,10 @@
 //! (`target_os = "ios"` without `target_abi = "macabi"`), exports compile as
 //! no-op stubs so Apple UniFFI Swift bindings remain identical across all slices.
 
-use std::sync::{Arc, Mutex, RwLock};
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    sync::{Arc, Mutex, RwLock},
+};
 
 use notes_peer::plugins::spiti_plugin_api::{CommandDescriptor, CommandInvocationContext};
 use serde::{Deserialize, Serialize};
@@ -63,6 +66,62 @@ pub struct MacUiCommandResponse {
     pub commands: Option<Vec<CommandDescriptor>>,
     #[serde(default)]
     pub unavailable: bool,
+}
+
+pub const DUPLICATE_COMMAND_OWNER_REASON: &str =
+    "This command has multiple registrations across the daemon and Mac app catalogs.";
+
+/// Keep one display entry per ID and remove ambiguous commands from execution.
+pub fn merge_command_catalogs(
+    commands: impl IntoIterator<Item = CommandDescriptor>,
+) -> (Vec<CommandDescriptor>, BTreeSet<String>) {
+    let mut by_id = BTreeMap::new();
+    let mut collisions = BTreeSet::new();
+    for command in commands {
+        match by_id.entry(command.id.clone()) {
+            Entry::Vacant(entry) => {
+                entry.insert(command);
+            }
+            Entry::Occupied(mut entry) => {
+                collisions.insert(command.id);
+                let descriptor = entry.get_mut();
+                descriptor.available = false;
+                descriptor.unavailable_reason = Some(DUPLICATE_COMMAND_OWNER_REASON.to_owned());
+            }
+        }
+    }
+    (by_id.into_values().collect(), collisions)
+}
+
+/// Apply the same ownership policy in the Mac Hooks settings command picker.
+#[uniffi::export]
+pub fn merge_command_catalogs_json(commands_json: String) -> Result<String, MacHooksError> {
+    let commands = serde_json::from_str::<Vec<CommandDescriptor>>(&commands_json);
+    commands
+        .and_then(|commands| serde_json::to_string(&merge_command_catalogs(commands).0))
+        .map_err(|error| MacHooksError::OperationFailed {
+            detail: error.to_string(),
+        })
+}
+
+pub async fn list_ui_commands(
+    bridge: &dyn MacUiCommandBridge,
+) -> Result<Vec<CommandDescriptor>, String> {
+    let response = bridge
+        .handle_command_json(
+            r#"{"command":"list-commands","params":{"include_dynamic_parameters":false}}"#.into(),
+        )
+        .await;
+    let response = serde_json::from_str::<MacUiCommandResponse>(&response)
+        .map_err(|err| format!("invalid UI command catalog JSON: {err}"))?;
+    if !response.ok {
+        return Err(response
+            .error
+            .unwrap_or_else(|| "The Mac app rejected command discovery.".to_owned()));
+    }
+    response
+        .commands
+        .ok_or_else(|| "The Mac app returned no command catalog.".to_owned())
 }
 
 /// Dispatches a typed `run` command in-process through `MacUiCommandBridge`.
