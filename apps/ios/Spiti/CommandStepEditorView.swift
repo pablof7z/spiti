@@ -3,10 +3,9 @@ import SwiftUI
 
 struct CommandStepEditorView: View {
     let commands: [ExecutableCommandDescriptor]
-    let selectedCommandID: String
+    let step: CommandPipelineStep
     let upstreamFields: [PipelineUpstreamField]
     let onSelectCommand: (String) -> Void
-    let argumentBinding: (String) -> CommandStepArgument?
     let onChangeArgument: (String, CommandStepArgument?) -> Void
     let completeArgument: (String, String, String, [String: CommandValue]) async -> [PluginCommandCompletion]
     let dynamicParameters: [PluginCommandParameter]
@@ -20,7 +19,7 @@ struct CommandStepEditorView: View {
     @State private var completionsByParam: [String: [PluginCommandCompletion]] = [:]
 
     private var selectedCommand: ExecutableCommandDescriptor? {
-        let norm = CommandID.normalize(selectedCommandID)
+        let norm = CommandID.normalize(step.commandID)
         return commands.first { $0.id == norm }
     }
 
@@ -28,25 +27,15 @@ struct CommandStepEditorView: View {
         (selectedCommand?.parameters ?? []) + dynamicParameters
     }
 
-    private var literalArguments: [String: CommandValue] {
-        var result: [String: CommandValue] = [:]
-        for param in selectedCommand?.parameters ?? [] {
-            if case .literal(let value) = argumentBinding(param.id), value.isBoundValue {
-                result[param.id] = value
-            }
-        }
-        return result
-    }
-
     var body: some View {
         Group {
             Picker("Command", selection: Binding(
-                get: { CommandID.normalize(selectedCommandID) },
+                get: { CommandID.normalize(step.commandID) },
                 set: { onSelectCommand($0) }
             )) {
                 if selectedCommand == nil {
-                    Text(selectedCommandID.isEmpty ? "Choose Command…" : "Unavailable Command")
-                        .tag(CommandID.normalize(selectedCommandID))
+                    Text(step.commandID.isEmpty ? "Choose Command…" : "Unavailable Command")
+                        .tag(CommandID.normalize(step.commandID))
                 }
                 ForEach(commands) { cmd in
                     Text(cmd.title).tag(cmd.id)
@@ -74,10 +63,10 @@ struct CommandStepEditorView: View {
                 parameterRow(param)
             }
         }
-        .task(id: StepInputs(commandID: selectedCommandID, arguments: literalArguments, parameters: dynamicParameters)) {
+        .task(id: StepInputs(commandID: step.commandID, arguments: step.literalArguments, parameters: dynamicParameters)) {
             completionsByParam = [:]
             guard let cmd = selectedCommand else { return }
-            let literal = literalArguments
+            let literal = step.literalArguments
             for param in allParameters where param.kind == .entity {
                 let items = await completeArgument(cmd.id, param.id, "", literal)
                 guard !Task.isCancelled else { return }
@@ -88,7 +77,7 @@ struct CommandStepEditorView: View {
 
     @ViewBuilder
     private func parameterRow(_ param: PluginCommandParameter) -> some View {
-        let current = argumentBinding(param.id)
+        let current = step.arguments[param.id]
         LabeledContent {
             HStack {
                 switch current {

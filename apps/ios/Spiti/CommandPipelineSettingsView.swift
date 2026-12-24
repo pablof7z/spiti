@@ -176,15 +176,12 @@ struct CommandPipelineEditorSheet: View {
                 Section {
                     CommandStepEditorView(
                         commands: commands,
-                        selectedCommandID: step.commandID,
+                        step: step,
                         upstreamFields: upstreamFields(before: index),
                         onSelectCommand: { newID in
                             guard let command = commands.first(where: { $0.id == newID }) else { return }
                             let upstream = upstreamFields(before: index)
                             pipeline.replaceCommand(at: index, with: command, autoBindings: command.matchingAutoBindings(from: upstream))
-                        },
-                        argumentBinding: { paramID in
-                            pipeline.steps[index].arguments[paramID]
                         },
                         onChangeArgument: { paramID, newBinding in
                             let parameters = descriptor(for: step.commandID)?.parameters ?? []
