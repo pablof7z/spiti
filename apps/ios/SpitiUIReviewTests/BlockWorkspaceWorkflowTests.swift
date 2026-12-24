@@ -856,6 +856,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
     @MainActor
     private func runPaletteCommand(_ title: String, in app: XCUIApplication) {
+        #if targetEnvironment(macCatalyst)
+        app.typeKey("p", modifierFlags: [.command])
+        #else
         if UIDevice.current.userInterfaceIdiom == .pad {
             app.typeKey("p", modifierFlags: [.command])
         } else {
@@ -866,13 +869,15 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             XCTAssertTrue(launcher.waitForExistence(timeout: 5), app.debugDescription)
             launcher.tap()
         }
+        #endif
         let input = app.textFields["launcher-input"].firstMatch
         XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
         input.typeText(title)
-        let command = app.descendants(matching: .any)
-            .matching(identifier: "launcher-row-cmd:action")
-            .matching(NSPredicate(format: "label CONTAINS[c] %@", title))
-            .firstMatch
+        let commandRows = app.descendants(matching: .any).matching(identifier: "launcher-row-cmd:action")
+        let titleMatches = NSPredicate(format: "label ==[c] %@ OR label BEGINSWITH[c] %@", title, title + ",")
+        let directlyLabeledRow = commandRows.matching(titleMatches).firstMatch
+        let labeledButton = commandRows.buttons.matching(titleMatches).firstMatch
+        let command = directlyLabeledRow.exists ? directlyLabeledRow : labeledButton
         XCTAssertTrue(command.waitForExistence(timeout: 5), app.debugDescription)
         command.tap()
     }
@@ -1729,6 +1734,234 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
         capture("Contact detail with frontmatter card and Markdown notes", in: app)
         try audit(app)
+    }
+
+    @MainActor
+    func testCreatesAndReopensCompositeCommand() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+            app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "empty-workspace"
+            app.launch()
+            XCTAssertTrue(app.staticTexts["No Notes Yet"].waitForExistence(timeout: 10), app.debugDescription)
+            let sidebar = app.buttons["scope-title-button"].firstMatch
+            XCTAssertTrue(sidebar.waitForExistence(timeout: 5), app.debugDescription)
+            sidebar.tap()
+            XCTAssertTrue(app.buttons["tree-sheet-settings-button"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+            app.terminate()
+        }
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launch()
+
+        openSettings(app)
+        let commands = app.buttons["settings-composite-commands-row"].firstMatch
+        XCTAssertTrue(scrollToFind(commands, in: app), app.debugDescription)
+        commands.tap()
+
+        let create = app.buttons["pipeline-new-button"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 5), app.debugDescription)
+        create.tap()
+        let saveEditor = app.buttons["pipeline-save-button"].firstMatch
+        XCTAssertTrue(saveEditor.waitForExistence(timeout: 5), app.debugDescription)
+        let name = app.textFields["pipeline-name-field"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5), app.debugDescription)
+        name.tap()
+        name.typeText("Open reference")
+        let command = app.buttons["pipeline-step-0-command-picker"].firstMatch
+        XCTAssertTrue(scrollToFind(command, in: app), app.debugDescription)
+        command.tap()
+        let openURI = app.buttons["Open URI"].firstMatch
+        XCTAssertTrue(openURI.waitForExistence(timeout: 5), app.debugDescription)
+        openURI.tap()
+        let source = app.buttons["pipeline-step-0-source-uri"].firstMatch
+        XCTAssertTrue(scrollToFind(source, in: app), app.debugDescription)
+        source.tap()
+        let fixed = app.buttons["Fixed value"].firstMatch
+        XCTAssertTrue(fixed.waitForExistence(timeout: 5), app.debugDescription)
+        fixed.tap()
+        XCTAssertTrue(fixed.waitForNonExistence(timeout: 5), app.debugDescription)
+        let literal = app.textFields["pipeline-step-0-value-uri"].firstMatch
+        XCTAssertTrue(literal.waitForExistence(timeout: 5), app.debugDescription)
+        app.typeText("/old")
+        XCTAssertEqual(literal.value as? String, "/old")
+        source.tap()
+        let unset = app.buttons["Unset"].firstMatch
+        XCTAssertTrue(unset.waitForExistence(timeout: 5), app.debugDescription)
+        unset.tap()
+        XCTAssertTrue(literal.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(source.label, "Unset")
+        XCTAssertNotEqual(literal.value as? String, "/old")
+        source.tap()
+        let ask = app.buttons["Ask when run"].firstMatch
+        XCTAssertTrue(ask.waitForExistence(timeout: 5), app.debugDescription)
+        ask.tap()
+        let disposition = app.buttons["pipeline-step-0-value-disposition"].firstMatch
+        XCTAssertTrue(scrollToFind(disposition, in: app), app.debugDescription)
+        disposition.tap()
+        let openInCurrentPane = app.buttons["Open"].firstMatch
+        XCTAssertTrue(openInCurrentPane.waitForExistence(timeout: 5), app.debugDescription)
+        openInCurrentPane.tap()
+        let dispositionSource = app.buttons["pipeline-step-0-source-disposition"].firstMatch
+        XCTAssertTrue(dispositionSource.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(dispositionSource.label, "Fixed")
+        let addStep = app.buttons["pipeline-add-step"].firstMatch
+        XCTAssertTrue(scrollToFind(addStep, in: app), app.debugDescription)
+        addStep.tap()
+        let secondCommand = app.buttons["pipeline-step-1-command-picker"].firstMatch
+        XCTAssertTrue(scrollToFind(secondCommand, in: app), app.debugDescription)
+        secondCommand.tap()
+        XCTAssertTrue(openURI.waitForExistence(timeout: 5), app.debugDescription)
+        openURI.tap()
+        let downstreamSource = app.buttons["pipeline-step-1-source-uri"].firstMatch
+        XCTAssertTrue(scrollToFind(downstreamSource, in: app), app.debugDescription)
+        downstreamSource.tap()
+        let upstreamURI = app.buttons["Step 1 → URI"].firstMatch
+        XCTAssertTrue(upstreamURI.waitForExistence(timeout: 5), app.debugDescription)
+        upstreamURI.tap()
+        XCTAssertEqual(downstreamSource.label, "Step 1 → URI")
+        let removeAddedStep = app.buttons["pipeline-remove-step-1"].firstMatch
+        XCTAssertTrue(scrollToFind(removeAddedStep, in: app), app.debugDescription)
+        removeAddedStep.tap()
+        XCTAssertTrue(removeAddedStep.waitForNonExistence(timeout: 5))
+        capture("Composite command editor", in: app)
+        saveEditor.tap()
+
+        XCTAssertTrue(app.staticTexts["Open reference"].firstMatch.waitForExistence(timeout: 5))
+        let edit = app.buttons["pipeline-edit-row"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), app.debugDescription)
+        edit.tap()
+        let cancel = app.buttons["pipeline-cancel-button"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(app.textFields["pipeline-name-field"].firstMatch.value as? String, "Open reference")
+        capture("Saved composite command", in: app)
+        name.tap()
+        name.typeText(" draft")
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Open reference"].firstMatch.exists)
+
+        // Launch a new scene so this runs through normal discovery of the saved command.
+        app.terminate()
+        app.launch()
+        runPaletteCommand("Open reference", in: app)
+        let prompt = app.textViews["launcher-composition-text-input"].firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5), app.debugDescription)
+        prompt.tap()
+        #if targetEnvironment(macCatalyst)
+        prompt.typeText("/3\n")
+        #else
+        prompt.typeText("/3")
+        let submit = app.buttons["launcher-composition-submit"].firstMatch
+        XCTAssertTrue(submit.waitForExistence(timeout: 5), app.debugDescription)
+        submit.tap()
+        #endif
+        assertOpenedNote(in: app, containing: "Opens directly from README.")
+        capture("Saved composite command invoked from Omnibar", in: app)
+
+        openSettings(app)
+        XCTAssertTrue(scrollToFind(commands, in: app), app.debugDescription)
+        commands.tap()
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), app.debugDescription)
+        edit.tap()
+        let delete = app.buttons["pipeline-delete"].firstMatch
+        XCTAssertTrue(scrollToFind(delete, in: app), app.debugDescription)
+        delete.tap()
+        XCTAssertTrue(delete.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(create.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Open reference"].firstMatch.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testSavesPipelineFromOmnibarPipePicker() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "linked-settings"
+        app.launch()
+
+        runPaletteCommand("Open URI", in: app)
+        let pipe = app.buttons["launcher-composition-pipe-button"].firstMatch
+        XCTAssertTrue(pipe.waitForExistence(timeout: 5), app.debugDescription)
+        pipe.tap()
+        let input = app.textFields["launcher-input"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
+        input.typeText("Open URI")
+        let picker = app.descendants(matching: .any)["launcher-pipe-picker-list"].firstMatch
+        let candidate = picker.buttons["launcher-pipe-candidate-workspace.open-uri"].firstMatch
+        XCTAssertTrue(candidate.waitForExistence(timeout: 5), app.debugDescription)
+        candidate.tap()
+        let options = app.buttons["launcher-composition-options-1"].firstMatch
+        XCTAssertTrue(options.waitForExistence(timeout: 5), app.debugDescription)
+        options.tap()
+        let uriBinding = app.buttons["uri"].firstMatch
+        XCTAssertTrue(uriBinding.waitForExistence(timeout: 5), app.debugDescription)
+        uriBinding.tap()
+        let enter = app.buttons["Enter Value"].firstMatch
+        XCTAssertTrue(enter.waitForExistence(timeout: 5), app.debugDescription)
+        enter.tap()
+        XCTAssertTrue(app.textViews["launcher-composition-text-input"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        options.tap()
+        XCTAssertTrue(uriBinding.waitForExistence(timeout: 5), app.debugDescription)
+        uriBinding.tap()
+        let priorURI = app.buttons["Step 1 → URI"].firstMatch
+        XCTAssertTrue(priorURI.waitForExistence(timeout: 5), app.debugDescription)
+        priorURI.tap()
+        let boundURI = app.buttons["launcher-composition-pill-uri"].firstMatch
+        XCTAssertTrue(boundURI.waitForExistence(timeout: 5), app.debugDescription)
+        boundURI.tap()
+        XCTAssertTrue(app.textViews["launcher-composition-text-input"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(options.waitForExistence(timeout: 5), app.debugDescription)
+        options.tap()
+        let disposition = app.buttons["disposition"].firstMatch
+        XCTAssertTrue(disposition.waitForExistence(timeout: 5), app.debugDescription)
+        disposition.tap()
+        let openInCurrentPane = app.buttons["launcher-completion-current"].firstMatch
+        XCTAssertTrue(openInCurrentPane.waitForExistence(timeout: 5), app.debugDescription)
+        openInCurrentPane.tap()
+        XCTAssertTrue(app.buttons["launcher-composition-pill-disposition"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        let save = app.buttons["launcher-composition-save-pipeline-row"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
+        input.tap()
+        input.typeText("|")
+        XCTAssertTrue(picker.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertNotEqual(input.value as? String, "|")
+        let boundDisposition = app.buttons["launcher-composition-pill-disposition"].firstMatch
+        XCTAssertTrue(boundDisposition.waitForExistence(timeout: 5), app.debugDescription)
+        boundDisposition.tap()
+        XCTAssertTrue(openInCurrentPane.waitForExistence(timeout: 5), app.debugDescription)
+        openInCurrentPane.tap()
+        XCTAssertTrue(save.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Composite command in Omnibar", in: app)
+        save.tap()
+
+        openSettings(app)
+        let commands = app.buttons["settings-composite-commands-row"].firstMatch
+        XCTAssertTrue(scrollToFind(commands, in: app), app.debugDescription)
+        commands.tap()
+        XCTAssertTrue(app.staticTexts["Open URI → Open URI"].firstMatch.waitForExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        runPaletteCommand("Open URI", in: app)
+        let ready = app.buttons["launcher-composition-ready-row"].firstMatch
+        let initialOptions = app.buttons["launcher-composition-options-0"].firstMatch
+        XCTAssertTrue(initialOptions.waitForExistence(timeout: 5), app.debugDescription)
+        initialOptions.tap()
+        XCTAssertTrue(disposition.waitForExistence(timeout: 5), app.debugDescription)
+        disposition.tap()
+        XCTAssertTrue(openInCurrentPane.waitForExistence(timeout: 5), app.debugDescription)
+        openInCurrentPane.tap()
+        XCTAssertTrue(ready.waitForExistence(timeout: 5), app.debugDescription)
+        ready.tap()
+        #if targetEnvironment(macCatalyst)
+        let result = app.descendants(matching: .any)["pending-uri-pane-view"].firstMatch
+        #else
+        let result = app.staticTexts["Opening an empty pane is available on Mac."].firstMatch
+        #endif
+        XCTAssertTrue(result.waitForExistence(timeout: 5), app.debugDescription)
     }
 
     @MainActor

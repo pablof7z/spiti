@@ -809,6 +809,7 @@ status: in-progress
                 r#"{"enabled":true}"#.into(),
                 "pablo".into(),
                 "human".into(),
+                None,
             )
             .unwrap();
         notes
@@ -819,6 +820,7 @@ status: in-progress
                 r#"{"agent":"@Vale-700-Agy"}"#.into(),
                 "pablo".into(),
                 "human".into(),
+                None,
             )
             .unwrap();
 
@@ -837,6 +839,7 @@ status: in-progress
                 r#"{"agent":null}"#.into(),
                 "pablo".into(),
                 "human".into(),
+                None,
             )
             .unwrap();
         notes
@@ -847,6 +850,7 @@ status: in-progress
                 r#"{"enabled":false}"#.into(),
                 "pablo".into(),
                 "human".into(),
+                None,
             )
             .unwrap();
 

@@ -22,8 +22,8 @@ final class PinnedCommandsTests: XCTestCase {
         let cmdTarget = CommandTarget.command(
             id: CommandID.newNote,
             boundArguments: [
-                NewNoteCommandArgs.template: "/templates/bug",
-                NewNoteCommandArgs.directory: "work",
+                NewNoteCommandArgs.template: .string("/templates/bug"),
+                NewNoteCommandArgs.directory: .string("work"),
             ]
         )
         let sharedTarget = try XCTUnwrap(SharedPinnedCommandTarget(commandTarget: cmdTarget))
@@ -120,7 +120,7 @@ final class PinnedCommandsTests: XCTestCase {
         let pinStore = LauncherPinStore(namespace: "test", defaults: defaults)
         let target = CommandTarget.command(
             id: CommandID.newNote,
-            boundArguments: [NewNoteCommandArgs.template: "/templates/meeting"]
+            boundArguments: [NewNoteCommandArgs.template: .string("/templates/meeting")]
         )
         XCTAssertTrue(pinStore.togglePin(target, disposition: .splitRight))
         XCTAssertTrue(pinStore.isPinned(target))
@@ -160,8 +160,8 @@ final class PinnedCommandsTests: XCTestCase {
         let title = catalog.formattedTitle(
             canonicalCommandID: CommandID.newNote,
             boundArguments: [
-                NewNoteCommandArgs.template: "/templates/bug",
-                NewNoteCommandArgs.directory: "work",
+                NewNoteCommandArgs.template: .string("/templates/bug"),
+                NewNoteCommandArgs.directory: .string("work"),
             ]
         )
         XCTAssertEqual(title, "New Bug Report in work")

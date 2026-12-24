@@ -7,6 +7,7 @@ enum UIReviewScenario: String {
     case shareInvite = "share-invite"
     case saveFailure = "save-failure"
     case sampleWorkspace = "sample-workspace"
+    case emptyWorkspace = "empty-workspace"
     case checklistQuickAdd = "checklist-quick-add"
     case checklistInlineLinks = "checklist-inline-links"
     case sidebarShowcase = "sidebar-showcase"
@@ -196,6 +197,7 @@ enum SpitiReviewFixtures {
         }
 
         if scenario == .sampleWorkspace
+            || scenario == .emptyWorkspace
             || scenario == .checklistQuickAdd
             || scenario == .checklistInlineLinks
             || scenario == .gfmShowcase
@@ -1246,54 +1248,26 @@ enum SpitiReviewFixtures {
             let r1 = ns.range(of: "Lorem ipsum dolor sit amet")
             if r1.location != NSNotFound {
                 let p1 = #"{"body":"Inline comment demo. This thread is anchored to paragraph one.","utf16_start":\#(r1.location),"utf16_end":\#(NSMaxRange(r1))}"#
-                _ = try? store.notes.invokePluginNoteAction(
-                    logicalPath: "/tests/pad-tests/test-1",
-                    pluginId: "pad",
-                    actionId: "create",
-                    payloadJson: p1,
-                    author: "Codex",
-                    role: "agent"
-                )
+                _ = try? store.notes.invokePluginNoteAction(logicalPath: "/tests/pad-tests/test-1", pluginId: "pad", actionId: "create", payloadJson: p1, author: "Codex", role: "agent", invocationContextJson: nil)
             }
             let r2 = ns.range(of: "voluptate velit esse cillum dolore")
             if r2.location != NSNotFound {
                 let p2 = #"{"utf16_start":\#(r2.location),"utf16_end":\#(NSMaxRange(r2))}"#
-                _ = try? store.notes.invokePluginNoteAction(
-                    logicalPath: "/tests/pad-tests/test-1",
-                    pluginId: "pad",
-                    actionId: "create",
-                    payloadJson: p2,
-                    author: "Codex",
-                    role: "agent"
-                )
+                _ = try? store.notes.invokePluginNoteAction(logicalPath: "/tests/pad-tests/test-1", pluginId: "pad", actionId: "create", payloadJson: p2, author: "Codex", role: "agent", invocationContextJson: nil)
             }
             let r3 = ns.range(of: "Sed ut perspiciatis")
             if r3.location != NSNotFound {
                 let p3 = #"{"body":"This is a comment on paragraph three.","utf16_start":\#(r3.location),"utf16_end":\#(NSMaxRange(r3))}"#
-                _ = try? store.notes.invokePluginNoteAction(
-                    logicalPath: "/tests/pad-tests/test-1",
-                    pluginId: "pad",
-                    actionId: "create",
-                    payloadJson: p3,
-                    author: "Pablo",
-                    role: "human"
-                )
+                _ = try? store.notes.invokePluginNoteAction(logicalPath: "/tests/pad-tests/test-1", pluginId: "pad", actionId: "create", payloadJson: p3, author: "Pablo", role: "human", invocationContextJson: nil)
             }
             let r4 = ns.range(of: "Below the fold highlighted target")
             if r4.location != NSNotFound {
                 let p4 = #"{"body":"Scrolled comment below the fold.","utf16_start":\#(r4.location),"utf16_end":\#(NSMaxRange(r4))}"#
-                _ = try? store.notes.invokePluginNoteAction(
-                    logicalPath: "/tests/pad-tests/test-1",
-                    pluginId: "pad",
-                    actionId: "create",
-                    payloadJson: p4,
-                    author: "Pablo",
-                    role: "human"
-                )
+                _ = try? store.notes.invokePluginNoteAction(logicalPath: "/tests/pad-tests/test-1", pluginId: "pad", actionId: "create", payloadJson: p4, author: "Pablo", role: "human", invocationContextJson: nil)
             }
             store.pluginHost.bumpEditorDecorationsRevision()
 
-        case .inviteWelcome, .shareInvite, .saveFailure, .onboarding, .linkedSettings, .multiHouseholdShowcase:
+        case .inviteWelcome, .shareInvite, .saveFailure, .onboarding, .linkedSettings, .multiHouseholdShowcase, .emptyWorkspace:
             break
         }
     }

@@ -1815,6 +1815,7 @@ async fn apply_tree_changes(
                         payload_json,
                         author.clone(),
                         role.clone(),
+                        None,
                     )
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                     if !results.iter().any(|r| r.path == display_path) {

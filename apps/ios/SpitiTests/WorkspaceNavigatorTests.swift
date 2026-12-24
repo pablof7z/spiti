@@ -32,6 +32,19 @@ final class WorkspaceNavigatorTests: XCTestCase {
         )
 
         XCTAssertEqual(openedURL?.absoluteString, target)
+
+        let noteURI = "spiti://local/projects/spiti"
+        WorkspaceNavigator.openWorkspaceLink(
+            noteURI,
+            from: "invalid:source",
+            store: store,
+            openURL: OpenURLAction { url in
+                openedURL = url
+                return .handled
+            },
+            onOpenNote: { _, _ in XCTFail("Expected handoff to the workspace URL handler") }
+        )
+        XCTAssertEqual(openedURL?.absoluteString, noteURI)
     }
 
     func testOpenResolvedURLUsesThePluginPaneAndOriginalURLForExternalOpen() throws {
@@ -55,6 +68,20 @@ final class WorkspaceNavigatorTests: XCTestCase {
         XCTAssertEqual(dispatched, [url])
     }
 
+    func testLauncherModifierDispositionOnlyOverridesAnExplicitChoice() {
+        let support = OpenURIArguments.descriptor.dispositionSupport ?? .none
+        XCTAssertNil(WorkspaceNavigationPolicy.modifierDisposition(for: support, surface: .launcher, modifiers: []))
+        #if targetEnvironment(macCatalyst)
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.modifierDisposition(for: support, surface: .launcher, modifiers: .shift),
+            .split(.right)
+        )
+        #endif
+        XCTAssertNil(
+            WorkspaceNavigationPolicy.modifierDisposition(for: .windowOnly, surface: .launcher, modifiers: .shift)
+        )
+    }
+
     func testDeclinedSystemURLReportsFailure() async throws {
         let target = try XCTUnwrap(WorkspaceNavigator.resolveURL("unclaimed-test://sample"))
         let accepted: Bool = await withCheckedContinuation { continuation in
@@ -64,6 +91,24 @@ final class WorkspaceNavigatorTests: XCTestCase {
             ) { continuation.resume(returning: $0) }
         }
         XCTAssertFalse(accepted)
+    }
+
+    func testOpenURIRoutesRegisteredSchemesOnlyWithExplicitHandler() async throws {
+        let uri = "spiti://folder"
+        let unhandled = try XCTUnwrap(WorkspaceNavigator.resolveURL(uri))
+        let explicit = try XCTUnwrap(WorkspaceNavigator.resolveURL(uri) { _ in .system })
+        let declined = await WorkspaceNavigator.openSystemTarget(unhandled) { _ in
+            XCTFail("Unclaimed Spiti URLs must not re-enter the application.")
+            return true
+        }
+        guard case .failed = declined else { return XCTFail("Expected an unsupported URI error.") }
+
+        let accepted = await WorkspaceNavigator.openSystemTarget(explicit) { url in
+            XCTAssertEqual(url.absoluteString, uri)
+            return true
+        }
+        guard case .opened(let url) = accepted else { return XCTFail("Expected an explicit system handoff.") }
+        XCTAssertEqual(url.absoluteString, uri)
     }
 
     // MARK: - Split Placement (Cross-Platform)

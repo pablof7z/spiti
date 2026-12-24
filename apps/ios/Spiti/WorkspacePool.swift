@@ -70,32 +70,20 @@ final class WorkspacePool: ObservableObject {
     }
     @Published private(set) var pendingDeepLinkDelivery: PendingDeepLinkDelivery?
 
-    /// Pending URI handoff (in-app web, plugin pane, or incoming invite/pair URL) routed to a specific window.
-    struct PendingURIDelivery: Equatable {
-        enum Target: Equatable {
-            case web(URL, OpenDisposition?)
-            case plugin(PluginNavigationTarget, OpenDisposition?)
-            case incomingURL(URL)
-        }
-
+    /// Narrow pending incoming invite/pairing URL handoff routed to a specific window.
+    struct PendingIncomingURL: Equatable {
         let token = UUID()
         let windowID: UUID
-        let target: Target
+        let url: URL
         let activate: Bool
     }
-    @Published private(set) var pendingURIDelivery: PendingURIDelivery?
+    @Published var pendingIncomingURL: PendingIncomingURL?
+    @Published var pendingAddDeviceWindowID: UUID?
 
     /// System URL opener used for OS-handled URIs (`mailto:`, `tel:`, etc.); injectable for tests.
+    var commandRouter: WorkspaceCommandRouter = .shared
     var openSystemURL: @MainActor (URL) async -> Bool = { url in
         await UIApplication.shared.open(url)
-    }
-
-    /// URL resolver bridging `OpenableWorkspaceAddress` + `SpitiPluginHost`; injectable for tests.
-    var resolveWorkspaceURL: @MainActor (String, SpitiPluginHost?) -> ResolvedWorkspaceURL? = { address, pluginHost in
-        if let pluginHost {
-            return WorkspaceNavigator.resolveURL(address, pluginHost: pluginHost)
-        }
-        return WorkspaceNavigator.resolveURL(address)
     }
 
     #if targetEnvironment(macCatalyst)
@@ -106,7 +94,7 @@ final class WorkspacePool: ObservableObject {
         let target: DetachedWindowTarget
         let activate: Bool
     }
-    @Published private(set) var pendingDetachedOpen: PendingDetachedOpen?
+    @Published var pendingDetachedOpen: PendingDetachedOpen?
     private var activeCliPairingHost: DevicePairingHost?
     private var activeCliPairingTask: Task<Void, Never>?
     #endif
@@ -365,8 +353,9 @@ final class WorkspacePool: ObservableObject {
     ) {
         windowLocations[windowID] = location
         windowActiveStates[windowID] = isActive
-        if let windowSceneID, !windowSceneID.isEmpty {
-            windowSceneIDs[windowID] = windowSceneID
+        if let windowSceneID, !windowSceneID.isEmpty,
+           windowSceneIDs.updateValue(windowSceneID, forKey: windowID) != windowSceneID {
+            commandRouter.notifyDispatcherWaiters()
         }
         if isDetached {
             detachedWindowIDs.insert(windowID)
@@ -379,6 +368,17 @@ final class WorkspacePool: ObservableObject {
             focusedLocation = location
         }
         reconcileSyncActivity()
+    }
+
+    func existingNoteIsAvailable(_ link: SpitiNoteDeepLink, in location: WorkspaceLocation) async -> Bool {
+        let session = try? await openSession(for: location, priority: .userInitiated)
+        return session?.store.resolveSelection(forDeepLinkPath: link.path, existingOnly: true) != nil
+    }
+
+    func waitForCommandScene(windowID: UUID) async -> String? {
+        await commandRouter.waitForWindowDispatcher(sceneID: { [weak self] in
+            self?.windowSceneIDs[windowID]
+        })
     }
 
     func setWindowActiveLayout(_ layoutID: WorkspaceLayoutID, for windowID: UUID) {
@@ -538,9 +538,9 @@ final class WorkspacePool: ObservableObject {
         }
     }
 
-    func consumePendingURIDelivery(_ token: UUID) {
-        if pendingURIDelivery?.token == token {
-            pendingURIDelivery = nil
+    func consumePendingIncomingURL(_ token: UUID) {
+        if pendingIncomingURL?.token == token {
+            pendingIncomingURL = nil
         }
     }
 
@@ -555,12 +555,27 @@ final class WorkspacePool: ObservableObject {
         switch command {
         case .ping:
             return .success
-        case .listCommands:
-            return .success(commands: WorkspaceCommandRouter.shared.listCommandDescriptors())
+        case .listCommands(let includeDynamicParameters):
+            do {
+                let daemonCommands = try MacControlHostBridge.decodeCommandList(MacControlHostBridge.shared.listCommandsJSON())
+                let commands = await commandRouter.listCommandDescriptors(
+                    excluding: Set(daemonCommands.map(\.id)),
+                    includeDynamicParameters: includeDynamicParameters
+                )
+                return .success(commands: commands)
+            } catch {
+                return .failure(error.localizedDescription)
+            }
         case .navigate(let navigate):
             return await handleNavigateCommand(navigate)
         case .openFolder(let openFolder):
-            return await handleOpenFolderCommand(openFolder)
+            return finishCommand(await openLocalFolderWindow(
+                folderURL: URL(fileURLWithPath: openFolder.folder, isDirectory: true),
+                relativePath: openFolder.path,
+                disposition: openFolder.disposition,
+                activate: openFolder.activate,
+                createIfMissing: openFolder.createIfMissing
+            ))
         case .openURI(let openURI):
             return await handleOpenURICommand(openURI)
         case .run(let run):
@@ -568,16 +583,18 @@ final class WorkspacePool: ObservableObject {
         }
     }
 
-    private func handleOpenFolderCommand(_ command: MacAppOpenFolderCommand) async -> MacAppCommandResponse {
-        let folderURL = URL(fileURLWithPath: command.folder, isDirectory: true)
+    func openLocalFolderWindow(
+        folderURL: URL, relativePath: String?, disposition: OpenDisposition?,
+        activate: Bool, createIfMissing: Bool
+    ) async -> CommandDispatchResult {
         let opened: (location: WorkspaceLocation, session: WorkspaceSession, resolvedRelativePath: String?)
         do {
             opened = try await openLocalFolder(
                 at: folderURL,
-                relativePath: command.path
+                relativePath: relativePath
             )
         } catch {
-            return .failure(error.localizedDescription)
+            return .failed(reason: error.localizedDescription)
         }
 
         let targetLocation = opened.location
@@ -601,33 +618,33 @@ final class WorkspacePool: ObservableObject {
         // specifically asked for a detached window on a specific path.
         let existingWindowID = windowLocations.first(where: { $0.value == targetLocation && !detachedWindowIDs.contains($0.key) })?.key
 
-        if command.disposition == .newWindow, let normalizedLogicalPath, let hostWindowID = existingWindowID ?? primaryFallbackWindowID() {
+        if disposition == .newWindow, let normalizedLogicalPath, let hostWindowID = existingWindowID ?? primaryFallbackWindowID() {
             guard let selection = opened.session.store.resolveSelection(forDeepLinkPath: normalizedLogicalPath) else {
-                return .failure("Could not resolve path: \(normalizedLogicalPath)")
+                return .failed(reason: "Could not resolve path: \(normalizedLogicalPath)")
             }
             let isDraft: Bool
             if case .newDraft = selection { isDraft = true } else { isDraft = false }
             let target = DetachedWindowTarget(
                 location: targetLocation,
                 sidebarSelection: selection,
-                autoFocus: isDraft || command.createIfMissing
+                autoFocus: isDraft || createIfMissing
             )
             pendingDetachedOpen = PendingDetachedOpen(
                 windowID: hostWindowID,
                 target: target,
-                activate: command.activate
+                activate: activate
             )
-            if command.activate {
-                MacAppCommandServer.activateApplication()
+            if activate {
+                MacMenuBarBridge.shared.activateApp()
             }
-            return .success
+            return .executed(nil)
         }
 
         let targetWindowID: UUID
         if let existingWindowID {
             targetWindowID = existingWindowID
         } else {
-            if command.activate {
+            if activate {
                 SpitiMacAppDelegate.allowWindowCreation()
                 MacMenuBarBridge.shared.activateApp()
             }
@@ -660,7 +677,7 @@ final class WorkspacePool: ObservableObject {
                 }
                 targetWindowID = fallback
             } else {
-                return .failure("Timed out opening a Spiti+ window for \(folderURL.lastPathComponent).")
+                return .failed(reason: "Timed out opening a Spiti+ window for \(folderURL.lastPathComponent).")
             }
         }
 
@@ -668,63 +685,33 @@ final class WorkspacePool: ObservableObject {
            let deepLink = SpitiNoteDeepLink(
                groupID: opened.session.store.groupID,
                path: normalizedLogicalPath,
-               disposition: command.disposition == .newWindow ? nil : command.disposition
+               disposition: disposition == .newWindow ? nil : disposition
            ) {
-            routeDeepLink(deepLink, toWindowID: targetWindowID, activate: command.activate)
+            routeDeepLink(deepLink, toWindowID: targetWindowID, activate: activate)
         }
 
-        if command.activate {
-            MacAppCommandServer.activateApplication()
+        if activate {
+            MacMenuBarBridge.shared.activateApp()
         }
-        return .success
+        return .executed(nil)
     }
 
-    private func handleRunCommand(_ command: MacAppRunCommand) async -> MacAppCommandResponse {
-        if command.id == CommandID.addDevice {
-            return await startHeadlessDevicePairingOffer(activate: command.activate)
+    func startHeadlessDevicePairingOffer(sceneID: String?, workspaceGroupID: UUID?) async -> CommandDispatchResult {
+        let targetLocation: WorkspaceLocation
+        if let sceneID {
+            guard let window = windowSceneIDs.first(where: { $0.value == sceneID }),
+                  let location = windowLocations[window.key] else {
+                return .unavailable(reason: "The workspace that requested pairing is unavailable.")
+            }
+            targetLocation = location
+        } else if let workspaceGroupID {
+            guard let entry = groupRegistry.entry(forGroupID: workspaceGroupID) else {
+                return .unavailable(reason: "The workspace that requested pairing is unavailable.")
+            }
+            targetLocation = entry.location
+        } else {
+            targetLocation = focusedLocation ?? lastActiveLocation
         }
-
-        let router = WorkspaceCommandRouter.shared
-        let target: CommandTarget = command.arguments.isEmpty
-            ? CommandTarget.globalCommand(command.id)
-            : .parameterizedCommand(id: command.id, boundArguments: command.arguments)
-        let input = command.path ?? command.payload
-
-        // Zero-window policy:
-        // - App-scoped commands (`window.new`, `app.settings`, `app.add-device`) execute directly.
-        // - Background (`activate == false`) window-scoped commands fail fast with `unavailable`
-        //   and never open a window or steal focus.
-        // - Foreground (`activate == true`) window-scoped commands open one workspace window,
-        //   wait for its dispatcher to register (with cancellation safety), and execute once.
-        if !router.hasActiveDispatcher && !WorkspaceCommandRouter.isAppScopedCommand(command.id) {
-            if !command.activate {
-                return .unavailable("No active workspace window")
-            }
-            guard router.openNewWindowIfAvailable() else {
-                return .failure("Failed to open workspace window")
-            }
-            let registered = await router.waitForActiveDispatcher(timeout: .seconds(5))
-            guard registered else {
-                return .failure("Timed out waiting for workspace window to become ready")
-            }
-        }
-
-        let result = router.dispatch(target, input: input)
-        switch result {
-        case .executed:
-            if command.activate {
-                MacAppCommandServer.activateApplication()
-            }
-            return .success
-        case .unavailable(let reason):
-            return .unavailable(reason)
-        case .staleTarget(let label):
-            return .unavailable("Stale command target: \(label)")
-        }
-    }
-
-    private func startHeadlessDevicePairingOffer(activate: Bool) async -> MacAppCommandResponse {
-        let targetLocation = focusedLocation ?? lastActiveLocation
         let session: WorkspaceSession
         if let warm = cachedSession(for: targetLocation) {
             session = warm
@@ -732,7 +719,7 @@ final class WorkspacePool: ObservableObject {
             do {
                 session = try await openSession(for: targetLocation, priority: .userInitiated)
             } catch {
-                return .failure("Failed to open active workspace: \(error.localizedDescription)")
+                return .failed(reason: "Failed to open active workspace: \(error.localizedDescription)")
             }
         }
 
@@ -770,21 +757,18 @@ final class WorkspacePool: ObservableObject {
                     // Offer timed out, failed, or was cancelled by a subsequent offer.
                 }
             }
-            if activate {
-                MacAppCommandServer.activateApplication()
-            }
-            return .success(result: link.link.absoluteString)
+            return .executed(.string(link.link.absoluteString))
         } catch {
-            return .failure("Failed to create device pairing offer: \(error.localizedDescription)")
+            return .failed(reason: "Failed to create device pairing offer: \(error.localizedDescription)")
         }
     }
 
-    private enum PrimaryWindowResolution {
+    enum PrimaryWindowResolution {
         case ready(UUID)
         case failed(String)
     }
 
-    private func ensurePrimaryWindow(activate: Bool) async -> PrimaryWindowResolution {
+    func ensurePrimaryWindow(activate: Bool) async -> PrimaryWindowResolution {
         if let existingID = primaryFallbackWindowID() {
             return .ready(existingID)
         }
@@ -811,24 +795,30 @@ final class WorkspacePool: ObservableObject {
         return .failed("Timed out opening a Spiti+ workspace window.")
     }
 
-    private func routeNoteDeepLink(
+    func routeNoteDeepLink(
         _ deepLink: SpitiNoteDeepLink,
-        activate: Bool
-    ) async -> MacAppCommandResponse {
+        activate: Bool,
+        receivingWindowID: UUID? = nil,
+        existingNoteOnly: Bool = false
+    ) async -> CommandDispatchResult {
         let targetGroupID: UUID?
         let targetLocation: WorkspaceLocation
         let targetEntry: JoinedGroupEntry?
         if deepLink.groupID != nil || deepLink.groupName != nil {
             guard let entry = groupRegistry.entry(matching: deepLink) else {
-                return .failure("Workspace is not linked on this device.")
+                return .failed(reason: "Workspace is not linked on this device.")
             }
             targetGroupID = entry.groupID
             targetLocation = entry.location
             targetEntry = entry
         } else {
-            targetLocation = focusedLocation ?? lastActiveLocation
+            targetLocation = receivingWindowID.flatMap { windowLocations[$0] } ?? focusedLocation ?? lastActiveLocation
             targetEntry = groupRegistry.entry(forLocation: targetLocation)
             targetGroupID = targetEntry?.groupID
+        }
+
+        if existingNoteOnly, !(await existingNoteIsAvailable(deepLink, in: targetLocation)) {
+            return .unavailable(reason: "That note is unavailable.")
         }
 
         let fallbackPrimaryID: UUID
@@ -836,7 +826,7 @@ final class WorkspacePool: ObservableObject {
         case .ready(let id):
             fallbackPrimaryID = id
         case .failed(let message):
-            return .failure(message)
+            return .failed(reason: message)
         }
 
         if deepLink.disposition == .newWindow {
@@ -847,11 +837,13 @@ final class WorkspacePool: ObservableObject {
                 do {
                     session = try await openSession(for: targetLocation, priority: .userInitiated)
                 } catch {
-                    return .failure("Failed to open group workspace: \(error.localizedDescription)")
+                    return .failed(reason: "Failed to open group workspace: \(error.localizedDescription)")
                 }
             }
-            guard let selection = session.store.resolveSelection(forDeepLinkPath: deepLink.path) else {
-                return .failure("Could not resolve path: \(deepLink.path)")
+            guard let selection = session.store.resolveSelection(
+                forDeepLinkPath: deepLink.path, existingOnly: existingNoteOnly
+            ) else {
+                return .failed(reason: "Could not resolve path: \(deepLink.path)")
             }
             let isDraft: Bool
             if case .newDraft = selection { isDraft = true } else { isDraft = false }
@@ -866,9 +858,9 @@ final class WorkspacePool: ObservableObject {
                 activate: activate
             )
             if activate {
-                MacAppCommandServer.activateApplication()
+                MacMenuBarBridge.shared.activateApp()
             }
-            return .success
+            return .executed(nil)
         }
 
         guard let resolvedDeepLink = SpitiNoteDeepLink(
@@ -877,7 +869,7 @@ final class WorkspacePool: ObservableObject {
             itemID: deepLink.itemID,
             disposition: deepLink.disposition
         ) else {
-            return .failure("Could not construct navigation target for path: \(deepLink.path)")
+            return .failed(reason: "Could not construct navigation target for path: \(deepLink.path)")
         }
 
         let targetWindowID = preferredWindowID(for: targetLocation, fallback: fallbackPrimaryID)
@@ -886,14 +878,14 @@ final class WorkspacePool: ObservableObject {
                 _ = try await switchGroup(to: targetEntry, in: targetWindowID)
                 pendingWindowSwitch = PendingWindowSwitch(windowID: targetWindowID, location: targetLocation)
             } catch {
-                return .failure(error.localizedDescription)
+                return .failed(reason: error.localizedDescription)
             }
         }
         routeDeepLink(resolvedDeepLink, toWindowID: targetWindowID, activate: activate)
         if activate {
-            MacAppCommandServer.activateApplication()
+            MacMenuBarBridge.shared.activateApp()
         }
-        return .success
+        return .executed(nil)
     }
 
     private func handleNavigateCommand(_ command: MacAppNavigateCommand) async -> MacAppCommandResponse {
@@ -904,133 +896,7 @@ final class WorkspacePool: ObservableObject {
         ) else {
             return .failure("Missing or invalid 'path' parameter.")
         }
-        return await routeNoteDeepLink(deepLink, activate: command.activate)
-    }
-
-    func handleOpenURICommand(_ command: MacAppOpenURICommand) async -> MacAppCommandResponse {
-        guard let parsed = OpenableWorkspaceAddress.parse(command.uri) else {
-            return .failure("Invalid URI: \(command.uri)")
-        }
-        let url: URL
-        switch parsed {
-        case .web(let web):
-            url = web.url
-        case .external(let externalURL):
-            url = externalURL
-        }
-
-        if let folderLink = SpitiFolderDeepLink(url: url) {
-            return await handleOpenFolderCommand(MacAppOpenFolderCommand(
-                folder: folderLink.folderPath,
-                path: folderLink.relativePath,
-                createIfMissing: folderLink.createIfMissing,
-                disposition: command.disposition ?? folderLink.disposition,
-                activate: command.activate
-            ))
-        }
-
-        if let noteLink = SpitiNoteDeepLink(url: url) {
-            let merged = noteLink.withDisposition(command.disposition ?? noteLink.disposition)
-            return await routeNoteDeepLink(merged, activate: command.activate)
-        }
-
-        if NotesInvite(url: url) != nil || DevicePairingLink(url: url) != nil {
-            let windowID: UUID
-            switch await ensurePrimaryWindow(activate: command.activate) {
-            case .ready(let id):
-                windowID = id
-            case .failed(let message):
-                return .failure(message)
-            }
-            pendingURIDelivery = PendingURIDelivery(
-                windowID: windowID,
-                target: .incomingURL(url),
-                activate: command.activate
-            )
-            if command.activate {
-                MacAppCommandServer.activateApplication()
-            }
-            return .success
-        }
-
-        let targetLocation = focusedLocation ?? lastActiveLocation
-        let session: WorkspaceSession?
-        if let warm = cachedSession(for: targetLocation) {
-            session = warm
-        } else {
-            session = try? await openSession(for: targetLocation, priority: .userInitiated)
-        }
-
-        guard let resolved = resolveWorkspaceURL(url.absoluteString, session?.store.pluginHost) else {
-            return .failure("Invalid URI: \(command.uri)")
-        }
-
-        switch resolved.destination {
-        case .browser:
-            let windowID: UUID
-            switch await ensurePrimaryWindow(activate: command.activate) {
-            case .ready(let id):
-                windowID = id
-            case .failed(let message):
-                return .failure(message)
-            }
-            if command.disposition == .newWindow {
-                pendingDetachedOpen = PendingDetachedOpen(
-                    windowID: windowID,
-                    target: DetachedWindowTarget(
-                        location: targetLocation,
-                        sidebarSelection: .web(url: resolved.url.absoluteString),
-                        autoFocus: false
-                    ),
-                    activate: command.activate
-                )
-            } else {
-                pendingURIDelivery = PendingURIDelivery(
-                    windowID: windowID,
-                    target: .web(resolved.url, command.disposition),
-                    activate: command.activate
-                )
-            }
-            if command.activate {
-                MacAppCommandServer.activateApplication()
-            }
-            return .success
-        case .plugin(let pane):
-            let windowID: UUID
-            switch await ensurePrimaryWindow(activate: command.activate) {
-            case .ready(let id):
-                windowID = id
-            case .failed(let message):
-                return .failure(message)
-            }
-            if command.disposition == .newWindow {
-                pendingDetachedOpen = PendingDetachedOpen(
-                    windowID: windowID,
-                    target: DetachedWindowTarget(
-                        location: targetLocation,
-                        sidebarSelection: .pluginPane(pane.descriptor),
-                        autoFocus: false
-                    ),
-                    activate: command.activate
-                )
-            } else {
-                pendingURIDelivery = PendingURIDelivery(
-                    windowID: windowID,
-                    target: .plugin(pane.navigationTarget, command.disposition),
-                    activate: command.activate
-                )
-            }
-            if command.activate {
-                MacAppCommandServer.activateApplication()
-            }
-            return .success
-        case .system:
-            if let scheme = resolved.url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
-                return .failure("Unsupported \(scheme):// URI: \(command.uri)")
-            }
-            let opened = await openSystemURL(resolved.url)
-            return opened ? .success : .failure("No handler available for URI: \(command.uri)")
-        }
+        return finishCommand(await routeNoteDeepLink(deepLink, activate: command.activate))
     }
     #endif
 

@@ -966,6 +966,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                         payload_json,
                         author,
                         role,
+                        None,
                     )
                     .map_err(|err| anyhow::anyhow!("{err}"))?;
                 let payload: serde_json::Value = serde_json::from_str(&res.payload_json)

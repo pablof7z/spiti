@@ -44,6 +44,21 @@ pub enum FfiPluginError {
     ProviderFailure { detail: String },
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiCommandOutputField {
+    pub id: String,
+    pub label: String,
+    pub semantic_type: String,
+    pub may_be_missing: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiCompiledHeadlessAction {
+    pub action_id: String,
+    pub canonical_id: String,
+    pub output_fields: Vec<FfiCommandOutputField>,
+}
+
 impl From<PluginError> for FfiPluginError {
     fn from(value: PluginError) -> Self {
         match value {
@@ -595,6 +610,36 @@ impl LocalNotes {
             .collect()
     }
 
+    pub fn compiled_headless_action(
+        &self,
+        plugin_id: String,
+        action_id: String,
+    ) -> Result<Option<FfiCompiledHeadlessAction>, FfiPluginError> {
+        let command_id = spiti_plugin_api::canonical_plugin_command_id(&plugin_id, &action_id)?;
+        let descriptor = self
+            .plugin_registry()
+            .command_descriptors()?
+            .into_iter()
+            .find(|command| {
+                command.id == command_id
+                    && command.execution_mode == spiti_plugin_api::CommandExecutionMode::Headless
+            });
+        Ok(descriptor.map(|command| FfiCompiledHeadlessAction {
+            action_id,
+            canonical_id: command.id,
+            output_fields: command
+                .output_fields
+                .into_iter()
+                .map(|field| FfiCommandOutputField {
+                    id: field.id,
+                    label: field.label,
+                    semantic_type: field.semantic_type,
+                    may_be_missing: field.may_be_missing,
+                })
+                .collect(),
+        }))
+    }
+
     /// Returns synced plugin mounts visible within this peer's `PathScope`.
     pub fn plugin_mounts(&self) -> Result<Vec<FfiMountBinding>, FfiPluginError> {
         let store = self
@@ -1031,6 +1076,19 @@ impl LocalNotes {
         Ok(bytes)
     }
 
+    /// Executes a mount-independent write action against a compiled plugin.
+    pub fn invoke_plugin_action(
+        &self,
+        plugin_id: String,
+        action_id: String,
+        params_json: String,
+    ) -> Result<FfiProviderActionResult, FfiPluginError> {
+        let result =
+            self.plugin_registry()
+                .invoke_plugin_action(&plugin_id, &action_id, &params_json)?;
+        Ok(result.into())
+    }
+
     /// Returns canonical lowercase keys for all note properties owned by compiled plugins.
     pub fn plugin_owned_property_keys(&self) -> Vec<String> {
         self.plugin_registry().owned_property_keys()
@@ -1186,7 +1244,18 @@ impl LocalNotes {
         payload_json: String,
         author: String,
         role: String,
+        invocation_context_json: Option<String>,
     ) -> Result<FfiPluginNoteActionResult, FfiPluginError> {
+        let invocation_context = match invocation_context_json {
+            Some(ref raw) if !raw.trim().is_empty() => {
+                let parsed: spiti_plugin_api::CommandInvocationContext = serde_json::from_str(raw)
+                    .map_err(|e| FfiPluginError::InvalidAction {
+                        detail: format!("invalid invocation_context_json: {e}"),
+                    })?;
+                Some(parsed)
+            }
+            _ => None,
+        };
         self.invoke_plugin_note_action_with_context(
             logical_path,
             plugin_id,
@@ -1194,7 +1263,7 @@ impl LocalNotes {
             payload_json,
             author,
             role,
-            None,
+            invocation_context,
         )
     }
 }
@@ -1761,6 +1830,7 @@ mod tests {
                 "{}".to_string(),
                 "tester".to_string(),
                 "human".to_string(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(
@@ -1777,6 +1847,7 @@ mod tests {
                 "{}".to_string(),
                 "tester".to_string(),
                 "human".to_string(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(
@@ -1814,6 +1885,7 @@ mod tests {
                 r#"{"ok":true}"#.to_string(),
                 "tester".to_string(),
                 "human".to_string(),
+                None,
             )
             .expect("subsequent healthy action must succeed");
         assert!(ok.ok);

@@ -81,7 +81,7 @@ enum SharedPinnedCommandTarget: Equatable, Hashable, Sendable {
     var commandTarget: CommandTarget {
         switch self {
         case .command(let id, let arguments):
-            return CommandTarget.command(id: id, boundArguments: arguments)
+            return CommandTarget.command(id: id, boundArguments: arguments.mapValues(CommandValue.string))
         case .path(let logicalPath):
             return .path(logicalPath)
         }
@@ -96,10 +96,12 @@ enum SharedPinnedCommandTarget: Equatable, Hashable, Sendable {
         case .parameterizedCommand(let id, let boundArguments):
             let normalized = CommandID.normalize(id)
             guard !normalized.isEmpty else { return nil }
-            self = .command(id: normalized, arguments: boundArguments)
+            let strings = boundArguments.compactMapValues(\.stringValue)
+            guard strings.count == boundArguments.count else { return nil }
+            self = .command(id: normalized, arguments: strings)
         case .path(let logicalPath):
             self = .path(logicalPath)
-        case .scopedCommand, .launcherPreset:
+        case .scopedCommand, .launcherPreset, .pipeline:
             return nil
         }
     }

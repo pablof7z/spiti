@@ -77,8 +77,20 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     private let sidebarAccessoriesEnabled: Bool
     private weak var store: WorkspaceStore?
     private let sceneRegistry = SceneRegistry<ScenePluginRouter>()
-    private var activeSceneOverrideID: String?
-    private var presentedSheetSceneID: String?
+    private struct SceneBinding: Equatable, Sendable {
+        let id: String
+        let token: UUID?
+    }
+
+    @TaskLocal private static var commandSceneBindings: [ObjectIdentifier: SceneBinding] = [:]
+
+    private struct CommandContext: Sendable {
+        let logicalPath: String?
+        let selection: PluginEditorSelection?
+    }
+
+    @TaskLocal private static var commandContexts: [ObjectIdentifier: CommandContext] = [:]
+    private var presentedSheetScene: SceneBinding?
     private var noteIndexCancellable: AnyCancellable?
     private var lastSyncedPeerID: ObjectIdentifier?
     private var localConfigObserver: NSObjectProtocol?
@@ -91,7 +103,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     private lazy var workspaceBridge: SpitiPluginWorkspaceBridge = SpitiPluginWorkspaceBridge(host: self)
     private lazy var navigationBridge: SpitiPluginSceneNavigationBridge = SpitiPluginSceneNavigationBridge(host: self)
-    private lazy var noteDataBridge: SpitiPluginNoteDataBridge = SpitiPluginNoteDataBridge(host: self)
+    private lazy var noteDataBridge = SpitiPluginNoteDataBridge(
+        notes: { [weak self] in self?.store?.notes },
+        revisions: { [weak self] in (self?.store?.revisionTick ?? 0, self?.noteDataRevision ?? 0) },
+        invalidate: { [weak self] in self?.bumpNoteDataRevision() }
+    )
     private lazy var editorBridge: SpitiPluginEditorBridge = SpitiPluginEditorBridge(host: self)
 
     var workspace: any PluginWorkspaceHost { workspaceBridge }
@@ -241,16 +257,55 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         sceneRegistry.unregister(sceneID: sceneID, token: token)
     }
 
-    func withActiveScene<T>(_ sceneID: String, perform body: () -> T) -> T {
-        let previous = activeSceneOverrideID
-        activeSceneOverrideID = sceneID
-        defer { activeSceneOverrideID = previous }
-        return body()
+    private func bindingCommandScene(_ sceneID: String) -> [ObjectIdentifier: SceneBinding] {
+        var bindings = Self.commandSceneBindings
+        bindings[ObjectIdentifier(self)] = SceneBinding(id: sceneID, token: sceneRegistry.token(for: sceneID))
+        return bindings
+    }
+
+    func withActiveScene<T>(_ sceneID: String, perform body: () throws -> T) rethrows -> T {
+        try Self.$commandSceneBindings.withValue(bindingCommandScene(sceneID), operation: body)
+    }
+
+    func withActiveScene<T>(_ sceneID: String, perform body: () async throws -> T) async rethrows -> T {
+        try await Self.$commandSceneBindings.withValue(bindingCommandScene(sceneID), operation: body)
+    }
+
+    func withCommandContext<T>(path: String?, selection: PluginEditorSelection?, perform body: () -> T) -> T {
+        Self.$commandContexts.withValue(overridingCommandContext(path: path, selection: selection), operation: body)
+    }
+
+    func withCommandContext<T>(path: String?, selection: PluginEditorSelection?, perform body: () async -> T) async -> T {
+        await Self.$commandContexts.withValue(overridingCommandContext(path: path, selection: selection), operation: body)
+    }
+
+    private func overridingCommandContext(path: String?, selection: PluginEditorSelection?) -> [ObjectIdentifier: CommandContext] {
+        var contexts = Self.commandContexts
+        contexts[ObjectIdentifier(self)] = CommandContext(logicalPath: path, selection: selection)
+        return contexts
+    }
+
+    private var commandContext: CommandContext? {
+        Self.commandContexts[ObjectIdentifier(self)]
+    }
+
+    private var commandSceneBinding: SceneBinding? {
+        Self.commandSceneBindings[ObjectIdentifier(self)]
+    }
+
+    private func registeredRouter(for binding: SceneBinding) -> ScenePluginRouter? {
+        guard let token = binding.token, sceneRegistry.token(for: binding.id) == token else { return nil }
+        return sceneRegistry.entry(for: binding.id)
+    }
+
+    var isCommandSceneAvailable: Bool {
+        guard let binding = commandSceneBinding else { return true }
+        return registeredRouter(for: binding) != nil
     }
 
     fileprivate var activeSceneRouter: ScenePluginRouter? {
-        if let overrideID = activeSceneOverrideID, let entry = sceneRegistry.entry(for: overrideID) {
-            return entry
+        if let binding = commandSceneBinding {
+            return registeredRouter(for: binding)
         }
         return sceneRegistry.activeEntry
     }
@@ -462,22 +517,32 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         bumpEditorDecorationsRevision()
     }
 
+    func compiledHeadlessAction(pluginID: String, actionID: String) -> PluginHeadlessAction? {
+        guard let peer = store?.notes else { return nil }
+        return PluginProviderFFI.compiledHeadlessAction(peer: peer, pluginID: pluginID, actionID: actionID)
+    }
+
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
         guard let peer = store?.notes else {
             throw FfiPluginError.NotFound(detail: pluginID)
         }
-        // Run synchronous Rust FFI (which may long-poll via Thread::park) on a GCD
-        // global queue rather than Swift's cooperative thread pool to avoid starvation.
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    let data = try peer.queryPlugin(pluginId: pluginID, queryId: queryID, paramsJson: paramsJSON)
-                    continuation.resume(returning: data)
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
+        return try await PluginProviderFFI.call {
+            try peer.queryPlugin(pluginId: pluginID, queryId: queryID, paramsJson: paramsJSON)
         }
+    }
+
+    func invokePluginAction(
+        pluginID: String,
+        actionID: String,
+        paramsJSON: String
+    ) async throws -> PluginActionResult {
+        guard let peer = store?.notes else {
+            throw FfiPluginError.NotFound(detail: pluginID)
+        }
+        let result = try await PluginProviderFFI.call {
+            try peer.invokePluginAction(pluginId: pluginID, actionId: actionID, paramsJson: paramsJSON)
+        }
+        return Self.mapActionResult(result)
     }
 
     func appSettingsEntries() -> [PluginAppSettingsEntry] {
@@ -693,117 +758,58 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
     }
 
-    struct HostPluginLauncherCommand: Sendable {
-        let pluginID: String
-        let pluginDisplayName: String
-        let canonicalCommandID: String
-        let command: PluginLauncherCommand
-    }
-
-    /// Validates all compiled UI plugin launcher command declarations for unqualified local action IDs
-    /// and unique canonical `plugin.<pluginID>.<action>` IDs.
-    func validatedLauncherCommands() throws -> [HostPluginLauncherCommand] {
+    func validatedLauncherCommands() throws -> [PluginLauncherRegistration] {
         try Self.validatedLauncherCommands(for: uiPlugins, context: self)
-    }
-
-    private static func wrapLauncherCommand(
-        _ cmd: PluginLauncherCommand,
-        pluginDisplayName: String
-    ) -> PluginLauncherCommand {
-        let prefix = "\(pluginDisplayName): "
-        let prefixedTitle = cmd.title.hasPrefix(prefix) ? cmd.title : "\(prefix)\(cmd.title)"
-        return PluginLauncherCommand(
-            id: cmd.id,
-            title: prefixedTitle,
-            subtitle: cmd.subtitle,
-            systemImage: cmd.systemImage,
-            parameterSummary: cmd.parameterSummary,
-            parameters: cmd.parameters,
-            dispositionSupport: cmd.dispositionSupport,
-            perform: cmd.perform
-        )
     }
 
     static func validatedLauncherCommands(
         for plugins: [any SpitiUIPlugin],
         context: any PluginHostContext
-    ) throws -> [HostPluginLauncherCommand] {
-        var seen = Set<String>()
-        var results: [HostPluginLauncherCommand] = []
-        for plugin in plugins {
-            guard let provider = plugin as? any PluginLauncherCommandProviding else { continue }
-            for cmd in provider.launcherCommands(context: context) {
-                let canonical = try CommandID.validatedPluginCommandID(
-                    pluginID: plugin.pluginID,
-                    localActionID: cmd.id
-                )
-                guard seen.insert(canonical).inserted else {
-                    throw CommandID.PluginCommandValidationError.duplicateCanonicalID(canonical)
-                }
-                results.append(
-                    HostPluginLauncherCommand(
-                        pluginID: plugin.pluginID,
-                        pluginDisplayName: plugin.displayName,
-                        canonicalCommandID: canonical,
-                        command: wrapLauncherCommand(cmd, pluginDisplayName: plugin.displayName)
-                    )
-                )
-            }
-        }
-        return results
+    ) throws -> [PluginLauncherRegistration] {
+        try PluginLauncherRegistration.collect(from: plugins, context: context) { throw $0 }
     }
 
-    func launcherCommands() -> [HostPluginLauncherCommand] {
-        var seen = Set<String>()
-        var results: [HostPluginLauncherCommand] = []
-        for plugin in uiPlugins {
-            guard let provider = plugin as? any PluginLauncherCommandProviding else { continue }
-            for cmd in provider.launcherCommands(context: self) {
-                guard let canonical = try? CommandID.validatedPluginCommandID(
-                    pluginID: plugin.pluginID,
-                    localActionID: cmd.id
-                ), seen.insert(canonical).inserted else {
-                    assertionFailure("Invalid or duplicate plugin launcher command '\(cmd.id)' on plugin '\(plugin.pluginID)'")
-                    continue
-                }
-                results.append(
-                    HostPluginLauncherCommand(
-                        pluginID: plugin.pluginID,
-                        pluginDisplayName: plugin.displayName,
-                        canonicalCommandID: canonical,
-                        command: Self.wrapLauncherCommand(cmd, pluginDisplayName: plugin.displayName)
-                    )
-                )
-            }
+    func launcherCommands() -> [PluginLauncherRegistration] {
+        PluginLauncherRegistration.collect(from: uiPlugins, context: self) { error in
+            NSLog("Invalid plugin launcher registration: %@", error.localizedDescription)
         }
-        return results
     }
 
-    private func resolveLauncherProvider(
-        canonicalCommandID: String
-    ) -> (provider: any PluginLauncherCommandProviding, localID: String)? {
-        for plugin in uiPlugins {
-            guard let provider = plugin as? any PluginLauncherCommandProviding else { continue }
-            let prefix = "plugin.\(plugin.pluginID)."
-            if canonicalCommandID.hasPrefix(prefix) {
-                let localID = String(canonicalCommandID.dropFirst(prefix.count))
-                return (provider, localID)
-            }
+    private func resolveLauncherProvider(canonicalCommandID: String) -> PluginLauncherRegistration? {
+        launcherCommands().first { $0.canonicalCommandID == canonicalCommandID }
+    }
+
+    func pluginExecutableCommandDescriptors() -> [ExecutableCommandDescriptor] {
+        launcherCommands().map { hostCmd in
+            ExecutableCommandDescriptor(
+                id: hostCmd.canonicalCommandID,
+                title: hostCmd.displayTitle,
+                subtitle: hostCmd.command.subtitle,
+                systemImage: hostCmd.command.systemImage,
+                parameterSummary: hostCmd.command.parameterSummary,
+                parameters: hostCmd.command.parameters,
+                outputFields: hostCmd.command.outputFields,
+                dispositionSupport: hostCmd.command.dispositionSupport?.dispositionSupport,
+                scope: hostCmd.command.acceptsPathParameter ? "path" : "window",
+                executionMode: "ui",
+                source: "mac_app",
+                supportsPipelineExecution: hostCmd.command.supportsPipelineExecution,
+                headlessActionID: hostCmd.command.headlessAction?.canonicalID
+            )
         }
-        return nil
     }
 
     func completeLauncherArgument(
         canonicalCommandID: String,
         parameterID: String,
         query: String,
-        boundArguments: [String: String]
+        boundArguments: [String: CommandValue]
     ) async -> [PluginCommandCompletion] {
         guard let resolved = resolveLauncherProvider(canonicalCommandID: canonicalCommandID) else {
             return []
         }
         return await resolved.provider.completeLauncherArgument(
-            commandID: resolved.localID,
+            commandID: resolved.command.id,
             parameterID: parameterID,
             query: query,
             boundArguments: boundArguments,
@@ -813,13 +819,13 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     func dynamicParameters(
         for canonicalCommandID: String,
-        boundArguments: [String: String]
+        boundArguments: [String: CommandValue]
     ) async -> [PluginCommandParameter] {
         guard let resolved = resolveLauncherProvider(canonicalCommandID: canonicalCommandID) else {
             return []
         }
         return await resolved.provider.dynamicParameters(
-            for: resolved.localID,
+            for: resolved.command.id,
             boundArguments: boundArguments,
             context: self
         )
@@ -828,13 +834,13 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     func displayTitle(
         for canonicalCommandID: String,
         parameterID: String,
-        value: String
+        value: CommandValue
     ) -> String? {
         guard let resolved = resolveLauncherProvider(canonicalCommandID: canonicalCommandID) else {
             return nil
         }
         return resolved.provider.displayTitle(
-            for: resolved.localID,
+            for: resolved.command.id,
             parameterID: parameterID,
             value: value,
             context: self
@@ -886,7 +892,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     var activeGroupID: String? { store?.groupID?.uuidString }
 
     var selectedLogicalPath: String? {
-        sceneRegistry.activeEntry?.selectedLogicalPath()
+        if let commandContext { return commandContext.logicalPath }
+        return activeSceneRouter?.selectedLogicalPath()
     }
 
     func mountPoints(for pluginID: String) -> [PluginMountPoint] {
@@ -935,18 +942,20 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func presentSheet(_ view: AnyView) {
-        let targetSceneID = activeSceneOverrideID ?? sceneRegistry.activeSceneID
-        presentedSheetSceneID = targetSceneID
-        activeSceneRouter?.presentSheet(IdentifiedPluginSheet(view: view))
+        let binding = commandSceneBinding ?? sceneRegistry.activeSceneID.map { id in
+            SceneBinding(id: id, token: sceneRegistry.token(for: id))
+        }
+        guard let binding, let router = registeredRouter(for: binding) else { return }
+        presentedSheetScene = binding
+        router.presentSheet(IdentifiedPluginSheet(view: view))
     }
 
     func dismissSheet() {
-        if let sceneID = presentedSheetSceneID, let router = sceneRegistry.entry(for: sceneID) {
-            presentedSheetSceneID = nil
-            router.dismissSheet()
+        if let binding = commandSceneBinding ?? presentedSheetScene {
+            if binding == presentedSheetScene { presentedSheetScene = nil }
+            registeredRouter(for: binding)?.dismissSheet()
             return
         }
-        presentedSheetSceneID = nil
         for router in sceneRegistry.allEntries {
             router.dismissSheet()
         }
@@ -968,9 +977,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         guard let peer = store?.notes else {
             return PluginVirtualPage(nodes: [], nextCursor: nil)
         }
-        let page = try await Task.detached(priority: .userInitiated) {
+        let page = try await PluginProviderFFI.call {
             try peer.listVirtualChildren(logicalPath: logicalPath, cursor: cursor, limit: limit)
-        }.value
+        }
         return PluginVirtualPage(
             nodes: page.nodes.map(Self.mapNode),
             nextCursor: page.nextCursor
@@ -981,9 +990,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         guard let peer = store?.notes else {
             throw FfiPluginError.NotFound(detail: logicalPath)
         }
-        let payload = try await Task.detached(priority: .userInitiated) {
+        let payload = try await PluginProviderFFI.call {
             try peer.readVirtualResource(logicalPath: logicalPath)
-        }.value
+        }
         return Self.mapPayload(payload)
     }
 
@@ -995,13 +1004,17 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         guard let peer = store?.notes else {
             throw FfiPluginError.NotFound(detail: logicalPath)
         }
-        let result = try await Task.detached(priority: .userInitiated) {
+        let result = try await PluginProviderFFI.call {
             try peer.invokeVirtualAction(
                 logicalPath: logicalPath,
                 actionId: actionID,
                 payloadJson: payloadJSON
             )
-        }.value
+        }
+        return Self.mapActionResult(result)
+    }
+
+    private static func mapActionResult(_ result: FfiProviderActionResult) -> PluginActionResult {
         return PluginActionResult(
             ok: result.ok,
             message: result.message,
@@ -1015,13 +1028,13 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         timeoutMs: UInt32
     ) async throws -> PluginProviderDelta? {
         guard let peer = store?.notes else { return nil }
-        let delta = try await Task.detached(priority: .utility) {
+        let delta = try await PluginProviderFFI.call(qos: .utility) {
             try peer.pollVirtualDelta(
                 logicalPath: logicalPath,
                 sinceCursor: sinceCursor,
                 timeoutMs: timeoutMs
             )
-        }.value
+        }
         return delta.map {
             PluginProviderDelta(cursor: $0.cursor, payload: $0.payload.map(Self.mapPayload))
         }
@@ -1153,7 +1166,12 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     var currentEditorSelection: PluginEditorSelection? {
-        if let activePath = selectedLogicalPath,
+        if let commandContext { return commandContext.selection }
+        return liveEditorSelection
+    }
+
+    var liveEditorSelection: PluginEditorSelection? {
+        if let activePath = activeSceneRouter?.selectedLogicalPath(),
            let binding = editorPanes.values.first(where: { $0.isActivePane && $0.logicalPath == activePath }) {
             return binding.selectionProvider()
         }
@@ -1234,7 +1252,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
     }
 
-    func bumpNoteDataRevision() {
+    private func bumpNoteDataRevision() {
         cachedEditorDecorations.removeAll()
         refreshPersistedPluginProperties()
         noteDataRevision &+= 1
@@ -1293,141 +1311,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             readable: p.capabilities.readable,
             streamable: p.capabilities.streamable,
             writable: p.capabilities.writable
-        )
-    }
-}
-
-@MainActor
-final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
-    private weak var host: SpitiPluginHost?
-
-    init(host: SpitiPluginHost) {
-        self.host = host
-    }
-
-    var dataRevision: Int {
-        host?.noteDataRevision ?? 0
-    }
-
-    var documentRevision: Int {
-        (host?.hostStore?.revisionTick ?? 0) &+ (host?.noteDataRevision ?? 0)
-    }
-
-    func readEntries(for logicalPath: String, pluginID: String) throws -> [PluginNoteEntry] {
-        guard let peer = host?.hostStore?.notes else { return [] }
-        let entries = try peer.readPluginNoteEntries(logicalPath: logicalPath, pluginId: pluginID)
-        return entries.map { PluginNoteEntry(key: $0.key, valueJSON: $0.valueJson) }
-    }
-
-    func upsertEntry(for logicalPath: String, pluginID: String, key: String, valueJSON: String) throws {
-        guard let peer = host?.hostStore?.notes else { return }
-        try peer.upsertPluginNoteEntry(
-            logicalPath: logicalPath,
-            pluginId: pluginID,
-            key: key,
-            valueJson: valueJSON
-        )
-        peer.nudgeSync()
-        host?.bumpNoteDataRevision()
-    }
-
-    func deleteEntry(for logicalPath: String, pluginID: String, key: String) throws -> Bool {
-        guard let peer = host?.hostStore?.notes else { return false }
-        let removed = try peer.deletePluginNoteEntry(
-            logicalPath: logicalPath,
-            pluginId: pluginID,
-            key: key
-        )
-        if removed {
-            peer.nudgeSync()
-            host?.bumpNoteDataRevision()
-        }
-        return removed
-    }
-
-    func createTextAnchor(for logicalPath: String, utf16Start: UInt32, utf16End: UInt32) throws -> PluginTextAnchor {
-        guard let peer = host?.hostStore?.notes else {
-            throw WorkspaceError.Save
-        }
-        let anchor = try peer.createTextAnchor(
-            logicalPath: logicalPath,
-            utf16Start: utf16Start,
-            utf16End: utf16End
-        )
-        return Self.mapAnchor(anchor)
-    }
-
-    func resolveTextAnchors(
-        for logicalPath: String,
-        anchors: [PluginTextAnchor]
-    ) throws -> [PluginResolvedTextAnchor] {
-        guard let peer = host?.hostStore?.notes, !anchors.isEmpty else { return [] }
-        let ffiAnchors = anchors.map {
-            FfiTextAnchor(
-                startCursor: $0.startCursor,
-                endCursor: $0.endCursor,
-                exact: $0.exact,
-                prefix: $0.prefix,
-                suffix: $0.suffix,
-                hintUtf16Start: $0.hintUTF16Start
-            )
-        }
-        let resolved = try peer.resolveTextAnchors(logicalPath: logicalPath, anchors: ffiAnchors)
-        return resolved.map { item in
-            let status: PluginResolvedAnchorStatus
-            switch item.status {
-            case .resolved: status = .resolved
-            case .fallback: status = .fallback
-            case .orphaned: status = .orphaned
-            }
-            return PluginResolvedTextAnchor(
-                status: status,
-                utf16Start: item.utf16Start,
-                utf16End: item.utf16End,
-                exact: item.exact
-            )
-        }
-    }
-
-    func invokeNoteAction(
-        for logicalPath: String,
-        pluginID: String,
-        actionID: String,
-        payloadJSON: String,
-        author: String,
-        role: String
-    ) async throws -> PluginNoteActionResult {
-        guard let peer = host?.hostStore?.notes else {
-            throw WorkspaceError.Save
-        }
-        let result = try await Task.detached(priority: .userInitiated) {
-            try peer.invokePluginNoteAction(
-                logicalPath: logicalPath,
-                pluginId: pluginID,
-                actionId: actionID,
-                payloadJson: payloadJSON,
-                author: author,
-                role: role
-            )
-        }.value
-        if result.didMutate && actionID != "list" && result.ok {
-            peer.nudgeSync()
-            host?.bumpNoteDataRevision()
-        }
-        return PluginNoteActionResult(
-            ok: result.ok,
-            payloadJSON: result.payloadJson
-        )
-    }
-
-    private static func mapAnchor(_ a: FfiTextAnchor) -> PluginTextAnchor {
-        PluginTextAnchor(
-            startCursor: Data(a.startCursor),
-            endCursor: Data(a.endCursor),
-            exact: a.exact,
-            prefix: a.prefix,
-            suffix: a.suffix,
-            hintUTF16Start: a.hintUtf16Start
         )
     }
 }

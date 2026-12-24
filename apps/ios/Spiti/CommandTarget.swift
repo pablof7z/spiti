@@ -20,6 +20,7 @@ enum CommandID {
     static let close = "window.close"
     static let newWindow = "window.new"
     static let openFolder = "workspace.open-folder"
+    static let openURI = "workspace.open-uri"
     static let openInNewWindow = "window.open-in-new"
 
     // Search & Launcher
@@ -132,6 +133,7 @@ enum CommandID {
         case invalidPluginID(String)
         case invalidLocalActionID(pluginID: String, actionID: String)
         case duplicateCanonicalID(String)
+        case mismatchedActionOwner(String, String)
 
         var errorDescription: String? {
             switch self {
@@ -141,6 +143,8 @@ enum CommandID {
                 return "Invalid local action ID '\(actionID)' for plugin '\(pluginID)' (expected unqualified lowercase [a-z0-9_-]+ without '.')"
             case .duplicateCanonicalID(let canonicalID):
                 return "Duplicate canonical plugin command ID '\(canonicalID)'"
+            case .mismatchedActionOwner(let canonicalID, let pluginID):
+                return "Plugin '\(pluginID)' cannot register a composer for '\(canonicalID)'."
             }
         }
     }
@@ -193,18 +197,30 @@ enum NewNoteCommandArgs {
     static let title = "title"
 }
 
+extension CanonicalLogicalPath.Relocation {
+    func rewriteCommandPathArgument(_ argument: CommandValue) -> CommandValue {
+        guard let value = argument.stringValue, let current = CanonicalLogicalPath(absoluteReference: value) else {
+            return argument
+        }
+        let mapped = resolve(current)
+        return mapped == current ? argument : .string(mapped.authoredPath)
+    }
+}
+
 /// Single canonical identity for every bindable, pinnable, MRU-tracked, and runnable target in Spiti+.
 enum CommandTarget: Codable, Hashable, Sendable {
     /// Any global, built-in, contextual active-note, group-switch, or plugin command.
     case command(id: String)
     /// A partially-applied command with non-empty bound arguments (empty args collapse to `.command(id:)`).
-    case parameterizedCommand(id: String, boundArguments: [String: String])
+    case parameterizedCommand(id: String, boundArguments: [String: CommandValue])
     /// Canonical logical path (note, folder, or mounted plugin path — resolved via `LogicalPathCatalog`).
     case path(CanonicalLogicalPath)
     /// A command bound to a specific canonical logical path scope.
     case scopedCommand(commandID: String, scopePath: CanonicalLogicalPath)
     /// A saved pre-filled launcher invocation ("meta-command").
     case launcherPreset(id: UUID)
+    /// A saved multi-step composite command pipeline.
+    case pipeline(id: UUID)
 
     static func globalCommand(_ id: String) -> CommandTarget {
         .command(id: CommandID.normalize(id))
@@ -212,19 +228,37 @@ enum CommandTarget: Codable, Hashable, Sendable {
 
     /// Canonical factory that collapses empty `boundArguments` to `.command(id:)` so
     /// unbound commands never have two distinct identities.
-    static func command(id: String, boundArguments: [String: String]) -> CommandTarget {
+    static func command(id: String, boundArguments: [String: CommandValue]) -> CommandTarget {
         let normalizedID = CommandID.normalize(id)
-        let cleaned = boundArguments.reduce(into: [String: String]()) { acc, pair in
+        let cleaned = boundArguments.reduce(into: [String: CommandValue]()) { acc, pair in
             let k = pair.key.trimmingCharacters(in: .whitespacesAndNewlines)
-            let v = pair.value.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !k.isEmpty, !v.isEmpty {
-                acc[k] = v
+            if !k.isEmpty, pair.value.isBoundValue {
+                acc[k] = pair.value
             }
         }
         if cleaned.isEmpty {
             return .command(id: normalizedID)
         }
         return .parameterizedCommand(id: normalizedID, boundArguments: cleaned)
+    }
+
+    /// Collapses `.parameterizedCommand(id, bound)` into `(.command(id), mergedArgs)` once at dispatch entry,
+    /// overlaying explicit runtime arguments on top of bound defaults.
+    func normalizedForDispatch(
+        merging explicitArguments: [String: CommandValue]
+    ) -> (target: CommandTarget, arguments: [String: CommandValue]) {
+        switch self {
+        case .command(let id):
+            return (.globalCommand(id), explicitArguments)
+        case .parameterizedCommand(let id, let bound):
+            var merged = bound
+            for (k, v) in explicitArguments {
+                merged[k] = v
+            }
+            return (.globalCommand(id), merged)
+        default:
+            return (self, explicitArguments)
+        }
     }
 
     static func logicalPath(_ rawPath: String) -> CommandTarget {
@@ -244,7 +278,7 @@ enum CommandTarget: Codable, Hashable, Sendable {
         switch self {
         case .command(let id), .scopedCommand(let id, _), .parameterizedCommand(let id, _):
             return CommandID.isPluginCommand(id) ? id : nil
-        case .path, .launcherPreset:
+        case .path, .launcherPreset, .pipeline:
             return nil
         }
     }
@@ -258,7 +292,8 @@ enum CommandTarget: Codable, Hashable, Sendable {
                 .sorted { $0.key < $1.key }
                 .map { k, v in
                     let ek = k.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? k
-                    let ev = v.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? v
+                    let raw = v.encodedJSONString(sortedKeys: true) ?? v.displayText
+                    let ev = raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? raw
                     return "\(ek)=\(ev)"
                 }
                 .joined(separator: "&")
@@ -269,6 +304,8 @@ enum CommandTarget: Codable, Hashable, Sendable {
             return "scoped-cmd:\(commandID)@\(scopePath.rawValue)"
         case .launcherPreset(let id):
             return "preset:\(id.uuidString.lowercased())"
+        case .pipeline(let id):
+            return "pipeline:\(id.uuidString.lowercased())"
         }
     }
 }
@@ -362,78 +399,18 @@ enum LauncherQuerySelection: String, Codable, Hashable, Sendable {
 }
 
 /// Unified inline composition state for parameterized commands in the Omnibar.
-struct LauncherCommandComposition: Equatable, Sendable {
-    let canonicalCommandID: String
-    let title: String
-    let parameterSummary: String?
-    let baseParameters: [PluginCommandParameter]
-    var dynamicParameters: [PluginCommandParameter]
-    var boundArguments: [String: String]
-    var activeParameterIndex: Int
-    /// Snapshotted before launcher focus shift; never frozen when pinning/hotkeying.
-    let contextLogicalPath: String?
-    let contextSelection: PluginEditorSelection?
-
-    var allParameters: [PluginCommandParameter] {
-        baseParameters + dynamicParameters
-    }
-
-    var activeParameter: PluginCommandParameter? {
-        guard allParameters.indices.contains(activeParameterIndex) else { return nil }
-        return allParameters[activeParameterIndex]
-    }
-
-    var isFullyBound: Bool {
-        allParameters.allSatisfy { param in
-            guard let val = boundArguments[param.id] else { return false }
-            return !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-    }
-
-    /// Canonical `CommandTarget` for pinning (`⌥P`) or hotkeying (`⇧⌘K`) the current bound arguments.
-    /// Excludes any `.text` prompt values so pinning `Send [Check] to [pi-dev]` leaves the free-text
-    /// slot ready to type on every future invocation.
-    var reusableTarget: CommandTarget {
-        let nonTextIDs = Set(allParameters.filter { $0.kind != .text }.map(\.id))
-        let pinnableArgs = boundArguments.filter { nonTextIDs.contains($0.key) }
-        return CommandTarget.command(id: canonicalCommandID, boundArguments: pinnableArgs)
-    }
-
-    init(
-        canonicalCommandID: String,
-        title: String,
-        parameterSummary: String? = nil,
-        baseParameters: [PluginCommandParameter],
-        dynamicParameters: [PluginCommandParameter] = [],
-        boundArguments: [String: String] = [:],
-        activeParameterIndex: Int = 0,
-        contextLogicalPath: String? = nil,
-        contextSelection: PluginEditorSelection? = nil
-    ) {
-        self.canonicalCommandID = canonicalCommandID
-        self.title = title
-        self.parameterSummary = parameterSummary
-        self.baseParameters = baseParameters
-        self.dynamicParameters = dynamicParameters
-        self.boundArguments = boundArguments
-        self.activeParameterIndex = activeParameterIndex
-        self.contextLogicalPath = contextLogicalPath
-        self.contextSelection = contextSelection
-    }
-}
-
 /// Ephemeral runtime presentation state owned by `WorkspaceViews` and bound into `LauncherView`.
 struct LauncherPresentationState: Equatable, Sendable {
     var spec: LauncherPresetSpec
     var querySelection: LauncherQuerySelection
     var selectionToken: UUID
-    var composition: LauncherCommandComposition?
+    var composition: LauncherPipelineComposition?
 
     init(
         spec: LauncherPresetSpec = LauncherPresetSpec(),
         querySelection: LauncherQuerySelection = .end,
         selectionToken: UUID = UUID(),
-        composition: LauncherCommandComposition? = nil
+        composition: LauncherPipelineComposition? = nil
     ) {
         self.spec = spec
         self.querySelection = querySelection

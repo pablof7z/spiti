@@ -23,25 +23,14 @@ Commands:
   drive <feature> [--platform ios|mac] [--config Debug|Release] [--simulator-id <UUID>] [--evidence-dir <path>]
       Run the mapped verification suite for <feature> and write durable evidence.
       For local iOS review on M3, hold the lease in m1-simulator-tests/SKILL.md.
-      Features:
-        prose-typing
-        code-block-typing
-        tree-and-view-switching
-        templates
-        inlined-views
-        pad-annotations
-        split-panes
-        command-palette
-        archive-items
-        hidden-paths
-        deep-links
-        android-iphone-parity (on M1, requires --simulator-id)
   snapshot-db <source-sqlite> [dest-dir]
       Create an isolated read-only SQLite backup (never modifies the live Spiti container).
   cleanup
       Remove scratch derived data (/tmp/verify-spiti-dd) and temporary scratch dirs.
       Never deletes evidence under /tmp/verify-spiti-evidence/.
 EOF
+  printf '\nFeatures for drive:\n'
+  list_drive_features
 }
 
 is_m3_host() {
@@ -364,6 +353,160 @@ cmd_snapshot_db() {
   echo "$dest_file"
 }
 
+# Drive configurations populate the test plan local to cmd_drive.
+list_drive_features() {
+  declare -F | awk '$3 ~ /^configure_drive_/ {
+    name = $3
+    sub(/^configure_drive_/, "", name)
+    print "  " name
+  }'
+}
+
+configure_drive_prose-typing() {
+  only_testing=(
+    "-only-testing:SpitiTests/Spec010FeatureTests/testAgentPlaybackShowsCursorBeforeTextAndKeepsIdentityAfterLocalEdit"
+    "-only-testing:SpitiTests/MarkdownNativeEditorTests/testNativePlainTypingFastPathMatchesFullStyleByteForByteAcrossRichDocument"
+    "-only-testing:SpitiTests/MarkdownNativeEditorTests/testNativePlainTypingTimingProbeOn8400CharRichDocument"
+    "-only-testing:SpitiTests/MarkdownNativeEditorTests/testTypingLatencyOnLargeDocumentStaysFast"
+    "-only-testing:SpitiTests/MarkdownNativeEditorTests/testSyntaxCharImmediatelyAfterFastPathTransitionsCleanlyToFullStyling"
+    "-only-testing:SpitiTests/MarkdownNativeEditorTests/testUndoAndRedoAcrossFastPathEdits"
+    "-only-testing:SpitiTests/MarkdownNativeEditorTests/testPlainNewlineInsertDeleteAndFirstCharUseFastPathWithByteParity"
+    "-only-testing:SpitiTests/MarkdownNativeEditorTests/testPlainNewlineTimingProbeOn8400CharRichDocument"
+    "-only-testing:SpitiTests/MarkdownNativeEditorTests/testInterrogateRegressionsFastPathParityAcrossMarkdownConstructs"
+    "-only-testing:SpitiTests/MarkdownNativeEditorTests/testHugeNoteSingleRendererTypingTimingProbe"
+    "-only-testing:SpitiTests/SegmentedEditorTests/testSessionCoalescesRapidProseEditsAndFlushesDeterministically"
+    "-only-testing:SpitiTests/SegmentedEditorTests/testFlushPendingPersistPreservesFastDebouncedEditsBeforeLeavingEditMode"
+  )
+  if [[ "$platform" == "mac" ]]; then
+    only_testing+=(
+      "-only-testing:SpitiTests/MarkdownNativeEditorTests/testMacCatalystDisablesSystemAutocorrectAndInlinePredictions"
+    )
+  fi
+}
+
+configure_drive_code-block-typing() {
+  only_testing=(
+    "-only-testing:SpitiTests/MarkdownNativeEditorTests/testCodeBlockPlainTypingFastPathPreservesSyntaxHighlightingParityAndUndoRedo"
+    "-only-testing:SpitiTests/MarkdownNativeEditorTests/testCodeBlockPlainTypingTimingProbeOn60LineBlockIn8500CharNote"
+    "-only-testing:SpitiTests/CodeSyntaxHighlighterTests"
+    "-only-testing:SpitiTests/CodeBlockEditEngineTests"
+    "-only-testing:SpitiTests/SegmentedEditorTests/testNativeUIKitHierarchyForCodeBlockEditorAndReadCard"
+    "-only-testing:SpitiTests/SegmentedEditorTests/testCollapsedCodeBlockEndCaretMapsInsideBodyAndCrossBoundaryEditsStayClean"
+  )
+}
+
+configure_drive_tree-and-view-switching() {
+  only_testing=(
+    "-only-testing:SpitiTests/WorkspaceSidebarTreeTests"
+    "-only-testing:SpitiTests/ViewsTests"
+    "-only-testing:SpitiTests/KanbanTests"
+    "-only-testing:SpitiTests/TodosTests"
+    "-only-testing:SpitiTests/CalendarTests"
+  )
+}
+
+configure_drive_templates() {
+  only_testing=(
+    "-only-testing:SpitiTests/TemplateTests"
+    "-only-testing:SpitiTests/PinnedCommandsTests"
+  )
+}
+
+configure_drive_inlined-views() {
+  only_testing=(
+    "-only-testing:SpitiTests/InlineViewBlockTests"
+  )
+}
+
+configure_drive_pad-annotations() {
+  only_testing=(
+    "-only-testing:SpitiTests/PluginHostTests/testPadPluginCreatesDecoratesAndFocusesAnchoredCard"
+    "-only-testing:SpitiTests/PluginHostTests/testPadAnchoredMarginRailAndPopoverMountInEditor"
+  )
+}
+
+configure_drive_split-panes() {
+  only_testing=(
+    "-only-testing:SpitiTests/WorkspaceSplitHierarchyTests"
+    "-only-testing:SpitiTests/WorkspaceLayoutTests"
+    "-only-testing:SpitiTests/NavigationHoverPreviewTests"
+    "-only-testing:SpitiTests/SegmentedEditorTests/testSidebarRevisionTickSkipsPlainBodyEditsAndBumpsOnStructuralChanges"
+  )
+}
+
+configure_drive_workspace-layouts() {
+  only_testing=(
+    "-only-testing:SpitiTests/WorkspaceLayoutTests"
+    "-only-testing:SpitiTests/LayoutNativeUIHierarchyTests"
+  )
+}
+
+configure_drive_command-palette() {
+  only_testing=(
+    "-only-testing:SpitiTests/LauncherTests"
+    "-only-testing:SpitiTests/CommandPipelineTests"
+    "-only-testing:SpitiTests/CommandPipelinePaneTests"
+    "-only-testing:SpitiTests/CommandPipelineNativeUITests"
+    "-only-testing:SpitiTests/KeymapStoreTests"
+    "-only-testing:SpitiTests/WorkspaceNavigatorTests/testAbsoluteNoteURLUsesSystemHandlerEvenWithoutAValidSource"
+    "-only-testing:SpitiTests/WorkspaceNavigatorTests/testOpenResolvedURLUsesThePluginPaneAndOriginalURLForExternalOpen"
+    "-only-testing:SpitiTests/WorkspaceNavigatorTests/testDeclinedSystemURLReportsFailure"
+    "-only-testing:SpitiTests/WorkspaceWebLinkTests/testNavigableWebURLNormalizesHostAndLocalhostAndRejectsUnsafeSchemes"
+  )
+}
+
+configure_drive_composite-commands() {
+  if [[ "$platform" == "ios" ]]; then
+    scheme="SpitiUIReview"
+    only_testing=(
+      "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testCreatesAndReopensCompositeCommand"
+      "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testSavesPipelineFromOmnibarPipePicker"
+    )
+  else
+    only_testing=(
+      "-only-testing:SpitiTests/CommandPipelineTests"
+      "-only-testing:SpitiTests/CommandPipelinePaneTests"
+      "-only-testing:SpitiTests/CommandPipelineNativeUITests"
+      "-only-testing:SpitiTests/PinnedCommandsTests"
+      "-only-testing:SpitiTests/MacHooksSettingsTests"
+      "-only-testing:SpitiTests/MacHookFailureBannerTests"
+      "-only-testing:SpitiTests/KeymapStoreTests/testKeymapRekeyPathOverridesUpdatesTargetsNestedSubfoldersAndHandlesCollisionsDeterministically"
+      "-only-testing:SpitiTests/LocalDirectoryWorkspaceTests/testWorkspacePoolHandleOpenURICommandRouting"
+      "-only-testing:SpitiTests/WorkspaceNavigatorTests/testOpenURIRoutesRegisteredSchemesOnlyWithExplicitHandler"
+      "-only-testing:SpitiTests/WorkspaceNavigatorTests/testLauncherModifierDispositionOnlyOverridesAnExplicitChoice"
+      "-only-testing:SpitiTests/WorkspaceNavigatorTests/testAbsoluteNoteURLUsesSystemHandlerEvenWithoutAValidSource"
+      "-only-testing:SpitiTests/LauncherTests/testCanonicalParameterizedCommandIdentityCollapsesEmptyArgsAndSortsKeys"
+      "-only-testing:SpitiTests/PluginHostTests/testPluginHostPrefixesLauncherCommandsWithPluginDisplayNameAndChecksPathExistence"
+      "-only-testing:SpitiTests/PluginHostTests/testWithActiveSceneRoutesOpenPluginPaneToInvokingScene"
+      "-only-testing:SpitiTests/PluginHostTests/testPluginHostExposesComputedDescriptorsAndClearsMetadataOnDisable"
+    )
+  fi
+}
+
+configure_drive_archive-items() {
+  only_testing=(
+    "-only-testing:SpitiTests/ArchiveItemsTests"
+    "-only-testing:SpitiTests/NoteMarkdownTests"
+  )
+}
+
+configure_drive_hidden-paths() {
+  only_testing=(
+    "-only-testing:SpitiTests/HiddenPathsTests"
+    "-only-testing:SpitiTests/LayeredSettingsTests"
+  )
+}
+
+configure_drive_deep-links() {
+  only_testing=(
+    "-only-testing:SpitiTests/AppleCalendarMirrorTests"
+  )
+}
+
+configure_drive_android-iphone-parity() {
+  cross_platform=1
+}
+
 cmd_drive() {
   local feature="${1:-}"
   if [[ -z "$feature" ]]; then
@@ -404,12 +547,24 @@ cmd_drive() {
     esac
   done
 
+  local -a only_testing=()
+  local scheme="Spiti"
+  local cross_platform=0
+  local configure="configure_drive_$feature"
+  if ! declare -F "$configure" >/dev/null; then
+    echo "Unknown feature: $feature" >&2
+    printf 'Valid features:\n' >&2
+    list_drive_features >&2
+    return 2
+  fi
+  "$configure"
+
   local shared_m3_review=0
   if [[ "$platform" == "ios" ]] && is_m3_host; then
     shared_m3_review=1
   fi
 
-  if [[ "$feature" == "android-iphone-parity" ]]; then
+  if [[ "$cross_platform" == 1 ]]; then
     if [[ "$shared_m3_review" == 1 ]]; then
       echo "Run Android and iPhone parity on M1. See ~/.agents/skills/m1-simulator-tests/SKILL.md." >&2
       return 2
@@ -425,113 +580,6 @@ cmd_drive() {
       "$REPO_ROOT/scripts/verify-cross-platform-sync.sh" --ios-device "$sim_id"
     return
   fi
-
-  local -a only_testing=()
-  case "$feature" in
-    prose-typing)
-      only_testing=(
-        "-only-testing:SpitiTests/Spec010FeatureTests/testAgentPlaybackShowsCursorBeforeTextAndKeepsIdentityAfterLocalEdit"
-        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testNativePlainTypingFastPathMatchesFullStyleByteForByteAcrossRichDocument"
-        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testNativePlainTypingTimingProbeOn8400CharRichDocument"
-        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testTypingLatencyOnLargeDocumentStaysFast"
-        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testSyntaxCharImmediatelyAfterFastPathTransitionsCleanlyToFullStyling"
-        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testUndoAndRedoAcrossFastPathEdits"
-        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testPlainNewlineInsertDeleteAndFirstCharUseFastPathWithByteParity"
-        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testPlainNewlineTimingProbeOn8400CharRichDocument"
-        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testInterrogateRegressionsFastPathParityAcrossMarkdownConstructs"
-        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testHugeNoteSingleRendererTypingTimingProbe"
-        "-only-testing:SpitiTests/SegmentedEditorTests/testSessionCoalescesRapidProseEditsAndFlushesDeterministically"
-        "-only-testing:SpitiTests/SegmentedEditorTests/testFlushPendingPersistPreservesFastDebouncedEditsBeforeLeavingEditMode"
-      )
-      if [[ "$platform" == "mac" ]]; then
-        only_testing+=(
-          "-only-testing:SpitiTests/MarkdownNativeEditorTests/testMacCatalystDisablesSystemAutocorrectAndInlinePredictions"
-        )
-      fi
-      ;;
-    code-block-typing)
-      only_testing=(
-        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testCodeBlockPlainTypingFastPathPreservesSyntaxHighlightingParityAndUndoRedo"
-        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testCodeBlockPlainTypingTimingProbeOn60LineBlockIn8500CharNote"
-        "-only-testing:SpitiTests/CodeSyntaxHighlighterTests"
-        "-only-testing:SpitiTests/CodeBlockEditEngineTests"
-        "-only-testing:SpitiTests/SegmentedEditorTests/testNativeUIKitHierarchyForCodeBlockEditorAndReadCard"
-        "-only-testing:SpitiTests/SegmentedEditorTests/testCollapsedCodeBlockEndCaretMapsInsideBodyAndCrossBoundaryEditsStayClean"
-      )
-      ;;
-    tree-and-view-switching)
-      only_testing=(
-        "-only-testing:SpitiTests/WorkspaceSidebarTreeTests"
-        "-only-testing:SpitiTests/ViewsTests"
-        "-only-testing:SpitiTests/KanbanTests"
-        "-only-testing:SpitiTests/TodosTests"
-        "-only-testing:SpitiTests/CalendarTests"
-      )
-      ;;
-    templates)
-      only_testing=(
-        "-only-testing:SpitiTests/TemplateTests"
-        "-only-testing:SpitiTests/PinnedCommandsTests"
-      )
-      ;;
-    inlined-views)
-      only_testing=(
-        "-only-testing:SpitiTests/InlineViewBlockTests"
-      )
-      ;;
-    pad-annotations)
-      only_testing=(
-        "-only-testing:SpitiTests/PluginHostTests/testPadPluginCreatesDecoratesAndFocusesAnchoredCard"
-        "-only-testing:SpitiTests/PluginHostTests/testPadAnchoredMarginRailAndPopoverMountInEditor"
-      )
-      ;;
-    split-panes)
-      only_testing=(
-        "-only-testing:SpitiTests/WorkspaceSplitHierarchyTests"
-        "-only-testing:SpitiTests/WorkspaceLayoutTests"
-        "-only-testing:SpitiTests/NavigationHoverPreviewTests"
-        "-only-testing:SpitiTests/SegmentedEditorTests/testSidebarRevisionTickSkipsPlainBodyEditsAndBumpsOnStructuralChanges"
-      )
-      ;;
-    workspace-layouts)
-      only_testing=(
-        "-only-testing:SpitiTests/WorkspaceLayoutTests"
-        "-only-testing:SpitiTests/LayoutNativeUIHierarchyTests"
-      )
-      ;;
-    command-palette)
-      only_testing=(
-        "-only-testing:SpitiTests/LauncherTests"
-        "-only-testing:SpitiTests/KeymapStoreTests"
-        "-only-testing:SpitiTests/WorkspaceNavigatorTests/testAbsoluteNoteURLUsesSystemHandlerEvenWithoutAValidSource"
-        "-only-testing:SpitiTests/WorkspaceNavigatorTests/testOpenResolvedURLUsesThePluginPaneAndOriginalURLForExternalOpen"
-        "-only-testing:SpitiTests/WorkspaceNavigatorTests/testDeclinedSystemURLReportsFailure"
-        "-only-testing:SpitiTests/WorkspaceWebLinkTests/testNavigableWebURLNormalizesHostAndLocalhostAndRejectsUnsafeSchemes"
-      )
-      ;;
-    archive-items)
-      only_testing=(
-        "-only-testing:SpitiTests/ArchiveItemsTests"
-        "-only-testing:SpitiTests/NoteMarkdownTests"
-      )
-      ;;
-    hidden-paths)
-      only_testing=(
-        "-only-testing:SpitiTests/HiddenPathsTests"
-        "-only-testing:SpitiTests/LayeredSettingsTests"
-      )
-      ;;
-    deep-links)
-      only_testing=(
-        "-only-testing:SpitiTests/AppleCalendarMirrorTests"
-      )
-      ;;
-    *)
-      echo "Unknown feature: $feature" >&2
-      echo "Valid features: prose-typing, code-block-typing, tree-and-view-switching, templates, inlined-views, pad-annotations, split-panes, command-palette, archive-items, hidden-paths, deep-links, android-iphone-parity" >&2
-      return 2
-      ;;
-  esac
 
   if [[ ! -f "$NOTES_PEER_PKG" ]]; then
     echo "Missing NotesPeer at $NOTES_PEER_PKG. Run doctor first." >&2
@@ -606,7 +654,7 @@ cmd_drive() {
   local -a cmd=(
     "$XCODE_VERIFY" test
     -project "$PROJECT_PATH"
-    -scheme Spiti
+    -scheme "$scheme"
     -configuration "$xcode_config"
     -destination "$destination"
     -resultBundlePath "$result_bundle"

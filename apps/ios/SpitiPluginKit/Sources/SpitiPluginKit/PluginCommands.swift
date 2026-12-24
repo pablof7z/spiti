@@ -1,0 +1,325 @@
+import Foundation
+
+/// Typed parameter slot declared by a composable command (plugin or built-in).
+public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable, Sendable {
+    public enum Kind: String, Equatable, Hashable, Codable, Sendable {
+        /// Discrete choice completed live via `completeLauncherArgument`.
+        case entity
+        /// Workspace logical path input (resolved relative to the active scope).
+        case path
+        /// Free-text inline omnibar prompt (for example `{ask:...}` questions).
+        case text
+    }
+
+    public enum ImplicitInput: String, Codable, Hashable, Sendable {
+        case invocationPath
+    }
+
+    /// Controls automatic capture of values entered for a run when saving it for reuse.
+    /// Composite Commands Settings lets the author choose a binding explicitly.
+    public enum Reuse: String, Codable, Hashable, Sendable {
+        case perInvocation
+    }
+
+    public let id: String
+    public let placeholder: String
+    public let kind: Kind
+    public let semanticType: CommandSemanticType
+    public let isOptional: Bool
+    public let implicitInput: ImplicitInput?
+    public let reuse: Reuse?
+    /// Marks an argument the provider reads when declaring additional parameters.
+    public let definesDynamicParameters: Bool?
+
+    public init(
+        id: String,
+        placeholder: String,
+        kind: Kind,
+        semanticType: CommandSemanticType = .string,
+        isOptional: Bool = false,
+        implicitInput: ImplicitInput? = nil,
+        reuse: Reuse? = nil,
+        definesDynamicParameters: Bool? = nil
+    ) {
+        self.id = id
+        self.placeholder = placeholder
+        self.kind = kind
+        self.semanticType = semanticType
+        self.isOptional = isOptional
+        self.implicitInput = implicitInput
+        self.reuse = reuse
+        self.definesDynamicParameters = definesDynamicParameters
+    }
+}
+
+/// Named output field declared by a value-returning command for pipeline composition.
+public struct PluginCommandOutputField: Identifiable, Equatable, Hashable, Codable, Sendable {
+    public let id: String
+    public let label: String
+    public let semanticType: CommandSemanticType
+
+    /// Conditional outputs remain available for explicit bindings.
+    public let mayBeMissing: Bool?
+
+    public init(id: String, label: String, semanticType: CommandSemanticType = .string, mayBeMissing: Bool? = nil) {
+        self.id = id
+        self.label = label
+        self.semanticType = semanticType
+        self.mayBeMissing = mayBeMissing
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, label
+        case semanticType = "semantic_type"
+        case mayBeMissing = "may_be_missing"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        label = try container.decode(String.self, forKey: .label)
+        semanticType = CommandSemanticType(rawValue: try container.decode(String.self, forKey: .semanticType))
+        mayBeMissing = try container.decodeIfPresent(Bool.self, forKey: .mayBeMissing)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(label, forKey: .label)
+        try container.encode(semanticType.rawValue, forKey: .semanticType)
+        try container.encode(mayBeMissing ?? false, forKey: .mayBeMissing)
+    }
+}
+
+/// One live completion candidate returned for an `.entity` parameter slot in the omnibar.
+public struct PluginCommandCompletion: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let title: String
+    public let subtitle: String?
+    public let systemImage: String?
+    public let badge: String?
+    public let section: String?
+
+    public init(
+        id: String,
+        title: String,
+        subtitle: String? = nil,
+        systemImage: String? = nil,
+        badge: String? = nil,
+        section: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.systemImage = systemImage
+        self.badge = badge
+        self.section = section
+    }
+}
+
+/// Runtime context and typed arguments passed to `PluginLauncherCommand.perform`.
+public struct PluginCommandInvocation: Equatable, Sendable {
+    public let logicalPath: String?
+    public let selection: PluginEditorSelection?
+    public let invocationContext: CommandValue?
+    public let arguments: [String: CommandValue]
+
+    public init(
+        logicalPath: String? = nil,
+        selection: PluginEditorSelection? = nil,
+        invocationContext: CommandValue? = nil,
+        arguments: [String: CommandValue] = [:]
+    ) {
+        self.logicalPath = logicalPath
+        self.selection = selection
+        self.invocationContext = invocationContext
+        self.arguments = arguments
+    }
+
+    public func stringArgument(_ key: String) -> String? {
+        arguments[key]?.nonEmptyTrimmedString
+    }
+}
+
+/// Declares which open dispositions a plugin launcher command supports.
+public struct PluginDispositionSupport: Equatable, Hashable, Sendable {
+    public let defaultDisposition: PluginOpenDisposition
+    public let supported: Set<PluginOpenDisposition>
+
+    public init(
+        defaultDisposition: PluginOpenDisposition,
+        supported: Set<PluginOpenDisposition>
+    ) {
+        self.defaultDisposition = defaultDisposition
+        self.supported = supported.union([defaultDisposition])
+    }
+
+    public static func allPaneTargets(
+        default defaultDisposition: PluginOpenDisposition = .currentPane
+    ) -> PluginDispositionSupport {
+        PluginDispositionSupport(
+            defaultDisposition: defaultDisposition,
+            supported: [.currentPane, .backgroundTab, .newTab, .splitRight, .splitBelow, .newWindow]
+        )
+    }
+
+    public static let windowOnly = PluginDispositionSupport(
+        defaultDisposition: .currentPane,
+        supported: [.currentPane, .newWindow]
+    )
+}
+
+/// A compiled action resolved by the host for a plugin’s command composer.
+public struct PluginHeadlessAction: Hashable, Sendable {
+    public let pluginID: String
+    public let actionID: String
+    public let canonicalID: String
+    public let outputFields: [PluginCommandOutputField]
+
+    public init(pluginID: String, actionID: String, canonicalID: String, outputFields: [PluginCommandOutputField]) {
+        self.pluginID = pluginID
+        self.actionID = actionID
+        self.canonicalID = canonicalID
+        self.outputFields = outputFields
+    }
+}
+
+/// Command contributed by an enabled plugin to the unified `⌘P` launcher and command router.
+public struct PluginLauncherCommand: Identifiable {
+    public enum Registration {
+        case local(id: String, outputFields: [PluginCommandOutputField])
+        case headless(PluginHeadlessAction)
+    }
+
+    public let id: String
+    public let title: String
+    public let subtitle: String?
+    public let systemImage: String
+    /// Natural-language summary template with `{param_id}` slots (e.g. `"Send {action} to {agent}"`).
+    public let parameterSummary: String?
+    public let parameters: [PluginCommandParameter]
+    public let outputFields: [PluginCommandOutputField]
+    public let dispositionSupport: PluginDispositionSupport?
+    public let supportsPipelineExecution: Bool
+    /// The launcher prepares this same command for the registered daemon action.
+    public let headlessAction: PluginHeadlessAction?
+    public let perform: @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
+
+    public var producesOutput: Bool {
+        !outputFields.isEmpty
+    }
+
+    public var acceptsPathParameter: Bool {
+        parameters.contains { $0.kind == .path }
+    }
+
+    public init(
+        id: String,
+        title: String,
+        subtitle: String? = nil,
+        systemImage: String,
+        parameterSummary: String? = nil,
+        parameters: [PluginCommandParameter] = [],
+        outputFields: [PluginCommandOutputField] = [],
+        dispositionSupport: PluginDispositionSupport? = nil,
+        supportsPipelineExecution: Bool = true,
+        perform: @escaping @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
+    ) {
+        self.init(
+            registration: .local(id: id, outputFields: outputFields), title: title, subtitle: subtitle,
+            systemImage: systemImage, parameterSummary: parameterSummary, parameters: parameters,
+            dispositionSupport: dispositionSupport, supportsPipelineExecution: supportsPipelineExecution, perform: perform
+        )
+    }
+
+    public init(
+        registration: Registration,
+        title: String,
+        subtitle: String? = nil,
+        systemImage: String,
+        parameterSummary: String? = nil,
+        parameters: [PluginCommandParameter] = [],
+        dispositionSupport: PluginDispositionSupport? = nil,
+        supportsPipelineExecution: Bool = true,
+        perform: @escaping @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
+    ) {
+        switch registration {
+        case .local(let id, let fields):
+            self.id = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.outputFields = fields
+            self.headlessAction = nil
+        case .headless(let action):
+            self.id = action.actionID
+            self.outputFields = action.outputFields
+            self.headlessAction = action
+        }
+        self.title = title
+        self.subtitle = subtitle
+        self.systemImage = systemImage
+        self.parameterSummary = parameterSummary
+        self.parameters = parameters
+        self.dispositionSupport = dispositionSupport
+        self.supportsPipelineExecution = supportsPipelineExecution
+        self.perform = perform
+    }
+}
+
+/// Opt-in capability for contributing commands to the unified `⌘P` launcher.
+@MainActor
+public protocol PluginLauncherCommandProviding: SpitiUIPlugin {
+    func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand]
+
+    /// Async completion provider for `.entity` parameter slots in the omnibar.
+    func completeLauncherArgument(
+        commandID: String,
+        parameterID: String,
+        query: String,
+        boundArguments: [String: CommandValue],
+        context: any PluginHostContext
+    ) async -> [PluginCommandCompletion]
+
+    /// Dynamic trailing parameter slots appended once earlier arguments are bound
+    /// (for example `{ask:...}` inline text prompts for a chosen action).
+    func dynamicParameters(
+        for commandID: String,
+        boundArguments: [String: CommandValue],
+        context: any PluginHostContext
+    ) async -> [PluginCommandParameter]
+
+    /// Synchronous display label resolver for persisted pins, recents, and hotkeys.
+    func displayTitle(
+        for commandID: String,
+        parameterID: String,
+        value: CommandValue,
+        context: any PluginHostContext
+    ) -> String?
+}
+
+public extension PluginLauncherCommandProviding {
+    func completeLauncherArgument(
+        commandID: String,
+        parameterID: String,
+        query: String,
+        boundArguments: [String: CommandValue],
+        context: any PluginHostContext
+    ) async -> [PluginCommandCompletion] {
+        []
+    }
+
+    func dynamicParameters(
+        for commandID: String,
+        boundArguments: [String: CommandValue],
+        context: any PluginHostContext
+    ) async -> [PluginCommandParameter] {
+        []
+    }
+
+    func displayTitle(
+        for commandID: String,
+        parameterID: String,
+        value: CommandValue,
+        context: any PluginHostContext
+    ) -> String? {
+        nil
+    }
+}

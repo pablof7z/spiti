@@ -40,7 +40,8 @@ use crate::{
     daemon::GroupManager,
     hook_store::ActiveHookSnapshot,
     mac_ipc::{
-        MacUiCommandBridge, MacUiRunParams, UiCommandBridgeSlot, dispatch_ui_run_command,
+        DUPLICATE_COMMAND_OWNER_REASON, MacUiCommandBridge, MacUiRunParams, UiCommandBridgeSlot,
+        dispatch_ui_run_command, list_ui_commands, merge_command_catalogs,
         new_ui_command_bridge_slot,
     },
     search_engine::{
@@ -51,9 +52,7 @@ use crate::{
     write_tx::sha256_hex,
 };
 use notes_peer::frontmatter::normalized_key;
-use notes_peer::spiti_plugin_api::{
-    CommandExecutionMode, CommandInvocationContext, parse_canonical_plugin_command_id,
-};
+use notes_peer::spiti_plugin_api::{CommandInvocationContext, parse_canonical_plugin_command_id};
 
 pub const MAX_CONCURRENT_HOOKS: usize = 4;
 pub const HOOK_ERRORS_FILENAME: &str = "hook-errors.json";
@@ -899,6 +898,8 @@ pub struct HookPayload {
     pub hook_id: String,
     pub event: HookEvent,
     pub group: String,
+    #[serde(skip)]
+    workspace_group_id: Option<Uuid>,
     pub group_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note_id: Option<String>,
@@ -928,6 +929,7 @@ impl HookPayload {
             hook_id: hook.id.clone(),
             event: ctx.event,
             group,
+            workspace_group_id: Some(ctx.group_id).filter(|id| !id.is_nil()),
             group_name: ctx.group_name.clone(),
             note_id: ctx.note_id.clone(),
             path: ctx.effective_logical_path(),
@@ -1509,16 +1511,31 @@ pub fn build_hook_invocation_context(
 fn resolve_compiled_headless_plugin_action(command_id: &str) -> Option<(String, String)> {
     let (plugin_id, action_id) = parse_canonical_plugin_command_id(command_id)?;
     let registry = notes_peer::plugins::PluginRegistry::from_compiled();
-    let is_compiled_headless = registry
-        .command_descriptors()
-        .ok()?
-        .iter()
-        .any(|d| d.id == command_id && d.execution_mode == CommandExecutionMode::Headless);
-    if is_compiled_headless {
+    if registry.owns_headless_command(command_id) {
         Some((plugin_id.to_owned(), action_id.to_owned()))
     } else {
         None
     }
+}
+
+async fn check_headless_hook_owner(
+    bridge: &dyn MacUiCommandBridge,
+    command_id: &str,
+) -> Result<(), String> {
+    let daemon = notes_peer::plugins::PluginRegistry::from_compiled()
+        .command_descriptors()
+        .map_err(|error| error.to_string())?;
+    let ui = list_ui_commands(bridge).await?;
+    let (_, collisions) = merge_command_catalogs(
+        daemon
+            .into_iter()
+            .chain(ui)
+            .filter(|command| command.id == command_id),
+    );
+    if collisions.contains(command_id) {
+        return Err(DUPLICATE_COMMAND_OWNER_REASON.to_owned());
+    }
+    Ok(())
 }
 
 /// Executes a configured hook (either a shell-free command or a unified app/plugin command)
@@ -1542,9 +1559,33 @@ pub async fn execute_hook(
         let invocation_ctx = build_hook_invocation_context(&hook, &app_cmd, &payload);
         let normalized_command_id = app_cmd.command_id.trim().to_ascii_lowercase();
 
-        let entry = if let Some((plugin_id, action_id)) =
-            resolve_compiled_headless_plugin_action(&normalized_command_id)
-        {
+        let owner_check_started = Instant::now();
+        let headless = resolve_compiled_headless_plugin_action(&normalized_command_id);
+        let owner_error = match (&headless, &ui_bridge) {
+            (Some(_), Some(bridge)) => match tokio::time::timeout(
+                timeout_dur,
+                check_headless_hook_owner(bridge.as_ref(), &normalized_command_id),
+            )
+            .await
+            {
+                Ok(result) => result.err(),
+                Err(_) => Some("Timed out checking command ownership with the Mac app.".to_owned()),
+            },
+            _ => None,
+        };
+        let entry = if let Some(error) = owner_error {
+            HookLogEntry {
+                timestamp_ms: started_ms,
+                hook_id,
+                event,
+                group: group_label,
+                path: note_path,
+                status: "unavailable".to_owned(),
+                exit_code: None,
+                duration_ms: owner_check_started.elapsed().as_millis() as u64,
+                error: Some(truncate_utf8(&error, MAX_ERROR_SNIPPET_BYTES)),
+            }
+        } else if let Some((plugin_id, action_id)) = headless {
             let timeout_hook_id = hook_id.clone();
             let timeout_group_label = group_label.clone();
             let timeout_note_path = note_path.clone();
@@ -1656,7 +1697,8 @@ pub async fn execute_hook(
             }
         } else {
             let start = Instant::now();
-            let Some(bridge) = ui_bridge else {
+            let (Some(bridge), Some(workspace_group_id)) = (&ui_bridge, payload.workspace_group_id)
+            else {
                 let entry = HookLogEntry {
                     timestamp_ms: started_ms,
                     hook_id,
@@ -1666,9 +1708,13 @@ pub async fn execute_hook(
                     status: "unavailable".to_owned(),
                     exit_code: None,
                     duration_ms: start.elapsed().as_millis() as u64,
-                    error: Some(format!(
-                        "UI command '{normalized_command_id}' requires an active Spiti+.app UI host"
-                    )),
+                    error: Some(if ui_bridge.is_none() {
+                        format!(
+                            "UI command '{normalized_command_id}' requires an active Spiti+.app UI host"
+                        )
+                    } else {
+                        "The hook's workspace could not be identified.".to_owned()
+                    }),
                 };
                 if let Some(ref path) = log_path
                     && let Err(err) = append_hook_log(path, &entry)
@@ -1677,13 +1723,17 @@ pub async fn execute_hook(
                 }
                 return HookExecutionResult { entry };
             };
-            let context_json = serde_json::to_string(&invocation_ctx).ok();
+            let rendered_arg_values: serde_json::Map<String, serde_json::Value> = rendered_args
+                .into_iter()
+                .map(|(k, v)| (k, serde_json::Value::String(v)))
+                .collect();
             let params = MacUiRunParams {
                 id: normalized_command_id.clone(),
                 activate: app_cmd.activate,
                 path: Some(note_path.clone()),
-                payload: context_json,
-                arguments: rendered_args,
+                workspace_group_id: Some(workspace_group_id),
+                invocation_context: Some(invocation_ctx),
+                arguments: rendered_arg_values,
             };
             match tokio::time::timeout(
                 timeout_dur,
@@ -5443,6 +5493,7 @@ esac
             r#"{"enabled":true}"#.into(),
             "Pablo".into(),
             "human".into(),
+            None,
         )?;
         assert!(action_res.ok && action_res.did_mutate);
         let mut payloads = Vec::new();
@@ -5490,6 +5541,7 @@ esac
             r#"{"agent":"lumen-815-agy"}"#.into(),
             "mosaico-hook".into(),
             "agent".into(),
+            None,
         )?;
         tokio::time::sleep(Duration::from_millis(200)).await;
         let count_after_agent = fs::read_to_string(&capture_file)
@@ -5510,6 +5562,7 @@ esac
             r#"{"enabled":false}"#.into(),
             "Pablo".into(),
             "human".into(),
+            None,
         )?;
         let mut payloads_after_clear = Vec::new();
         for _ in 0..30 {
@@ -5549,6 +5602,7 @@ esac
             Value::String("literal {event.path} stay literal".into()),
         );
         let payload = HookPayload {
+            workspace_group_id: None,
             hook_id: "h1".into(),
             event: HookEvent::NoteUpdated,
             group: "personal".into(),
@@ -5620,6 +5674,7 @@ esac
             include_diff: false,
         };
         let created_payload = HookPayload {
+            workspace_group_id: None,
             hook_id: "ctx-test".into(),
             event: HookEvent::NoteCreated,
             group: "personal".into(),
@@ -5734,10 +5789,12 @@ esac
             include_body: false,
             include_diff: false,
         };
+        let workspace_group_id = Uuid::new_v4();
         let payload = HookPayload {
             hook_id: "ui-cmd".into(),
             event: HookEvent::NoteUpdated,
             group: "personal".into(),
+            workspace_group_id: Some(workspace_group_id),
             group_name: None,
             note_id: None,
             path: "/notes/trigger".into(),
@@ -5795,9 +5852,69 @@ esac
         assert_eq!(captured_json["params"]["activate"], false);
         assert_eq!(captured_json["params"]["path"], "/notes/trigger");
         assert_eq!(
+            captured_json["params"]["workspace_group_id"],
+            workspace_group_id.to_string()
+        );
+        assert_eq!(
             captured_json["params"]["arguments"]["note"],
             "/notes/trigger"
         );
+
+        let unresolved_bridge = Arc::new(MockUiBridge {
+            response_json: r#"{"ok":true}"#.into(),
+            captured: Mutex::new(None),
+        });
+        let unresolved = execute_hook(
+            hook.clone(),
+            HookPayload {
+                workspace_group_id: None,
+                ..payload.clone()
+            },
+            None,
+            None,
+            Some(unresolved_bridge.clone()),
+        )
+        .await;
+        assert_eq!(unresolved.entry.status, "unavailable");
+        assert!(unresolved_bridge.captured.lock().unwrap().is_none());
+
+        let mut duplicate_descriptor = notes_peer::plugins::PluginRegistry::from_compiled()
+            .command_descriptors()?
+            .into_iter()
+            .find(|cmd| cmd.id == "plugin.pad.list")
+            .expect("compiled Pad command");
+        let mut duplicate_hook = hook.clone();
+        duplicate_hook.action = HookAction::AppCommand(HookAppCommand {
+            command_id: duplicate_descriptor.id.clone(),
+            arguments: BTreeMap::new(),
+            context: vec![HookContextField::Path],
+            activate: false,
+        });
+        duplicate_descriptor.source = Some("mac_app".to_owned());
+        let duplicate_bridge = Arc::new(MockUiBridge {
+            response_json: serde_json::json!({
+                "ok": true,
+                "commands": [duplicate_descriptor]
+            })
+            .to_string(),
+            captured: Mutex::new(None),
+        });
+        let duplicate = execute_hook(
+            duplicate_hook,
+            payload.clone(),
+            None,
+            None,
+            Some(duplicate_bridge.clone()),
+        )
+        .await;
+        assert_eq!(duplicate.entry.status, "unavailable");
+        assert_eq!(
+            duplicate.entry.error.as_deref(),
+            Some(DUPLICATE_COMMAND_OWNER_REASON)
+        );
+        let request: Value =
+            serde_json::from_str(duplicate_bridge.captured.lock().unwrap().as_ref().unwrap())?;
+        assert_eq!(request["command"], "list-commands");
 
         // 4. UI-only plugin command (not in compiled headless Rust registry) routes through UI bridge.
         let mut ui_plugin_hook = hook;

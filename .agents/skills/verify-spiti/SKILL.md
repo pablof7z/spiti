@@ -72,6 +72,7 @@ Mapped `<feature>` names (see [`features/README.md`](./features/README.md)):
 - `pad-annotations` — silent highlights, comments on the same anchor, and the margin or compact popover.
 - `split-panes` — Mac Catalyst recursive split panes & tabs, detached windows, sibling `UINavigationBar` structural identity, native `SplitDividerUIView` pan/pointer handles, and scoped `todosRevisionTick` / `linkMetadataTick` isolation.
 - `command-palette` — `⌘P` Command Palette (`FloatingPaletteOverlay` with `Esc` dismissal on Mac/iPad; `.sheet` on compact iPhone), contextual commands, fuzzy matching, MRU recency, and clipboard path/link formatting.
+- `composite-commands` exercises creating, finding, and running saved commands and saving a new pipe from Omnibar on iPhone. The Mac drive checks the native hierarchy, typed argument binding, pane rollback, Pinned Commands, and hooks.
 - `archive-items` — Spec 058 active-only discovery, exact archived opens, inherited archive state, and restore actions.
 - `hidden-paths` — per-path `Settings → Advanced → Hide Path`, recursive exclusion with pinned-view preservation, and `Show Hidden Paths` toggles (`⇧⌘.`, Quick Open, Command Palette, Search, Group Settings).
 - `deep-links` — `spiti://` deep-link routing and `spiti open` CLI window/tab targeting without spawning duplicate Mac Catalyst instances.

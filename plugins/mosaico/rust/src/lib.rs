@@ -14,8 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use spiti_plugin_api::{
-    CommandExecutionMode, CommandScope, PATCH_MOUNT_OPTIONS_QUERY, PathProvider,
-    PluginActionDescriptor, PluginCapabilities, PluginDescriptor, PluginError,
+    CommandExecutionMode, CommandOutputField, CommandScope, PATCH_MOUNT_OPTIONS_QUERY,
+    PathProvider, PluginActionDescriptor, PluginCapabilities, PluginDescriptor, PluginError,
     PluginNoteActionContext, PluginNoteActionResult, PluginNoteEntry, PluginNoteStore,
     PluginPropertyDescriptor, PluginPropertyKind, SpitiRustPlugin,
 };
@@ -27,6 +27,25 @@ pub const MOSAICO_AGENT_PROP: &str = "mosaico-agent";
 /// Internal sidecar entry keys stored under `plugin:mosaico` in `plugin/<note_uuid>`.
 pub const MOSAICO_ENABLED_ENTRY_KEY: &str = "enabled";
 pub const MOSAICO_AGENT_ENTRY_KEY: &str = "agent";
+
+const ACTION_URI_FIELD: &str = "uri";
+const ACTION_AGENT_FIELD: &str = "agent";
+const ACTION_CHANNEL_FIELD: &str = "channel";
+
+fn send_action_output_fields() -> Vec<CommandOutputField> {
+    [
+        (ACTION_URI_FIELD, "Channel URI", "uri"),
+        (ACTION_AGENT_FIELD, "Agent", "string"),
+        (ACTION_CHANNEL_FIELD, "Channel", "string"),
+    ]
+    .map(|(id, label, semantic_type)| CommandOutputField {
+        id: id.into(),
+        label: label.into(),
+        semantic_type: semantic_type.into(),
+        may_be_missing: true,
+    })
+    .into()
+}
 
 fn normalize_agent_handle(raw: &str) -> Result<Option<String>, PluginError> {
     let mut trimmed = raw.trim();
@@ -256,10 +275,73 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 serde_json::to_vec(&serde_json::json!({ "rendered": rendered }))
                     .map_err(|e| PluginError::ProviderFailure(e.to_string()))
             }
+            "read_channel" => {
+                #[derive(serde::Deserialize)]
+                struct ReadChannelParams {
+                    channel: String,
+                    #[serde(default)]
+                    relay: Option<String>,
+                }
+                let params: ReadChannelParams = serde_json::from_str(params_json).map_err(|e| {
+                    PluginError::InvalidAction(format!("invalid read_channel params JSON: {e}"))
+                })?;
+                let artifact = self
+                    .provider
+                    .read_direct_channel(&params.channel, params.relay.as_deref())?;
+                let payload_val: serde_json::Value = serde_json::from_slice(&artifact.bytes)
+                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+                serde_json::to_vec(&serde_json::json!({
+                    "cursor": artifact.cursor,
+                    "payload": payload_val,
+                }))
+                .map_err(|e| PluginError::ProviderFailure(e.to_string()))
+            }
+            "poll_channel" => {
+                #[derive(serde::Deserialize)]
+                struct PollChannelParams {
+                    channel: String,
+                    #[serde(default)]
+                    since_cursor: Option<String>,
+                    #[serde(default)]
+                    relay: Option<String>,
+                }
+                let params: PollChannelParams = serde_json::from_str(params_json).map_err(|e| {
+                    PluginError::InvalidAction(format!("invalid poll_channel params JSON: {e}"))
+                })?;
+                let delta = self.provider.poll_direct_channel(
+                    &params.channel,
+                    params.relay.as_deref(),
+                    params.since_cursor.as_deref(),
+                    std::time::Duration::from_secs(25),
+                )?;
+                let envelope = match delta {
+                    Some(d) => {
+                        let payload_val = d.payload.as_ref().and_then(|p| {
+                            serde_json::from_slice::<serde_json::Value>(&p.bytes).ok()
+                        });
+                        serde_json::json!({
+                            "changed": true,
+                            "cursor": d.cursor,
+                            "payload": payload_val,
+                        })
+                    }
+                    None => serde_json::json!({ "changed": false }),
+                };
+                serde_json::to_vec(&envelope)
+                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))
+            }
             other => Err(PluginError::NotFound(format!(
                 "unsupported Mosaico query: {other}"
             ))),
         }
+    }
+
+    fn invoke_plugin_action(
+        &self,
+        action_id: &str,
+        params_json: &str,
+    ) -> Result<spiti_plugin_api::ProviderActionResult, PluginError> {
+        self.provider.invoke_direct_channel(action_id, params_json)
     }
 
     fn owned_property_descriptors(&self) -> Vec<PluginPropertyDescriptor> {
@@ -324,6 +406,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     "properties": { "enabled": { "type": "boolean" } }
                 }),
                 produces_output: true,
+                output_fields: Vec::new(),
             },
             PluginActionDescriptor {
                 action_id: "set_agent".into(),
@@ -336,6 +419,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     "properties": { "agent": { "type": ["string", "null"] } }
                 }),
                 produces_output: true,
+                output_fields: Vec::new(),
             },
             PluginActionDescriptor {
                 action_id: "set_property".into(),
@@ -354,6 +438,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     }
                 }),
                 produces_output: true,
+                output_fields: Vec::new(),
             },
             PluginActionDescriptor {
                 action_id: "send-action".into(),
@@ -375,6 +460,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     "additionalProperties": { "type": "string" }
                 }),
                 produces_output: true,
+                output_fields: send_action_output_fields(),
             },
         ]
     }
@@ -575,7 +661,9 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     ok: true,
                     payload_json: serde_json::json!({
                         "action_id": action.id,
-                        "agent": agent,
+                        (ACTION_AGENT_FIELD): dispatched.agent,
+                        (ACTION_CHANNEL_FIELD): dispatched.channel,
+                        (ACTION_URI_FIELD): dispatched.uri,
                         "event_id": dispatched.event_id,
                         "dispatched_new_session": dispatched.dispatched_new_session,
                     })

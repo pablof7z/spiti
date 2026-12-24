@@ -4592,6 +4592,7 @@ dependencies = [
  "libc",
  "nip29-questions",
  "openssl",
+ "percent-encoding",
  "serde",
  "serde_json",
  "spiti-plugin-api",

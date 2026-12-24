@@ -337,9 +337,21 @@ final class PluginHostTests: XCTestCase {
         )
 
         let commands = store.pluginHost.launcherCommands()
-        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Mount Mosaico View" && $0.command.acceptsPathParameter })
-        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Send Action to Agent" && $0.command.parameters.count == 2 })
-        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Open Channels" })
+        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Mount Mosaico View" && $0.command.acceptsPathParameter })
+        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Send Action to Agent" && $0.command.parameters.count == 2 })
+        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Open Channels" })
+        let dispatch = try XCTUnwrap(store.pluginHost.pluginExecutableCommandDescriptors().first {
+            $0.id == "plugin.mosaico.send-action"
+        })
+        XCTAssertEqual(dispatch.title, "Mosaico: Send Action to Agent")
+        XCTAssertEqual(dispatch.headlessActionID, dispatch.id)
+        XCTAssertTrue(dispatch.outputFields.contains { $0.id == "uri" && $0.semanticType == .uri })
+        let mount = try XCTUnwrap(store.pluginHost.pluginExecutableCommandDescriptors().first {
+            $0.id == "plugin.mosaico.mount-view"
+        })
+        XCTAssertFalse(mount.supportsPipelineExecution)
+        XCTAssertTrue(dispatch.supportsPipelineExecution)
+        XCTAssertEqual(dispatch.source, "mac_app")
         XCTAssertTrue(store.pluginHost.workspace.pathExists("/projects/spiti/mosaico"))
         XCTAssertFalse(store.pluginHost.workspace.pathExists("/projects/spiti/brand-new-mount"))
     }
@@ -674,8 +686,8 @@ final class PluginHostTests: XCTestCase {
 
         // Launcher commands expose Comment Here and Annotations
         let commands = store.pluginHost.launcherCommands()
-        XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.command.title == "Pad: Comment Here" })
-        XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.command.title == "Pad: Annotations" })
+        XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.displayTitle == "Pad: Comment Here" })
+        XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.displayTitle == "Pad: Annotations" })
         XCTAssertNil(
             store.pluginHost.appSettingsEntries().first(where: { $0.id == "pad" }),
             "Zero-config Pad plugin must not expose a Settings entry"
@@ -939,7 +951,7 @@ final class PluginHostTests: XCTestCase {
         XCTAssertTrue(store.pathMetadata.pluginPropertySnapshot().isEmpty)
     }
 
-    func testPluginHostExposesComputedDescriptorsAndClearsMetadataOnDisable() throws {
+    func testPluginHostExposesComputedDescriptorsAndClearsMetadataOnDisable() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-plugin-host-computed-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -959,15 +971,16 @@ final class PluginHostTests: XCTestCase {
         // Raw YAML cannot shadow plugin-owned `mosaico-agent`.
         XCTAssertTrue(store.pluginHost.workspace.noteBindings(propertyKey: "mosaico-agent").isEmpty)
 
-        _ = try store.notes.invokePluginNoteAction(
-            logicalPath: "/projects/spiti/work/alpha",
-            pluginId: "mosaico",
-            actionId: "set_agent",
-            payloadJson: #"{"agent":"flint-138-agy"}"#,
+        let result = try await store.pluginHost.noteData.invokeNoteAction(
+            for: "/projects/spiti/work/alpha",
+            pluginID: "mosaico",
+            actionID: "set_agent",
+            payloadJSON: #"{"agent":"flint-138-agy"}"#,
             author: "pablo",
-            role: "human"
+            role: "human",
+            invocationContext: nil
         )
-        store.pluginHost.bumpNoteDataRevision()
+        XCTAssertTrue(result.ok)
 
         let bindings = store.pluginHost.workspace.noteBindings(propertyKey: "mosaico-agent")
         XCTAssertEqual(bindings.count, 1)
@@ -1160,6 +1173,17 @@ final class PluginHostTests: XCTestCase {
 
         XCTAssertTrue(sceneAOpened.isEmpty, "Non-invoking scene must not receive openPluginPane")
         XCTAssertEqual(sceneBOpened, [descriptor], "Invoking scene must receive openPluginPane")
+
+        host.withActiveScene("scene-b") {
+            host.unregisterScene(sceneID: "scene-b", token: tokenB)
+            XCTAssertFalse(host.isCommandSceneAvailable)
+            host.navigation.openPluginTarget(
+                PluginNavigationTarget(descriptor: descriptor, dispositionSupport: .allPaneTargets(default: .newTab)),
+                disposition: .newTab,
+                revealIfOpen: false
+            )
+        }
+        XCTAssertTrue(sceneAOpened.isEmpty, "A removed invocation must not fall through to another scene")
     }
 
     func testRegistryContractRejectsAlreadyQualifiedLocalActionID() throws {
@@ -1175,7 +1199,7 @@ final class PluginHostTests: XCTestCase {
                         title: "Bad Action",
                         subtitle: nil,
                         systemImage: "hammer",
-                        perform: { _, _ in }
+                        perform: { _, _ in nil }
                     )
                 ]
             }
@@ -1205,9 +1229,9 @@ final class PluginHostTests: XCTestCase {
     func testWorkspaceCommandRouterZeroWindowDescriptorsAndDispatcherWaiter() async {
         final class MockDispatcher: WorkspaceCommandDispatcher, CommandTargetCatalog {
             var dispatched: [CommandTarget] = []
-            func dispatch(_ target: CommandTarget, input: String?) -> CommandDispatchResult {
+            func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
                 dispatched.append(target)
-                return .executed
+                return .executed(nil)
             }
             func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
                 ResolvedCommandTargetInfo(title: "Mock", subtitle: nil, systemImage: "command", isStale: false)
@@ -1215,14 +1239,23 @@ final class PluginHostTests: XCTestCase {
         }
 
         let router = WorkspaceCommandRouter()
-        router.setAppHandler(AppCommandHandler(
-            canOpenSettings: { true },
-            openSettings: {},
-            openNewWindow: {}
+        router.registerAppCommand(AppCommandRegistration(
+            id: CommandID.settings,
+            executionMode: "foreground",
+            isAvailable: { true },
+            unavailableReason: { nil },
+            perform: { _, _ in .executed(nil) }
+        ))
+        router.registerAppCommand(AppCommandRegistration(
+            id: CommandID.newWindow,
+            executionMode: "foreground",
+            isAvailable: { true },
+            unavailableReason: { nil },
+            perform: { _, _ in .executed(nil) }
         ))
 
         // At zero windows: app-scoped commands available; window-scoped commands unavailable with reason.
-        let zeroDescs = router.listCommandDescriptors()
+        let zeroDescs = await router.listCommandDescriptors()
         let settingsDesc = zeroDescs.first { $0.id == CommandID.settings }
         let newNoteDesc = zeroDescs.first { $0.id == CommandID.newNote }
         XCTAssertEqual(settingsDesc?.available, true)
@@ -1246,7 +1279,7 @@ final class PluginHostTests: XCTestCase {
         let registered = await router.waitForActiveDispatcher(timeout: .seconds(1))
         XCTAssertTrue(registered)
 
-        let activeDescs = router.listCommandDescriptors()
+        let activeDescs = await router.listCommandDescriptors()
         let activeNewNote = activeDescs.first { $0.id == CommandID.newNote }
         XCTAssertEqual(activeNewNote?.available, true)
         XCTAssertNil(activeNewNote?.unavailableReason)
@@ -1562,7 +1595,8 @@ final class PluginHostTests: XCTestCase {
                 actionID: String,
                 payloadJSON: String,
                 author: String,
-                role: String
+                role: String,
+                invocationContext: CommandValue?
             ) async throws -> PluginNoteActionResult {
                 try await withCheckedThrowingContinuation { continuation in
                     pendingContinuations.append((logicalPath, continuation))

@@ -70,6 +70,17 @@ final class ActiveSceneTracker {
         return nil
     }
 
+    #if targetEnvironment(macCatalyst)
+    func closeWindow(sceneID: String? = nil) -> Bool {
+        guard let id = sceneID ?? currentKeySceneID(),
+              let scene = UIApplication.shared.connectedScenes.first(where: { $0.session.persistentIdentifier == id }) else {
+            return false
+        }
+        UIApplication.shared.requestSceneSessionDestruction(scene.session, options: nil, errorHandler: nil)
+        return true
+    }
+    #endif
+
     private func notifyObservers() {
         for observer in observers.values {
             observer()
@@ -85,7 +96,7 @@ final class ActiveSceneTracker {
 final class SceneRegistry<Entry> {
     private struct Slot {
         let token: UUID
-        let entry: Entry
+        var entry: Entry
     }
 
     private let tracker: ActiveSceneTracker
@@ -105,6 +116,12 @@ final class SceneRegistry<Entry> {
         return token
     }
 
+    func update(sceneID: String, token: UUID, _ mutate: (inout Entry) -> Void) {
+        guard var slot = entriesByScene[sceneID], slot.token == token else { return }
+        mutate(&slot.entry)
+        entriesByScene[sceneID] = slot
+    }
+
     func unregister(sceneID: String, token: UUID? = nil) {
         if let token, let existing = entriesByScene[sceneID], existing.token != token {
             return
@@ -115,6 +132,15 @@ final class SceneRegistry<Entry> {
 
     func entry(for sceneID: String) -> Entry? {
         entriesByScene[sceneID]?.entry
+    }
+
+    func token(for sceneID: String) -> UUID? {
+        entriesByScene[sceneID]?.token
+    }
+
+    func sceneID(where matches: (Entry) -> Bool) -> String? {
+        if let activeSceneID, let active = entry(for: activeSceneID), matches(active) { return activeSceneID }
+        return insertionOrder.first { id in entry(for: id).map(matches) == true }
     }
 
     var allEntries: [Entry] {

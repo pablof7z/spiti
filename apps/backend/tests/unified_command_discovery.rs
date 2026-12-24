@@ -122,6 +122,17 @@ async fn start_mock_mac_app(
                                 "available": false,
                                 "unavailable_reason": "No active workspace window",
                                 "source": "mac_app"
+                            },
+                            {
+                                "id": "plugin.mosaico.mount-view",
+                                "title": "Mount Mosaico View",
+                                "description": "Open the Mosaico mount editor",
+                                "scope": "path",
+                                "execution_mode": "ui",
+                                "input_schema": { "path": "path" },
+                                "produces_output": false,
+                                "available": true,
+                                "source": "mac_app"
                             }
                         ]
                     }),
@@ -157,6 +168,30 @@ fn run_spiti(daemon_sock: &Path, app_sock: &Path, args: &[&str]) -> std::process
         .env("SPITI_APP_PATH", "/nonexistent/Spiti+.app")
         .output()
         .expect("spawn spiti")
+}
+
+#[cfg(any(target_os = "macos", target_abi = "macabi"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_mac_owner_is_used_when_daemon_discovery_is_unavailable() {
+    let dir = TempDir::new().unwrap();
+    let daemon_sock = dir.path().join("unavailable.sock");
+    let app_sock = dir.path().join("app.sock");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let app = start_mock_mac_app(&app_sock, "collision", Arc::clone(&hits)).await;
+    let result = run_spiti(
+        &daemon_sock,
+        &app_sock,
+        &["run", "plugin.pad.list", "--background", "--json"],
+    );
+    app.abort();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let value: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(value["result"], "ran:plugin.pad.list");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -287,21 +322,13 @@ async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
     assert_eq!(comp_ids, json_ids);
 
     // 3. Add a highlight and a reply through the same CLI used by agents.
-    let pad = |action: &str, payload: &str| {
-        let output = run_spiti(
-            &daemon_sock,
-            &app_sock,
-            &[
-                "run",
-                action,
-                "--path",
-                "/inbox/review",
-                "--payload",
-                payload,
-                "-g",
-                "testgroup",
-            ],
-        );
+    let pad = |action: &str, kv_args: &[String]| {
+        let mut cli_args: Vec<&str> = vec!["run", action];
+        for arg in kv_args {
+            cli_args.push(arg.as_str());
+        }
+        cli_args.extend_from_slice(&["--path", "/inbox/review", "--json", "-g", "testgroup"]);
+        let output = run_spiti(&daemon_sock, &app_sock, &cli_args);
         assert!(
             output.status.success(),
             "{action} failed: {}",
@@ -309,25 +336,37 @@ async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
         );
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
-    let created = pad("plugin.pad.create", r#"{"utf16_start":0,"utf16_end":8}"#);
+    let created = pad(
+        "plugin.pad.create",
+        &["utf16_start:=0".to_string(), "utf16_end:=8".to_string()],
+    );
     let mark = &created["result"]["thread"];
     let id = mark["id"].as_str().unwrap();
     assert_eq!(mark["messages"], json!([]));
     let replied = pad(
         "plugin.pad.reply",
-        &json!({"thread_id": id, "body": "Unified run works"}).to_string(),
+        &[
+            format!("thread_id={id}"),
+            "body=Unified run works := literally".to_string(),
+        ],
     );
     assert_eq!(replied["result"]["thread"]["id"], id);
     assert_eq!(replied["result"]["thread"]["anchor"], mark["anchor"]);
     assert_eq!(
         replied["result"]["thread"]["messages"][0]["body"],
-        "Unified run works"
+        "Unified run works := literally"
     );
     pad(
         "plugin.pad.metadata",
-        &json!({"thread_id": id, "metadata": {"source": "pilot"}}).to_string(),
+        &[
+            format!("thread_id={id}"),
+            r#"metadata:={"source":"pilot"}"#.to_string(),
+        ],
     );
-    let listed = pad("plugin.pad.list", r#"{"metadata":{"source":"pilot"}}"#);
+    let listed = pad(
+        "plugin.pad.list",
+        &[r#"metadata:={"source":"pilot"}"#.to_string()],
+    );
     assert_eq!(listed["result"]["threads"].as_array().unwrap().len(), 1);
     assert_eq!(listed["result"]["threads"][0]["id"], id);
     assert_eq!(
@@ -353,6 +392,22 @@ async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
         "ran:app.settings"
     );
     assert_eq!(run_hits.load(Ordering::SeqCst), 1);
+
+    let mount = run_spiti(
+        &daemon_sock,
+        &app_sock,
+        &["run", "plugin.mosaico.mount-view", "path=agents"],
+    );
+    assert!(
+        mount.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mount.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&mount.stdout).trim(),
+        "ran:plugin.mosaico.mount-view"
+    );
+    assert_eq!(run_hits.load(Ordering::SeqCst), 2);
 
     // 6. Removed `spiti plugin` subcommand is rejected.
     let removed_subcmd = run_spiti(&daemon_sock, &app_sock, &["plugin", "pad", "list"]);

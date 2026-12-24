@@ -124,6 +124,15 @@ fun WorkspaceShellScreen(
     var launcherError by remember(groupId) { mutableStateOf<String?>(null) }
     var pageAction by remember(groupId) { mutableStateOf<LauncherPageAction?>(null) }
 
+    fun commands(current: WorkspaceUiState) = workspaceLauncherCommands(
+        state = current,
+        store = store,
+        onOpenLauncher = { launcher.open(it) },
+        onOpenSettings = onOpenSettings,
+        onPageAction = { pageAction = it },
+        onCopy = { clipboard.setText(AnnotatedString(it)) },
+    )
+
     var configuredPinnedCommands by remember(state.activeGroupId) { mutableStateOf<SettingsPathTarget?>(null) }
     val runPinnedCommand: (ResolvedPinnedCommand, String) -> Unit = { resolved, scopePath ->
         val current = store.uiState.value
@@ -153,15 +162,6 @@ fun WorkspaceShellScreen(
     }
 
     fun openSearchTag(tag: String) = launcher.open(LauncherMode.SEARCH, tags = setOf(tag))
-
-    fun commands(current: WorkspaceUiState) = workspaceLauncherCommands(
-        state = current,
-        store = store,
-        onOpenLauncher = { launcher.open(it) },
-        onOpenSettings = onOpenSettings,
-        onPageAction = { pageAction = it },
-        onCopy = { clipboard.setText(AnnotatedString(it)) },
-    )
 
     fun dispatchLauncher(target: LauncherTarget, input: String?) {
         val current = store.uiState.value

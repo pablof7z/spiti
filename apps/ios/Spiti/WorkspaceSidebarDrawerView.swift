@@ -14,6 +14,24 @@ struct WorkspaceSidebarDrawerButton: View {
     }
 }
 
+struct EmptyCompactWorkspaceView: View {
+    let openSidebar: () -> Void
+
+    var body: some View {
+        NativeUnavailableMessage(
+            title: "No Notes Yet",
+            message: "Create a note to get started.",
+            systemImage: "doc.text"
+        )
+        .accessibilityIdentifier("empty-workspace-view")
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                WorkspaceSidebarDrawerButton(action: openSidebar)
+            }
+        }
+    }
+}
+
 struct WorkspaceSidebarDrawerOverlay: View {
     @Binding var isPresented: Bool
     @ObservedObject var store: WorkspaceStore

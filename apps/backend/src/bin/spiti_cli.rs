@@ -322,7 +322,7 @@ pub(crate) enum Command {
             "spiti run --list",
             "spiti run --list --json",
             "spiti run plugin.pad.list --path /projects/spiti/work/plugins/pad-plugin -g personal",
-            "spiti run plugin.pad.reply --path /projects/spiti/work/plugins/pad-plugin --payload '{\"thread_id\":\"t1\",\"body\":\"Looks good\"}' -g personal",
+            "spiti run plugin.pad.reply thread_id=t1 'body=Looks good' --path /projects/spiti/work/plugins/pad-plugin -g personal",
             "spiti run app.add-device --background",
             "spiti run workspace.new-note",
         ])
@@ -503,6 +503,10 @@ pub(crate) struct RunArgs {
     #[arg(value_name = "COMMAND_ID", required_unless_present_any = ["list", "complete"])]
     pub(crate) command: Option<String>,
 
+    /// Typed command arguments as `key=value` (string) or `key:=<json>` (typed JSON value)
+    #[arg(value_name = "KEY=VALUE|KEY:=JSON")]
+    pub(crate) args: Vec<String>,
+
     /// List available commands from live daemon and Mac app registries without launching the Mac app
     #[arg(long)]
     pub(crate) list: bool,
@@ -522,10 +526,6 @@ pub(crate) struct RunArgs {
     /// Target logical note path for path-scoped commands (e.g. `plugin.pad.list`)
     #[arg(long, value_name = "PATH")]
     pub(crate) path: Option<String>,
-
-    /// Optional JSON payload for parameterized commands (defaults to "{}")
-    #[arg(long, value_name = "JSON")]
-    pub(crate) payload: Option<String>,
 
     /// Optional author identity for plugin actions (defaults to SPITI_SESSION_ID or "agent")
     #[arg(long, value_name = "AUTHOR")]

@@ -1,4 +1,6 @@
+import Combine
 import Foundation
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -405,25 +407,6 @@ enum ShortcutHost: Equatable, Sendable {
     case dynamicShortcutsMenu
 }
 
-struct BuiltInCommandDefinition: Identifiable, Equatable, Sendable {
-    let id: String
-    let title: String
-    let subtitle: String?
-    let scope: KeymapScope
-    let host: ShortcutHost
-    let isMacOnly: Bool
-    let macDefault: HotkeyBinding?
-    let iPadDefault: HotkeyBinding?
-
-    var target: CommandTarget {
-        .command(id: id)
-    }
-
-    func defaultBinding(isMac: Bool) -> HotkeyBinding? {
-        isMac ? macDefault : iPadDefault
-    }
-}
-
 /// Single declarative table of launcher navigation keys, consumed by:
 /// 1. `KeyCommandTextField.keyCommands`
 /// 2. `KeymapStore.conflictingTarget(for:in:excluding:)` in `.launcher` scope
@@ -491,350 +474,6 @@ struct LauncherReservedKeys {
     }
 }
 
-/// Authoritative registry of built-in Spiti+ commands with default bindings and shortcut hosts.
-enum CommandRegistry {
-    static let builtIns: [BuiltInCommandDefinition] = [
-        // General
-        BuiltInCommandDefinition(
-            id: CommandID.newNote, title: "New Note", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("n"), modifiers: .command),
-            iPadDefault: HotkeyBinding(key: .character("n"), modifiers: .command)
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.newTemplate, title: "New Template", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: nil, iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.newWindow, title: "New Window", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: true,
-            macDefault: HotkeyBinding(key: .character("n"), modifiers: [.command, .shift]),
-            iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.openFolder, title: "Open Folder…", subtitle: "Open any local directory as a workspace",
-            scope: .global, host: .menuBar, isMacOnly: true,
-            macDefault: HotkeyBinding(key: .character("o"), modifiers: [.command, .shift]),
-            iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.saveNote, title: "Save Note", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("s"), modifiers: .command),
-            iPadDefault: HotkeyBinding(key: .character("s"), modifiers: .command)
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.insertInlineView, title: "Insert Inline View", subtitle: "Embed a live View in the current note",
-            scope: .global, host: .viewLocal, isMacOnly: false,
-            macDefault: nil, iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.insertKanbanColumn, title: "Insert Kanban Column", subtitle: "Embed a Kanban board column in the current note",
-            scope: .global, host: .viewLocal, isMacOnly: false,
-            macDefault: nil,
-            iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.settings, title: "Settings", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character(","), modifiers: .command),
-            iPadDefault: HotkeyBinding(key: .character(","), modifiers: .command)
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.resetAllHotkeys, title: "Reset All Hotkeys", subtitle: "Restore all keyboard shortcuts to defaults",
-            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
-            macDefault: nil,
-            iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.addDevice, title: "Add a Device", subtitle: "Create a pairing link for another device",
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: nil,
-            iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.close, title: "Close", subtitle: "Pane, tab, or window",
-            scope: .global, host: .menuBar, isMacOnly: true,
-            macDefault: HotkeyBinding(key: .character("w"), modifiers: .command),
-            iPadDefault: nil
-        ),
-
-        // Search & Launcher
-        BuiltInCommandDefinition(
-            id: CommandID.launcher, title: "Launcher", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("p"), modifiers: .command),
-            iPadDefault: HotkeyBinding(key: .character("p"), modifiers: .command)
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.searchWorkspace, title: "Search", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("f"), modifiers: [.command, .shift]),
-            iPadDefault: HotkeyBinding(key: .character("f"), modifiers: [.command, .shift])
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.launcherTogglePin, title: "Pin Result in Launcher", subtitle: nil,
-            scope: .launcher, host: .launcher, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("p"), modifiers: .option),
-            iPadDefault: HotkeyBinding(key: .character("p"), modifiers: .option)
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.launcherRecordHotkey, title: "Record Hotkey in Launcher", subtitle: "Assign shortcut to highlighted item",
-            scope: .launcher, host: .launcher, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("k"), modifiers: [.command, .shift]),
-            iPadDefault: HotkeyBinding(key: .character("k"), modifiers: [.command, .shift])
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.launcherSavePreset, title: "Save Current Launcher View as Command…", subtitle: "Save tab, scope, and query as a reusable command",
-            scope: .launcher, host: .launcher, isMacOnly: false,
-            macDefault: nil,
-            iPadDefault: nil
-        ),
-
-        // Navigation
-        BuiltInCommandDefinition(
-            id: CommandID.back, title: "Back", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("["), modifiers: .command),
-            iPadDefault: HotkeyBinding(key: .character("["), modifiers: .command)
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.forward, title: "Forward", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("]"), modifiers: .command),
-            iPadDefault: HotkeyBinding(key: .character("]"), modifiers: .command)
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.focusLocationBar, title: "Focus Location Bar", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("l"), modifiers: .command),
-            iPadDefault: HotkeyBinding(key: .character("l"), modifiers: .command)
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.toggleSidebar, title: "Toggle Sidebar", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: true,
-            macDefault: HotkeyBinding(key: .character("b"), modifiers: [.command, .shift]),
-            iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.toggleProperties, title: "Toggle Properties", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: true,
-            macDefault: HotkeyBinding(key: .character("i"), modifiers: [.command, .option]),
-            iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.toggleHiddenPaths, title: "Show Hidden Paths", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("."), modifiers: [.command, .shift]),
-            iPadDefault: HotkeyBinding(key: .character("."), modifiers: [.command, .shift])
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.goHome, title: "Home", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: nil,
-            iPadDefault: HotkeyBinding(key: .character("1"), modifiers: .command)
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.calendarToday, title: "Jump to Today", subtitle: "Calendar view",
-            scope: .global, host: .viewLocal, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .control]),
-            iPadDefault: HotkeyBinding(key: .character("t"), modifiers: .command)
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.layoutNew, title: "Layout: New Layout…", subtitle: "Create a live workspace layout",
-            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
-            macDefault: nil, iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.layoutEditCurrent, title: "Layout: Edit Current Layout…", subtitle: "Rename, change icon, or edit workspace roots",
-            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
-            macDefault: nil, iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.layoutDeleteCurrent, title: "Layout: Delete Current Layout…", subtitle: "Remove the active custom layout",
-            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
-            macDefault: nil, iPadDefault: nil
-        ),
-
-        // Tabs (Mac)
-        BuiltInCommandDefinition(
-            id: CommandID.newTab, title: "New Tab", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: true,
-            macDefault: HotkeyBinding(key: .character("t"), modifiers: .command),
-            iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.reopenClosedTab, title: "Reopen Closed Tab", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: true,
-            macDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .shift]),
-            iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.newBrowserTab, title: "New Browser Tab", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .option]),
-            iPadDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .option])
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.previousTab, title: "Previous Tab", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: true,
-            macDefault: HotkeyBinding(key: .character("["), modifiers: [.command, .shift]),
-            iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.nextTab, title: "Next Tab", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: true,
-            macDefault: HotkeyBinding(key: .character("]"), modifiers: [.command, .shift]),
-            iPadDefault: nil
-        ),
-    ] + (0..<9).map { index in
-        BuiltInCommandDefinition(
-            id: CommandID.numberedTabIDs[index],
-            title: "Tab \(index + 1)",
-            subtitle: nil,
-            scope: .global,
-            host: .menuBar,
-            isMacOnly: true,
-            macDefault: HotkeyBinding(key: .character("\(index + 1)"), modifiers: .command),
-            iPadDefault: nil
-        )
-    } + [
-        // Split Panes (Mac)
-        BuiltInCommandDefinition(
-            id: CommandID.splitVertically, title: "Split Vertically", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: true,
-            macDefault: HotkeyBinding(key: .character("d"), modifiers: .command),
-            iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.splitHorizontally, title: "Split Horizontally", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: true,
-            macDefault: HotkeyBinding(key: .character("d"), modifiers: [.command, .shift]),
-            iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.focusPaneLeft, title: "Focus Pane Left", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: true,
-            macDefault: HotkeyBinding(key: .leftArrow, modifiers: [.command, .option]),
-            iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.focusPaneRight, title: "Focus Pane Right", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: true,
-            macDefault: HotkeyBinding(key: .rightArrow, modifiers: [.command, .option]),
-            iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.focusPaneUp, title: "Focus Pane Up", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: true,
-            macDefault: HotkeyBinding(key: .upArrow, modifiers: [.command, .option]),
-            iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.focusPaneDown, title: "Focus Pane Down", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: true,
-            macDefault: HotkeyBinding(key: .downArrow, modifiers: [.command, .option]),
-            iPadDefault: nil
-        ),
-
-        // Editor
-        BuiltInCommandDefinition(
-            id: CommandID.editorToggleBold, title: "Editor: Toggle Bold", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("b"), modifiers: .command),
-            iPadDefault: HotkeyBinding(key: .character("b"), modifiers: .command)
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.editorToggleBullet, title: "Editor: Toggle Bullet List", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("8"), modifiers: [.command, .shift]),
-            iPadDefault: HotkeyBinding(key: .character("8"), modifiers: [.command, .shift])
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.editorToggleChecklist, title: "Editor: Toggle Checklist", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("l"), modifiers: [.command, .shift]),
-            iPadDefault: HotkeyBinding(key: .character("l"), modifiers: [.command, .shift])
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.editorHeading1, title: "Editor: Heading 1", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("1"), modifiers: [.command, .option]),
-            iPadDefault: HotkeyBinding(key: .character("1"), modifiers: [.command, .option])
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.editorHeading2, title: "Editor: Heading 2", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("2"), modifiers: [.command, .option]),
-            iPadDefault: HotkeyBinding(key: .character("2"), modifiers: [.command, .option])
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.editorHeading3, title: "Editor: Heading 3", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("3"), modifiers: [.command, .option]),
-            iPadDefault: HotkeyBinding(key: .character("3"), modifiers: [.command, .option])
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.editorBody, title: "Editor: Body", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("0"), modifiers: [.command, .option]),
-            iPadDefault: HotkeyBinding(key: .character("0"), modifiers: [.command, .option])
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.editorCreatePage, title: "Editor: Create Page from Selection", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: nil, iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.editorAttachPhoto, title: "Editor: Attach Photo", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: nil, iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.editorTakePhoto, title: "Editor: Take Photo", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: nil, iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.editorRecordVoiceNote, title: "Editor: Record Voice Note", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: nil, iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.editorChooseFile, title: "Editor: Choose File", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: nil, iPadDefault: nil
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.editorToggleToolbar, title: "Editor: Toggle Toolbar", subtitle: "Show or hide the Mac editor toolbar",
-            scope: .global, host: .menuBar, isMacOnly: true,
-            macDefault: nil, iPadDefault: nil
-        ),
-    ]
-
-    static let builtInsByID: [String: BuiltInCommandDefinition] = {
-        var map: [String: BuiltInCommandDefinition] = [:]
-        for def in builtIns {
-            map[def.id] = def
-        }
-        return map
-    }()
-
-    static func definition(for target: CommandTarget) -> BuiltInCommandDefinition? {
-        guard case .command(let id) = target else { return nil }
-        return builtInsByID[id]
-    }
-
-    static func scope(for target: CommandTarget) -> KeymapScope {
-        definition(for: target)?.scope ?? .global
-    }
-
-    static func host(for target: CommandTarget) -> ShortcutHost {
-        definition(for: target)?.host ?? .dynamicShortcutsMenu
-    }
-}
-
 /// Entry rendered in `CommandMenu("Shortcuts")` for user-bound non-menu targets.
 struct DynamicLayoutCommand: Identifiable, Equatable, Sendable {
     let layoutID: WorkspaceLayoutID
@@ -870,27 +509,27 @@ enum KeymapConflict: Equatable, Sendable {
     }
 }
 
-/// Single atomic owner for all keyboard shortcut overrides and saved `LauncherPreset`s.
+/// Resolves active shortcut bindings, conflicts, and keyboard navigation preferences.
 @MainActor
 final class KeymapStore: ObservableObject {
-    static let shared = KeymapStore()
-    static let storageKey = "spiti.keymap.v2"
+    static let shared = KeymapStore(defaults: SpitiAppPreferences.resolve(), commandPreferences: .shared)
+    static let storageKey = CommandPreferencesFile.storageKey
     static let navigationModifiersStorageKey = "spiti.navigationModifierMap.v1"
 
-    private struct PersistedPayload: Codable {
-        struct OverrideRecord: Codable {
-            let target: CommandTarget
-            let override: KeymapOverride
-        }
-        var overrides: [OverrideRecord]
-        var presets: [LauncherPreset]
-    }
-
     private let defaults: UserDefaults
+    private let commandPreferences: CommandPreferencesFile
+    private var commandPreferencesObservation: AnyCancellable?
     let isMac: Bool
 
-    @Published private(set) var overrides: [CommandTarget: KeymapOverride] = [:]
-    @Published private(set) var presets: [LauncherPreset] = []
+    private(set) var overrides: [CommandTarget: KeymapOverride] {
+        get { commandPreferences.overrides }
+        set { commandPreferences.overrides = newValue }
+    }
+    private(set) var presets: [LauncherPreset] {
+        get { commandPreferences.presets }
+        set { commandPreferences.presets = newValue }
+    }
+    var compositeCommands: CompositeCommandRegistry { commandPreferences.compositeCommands }
     @Published private(set) var dynamicLayoutCommands: [DynamicLayoutCommand] = []
     @Published private(set) var navigationModifiers: NavigationModifierMap = .defaults
 
@@ -905,13 +544,19 @@ final class KeymapStore: ObservableObject {
         }
     }
 
-    init(defaults: UserDefaults = .standard, isMac: Bool = DevicePlatform.isMac) {
+    init(
+        defaults: UserDefaults = .standard, isMac: Bool = DevicePlatform.isMac,
+        commandPreferences: CommandPreferencesFile? = nil
+    ) {
         self.defaults = defaults
         self.isMac = isMac
-        let loaded = Self.load(from: defaults)
-        self.overrides = loaded.overrides
-        self.presets = loaded.presets
+        let preferences = commandPreferences ?? CommandPreferencesFile(defaults: defaults)
+        self.commandPreferences = preferences
         self.navigationModifiers = Self.loadNavigationModifiers(from: defaults)
+        commandPreferencesObservation = preferences.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        preferences.didPersistComposite = { [weak self] in self?.notifyMenuSystemChanged() }
     }
 
     // MARK: - Binding Lookup & Suppression
@@ -1051,6 +696,10 @@ final class KeymapStore: ObservableObject {
            let preset = preset(id: id) {
             return preset.title
         }
+        if case .pipeline(let id) = target,
+           let pipeline = compositeCommands.pipeline(id: id) {
+            return pipeline.title
+        }
         if let cached = overrides[target]?.lastKnownTitle, !cached.isEmpty {
             return cached
         }
@@ -1058,7 +707,7 @@ final class KeymapStore: ObservableObject {
         case .command(let id):
             return id
         case .parameterizedCommand(let id, let args):
-            let summary = args.sorted { $0.key < $1.key }.map(\.value).joined(separator: " ")
+            let summary = args.sorted { $0.key < $1.key }.map(\.value.displayText).joined(separator: " ")
             return summary.isEmpty ? id : "\(id) (\(summary))"
         case .path(let path):
             return path.rawValue
@@ -1066,6 +715,8 @@ final class KeymapStore: ObservableObject {
             return "\(commandID) on \(scopePath.rawValue)"
         case .launcherPreset:
             return "Deleted Launcher Command"
+        case .pipeline:
+            return "Deleted Composite Command"
         }
     }
 
@@ -1125,11 +776,12 @@ final class KeymapStore: ObservableObject {
                 return prunedPaths.contains(scopePath)
             case .parameterizedCommand(let id, let boundArguments):
                 let pathKeys = pathParameterIDs(id)
-                guard !pathKeys.isEmpty else { return false }
-                return boundArguments.contains { key, value in
-                    pathKeys.contains(key) && value.hasPrefix("/") && prunedPaths.contains(CanonicalLogicalPath(value))
+                return boundArguments.contains { key, argument in
+                    guard pathKeys.contains(key), let value = argument.stringValue,
+                          let path = CanonicalLogicalPath(absoluteReference: value) else { return false }
+                    return prunedPaths.contains(path)
                 }
-            case .command, .launcherPreset:
+            case .command, .launcherPreset, .pipeline:
                 return false
             }
         }
@@ -1144,25 +796,7 @@ final class KeymapStore: ObservableObject {
         mapping: [CanonicalLogicalPath: CanonicalLogicalPath],
         pathParameterIDs: (String) -> Set<String> = { _ in [] }
     ) {
-        guard !mapping.isEmpty else { return }
-
-        // Longest-ancestor-first ordering so nested folders rewrite before outer ancestors.
-        let orderedAncestors = mapping
-            .filter { !$0.key.isRoot && $0.key != $0.value }
-            .sorted { $0.key.ancestors.count > $1.key.ancestors.count }
-        guard !orderedAncestors.isEmpty else { return }
-
-        func mappedPath(for path: CanonicalLogicalPath) -> CanonicalLogicalPath {
-            if let exact = mapping[path] {
-                return exact
-            }
-            for (oldAncestor, newAncestor) in orderedAncestors {
-                if let rewritten = path.replacingAncestor(oldAncestor, with: newAncestor) {
-                    return rewritten
-                }
-            }
-            return path
-        }
+        guard let relocation = CanonicalLogicalPath.Relocation(mapping) else { return }
 
         var unmovedEntries: [(CommandTarget, KeymapOverride)] = []
         var movedEntries: [(CommandTarget, CommandTarget, KeymapOverride)] = []
@@ -1172,29 +806,18 @@ final class KeymapStore: ObservableObject {
             let updatedTarget: CommandTarget
             switch target {
             case .path(let path):
-                let next = mappedPath(for: path)
+                let next = relocation.resolve(path)
                 updatedTarget = next == path ? target : .path(next)
             case .scopedCommand(let commandID, let scopePath):
-                let next = mappedPath(for: scopePath)
+                let next = relocation.resolve(scopePath)
                 updatedTarget = next == scopePath ? target : .scopedCommand(commandID: commandID, scopePath: next)
             case .parameterizedCommand(let id, let boundArguments):
-                let pathKeys = pathParameterIDs(id)
-                if pathKeys.isEmpty {
-                    updatedTarget = target
-                } else {
-                    var remapped = boundArguments
-                    var argChanged = false
-                    for (key, value) in boundArguments where pathKeys.contains(key) && value.hasPrefix("/") {
-                        let current = CanonicalLogicalPath(value)
-                        let next = mappedPath(for: current)
-                        if next != current {
-                            remapped[key] = next.rawValue
-                            argChanged = true
-                        }
-                    }
-                    updatedTarget = argChanged ? .command(id: id, boundArguments: remapped) : target
+                var remapped = boundArguments
+                for key in pathParameterIDs(id) {
+                    if let argument = remapped[key] { remapped[key] = relocation.rewriteCommandPathArgument(argument) }
                 }
-            case .command, .launcherPreset:
+                updatedTarget = remapped == boundArguments ? target : .command(id: id, boundArguments: remapped)
+            case .command, .launcherPreset, .pipeline:
                 updatedTarget = target
             }
 
@@ -1221,7 +844,7 @@ final class KeymapStore: ObservableObject {
         var nextPresets = presets
         for idx in nextPresets.indices {
             if let pathScope = nextPresets[idx].spec.pathScope {
-                let next = mappedPath(for: pathScope.path)
+                let next = relocation.resolve(pathScope.path)
                 if next != pathScope.path {
                     nextPresets[idx].spec.pathScope = LauncherPathScope(path: next, mode: pathScope.mode)
                     changed = true
@@ -1229,10 +852,14 @@ final class KeymapStore: ObservableObject {
             }
         }
 
-        guard changed else { return }
-        overrides = nextOverrides
-        presets = nextPresets
-        persistAndNotify()
+        if changed {
+            overrides = nextOverrides
+            presets = nextPresets
+        }
+        let compositesChanged = compositeCommands.relocatePaths(
+            parameterIDs: pathParameterIDs, rewrite: relocation.rewriteCommandPathArgument
+        )
+        if changed && !compositesChanged { persistAndNotify() }
     }
 
     func syncDynamicLayoutCommands(_ layouts: [WorkspaceLayoutDefinition]) {
@@ -1288,35 +915,6 @@ final class KeymapStore: ObservableObject {
         persistAndNotify()
     }
 
-    // MARK: - Launcher Presets (Atomic Ownership)
-
-    func preset(id: UUID) -> LauncherPreset? {
-        presets.first(where: { $0.id == id })
-    }
-
-    func savePreset(_ preset: LauncherPreset) {
-        guard !preset.title.isEmpty else { return }
-        if let index = presets.firstIndex(where: { $0.id == preset.id }) {
-            presets[index] = preset
-        } else {
-            presets.insert(preset, at: 0)
-        }
-        if case .custom(let binding, _, let disposition) = overrides[.launcherPreset(id: preset.id)] {
-            overrides[.launcherPreset(id: preset.id)] = .custom(binding: binding, lastKnownTitle: preset.title, disposition: disposition)
-        }
-        persistAndNotify()
-    }
-
-    /// Atomically removes the preset and any shortcut override bound to it.
-    func deletePreset(id: UUID) {
-        let removedPreset = presets.contains(where: { $0.id == id })
-        presets.removeAll(where: { $0.id == id })
-        let removedOverride = overrides.removeValue(forKey: .launcherPreset(id: id)) != nil
-        if removedPreset || removedOverride {
-            persistAndNotify()
-        }
-    }
-
     // MARK: - Persistence & Menu System Rebuild
 
     func notifyMenuSystemChanged() {
@@ -1324,42 +922,8 @@ final class KeymapStore: ObservableObject {
     }
 
     private func persistAndNotify() {
-        Self.save(overrides: overrides, presets: presets, to: defaults)
+        commandPreferences.persist()
         notifyMenuSystemChanged()
-    }
-
-    private static func load(from defaults: UserDefaults) -> (overrides: [CommandTarget: KeymapOverride], presets: [LauncherPreset]) {
-        guard let data = defaults.data(forKey: storageKey),
-              let payload = try? JSONDecoder().decode(PersistedPayload.self, from: data)
-        else {
-            return ([:], [])
-        }
-        var map: [CommandTarget: KeymapOverride] = [:]
-        map.reserveCapacity(payload.overrides.count)
-        for record in payload.overrides {
-            map[record.target] = record.override
-        }
-        return (map, payload.presets)
-    }
-
-    private static func save(
-        overrides: [CommandTarget: KeymapOverride],
-        presets: [LauncherPreset],
-        to defaults: UserDefaults
-    ) {
-        if overrides.isEmpty && presets.isEmpty {
-            defaults.removeObject(forKey: storageKey)
-            return
-        }
-        let records = overrides
-            .map { PersistedPayload.OverrideRecord(target: $0.key, override: $0.value) }
-            .sorted { $0.target.storageID < $1.target.storageID }
-        let payload = PersistedPayload(overrides: records, presets: presets)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        if let data = try? encoder.encode(payload) {
-            defaults.set(data, forKey: storageKey)
-        }
     }
 
     private static func loadNavigationModifiers(from defaults: UserDefaults) -> NavigationModifierMap {
@@ -1400,5 +964,52 @@ private struct OptionalHotkeyShortcutModifier: ViewModifier {
 extension View {
     func hotkeyShortcut(_ shortcut: KeyboardShortcut?) -> some View {
         modifier(OptionalHotkeyShortcutModifier(shortcut: shortcut))
+    }
+}
+
+/// Coordinates saved command changes with their bound hotkey overrides.
+extension KeymapStore {
+    // MARK: - Launcher Presets
+
+    func preset(id: UUID) -> LauncherPreset? {
+        presets.first(where: { $0.id == id })
+    }
+
+    func savePreset(_ preset: LauncherPreset) {
+        guard !preset.title.isEmpty else { return }
+        Self.upsert(preset, in: &presets)
+        persistSavedCommand(.launcherPreset(id: preset.id), title: preset.title)
+    }
+
+    /// Atomically removes the preset and any shortcut override bound to it.
+    func deletePreset(id: UUID) {
+        deleteSavedCommand(id: id, target: .launcherPreset(id: id), from: \.presets)
+    }
+
+    private static func upsert<Record: Identifiable>(
+        _ record: Record, in records: inout [Record]
+    ) {
+        if let index = records.firstIndex(where: { $0.id == record.id }) {
+            records[index] = record
+        } else {
+            records.insert(record, at: 0)
+        }
+    }
+
+    private func persistSavedCommand(_ target: CommandTarget, title: String) {
+        commandPreferences.updateShortcutTitle(for: target, title: title)
+        persistAndNotify()
+    }
+
+    private func deleteSavedCommand<Record: Identifiable>(
+        id: UUID, target: CommandTarget,
+        from records: ReferenceWritableKeyPath<KeymapStore, [Record]>
+    ) where Record.ID == UUID {
+        let count = self[keyPath: records].count
+        self[keyPath: records].removeAll { $0.id == id }
+        let removedOverride = overrides.removeValue(forKey: target) != nil
+        if self[keyPath: records].count != count || removedOverride {
+            persistAndNotify()
+        }
     }
 }

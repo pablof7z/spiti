@@ -210,11 +210,11 @@ private struct PathPinnedCommandEditorSheet: View {
         _icon = State(initialValue: existingPin?.icon ?? "")
     }
 
-    private var availableCommands: [ParameterizedCommandSpec] {
+    private var availableCommands: [ExecutableCommandDescriptor] {
         store.commandCatalog.allCommands()
     }
 
-    private var selectedSpec: ParameterizedCommandSpec? {
+    private var selectedSpec: ExecutableCommandDescriptor? {
         store.commandCatalog.command(id: selectedCommandID)
     }
 
@@ -234,8 +234,8 @@ private struct PathPinnedCommandEditorSheet: View {
                 Section("Command") {
                     Picker("Command", selection: $selectedCommandID) {
                         ForEach(availableCommands) { spec in
-                            Text(spec.pluginDisplayName.map { "\($0): \(spec.title)" } ?? spec.title)
-                                .tag(spec.canonicalCommandID)
+                            Text(store.commandCatalog.pickerTitle(for: spec))
+                                .tag(spec.id)
                         }
                     }
                     .onChange(of: selectedCommandID) { _, _ in
@@ -348,7 +348,7 @@ private struct PathPinnedCommandEditorSheet: View {
         reloadGeneration += 1
         let gen = reloadGeneration
         let cmdID = selectedCommandID
-        let bound = arguments
+        let bound = arguments.mapValues(CommandValue.string)
         let dyn = await store.commandCatalog.dynamicParameters(for: cmdID, boundArguments: bound)
         guard reloadGeneration == gen, selectedCommandID == cmdID else { return }
         dynamicParams = dyn

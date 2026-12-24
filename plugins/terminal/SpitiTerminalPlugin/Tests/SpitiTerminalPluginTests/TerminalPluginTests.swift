@@ -58,7 +58,7 @@ final class TerminalPluginTests: XCTestCase {
         XCTAssertEqual(resolved, "/Users/test/Work")
     }
 
-    func testLauncherCommandSupportsDefaultAndExplicitDispositionsWithDistinctSessions() {
+    func testLauncherCommandSupportsDefaultAndExplicitDispositionsWithDistinctSessions() async throws {
         let suiteName = "TerminalPluginTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -74,10 +74,10 @@ final class TerminalPluginTests: XCTestCase {
         XCTAssertEqual(commands[0].title, "New Terminal")
         XCTAssertEqual(commands[0].dispositionSupport, .allPaneTargets(default: .newTab))
 
-        commands[0].perform(PluginCommandInvocation(), nil)
-        commands[0].perform(PluginCommandInvocation(), .splitRight)
-        commands[0].perform(PluginCommandInvocation(), .splitBelow)
-        commands[0].perform(PluginCommandInvocation(), .newWindow)
+        _ = try await commands[0].perform(PluginCommandInvocation(), nil)
+        _ = try await commands[0].perform(PluginCommandInvocation(), .splitRight)
+        _ = try await commands[0].perform(PluginCommandInvocation(), .splitBelow)
+        _ = try await commands[0].perform(PluginCommandInvocation(), .newWindow)
 
         XCTAssertEqual(context.openedPanes.map(\.disposition), [.newTab, .splitRight, .splitBelow, .newWindow])
         let payloads = context.openedPanes.compactMap { TerminalPanePayload.decode(from: $0.descriptor.payloadJSON) }

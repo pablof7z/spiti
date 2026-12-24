@@ -1,60 +1,6 @@
 import SpitiPluginKit
 import SwiftUI
 
-enum WorkspaceSidebarSelection: Hashable {
-    case empty
-    case search
-    case note(path: String)
-    case newDraft(NewNoteDraft)
-    case web(url: String)
-    case pluginPane(PluginPaneDescriptor)
-    case whatsNew(markdown: String)
-    case pendingUpdates
-
-    var activeNotePath: String? {
-        switch self {
-        case .note(let path):
-            return path
-        case .empty, .search, .newDraft, .web, .pluginPane, .whatsNew, .pendingUpdates:
-            return nil
-        }
-    }
-
-    var isWeb: Bool {
-        if case .web = self { return true }
-        return false
-    }
-
-    var isPluginPane: Bool {
-        if case .pluginPane = self { return true }
-        return false
-    }
-
-    var pluginPaneDescriptor: PluginPaneDescriptor? {
-        if case .pluginPane(let descriptor) = self { return descriptor }
-        return nil
-    }
-
-    var isTransientWhatsNew: Bool {
-        if case .whatsNew = self { return true }
-        return false
-    }
-
-    var isTransientUpdatePane: Bool {
-        switch self {
-        case .whatsNew, .pendingUpdates:
-            return true
-        case .empty, .search, .note, .newDraft, .web, .pluginPane:
-            return false
-        }
-    }
-
-    var webURLString: String? {
-        if case .web(let url) = self { return url }
-        return nil
-    }
-}
-
 struct WorkspaceSplitView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
@@ -1420,6 +1366,9 @@ struct WorkspaceSplitView: View {
             )
             .accessibilityIdentifier("empty-workspace-view")
 
+        case .pendingURI(let title):
+            PendingCommandPane(title: title)
+
         case .whatsNew(let markdown):
             #if targetEnvironment(macCatalyst)
             MacWhatsNewTabView(markdown: markdown, store: store)
@@ -2292,6 +2241,9 @@ struct WorkspaceSplitView: View {
                 description: Text("Create a note to get started.")
             )
             .accessibilityIdentifier("empty-workspace-view")
+
+        case .pendingURI(let title):
+            PendingCommandPane(title: title)
 
         case .whatsNew(let markdown):
             MacWhatsNewTabView(markdown: markdown, store: store)

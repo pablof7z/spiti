@@ -235,7 +235,6 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         )))
         XCTAssertTrue(mailOK.ok)
         XCTAssertEqual(openedSystemURLs.map(\.absoluteString), ["mailto:alice@example.com"])
-        XCTAssertNil(pool.pendingURIDelivery)
         XCTAssertNil(pool.pendingDeepLinkDelivery)
 
         systemOpenResult = false
@@ -258,7 +257,10 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
 
         // Register a primary window for in-app routing tests.
         let primaryID = UUID()
-        pool.registerWindow(primaryID, location: .legacyRoot, isActive: true, isDetached: false)
+        pool.registerWindow(
+            primaryID, location: .legacyRoot, isActive: true,
+            windowSceneID: "local-dir-uri-test-\(primaryID.uuidString)"
+        )
 
         // 3. Explicit unlinked workspace returns failure instead of falling back to active workspace.
         let unlinked = await pool.handleCommand(.openURI(MacAppOpenURICommand(
@@ -268,6 +270,12 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         XCTAssertFalse(unlinked.ok)
         XCTAssertTrue(unlinked.error?.contains("not linked") == true)
 
+        let missingNote = try XCTUnwrap(SpitiNoteDeepLink(groupID: nil, path: "/missing-command-note"))
+        let openFromCommand = pool.sceneCommandURIOpener(receivingWindowID: primaryID)
+        let missing = await openFromCommand(.note(missingNote), .newWindow, false)
+        XCTAssertEqual(missing, .unavailable(reason: "That note is unavailable."))
+        XCTAssertNil(pool.pendingDeepLinkDelivery)
+
         // 4. Local spiti:// note link preserves itemID and applies command disposition override.
         let noteResp = await pool.handleCommand(.openURI(MacAppOpenURICommand(
             uri: "spiti://local/projects/spiti?item=todo-42&disposition=split-left",
@@ -275,23 +283,52 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             activate: false
         )))
         XCTAssertTrue(noteResp.ok)
+        XCTAssertEqual(
+            noteResp.result?.field("uri"),
+            .string("spiti://local/projects/spiti?item=todo-42&disposition=split-left")
+        )
+        XCTAssertEqual(noteResp.result?.field("pane"), .null)
         XCTAssertEqual(pool.pendingDeepLinkDelivery?.windowID, primaryID)
         XCTAssertEqual(pool.pendingDeepLinkDelivery?.deepLink.path, "/projects/spiti")
         XCTAssertEqual(pool.pendingDeepLinkDelivery?.deepLink.itemID, "todo-42")
         XCTAssertEqual(pool.pendingDeepLinkDelivery?.deepLink.disposition, .newTab)
 
-        // 5. Web URI routes to in-app browser (.web) and --new-window routes to detached open.
+        // 5. A web URI is placed by the receiving scene.
+        final class RecordingDispatcher: WorkspaceCommandDispatcher, CommandTargetCatalog {
+            var opened: [(uri: String, disposition: OpenDisposition?, dismissOverlays: Bool)] = []
+            func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
+                XCTAssertEqual(target, .command(id: CommandID.openURI))
+                guard let uri = input.stringArgument("uri") else {
+                    return .failed(reason: "Missing URI.")
+                }
+                opened.append((uri, input.disposition, input.dismissNavigationOverlays))
+                return OpenURIArguments.opened(uri: .string(uri), pane: .string("pane-1"))
+            }
+            func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
+                ResolvedCommandTargetInfo(title: "Rec", subtitle: nil, systemImage: "command", isStale: false)
+            }
+        }
+        let isolatedRouter = WorkspaceCommandRouter()
+        pool.commandRouter = isolatedRouter
+        let recorder = RecordingDispatcher()
+        let recToken = isolatedRouter.register(
+            sceneID: "local-dir-uri-test-\(primaryID.uuidString)",
+            dispatcher: recorder,
+            capabilities: CommandMenuCapabilities(hasActiveWorkspace: true),
+            catalog: recorder
+        )
+        defer {
+            isolatedRouter.unregister(sceneID: "local-dir-uri-test-\(primaryID.uuidString)", token: recToken)
+        }
+
         let webResp = await pool.handleCommand(.openURI(MacAppOpenURICommand(
             uri: "https://example.com/docs",
             disposition: .split(.right),
             activate: false
         )))
         XCTAssertTrue(webResp.ok)
-        XCTAssertEqual(pool.pendingURIDelivery?.windowID, primaryID)
-        XCTAssertEqual(
-            pool.pendingURIDelivery?.target,
-            .web(URL(string: "https://example.com/docs")!, .split(.right))
-        )
+        XCTAssertEqual(recorder.opened.last?.uri, "https://example.com/docs")
+        XCTAssertEqual(recorder.opened.last?.disposition, .split(.right))
 
         let webNewWin = await pool.handleCommand(.openURI(MacAppOpenURICommand(
             uri: "https://example.com/window",
@@ -299,39 +336,24 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             activate: false
         )))
         XCTAssertTrue(webNewWin.ok)
-        XCTAssertEqual(pool.pendingDetachedOpen?.windowID, primaryID)
-        XCTAssertEqual(
-            pool.pendingDetachedOpen?.target.selection,
-            .web(url: "https://example.com/window")
-        )
+        XCTAssertEqual(recorder.opened.last?.disposition, .newWindow)
 
-        // 6. Plugin URI routes to .plugin delivery (and --new-window to detached plugin pane).
-        let stubPane = PluginURLPane(
-            descriptor: PluginPaneDescriptor(
-                pluginID: "demo-plugin",
-                paneKind: "item",
-                payloadJSON: #"{"id":"abc"}"#,
-                title: "Demo Item",
-                systemImage: "sparkles"
-            ),
-            actionTitle: "Open Demo"
-        )
-        pool.resolveWorkspaceURL = { address, _ in
-            WorkspaceNavigator.resolveURL(address) { url in
-                url.scheme == "demo" ? .pane(stubPane) : .unhandled
-            }
-        }
+        let webDefault = await pool.handleCommand(.openURI(MacAppOpenURICommand(
+            uri: "https://example.com/default", activate: false
+        )))
+        XCTAssertTrue(webDefault.ok)
+        XCTAssertEqual(recorder.opened.last?.disposition, .newTab)
+        XCTAssertEqual(recorder.opened.last?.dismissOverlays, true)
+
+        // 6. The receiving workspace owns resolution of the original plugin URI.
         let pluginResp = await pool.handleCommand(.openURI(MacAppOpenURICommand(
             uri: "demo://item/abc",
             disposition: .newTab,
             activate: false
         )))
         XCTAssertTrue(pluginResp.ok)
-        XCTAssertEqual(pool.pendingURIDelivery?.windowID, primaryID)
-        XCTAssertEqual(
-            pool.pendingURIDelivery?.target,
-            .plugin(stubPane.navigationTarget, .newTab)
-        )
+        XCTAssertEqual(recorder.opened.last?.uri, "demo://item/abc")
+        XCTAssertEqual(recorder.opened.last?.disposition, .newTab)
 
         let pluginNewWin = await pool.handleCommand(.openURI(MacAppOpenURICommand(
             uri: "demo://item/abc",
@@ -339,11 +361,8 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             activate: false
         )))
         XCTAssertTrue(pluginNewWin.ok)
-        XCTAssertEqual(pool.pendingDetachedOpen?.windowID, primaryID)
-        XCTAssertEqual(
-            pool.pendingDetachedOpen?.target.selection,
-            .pluginPane(stubPane.descriptor)
-        )
+        XCTAssertEqual(recorder.opened.last?.disposition, .newWindow)
+        XCTAssertEqual(recorder.opened.last?.uri, "demo://item/abc")
     }
     #endif
 }

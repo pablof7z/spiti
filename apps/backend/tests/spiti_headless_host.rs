@@ -215,6 +215,7 @@ async fn shared_local_notes_bumps_data_revision_on_note_and_plugin_writes() {
             r#"{"body":"Local plugin wakeup","utf16_start":0,"utf16_end":6}"#.to_owned(),
             "agent".to_owned(),
             "agent".to_owned(),
+            None,
         )
         .unwrap();
     assert!(pad_res.ok && pad_res.did_mutate);

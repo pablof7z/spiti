@@ -226,7 +226,7 @@ class SpitiPluginHost(
             val peer = adapter?.activePeer
                 ?: return PluginNoteActionResult(ok = false, payloadJson = "{}")
             val result = withContext(Dispatchers.IO) {
-                peer.invokePluginNoteAction(logicalPath, pluginId, actionId, payloadJson, author, role)
+                peer.invokePluginNoteAction(logicalPath, pluginId, actionId, payloadJson, author, role, null)
             }
             if (result.didMutate) {
                 bumpNoteDataRevision()

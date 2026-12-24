@@ -543,49 +543,6 @@ struct InProcessMacHooksService: MacHooksService {
     }
 }
 
-private struct DaemonCommandDescriptor: Decodable {
-    let id: String
-    let title: String
-    let description: String
-    let scope: String
-    let executionMode: String
-    let producesOutput: Bool
-    let available: Bool
-    let unavailableReason: String?
-    let source: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case title
-        case description
-        case scope
-        case executionMode = "execution_mode"
-        case producesOutput = "produces_output"
-        case available
-        case unavailableReason = "unavailable_reason"
-        case source
-    }
-
-    func toAppCommandDescriptor() -> AppCommandDescriptor {
-        AppCommandDescriptor(
-            id: id,
-            title: title,
-            description: description,
-            scope: scope,
-            executionMode: executionMode,
-            inputSchema: [:],
-            producesOutput: producesOutput,
-            available: available,
-            unavailableReason: unavailableReason,
-            source: source ?? "daemon"
-        )
-    }
-}
-
-private struct ListCommandsResponseEnvelope: Decodable {
-    let commands: [DaemonCommandDescriptor]
-}
-
 @MainActor
 final class MacHooksSettingsViewModel: ObservableObject {
     @Published private(set) var status: HooksStatusModel?
@@ -605,21 +562,23 @@ final class MacHooksSettingsViewModel: ObservableObject {
     }
 
     func refreshAvailableCommands() async {
-        var mergedByID: [String: AppCommandDescriptor] = [:]
-        // Start with UI/router descriptors, then overlay daemon headless descriptors so
-        // compiled headless plugin actions keep `executionMode == "headless"`.
-        for cmd in WorkspaceCommandRouter.shared.listCommandDescriptors() {
-            mergedByID[cmd.id.lowercased()] = cmd
-        }
+        let daemon: [AppCommandDescriptor]
         if let raw = try? await service.listCommandsJSON(),
-           let data = raw.data(using: .utf8),
-           let envelope = try? JSONDecoder().decode(ListCommandsResponseEnvelope.self, from: data) {
-            for cmd in envelope.commands {
-                let descriptor = cmd.toAppCommandDescriptor()
-                mergedByID[descriptor.id.lowercased()] = descriptor
-            }
+           let commands = try? MacControlHostBridge.decodeCommandList(raw) {
+            daemon = commands
+        } else {
+            daemon = []
         }
-        availableCommands = mergedByID.values.sorted { lhs, rhs in
+        let app = await WorkspaceCommandRouter.shared.listCommandDescriptors(excluding: Set(daemon.map(\.id)))
+        let merged: [AppCommandDescriptor]
+        do {
+            merged = try MacControlHostBridge.mergeCommandCatalogs(daemon + app)
+        } catch {
+            errorMessage = error.localizedDescription
+            availableCommands = []
+            return
+        }
+        availableCommands = merged.sorted { lhs, rhs in
             if lhs.executionMode != rhs.executionMode {
                 return lhs.executionMode == "headless"
             }

@@ -1,6 +1,7 @@
 #if targetEnvironment(macCatalyst)
 import Foundation
 import OSLog
+import UIKit
 
 /// Loads the embedded native AppKit `SpitiMacBridge.bundle` once per process and exposes
 /// shared access for both the menu-bar status item and the live modifier monitor.

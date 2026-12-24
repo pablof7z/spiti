@@ -260,6 +260,21 @@ impl PluginRegistry {
         })
     }
 
+    /// Executes a mount-independent write action against a compiled plugin with panic containment.
+    pub fn invoke_plugin_action(
+        &self,
+        plugin_id: &str,
+        action_id: &str,
+        params_json: &str,
+    ) -> Result<spiti_plugin_api::ProviderActionResult, PluginError> {
+        let plugin = self
+            .get(plugin_id)
+            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+        call_plugin(plugin_id, "invoke_plugin_action", || {
+            plugin.invoke_plugin_action(action_id, params_json)
+        })
+    }
+
     /// Runs a note-scoped plugin action with capability check and panic containment.
     pub fn invoke_note_action(
         &self,
@@ -286,6 +301,15 @@ impl PluginRegistry {
     }
 
     /// Returns validated canonical command descriptors for all compiled Rust plugins.
+    pub fn owns_headless_command(&self, command_id: &str) -> bool {
+        self.command_descriptors().ok().is_some_and(|commands| {
+            commands.into_iter().any(|command| {
+                command.id == command_id
+                    && command.execution_mode == spiti_plugin_api::CommandExecutionMode::Headless
+            })
+        })
+    }
+
     pub fn command_descriptors(&self) -> Result<Vec<CommandDescriptor>, PluginError> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
@@ -308,6 +332,7 @@ impl PluginRegistry {
                     execution_mode: action.execution_mode,
                     input_schema: action.input_schema,
                     produces_output: action.produces_output,
+                    output_fields: action.output_fields,
                     available: true,
                     unavailable_reason: None,
                     source: Some("daemon".to_string()),
@@ -346,6 +371,7 @@ mod tests {
                 execution_mode: CommandExecutionMode::Headless,
                 input_schema: serde_json::json!({}),
                 produces_output: false,
+                output_fields: Vec::new(),
             }]
         }
     }

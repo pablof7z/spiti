@@ -1524,7 +1524,7 @@ struct WorkspaceSidebarHoistState: Equatable {
             }
 
             switch selection {
-            case .empty, .search, .newDraft, .web, .pluginPane, .whatsNew, .pendingUpdates, .none:
+            case .empty, .search, .newDraft, .web, .pluginPane, .pendingURI, .whatsNew, .pendingUpdates, .none:
                 return
             case .note(let path):
                 let match = WorkspaceSidebarTree.topLevelHoistContainer(

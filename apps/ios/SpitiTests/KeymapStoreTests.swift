@@ -257,11 +257,11 @@ final class KeymapStoreTests: XCTestCase {
         let scopedTarget = CommandTarget.boundCommand(id: CommandID.newNote, scope: project)
         let paramTarget = CommandTarget.command(
             id: CommandID.newNote,
-            boundArguments: [NewNoteCommandArgs.template: "/templates/daily", NewNoteCommandArgs.directory: note.rawValue]
+            boundArguments: [NewNoteCommandArgs.template: .string("/templates/daily"), NewNoteCommandArgs.directory: .string(note.rawValue)]
         )
         let relativeTarget = CommandTarget.command(
             id: CommandID.newNote,
-            boundArguments: [NewNoteCommandArgs.directory: "spiti"]
+            boundArguments: [NewNoteCommandArgs.directory: .string("spiti")]
         )
         let unrelatedTarget = CommandTarget.path(sibling)
         let pathParamKeys: (String) -> Set<String> = { id in
@@ -294,7 +294,7 @@ final class KeymapStoreTests: XCTestCase {
         XCTAssertEqual(store.binding(for: unrelatedTarget), b5)
     }
 
-    func testKeymapRekeyPathOverridesUpdatesTargetsNestedSubfoldersAndHandlesCollisionsDeterministically() {
+    func testKeymapRekeyPathOverridesUpdatesTargetsNestedSubfoldersAndHandlesCollisionsDeterministically() async throws {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -324,11 +324,28 @@ final class KeymapStoreTests: XCTestCase {
         )
         store.savePreset(preset)
 
+        let pipeline = CommandPipeline(title: "Create in the nested folder", steps: [
+            CommandPipelineStep(commandID: CommandID.newNote, arguments: [
+                NewNoteCommandArgs.directory: .literal(.string(oldImplicitSubdir.rawValue)),
+                NewNoteCommandArgs.title: .literal(.string(oldImplicitSubdir.rawValue)),
+                NewNoteCommandArgs.template: .ask,
+            ])
+        ])
+        let saved = try await saveBuiltInPipelineFixture(pipeline, to: store.compositeCommands)
+        XCTAssertTrue(saved)
+
         store.rekeyPathOverrides(mapping: [
             oldNote: newNote,
             oldDir: newDir,
             collidingSource: existingTarget,
-        ])
+        ], pathParameterIDs: { commandID in
+            commandID == CommandID.newNote ? [NewNoteCommandArgs.directory, NewNoteCommandArgs.template] : []
+        })
+
+        let relocated = KeymapStore(defaults: defaults).compositeCommands.pipeline(id: pipeline.id)?.steps.first?.arguments
+        XCTAssertEqual(relocated?[NewNoteCommandArgs.directory], .literal(.string(newImplicitSubdir.rawValue)))
+        XCTAssertEqual(relocated?[NewNoteCommandArgs.title], .literal(.string(oldImplicitSubdir.rawValue)))
+        XCTAssertEqual(relocated?[NewNoteCommandArgs.template], .ask)
 
         XCTAssertNil(store.binding(for: .path(oldNote)))
         XCTAssertEqual(store.binding(for: .path(newNote)), bNote)

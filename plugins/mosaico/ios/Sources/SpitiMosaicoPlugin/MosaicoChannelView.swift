@@ -1,16 +1,17 @@
 import SpitiPluginKit
 import SwiftUI
 
-/// Native chat timeline + `MosaicoReplyComposer` for mounted Mosaico channels.
+/// Native chat timeline + `MosaicoReplyComposer` for mounted and `mosaico://` channels.
 public struct MosaicoChannelView: View {
-    public let logicalPath: String
+    public let source: MosaicoChannelSource
     public let context: any PluginHostContext
+    public let initialTargetHandle: String?
     @ObservedObject private var localSettings = MosaicoLocalSettingsStore.shared
     @State private var payload: MosaicoChannelPayload?
     @State private var errorMessage: String?
     @State private var selectedTarget: String = ""
     @State private var isLoading: Bool
-    @State private var loadedPath: String?
+    @State private var loadedKey: String?
     @State private var lastCursor: String?
 
     @MainActor
@@ -18,16 +19,38 @@ public struct MosaicoChannelView: View {
         logicalPath: String,
         context: any PluginHostContext,
         initialPayload: MosaicoChannelPayload? = nil,
-        initialError: String? = nil
+        initialError: String? = nil,
+        initialTargetHandle: String? = nil
     ) {
-        self.logicalPath = logicalPath
+        self.init(
+            source: .mounted(logicalPath: logicalPath),
+            context: context,
+            initialPayload: initialPayload,
+            initialError: initialError,
+            initialTargetHandle: initialTargetHandle
+        )
+    }
+
+    @MainActor
+    public init(
+        source: MosaicoChannelSource,
+        context: any PluginHostContext,
+        initialPayload: MosaicoChannelPayload? = nil,
+        initialError: String? = nil,
+        initialTargetHandle: String? = nil
+    ) {
+        self.source = source
         self.context = context
+        let normalizedInitial = initialTargetHandle
+            .map(MosaicoUIPlugin.normalizeAgentHandle)
+            .flatMap { $0.isEmpty ? nil : $0 }
+        self.initialTargetHandle = normalizedInitial
         let rev = MosaicoLocalSettingsStore.shared.revision
         _payload = State(initialValue: initialPayload)
         _errorMessage = State(initialValue: initialError)
-        _selectedTarget = State(initialValue: initialPayload?.onlineAgents.first?.handle ?? "")
+        _selectedTarget = State(initialValue: normalizedInitial ?? initialPayload?.onlineAgents.first?.handle ?? "")
         _isLoading = State(initialValue: initialPayload == nil && initialError == nil)
-        _loadedPath = State(initialValue: (initialPayload != nil || initialError != nil) ? "\(logicalPath)#\(rev)" : nil)
+        _loadedKey = State(initialValue: (initialPayload != nil || initialError != nil) ? "\(source.identityKey)#\(rev)" : nil)
     }
 
     public var body: some View {
@@ -108,72 +131,69 @@ public struct MosaicoChannelView: View {
                 )
             }
         }
-        .task(id: "\(logicalPath)#\(localSettings.revision)") {
-            if loadedPath != "\(logicalPath)#\(localSettings.revision)" {
-                loadedPath = "\(logicalPath)#\(localSettings.revision)"
+        .onChange(of: initialTargetHandle) { _, newTarget in
+            selectedTarget = newTarget ?? payload?.onlineAgents.first?.handle ?? ""
+        }
+        .task(id: "\(source.identityKey)#\(localSettings.revision)") {
+            let key = "\(source.identityKey)#\(localSettings.revision)"
+            if loadedKey != key || payload == nil {
+                loadedKey = key
                 payload = nil
                 errorMessage = nil
-                selectedTarget = ""
+                selectedTarget = initialTargetHandle ?? ""
                 lastCursor = nil
-                await reload()
+                await reload(key: key)
             }
             if payload != nil {
-                await MosaicoDeltaPoller.pollLoop(
-                    context: context,
-                    logicalPath: logicalPath,
-                    currentCursor: { lastCursor }
-                ) { (decoded: MosaicoChannelPayload, cursor: String) in
-                    lastCursor = cursor
-                    payload = decoded
-                    if selectedTarget.isEmpty {
-                        selectedTarget = decoded.onlineAgents.first?.handle ?? ""
-                    }
-                }
+                await pollLoop()
             }
         }
     }
 
     @MainActor
-    private func reload() async {
+    private func reload(key: String) async {
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            if loadedKey == key { isLoading = false }
+        }
         do {
-            let artifact = try await context.readVirtualResource(at: logicalPath)
-            let decoded = try JSONDecoder().decode(MosaicoChannelPayload.self, from: artifact.bytes)
-            payload = decoded
-            lastCursor = artifact.cursor
+            let loaded = try await source.read(context: context)
+            guard !Task.isCancelled, loadedKey == key else { return }
+            payload = loaded.payload
+            lastCursor = loaded.cursor
             if selectedTarget.isEmpty {
-                selectedTarget = decoded.onlineAgents.first?.handle ?? ""
+                selectedTarget = initialTargetHandle ?? loaded.payload.onlineAgents.first?.handle ?? ""
             }
             errorMessage = nil
         } catch {
+            guard !Task.isCancelled, loadedKey == key else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     @MainActor
-    private func sendReply(target: String, message: String) async -> String? {
-        do {
-            let body = try JSONSerialization.data(
-                withJSONObject: ["target": target, "message": message]
-            )
-            let json = String(data: body, encoding: .utf8) ?? "{}"
-            let result = try await context.invokeVirtualAction(
-                at: logicalPath,
-                actionID: "send_to_session",
-                payloadJSON: json
-            )
-            if let updated = result.updatedPayload,
-               let decoded = try? JSONDecoder().decode(MosaicoChannelPayload.self, from: updated.bytes) {
-                payload = decoded
-                if let cursor = updated.cursor {
-                    lastCursor = cursor
-                }
+    private func pollLoop() async {
+        await MosaicoDeltaPoller.pollLoop(currentCursor: { lastCursor }, next: { cursor in
+            try await source.poll(context: context, sinceCursor: cursor)
+        }, onUpdate: { incoming, cursor in
+            lastCursor = cursor
+            payload = incoming
+            if selectedTarget.isEmpty {
+                selectedTarget = initialTargetHandle ?? incoming.onlineAgents.first?.handle ?? ""
             }
-            return result.ok ? nil : (result.message ?? "Send failed")
-        } catch {
-            return error.localizedDescription
+        })
+    }
+
+    @MainActor
+    private func sendReply(target: String, message: String) async -> String? {
+        let res = await source.sendReply(context: context, target: target, message: message)
+        if let updated = res.updated {
+            payload = updated
         }
+        if let cursor = res.cursor {
+            lastCursor = cursor
+        }
+        return res.error
     }
 
     @MainActor
@@ -181,16 +201,17 @@ public struct MosaicoChannelView: View {
         questionEventID: String,
         answers: [MosaicoQuestionAnswer]
     ) async -> String? {
-        await MosaicoDeltaPoller.invokeAnswerQuestion(
+        let res = await source.answerQuestion(
             context: context,
-            logicalPath: logicalPath,
             questionEventID: questionEventID,
             answers: answers
-        ) { (decoded: MosaicoChannelPayload, cursor: String?) in
-            payload = decoded
-            if let cursor {
-                lastCursor = cursor
-            }
+        )
+        if let updated = res.updated {
+            payload = updated
         }
+        if let cursor = res.cursor {
+            lastCursor = cursor
+        }
+        return res.error
     }
 }

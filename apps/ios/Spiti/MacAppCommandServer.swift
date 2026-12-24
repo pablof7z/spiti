@@ -1,6 +1,7 @@
 #if targetEnvironment(macCatalyst)
 import Foundation
 import SpitiHost
+import SpitiPluginKit
 import UIKit
 
 struct MacAppNavigateCommand: Equatable, Sendable {
@@ -64,20 +65,23 @@ struct MacAppRunCommand: Equatable, Sendable {
     let id: String
     let activate: Bool
     let path: String?
-    let payload: String?
-    let arguments: [String: String]
+    let workspaceGroupID: UUID?
+    let invocationContext: CommandValue?
+    let arguments: [String: CommandValue]
 
     init(
         id: String,
         activate: Bool = true,
         path: String? = nil,
-        payload: String? = nil,
-        arguments: [String: String] = [:]
+        workspaceGroupID: UUID? = nil,
+        invocationContext: CommandValue? = nil,
+        arguments: [String: CommandValue] = [:]
     ) {
         self.id = id
         self.activate = activate
         self.path = path
-        self.payload = payload
+        self.workspaceGroupID = workspaceGroupID
+        self.invocationContext = invocationContext
         self.arguments = arguments
     }
 }
@@ -98,7 +102,7 @@ enum MacAppCommandError: LocalizedError, Equatable, Sendable {
 
 enum MacAppCommand: Decodable, Equatable, Sendable {
     case ping
-    case listCommands
+    case listCommands(includeDynamicParameters: Bool)
     case navigate(MacAppNavigateCommand)
     case openFolder(MacAppOpenFolderCommand)
     case openURI(MacAppOpenURICommand)
@@ -107,6 +111,14 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case command
         case params
+    }
+
+    private struct RawListCommandsParams: Decodable {
+        let includeDynamicParameters: Bool?
+
+        private enum CodingKeys: String, CodingKey {
+            case includeDynamicParameters = "include_dynamic_parameters"
+        }
     }
 
     private struct RawNavigateParams: Decodable {
@@ -134,8 +146,18 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
         let id: String?
         let activate: Bool?
         let path: String?
-        let payload: String?
-        let arguments: [String: String]?
+        let workspaceGroupID: UUID?
+        let invocationContext: CommandValue?
+        let arguments: [String: CommandValue]?
+
+        private enum CodingKeys: String, CodingKey {
+            case id
+            case activate
+            case path
+            case workspaceGroupID = "workspace_group_id"
+            case invocationContext = "invocation_context"
+            case arguments
+        }
     }
 
     private static func parseDisposition(_ raw: String?) throws -> OpenDisposition? {
@@ -146,7 +168,7 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
         if trimmed.isEmpty {
             return nil
         }
-        guard let parsed = SpitiNoteDeepLink.parseDisposition(trimmed) else {
+        guard let parsed = OpenDisposition(wireValue: trimmed) else {
             throw MacAppCommandError.invalidParameter("Invalid disposition: \(trimmed)")
         }
         return parsed
@@ -159,7 +181,8 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
         case "ping":
             self = .ping
         case "list-commands":
-            self = .listCommands
+            let params = try container.decodeIfPresent(RawListCommandsParams.self, forKey: .params)
+            self = .listCommands(includeDynamicParameters: params?.includeDynamicParameters ?? true)
         case "navigate":
             let rawParams = try container.decodeIfPresent(RawNavigateParams.self, forKey: .params)
             guard let rawPath = rawParams?.path,
@@ -231,7 +254,8 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
                 id: normalizedID,
                 activate: rawParams?.activate ?? true,
                 path: rawParams?.path,
-                payload: rawParams?.payload,
+                workspaceGroupID: rawParams?.workspaceGroupID,
+                invocationContext: rawParams?.invocationContext,
                 arguments: rawParams?.arguments ?? [:]
             ))
         default:
@@ -243,14 +267,14 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
 struct MacAppCommandResponse: Codable, Equatable, Sendable {
     let ok: Bool
     let error: String?
-    let result: String?
+    let result: CommandValue?
     let commands: [AppCommandDescriptor]?
     let unavailable: Bool
 
     init(
         ok: Bool,
         error: String?,
-        result: String? = nil,
+        result: CommandValue? = nil,
         commands: [AppCommandDescriptor]? = nil,
         unavailable: Bool = false
     ) {
@@ -263,8 +287,12 @@ struct MacAppCommandResponse: Codable, Equatable, Sendable {
 
     static let success = MacAppCommandResponse(ok: true, error: nil, result: nil)
 
-    static func success(result: String) -> MacAppCommandResponse {
+    static func success(result: CommandValue?) -> MacAppCommandResponse {
         MacAppCommandResponse(ok: true, error: nil, result: result)
+    }
+
+    static func success(result: String) -> MacAppCommandResponse {
+        MacAppCommandResponse(ok: true, error: nil, result: .string(result))
     }
 
     static func success(commands: [AppCommandDescriptor]) -> MacAppCommandResponse {

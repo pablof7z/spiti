@@ -1,6 +1,9 @@
+mod mac_app;
 mod open;
+mod run;
 mod search;
-pub(crate) use open::{open, run_app_command};
+pub(crate) use open::open;
+pub(crate) use run::run_app_command;
 pub(crate) use search::{list_query, read_query, search};
 
 use std::{
@@ -93,10 +96,14 @@ fn group_display_label(group: &Group) -> String {
     group.id.to_string()
 }
 
+fn group_selector_id(selector: &str) -> Option<Uuid> {
+    Uuid::parse_str(selector.trim()).ok()
+}
+
 pub(super) async fn resolve_group(socket: &Path, selector: Option<&str>) -> Result<(Uuid, String)> {
     let groups: Groups = serde_json::from_value(rpc(socket, &ControlRequest::ListGroups).await?)?;
     if let Some(sel) = selector.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(id) = Uuid::parse_str(sel) {
+        if let Some(id) = group_selector_id(sel) {
             let label = groups
                 .groups
                 .iter()

@@ -328,91 +328,27 @@ extension Notification.Name {
     static let spitiSaveActiveNote = Notification.Name("app.pfer.spiti.saveActiveNote")
 }
 
-/// Stable reference bridge registered on `WorkspaceCommandRouter.shared` and `SpitiPluginHost` per scene.
-@MainActor
-private final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTargetCatalog {
-    var dispatchHandler: ((CommandTarget, String?) -> CommandDispatchResult)?
-    var catalogHandler: ((CommandTarget) -> ResolvedCommandTargetInfo)?
-    var pluginDescriptorsHandler: (() -> [AppCommandDescriptor])?
-    var registeredSceneID: String?
-    var commandToken: UUID = UUID()
-    var pluginToken: UUID = UUID()
-    var onOpenPluginPath: ((String, PluginOpenDisposition?) -> Void)?
-    var onOpenPluginURL: ((URL) -> Void)?
-    var onOpenPluginTarget: ((PluginNavigationTarget, PluginOpenDisposition?, Bool) -> Void)?
-    var onUpdatePluginPane: ((UUID, String?, String?) -> Void)?
-    var onOwnsPane: ((UUID) -> Bool)?
-    var onSelectedLogicalPath: (() -> String?)?
-    var onPresentPluginSheet: ((IdentifiedPluginSheet) -> Void)?
-    var onDismissPluginSheet: (() -> Void)?
-
-    func makeScenePluginRouter() -> ScenePluginRouter {
-        ScenePluginRouter(
-            openPath: { [weak self] logicalPath, disposition in
-                self?.onOpenPluginPath?(logicalPath, disposition)
-            },
-            openURL: { [weak self] url in
-                self?.onOpenPluginURL?(url)
-            },
-            openPluginTarget: { [weak self] target, disposition, revealIfOpen in
-                self?.onOpenPluginTarget?(target, disposition, revealIfOpen)
-            },
-            updatePluginPane: { [weak self] paneID, title, payloadJSON in
-                self?.onUpdatePluginPane?(paneID, title, payloadJSON)
-            },
-            ownsPane: { [weak self] paneID in
-                self?.onOwnsPane?(paneID) ?? false
-            },
-            selectedLogicalPath: { [weak self] in
-                self?.onSelectedLogicalPath?()
-            },
-            presentSheet: { [weak self] sheet in
-                self?.onPresentPluginSheet?(sheet)
-            },
-            dismissSheet: { [weak self] in
-                self?.onDismissPluginSheet?()
-            }
-        )
-    }
-
-    func dispatch(_ target: CommandTarget, input: String?) -> CommandDispatchResult {
-        dispatchHandler?(target, input) ?? .unavailable(reason: "Workspace unavailable")
-    }
-
-    func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
-        catalogHandler?(target) ?? ResolvedCommandTargetInfo(
-            title: KeymapStore.shared.title(for: target),
-            subtitle: nil,
-            systemImage: "command",
-            isStale: false
-        )
-    }
-
-    func activePluginCommandDescriptors() -> [AppCommandDescriptor] {
-        pluginDescriptorsHandler?() ?? []
-    }
-}
-
 struct WorkspaceRootView: View {
-    @Environment(\.openURL) private var openURL
+    @Environment(\.openURL) var openURL
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
     let switchGroup: (JoinedGroupEntry) async throws -> Void
     let openSettings: () -> Void
+    let closeSettingsForNavigation: (() -> Void)?
     var openAddDevice: (() -> Void)? = nil
     var openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
     var windowSceneID: String? = nil
     var onActiveLayoutChanged: ((WorkspaceLayoutID) -> Void)? = nil
     var tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
-    @Binding var pendingURITarget: WorkspacePool.PendingURIDelivery.Target?
     var onDeepLinkNoteMissing: (() -> Void)? = nil
+    let onOpenOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult)?
     var showsSidebar: Bool = true
     var initialDetachedTarget: DetachedWindowTarget? = nil
     var onDetachedTitleChange: ((String) -> Void)? = nil
-    @State private var commandBridge = WorkspaceSceneCommandBridge()
+    @State var commandBridge = WorkspaceSceneCommandBridge()
     @State private var sceneNavigationBox = PluginNavigationBox()
     @State private var compactNavigationBox = PluginNavigationBox()
     @State private var presentedPluginSheet: IdentifiedPluginSheet?
@@ -426,14 +362,15 @@ struct WorkspaceRootView: View {
         activeGroupLocation: WorkspaceLocation,
         switchGroup: @escaping (JoinedGroupEntry) async throws -> Void,
         openSettings: @escaping () -> Void,
+        closeSettingsForNavigation: (() -> Void)? = nil,
         openAddDevice: (() -> Void)? = nil,
         openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil,
         windowSceneID: String? = nil,
         onActiveLayoutChanged: ((WorkspaceLayoutID) -> Void)? = nil,
         tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil,
         pendingDeepLink: Binding<SpitiNoteDeepLink?> = .constant(nil),
-        pendingURITarget: Binding<WorkspacePool.PendingURIDelivery.Target?> = .constant(nil),
         onDeepLinkNoteMissing: (() -> Void)? = nil,
+        onOpenOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult)? = nil,
         showsSidebar: Bool = true,
         initialDetachedTarget: DetachedWindowTarget? = nil,
         onDetachedTitleChange: ((String) -> Void)? = nil
@@ -444,14 +381,15 @@ struct WorkspaceRootView: View {
         self.activeGroupLocation = activeGroupLocation
         self.switchGroup = switchGroup
         self.openSettings = openSettings
+        self.closeSettingsForNavigation = closeSettingsForNavigation
         self.openAddDevice = openAddDevice
         self.openGroupInNewWindow = openGroupInNewWindow
         self.windowSceneID = windowSceneID
         self.onActiveLayoutChanged = onActiveLayoutChanged
         self.tryFocusOtherWindowOwningLayout = tryFocusOtherWindowOwningLayout
         self._pendingDeepLink = pendingDeepLink
-        self._pendingURITarget = pendingURITarget
         self.onDeepLinkNoteMissing = onDeepLinkNoteMissing
+        self.onOpenOwnedURI = onOpenOwnedURI
         self.showsSidebar = showsSidebar
         self.initialDetachedTarget = initialDetachedTarget
         self.onDetachedTitleChange = onDetachedTitleChange
@@ -526,10 +464,10 @@ struct WorkspaceRootView: View {
     #endif
 
     @StateObject private var webViewPool: WorkspaceWebViewPool
-    @StateObject private var layoutController: WorkspaceLayoutController
+    @StateObject var layoutController: WorkspaceLayoutController
     @State private var iosRootWebPaneID = UUID()
     @State private var macPaneFrames: [UUID: CGRect] = [:]
-    @State private var macSplitContainerSize: CGSize = .zero
+    @State var macSplitContainerSize: CGSize = .zero
 
     @State private var layoutEditorPresentation: LayoutEditorPresentation? = nil
     @State private var pendingDeleteLayoutID: WorkspaceLayoutID? = nil
@@ -543,7 +481,7 @@ struct WorkspaceRootView: View {
     @State private var sidebarHistoryIndex = 0
     @State private var isNavigatingSidebarHistory = false
     @State private var pendingAutoFocusPath: String?
-    @State private var launcherSession = LauncherSessionController()
+    @State var launcherSession = LauncherSessionController()
     private var isLauncherOpen: Bool { launcherSession.isOpen }
     @State private var pendingLauncherAction: (@MainActor () -> Void)? = nil
     @State private var commandPaletteToast: String? = nil
@@ -667,13 +605,64 @@ struct WorkspaceRootView: View {
             return store.pathCatalog.companionDirectory(forStorage: path)
         case .newDraft(let draft):
             return draft.directory
-        case .empty, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
+        case .empty, .search, .web, .pluginPane, .pendingURI, .whatsNew, .pendingUpdates:
             return defaultScopedNewNoteDirectory
         }
     }
 
-    var body: some View {
-        let capabilities = CommandMenuCapabilities(
+    func commandCreationDirectory(for logicalPath: String?, useActiveDirectory: Bool = true) -> String? {
+        guard let logicalPath else { return useActiveDirectory ? activeNewNoteDirectory : defaultScopedNewNoteDirectory }
+        switch store.resolveTarget(forLogicalPath: logicalPath) {
+        case .root:
+            return ""
+        case .note(let storagePath, let isArchived) where !isArchived:
+            return store.pathCatalog.resolveScope(forStorageOwner: storagePath).directory
+        case .folder:
+            return store.pathCatalog.resolveScope(CanonicalLogicalPath(logicalPath))?.directory
+        default:
+            return nil
+        }
+    }
+
+    func dismissLauncherBeforeCommand() async {
+        guard !usesSidebarNavigation, launcherSession.isOpen else {
+            launcherSession.dismiss()
+            return
+        }
+        await withCheckedContinuation { continuation in
+            pendingLauncherAction = { continuation.resume() }
+            launcherSession.dismiss()
+        }
+    }
+
+    func prepareURICommandNavigation() async {
+        closeSettingsForNavigation?()
+        showingTreeSheet = false
+        await dismissLauncherBeforeCommand()
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    func openURISelection(
+        _ selection: WorkspaceSidebarSelection, pluginTarget: PluginNavigationTarget?, disposition: OpenDisposition
+    ) -> Bool {
+        switch selection {
+        case .note, .empty, .search:
+            openDeepLinkSelection(selection, disposition: disposition)
+        case .web(let address):
+            guard let url = URL(string: address) else { return false }
+            openInAppBrowser(url: url, disposition: disposition)
+        case .pluginPane:
+            guard let pluginTarget else { return false }
+            openPluginTarget(pluginTarget, disposition: disposition.pluginOpenDisposition, revealIfOpen: false)
+        default:
+            return false
+        }
+        return true
+    }
+    #endif
+
+    private var commandMenuCapabilities: CommandMenuCapabilities {
+        CommandMenuCapabilities(
             hasActiveWorkspace: true,
             canGoBack: canGoBack,
             canGoForward: canGoForward,
@@ -700,6 +689,10 @@ struct WorkspaceRootView: View {
             canTakePhoto: activeEditorTarget.canTakePhoto,
             isEditorToolbarVisible: EditorPreferencesStore.shared.toolbarPlacement.isVisible
         )
+    }
+
+    var body: some View {
+        let capabilities = commandMenuCapabilities
         let _ = editorCapabilitiesRevision
         let resolvedSceneID = windowSceneID ?? "default"
         let _ = {
@@ -707,30 +700,15 @@ struct WorkspaceRootView: View {
                 editorCapabilitiesRevision &+= 1
             }
             commandBridge.dispatchHandler = { target, input in
-                dispatchCommandTarget(target, input: input)
+                await dispatchCommandTargetAsync(target, input: input)
+            }
+                    commandBridge.dismissLauncherHandler = {
+                launcherSession.dismiss()
             }
             commandBridge.catalogHandler = { target in
                 resolveCatalogInfo(for: target)
             }
-            commandBridge.pluginDescriptorsHandler = {
-                store.pluginHost.launcherCommands().map { hostCmd in
-                    let schema = Dictionary(
-                        uniqueKeysWithValues: hostCmd.command.parameters.map { ($0.id, "string") }
-                    )
-                    return AppCommandDescriptor(
-                        id: hostCmd.canonicalCommandID,
-                        title: hostCmd.command.title,
-                        description: hostCmd.command.subtitle ?? hostCmd.command.title,
-                        scope: hostCmd.command.acceptsPathParameter ? "path" : "window",
-                        executionMode: "ui",
-                        inputSchema: schema,
-                        producesOutput: false,
-                        available: true,
-                        unavailableReason: nil,
-                        source: "mac_app"
-                    )
-                }
-            }
+            commandBridge.commandPluginHost = store.pluginHost
             let sceneOpenPath: (String, PluginOpenDisposition?) -> Void = { logicalPath, disposition in
                 openPluginLogicalPath(logicalPath, disposition: disposition)
             }
@@ -1119,9 +1097,6 @@ struct WorkspaceRootView: View {
         .onChange(of: pendingDeepLink) { _, _ in
             consumePendingDeepLink()
         }
-        .onChange(of: pendingURITarget, initial: true) { _, _ in
-            consumePendingURITarget()
-        }
 
         return workspace
         .sheet(isPresented: compactLauncherSheetBinding, onDismiss: {
@@ -1141,7 +1116,9 @@ struct WorkspaceRootView: View {
                 newViewTarget: $newViewTarget,
                 newViewErrorMessage: $newViewErrorMessage,
                 pendingTemplateLaunch: $pendingTemplateLaunch,
-                onFinishTemplateLaunch: finishTemplateLaunch,
+                onFinishTemplateLaunch: { launch, values in
+                    _ = finishTemplateLaunch(launch, variableValues: values)
+                },
                 onOpenEntry: { openEntry($0) }
             )
         )
@@ -1504,6 +1481,7 @@ struct WorkspaceRootView: View {
             dispatcher: commandBridge,
             capabilities: capabilities,
             catalog: commandBridge,
+            workspaceGroupID: { [weak store] in store?.groupID },
             token: commandBridge.commandToken
         )
         store.pluginHost.registerScene(
@@ -1517,12 +1495,9 @@ struct WorkspaceRootView: View {
         #if targetEnvironment(macCatalyst)
         let activeSelection = layoutController.activeSelection
         #else
-        if !usesSidebarNavigation, case .file(let pushedPath, _, _) = compactNavPath.last {
-            return store.pluginHost.isKnownVirtualOrUnavailablePath(pushedPath)
-                ? pushedPath
-                : store.pathCatalog.logicalPath(forStorage: pushedPath)
-        }
-        if usesSidebarNavigation, case .file(let pushedPath, _, _) = splitDetailNavPath.last {
+        let presentedPath = usesSidebarNavigation ? splitDetailNavPath : compactNavPath
+        if let latest = presentedPath.last {
+            guard case .file(let pushedPath, _, _) = latest else { return nil }
             return store.pluginHost.isKnownVirtualOrUnavailablePath(pushedPath)
                 ? pushedPath
                 : store.pathCatalog.logicalPath(forStorage: pushedPath)
@@ -1535,7 +1510,7 @@ struct WorkspaceRootView: View {
                 return path
             }
             return store.pathCatalog.logicalPath(forStorage: path)
-        case .empty, .newDraft, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
+        case .empty, .newDraft, .search, .web, .pluginPane, .pendingURI, .whatsNew, .pendingUpdates:
             return nil
         }
     }
@@ -1744,12 +1719,9 @@ struct WorkspaceRootView: View {
                 logicalPath: descriptor.title
             )
         case .empty:
-            ContentUnavailableView(
-                "No Notes Yet",
-                systemImage: "doc.text",
-                description: Text("Create a note to get started.")
-            )
-            .accessibilityIdentifier("empty-workspace-view")
+            EmptyCompactWorkspaceView(openSidebar: { showingTreeSheet = true })
+        case .pendingURI(let title):
+            PendingCommandPane(title: title)
         case .whatsNew, .pendingUpdates:
             EmptyView()
         }
@@ -1783,13 +1755,13 @@ struct WorkspaceRootView: View {
         openWindow(id: "detached", value: request)
     }
 
-    private var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? {
+    var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? {
         { selection, autoFocus, webTitle in
             openTargetInDetachedWindow(selection, autoFocus: autoFocus, webTitle: webTitle)
         }
     }
     #else
-    private var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? {
+    var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? {
         nil
     }
     #endif
@@ -1825,38 +1797,25 @@ struct WorkspaceRootView: View {
             return
         }
         pendingDeepLink = nil
-        guard let target = store.resolveSelection(forDeepLinkPath: deepLink.path) else {
-            onDeepLinkNoteMissing?()
-            return
+        if !navigateToDeepLink(deepLink) { onDeepLinkNoteMissing?() }
+    }
+
+    @discardableResult
+    func navigateToDeepLink(
+        _ link: SpitiNoteDeepLink, existingOnly: Bool = false, sourcePaneID: UUID? = nil
+    ) -> Bool {
+        guard let target = store.resolveSelection(forDeepLinkPath: link.path, existingOnly: existingOnly) else {
+            return false
         }
         showingTreeSheet = false
         launcherSession.dismiss()
-        openDeepLinkSelection(target, disposition: deepLink.disposition)
+        return openDeepLinkSelection(target, disposition: link.disposition, sourcePaneID: sourcePaneID)
     }
 
-    private func consumePendingURITarget() {
-        guard let target = pendingURITarget else { return }
-        pendingURITarget = nil
-        showingTreeSheet = false
-        launcherSession.dismiss()
-        switch target {
-        case .web(let url, let disposition):
-            openInAppBrowser(url: url, disposition: disposition)
-        case .plugin(let pluginTarget, let disposition):
-            openPluginTarget(
-                pluginTarget,
-                disposition: disposition?.pluginOpenDisposition,
-                revealIfOpen: false
-            )
-        case .incomingURL:
-            break
-        }
-    }
-
+    @discardableResult
     private func openDeepLinkSelection(
-        _ target: WorkspaceSidebarSelection,
-        disposition: OpenDisposition?
-    ) {
+        _ target: WorkspaceSidebarSelection, disposition: OpenDisposition?, sourcePaneID: UUID? = nil
+    ) -> Bool {
         let isDraft: Bool
         if case .newDraft = target {
             isDraft = true
@@ -1866,22 +1825,22 @@ struct WorkspaceRootView: View {
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {
             if let disposition {
-                WorkspaceNavigator.execute(
+                let opened = WorkspaceNavigator.execute(
                     selection: target,
                     autoFocus: isDraft,
                     disposition: disposition,
-                    sourcePaneID: nil,
+                    sourcePaneID: sourcePaneID,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
                     openExternalURL: { openURL($0) },
                     openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
                 )
                 sidebarSelection = layoutController.activeSelection
-                return
+                return opened
             }
             if layoutController.revealSelectionIfOpen(target) {
                 sidebarSelection = layoutController.activeSelection
-                return
+                return true
             }
         }
         #endif
@@ -1893,6 +1852,7 @@ struct WorkspaceRootView: View {
         } else {
             navigateSidebar(to: target)
         }
+        return true
     }
 
     private struct LayoutEditorPresentation: Identifiable {
@@ -1962,7 +1922,10 @@ struct WorkspaceRootView: View {
         sidebarSelection = layoutController.activeSelection
     }
 
-    private func openEntry(_ selectedPath: String, autoFocus: Bool = false, disposition: OpenDisposition? = nil) {
+    private func openEntry(
+        _ selectedPath: String, autoFocus: Bool = false,
+        disposition: OpenDisposition? = nil, sourcePaneID: UUID? = nil
+    ) {
         let target: WorkspaceSidebarSelection = .note(path: selectedPath)
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {
@@ -1978,12 +1941,12 @@ struct WorkspaceRootView: View {
                     modifierMap: KeymapStore.shared.navigationModifiers
                 )
             }
-            if resolvedDisposition != .currentPane {
+            if resolvedDisposition != .currentPane || sourcePaneID != nil {
                 WorkspaceNavigator.execute(
                     selection: target,
                     autoFocus: autoFocus,
                     disposition: resolvedDisposition,
-                    sourcePaneID: nil,
+                    sourcePaneID: sourcePaneID,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
                     openExternalURL: { openURL($0) },
@@ -2021,11 +1984,14 @@ struct WorkspaceRootView: View {
         openNewDraft(.blank(inDirectory: directory), disposition: disposition, sourcePaneID: sourcePaneID)
     }
 
-    private func createNewTemplate(in scope: CanonicalLogicalPath? = nil) {
+    @discardableResult
+    private func createNewTemplate(in scope: CanonicalLogicalPath? = nil, directory: String? = nil) -> CommandDispatchResult {
         do {
-            openNewDraft(try store.prepareNewTemplateDraft(scope: scope, inDirectory: activeNewNoteDirectory))
+            openNewDraft(try store.prepareNewTemplateDraft(scope: scope, inDirectory: directory ?? activeNewNoteDirectory))
+            return .executed(nil)
         } catch {
             showCommandPaletteToast(error.localizedDescription)
+            return .failed(reason: error.localizedDescription)
         }
     }
 
@@ -2037,34 +2003,35 @@ struct WorkspaceRootView: View {
         newViewTarget = CreationDirectoryTarget(directory: directory)
     }
 
+    @discardableResult
     private func openNewDraft(
         _ draft: NewNoteDraft,
         disposition: OpenDisposition? = nil,
         sourcePaneID: UUID? = nil
-    ) {
+    ) -> Bool {
         let target = WorkspaceSidebarSelection.newDraft(draft)
         if usesSidebarNavigation {
             splitDetailNavPath = []
             compactNavPath = []
             #if targetEnvironment(macCatalyst)
-            if let disposition {
-                WorkspaceNavigator.execute(
+            if disposition != nil || sourcePaneID != nil {
+                return WorkspaceNavigator.execute(
                     selection: target,
                     autoFocus: true,
-                    disposition: disposition,
+                    disposition: disposition ?? .currentPane,
                     sourcePaneID: sourcePaneID,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
                     openExternalURL: { openURL($0) },
                     openInNewWindow: { selection, focus in openTargetInDetachedWindow(selection, autoFocus: focus) }
                 )
-                return
             }
             #endif
             navigateSidebar(to: target)
         } else {
             compactNavPath.append(.newDraft(draft))
         }
+        return true
     }
 
     private var macLayoutController: WorkspaceLayoutController? {
@@ -2115,7 +2082,7 @@ struct WorkspaceRootView: View {
     private func openInAppBrowser(url: URL, disposition: OpenDisposition? = nil) {
         let selection: WorkspaceSidebarSelection = .web(url: url.absoluteString)
         #if targetEnvironment(macCatalyst)
-        let effectiveDisposition = disposition ?? .newTab
+        let effectiveDisposition = disposition ?? WorkspaceNavigator.browserDefaultDisposition
         if usesSidebarNavigation {
             WorkspaceNavigator.execute(
                 selection: selection,
@@ -2370,7 +2337,7 @@ struct WorkspaceRootView: View {
             switch sidebarSelection ?? (store.defaultSelection) {
             case .note(let path):
                 return store.exists(path) ? path : nil
-            case .empty, .newDraft, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
+            case .empty, .newDraft, .search, .web, .pluginPane, .pendingURI, .whatsNew, .pendingUpdates:
                 return nil
             }
         }
@@ -2394,7 +2361,7 @@ struct WorkspaceRootView: View {
         switch currentSelection {
         case .note(let path):
             return store.exists(path) ? path : nil
-        case .empty, .newDraft, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
+        case .empty, .newDraft, .search, .web, .pluginPane, .pendingURI, .whatsNew, .pendingUpdates:
             return nil
         }
     }
@@ -2441,7 +2408,7 @@ struct WorkspaceRootView: View {
         }
     }
 
-    private func showCommandPaletteToast(_ message: String) {
+    func showCommandPaletteToast(_ message: String) {
         commandPaletteToastTask?.cancel()
         UIAccessibility.post(notification: .announcement, argument: message)
         if reduceMotion {
@@ -2468,18 +2435,17 @@ struct WorkspaceRootView: View {
         _ request: TemplateLaunchRequest,
         disposition: OpenDisposition = .currentPane,
         sourcePaneID: UUID? = nil
-    ) {
+    ) -> Bool {
         let launch = PendingTemplateLaunch(request: request, disposition: disposition, sourcePaneID: sourcePaneID)
-        if request.variables.isEmpty {
-            finishTemplateLaunch(launch, variableValues: [:])
-        } else {
-            pendingTemplateLaunch = launch
-        }
+        if request.variables.isEmpty { return finishTemplateLaunch(launch, variableValues: [:]) }
+        pendingTemplateLaunch = launch
+        return true
     }
 
-    private func finishTemplateLaunch(_ launch: PendingTemplateLaunch, variableValues: [String: String]) {
-        guard let draft = store.prepareDraft(for: launch.request, variableValues: variableValues) else { return }
-        openNewDraft(draft, disposition: launch.disposition, sourcePaneID: launch.sourcePaneID)
+    @discardableResult
+    private func finishTemplateLaunch(_ launch: PendingTemplateLaunch, variableValues: [String: String]) -> Bool {
+        guard let draft = store.prepareDraft(for: launch.request, variableValues: variableValues) else { return false }
+        return openNewDraft(draft, disposition: launch.disposition, sourcePaneID: launch.sourcePaneID)
     }
 
     private func executePinnedCommand(
@@ -2488,41 +2454,75 @@ struct WorkspaceRootView: View {
         sourcePaneID: UUID? = nil,
         explicitDisposition: OpenDisposition? = nil
     ) {
+        let path = contextNotePath.map { store.pathCatalog.canonicalLogicalPath(forStorage: $0).authoredPath }
         let disposition = explicitDisposition ?? resolved.pin.disposition?.openDisposition
-        let contextScope = contextNotePath.map { store.pathCatalog.canonicalLogicalPath(forStorage: $0) }
-        _ = dispatchCommandTarget(resolved.target, input: nil, disposition: disposition, contextScope: contextScope, sourcePaneID: sourcePaneID)
+        Task { @MainActor in
+            var input = CommandInvocationInput.interactive(logicalPath: path, disposition: disposition)
+            input.sourcePaneID = sourcePaneID
+            _ = await routeWorkspaceCommand(resolved.target, input: input)
+        }
     }
 
-    private func executeNewNoteCommand(
-        boundArguments: [String: String],
-        input: String?,
-        contextScope: CanonicalLogicalPath?,
-        disposition: OpenDisposition?,
-        sourcePaneID: UUID?
+    func dispatchNewContactCommand(_ input: CommandInvocationInput) -> CommandDispatchResult {
+        presentCreationForm(input, present: presentNewContact)
+    }
+
+    func dispatchNewViewCommand(_ input: CommandInvocationInput) -> CommandDispatchResult {
+        presentCreationForm(input, present: presentNewView)
+    }
+
+    private func presentCreationForm(
+        _ input: CommandInvocationInput, present: (String) -> Void
     ) -> CommandDispatchResult {
-        let anchorScope: CanonicalLogicalPath = contextScope
-            ?? activeNotePathForCommands.map { store.pathCatalog.scope(forStorageDirectory: store.pathCatalog.companionDirectory(forStorage: $0)) }
-            ?? .root
-        let fallbackDir = contextScope.flatMap { store.pathCatalog.storageDirectory(for: $0) } ?? activeNewNoteDirectory
-        switch store.commandCatalog.resolveNewNote(boundArguments: boundArguments, input: input, anchorScope: anchorScope, fallbackDirectory: fallbackDir) {
+        let directory = input.pipelineExecution.map { $0.snapshot.creationDirectory }
+            ?? commandCreationDirectory(for: input.logicalPath, useActiveDirectory: input.allowsAmbientEditorContext)
+        guard let directory else {
+            return .unavailable(reason: "The original note location is unavailable.")
+        }
+        launcherSession.dismiss()
+        present(directory)
+        return .executed(nil)
+    }
+
+    func dispatchNewNoteCommand(_ input: CommandInvocationInput) -> CommandDispatchResult {
+        let contextScope = input.logicalPath.map { CanonicalLogicalPath($0) }
+        let fallbackDirectory: String
+        if let execution = input.pipelineExecution {
+            guard let directory = execution.snapshot.creationDirectory else {
+                return .unavailable(reason: "The original note location is unavailable.")
+            }
+            fallbackDirectory = directory
+        } else {
+            fallbackDirectory = contextScope.flatMap { store.pathCatalog.storageDirectory(for: $0) }
+                ?? (input.allowsAmbientEditorContext ? activeNewNoteDirectory : defaultScopedNewNoteDirectory)
+        }
+        let anchorScope = contextScope ?? store.pathCatalog.scope(forStorageDirectory: fallbackDirectory)
+        let resolution = store.commandCatalog.resolveNewNote(
+            boundArguments: input.arguments, anchorScope: anchorScope, fallbackDirectory: fallbackDirectory
+        )
+        let opened: Bool
+        switch resolution {
         case .unavailable(let reason):
-            showCommandPaletteToast(reason)
+            if input.mode == .interactive { showCommandPaletteToast(reason) }
             return .unavailable(reason: reason)
         case .template(let request):
+            if !request.variables.isEmpty, input.mode == .programmatic || input.pipelineExecution?.isComposite == true {
+                return .unavailable(reason: "This template requires values in the New Note dialog.")
+            }
             launcherSession.dismiss()
-            startTemplateLaunch(request, disposition: disposition ?? .currentPane, sourcePaneID: sourcePaneID)
-            return .executed
+            opened = startTemplateLaunch(request, disposition: input.disposition ?? .currentPane, sourcePaneID: input.sourcePaneID)
         case .blank(let targetDirectory, let effectiveTitle):
             launcherSession.dismiss()
+            let draft: NewNoteDraft
             if let effectiveTitle {
                 let markdown = setLeadingMarkdownH1(markdown: "", title: effectiveTitle, replaceExisting: true)
-                let draft = NewNoteDraft(directory: targetDirectory, explicitPath: nil, fallbackSlug: WorkspacePath.slugify(effectiveTitle), initialMarkdown: markdown, displayTitle: effectiveTitle)
-                openNewDraft(draft, disposition: disposition, sourcePaneID: sourcePaneID)
+                draft = NewNoteDraft(directory: targetDirectory, explicitPath: nil, fallbackSlug: WorkspacePath.slugify(effectiveTitle), initialMarkdown: markdown, displayTitle: effectiveTitle)
             } else {
-                createNewNote(inDirectory: targetDirectory, disposition: disposition, sourcePaneID: sourcePaneID)
+                draft = .blank(inDirectory: targetDirectory)
             }
-            return .executed
+            opened = openNewDraft(draft, disposition: input.disposition, sourcePaneID: input.sourcePaneID)
         }
+        return opened ? .executed() : .unavailable(reason: "Could not open the note draft in the requested pane.")
     }
 
     private func makeTemplateCommand(
@@ -2530,9 +2530,9 @@ struct WorkspaceRootView: View {
         scope: CanonicalLogicalPath?,
         destination: LauncherBoundTarget?
     ) -> LauncherCommand {
-        var args: [String: String] = [NewNoteCommandArgs.template: template.logicalPath.rawValue]
+        var args: [String: CommandValue] = [NewNoteCommandArgs.template: .string(template.logicalPath.rawValue)]
         if let scope, !scope.isRoot {
-            args[NewNoteCommandArgs.directory] = scope.rawValue
+            args[NewNoteCommandArgs.directory] = .string(scope.rawValue)
         }
         let target = CommandTarget.command(id: CommandID.newNote, boundArguments: args)
         return LauncherCommand(
@@ -2548,11 +2548,15 @@ struct WorkspaceRootView: View {
                 dispositionSupport: .allPaneTargets(default: .currentPane)
             )
         ) { typedTitle, disposition in
-            _ = dispatchCommandTarget(target, input: typedTitle, disposition: disposition)
+            Task { @MainActor in
+                var args: [String: CommandValue] = [:]
+                if let typedTitle, !typedTitle.isEmpty { args[NewNoteCommandArgs.title] = .string(typedTitle) }
+                _ = await routeWorkspaceCommand(target, input: .interactive(arguments: args, disposition: disposition))
+            }
         }
     }
 
-    private func makePinnedCommand(_ resolved: ResolvedPinnedCommand) -> LauncherCommand {
+    private func makePinnedCommand(_ resolved: ResolvedPinnedCommand, contextNotePath: String?) -> LauncherCommand {
         let title = store.commandCatalog.displayTitle(for: resolved.pin)
         let icon = store.commandCatalog.displayIcon(for: resolved.pin)
         return LauncherCommand(
@@ -2569,13 +2573,12 @@ struct WorkspaceRootView: View {
                     defaultOverride: resolved.pin.disposition?.openDisposition
                 )
             )
-        ) { typedTitle, disposition in
-            let effectiveDisposition = disposition ?? resolved.pin.disposition?.openDisposition
-            _ = dispatchCommandTarget(resolved.target, input: typedTitle, disposition: effectiveDisposition)
+        ) { _, disposition in
+            executePinnedCommand(resolved, contextNotePath: contextNotePath, explicitDisposition: disposition)
         }
     }
 
-    /// Single source of truth for all path-targeted commands & quick actions (used both
+    /// Single source of truth for all path-targeted commands and pins (used both
     /// for active-note context at root and for drilled-in path scopes via Tab).
     private func buildPathTargetCommands(
         scope canonicalScope: CanonicalLogicalPath,
@@ -2642,19 +2645,22 @@ struct WorkspaceRootView: View {
         // 1. Path Pinned Commands resolved for this scope
         let pinnedCommands = store.resolvedPinnedCommands(in: canonicalScope)
         for resolved in pinnedCommands {
-            commands.append(makePinnedCommand(resolved))
+            commands.append(makePinnedCommand(resolved, contextNotePath: activeNotePath))
         }
 
         // 2. Scoped creation actions (when drilled into a path scope)
         if includeScopedCreation {
             let scopedNewNote = CommandTarget.command(
                 id: CommandID.newNote,
-                boundArguments: [NewNoteCommandArgs.directory: canonicalScope.rawValue]
+                boundArguments: [NewNoteCommandArgs.directory: .string(canonicalScope.rawValue)]
             )
             add(CommandID.newNote, target: scopedNewNote, title: "New Note", category: .create, systemImage: "square.and.pencil",
                 keywords: ["new", "create", "note", "page"], footerVerb: "create",
                 dispositionSupport: .allPaneTargets(default: .currentPane)) { typedTitle, disposition in
-                _ = dispatchCommandTarget(scopedNewNote, input: typedTitle, disposition: disposition)
+                Task { @MainActor in
+                    let arguments = typedTitle.map { [NewNoteCommandArgs.title: CommandValue.string($0)] } ?? [:]
+                    _ = await routeWorkspaceCommand(scopedNewNote, input: .interactive(arguments: arguments, disposition: disposition))
+                }
             }
             add("create-view", title: "New View", category: .create, systemImage: "rectangle.grid.1x2",
                 keywords: ["new", "create", "view", "kanban", "table", "list", "calendar"],
@@ -2683,20 +2689,24 @@ struct WorkspaceRootView: View {
                     keywords: ["plugin", "mount", pluginCmd.title],
                     acceptsTypedTitle: true, footerVerb: "mount",
                     dispositionSupport: pluginCmd.dispositionSupport?.dispositionSupport ?? .none) { typedTitle, disposition in
-                    var args: [String: String] = [:]
+                    var args: [String: CommandValue] = [:]
                     if let pathParam = pluginCmd.parameters.first(where: { $0.kind == .path }),
                        let raw = typedTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
                         let scope = canonicalScope.isRoot ? nil : canonicalScope
                         if let resolved = CanonicalLogicalPath.resolvedPromptPath(scopePath: scope, input: raw)?.rawValue {
-                            args[pathParam.id] = resolved
+                            args[pathParam.id] = .string(resolved)
                         }
                     }
-                    runPluginLauncherCommand(
-                        hostCmd,
-                        boundArguments: args,
-                        disposition: disposition,
-                        contextLogicalPath: store.pathCatalog.displayLogicalPath(for: canonicalScope)
+                    let logicalPath = store.pathCatalog.displayLogicalPath(for: canonicalScope)
+                    let target = CommandTarget.command(id: hostCmd.canonicalCommandID)
+                    let invocation = CommandInvocationInput.interactive(
+                        logicalPath: logicalPath,
+                        arguments: args,
+                        disposition: disposition
                     )
+                    Task { @MainActor in
+                        _ = await routeWorkspaceCommand(target, input: invocation)
+                    }
                 }
             }
         }
@@ -2818,7 +2828,7 @@ struct WorkspaceRootView: View {
         } else {
             let rootPinnedCommands = store.resolvedPinnedCommands(forNotePath: nil)
             for resolved in rootPinnedCommands {
-                commands.append(makePinnedCommand(resolved))
+                commands.append(makePinnedCommand(resolved, contextNotePath: nil))
             }
         }
 
@@ -2857,6 +2867,9 @@ struct WorkspaceRootView: View {
             footerVerb: String = "run",
             dispositionSupport: DispositionSupport = .none
         ) {
+            guard CommandRegistry.builtInsByID[id]?.availability?.unavailableReason(
+                hasWindow: true, capabilities: commandMenuCapabilities
+            ) == nil else { return }
             add(
                 id,
                 title: title,
@@ -2868,28 +2881,24 @@ struct WorkspaceRootView: View {
                 footerVerb: footerVerb,
                 dispositionSupport: dispositionSupport
             ) { disposition in
-                _ = dispatchCommandTarget(.command(id: id), input: nil, disposition: disposition)
+                Task { @MainActor in
+                    _ = await routeWorkspaceCommand(.command(id: id), input: .interactive(disposition: disposition))
+                }
             }
         }
 
-        addDispatched(CommandID.newNote, title: "New Note",
-            subtitle: activeCreateTarget == nil ? "Create in workspace root" : nil,
-            category: .note, systemImage: "square.and.pencil",
-            keywords: ["create", "draft", "document", "add"],
-            boundTarget: activeCreateTarget, footerVerb: "create",
-            dispositionSupport: .allPaneTargets(default: .currentPane))
-
-        addDispatched(CommandID.newContact, title: "New Contact",
-            subtitle: activeCreateTarget == nil ? "Create in workspace root" : nil,
-            category: .note, systemImage: "person.badge.plus",
-            keywords: ["create", "person", "contact", "add"],
-            boundTarget: activeCreateTarget, footerVerb: "create")
-
-        addDispatched(CommandID.newView, title: "New View",
-            subtitle: activeCreateTarget == nil ? "Create in workspace root" : nil,
-            category: .views, systemImage: "doc.text.magnifyingglass",
-            keywords: ["create", "view", "kanban", "calendar", "todos", "contacts", "add"],
-            boundTarget: activeCreateTarget, footerVerb: "create")
+        for definition in BuiltInExecutableCommands.definitions {
+            let command = definition.descriptor
+            let destination = definition.showsCreationLocation ? activeCreateTarget : nil
+            let subtitle = definition.showsCreationLocation && destination == nil
+                ? "Create in workspace root" : command.subtitle
+            addDispatched(
+                command.id, title: command.title, subtitle: subtitle, category: definition.launcherCategory,
+                systemImage: command.systemImage, keywords: definition.launcherKeywords,
+                boundTarget: destination, footerVerb: definition.launcherFooterVerb,
+                dispositionSupport: command.dispositionSupport ?? .none
+            )
+        }
 
         addDispatched(CommandID.newTemplate, title: "New Template",
             subtitle: activeCreateTarget == nil ? "Create in workspace root" : nil,
@@ -2953,15 +2962,11 @@ struct WorkspaceRootView: View {
             }
         }
 
-        if canGoBack {
-            addDispatched(CommandID.back, title: "Go Back", category: .navigation, systemImage: "chevron.left",
-                keywords: ["back", "previous", "history"])
-        }
+        addDispatched(CommandID.back, title: "Go Back", category: .navigation, systemImage: "chevron.left",
+            keywords: ["back", "previous", "history"])
 
-        if canGoForward {
-            addDispatched(CommandID.forward, title: "Go Forward", category: .navigation, systemImage: "chevron.right",
-                keywords: ["forward", "next", "history"])
-        }
+        addDispatched(CommandID.forward, title: "Go Forward", category: .navigation, systemImage: "chevron.right",
+            keywords: ["forward", "next", "history"])
 
         addDispatched(CommandID.toggleHiddenPaths,
             title: store.showHiddenPaths ? "Hide Hidden Paths" : "Show Hidden Paths",
@@ -3013,53 +3018,35 @@ struct WorkspaceRootView: View {
             }
         }
 
-        if openBrowserTabAction != nil {
-            addDispatched(CommandID.newBrowserTab, title: "Open Browser", subtitle: "Open the in-app browser",
-                category: .navigation, systemImage: "globe",
-                keywords: ["browser", "web", "url", "tab", "open", "new", "safari", "http"],
-                footerVerb: "open",
-                dispositionSupport: .allPaneTargets(default: .newTab))
-        }
+        addDispatched(CommandID.newBrowserTab, title: "Open Browser", subtitle: "Open the in-app browser",
+            category: .navigation, systemImage: "globe",
+            keywords: ["browser", "web", "url", "tab", "open", "new", "safari", "http"],
+            footerVerb: "open",
+            dispositionSupport: .allPaneTargets(default: .newTab))
 
         #if targetEnvironment(macCatalyst)
-        if macToggleSidebarAction != nil {
-            addDispatched(CommandID.toggleSidebar, title: "Toggle Sidebar", category: .window, systemImage: "sidebar.left",
-                keywords: ["sidebar", "hide", "show", "navigation"])
-        }
-        if macTogglePropertiesAction != nil {
-            addDispatched(CommandID.toggleProperties, title: "Toggle Properties", category: .window, systemImage: "sidebar.right",
-                keywords: ["properties", "inspector", "metadata", "frontmatter", "sidebar", "hide", "show"])
-        }
-        if macNewTabAction != nil {
-            addDispatched(CommandID.newTab, title: "New Tab", category: .window, systemImage: "plus.square.on.square",
-                keywords: ["tab", "open", "new"])
-        }
-        if macReopenClosedTabAction != nil {
-            addDispatched(CommandID.reopenClosedTab, title: "Reopen Closed Tab", category: .window, systemImage: "arrow.uturn.backward.square",
-                keywords: ["reopen", "undo", "closed", "tab", "restore", "pane"])
-        }
-        if macSplitVerticallyAction != nil {
-            addDispatched(CommandID.splitVertically, title: "Split Right", subtitle: "Split vertically",
-                category: .window, systemImage: "rectangle.split.2x1",
-                keywords: ["split", "right", "vertical", "pane"])
-        }
-        if macSplitHorizontallyAction != nil {
-            addDispatched(CommandID.splitHorizontally, title: "Split Down", subtitle: "Split horizontally",
-                category: .window, systemImage: "rectangle.split.1x2",
-                keywords: ["split", "down", "horizontal", "pane"])
-        }
+        addDispatched(CommandID.toggleSidebar, title: "Toggle Sidebar", category: .window, systemImage: "sidebar.left",
+            keywords: ["sidebar", "hide", "show", "navigation"])
+        addDispatched(CommandID.toggleProperties, title: "Toggle Properties", category: .window, systemImage: "sidebar.right",
+            keywords: ["properties", "inspector", "metadata", "frontmatter", "sidebar", "hide", "show"])
+        addDispatched(CommandID.newTab, title: "New Tab", category: .window, systemImage: "plus.square.on.square",
+            keywords: ["tab", "open", "new"])
+        addDispatched(CommandID.reopenClosedTab, title: "Reopen Closed Tab", category: .window, systemImage: "arrow.uturn.backward.square",
+            keywords: ["reopen", "undo", "closed", "tab", "restore", "pane"])
+        addDispatched(CommandID.splitVertically, title: "Split Right", subtitle: "Split vertically",
+            category: .window, systemImage: "rectangle.split.2x1",
+            keywords: ["split", "right", "vertical", "pane"])
+        addDispatched(CommandID.splitHorizontally, title: "Split Down", subtitle: "Split horizontally",
+            category: .window, systemImage: "rectangle.split.1x2",
+            keywords: ["split", "down", "horizontal", "pane"])
         if macClosePaneOrTabAction != nil {
             addDispatched(CommandID.close, title: "Close Pane or Tab", category: .window, systemImage: "xmark.square",
                 keywords: ["close", "pane", "tab"])
         }
-        if macNextTabAction != nil {
-            addDispatched(CommandID.nextTab, title: "Next Tab", category: .window, systemImage: "arrow.right.square",
-                keywords: ["tab", "next", "switch"])
-        }
-        if macPreviousTabAction != nil {
-            addDispatched(CommandID.previousTab, title: "Previous Tab", category: .window, systemImage: "arrow.left.square",
-                keywords: ["tab", "previous", "switch"])
-        }
+        addDispatched(CommandID.nextTab, title: "Next Tab", category: .window, systemImage: "arrow.right.square",
+            keywords: ["tab", "next", "switch"])
+        addDispatched(CommandID.previousTab, title: "Previous Tab", category: .window, systemImage: "arrow.left.square",
+            keywords: ["tab", "previous", "switch"])
 
         addDispatched(CommandID.openInNewWindow, title: "Open in New Window",
             subtitle: "Open current view in a detached window", category: .window,
@@ -3192,11 +3179,14 @@ struct WorkspaceRootView: View {
                 footerVerb: cmd.parameters.isEmpty ? (cmd.dispositionSupport != nil ? "open" : "run") : "compose",
                 dispositionSupport: cmd.dispositionSupport?.dispositionSupport ?? .none,
                 perform: { disposition in
-                    _ = dispatchCommandTarget(.command(id: hostCmd.canonicalCommandID), input: nil, disposition: disposition)
+                    Task { @MainActor in
+                        _ = await routeWorkspaceCommand(.command(id: hostCmd.canonicalCommandID), input: .interactive(disposition: disposition))
+                    }
                 }
             )
         }
 
+        commands += CompositeCommandRegistry.shared.all.map(makePipelineCommand)
         return commands
     }
 
@@ -3212,135 +3202,84 @@ struct WorkspaceRootView: View {
                 footerVerb: "open"
             )
         ) { _, _ in
-            _ = dispatchCommandTarget(.launcherPreset(id: preset.id), input: nil)
+            Task { @MainActor in
+                _ = await routeWorkspaceCommand(.launcherPreset(id: preset.id), input: .interactive())
+            }
         }
     }
 
-    private func runPluginLauncherCommand(
-        _ hostCmd: SpitiPluginHost.HostPluginLauncherCommand,
-        boundArguments: [String: String] = [:],
-        disposition: OpenDisposition? = nil,
-        contextLogicalPath: String? = nil
-    ) {
-        let invokingSceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
-        let hostSelectedPath = store.pluginHost.selectedLogicalPath
-        let snapPath: String?
-        let snapSel: PluginEditorSelection?
-        if let contextLogicalPath {
-            snapPath = contextLogicalPath
-            let matchesSelected = hostSelectedPath.map { CanonicalLogicalPath($0) } == CanonicalLogicalPath(contextLogicalPath)
-            snapSel = matchesSelected ? store.pluginHost.editor.currentSelection : nil
-        } else {
-            snapPath = hostSelectedPath
-            snapSel = store.pluginHost.editor.currentSelection
-        }
-        let wasOpen = launcherSession.isOpen
-        let openToken = launcherSession.presentation.selectionToken
-        Task { @MainActor in
-            let dynamic = await store.pluginHost.dynamicParameters(
-                for: hostCmd.canonicalCommandID,
-                boundArguments: boundArguments
+    private func makePipelineCommand(_ pipeline: CommandPipeline) -> LauncherCommand {
+        let target = CommandTarget.pipeline(id: pipeline.id)
+        return LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                target: target,
+                title: pipeline.title,
+                subtitle: "Composite command (\(pipeline.steps.count) steps)",
+                category: .navigation,
+                systemImage: "arrow.triangle.branch",
+                keywords: ["pipeline", "composite", pipeline.title],
+                footerVerb: "run"
             )
-            // If launched from an open launcher and the user dismissed or replaced it while
-            // dynamicParameters was in flight, abort instead of resurrecting or running stale work.
-            if wasOpen && (!launcherSession.isOpen || launcherSession.presentation.selectionToken != openToken) {
-                return
-            }
-            let allParams = hostCmd.command.parameters + dynamic
-            if let firstUnboundIndex = allParams.firstIndex(where: {
-                (boundArguments[$0.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }) {
-                let activeParam = allParams[firstUnboundIndex]
-                let initialQuery = activeParam.kind == .path ? activeParam.placeholder : ""
-                launcherSession.open(LauncherPresentationState(
-                    spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: initialQuery),
-                    querySelection: initialQuery.isEmpty ? .end : .selectAll,
-                    selectionToken: UUID(),
-                    composition: LauncherCommandComposition(
-                        canonicalCommandID: hostCmd.canonicalCommandID,
-                        title: hostCmd.command.title,
-                        parameterSummary: hostCmd.command.parameterSummary,
-                        baseParameters: hostCmd.command.parameters,
-                        dynamicParameters: dynamic,
-                        boundArguments: boundArguments,
-                        activeParameterIndex: firstUnboundIndex,
-                        contextLogicalPath: snapPath,
-                        contextSelection: snapSel
-                    )
-                ))
-                return
-            }
-
-            let invoke = {
-                let invocation = PluginCommandInvocation(
-                    logicalPath: snapPath,
-                    selection: snapSel,
-                    boundArguments: boundArguments
+        ) { _, disposition in
+            Task { @MainActor in
+                _ = await routeWorkspaceCommand(
+                    target,
+                    input: .interactive(disposition: disposition)
                 )
-                store.pluginHost.withActiveScene(invokingSceneID) {
-                    hostCmd.command.perform(invocation, disposition?.pluginOpenDisposition)
-                }
-            }
-            if !usesSidebarNavigation && launcherSession.isOpen {
-                pendingLauncherAction = invoke
-                launcherSession.dismiss()
-            } else {
-                launcherSession.dismiss()
-                invoke()
             }
         }
+    }
+
+    private func routeWorkspaceCommand(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
+        await WorkspaceCommandRouter.shared.dispatch(
+            target,
+            input: input,
+            sceneID: commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
+        )
     }
 
     private func executeComposedPluginCommand(
-        _ composition: LauncherCommandComposition,
+        _ composition: LauncherPipelineComposition,
         disposition: OpenDisposition?
     ) {
-        if let hostCmd = store.pluginHost.launcherCommands().first(where: {
-            $0.canonicalCommandID == composition.canonicalCommandID
-        }) {
-            let invokingSceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
-            let invocation = PluginCommandInvocation(
-                logicalPath: composition.contextLogicalPath,
-                selection: composition.contextSelection,
-                boundArguments: composition.boundArguments
-            )
-            store.pluginHost.withActiveScene(invokingSceneID) {
-                hostCmd.command.perform(invocation, disposition?.pluginOpenDisposition)
-            }
-            return
+        let steps = composition.toPipelineSteps()
+        let isComposite = composition.savedPipelineID != nil || steps.count > 1
+        var snapshot = composition.snapshot
+        snapshot.disposition = disposition ?? snapshot.disposition
+        Task { @MainActor in
+            _ = await executePipelineSteps(steps, snapshot: snapshot, isComposite: isComposite)
         }
-        let target = CommandTarget.command(
-            id: composition.canonicalCommandID,
-            boundArguments: composition.boundArguments
-        )
-        let contextScope = composition.contextLogicalPath.map { CanonicalLogicalPath($0) }
-        _ = dispatchCommandTarget(target, input: nil, disposition: disposition, contextScope: contextScope)
     }
 
     private func resolveLauncherCommand(for target: CommandTarget) -> LauncherCommand? {
         switch target {
         case .parameterizedCommand(let id, let boundArguments):
-            guard let spec = store.commandCatalog.command(id: id) else {
-                return nil
-            }
-            let title = store.commandCatalog.formattedTitle(
-                canonicalCommandID: id,
-                boundArguments: boundArguments,
-                includePluginPrefix: true
-            )
+            guard let descriptor = store.commandCatalog.command(id: id) else { return nil }
+            let title = store.commandCatalog.formattedTitle(canonicalCommandID: id, boundArguments: boundArguments)
+            let definition = BuiltInExecutableCommands.definition(for: id)
             return LauncherCommand(
                 descriptor: LauncherCommandDescriptor(
                     target: target,
                     title: title,
-                    subtitle: spec.pluginDisplayName != nil ? "Runs on active note" : nil,
-                    category: spec.pluginDisplayName != nil ? .navigation : .create,
-                    systemImage: spec.systemImage,
-                    keywords: [title] + Array(boundArguments.values),
-                    footerVerb: spec.pluginDisplayName != nil ? "run" : "create",
-                    dispositionSupport: spec.dispositionSupport
+                    subtitle: descriptor.subtitle,
+                    category: definition?.launcherCategory ?? .navigation,
+                    systemImage: descriptor.systemImage,
+                    keywords: [title] + boundArguments.values.map(\.displayText),
+                    acceptsTypedTitle: definition?.launcherTextParameterID != nil,
+                    footerVerb: definition?.launcherFooterVerb ?? "run",
+                    dispositionSupport: descriptor.dispositionSupport ?? .none
                 )
             ) { typedTitle, disposition in
-                _ = dispatchCommandTarget(target, input: typedTitle, disposition: disposition)
+                Task { @MainActor in
+                    var arguments: [String: CommandValue] = [:]
+                    if let typedTitle, let key = definition?.launcherTextParameterID {
+                        arguments[key] = .string(typedTitle)
+                    }
+                    _ = await routeWorkspaceCommand(
+                        target,
+                        input: .interactive(arguments: arguments, disposition: disposition)
+                    )
+                }
             }
         case .scopedCommand(_, let scopePath):
             return buildPathTargetCommands(
@@ -3351,6 +3290,8 @@ struct WorkspaceRootView: View {
         case .launcherPreset(let id):
             guard let preset = KeymapStore.shared.preset(id: id) else { return nil }
             return makeLauncherPresetCommand(preset)
+        case .pipeline(let id):
+            return CompositeCommandRegistry.shared.pipeline(id: id).map(makePipelineCommand)
         case .command:
             return buildGlobalLauncherCommands().first(where: { $0.target == target })
         case .path:
@@ -3359,156 +3300,142 @@ struct WorkspaceRootView: View {
     }
 
     @discardableResult
-    private func dispatchCommandTarget(
+    func dispatchCommandTargetSync(
         _ target: CommandTarget,
-        input: String?,
+        invocation: CommandInvocationInput,
         disposition: OpenDisposition? = nil,
-        contextScope: CanonicalLogicalPath? = nil,
-        sourcePaneID: UUID? = nil
+        sourcePaneID: UUID? = nil,
+        capturedContext: CommandPipelineRunner.SnapshotContext? = nil
     ) -> CommandDispatchResult {
-        let disposition = disposition ?? KeymapStore.shared.overrides[target]?.disposition?.openDisposition
         switch target {
         case .command(let id):
+            if let capturedContext, let requirement = CommandRegistry.definition(for: target)?.contextRequirement,
+               requirement != .none {
+                guard let originalPath = capturedContext.logicalPath,
+                      currentSelectedLogicalPath().map({ CanonicalLogicalPath($0) }) == CanonicalLogicalPath(originalPath) else {
+                    return .unavailable(reason: "The note active when this command started is no longer selected.")
+                }
+                if requirement == .editorSelection,
+                   capturedContext.selection == nil || store.pluginHost.liveEditorSelection != capturedContext.selection {
+                    return .unavailable(reason: "The command has no matching editor selection.")
+                }
+            }
+            if let reason = CommandRegistry.builtInsByID[id]?.availability?.unavailableReason(
+                hasWindow: true, capabilities: commandMenuCapabilities
+            ) { return .unavailable(reason: reason) }
             if id == CommandID.launcher {
                 if isLauncherOpen {
                     launcherSession.dismiss()
                 } else {
                     launcherSession.open()
                 }
-                return .executed
+                return .executed(nil)
             }
             // Dismiss any open Launcher before executing non-launcher commands.
             if isLauncherOpen {
                 launcherSession.dismiss()
             }
             switch id {
-            case CommandID.newNote:
-                return executeNewNoteCommand(
-                    boundArguments: [:],
-                    input: input,
-                    contextScope: contextScope,
-                    disposition: disposition,
-                    sourcePaneID: sourcePaneID
-                )
-            case CommandID.newContact:
-                presentNewContact(inDirectory: activeNewNoteDirectory)
-                return .executed
-            case CommandID.newView:
-                presentNewView(inDirectory: activeNewNoteDirectory)
-                return .executed
             case CommandID.newTemplate:
-                createNewTemplate()
-                return .executed
+                let directory = capturedContext == nil ? activeNewNoteDirectory : capturedContext?.creationDirectory
+                guard let directory else { return .unavailable(reason: "The original note location is unavailable.") }
+                return createNewTemplate(directory: directory)
             case CommandID.saveNote:
                 saveActiveNote()
-                return .executed
+                return .executed(nil)
             case CommandID.insertInlineView, CommandID.insertKanbanColumn:
                 let kind: DocumentBlockKind = id == CommandID.insertInlineView ? .inlineView : .kanbanColumn
                 let request = DocumentBlockRequest(kind)
                 documentBlockRequests.send(request)
-                return request.accepted ? .executed : .unavailable(reason: "Open an editable note to insert a View")
+                return request.accepted ? .executed(nil) : .unavailable(reason: "Open an editable note to insert a View")
             case CommandID.searchWorkspace:
                 openSearch(tag: nil, focusField: true)
-                return .executed
+                return .executed(nil)
             case CommandID.goHome:
                 if let startPath = store.resolvedStartPageStoragePath {
-                    openEntry(startPath, disposition: disposition)
+                    openEntry(startPath, disposition: disposition, sourcePaneID: sourcePaneID)
                 }
-                return .executed
+                return .executed(nil)
+            #if !targetEnvironment(macCatalyst)
             case CommandID.settings:
                 openSettings()
-                return .executed
+                return .executed(nil)
+            #endif
             case CommandID.resetAllHotkeys:
                 confirmingResetAllHotkeys = true
-                return .executed
+                return .executed(nil)
+            #if !targetEnvironment(macCatalyst)
             case CommandID.addDevice:
                 guard let openAddDevice else { return .unavailable(reason: "Device pairing unavailable") }
                 openAddDevice()
-                return .executed
+                return .executed(nil)
+            #endif
             case CommandID.back:
-                guard canGoBack else { return .unavailable(reason: "Cannot go back") }
                 goBackInSidebar()
-                return .executed
+                return .executed(nil)
             case CommandID.forward:
-                guard canGoForward else { return .unavailable(reason: "Cannot go forward") }
                 goForwardInSidebar()
-                return .executed
+                return .executed(nil)
             case CommandID.toggleHiddenPaths:
                 store.toggleShowHiddenPaths()
-                return .executed
+                return .executed(nil)
             case CommandID.focusLocationBar:
                 guard let action = focusLocationBarAction else { return .unavailable(reason: "Location bar unavailable") }
                 action()
-                return .executed
+                return .executed(nil)
             case CommandID.toggleSidebar:
                 guard let action = macToggleSidebarAction else { return .unavailable(reason: "Sidebar unavailable") }
                 action()
-                return .executed
+                return .executed(nil)
             case CommandID.toggleProperties:
                 guard let action = macTogglePropertiesAction else { return .unavailable(reason: "Properties unavailable") }
                 action()
-                return .executed
+                return .executed(nil)
             case CommandID.newTab:
                 guard let action = macNewTabAction else { return .unavailable(reason: "Tabs unavailable") }
                 action()
-                return .executed
+                return .executed(nil)
             case CommandID.reopenClosedTab:
                 guard let action = macReopenClosedTabAction else { return .unavailable(reason: "No recently closed tab") }
                 action()
-                return .executed
+                return .executed(nil)
             case CommandID.newBrowserTab:
                 guard openBrowserTabAction != nil else { return .unavailable(reason: "Browser tabs unavailable") }
                 openInAppBrowser(url: WorkspacePath.blankBrowserURL, disposition: disposition)
-                return .executed
+                return .executed(nil)
             case CommandID.previousTab:
                 guard let action = macPreviousTabAction else { return .unavailable(reason: "Tabs unavailable") }
                 action()
-                return .executed
+                return .executed(nil)
             case CommandID.nextTab:
                 guard let action = macNextTabAction else { return .unavailable(reason: "Tabs unavailable") }
                 action()
-                return .executed
+                return .executed(nil)
             case CommandID.splitVertically:
                 guard let action = macSplitVerticallyAction else { return .unavailable(reason: "Split unavailable") }
                 action()
-                return .executed
+                return .executed(nil)
             case CommandID.splitHorizontally:
                 guard let action = macSplitHorizontallyAction else { return .unavailable(reason: "Split unavailable") }
                 action()
-                return .executed
+                return .executed(nil)
             case CommandID.openInNewWindow:
                 #if targetEnvironment(macCatalyst)
                 let pane = layoutController.activePane
                 openTargetInDetachedWindow(pane.selection, webTitle: pane.webTitle)
-                return .executed
+                return .executed(nil)
                 #else
                 return .unavailable(reason: "Detached windows unavailable")
-                #endif
-            case CommandID.openFolder:
-                #if targetEnvironment(macCatalyst)
-                guard WorkspaceCommandRouter.shared.openFolderPickerIfAvailable() else {
-                    return .unavailable(reason: "Folder picker unavailable")
-                }
-                return .executed
-                #else
-                return .unavailable(reason: "Open Folder is available on Mac")
-                #endif
-            case CommandID.newWindow:
-                #if targetEnvironment(macCatalyst)
-                openWindow(id: "workspace")
-                return .executed
-                #else
-                return .unavailable(reason: "New window unavailable")
                 #endif
             case CommandID.close:
                 if let action = macClosePaneOrTabAction {
                     action()
-                    return .executed
+                    return .executed(nil)
                 }
                 #if targetEnvironment(macCatalyst)
-                if !showsSidebar {
-                    SpitiCommands.closeActiveMacWindow()
-                    return .executed
+                if !showsSidebar,
+                   ActiveSceneTracker.shared.closeWindow(sceneID: commandBridge.registeredSceneID ?? windowSceneID) {
+                    return .executed(nil)
                 }
                 return .unavailable(reason: "Nothing open to close")
                 #else
@@ -3517,119 +3444,83 @@ struct WorkspaceRootView: View {
             case CommandID.focusPaneLeft:
                 guard let action = macFocusPaneAction else { return .unavailable(reason: "Split panes unavailable") }
                 action(.left)
-                return .executed
+                return .executed(nil)
             case CommandID.focusPaneRight:
                 guard let action = macFocusPaneAction else { return .unavailable(reason: "Split panes unavailable") }
                 action(.right)
-                return .executed
+                return .executed(nil)
             case CommandID.focusPaneUp:
                 guard let action = macFocusPaneAction else { return .unavailable(reason: "Split panes unavailable") }
                 action(.up)
-                return .executed
+                return .executed(nil)
             case CommandID.focusPaneDown:
                 guard let action = macFocusPaneAction else { return .unavailable(reason: "Split panes unavailable") }
                 action(.down)
-                return .executed
-            case CommandID.editorToggleToolbar:
-                #if targetEnvironment(macCatalyst)
-                EditorPreferencesStore.shared.toggleToolbar()
-                return .executed
-                #else
-                return .unavailable(reason: "Editor toolbar toggle is only available on Mac")
-                #endif
+                return .executed(nil)
             case CommandID.layoutNew:
                 launcherSession.dismiss()
                 presentNewLayoutSheet(initialRootPath: nil)
-                return .executed
+                return .executed(nil)
             case CommandID.layoutEditCurrent:
                 launcherSession.dismiss()
                 layoutEditorPresentation = LayoutEditorPresentation(
                     existingLayout: store.layout(id: layoutController.activeLayoutID),
                     initialRootPath: nil
                 )
-                return .executed
+                return .executed(nil)
             case CommandID.layoutDeleteCurrent:
                 guard !layoutController.activeLayoutID.isDefault else {
                     return .unavailable(reason: "Default layout cannot be deleted")
                 }
                 launcherSession.dismiss()
                 pendingDeleteLayoutID = layoutController.activeLayoutID
-                return .executed
+                return .executed(nil)
             default:
                 if let targetLayoutID = CommandID.layoutID(forSwitchCommand: id) {
                     launcherSession.dismiss()
                     selectLayout(targetLayoutID)
-                    return .executed
+                    return .executed(nil)
                 }
                 if let editorAction = CommandID.editorAction(for: id) {
                     if activeEditorTarget.perform(editorAction) {
-                        return .executed
+                        return .executed(nil)
                     }
                     return .unavailable(reason: "Open an editable note to run editor commands")
                 }
                 if let tabIdx = CommandID.tabIndex(for: id) {
                     guard let action = macSelectTabAtIndexAction else { return .unavailable(reason: "Tabs unavailable") }
                     action(tabIdx)
-                    return .executed
+                    return .executed(nil)
                 }
-                if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }) {
-                    var args: [String: String] = [:]
-                    if let input, !input.isEmpty,
-                       let pathParam = hostCmd.command.parameters.first(where: { $0.kind == .path }) {
-                        args[pathParam.id] = input
-                    }
-                    runPluginLauncherCommand(hostCmd, boundArguments: args, disposition: disposition)
-                    return .executed
-                }
-                if let cmd = buildGlobalLauncherCommands().first(where: { $0.target == target }) {
-                    cmd.perform(input, disposition)
-                    return .executed
+                if capturedContext == nil,
+                   let cmd = buildGlobalLauncherCommands().first(where: { $0.target == target }) {
+                    cmd.perform(nil, disposition)
+                    return .executed(nil)
                 }
                 let label = KeymapStore.shared.title(for: target)
                 showCommandPaletteToast("Command unavailable: \(label)")
                 return .unavailable(reason: label)
             }
 
-        case .parameterizedCommand(let id, let boundArguments):
-            if id == CommandID.newNote {
-                return executeNewNoteCommand(
-                    boundArguments: boundArguments,
-                    input: input,
-                    contextScope: contextScope,
-                    disposition: disposition,
-                    sourcePaneID: sourcePaneID
-                )
-            }
-            if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }) {
-                let contextPath = contextScope.map { store.pathCatalog.displayLogicalPath(for: $0) }
-                runPluginLauncherCommand(
-                    hostCmd,
-                    boundArguments: boundArguments,
-                    disposition: disposition,
-                    contextLogicalPath: contextPath
-                )
-                return .executed
-            }
-            let label = KeymapStore.shared.title(for: target)
-            showCommandPaletteToast("Command unavailable: \(label)")
-            return .unavailable(reason: label)
+        case .parameterizedCommand, .pipeline:
+            return .unavailable(reason: "This command requires asynchronous dispatch")
 
         case .path(let canonicalPath):
             switch store.resolveTarget(forLogicalPath: canonicalPath.rawValue) {
             case .note(let storagePath, let isArchived) where !isArchived:
                 launcherSession.dismiss()
-                openEntry(storagePath, disposition: disposition)
-                return .executed
+                openEntry(storagePath, disposition: disposition, sourcePaneID: sourcePaneID)
+                return .executed(nil)
             case .root:
                 launcherSession.dismiss()
                 if let startPath = store.resolvedStartPageStoragePath {
-                    openEntry(startPath, disposition: disposition)
+                    openEntry(startPath, disposition: disposition, sourcePaneID: sourcePaneID)
                 }
-                return .executed
+                return .executed(nil)
             case .virtualPlugin(let logicalPath):
                 launcherSession.dismiss()
                 openEntry(logicalPath, disposition: disposition)
-                return .executed
+                return .executed(nil)
             case .folder:
                 launcherSession.open(LauncherPresentationState(
                     spec: LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: canonicalPath), query: ""),
@@ -3637,7 +3528,7 @@ struct WorkspaceRootView: View {
                     selectionToken: UUID(),
                     composition: nil
                 ))
-                return .executed
+                return .executed(nil)
             case .note, .missing, .storageCollision, .invalidPath:
                 showCommandPaletteToast("Target not found: \(canonicalPath.rawValue)")
                 return .staleTarget(label: canonicalPath.rawValue)
@@ -3646,8 +3537,8 @@ struct WorkspaceRootView: View {
         case .scopedCommand:
             if let cmd = resolveLauncherCommand(for: target) {
                 launcherSession.dismiss()
-                cmd.perform(input, disposition)
-                return .executed
+                cmd.perform(invocation.stringArgument(NewNoteCommandArgs.title), disposition)
+                return .executed(nil)
             }
             let label = KeymapStore.shared.title(for: target)
             showCommandPaletteToast("Target not found: \(label)")
@@ -3665,22 +3556,18 @@ struct WorkspaceRootView: View {
                 selectionToken: UUID(),
                 composition: nil
             ))
-            return .executed
+            return .executed(nil)
         }
     }
 
     private func resolveCatalogInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
         switch target {
-        case .parameterizedCommand(let id, let boundArguments):
-            if let spec = store.commandCatalog.command(id: id) {
+        case .parameterizedCommand:
+            if let command = resolveLauncherCommand(for: target) {
                 return ResolvedCommandTargetInfo(
-                    title: store.commandCatalog.formattedTitle(
-                        canonicalCommandID: id,
-                        boundArguments: boundArguments,
-                        includePluginPrefix: true
-                    ),
-                    subtitle: spec.pluginDisplayName != nil ? "Runs on active note" : nil,
-                    systemImage: spec.systemImage,
+                    title: command.descriptor.title,
+                    subtitle: command.descriptor.subtitle,
+                    systemImage: command.descriptor.systemImage,
                     isStale: false
                 )
             }
@@ -3777,19 +3664,14 @@ struct WorkspaceRootView: View {
 
         case .launcherPreset(let id):
             if let preset = KeymapStore.shared.preset(id: id) {
-                return ResolvedCommandTargetInfo(
-                    title: preset.title,
-                    subtitle: preset.spec.summarySubtitle,
-                    systemImage: preset.spec.tab.systemImage,
-                    isStale: false
-                )
+                return ResolvedCommandTargetInfo(title: preset.title, subtitle: preset.spec.summarySubtitle, systemImage: preset.spec.tab.systemImage, isStale: false)
             }
-            return ResolvedCommandTargetInfo(
-                title: KeymapStore.shared.title(for: target),
-                subtitle: "Deleted preset",
-                systemImage: "bookmark.circle",
-                isStale: true
-            )
+            return ResolvedCommandTargetInfo(title: KeymapStore.shared.title(for: target), subtitle: "Deleted preset", systemImage: "bookmark.circle", isStale: true)
+        case .pipeline(let id):
+            if let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) {
+                return ResolvedCommandTargetInfo(title: pipeline.title, subtitle: "\(pipeline.steps.count) steps", systemImage: "arrow.triangle.branch", isStale: false)
+            }
+            return ResolvedCommandTargetInfo(title: KeymapStore.shared.title(for: target), subtitle: "Deleted pipeline", systemImage: "arrow.triangle.branch", isStale: true)
         }
     }
 }

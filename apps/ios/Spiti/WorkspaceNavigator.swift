@@ -204,23 +204,28 @@ enum WorkspaceNavigationPolicy {
         modifierMap: NavigationModifierMap = .defaults,
         explicitDisposition: OpenDisposition? = nil
     ) -> OpenDisposition {
-        switch support {
-        case .none:
-            return explicitDisposition ?? .currentPane
-        case .navigable(let defaultDisposition, let supported):
-            if let explicitDisposition {
-                return explicitDisposition
-            }
-            if let mapped = modifierMap.disposition(for: modifiers), supported.contains(mapped) {
-                return mapped
-            }
-            if supported.contains(.externalApp),
-               modifiers == .option,
-               modifierMap.action(for: .option) == nil {
-                return surface == .webPane ? .externalApp : .currentPane
-            }
-            return defaultDisposition
+        if let explicitDisposition { return explicitDisposition }
+        if let override = modifierDisposition(for: support, surface: surface, modifiers: modifiers, modifierMap: modifierMap) {
+            return override
         }
+        guard case .navigable(let defaultDisposition, _) = support else { return .currentPane }
+        return defaultDisposition
+    }
+
+    static func modifierDisposition(
+        for support: DispositionSupport,
+        surface: NavigationSurface,
+        modifiers: NavigationModifiers,
+        modifierMap: NavigationModifierMap = .defaults
+    ) -> OpenDisposition? {
+        guard case .navigable(_, let supported) = support, !modifiers.isEmpty else { return nil }
+        if let mapped = modifierMap.disposition(for: modifiers) {
+            return supported.contains(mapped) ? mapped : nil
+        }
+        if modifiers == .option, supported.contains(.externalApp) {
+            return surface == .webPane ? .externalApp : .currentPane
+        }
+        return nil
     }
 
     static func resolve(
@@ -249,19 +254,8 @@ enum WorkspaceNavigationPolicy {
         modifiers: NavigationModifiers,
         modifierMap: NavigationModifierMap = .defaults
     ) -> String? {
-        guard !modifiers.isEmpty else { return nil }
-        guard case .navigable(_, let supported) = support else { return nil }
-        if let action = modifierMap.action(for: modifiers) {
-            guard supported.contains(action.disposition) else { return nil }
-            return action.disposition.presentation(surface: surface, support: support).feedforwardSuffix
-        }
-        if supported.contains(.externalApp),
-           modifiers == .option,
-           modifierMap.action(for: .option) == nil {
-            let flipped: OpenDisposition = surface == .webPane ? .externalApp : .currentPane
-            return flipped.presentation(surface: surface, support: support).feedforwardSuffix
-        }
-        return nil
+        modifierDisposition(for: support, surface: surface, modifiers: modifiers, modifierMap: modifierMap)?
+            .presentation(surface: surface, support: support).feedforwardSuffix
     }
 
     @MainActor
@@ -313,93 +307,6 @@ enum WorkspaceNavigationPolicy {
             destinationLabel: target.destinationLabel,
             disposition: resolved
         )
-    }
-}
-
-/// Shared pure presentation metadata for an `OpenDisposition`.
-/// Single source of truth for hover previews, Launcher/switcher feedforward, and context menus.
-struct OpenDispositionPresentation: Equatable, Hashable, Sendable {
-    let actionTitle: String
-    let feedforwardSuffix: String?
-    let systemImage: String
-}
-
-/// Canonical disposition for opening any navigation target across Spiti+.
-/// On iOS/iPadOS, callers degrade to native navigation (no splits, tabs, or modifiers).
-enum OpenDisposition: Equatable, Hashable, Sendable {
-    case currentPane
-    case split(SplitDirection)
-    case newTab
-    case backgroundTab
-    case newWindow
-    case externalApp
-
-    func presentation(surface: NavigationSurface, support: DispositionSupport) -> OpenDispositionPresentation {
-        switch self {
-        case .currentPane:
-            if case .navigable(_, let supported) = support,
-               supported.contains(.externalApp),
-               surface != .webPane {
-                return OpenDispositionPresentation(
-                    actionTitle: "Open in App",
-                    feedforwardSuffix: "in App",
-                    systemImage: "macwindow"
-                )
-            }
-            return OpenDispositionPresentation(
-                actionTitle: "Open",
-                feedforwardSuffix: nil,
-                systemImage: "arrow.right.circle"
-            )
-        case .split(.right):
-            return OpenDispositionPresentation(
-                actionTitle: "Open in Split Right",
-                feedforwardSuffix: "in Split Right",
-                systemImage: "rectangle.split.2x1"
-            )
-        case .split(.left):
-            return OpenDispositionPresentation(
-                actionTitle: "Open in Split Left",
-                feedforwardSuffix: "in Split Left",
-                systemImage: "rectangle.split.2x1"
-            )
-        case .split(.down):
-            return OpenDispositionPresentation(
-                actionTitle: "Open in Split Below",
-                feedforwardSuffix: "in Split Below",
-                systemImage: "rectangle.split.1x2"
-            )
-        case .split(.up):
-            return OpenDispositionPresentation(
-                actionTitle: "Open in Split Above",
-                feedforwardSuffix: "in Split Above",
-                systemImage: "rectangle.split.1x2"
-            )
-        case .newTab:
-            return OpenDispositionPresentation(
-                actionTitle: "Open in New Tab",
-                feedforwardSuffix: "in New Tab",
-                systemImage: "plus.rectangle.on.rectangle"
-            )
-        case .backgroundTab:
-            return OpenDispositionPresentation(
-                actionTitle: "Open in Background Tab",
-                feedforwardSuffix: "in Background Tab",
-                systemImage: "rectangle.stack.badge.plus"
-            )
-        case .newWindow:
-            return OpenDispositionPresentation(
-                actionTitle: "Open in New Window",
-                feedforwardSuffix: "in New Window",
-                systemImage: "macwindow.badge.plus"
-            )
-        case .externalApp:
-            return OpenDispositionPresentation(
-                actionTitle: "Open in Browser",
-                feedforwardSuffix: "in Browser",
-                systemImage: "safari"
-            )
-        }
     }
 }
 
@@ -648,7 +555,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
                 visibility: visibility,
                 excludedModifiers: excludedModifiers
             )
-        case .empty:
+        case .empty, .pendingURI:
             return NavigationHoverTarget(
                 id: id,
                 destinationLabel: "",
@@ -806,8 +713,8 @@ final class PluginNavigationPaneBoxRegistry {
     }
 }
 
-struct ResolvedWorkspaceURL: Equatable {
-    enum Destination: Equatable {
+struct ResolvedWorkspaceURL: Equatable, Sendable {
+    enum Destination: Equatable, Sendable {
         case browser
         case plugin(PluginURLPane)
         case system
@@ -816,32 +723,60 @@ struct ResolvedWorkspaceURL: Equatable {
     let url: URL
     let destination: Destination
     let isInferred: Bool
+    let hasExplicitSystemHandler: Bool
 
-    fileprivate init(url: URL, destination: Destination, isInferred: Bool = false) {
+    fileprivate init(
+        url: URL, destination: Destination, isInferred: Bool = false, hasExplicitSystemHandler: Bool = false
+    ) {
         self.url = url
         self.destination = destination
         self.isInferred = isInferred
+        self.hasExplicitSystemHandler = hasExplicitSystemHandler
     }
 }
 
 /// Single execution entry point for opening workspace links across iOS and Mac Catalyst.
 @MainActor
 enum WorkspaceNavigator {
+    static let browserDefaultDisposition: OpenDisposition = .newTab
+
+    static func pluginDisposition(
+        for target: PluginNavigationTarget, requested: OpenDisposition?,
+        surface: NavigationSurface, modifiers: NavigationModifiers = []
+    ) -> OpenDisposition {
+        WorkspaceNavigationPolicy.resolve(
+            support: target.dispositionSupport.dispositionSupport,
+            surface: surface,
+            modifiers: modifiers,
+            modifierMap: KeymapStore.shared.navigationModifiers,
+            explicitDisposition: requested
+        )
+    }
+
     nonisolated static func resolveURL(
         _ address: String,
         inferring browserAddress: WorkspaceWebAddress? = nil,
         pluginResolution: (URL) -> PluginURLResolution = { _ in .unhandled }
     ) -> ResolvedWorkspaceURL? {
-        switch OpenableWorkspaceAddress.parse(address) {
+        resolveAddress(OpenableWorkspaceAddress.parse(address), inferring: browserAddress, pluginResolution: pluginResolution)
+    }
+
+    private nonisolated static func resolveAddress(
+        _ address: OpenableWorkspaceAddress?,
+        inferring browserAddress: WorkspaceWebAddress? = nil,
+        pluginResolution: (URL) -> PluginURLResolution
+    ) -> ResolvedWorkspaceURL? {
+        switch address {
         case .web(let web):
             return ResolvedWorkspaceURL(url: web.url, destination: .browser)
         case .external(let url):
             switch pluginResolution(url) {
             case .pane(let pane): return ResolvedWorkspaceURL(url: url, destination: .plugin(pane))
-            case .system: return ResolvedWorkspaceURL(url: url, destination: .system)
+            case .system: return ResolvedWorkspaceURL(url: url, destination: .system, hasExplicitSystemHandler: true)
             case .invalid: return nil
             case .unhandled:
-                if let browserAddress {
+                if let browserAddress,
+                   url.scheme.map({ !OpenableWorkspaceAddress.isRegisteredAppScheme($0) }) ?? true {
                     return ResolvedWorkspaceURL(url: browserAddress.url, destination: .browser, isInferred: true)
                 }
                 return ResolvedWorkspaceURL(url: url, destination: .system)
@@ -856,14 +791,36 @@ enum WorkspaceNavigator {
         inferring browserAddress: WorkspaceWebAddress? = nil,
         pluginHost: SpitiPluginHost
     ) -> ResolvedWorkspaceURL? {
-        resolveURL(address, inferring: browserAddress) { url in
-            let resolution = pluginHost.resolvePluginURL(url)
-            if case .unhandled = resolution,
-               let scheme = url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
-                return .system
-            }
-            return resolution
+        resolveAddress(OpenableWorkspaceAddress.parse(address), inferring: browserAddress) {
+            pluginHost.resolvePluginURL($0)
         }
+    }
+
+    static func resolveURIURL(_ address: WorkspaceURIAddress, pluginHost: SpitiPluginHost?) -> ResolvedWorkspaceURL? {
+        guard case .url(let url) = address.destination else { return nil }
+        return resolveAddress(url) { url in
+            pluginHost?.resolvePluginURL(url) ?? .unhandled
+        }
+    }
+
+    static func dispatchResolvedURL<Outcome>(
+        _ target: ResolvedWorkspaceURL,
+        externally: Bool,
+        openBrowser: (URL) -> Outcome?,
+        openPluginPane: (PluginURLPane) -> Outcome?,
+        openSystem: () -> Outcome
+    ) -> Outcome {
+        if !externally {
+            switch target.destination {
+            case .browser:
+                if let outcome = openBrowser(target.url) { return outcome }
+            case .plugin(let pane):
+                if let outcome = openPluginPane(pane) { return outcome }
+            case .system:
+                break
+            }
+        }
+        return openSystem()
     }
 
     static func openResolvedURL(
@@ -874,26 +831,32 @@ enum WorkspaceNavigator {
         openPluginPane: ((PluginURLPane) -> Void)? = nil,
         completion: ((Bool) -> Void)? = nil
     ) {
-        if !externally {
-            switch target.destination {
-            case .browser where openBrowser?(target.url) == true:
+        dispatchResolvedURL(
+            target,
+            externally: externally,
+            openBrowser: { url -> Void? in
+                guard openBrowser?(url) == true else { return nil }
                 completion?(true)
-                return
-            case .plugin(let pane):
-                if let openPluginPane {
-                    openPluginPane(pane)
-                    completion?(true)
+                return ()
+            },
+            openPluginPane: { pane -> Void? in
+                guard let openPluginPane else { return nil }
+                openPluginPane(pane)
+                completion?(true)
+                return ()
+            },
+            openSystem: {
+                guard canOpenInSystem(target) else {
+                    completion?(false)
                     return
                 }
-            default:
-                break
+                if let completion {
+                    openURL(target.url, completion: completion)
+                } else {
+                    openURL(target.url)
+                }
             }
-        }
-        if let completion {
-            openURL(target.url, completion: completion)
-        } else {
-            openURL(target.url)
-        }
+        )
     }
 
     static func classifyWorkspaceLink(
@@ -1043,15 +1006,18 @@ enum WorkspaceNavigator {
                 )
             })
         case .pluginPane(let pane, let url):
-            if resolvedDisposition == .externalApp {
-                openURL(url)
-                return
-            }
-            let nav = pluginNavigation ?? store.pluginHost.navigation
-            nav.openPluginTarget(
-                pane.navigationTarget,
-                disposition: resolvedDisposition.pluginOpenDisposition,
-                revealIfOpen: false
+            openResolvedURL(
+                ResolvedWorkspaceURL(url: url, destination: .plugin(pane)),
+                externally: resolvedDisposition == .externalApp,
+                openURL: openURL,
+                openPluginPane: { resolvedPane in
+                    let nav = pluginNavigation ?? store.pluginHost.navigation
+                    nav.openPluginTarget(
+                        resolvedPane.navigationTarget,
+                        disposition: resolvedDisposition.pluginOpenDisposition,
+                        revealIfOpen: false
+                    )
+                }
             )
         case .externalURL(let url):
             openExternalURL(
@@ -1129,36 +1095,7 @@ extension WorkspaceNavigator {
         openExternalURL: (URL) -> Void,
         openInNewWindow: ((WorkspaceSidebarSelection, Bool) -> Void)? = nil
     ) -> Bool {
-        let paneID = sourcePaneID ?? controller.activePaneID
-        let normalizedSize: CGSize? = {
-            guard let availableSize, availableSize.width > 0 else { return nil }
-            return availableSize
-        }()
-
         switch disposition {
-        case .currentPane:
-            controller.navigatePane(id: paneID, to: selection)
-            if autoFocus, let notePath = selection.activeNotePath {
-                controller.updatePane(id: paneID) { $0.pendingAutoFocusPath = notePath }
-            }
-            return true
-        case .split(let direction):
-            if !controller.splitPane(
-                id: paneID,
-                direction: direction,
-                opening: selection,
-                autoFocus: autoFocus,
-                availableSize: normalizedSize
-            ) {
-                controller.createTab(opening: selection, autoFocus: autoFocus)
-            }
-            return true
-        case .newTab:
-            controller.createTab(opening: selection, autoFocus: autoFocus)
-            return true
-        case .backgroundTab:
-            controller.createBackgroundTab(opening: selection)
-            return true
         case .newWindow:
             if let openInNewWindow {
                 openInNewWindow(selection, autoFocus)
@@ -1167,11 +1104,14 @@ extension WorkspaceNavigator {
             }
             return true
         case .externalApp:
-            if let url = selection.externalWebURL {
-                openExternalURL(url)
-                return true
-            }
-            return false
+            guard let url = selection.externalWebURL else { return false }
+            openExternalURL(url)
+            return true
+        default:
+            return controller.placeInWorkspace(
+                selection, autoFocus: autoFocus, disposition: disposition,
+                sourcePaneID: sourcePaneID, availableSize: availableSize
+            ) != nil
         }
     }
 
@@ -1194,13 +1134,8 @@ extension WorkspaceNavigator {
         if revealIfOpen, disposition == nil, modifiers.isEmpty, controller.revealSelectionIfOpen(selection) {
             return true
         }
-        let resolvedDisposition = WorkspaceNavigationPolicy.resolve(
-            support: target.dispositionSupport.dispositionSupport,
-            surface: surface,
-            modifiers: modifiers,
-            modifierMap: KeymapStore.shared.navigationModifiers,
-            explicitDisposition: disposition?.openDisposition
-        )
+        let resolvedDisposition = pluginDisposition(for: target, requested: disposition?.openDisposition,
+                                                    surface: surface, modifiers: modifiers)
         return execute(
             selection: selection,
             disposition: resolvedDisposition,

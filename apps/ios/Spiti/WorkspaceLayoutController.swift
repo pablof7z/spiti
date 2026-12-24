@@ -180,7 +180,7 @@ final class WorkspaceLayoutController: ObservableObject {
     ) -> Bool {
         let tabIdx = activeTabIndex
         guard let sourcePane = tabs[tabIdx].root.pane(id: targetID) else { return false }
-        if isSingleTabSinglePane && sourcePane.selection == .empty {
+        if canReuseEmptyPane(sourcePane.selection, opening: target) {
             guard let target else { return false }
             navigatePane(id: sourcePane.id, to: target)
             if autoFocus, let notePath = target.activeNotePath {
@@ -301,8 +301,9 @@ final class WorkspaceLayoutController: ObservableObject {
         return bestID
     }
 
-    func updateSplitRatio(splitID: UUID, ratio: Double) {
-        let tabIdx = activeTabIndex
+    func updateSplitRatio(splitID: UUID, ratio: Double, tabID: UUID? = nil) {
+        let owningTabID = tabID ?? activeTabID
+        guard let tabIdx = tabs.firstIndex(where: { $0.id == owningTabID }) else { return }
         let updated = tabs[tabIdx].root.updatingRatio(splitID: splitID, ratio: ratio)
         guard updated != tabs[tabIdx].root else { return }
         tabs[tabIdx].root = updated
@@ -327,8 +328,7 @@ final class WorkspaceLayoutController: ObservableObject {
 
     @discardableResult
     func closePane(id: UUID) -> Bool {
-        let tabIdx = activeTabIndex
-        guard tabs[tabIdx].root.containsPane(id: id) else { return false }
+        guard let tabIdx = tabs.firstIndex(where: { $0.root.containsPane(id: id) }) else { return false }
         flushPane(id: id)
         unregisterFlushHandler(for: id)
         let tabID = tabs[tabIdx].id
@@ -393,6 +393,8 @@ final class WorkspaceLayoutController: ObservableObject {
             pane.history = [WorkspaceHistoryEntry(selection: .empty)]
             pane.historyIndex = 0
             pane.pendingAutoFocusPath = nil
+            pane.targetName = nil
+            pane.commandTargetHandle = nil
         }
         onPanesClosed?([paneID])
         persistImmediately()
@@ -403,7 +405,7 @@ final class WorkspaceLayoutController: ObservableObject {
     @discardableResult
     func createTab(opening target: WorkspaceSidebarSelection? = nil, autoFocus: Bool = false) -> UUID {
         let resolvedTarget = target ?? fallbackSelection
-        if isSingleTabSinglePane && activeSelection == .empty {
+        if canReuseEmptyPane(activeSelection, opening: resolvedTarget) {
             let paneID = activePaneID
             navigatePane(id: paneID, to: resolvedTarget)
             if autoFocus, let notePath = resolvedTarget.activeNotePath {
@@ -422,7 +424,7 @@ final class WorkspaceLayoutController: ObservableObject {
 
     @discardableResult
     func createBackgroundTab(opening target: WorkspaceSidebarSelection) -> UUID {
-        if isSingleTabSinglePane && activeSelection == .empty {
+        if canReuseEmptyPane(activeSelection, opening: target) {
             navigatePane(id: activePaneID, to: target)
             return activeTabID
         }
@@ -578,56 +580,6 @@ final class WorkspaceLayoutController: ObservableObject {
         }
         let clampedIndex = min(max(0, preferredIndex), tabs.count)
         tabs.insert(tab, at: clampedIndex)
-    }
-
-    private func openPaneIDs() -> Set<UUID> {
-        if isSingleTabSinglePane && activeSelection == .empty {
-            return []
-        }
-        return Set(tabs.flatMap { $0.root.allLeaves.map(\.id) })
-    }
-
-    private func deduplicatingID(in pane: WorkspacePaneState) -> WorkspacePaneState {
-        guard openPaneIDs().contains(pane.id) else { return pane }
-        return WorkspacePaneState(
-            id: UUID(),
-            selection: pane.selection,
-            webTitle: pane.webTitle,
-            detailNavPath: pane.detailNavPath,
-            history: pane.history,
-            historyIndex: pane.historyIndex,
-            pendingAutoFocusPath: pane.pendingAutoFocusPath
-        )
-    }
-
-    private func deduplicatingIDs(in tab: WorkspaceTab) -> WorkspaceTab {
-        let existingTabIDs: Set<UUID> = (isSingleTabSinglePane && activeSelection == .empty)
-            ? []
-            : Set(tabs.map(\.id))
-        var existingPaneIDs = openPaneIDs()
-        let resolvedTabID = existingTabIDs.contains(tab.id) ? UUID() : tab.id
-        var resolvedActivePaneID = tab.activePaneID
-        let resolvedRoot = tab.root.mappingLeaves { pane in
-            guard existingPaneIDs.contains(pane.id) else {
-                existingPaneIDs.insert(pane.id)
-                return pane
-            }
-            let newID = UUID()
-            existingPaneIDs.insert(newID)
-            if resolvedActivePaneID == pane.id {
-                resolvedActivePaneID = newID
-            }
-            return WorkspacePaneState(
-                id: newID,
-                selection: pane.selection,
-                webTitle: pane.webTitle,
-                detailNavPath: pane.detailNavPath,
-                history: pane.history,
-                historyIndex: pane.historyIndex,
-                pendingAutoFocusPath: pane.pendingAutoFocusPath
-            )
-        }
-        return WorkspaceTab(id: resolvedTabID, root: resolvedRoot, activePaneID: resolvedActivePaneID)
     }
 
     // MARK: - Navigation & History
@@ -1006,7 +958,7 @@ final class WorkspaceLayoutController: ObservableObject {
                         updated.navigate(to: fallback, recordHistory: false)
                         changed = true
                     }
-                case .empty, .search, .pluginPane, .whatsNew, .pendingUpdates:
+                case .search, .pluginPane, .pendingURI, .whatsNew, .pendingUpdates:
                     break
                 }
                 return updated
@@ -1110,9 +1062,11 @@ final class WorkspaceLayoutController: ObservableObject {
 
     func currentSnapshot() -> WorkspaceLayoutSnapshot {
         let persistentTabs: [WorkspaceTab] = tabs.compactMap { tab in
-            tab.strippingLeaves(where: { $0.selection.isTransientUpdatePane })
+            tab.strippingLeaves(where: { $0.selection.isTransientUpdatePane || $0.selection.isPendingURI })
         }
-        let resolvedTabs = persistentTabs.isEmpty ? tabs : persistentTabs
+        let resolvedTabs = persistentTabs.isEmpty
+            ? [WorkspaceTab(id: activeTabID, root: .leaf(WorkspacePaneState(id: activePaneID)), activePaneID: activePaneID)]
+            : persistentTabs
         let resolvedActiveID = resolvedTabs.contains(where: { $0.id == activeTabID })
             ? activeTabID
             : (resolvedTabs.first?.id ?? activeTabID)

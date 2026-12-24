@@ -112,6 +112,7 @@ impl SpitiRustPlugin for PadPlugin {
                     }
                 }),
                 produces_output: true,
+                output_fields: Vec::new(),
             },
             PluginActionDescriptor {
                 action_id: "create".to_string(),
@@ -131,6 +132,7 @@ impl SpitiRustPlugin for PadPlugin {
                     }
                 }),
                 produces_output: true,
+                output_fields: Vec::new(),
             },
             PluginActionDescriptor {
                 action_id: "reply".to_string(),
@@ -148,6 +150,7 @@ impl SpitiRustPlugin for PadPlugin {
                     }
                 }),
                 produces_output: true,
+                output_fields: Vec::new(),
             },
             PluginActionDescriptor {
                 action_id: "metadata".to_string(),
@@ -166,6 +169,7 @@ impl SpitiRustPlugin for PadPlugin {
                     }
                 }),
                 produces_output: true,
+                output_fields: Vec::new(),
             },
             PluginActionDescriptor {
                 action_id: "delete".to_string(),
@@ -182,6 +186,7 @@ impl SpitiRustPlugin for PadPlugin {
                     }
                 }),
                 produces_output: true,
+                output_fields: Vec::new(),
             },
         ]
     }

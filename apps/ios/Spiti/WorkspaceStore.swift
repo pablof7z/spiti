@@ -1208,49 +1208,34 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    /// Resolves any opaque logical (or storage) deep-link path into an openable selection.
-    /// If nothing exists at that path yet, returns an unpersisted empty `NewNoteDraft`
-    /// bound to the canonical creation path, materialized only when the user writes to it.
-    func resolveSelection(forDeepLinkPath rawPath: String) -> WorkspaceSidebarSelection? {
-        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        if trimmed.allSatisfy({ $0 == "/" }) {
-            return startPageSelection()
+    /// Resolves a logical or storage deep link. Interactive callers may open an unsaved draft.
+    func resolveSelection(forDeepLinkPath rawPath: String, existingOnly: Bool = false) -> WorkspaceSidebarSelection? {
+        guard let reference = WorkspacePath.DeepLinkReference(rawPath) else { return nil }
+        if reference.isRoot { return startPageSelection() }
+        if reference.isStorageRelative,
+           let existing = paths.first(where: { $0.caseInsensitiveCompare(reference.path) == .orderedSame }) {
+            return existingOnly && linkMetadataEntry(forPath: existing)?.isArchived == true ? nil : .note(path: existing)
         }
 
-        if !trimmed.hasPrefix("/") {
-            if let existing = paths.first(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-                return .note(path: existing)
-            }
-        }
-
-        let resolvedTarget = resolveTarget(forLogicalPath: trimmed)
-        switch resolvedTarget {
+        let target = resolveTarget(forLogicalPath: reference.path)
+        switch target {
         case .root:
             return startPageSelection()
-        case .virtualPlugin(let logicalPath):
-            return .note(path: logicalPath)
-        case .note(let storagePath, _):
-            return .note(path: storagePath)
+        case .virtualPlugin(let path):
+            return .note(path: path)
+        case .note(let storagePath, let isArchived):
+            return existingOnly && isArchived ? nil : .note(path: storagePath)
         case .storageCollision(let occupiedStoragePath, _):
-            return .note(path: occupiedStoragePath)
+            return existingOnly ? nil : .note(path: occupiedStoragePath)
         case .folder(_, let creatableStoragePath):
-            if !trimmed.hasPrefix("/"), let normalizedStorage = WorkspacePath.normalize(trimmed) {
-                return makeEmptyDeepLinkDraft(forStoragePath: normalizedStorage)
-            }
-            guard let targetStoragePath = creatableStoragePath else { return nil }
-            return makeEmptyDeepLinkDraft(forStoragePath: targetStoragePath)
+            guard !existingOnly, let storagePath = reference.draftStoragePath ?? creatableStoragePath else { return nil }
+            return makeEmptyDeepLinkDraft(forStoragePath: storagePath)
         case .missing(let creatableStoragePath):
-            if !trimmed.hasPrefix("/"), let normalizedStorage = WorkspacePath.normalize(trimmed) {
-                return makeEmptyDeepLinkDraft(forStoragePath: normalizedStorage)
-            }
-            return makeEmptyDeepLinkDraft(forStoragePath: creatableStoragePath)
+            guard !existingOnly else { return nil }
+            return makeEmptyDeepLinkDraft(forStoragePath: reference.draftStoragePath ?? creatableStoragePath)
         case .invalidPath:
-            if !trimmed.hasPrefix("/"), let normalizedStorage = WorkspacePath.normalize(trimmed) {
-                return makeEmptyDeepLinkDraft(forStoragePath: normalizedStorage)
-            }
-            return nil
+            guard !existingOnly, let storagePath = reference.draftStoragePath else { return nil }
+            return makeEmptyDeepLinkDraft(forStoragePath: storagePath)
         }
     }
 

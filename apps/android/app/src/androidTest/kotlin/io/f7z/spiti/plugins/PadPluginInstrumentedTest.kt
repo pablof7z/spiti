@@ -34,6 +34,7 @@ class PadPluginInstrumentedTest {
                     payloadJson = """{"utf16_start":9,"utf16_end":22,"body":"Tighten this intro"}""",
                     author = "Pablo",
                     role = "human",
+                    invocationContextJson = null,
                 )
                 assertTrue("Expected pad create ok", created.ok)
                 assertTrue("Expected pad create didMutate", created.didMutate)
@@ -45,6 +46,7 @@ class PadPluginInstrumentedTest {
                     payloadJson = "{}",
                     author = "Pablo",
                     role = "human",
+                    invocationContextJson = null,
                 )
                 assertTrue(listed.ok)
                 val threads = PadWireJson.decodeThreads(listed.payloadJson)
@@ -60,6 +62,7 @@ class PadPluginInstrumentedTest {
                     payloadJson = """{"thread_id":"$threadId","body":"Agreed, done."}""",
                     author = "Agent",
                     role = "agent",
+                    invocationContextJson = null,
                 )
                 assertTrue(replied.ok)
             } finally {
@@ -76,6 +79,7 @@ class PadPluginInstrumentedTest {
                     payloadJson = "{}",
                     author = "Pablo",
                     role = "human",
+                    invocationContextJson = null,
                 )
                 assertTrue(afterReopen.ok)
                 val threads = PadWireJson.decodeThreads(afterReopen.payloadJson)
@@ -91,6 +95,7 @@ class PadPluginInstrumentedTest {
                     payloadJson = """{"thread_id":"$threadId"}""",
                     author = "Pablo",
                     role = "human",
+                    invocationContextJson = null,
                 )
                 assertTrue(deleted.ok)
                 val afterDelete = reopened.invokePluginNoteAction(
@@ -100,6 +105,7 @@ class PadPluginInstrumentedTest {
                     payloadJson = "{}",
                     author = "Pablo",
                     role = "human",
+                    invocationContextJson = null,
                 )
                 assertTrue(PadWireJson.decodeThreads(afterDelete.payloadJson).isEmpty())
             } finally {

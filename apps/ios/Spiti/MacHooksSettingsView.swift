@@ -241,7 +241,7 @@ struct MacHookRuleEditorView: View {
     @State private var frontmatterText: String
     @State private var newArgKey: String = ""
     @State private var isCommandPickerPresented = false
-    @State private var dynamicParams: [PluginCommandParameter] = []
+    @State private var resolvedParameters: [PluginCommandParameter]?
     @State private var paramCompletions: [String: [PluginCommandCompletion]] = [:]
     @State private var testPath: String = ""
     @State private var testGroup: String
@@ -279,14 +279,13 @@ struct MacHookRuleEditorView: View {
         return viewModel.availableCommands.first { $0.id.lowercased() == id }
     }
 
-    private var selectedLauncherCommand: SpitiPluginHost.HostPluginLauncherCommand? {
-        guard let id = draft.appCommand?.commandId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !id.isEmpty else { return nil }
-        return pluginHost?.launcherCommands().first { $0.canonicalCommandID.lowercased() == id }
+    private var commandParameters: [PluginCommandParameter] {
+        guard let id = draft.appCommand?.commandId else { return [] }
+        return ParameterizedCommandCatalog.commandParameters(id: id, pluginHost: pluginHost)
     }
 
     private var allDeclaredParameters: [PluginCommandParameter] {
-        (selectedLauncherCommand?.command.parameters ?? []) + dynamicParams
+        resolvedParameters ?? commandParameters
     }
 
     var body: some View {
@@ -730,23 +729,27 @@ struct MacHookRuleEditorView: View {
         guard let host = pluginHost,
               let commandID = draft.appCommand?.commandId.trimmingCharacters(in: .whitespacesAndNewlines),
               !commandID.isEmpty else {
-            dynamicParams = []
+            resolvedParameters = nil
             paramCompletions = [:]
             return
         }
-        let bound = draft.appCommand?.arguments ?? [:]
-        let dyn = await host.dynamicParameters(for: commandID, boundArguments: bound)
-        dynamicParams = dyn
+        let bound = (draft.appCommand?.arguments ?? [:]).mapValues(CommandValue.string)
+        let allParams = await ParameterizedCommandCatalog.resolvedCommandParameters(
+            id: commandID, pluginHost: host, boundArguments: bound
+        )
+        guard !Task.isCancelled else { return }
+        resolvedParameters = allParams
         var nextCompletions: [String: [PluginCommandCompletion]] = [:]
-        let allParams = (selectedLauncherCommand?.command.parameters ?? []) + dyn
         for param in allParams where param.kind == .entity {
-            nextCompletions[param.id] = await host.completeLauncherArgument(
+            nextCompletions[param.id] = await ParameterizedCommandCatalog.completeCommandArgument(
+                pluginHost: host,
                 canonicalCommandID: commandID,
                 parameterID: param.id,
                 query: "",
                 boundArguments: bound
             )
         }
+        guard !Task.isCancelled else { return }
         paramCompletions = nextCompletions
     }
 

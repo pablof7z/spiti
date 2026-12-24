@@ -168,7 +168,7 @@ public final class PadUIPlugin:
     }
 
     public func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
-        guard let activePath = context.selectedLogicalPath else { return [] }
+        guard context.selectedLogicalPath != nil else { return [] }
         let pid = pluginID
         return [
             PluginLauncherCommand(
@@ -176,25 +176,19 @@ public final class PadUIPlugin:
                 title: "Comment Here",
                 subtitle: "Start an anchored comment thread on the current note",
                 systemImage: "text.bubble",
+                supportsPipelineExecution: false,
                 perform: { [weak context] invocation, _ in
-                    guard let context else { return }
-                    let targetPath = invocation.logicalPath ?? activePath
+                    guard let context, let targetPath = invocation.logicalPath else {
+                        throw MissingCommandNote()
+                    }
                     let range: Range<Int>
-                    if let sel = invocation.selection, sel.logicalPath == targetPath {
-                        range = sel.utf16SourceRange
-                    } else if let sel = context.editor.currentSelection, sel.logicalPath == targetPath {
-                        range = sel.utf16SourceRange
+                    if let selection = invocation.selection, selection.logicalPath == targetPath {
+                        range = selection.utf16SourceRange
                     } else {
                         range = 0..<0
                     }
-                    context.editor.presentEditorOverlay(
-                        PluginEditorOverlay(
-                            id: "pad.new",
-                            pluginID: pid,
-                            logicalPath: targetPath,
-                            anchorRange: range
-                        )
-                    )
+                    context.editor.presentEditorOverlay(PluginEditorOverlay(id: "pad.new", pluginID: pid, logicalPath: targetPath, anchorRange: range))
+                    return nil
                 }
             ),
             PluginLauncherCommand(
@@ -203,11 +197,18 @@ public final class PadUIPlugin:
                 subtitle: "Show or hide the annotation toolbar for this note",
                 systemImage: "highlighter",
                 perform: { [weak self, weak context] invocation, _ in
-                    guard let self, let context else { return }
-                    self.toggleAnnotationToolbar(for: invocation.logicalPath ?? activePath, context: context)
+                    guard let self, let context, let targetPath = invocation.logicalPath else {
+                        throw MissingCommandNote()
+                    }
+                    self.toggleAnnotationToolbar(for: targetPath, context: context)
+                    return nil
                 }
             ),
         ]
+    }
+
+    private struct MissingCommandNote: LocalizedError {
+        let errorDescription: String? = "A note is required for this command."
     }
 
     // MARK: - Modeless Annotation Toolbar
