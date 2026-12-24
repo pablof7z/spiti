@@ -641,6 +641,25 @@ struct WorkspaceRootView: View {
         await dismissLauncherBeforeCommand()
     }
 
+    #if !targetEnvironment(macCatalyst)
+    func openURISelection(
+        _ selection: WorkspaceSidebarSelection, pluginTarget: PluginNavigationTarget?, disposition: OpenDisposition
+    ) {
+        switch selection {
+        case .note(let path):
+            openEntry(path, disposition: disposition)
+        case .web(let address):
+            if let url = URL(string: address) { openInAppBrowser(url: url, disposition: disposition) }
+        case .pluginPane:
+            if let pluginTarget {
+                openPluginTarget(pluginTarget, disposition: disposition.pluginOpenDisposition, revealIfOpen: false)
+            }
+        default:
+            break
+        }
+    }
+    #endif
+
     var body: some View {
         let capabilities = CommandMenuCapabilities(
             hasActiveWorkspace: true,

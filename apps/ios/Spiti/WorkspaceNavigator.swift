@@ -778,6 +778,19 @@ enum WorkspaceOwnedURI {
 enum WorkspaceNavigator {
     static let browserDefaultDisposition: OpenDisposition = .newTab
 
+    static func pluginDisposition(
+        for target: PluginNavigationTarget, requested: OpenDisposition?,
+        surface: NavigationSurface, modifiers: NavigationModifiers = []
+    ) -> OpenDisposition {
+        WorkspaceNavigationPolicy.resolve(
+            support: target.dispositionSupport.dispositionSupport,
+            surface: surface,
+            modifiers: modifiers,
+            modifierMap: KeymapStore.shared.navigationModifiers,
+            explicitDisposition: requested
+        )
+    }
+
     nonisolated static func resolveURL(
         _ address: String,
         inferring browserAddress: WorkspaceWebAddress? = nil,
@@ -1173,13 +1186,8 @@ extension WorkspaceNavigator {
         if revealIfOpen, disposition == nil, modifiers.isEmpty, controller.revealSelectionIfOpen(selection) {
             return true
         }
-        let resolvedDisposition = WorkspaceNavigationPolicy.resolve(
-            support: target.dispositionSupport.dispositionSupport,
-            surface: surface,
-            modifiers: modifiers,
-            modifierMap: KeymapStore.shared.navigationModifiers,
-            explicitDisposition: disposition?.openDisposition
-        )
+        let resolvedDisposition = pluginDisposition(for: target, requested: disposition?.openDisposition,
+                                                    surface: surface, modifiers: modifiers)
         return execute(
             selection: selection,
             disposition: resolvedDisposition,

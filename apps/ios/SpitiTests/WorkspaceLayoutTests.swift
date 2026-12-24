@@ -76,7 +76,8 @@ final class WorkspaceLayoutTests: XCTestCase {
 
         let layoutStore = WorkspaceLayoutStore(rootDirectory: dir)
         let mosaicoID = WorkspaceLayoutID(rawValue: "mosaico")
-        let tab = WorkspaceTab(selection: .note(path: "projects/mosaico/spec.md"))
+        var tab = WorkspaceTab(selection: .note(path: "projects/mosaico/spec.md"))
+        tab.root = tab.root.updatingPane(id: tab.activePaneID) { $0.targetName = "reference" }
         let snap = WorkspaceLayoutSnapshot(activeTabID: tab.id, tabs: [PersistedWorkspaceTab(from: tab)])
         XCTAssertTrue(layoutStore.save(snap, layoutID: mosaicoID))
 
@@ -86,6 +87,7 @@ final class WorkspaceLayoutTests: XCTestCase {
         )
         let afterMove = try XCTUnwrap(layoutStore.load(layoutID: mosaicoID))
         XCTAssertEqual(afterMove.tabs[0].toWorkspaceTab().activePane.selection, .note(path: "archive/mosaico/spec.md"))
+        XCTAssertEqual(afterMove.tabs[0].toWorkspaceTab().activePane.targetName, "reference")
 
         layoutStore.handleDeletedNotes(
             ["archive/mosaico/spec.md"],
@@ -94,6 +96,7 @@ final class WorkspaceLayoutTests: XCTestCase {
         )
         let afterDelete = try XCTUnwrap(layoutStore.load(layoutID: mosaicoID))
         XCTAssertEqual(afterDelete.tabs[0].toWorkspaceTab().activePane.selection, .note(path: "home.md"))
+        XCTAssertEqual(afterDelete.tabs[0].toWorkspaceTab().activePane.targetName, "reference")
     }
 
     func testControllerSwitchDetachesWithoutClosingPanesAndDeleteReapsActiveAndInactiveLeafIDs() throws {

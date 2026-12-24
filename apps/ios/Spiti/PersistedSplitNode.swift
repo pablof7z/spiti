@@ -76,6 +76,20 @@ indirect enum PersistedSplitNode: Codable, Equatable {
         }
     }
 
+    func mappingLeaves(
+        _ transform: (UUID, WorkspaceSidebarSelection, String?, String?) -> PersistedSplitNode
+    ) -> PersistedSplitNode {
+        switch self {
+        case .leaf(let id, let selection, let webTitle, let targetName):
+            return transform(id, selection, webTitle, targetName)
+        case .split(let id, let axis, let ratio, let first, let second):
+            return .split(
+                id: id, axis: axis, ratio: ratio,
+                first: first.mappingLeaves(transform), second: second.mappingLeaves(transform)
+            )
+        }
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try container.decode(Kind.self, forKey: .kind)

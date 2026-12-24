@@ -191,11 +191,14 @@ extension WorkspaceRootView {
             return .failed(reason: "Invalid open disposition: \(rawDisposition.displayText)")
         }
         let requestedDisposition = parsedDisposition ?? input.disposition
-        let disposition = requestedDisposition ?? .currentPane
+        var disposition = requestedDisposition ?? .currentPane
         let widthSpec = PaneWidthSpec.parse(input.stringArgument("width"))
 
         let resolvedSelection: WorkspaceSidebarSelection
         let resolvedURIValue: CommandValue
+        #if !targetEnvironment(macCatalyst)
+        var resolvedPluginTarget: PluginNavigationTarget?
+        #endif
 
         if let rawURI {
             if let url = URL(string: rawURI), let route = WorkspaceOwnedURI(url: url) {
@@ -236,7 +239,12 @@ extension WorkspaceRootView {
                     resolvedSelection = .web(url: resolved.url.absoluteString)
                     resolvedURIValue = .string(resolved.url.absoluteString)
                 case .plugin(let pane):
-                    resolvedSelection = .pluginPane(pane.descriptor)
+                    let target = pane.navigationTarget
+                    #if !targetEnvironment(macCatalyst)
+                    resolvedPluginTarget = target
+                    #endif
+                    resolvedSelection = .pluginPane(target.descriptor)
+                    disposition = WorkspaceNavigator.pluginDisposition(for: target, requested: requestedDisposition, surface: .launcher)
                     resolvedURIValue = .string(resolved.url.absoluteString)
                 case .system:
                     return .unavailable(reason: "The URI could not be opened.")
@@ -282,17 +290,7 @@ extension WorkspaceRootView {
         ) else { return .staleTarget(label: explicitTarget ?? "Pane") }
         resolvedPaneTarget = .string(target)
         #else
-        if case .note(let path) = resolvedSelection {
-            openEntry(path, disposition: disposition)
-        } else if case .web(let urlString) = resolvedSelection, let url = URL(string: urlString) {
-            openInAppBrowser(url: url, disposition: disposition)
-        } else if case .pluginPane(let descriptor) = resolvedSelection {
-            openPluginTarget(
-                PluginNavigationTarget(descriptor: descriptor),
-                disposition: disposition.pluginOpenDisposition,
-                revealIfOpen: false
-            )
-        }
+        openURISelection(resolvedSelection, pluginTarget: resolvedPluginTarget, disposition: disposition)
         resolvedPaneTarget = .null
         #endif
 

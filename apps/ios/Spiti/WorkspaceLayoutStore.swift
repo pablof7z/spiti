@@ -111,12 +111,12 @@ final class WorkspaceLayoutStore {
             pathMapping.map { ($0.key.lowercased(), $0.value) },
             uniquingKeysWith: { _, latest in latest }
         )
-        reconcilePersistedSnapshots(excludingLayoutID: excludingLayoutID) { id, selection, webTitle, changed in
+        reconcilePersistedSnapshots(excludingLayoutID: excludingLayoutID) { id, selection, webTitle, targetName, changed in
             guard let remapped = selection.remappedForMovedPaths(lowerMap) else {
-                return .leaf(id: id, selection: selection, webTitle: webTitle)
+                return .leaf(id: id, selection: selection, webTitle: webTitle, targetName: targetName)
             }
             changed = true
-            return .leaf(id: id, selection: remapped, webTitle: webTitle)
+            return .leaf(id: id, selection: remapped, webTitle: webTitle, targetName: targetName)
         }
     }
 
@@ -128,25 +128,25 @@ final class WorkspaceLayoutStore {
     ) {
         guard !deletedPaths.isEmpty else { return }
         let lowerDeleted = Set(deletedPaths.map { $0.lowercased() })
-        reconcilePersistedSnapshots(excludingLayoutID: excludingLayoutID) { id, selection, webTitle, changed in
+        reconcilePersistedSnapshots(excludingLayoutID: excludingLayoutID) { id, selection, webTitle, targetName, changed in
             guard selection.isDeleted(in: lowerDeleted) else {
-                return .leaf(id: id, selection: selection, webTitle: webTitle)
+                return .leaf(id: id, selection: selection, webTitle: webTitle, targetName: targetName)
             }
             changed = true
-            return .leaf(id: id, selection: fallbackSelection, webTitle: nil)
+            return .leaf(id: id, selection: fallbackSelection, targetName: targetName)
         }
     }
 
     private func reconcilePersistedSnapshots(
         excludingLayoutID: WorkspaceLayoutID?,
-        transformLeaf: (UUID, WorkspaceSidebarSelection, String?, inout Bool) -> PersistedSplitNode
+        transformLeaf: (UUID, WorkspaceSidebarSelection, String?, String?, inout Bool) -> PersistedSplitNode
     ) {
         for layoutID in persistedLayoutIDs() where layoutID != excludingLayoutID {
             guard let snapshot = load(layoutID: layoutID) else { continue }
             var changed = false
             let updatedTabs: [PersistedWorkspaceTab] = snapshot.tabs.map { tab in
-                let updatedRoot = tab.root.mappingLeaves { id, selection, webTitle in
-                    transformLeaf(id, selection, webTitle, &changed)
+                let updatedRoot = tab.root.mappingLeaves { id, selection, webTitle, targetName in
+                    transformLeaf(id, selection, webTitle, targetName, &changed)
                 }
                 return PersistedWorkspaceTab(
                     id: tab.id,
