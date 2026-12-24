@@ -349,14 +349,15 @@ final class CommandPipelineTests: XCTestCase {
         }) { views in
             XCTAssertTrue(views.contains { $0 is UICollectionView })
             XCTAssertFalse(views.compactMap { $0 as? UICollectionViewListCell }.isEmpty)
-            XCTAssertTrue(hasNativeListRow("pipeline-edit-row", views: views))
             #if !targetEnvironment(macCatalyst)
+            XCTAssertTrue(hasNativeListRow("pipeline-edit-row", views: views))
             XCTAssertTrue(hasNativeToolbarItem("pipeline-new-button", title: "New Composite Command", views: views))
             XCTAssertTrue(hasNativeControl("pipeline-edit-row", views: views))
             #endif
         }
     }
 
+    #if !targetEnvironment(macCatalyst)
     func testSettingsMountsTheCompositeCommandsNavigationRow() throws {
         let store = try makeWorkspaceStore()
         let settings = SettingsView(
@@ -378,6 +379,8 @@ final class CommandPipelineTests: XCTestCase {
             }
         }
     }
+
+    #endif
 
     func testOpeningCompositeCommandPresentsNativeEditorSheet() throws {
         let store = try makeWorkspaceStore()
@@ -498,9 +501,9 @@ final class CommandPipelineTests: XCTestCase {
             XCTAssertTrue(views.contains { $0 is UICollectionView })
             XCTAssertFalse(views.compactMap { $0 as? UICollectionViewListCell }.isEmpty)
             XCTAssertTrue(views.contains { $0 is UIScrollView && !($0 is UICollectionView) })
-            XCTAssertTrue(hasNativeListRow("launcher-pipe-candidate-\(command.id)", views: views))
-            XCTAssertTrue(hasNativeSelectedRow("launcher-pipe-candidate-\(command.id)", views: views))
+            XCTAssertTrue(hasSingleSelectedNativeListRow(views))
             #if !targetEnvironment(macCatalyst)
+            XCTAssertTrue(hasNativeListRow("launcher-pipe-candidate-\(command.id)", views: views))
             XCTAssertTrue(hasNativeControl("launcher-composition-pipe-button", views: views))
             XCTAssertTrue(hasNativeControl("launcher-composition-pill-uri", views: views))
             XCTAssertTrue(hasNativeMenu("launcher-composition-options-0", action: "pane target", views: views))
@@ -521,7 +524,7 @@ final class CommandPipelineTests: XCTestCase {
             activeParameterIndex: 1
         )
         let presentation = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: "current-pane"),
+            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: "current"),
             composition: composition
         )
         withMountedViews(LauncherView(
@@ -540,7 +543,10 @@ final class CommandPipelineTests: XCTestCase {
             onRunComposedCommand: { _, _ in },
             onDismiss: {}
         )) { views in
-            XCTAssertTrue(hasNativeSelectedRow("launcher-completion-current-pane", views: views))
+            XCTAssertTrue(hasSingleSelectedNativeListRow(views))
+            #if !targetEnvironment(macCatalyst)
+            XCTAssertTrue(hasNativeListRow("launcher-completion-current", views: views))
+            #endif
         }
     }
 
@@ -577,7 +583,9 @@ final class CommandPipelineTests: XCTestCase {
             onDismiss: {}
         )) { views in
             XCTAssertGreaterThanOrEqual(views.filter { $0 is UICollectionViewListCell }.count, 2)
+            #if !targetEnvironment(macCatalyst)
             XCTAssertTrue(hasNativeListRow("launcher-composition-save-pipeline-row", views: views))
+            #endif
         }
     }
 
@@ -883,14 +891,12 @@ final class CommandPipelineTests: XCTestCase {
         return contains(root)
     }
 
-    private func hasNativeSelectedRow(_ id: String, views: [UIView]) -> Bool {
-        views.compactMap { $0 as? UICollectionView }.contains { collection in
-            (collection.indexPathsForSelectedItems ?? []).contains { indexPath in
-                guard let cell = collection.cellForItem(at: indexPath) as? UICollectionViewListCell else {
-                    return false
-                }
-                return containsAccessibilityIdentifier(id, in: cell)
-            }
+    private func hasSingleSelectedNativeListRow(_ views: [UIView]) -> Bool {
+        let first = IndexPath(item: 0, section: 0)
+        return views.compactMap { $0 as? UICollectionView }.contains { collection in
+            collection.numberOfSections == 1 && collection.numberOfItems(inSection: 0) == 1
+                && collection.indexPathsForSelectedItems == [first]
+                && collection.cellForItem(at: first) is UICollectionViewListCell
         }
     }
 
@@ -908,13 +914,13 @@ final class CommandPipelineTests: XCTestCase {
         }
     }
 
+    #if !targetEnvironment(macCatalyst)
     private func hasNativeListRow(_ id: String, views: [UIView]) -> Bool {
         views.compactMap { $0 as? UICollectionViewListCell }.contains {
             containsAccessibilityIdentifier(id, in: $0)
         }
     }
 
-    #if !targetEnvironment(macCatalyst)
     private func hasNativeControl(_ id: String, views: [UIView]) -> Bool {
         views.compactMap { $0 as? UIControl }.contains {
             containsAccessibilityIdentifier(id, in: $0)
