@@ -1075,8 +1075,8 @@ extension KeymapStore {
     }
 
     private func persistSavedCommand(_ target: CommandTarget, title: String) {
-        if case .custom(let binding, _) = overrides[target] {
-            overrides[target] = .custom(binding: binding, lastKnownTitle: title)
+        if case .custom(let binding, _, let disposition) = overrides[target] {
+            overrides[target] = .custom(binding: binding, lastKnownTitle: title, disposition: disposition)
         }
         persistAndNotify()
     }
