@@ -17,6 +17,7 @@ struct CommandStepEditorView: View {
     }
 
     @State private var completionsByParam: [String: [PluginCommandCompletion]] = [:]
+    @FocusState private var fixedInput: String?
 
     private var selectedCommand: ExecutableCommandDescriptor? {
         let norm = CommandID.normalize(step.commandID)
@@ -101,8 +102,15 @@ struct CommandStepEditorView: View {
     ) -> some View {
         Menu {
             Button("Fixed value") {
-                if case .literal = current { return }
-                onChangeArgument(param.id, .literal(.string("")))
+                switch current {
+                case .ask, .output:
+                    onChangeArgument(param.id, .literal(.string("")))
+                case .literal, nil:
+                    break
+                }
+                if param.kind != .entity || (completionsByParam[param.id] ?? []).isEmpty {
+                    fixedInput = param.id
+                }
             }
             Button("Ask when run") {
                 onChangeArgument(param.id, .ask)
@@ -162,6 +170,7 @@ struct CommandStepEditorView: View {
                 }
             ))
             .textFieldStyle(.roundedBorder)
+            .focused($fixedInput, equals: param.id)
             .accessibilityIdentifier("pipeline-value-\(param.id)")
         }
     }

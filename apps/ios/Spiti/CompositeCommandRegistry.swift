@@ -34,21 +34,9 @@ final class CompositeCommandRegistry: ObservableObject {
         descriptor: (String) -> ExecutableCommandDescriptor?,
         schemas: PipelineSchemaSnapshot
     ) -> Bool {
-        var dynamicParameters: [UUID: [PluginCommandParameter]] = [:]
-        for step in pipeline.steps {
-            guard let command = descriptor(step.commandID),
-                  let schema = schemas[step.schemaInput(for: command.parameters)] else { return false }
-            dynamicParameters[step.id] = schema.parameters
-        }
-        guard !pipeline.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              pipeline.authoringError(descriptor: descriptor, dynamicParameters: dynamicParameters) == nil else {
-            return false
-        }
+        guard pipeline.authoringValidation(descriptor: descriptor, schemas: schemas).canSave else { return false }
         let index = all.firstIndex { $0.id == pipeline.id }
-        let saved = CommandPipeline(
-            id: pipeline.id, title: pipeline.title, steps: pipeline.steps,
-            commandID: index.map { all[$0].commandID } ?? pipeline.commandID
-        )
+        let saved = pipeline.preparedForSaving(previous: index.map { all[$0] })
         if let index {
             all[index] = saved
         } else {

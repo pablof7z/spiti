@@ -271,10 +271,8 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         XCTAssertTrue(unlinked.error?.contains("not linked") == true)
 
         let missingNote = try XCTUnwrap(SpitiNoteDeepLink(groupID: nil, path: "/missing-command-note"))
-        let missing = await pool.openOwnedURI(
-            .note(missingNote), disposition: .newWindow, activate: false,
-            receivingWindowID: primaryID, existingNoteOnly: true
-        )
+        let openFromCommand = pool.sceneCommandURIOpener(receivingWindowID: primaryID)
+        let missing = await openFromCommand(.note(missingNote), .newWindow, false)
         XCTAssertEqual(missing, .unavailable(reason: "That note is unavailable."))
         XCTAssertNil(pool.pendingDeepLinkDelivery)
 

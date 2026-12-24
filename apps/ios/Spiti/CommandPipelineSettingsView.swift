@@ -145,27 +145,8 @@ struct CommandPipelineEditorSheet: View {
         self.onCancel = onCancel
     }
 
-    private var currentSchemas: [UUID: [PluginCommandParameter]] {
-        var schemas: [UUID: [PluginCommandParameter]] = [:]
-        for step in pipeline.steps {
-            if let schema = resolvedSchemas?[schemaInput(for: step)] {
-                schemas[step.id] = schema.parameters ?? []
-            }
-        }
-        return schemas
-    }
-
-    private var bindingError: String? {
-        pipeline.authoringError(descriptor: descriptor(for:), dynamicParameters: currentSchemas)
-    }
-
-    private var canSave: Bool {
-        !pipeline.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && currentSchemas.count == pipeline.steps.count
-            && bindingError == nil
-    }
-
     var body: some View {
+        let validation = pipeline.authoringValidation(descriptor: descriptor(for:), schemas: resolvedSchemas)
         Form {
             Section("Name") {
                 TextField("Name", text: $pipeline.title)
@@ -216,7 +197,7 @@ struct CommandPipelineEditorSheet: View {
                 }
             }
 
-            if let bindingError {
+            if let bindingError = validation.bindingError {
                 Section {
                     Label(bindingError, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary)
@@ -233,7 +214,7 @@ struct CommandPipelineEditorSheet: View {
                     )
                     guard let nextCmd = ranked.first?.descriptor else { return }
                     let autoBindings = nextCmd.matchingAutoBindings(from: upstream)
-                    pipeline.steps.append(
+                    pipeline.appendStep(
                         CommandPipelineStep(commandID: nextCmd.id, arguments: autoBindings)
                     )
                 } label: {
@@ -267,7 +248,7 @@ struct CommandPipelineEditorSheet: View {
                 Button("Save") {
                     if let resolvedSchemas { onSave(pipeline, resolvedSchemas) }
                 }
-                .disabled(!canSave)
+                .disabled(!validation.canSave)
                 .accessibilityIdentifier("pipeline-save-button")
             }
         }

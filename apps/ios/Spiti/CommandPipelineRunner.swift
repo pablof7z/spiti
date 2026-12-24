@@ -72,11 +72,6 @@ enum CommandPipelineRunner {
         }
     }
 
-    /// Key shown in command discovery for a saved prompt.
-    static func runtimeInputKey(stepIndex: Int, parameterID: String) -> String {
-        "\(stepIndex).\(parameterID)"
-    }
-
     static func bindRuntimeInputs(
         _ runtimeInputs: [String: CommandValue],
         to steps: [CommandPipelineStep]
@@ -84,7 +79,7 @@ enum CommandPipelineRunner {
         let prompts = CommandPipeline.askSlots(in: steps)
         var bound = steps
         for (index, parameterID) in prompts {
-            let key = runtimeInputKey(stepIndex: index, parameterID: parameterID)
+            let key = steps[index].runtimeInputKey(parameterID: parameterID, stepIndex: index)
             if let value = runtimeInputs[key], value.isBoundValue {
                 bound[index].arguments[parameterID] = .literal(value)
             }

@@ -52,6 +52,13 @@ pub struct FfiCommandOutputField {
     pub may_be_missing: bool,
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiCompiledHeadlessAction {
+    pub action_id: String,
+    pub canonical_id: String,
+    pub output_fields: Vec<FfiCommandOutputField>,
+}
+
 impl From<PluginError> for FfiPluginError {
     fn from(value: PluginError) -> Self {
         match value {
@@ -603,28 +610,34 @@ impl LocalNotes {
             .collect()
     }
 
-    pub fn compiled_command_output_fields(
+    pub fn compiled_headless_action(
         &self,
         plugin_id: String,
         action_id: String,
-    ) -> Result<Vec<FfiCommandOutputField>, FfiPluginError> {
+    ) -> Result<Option<FfiCompiledHeadlessAction>, FfiPluginError> {
         let command_id = spiti_plugin_api::canonical_plugin_command_id(&plugin_id, &action_id)?;
-        let fields = self
+        let descriptor = self
             .plugin_registry()
             .command_descriptors()?
             .into_iter()
-            .find(|command| command.id == command_id)
-            .map(|command| command.output_fields)
-            .unwrap_or_default();
-        Ok(fields
-            .into_iter()
-            .map(|field| FfiCommandOutputField {
-                id: field.id,
-                label: field.label,
-                semantic_type: field.semantic_type,
-                may_be_missing: field.may_be_missing,
-            })
-            .collect())
+            .find(|command| {
+                command.id == command_id
+                    && command.execution_mode == spiti_plugin_api::CommandExecutionMode::Headless
+            });
+        Ok(descriptor.map(|command| FfiCompiledHeadlessAction {
+            action_id,
+            canonical_id: command.id,
+            output_fields: command
+                .output_fields
+                .into_iter()
+                .map(|field| FfiCommandOutputField {
+                    id: field.id,
+                    label: field.label,
+                    semantic_type: field.semantic_type,
+                    may_be_missing: field.may_be_missing,
+                })
+                .collect(),
+        }))
     }
 
     /// Returns synced plugin mounts visible within this peer's `PathScope`.

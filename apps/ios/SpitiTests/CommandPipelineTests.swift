@@ -63,7 +63,7 @@ final class CommandPipelineTests: XCTestCase {
             disposition: nil
         )
         let runtimeInputs: [String: CommandValue] = [
-            CommandPipelineRunner.runtimeInputKey(stepIndex: 1, parameterID: "action"): .string("review")
+            "1.action": .string("review")
         ]
 
         let result = await CommandPipelineRunner.run(
@@ -460,6 +460,26 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(prepared[0].arguments["uri"], .literal(.string("/first")))
         XCTAssertEqual(prepared[1].arguments["width"], .literal(.int(320)))
         XCTAssertEqual(CommandPipeline.askSlots(in: prepared).map(\.stepIndex), [1])
+    }
+
+    func testSavedPromptKeysSurviveStepEditsAndPersistence() throws {
+        let command = BuiltInExecutableCommands.openURI
+        let makeStep = { CommandPipelineStep(commandID: command.id, arguments: ["uri": .ask]) }
+        var pipeline = CommandPipeline(title: "Open references", steps: [makeStep(), makeStep()])
+        let legacy = pipeline
+        XCTAssertEqual(Set(legacy.promptInputSchema { _ in command }.keys), ["0.uri", "1.uri"])
+
+        pipeline.removeStep(at: 0)
+        pipeline.appendStep(makeStep())
+        let data = try JSONEncoder().encode(pipeline.preparedForSaving(previous: legacy))
+        let reloaded = try JSONDecoder().decode(CommandPipeline.self, from: data)
+        XCTAssertEqual(reloaded.commandID, legacy.commandID)
+        XCTAssertEqual(Set(reloaded.promptInputSchema { _ in command }.keys), ["1.uri", "2.uri"])
+        let bound = CommandPipelineRunner.bindRuntimeInputs(
+            ["0.uri": .string("/removed"), "1.uri": .string("/retained")],
+            to: reloaded.steps
+        )
+        XCTAssertEqual(bound.map { $0.arguments["uri"] }, [.literal(.string("/retained")), .ask])
     }
 
     func testChangingAnActionKeepsSavedBindingsAndPromptsSelectable() {

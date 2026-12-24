@@ -517,14 +517,17 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         bumpEditorDecorationsRevision()
     }
 
-    func pluginCommandOutputFields(pluginID: String, actionID: String) -> [PluginCommandOutputField] {
-        guard let fields = try? store?.notes.compiledCommandOutputFields(pluginId: pluginID, actionId: actionID) else { return [] }
-        return fields.map { field in
+    func compiledHeadlessAction(pluginID: String, actionID: String) -> PluginHeadlessAction? {
+        guard let action = try? store?.notes.compiledHeadlessAction(
+            pluginId: pluginID, actionId: actionID
+        ) else { return nil }
+        let fields = action.outputFields.map { field in
             PluginCommandOutputField(
                 id: field.id, label: field.label, semanticType: CommandSemanticType(rawValue: field.semanticType),
                 mayBeMissing: field.mayBeMissing
             )
         }
+        return PluginHeadlessAction(actionID: action.actionId, canonicalID: action.canonicalId, outputFields: fields)
     }
 
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
@@ -869,7 +872,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 executionMode: "ui",
                 source: "mac_app",
                 supportsPipelineExecution: hostCmd.command.supportsPipelineExecution,
-                composesDaemonAction: hostCmd.command.composesDaemonAction
+                headlessActionID: hostCmd.command.headlessAction?.canonicalID
             )
         }
     }

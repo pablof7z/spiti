@@ -1781,10 +1781,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let fixed = app.buttons["Fixed value"].firstMatch
         XCTAssertTrue(fixed.waitForExistence(timeout: 5), app.debugDescription)
         fixed.tap()
+        XCTAssertTrue(fixed.waitForNonExistence(timeout: 5), app.debugDescription)
         let literal = app.textFields["pipeline-value-uri"].firstMatch
         XCTAssertTrue(literal.waitForExistence(timeout: 5), app.debugDescription)
-        literal.tap()
-        literal.typeText("/old")
+        app.typeText("/old")
         XCTAssertEqual(literal.value as? String, "/old")
         source.tap()
         let unset = app.buttons["Unset"].firstMatch

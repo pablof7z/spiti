@@ -169,6 +169,19 @@ public struct PluginDispositionSupport: Equatable, Hashable, Sendable {
     )
 }
 
+/// A compiled action resolved by the host for a plugin’s command composer.
+public struct PluginHeadlessAction: Hashable, Sendable {
+    public let actionID: String
+    public let canonicalID: String
+    public let outputFields: [PluginCommandOutputField]
+
+    public init(actionID: String, canonicalID: String, outputFields: [PluginCommandOutputField]) {
+        self.actionID = actionID
+        self.canonicalID = canonicalID
+        self.outputFields = outputFields
+    }
+}
+
 /// Command contributed by an enabled plugin to the unified `⌘P` launcher and command router.
 public struct PluginLauncherCommand: Identifiable {
     public let id: String
@@ -182,7 +195,7 @@ public struct PluginLauncherCommand: Identifiable {
     public let dispositionSupport: PluginDispositionSupport?
     public let supportsPipelineExecution: Bool
     /// The launcher prepares this same command for the registered daemon action.
-    public let composesDaemonAction: Bool
+    public let headlessAction: PluginHeadlessAction?
     public let perform: @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
 
     public func replacingTitle(_ title: String) -> Self {
@@ -209,19 +222,19 @@ public struct PluginLauncherCommand: Identifiable {
         outputFields: [PluginCommandOutputField] = [],
         dispositionSupport: PluginDispositionSupport? = nil,
         supportsPipelineExecution: Bool = true,
-        composesDaemonAction: Bool = false,
+        headlessAction: PluginHeadlessAction? = nil,
         perform: @escaping @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
     ) {
-        self.id = id
+        self.id = headlessAction?.actionID ?? id
         self.title = title
         self.subtitle = subtitle
         self.systemImage = systemImage
         self.parameterSummary = parameterSummary
         self.parameters = parameters
-        self.outputFields = outputFields
+        self.outputFields = headlessAction?.outputFields ?? outputFields
         self.dispositionSupport = dispositionSupport
         self.supportsPipelineExecution = supportsPipelineExecution
-        self.composesDaemonAction = composesDaemonAction
+        self.headlessAction = headlessAction
         self.perform = perform
     }
 }

@@ -937,7 +937,7 @@ public protocol PluginHostContext: AnyObject {
     func pluginGroupSettingsJSON(for pluginID: String) -> String?
     func setPluginGroupSettingsJSON(_ settingsJSON: String, for pluginID: String) throws
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws
-    func pluginCommandOutputFields(pluginID: String, actionID: String) -> [PluginCommandOutputField]
+    func compiledHeadlessAction(pluginID: String, actionID: String) -> PluginHeadlessAction?
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data
     func invokePluginAction(pluginID: String, actionID: String, paramsJSON: String) async throws -> PluginActionResult
     func mountPoints(for pluginID: String) -> [PluginMountPoint]
@@ -975,7 +975,7 @@ public extension PluginHostContext {
     func pluginGroupSettingsJSON(for pluginID: String) -> String? { nil }
     func setPluginGroupSettingsJSON(_ settingsJSON: String, for pluginID: String) throws {}
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws {}
-    func pluginCommandOutputFields(pluginID: String, actionID: String) -> [PluginCommandOutputField] { [] }
+    func compiledHeadlessAction(pluginID: String, actionID: String) -> PluginHeadlessAction? { nil }
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
         Data()
     }

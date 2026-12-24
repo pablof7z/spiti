@@ -61,7 +61,7 @@ enum CommandDiscovery {
         }
 
         for descriptor in plugins where byID[descriptor.id] == nil {
-            if descriptor.composesDaemonAction && daemonCommandIDs.contains(descriptor.id) { continue }
+            if let actionID = descriptor.headlessActionID, daemonCommandIDs.contains(actionID) { continue }
             byID[descriptor.id] = descriptor.appCommandDescriptor(available: true)
         }
 

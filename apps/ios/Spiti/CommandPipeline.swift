@@ -17,6 +17,7 @@ struct CommandPipelineStep: Codable, Hashable, Identifiable, Sendable {
     let id: UUID
     var commandID: String
     var arguments: [String: CommandStepArgument]
+    fileprivate var inputNumber: Int?
 
     init(
         id: UUID = UUID(),
@@ -30,6 +31,10 @@ struct CommandPipelineStep: Codable, Hashable, Identifiable, Sendable {
 
     var literalArguments: [String: CommandValue] {
         Self.literalArguments(in: arguments)
+    }
+
+    func runtimeInputKey(parameterID: String, stepIndex: Int) -> String {
+        "\(inputNumber ?? stepIndex).\(parameterID)"
     }
 
     struct SchemaInput: Hashable {
@@ -85,9 +90,10 @@ struct CommandPipelineStep: Codable, Hashable, Identifiable, Sendable {
 /// Saved multi-step composite command (first-class `CommandTarget.pipeline(id:)`).
 struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
     let id: UUID
-    let commandID: String
+    private(set) var commandID: String
     var title: String
     var steps: [CommandPipelineStep]
+    private var nextInputNumber: Int?
 
     init(
         id: UUID = UUID(),
@@ -102,6 +108,7 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
     }
 
     mutating func removeStep(at index: Int) {
+        assignInputNumbers()
         steps.remove(at: index)
         for stepIndex in steps.indices {
             steps[stepIndex].arguments = steps[stepIndex].arguments.compactMapValues { argument in
@@ -112,7 +119,19 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         }
     }
 
+    mutating func appendStep(_ step: CommandPipelineStep) {
+        assignInputNumbers()
+        var appended = step
+        appended.inputNumber = allocateInputNumber()
+        steps.append(appended)
+    }
+
     mutating func replaceCommand(at index: Int, with command: ExecutableCommandDescriptor, autoBindings: [String: CommandStepArgument]) {
+        if steps[index].commandID != command.id {
+            assignInputNumbers()
+            let next = allocateInputNumber()
+            steps[index].inputNumber = next
+        }
         steps[index].commandID = command.id
         steps[index].arguments = autoBindings
         let availableFields = Set(command.outputFields.map(\.id))
@@ -122,6 +141,30 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
                 return availableFields.contains(field)
             }
         }
+    }
+
+    func preparedForSaving(previous: Self?) -> Self {
+        var saved = self
+        saved.commandID = previous?.commandID ?? commandID
+        saved.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        saved.nextInputNumber = max(nextInputNumber ?? 0, previous?.nextInputNumber ?? 0)
+        saved.assignInputNumbers()
+        return saved
+    }
+
+    /// Assign numbers before mutating step positions and keep removed numbers reserved.
+    private mutating func assignInputNumbers() {
+        for index in steps.indices where steps[index].inputNumber == nil {
+            steps[index].inputNumber = index
+        }
+        let nextAvailable = (steps.compactMap(\.inputNumber).max() ?? -1) + 1
+        nextInputNumber = max(nextAvailable, nextInputNumber ?? 0)
+    }
+
+    private mutating func allocateInputNumber() -> Int {
+        let number = nextInputNumber ?? 0
+        nextInputNumber = number + 1
+        return number
     }
 
     static func unavailableStepReason(
@@ -139,6 +182,24 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         guard !steps.isEmpty else { return "Add at least one command step." }
         return Self.unavailableStepReason(in: steps, descriptor: descriptor)
             ?? Self.validateBindings(in: steps, descriptor: descriptor, dynamicParameters: dynamicParameters)
+    }
+
+    func authoringValidation(
+        descriptor: (String) -> ExecutableCommandDescriptor?,
+        schemas: PipelineSchemaSnapshot?
+    ) -> (canSave: Bool, bindingError: String?) {
+        var knownParameters: [UUID: [PluginCommandParameter]] = [:]
+        for step in steps {
+            if let command = descriptor(step.commandID),
+               let schema = schemas?[step.schemaInput(for: command.parameters)] {
+                knownParameters[step.id] = schema.parameters ?? []
+            }
+        }
+        let bindingError = authoringError(descriptor: descriptor, dynamicParameters: knownParameters)
+        let canSave = knownParameters.count == steps.count
+            && bindingError == nil
+            && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return (canSave, bindingError)
     }
 
     static func validateBindings(
@@ -202,7 +263,7 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         Self.askSlots(in: steps).map { slot in
             let step = steps[slot.stepIndex]
             let parameters = (descriptor(step.commandID)?.parameters ?? []) + (dynamicParameters[step.id] ?? [])
-            let key = CommandPipelineRunner.runtimeInputKey(stepIndex: slot.stepIndex, parameterID: slot.parameterID)
+            let key = step.runtimeInputKey(parameterID: slot.parameterID, stepIndex: slot.stepIndex)
             return (slot.stepIndex, key, parameters.first { $0.id == slot.parameterID })
         }
     }
@@ -246,5 +307,33 @@ struct PipelineUpstreamField: Identifiable, Hashable, Sendable {
 
     static func bindingLabel(stepIndex: Int, fieldID: String, in fields: [PipelineUpstreamField]) -> String {
         fields.first { $0.stepIndex == stepIndex && $0.field.id == fieldID }?.displayLabel ?? "Unavailable output"
+    }
+}
+
+enum PipelineCommandChooser {
+    /// Ranks downstream commands for `|` piping: commands with a parameter matching an upstream
+    /// non-`.string` output field rank first, while keeping all other commands reachable (never filtered out).
+    static func rankPipeCandidates(
+        _ candidates: [ExecutableCommandDescriptor],
+        upstreamFields: [PipelineUpstreamField],
+        query: String
+    ) -> [(descriptor: ExecutableCommandDescriptor, autoMatchCount: Int)] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filtered = candidates.filter { desc in
+            q.isEmpty
+                || desc.title.lowercased().contains(q)
+                || desc.id.lowercased().contains(q)
+                || (desc.subtitle?.lowercased().contains(q) ?? false)
+        }
+        return filtered
+            .map { desc in
+                (descriptor: desc, autoMatchCount: desc.matchingAutoBindings(from: upstreamFields).count)
+            }
+            .sorted { lhs, rhs in
+                if lhs.autoMatchCount != rhs.autoMatchCount {
+                    return lhs.autoMatchCount > rhs.autoMatchCount
+                }
+                return lhs.descriptor.title.localizedCaseInsensitiveCompare(rhs.descriptor.title) == .orderedAscending
+            }
     }
 }

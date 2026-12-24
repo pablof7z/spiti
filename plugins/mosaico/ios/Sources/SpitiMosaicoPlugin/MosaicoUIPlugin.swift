@@ -277,28 +277,7 @@ public final class MosaicoUIPlugin:
 
     public func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
         let mounts = context.mountPoints(for: pluginID).filter(\.available)
-        let actionID = "send-action"
-        let outputs = context.pluginCommandOutputFields(pluginID: pluginID, actionID: actionID)
         var commands: [PluginLauncherCommand] = [
-            PluginLauncherCommand(
-                id: actionID,
-                title: "Send Action to Agent",
-                subtitle: "Run a configured Mosaico action on the current note",
-                systemImage: "paperplane",
-                parameterSummary: "Send {action} to {agent}",
-                parameters: [
-                    PluginCommandParameter(id: "action", placeholder: "action", kind: .entity, definesDynamicParameters: true),
-                    PluginCommandParameter(id: "agent", placeholder: "agent", kind: .entity),
-                ],
-                outputFields: outputs,
-                composesDaemonAction: true,
-                perform: { [weak self] invocation, _ in
-                    guard let self else { return nil }
-                    return try await self.performSendAction(
-                        invocation: invocation, actionID: actionID, outputFields: outputs, context: context
-                    )
-                }
-            ),
             PluginLauncherCommand(
                 id: "mount-view",
                 title: "Mount Mosaico View",
@@ -344,6 +323,27 @@ public final class MosaicoUIPlugin:
                 }
             ),
         ]
+        if let action = context.compiledHeadlessAction(pluginID: pluginID, actionID: "send-action") {
+            commands.insert(
+                PluginLauncherCommand(
+                    id: action.actionID,
+                    title: "Send Action to Agent",
+                    subtitle: "Run a configured Mosaico action on the current note",
+                    systemImage: "paperplane",
+                    parameterSummary: "Send {action} to {agent}",
+                    parameters: [
+                        PluginCommandParameter(id: "action", placeholder: "action", kind: .entity, definesDynamicParameters: true),
+                        PluginCommandParameter(id: "agent", placeholder: "agent", kind: .entity),
+                    ],
+                    headlessAction: action,
+                    perform: { [weak self] invocation, _ in
+                        guard let self else { return nil }
+                        return try await self.performSendAction(invocation: invocation, action: action, context: context)
+                    }
+                ),
+                at: 0
+            )
+        }
         if let primary = mounts.first {
             commands.append(
                 PluginLauncherCommand(
@@ -516,8 +516,7 @@ public final class MosaicoUIPlugin:
 
     private func performSendAction(
         invocation: PluginCommandInvocation,
-        actionID: String,
-        outputFields: [PluginCommandOutputField],
+        action: PluginHeadlessAction,
         context: any PluginHostContext
     ) async throws -> CommandValue? {
         guard let logicalPath = invocation.logicalPath else {
@@ -532,15 +531,13 @@ public final class MosaicoUIPlugin:
         payload["agent"] = .string(agent)
         payload["selection_offset"] = invocation.selection.map { .int(Int64($0.utf16SourceRange.lowerBound)) }
         payload["selection"] = invocation.selection.flatMap { $0.isCollapsed ? nil : .string($0.selectedText) }
-        payload["workspace"] = invocation.stringArgument("workspace").map(CommandValue.string)
-        payload["relay"] = invocation.stringArgument("relay").map(CommandValue.string)
         guard let json = CommandValue.object(payload).encodedJSONString() else {
             throw MosaicoCommandError(errorDescription: "Could not encode Mosaico action payload.")
         }
         let result = try await context.noteData.invokeNoteAction(
             for: logicalPath,
             pluginID: pluginID,
-            actionID: actionID,
+            actionID: action.actionID,
             payloadJSON: json,
             author: "",
             role: "human",
@@ -553,7 +550,7 @@ public final class MosaicoUIPlugin:
         guard case .object(let values) = try CommandValue.decodeJSONString(result.payloadJSON) else {
             throw MosaicoCommandError(errorDescription: "The action returned an invalid result.")
         }
-        let publicFields = Set(outputFields.map(\.id))
+        let publicFields = Set(action.outputFields.map(\.id))
         return .object(values.filter { publicFields.contains($0.key) })
     }
 

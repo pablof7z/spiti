@@ -344,6 +344,7 @@ final class PluginHostTests: XCTestCase {
             $0.id == "plugin.mosaico.send-action"
         })
         XCTAssertEqual(dispatch.title, "Mosaico: Send Action to Agent")
+        XCTAssertEqual(dispatch.headlessActionID, dispatch.id)
         XCTAssertTrue(dispatch.outputFields.contains { $0.id == "uri" && $0.semanticType == .uri })
         let mount = try XCTUnwrap(store.pluginHost.pluginExecutableCommandDescriptors().first {
             $0.id == "plugin.mosaico.mount-view"

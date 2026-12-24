@@ -208,6 +208,19 @@ final class CommandPipelineNativeUITests: XCTestCase {
                 XCTAssertTrue(hasNativeMenuAction("Enter Value", views: [backingButton]))
             }
         }
+
+        composition.isPickingNextPipeCommand = true
+        let presentation = LauncherPresentationState(
+            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: "Open URI"),
+            composition: composition
+        )
+        withMountedViews(makeLauncher(store: store, presentation: presentation)) { views in
+            XCTAssertTrue(views.compactMap { $0 as? UITextField }.contains {
+                $0.accessibilityIdentifier == "launcher-input" && $0.placeholder == "Choose next command…"
+            })
+            XCTAssertTrue(views.contains { $0 is UICollectionView })
+            XCTAssertTrue(views.contains { $0 is UICollectionViewListCell })
+        }
     }
 
     func testEntityCompletionUsesNativeListSelection() throws {
