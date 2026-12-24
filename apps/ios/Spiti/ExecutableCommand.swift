@@ -132,7 +132,7 @@ enum BuiltInExecutableCommands {
         let display: @MainActor @Sendable (String, CommandValue, WorkspaceStore?) -> String?
         var formatTitle: (@MainActor @Sendable ([String: CommandValue], WorkspaceStore?) -> String)? = nil
         var launcherTextParameterID: String? = nil
-        let dispatch: @MainActor @Sendable (WorkspaceRootView, CommandInvocationInput, Bool) async -> CommandDispatchResult
+        let dispatch: @MainActor @Sendable (WorkspaceSceneCommandDispatcher, CommandInvocationInput, Bool) async -> CommandDispatchResult
     }
 
     static let openURIDefinition = Definition(
@@ -144,8 +144,8 @@ enum BuiltInExecutableCommands {
         composesInLauncher: true,
         complete: { parameter, query, _ in completeOpenURIArgument(parameterID: parameter, query: query) },
         display: { parameter, value, _ in displayOpenURIArgument(parameterID: parameter, value: value) },
-        dispatch: { workspace, input, canPrompt in
-            await workspace.dispatchOpenURICommand(input, canPrompt: canPrompt)
+        dispatch: { dispatcher, input, canPrompt in
+            await dispatcher.dispatchOpenURICommand(input, canPrompt: canPrompt)
         }
     )
 
@@ -167,7 +167,7 @@ enum BuiltInExecutableCommands {
             NewNoteCommandArgs.formattedTitle(boundArguments: arguments, store: store)
         },
         launcherTextParameterID: NewNoteCommandArgs.title,
-        dispatch: { workspace, input, _ in workspace.dispatchNewNoteCommand(input) }
+        dispatch: { dispatcher, input, _ in dispatcher.dispatchNewNoteCommand(input) }
     )
 
     static let newContactDefinition = Definition(
@@ -175,7 +175,7 @@ enum BuiltInExecutableCommands {
         launcherKeywords: ["create", "person", "contact", "add"], launcherFooterVerb: "create",
         showsCreationLocation: true, composesInLauncher: false,
         complete: { _, _, _ in [] }, display: { _, _, _ in nil },
-        dispatch: { workspace, input, _ in workspace.dispatchNewContactCommand(input) }
+        dispatch: { dispatcher, input, _ in dispatcher.dispatchNewContactCommand(input) }
     )
 
     static let newViewDefinition = Definition(
@@ -183,7 +183,7 @@ enum BuiltInExecutableCommands {
         launcherKeywords: ["create", "view", "kanban", "calendar", "todos", "contacts", "add"], launcherFooterVerb: "create",
         showsCreationLocation: true, composesInLauncher: false,
         complete: { _, _, _ in [] }, display: { _, _, _ in nil },
-        dispatch: { workspace, input, _ in workspace.dispatchNewViewCommand(input) }
+        dispatch: { dispatcher, input, _ in dispatcher.dispatchNewViewCommand(input) }
     )
 
     static var definitions: [Definition] { CommandRegistry.builtIns.compactMap(\.executable) }

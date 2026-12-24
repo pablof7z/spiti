@@ -1608,13 +1608,12 @@ def check_plugin_host_perf_and_isolation(root: pathlib.Path) -> list[str]:
 
 SWIFT_FILE_LINE_DEFAULT_CEILING = 1000
 SWIFT_FILE_LINE_CEILINGS: dict[str, int] = {
-    "apps/ios/Spiti/WorkspaceViews.swift": 5600,
+    "apps/ios/Spiti/WorkspaceViews.swift": 2057,
     "apps/ios/Spiti/WorkspaceStore.swift": 4361,
     "apps/ios/Spiti/SegmentedProseTextView.swift": 3538,
     "apps/ios/Spiti/WorkspaceSidebarOutlineView.swift": 3536,
     "apps/ios/Spiti/SegmentedEditorSession.swift": 3444,
     "apps/ios/Spiti/SegmentedNoteEditor.swift": 3065,
-    "apps/ios/Spiti/WorkspaceSplitView.swift": 2796,
     "apps/ios/Spiti/LauncherView.swift": 2614,
     "apps/ios/Spiti/SegmentedLinkListSection.swift": 1993,
     "apps/ios/Spiti/LauncherModel.swift": 1980,
@@ -2092,7 +2091,6 @@ BIG_O_NESTED_SCAN_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/WorkspaceSidebarOutlineView.swift": 1,
     "apps/ios/Spiti/WorkspaceSidebarTree.swift": 1,
     "apps/ios/Spiti/WorkspaceStore.swift": 6,
-    "apps/ios/Spiti/WorkspaceViews.swift": 8,
     "apps/ios/Spiti/WorkspaceWebPaneView.swift": 1,
     "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoQuestionCardView.swift": 1,
 }

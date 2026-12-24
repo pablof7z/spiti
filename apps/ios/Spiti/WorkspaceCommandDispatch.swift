@@ -16,6 +16,15 @@ enum PluginCommandExecutionOutcome {
 }
 
 extension WorkspaceRootView {
+    func dispatchCommandTargetAsync(
+        _ target: CommandTarget,
+        input: CommandInvocationInput
+    ) async -> CommandDispatchResult {
+        await makeCommandDispatcher().dispatchCommandTargetAsync(target, input: input)
+    }
+}
+
+extension WorkspaceSceneCommandDispatcher {
     /// Pure execution path for plugin launcher commands (used by interactive Omnibar,
     /// `CommandPipelineRunner`, `spiti run`, and hooks). Never touches `launcherSession`.
     func executePluginLauncherCommand(
@@ -83,7 +92,7 @@ extension WorkspaceRootView {
                 parameterSummary: command.parameterSummary,
                 baseParameters: command.parameters,
                 outputFields: command.outputFields,
-                snapshot: capturePipelineContext(input)
+                snapshot: environment.capturePipelineContext(input)
             )
             launcherSession.open(LauncherPresentationState(
                 spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
@@ -94,9 +103,9 @@ extension WorkspaceRootView {
             return .executed(nil)
         }
         if input.mode == .interactive || input.dismissNavigationOverlays {
-            await prepareURICommandNavigation()
+            await environment.prepareURICommandNavigation()
         }
-        return await executeOpenURICommand(input: input)
+        return await environment.executeOpenURICommand(input)
     }
 
     func dispatchCommandTargetAsync(
@@ -105,7 +114,7 @@ extension WorkspaceRootView {
     ) async -> CommandDispatchResult {
         let sceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
         return await store.pluginHost.withActiveScene(sceneID) {
-            let snapshot = input.pipelineExecution?.snapshot ?? capturePipelineContext(input)
+            let snapshot = input.pipelineExecution?.snapshot ?? environment.capturePipelineContext(input)
             return await store.pluginHost.withCommandContext(path: snapshot.logicalPath, selection: snapshot.selection) {
                 await dispatchSnapshotCommand(target, input: input, snapshot: snapshot)
             }
@@ -150,7 +159,7 @@ extension WorkspaceRootView {
                     canProceed: canProceed,
                     beforePerform: {
                         if input.mode == .interactive {
-                            await dismissLauncherBeforeCommand()
+                            await environment.dismissLauncherBeforeCommand()
                         }
                     }
                 )
@@ -188,7 +197,7 @@ extension WorkspaceRootView {
                     return .unavailable(reason: reason)
                 case .failed(let reason):
                     if input.mode == .interactive && input.pipelineExecution == nil {
-                        showCommandPaletteToast(reason)
+                        environment.showToast(reason)
                     }
                     return .failed(reason: reason)
                 }
@@ -202,7 +211,7 @@ extension WorkspaceRootView {
             guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: pipelineID) else {
                 let label = KeymapStore.shared.title(for: target)
                 if input.mode == .interactive {
-                    showCommandPaletteToast("Composite command not found: \(label)")
+                    environment.showToast("Composite command not found: \(label)")
                 }
                 return .staleTarget(label: label)
             }
@@ -246,9 +255,9 @@ extension WorkspaceRootView {
                 return .executed(nil)
             }
             if input.mode == .interactive {
-                await dismissLauncherBeforeCommand()
+                await environment.dismissLauncherBeforeCommand()
             }
-            return await executePipelineSteps(steps, snapshot: snapshot)
+            return await environment.executePipelineSteps(steps, snapshot, true)
 
         default:
             return dispatchSynchronousCommand()
