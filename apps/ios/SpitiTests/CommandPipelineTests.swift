@@ -547,42 +547,60 @@ final class CommandPipelineTests: XCTestCase {
         let store = try makeWorkspaceStore()
         store.edit("destination.md", text: "# Command destination\n\nResolved command output.")
         let controller = WorkspaceLayoutController(initialSelection: .empty)
-        let workspace = WorkspaceSplitView(
-            store: store,
-            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
-            joinedGroups: [],
-            activeGroupLocation: .legacyRoot,
-            onSwitchGroup: { _ in },
-            selection: Binding(
-                get: { controller.activeSelection },
-                set: { if let selection = $0 { controller.navigateActivePane(to: selection) } }
-            ),
-            detailNavPath: .constant([]),
-            pendingAutoFocusPath: .constant(nil),
-            searchQuery: .constant(""),
-            searchSelectedTags: .constant([]),
-            pendingSearchFocus: .constant(false),
-            onShowSettings: {},
-            onShowSearch: { _, _ in },
-            onOpenEntry: { _ in },
-            onCreateNote: { _ in },
-            onSelectHistoryTarget: { _ in },
-            canGoBack: false,
-            canGoForward: false,
-            onGoBack: {},
-            onGoForward: {},
-            layoutController: controller,
-            showsSidebar: false
-        )
-        let host = UIHostingController(rootView: workspace)
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 900, height: 640))
+        func workspace() -> WorkspaceSplitView {
+            WorkspaceSplitView(
+                store: store,
+                sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+                joinedGroups: [],
+                activeGroupLocation: .legacyRoot,
+                onSwitchGroup: { _ in },
+                selection: Binding(
+                    get: { controller.activeSelection },
+                    set: { if let selection = $0 { controller.navigateActivePane(to: selection) } }
+                ),
+                detailNavPath: .constant([]),
+                pendingAutoFocusPath: .constant(nil),
+                searchQuery: .constant(""),
+                searchSelectedTags: .constant([]),
+                pendingSearchFocus: .constant(false),
+                onShowSettings: {},
+                onShowSearch: { _, _ in },
+                onOpenEntry: { _ in },
+                onCreateNote: { _ in },
+                onSelectHistoryTarget: { _ in },
+                canGoBack: false,
+                canGoForward: false,
+                onGoBack: {},
+                onGoForward: {},
+                layoutController: controller,
+                showsSidebar: false
+            )
+        }
+        let host = UIHostingController(rootView: workspace())
+        let frame = CGRect(x: 0, y: 0, width: 900, height: 640)
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+            window.frame = frame
+        } else {
+            window = UIWindow(frame: frame)
+        }
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
         host.view.frame = window.bounds
-        host.view.layoutIfNeeded()
 
-        XCTAssertNil(mountedCommandActivityIndicator(in: host.view))
+        func renderIndicator() -> UIActivityIndicatorView? {
+            host.rootView = workspace()
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+            return descendants(of: window).compactMap { $0 as? UIActivityIndicatorView }.first {
+                $0.accessibilityIdentifier == "pending-command-activity-indicator"
+            }
+        }
+
+        XCTAssertNil(renderIndicator())
         let target = try XCTUnwrap(controller.openOrReuseTargetPane(
             selection: .pendingURI(title: "Waiting for command"),
             explicitTargetName: nil,
@@ -591,7 +609,7 @@ final class CommandPipelineTests: XCTestCase {
             rootContainerWidth: 900,
             availableSize: window.bounds.size
         ))
-        let indicator = try XCTUnwrap(mountedCommandActivityIndicator(in: host.view))
+        let indicator = try XCTUnwrap(renderIndicator())
         XCTAssertTrue(indicator.isAnimating)
 
         let selection = WorkspaceSidebarSelection.note(path: "destination.md")
@@ -602,17 +620,8 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(resolved, target)
         XCTAssertEqual(controller.activePane.selection, selection)
         XCTAssertFalse(controller.activePane.canGoBack)
-        _ = mountedCommandActivityIndicator(in: host.view)
+        XCTAssertNil(renderIndicator())
         XCTAssertFalse(indicator.isAnimating)
-    }
-
-    private func mountedCommandActivityIndicator(in view: UIView) -> UIActivityIndicatorView? {
-        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-        view.setNeedsLayout()
-        view.layoutIfNeeded()
-        return descendants(of: view).compactMap { $0 as? UIActivityIndicatorView }.first {
-            $0.accessibilityIdentifier == "pending-command-activity-indicator"
-        }
     }
     #endif
 
