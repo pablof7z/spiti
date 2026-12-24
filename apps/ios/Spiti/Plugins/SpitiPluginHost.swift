@@ -84,11 +84,12 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     @TaskLocal private static var commandSceneBindings: [ObjectIdentifier: SceneBinding] = [:]
 
-    private struct CommandPath: Sendable {
+    private struct CommandContext: Sendable {
         let logicalPath: String?
+        let selection: PluginEditorSelection?
     }
 
-    @TaskLocal private static var commandPaths: [ObjectIdentifier: CommandPath] = [:]
+    @TaskLocal private static var commandContexts: [ObjectIdentifier: CommandContext] = [:]
     private var presentedSheetScene: SceneBinding?
     private var noteIndexCancellable: AnyCancellable?
     private var lastSyncedPeerID: ObjectIdentifier?
@@ -270,18 +271,22 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         try await Self.$commandSceneBindings.withValue(bindingCommandScene(sceneID), operation: body)
     }
 
-    func withCommandPath<T>(_ logicalPath: String?, perform body: () -> T) -> T {
-        Self.$commandPaths.withValue(overridingCommandPath(logicalPath), operation: body)
+    func withCommandContext<T>(path: String?, selection: PluginEditorSelection?, perform body: () -> T) -> T {
+        Self.$commandContexts.withValue(overridingCommandContext(path: path, selection: selection), operation: body)
     }
 
-    private func overridingCommandPath(_ logicalPath: String?) -> [ObjectIdentifier: CommandPath] {
-        var paths = Self.commandPaths
-        paths[ObjectIdentifier(self)] = CommandPath(logicalPath: logicalPath)
-        return paths
+    func withCommandContext<T>(path: String?, selection: PluginEditorSelection?, perform body: () async -> T) async -> T {
+        await Self.$commandContexts.withValue(overridingCommandContext(path: path, selection: selection), operation: body)
     }
 
-    func withCommandPath<T>(_ logicalPath: String?, perform body: () async -> T) async -> T {
-        await Self.$commandPaths.withValue(overridingCommandPath(logicalPath), operation: body)
+    private func overridingCommandContext(path: String?, selection: PluginEditorSelection?) -> [ObjectIdentifier: CommandContext] {
+        var contexts = Self.commandContexts
+        contexts[ObjectIdentifier(self)] = CommandContext(logicalPath: path, selection: selection)
+        return contexts
+    }
+
+    private var commandContext: CommandContext? {
+        Self.commandContexts[ObjectIdentifier(self)]
     }
 
     private var commandSceneBinding: SceneBinding? {
@@ -971,7 +976,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     var activeGroupID: String? { store?.groupID?.uuidString }
 
     var selectedLogicalPath: String? {
-        if let commandPath = Self.commandPaths[ObjectIdentifier(self)] { return commandPath.logicalPath }
+        if let commandContext { return commandContext.logicalPath }
         return activeSceneRouter?.selectedLogicalPath()
     }
 
@@ -1245,7 +1250,12 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     var currentEditorSelection: PluginEditorSelection? {
-        if let activePath = selectedLogicalPath,
+        if let commandContext { return commandContext.selection }
+        return liveEditorSelection
+    }
+
+    var liveEditorSelection: PluginEditorSelection? {
+        if let activePath = activeSceneRouter?.selectedLogicalPath(),
            let binding = editorPanes.values.first(where: { $0.isActivePane && $0.logicalPath == activePath }) {
             return binding.selectionProvider()
         }

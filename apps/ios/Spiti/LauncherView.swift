@@ -773,7 +773,7 @@ struct LauncherView: View {
     }
 
     private func composableCommands(for draft: LauncherPipelineComposition) -> [ExecutableCommandDescriptor] {
-        store.pluginHost.withCommandPath(draft.snapshot.logicalPath) {
+        store.pluginHost.withCommandContext(path: draft.snapshot.logicalPath, selection: draft.snapshot.selection) {
             WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
         }
     }

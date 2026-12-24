@@ -102,7 +102,7 @@ public final class MosaicoUIPlugin:
         )
     }
 
-    public static func normalizeAgentHandle(_ raw: String) -> String {
+    nonisolated public static func normalizeAgentHandle(_ raw: String) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while trimmed.hasPrefix("@") {
             trimmed.removeFirst()

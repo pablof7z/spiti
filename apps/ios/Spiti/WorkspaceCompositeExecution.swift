@@ -4,7 +4,7 @@ import SwiftUI
 
 extension WorkspaceRootView {
     private func selection(in logicalPath: String?) -> PluginEditorSelection? {
-        guard let logicalPath, let selection = store.pluginHost.editor.currentSelection,
+        guard let logicalPath, let selection = store.pluginHost.liveEditorSelection,
               CanonicalLogicalPath(selection.logicalPath) == CanonicalLogicalPath(logicalPath) else {
             return nil
         }
@@ -12,15 +12,16 @@ extension WorkspaceRootView {
     }
 
     func capturePipelineContext(_ input: CommandInvocationInput) -> CommandPipelineRunner.SnapshotContext {
-        let path = input.logicalPath ?? store.pluginHost.selectedLogicalPath
+        let useEditor = input.allowsAmbientEditorContext
+        let path = input.logicalPath ?? (useEditor ? store.pluginHost.selectedLogicalPath : nil)
         return CommandPipelineRunner.SnapshotContext(
             mode: input.mode,
             logicalPath: path,
-            selection: selection(in: path),
+            selection: useEditor ? selection(in: path) : nil,
             invocationContext: input.invocationContext,
             disposition: input.disposition,
             sourcePaneID: input.sourcePaneID,
-            creationDirectory: commandCreationDirectory(for: path)
+            creationDirectory: commandCreationDirectory(for: path, useActiveDirectory: useEditor)
         )
     }
 
@@ -31,7 +32,7 @@ extension WorkspaceRootView {
         snapshot: CommandPipelineRunner.SnapshotContext,
         isComposite: Bool = true
     ) async -> CommandDispatchResult {
-        let definitions = store.pluginHost.withCommandPath(snapshot.logicalPath) {
+        let definitions = store.pluginHost.withCommandContext(path: snapshot.logicalPath, selection: snapshot.selection) {
             WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
         }
         let byID = Dictionary(definitions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })

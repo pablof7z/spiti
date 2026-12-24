@@ -63,6 +63,10 @@ struct CommandInvocationInput: Equatable, Sendable {
         )
     }
 
+    var allowsAmbientEditorContext: Bool {
+        mode == .interactive && invocationContext == nil
+    }
+
     func stringArgument(_ key: String) -> String? {
         arguments[key]?.nonEmptyTrimmedString
     }

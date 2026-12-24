@@ -554,3 +554,18 @@ enum WorkspacePath {
         availableNoteStoragePath(directory: directory, slug: slug, existingPaths: Array(existingPaths))
     }
 }
+
+extension WorkspaceStore {
+    func commandCreationDirectory(at logicalPath: String) -> String? {
+        switch resolveTarget(forLogicalPath: logicalPath) {
+        case .root:
+            return ""
+        case .note(let storagePath, let isArchived) where !isArchived:
+            return pathCatalog.resolveScope(forStorageOwner: storagePath).directory
+        case .folder:
+            return pathCatalog.resolveScope(CanonicalLogicalPath(logicalPath))?.directory
+        default:
+            return nil
+        }
+    }
+}

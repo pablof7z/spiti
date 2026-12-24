@@ -208,10 +208,10 @@ final class CommandPipelineTests: XCTestCase {
         let first = try makeWorkspaceStore()
         let second = try makeWorkspaceStore()
         let originalSecondPath = second.pluginHost.selectedLogicalPath
-        await first.pluginHost.withCommandPath("/notes/first") {
+        await first.pluginHost.withCommandContext(path: "/notes/first", selection: nil) {
             XCTAssertEqual(first.pluginHost.selectedLogicalPath, "/notes/first")
             XCTAssertEqual(second.pluginHost.selectedLogicalPath, originalSecondPath)
-            await second.pluginHost.withCommandPath("/notes/second") {
+            await second.pluginHost.withCommandContext(path: "/notes/second", selection: nil) {
                 XCTAssertEqual(first.pluginHost.selectedLogicalPath, "/notes/first")
                 XCTAssertEqual(second.pluginHost.selectedLogicalPath, "/notes/second")
             }
@@ -808,6 +808,43 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     #if targetEnvironment(macCatalyst)
+    func testHookAndCLICommandsDoNotInheritAnEditorSelection() throws {
+        let store = try makeWorkspaceStore()
+        let workspace = WorkspaceRootView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: .legacyRoot,
+            switchGroup: { _ in },
+            openSettings: {}
+        )
+        let path = "/notes/private"
+        let selection = PluginEditorSelection(logicalPath: path, utf16SourceRange: 0..<7, selectedText: "private")
+        store.pluginHost.editorPanes[UUID()] = SpitiPluginHost.EditorPaneBinding(
+            logicalPath: path, isActivePane: true, selectionProvider: { selection },
+            toolbarModeProvider: { nil }, handleCommand: { _ in }
+        )
+        XCTAssertEqual(store.pluginHost.editor.currentSelection, selection)
+
+        let interactive = workspace.capturePipelineContext(.interactive(logicalPath: path))
+        XCTAssertEqual(interactive.selection, selection)
+
+        let event: CommandValue = .object(["kind": .string("hook_event"), "event": .string("note.saved")])
+        let hook = workspace.capturePipelineContext(.programmatic(logicalPath: path, invocationContext: event))
+        XCTAssertEqual(hook.logicalPath, path)
+        XCTAssertEqual(hook.invocationContext, event)
+        XCTAssertNil(hook.selection)
+        store.pluginHost.withCommandContext(path: hook.logicalPath, selection: hook.selection) {
+            XCTAssertNil(store.pluginHost.editor.currentSelection)
+        }
+
+        let cli = store.pluginHost.withCommandContext(path: path, selection: selection) {
+            workspace.capturePipelineContext(.programmatic())
+        }
+        XCTAssertNil(cli.logicalPath)
+        XCTAssertNil(cli.selection)
+    }
+
     func testOpenURIKeepsEmbeddedDispositionUnlessAnOverrideWasSupplied() async throws {
         let store = try makeWorkspaceStore()
         let workspace = WorkspaceRootView(

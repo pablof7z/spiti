@@ -1208,19 +1208,6 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    func commandCreationDirectory(at logicalPath: String) -> String? {
-        switch resolveTarget(forLogicalPath: logicalPath) {
-        case .root:
-            return ""
-        case .note(let storagePath, let isArchived) where !isArchived:
-            return pathCatalog.resolveScope(forStorageOwner: storagePath).directory
-        case .folder:
-            return pathCatalog.resolveScope(CanonicalLogicalPath(logicalPath))?.directory
-        default:
-            return nil
-        }
-    }
-
     /// Resolves a logical or storage deep link. Interactive callers may open an unsaved draft.
     func resolveSelection(forDeepLinkPath rawPath: String, existingOnly: Bool = false) -> WorkspaceSidebarSelection? {
         guard let reference = WorkspacePath.DeepLinkReference(rawPath) else { return nil }

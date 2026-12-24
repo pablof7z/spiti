@@ -610,8 +610,8 @@ struct WorkspaceRootView: View {
         }
     }
 
-    func commandCreationDirectory(for logicalPath: String?) -> String? {
-        guard let logicalPath else { return activeNewNoteDirectory }
+    func commandCreationDirectory(for logicalPath: String?, useActiveDirectory: Bool = true) -> String? {
+        guard let logicalPath else { return useActiveDirectory ? activeNewNoteDirectory : defaultScopedNewNoteDirectory }
         return store.commandCreationDirectory(at: logicalPath)
     }
 
@@ -2476,7 +2476,7 @@ struct WorkspaceRootView: View {
         _ input: CommandInvocationInput, present: (String) -> Void
     ) -> CommandDispatchResult {
         let directory = input.pipelineExecution.map { $0.snapshot.creationDirectory }
-            ?? commandCreationDirectory(for: input.logicalPath)
+            ?? commandCreationDirectory(for: input.logicalPath, useActiveDirectory: input.allowsAmbientEditorContext)
         guard let directory else {
             return .unavailable(reason: "The original note location is unavailable.")
         }
@@ -2487,8 +2487,9 @@ struct WorkspaceRootView: View {
 
     func dispatchNewNoteCommand(_ input: CommandInvocationInput) -> CommandDispatchResult {
         let contextScope = input.logicalPath.map { CanonicalLogicalPath($0) }
+        let activeNotePath = input.allowsAmbientEditorContext ? activeNotePathForCommands : nil
         let anchorScope = contextScope
-            ?? activeNotePathForCommands.map { store.pathCatalog.scope(forStorageDirectory: store.pathCatalog.companionDirectory(forStorage: $0)) }
+            ?? activeNotePath.map { store.pathCatalog.scope(forStorageDirectory: store.pathCatalog.companionDirectory(forStorage: $0)) }
             ?? .root
         let fallbackDirectory: String
         if let execution = input.pipelineExecution {
@@ -2497,7 +2498,8 @@ struct WorkspaceRootView: View {
             }
             fallbackDirectory = directory
         } else {
-            fallbackDirectory = contextScope.flatMap { store.pathCatalog.storageDirectory(for: $0) } ?? activeNewNoteDirectory
+            fallbackDirectory = contextScope.flatMap { store.pathCatalog.storageDirectory(for: $0) }
+                ?? (input.allowsAmbientEditorContext ? activeNewNoteDirectory : defaultScopedNewNoteDirectory)
         }
         let resolution = store.commandCatalog.resolveNewNote(
             boundArguments: input.arguments, anchorScope: anchorScope, fallbackDirectory: fallbackDirectory
@@ -3349,7 +3351,7 @@ struct WorkspaceRootView: View {
                     return .unavailable(reason: "The note active when this command started is no longer selected.")
                 }
                 if requirement == .editorSelection,
-                   store.pluginHost.editor.currentSelection != pipelineExecution.snapshot.selection {
+                   store.pluginHost.liveEditorSelection != pipelineExecution.snapshot.selection {
                     return .unavailable(reason: "The editor selection changed after this command started.")
                 }
             }

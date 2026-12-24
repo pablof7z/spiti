@@ -63,11 +63,8 @@ public enum MosaicoURLParser {
         let rawAgent = components.queryItems?
             .first(where: { $0.name.lowercased() == "agent" })?
             .value
-        let normalizedAgent: String? = rawAgent.flatMap { raw in
-            var norm = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            while norm.hasPrefix("@") { norm.removeFirst() }
-            norm = norm.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            return norm.isEmpty ? nil : norm
+        let normalizedAgent = rawAgent.map(MosaicoUIPlugin.normalizeAgentHandle).flatMap {
+            $0.isEmpty ? nil : $0
         }
 
         let relay = components.queryItems?.first(where: { $0.name == "relay" })?.value

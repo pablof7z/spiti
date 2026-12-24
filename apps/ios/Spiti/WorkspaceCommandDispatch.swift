@@ -103,17 +103,17 @@ extension WorkspaceRootView {
     ) async -> CommandDispatchResult {
         let sceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
         return await store.pluginHost.withActiveScene(sceneID) {
-            let path = input.pipelineExecution.map { $0.snapshot.logicalPath }
-                ?? (input.logicalPath ?? store.pluginHost.selectedLogicalPath)
-            return await store.pluginHost.withCommandPath(path) {
-                await dispatchSnapshotCommand(target, input: input)
+            let snapshot = input.pipelineExecution?.snapshot ?? capturePipelineContext(input)
+            return await store.pluginHost.withCommandContext(path: snapshot.logicalPath, selection: snapshot.selection) {
+                await dispatchSnapshotCommand(target, input: input, snapshot: snapshot)
             }
         }
     }
 
     private func dispatchSnapshotCommand(
         _ target: CommandTarget,
-        input: CommandInvocationInput
+        input: CommandInvocationInput,
+        snapshot: CommandPipelineRunner.SnapshotContext
     ) async -> CommandDispatchResult {
         let canPrompt = input.mode == .interactive && input.pipelineExecution == nil
         let launcherToken = canPrompt && launcherSession.isOpen
@@ -129,7 +129,6 @@ extension WorkspaceRootView {
                 return await definition.dispatch(self, input, canPrompt)
             }
             if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }) {
-                let snapshot = input.pipelineExecution?.snapshot ?? capturePipelineContext(input)
                 let outcome = await executePluginLauncherCommand(
                     hostCmd,
                     input: input,
@@ -202,7 +201,6 @@ extension WorkspaceRootView {
                 return .staleTarget(label: label)
             }
             let steps = CommandPipelineRunner.bindRuntimeInputs(input.arguments, to: pipeline.steps)
-            let snapshot = capturePipelineContext(input)
             if canPrompt, !CommandPipeline.askSlots(in: steps).isEmpty {
                 let descriptors = WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
                 var compSteps: [LauncherCompositionStep] = []
