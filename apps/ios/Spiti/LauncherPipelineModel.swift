@@ -13,6 +13,7 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
     let outputFields: [PluginCommandOutputField]
     var boundArguments: [String: CommandStepArgument]
     var activeParameterIndex: Int
+    let savedBindingIDs: Set<String>
 
     var allParameters: [PluginCommandParameter] {
         baseParameters + dynamicParameters
@@ -58,7 +59,8 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
         dynamicParameters: [PluginCommandParameter] = [],
         outputFields: [PluginCommandOutputField] = [],
         boundArguments: [String: CommandStepArgument] = [:],
-        activeParameterIndex: Int = 0
+        activeParameterIndex: Int = 0,
+        savedBindingIDs: Set<String> = []
     ) {
         self.id = id
         self.canonicalCommandID = canonicalCommandID
@@ -69,6 +71,29 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
         self.outputFields = outputFields
         self.boundArguments = boundArguments
         self.activeParameterIndex = activeParameterIndex
+        self.savedBindingIDs = savedBindingIDs
+    }
+
+    mutating func setArgument(_ value: CommandValue?, for parameterID: String) {
+        let binding = value.map(CommandStepArgument.literal)
+            ?? (savedBindingIDs.contains(parameterID) ? .ask : nil)
+        if baseParameters.contains(where: { $0.id == parameterID }), boundArguments[parameterID] != binding {
+            for parameter in dynamicParameters where !savedBindingIDs.contains(parameter.id) {
+                guard case .literal = boundArguments[parameter.id] else { continue }
+                boundArguments.removeValue(forKey: parameter.id)
+            }
+        }
+        boundArguments[parameterID] = binding
+    }
+
+    mutating func updateDynamicParameters(_ parameters: [PluginCommandParameter]) {
+        let known = Set((baseParameters + parameters).map(\.id))
+        let missingPrompts = boundArguments.keys.sorted().compactMap { id -> PluginCommandParameter? in
+            guard !known.contains(id), case .ask = boundArguments[id] else { return nil }
+            return dynamicParameters.first(where: { $0.id == id })
+                ?? PluginCommandParameter(id: id, placeholder: id, kind: .text)
+        }
+        dynamicParameters = parameters + missingPrompts
     }
 
     func toPipelineStep() -> CommandPipelineStep {
@@ -90,8 +115,9 @@ struct LauncherPipelineComposition: Equatable, Sendable {
     var savedPipelineID: UUID?
     var savedPipelineTitle: String?
     /// Snapshotted once before launcher focus shift; never frozen when pinning/hotkeying.
-    let contextLogicalPath: String?
-    let contextSelection: PluginEditorSelection?
+    let snapshot: CommandPipelineRunner.SnapshotContext
+
+    var contextLogicalPath: String? { snapshot.logicalPath }
 
     init(
         steps: [LauncherCompositionStep],
@@ -99,16 +125,14 @@ struct LauncherPipelineComposition: Equatable, Sendable {
         isPickingNextPipeCommand: Bool = false,
         savedPipelineID: UUID? = nil,
         savedPipelineTitle: String? = nil,
-        contextLogicalPath: String? = nil,
-        contextSelection: PluginEditorSelection? = nil
+        snapshot: CommandPipelineRunner.SnapshotContext = .init()
     ) {
         self.steps = steps
         self.activeStepIndex = min(max(0, activeStepIndex), max(0, steps.count - 1))
         self.isPickingNextPipeCommand = isPickingNextPipeCommand
         self.savedPipelineID = savedPipelineID
         self.savedPipelineTitle = savedPipelineTitle
-        self.contextLogicalPath = contextLogicalPath
-        self.contextSelection = contextSelection
+        self.snapshot = snapshot
     }
 
     /// Convenience single-step initializer matching existing call sites.
@@ -121,8 +145,7 @@ struct LauncherPipelineComposition: Equatable, Sendable {
         outputFields: [PluginCommandOutputField] = [],
         boundArguments: [String: CommandValue] = [:],
         activeParameterIndex: Int = 0,
-        contextLogicalPath: String? = nil,
-        contextSelection: PluginEditorSelection? = nil
+        snapshot: CommandPipelineRunner.SnapshotContext = .init()
     ) {
         let stepArgs = boundArguments.mapValues { CommandStepArgument.literal($0) }
         self.init(
@@ -140,8 +163,7 @@ struct LauncherPipelineComposition: Equatable, Sendable {
             ],
             activeStepIndex: 0,
             isPickingNextPipeCommand: false,
-            contextLogicalPath: contextLogicalPath,
-            contextSelection: contextSelection
+            snapshot: snapshot
         )
     }
 
@@ -167,16 +189,7 @@ struct LauncherPipelineComposition: Equatable, Sendable {
         isPickingNextPipeCommand ? nil : activeStep.activeParameter
     }
 
-    var boundArguments: [String: CommandValue] {
-        get { activeStep.literalArgumentValues }
-        set {
-            var next = activeStep.boundArguments
-            for (k, v) in newValue {
-                next[k] = .literal(v)
-            }
-            steps[activeStepIndex].boundArguments = next
-        }
-    }
+    var boundArguments: [String: CommandValue] { activeStep.literalArgumentValues }
 
     var isMultiStep: Bool { steps.count > 1 || isPickingNextPipeCommand }
 

@@ -1,4 +1,5 @@
 import Foundation
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -810,6 +811,13 @@ final class KeymapStore: ObservableObject {
             return path
         }
 
+        func rewritePathArgument(_ argument: CommandValue) -> CommandValue {
+            guard let value = argument.stringValue, value.hasPrefix("/") else { return argument }
+            let current = CanonicalLogicalPath(value)
+            let mapped = mappedPath(for: current)
+            return mapped == current ? argument : .string(mapped.authoredPath)
+        }
+
         var unmovedEntries: [(CommandTarget, KeymapOverride)] = []
         var movedEntries: [(CommandTarget, CommandTarget, KeymapOverride)] = []
         var changed = false
@@ -824,23 +832,11 @@ final class KeymapStore: ObservableObject {
                 let next = mappedPath(for: scopePath)
                 updatedTarget = next == scopePath ? target : .scopedCommand(commandID: commandID, scopePath: next)
             case .parameterizedCommand(let id, let boundArguments):
-                let pathKeys = pathParameterIDs(id)
-                if pathKeys.isEmpty {
-                    updatedTarget = target
-                } else {
-                    var remapped = boundArguments
-                    var argChanged = false
-                    for (key, argument) in boundArguments where pathKeys.contains(key) {
-                        guard let value = argument.stringValue, value.hasPrefix("/") else { continue }
-                        let current = CanonicalLogicalPath(value)
-                        let next = mappedPath(for: current)
-                        if next != current {
-                            remapped[key] = .string(next.rawValue)
-                            argChanged = true
-                        }
-                    }
-                    updatedTarget = argChanged ? .command(id: id, boundArguments: remapped) : target
+                var remapped = boundArguments
+                for key in pathParameterIDs(id) {
+                    if let argument = remapped[key] { remapped[key] = rewritePathArgument(argument) }
                 }
+                updatedTarget = remapped == boundArguments ? target : .command(id: id, boundArguments: remapped)
             case .command, .launcherPreset, .pipeline:
                 updatedTarget = target
             }
@@ -876,9 +872,26 @@ final class KeymapStore: ObservableObject {
             }
         }
 
+        var nextPipelines = pipelines
+        for pipelineIndex in nextPipelines.indices {
+            for stepIndex in nextPipelines[pipelineIndex].steps.indices {
+                var step = nextPipelines[pipelineIndex].steps[stepIndex]
+                for key in pathParameterIDs(step.commandID) {
+                    guard case .literal(let argument) = step.arguments[key] else { continue }
+                    let mapped = rewritePathArgument(argument)
+                    if mapped != argument {
+                        step.arguments[key] = .literal(mapped)
+                        changed = true
+                    }
+                }
+                nextPipelines[pipelineIndex].steps[stepIndex] = step
+            }
+        }
+
         guard changed else { return }
         overrides = nextOverrides
         presets = nextPresets
+        pipelines = nextPipelines
         persistAndNotify()
     }
 

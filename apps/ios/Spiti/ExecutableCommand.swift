@@ -18,19 +18,22 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
     let scope: String
     let executionMode: String
     let source: String
+    var returnsUnstructuredValue = false
 
     static func unparameterized(
-        id: String, title: String, subtitle: String?, scope: String, executionMode: String
+        id: String, title: String, subtitle: String?, scope: String, executionMode: String,
+        producesOutput: Bool = false
     ) -> ExecutableCommandDescriptor {
         ExecutableCommandDescriptor(
             id: id, title: title, subtitle: subtitle, systemImage: "command",
             parameterSummary: nil, parameters: [], outputFields: [], dispositionSupport: nil,
-            scope: scope, executionMode: executionMode, source: "mac_app"
+            scope: scope, executionMode: executionMode, source: "mac_app",
+            returnsUnstructuredValue: producesOutput
         )
     }
 
     var producesOutput: Bool {
-        !outputFields.isEmpty
+        returnsUnstructuredValue || !outputFields.isEmpty
     }
 
     var inputSchema: [String: CommandValue] {

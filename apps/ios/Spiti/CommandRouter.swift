@@ -230,6 +230,13 @@ struct AppCommandRegistration {
 
     var title: String { CommandRegistry.builtInsByID[id]?.title ?? id }
     var description: String { CommandRegistry.builtInsByID[id]?.subtitle ?? title }
+
+    var descriptor: ExecutableCommandDescriptor {
+        .unparameterized(
+            id: id, title: title, subtitle: description,
+            scope: "app", executionMode: executionMode, producesOutput: producesOutput
+        )
+    }
 }
 
 /// Platform-agnostic command router (Mac Catalyst and iPadOS) that keeps active workspace
@@ -511,12 +518,7 @@ final class WorkspaceCommandRouter: ObservableObject {
 
     /// Daemon-only commands stay in CLI and hook discovery unless a UI plugin supplies a composer.
     func commandPipelineCatalog(pluginHost: SpitiPluginHost) -> [ExecutableCommandDescriptor] {
-        let app = appCommands.values.map { command in
-            ExecutableCommandDescriptor.unparameterized(
-                id: command.id, title: command.title, subtitle: command.description,
-                scope: "app", executionMode: command.executionMode
-            )
-        }
+        let app = appCommands.values.map(\.descriptor)
         let window = CommandRegistry.builtIns.compactMap { command -> ExecutableCommandDescriptor? in
             guard let discovery = command.discovery, appCommands[command.id] == nil,
                   BuiltInExecutableCommands.descriptor(for: command.id) == nil,
@@ -637,17 +639,9 @@ final class WorkspaceCommandRouter: ObservableObject {
         // 1. Registered app-scoped commands (single owner: SpitiApp / WorkspacePool)
         for reg in appCommands.values {
             let avail = reg.isAvailable()
-            byID[reg.id] = AppCommandDescriptor(
-                id: reg.id,
-                title: reg.title,
-                description: reg.description,
-                scope: "app",
-                executionMode: reg.executionMode,
-                inputSchema: [:],
-                producesOutput: reg.producesOutput,
+            byID[reg.id] = reg.descriptor.appCommandDescriptor(
                 available: avail,
-                unavailableReason: avail ? nil : reg.unavailableReason(),
-                source: "mac_app"
+                unavailableReason: avail ? nil : reg.unavailableReason()
             )
         }
 

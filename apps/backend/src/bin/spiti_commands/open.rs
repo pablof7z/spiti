@@ -923,7 +923,14 @@ fn resolve_app_socket_path() -> Result<PathBuf> {
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
 async fn send_once(sock_path: &Path, payload: &[u8]) -> std::io::Result<MacUiCommandResponse> {
-    let mut stream = UnixStream::connect(sock_path).await?;
+    exchange_app_command(UnixStream::connect(sock_path).await?, payload).await
+}
+
+#[cfg(any(target_os = "macos", target_abi = "macabi"))]
+async fn exchange_app_command(
+    mut stream: UnixStream,
+    payload: &[u8],
+) -> std::io::Result<MacUiCommandResponse> {
     stream.write_all(payload).await?;
     stream.flush().await?;
     let mut reader = BufReader::new(stream);
@@ -953,9 +960,14 @@ async fn send_app_command<P: Serialize>(
     let mut payload = serde_json::to_vec(request)?;
     payload.push(b'\n');
 
-    let response = match timeout(IPC_IO_TIMEOUT, send_once(&sock_path, &payload)).await {
-        Ok(Ok(resp)) => resp,
-        Ok(Err(err))
+    let connect = || async {
+        timeout(IPC_IO_TIMEOUT, UnixStream::connect(&sock_path))
+            .await
+            .map_err(std::io::Error::from)?
+    };
+    let stream = match connect().await {
+        Ok(stream) => stream,
+        Err(err)
             if matches!(
                 err.kind(),
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
@@ -966,33 +978,25 @@ async fn send_app_command<P: Serialize>(
                 spiti_host::node_launch::AutoStartTarget::MacApp { background },
             )
             .await?;
-            timeout(IPC_IO_TIMEOUT, send_once(&sock_path, &payload))
-                .await
-                .with_context(|| {
-                    format!(
-                        "timed out waiting for Spiti+ app IPC response on {}",
-                        sock_path.display()
-                    )
-                })?
-                .with_context(|| {
-                    format!(
-                        "Spiti+ app IPC socket {} did not become ready",
-                        sock_path.display()
-                    )
-                })?
+            connect().await.with_context(|| {
+                format!("Spiti+ app IPC socket {} did not become ready", sock_path.display())
+            })?
         }
-        Ok(Err(err)) => {
-            bail!(
-                "failed to talk to Spiti+ app IPC socket {}: {err}",
-                sock_path.display()
-            );
-        }
-        Err(_) => {
-            bail!(
-                "timed out waiting for Spiti+ app IPC response on {}",
-                sock_path.display()
-            );
-        }
+        Err(err) => bail!("failed to connect to Spiti+ app IPC socket {}: {err}", sock_path.display()),
+    };
+
+    let exchange = exchange_app_command(stream, &payload);
+    let response = if request.command == "run" {
+        // Once submitted, a composite may still be mutating the workspace.
+        // Wait for its actual result and never replay a submitted request.
+        exchange.await.with_context(|| {
+            format!("lost the response to {verb} on {}; execution outcome is unknown", sock_path.display())
+        })?
+    } else {
+        timeout(IPC_IO_TIMEOUT, exchange)
+            .await
+            .with_context(|| format!("timed out waiting for Spiti+ app IPC response on {}", sock_path.display()))?
+            .with_context(|| format!("failed to talk to Spiti+ app IPC socket {}", sock_path.display()))?
     };
 
     if !response.ok {

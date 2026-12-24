@@ -884,10 +884,11 @@ struct LauncherView: View {
         } else {
             List {
                 Button {
+                    let disposition = resolvedCompositionDisposition(for: comp, explicitModifiers: nil)
                     clearMacKeyModifiers()
                     isSearchFocused = false
                     historyStore.recordUse(target: comp.reusableTarget)
-                    onRunComposedCommand(comp, nil)
+                    onRunComposedCommand(comp, disposition)
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "arrow.turn.down.left")
@@ -988,7 +989,7 @@ struct LauncherView: View {
         explicitModifiers: NavigationModifiers?
     ) -> OpenDisposition? {
         guard let support = store.commandCatalog.command(id: comp.canonicalCommandID)?.dispositionSupport else {
-            return nil
+            return comp.snapshot.disposition
         }
         let modifiers: NavigationModifiers
         #if targetEnvironment(macCatalyst)
@@ -1001,6 +1002,9 @@ struct LauncherView: View {
         #else
         modifiers = []
         #endif
+        if modifiers.isEmpty, let disposition = comp.snapshot.disposition {
+            return disposition
+        }
         return WorkspaceNavigationPolicy.resolve(
             support: support.dispositionSupport,
             surface: .launcher,
@@ -1012,15 +1016,7 @@ struct LauncherView: View {
     private func selectCompositionCompletion(_ completion: PluginCommandCompletion) {
         guard var comp = presentation.composition,
               let activeParam = comp.activeParameter else { return }
-        // Changing a base parameter invalidates any previously bound dynamic parameter values
-        // (e.g., switching ActionA -> ActionB clears stale `ask_0` text).
-        let editedBaseParam = comp.baseParameters.contains(where: { $0.id == activeParam.id })
-        if editedBaseParam && comp.boundArguments[activeParam.id]?.stringValue != completion.id {
-            for dyn in comp.dynamicParameters {
-                comp.activeStep.boundArguments.removeValue(forKey: dyn.id)
-            }
-        }
-        comp.activeStep.boundArguments[activeParam.id] = .literal(.string(completion.id))
+        comp.activeStep.setArgument(.string(completion.id), for: activeParam.id)
         compositionMutationToken &+= 1
         let token = compositionMutationToken
         let cmdID = comp.canonicalCommandID
@@ -1032,7 +1028,7 @@ struct LauncherView: View {
             )
             guard compositionMutationToken == token,
                   presentation.composition?.canonicalCommandID == cmdID else { return }
-            comp.dynamicParameters = nextDynamic
+            comp.activeStep.updateDynamicParameters(nextDynamic)
             comp.selectNextUnboundParameter()
             presentation.composition = comp
             presentation.spec.query = ""
@@ -1075,17 +1071,11 @@ struct LauncherView: View {
                     input: query
                 )?.rawValue ?? query.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !resolved.isEmpty else { return }
-                if comp.baseParameters.contains(where: { $0.id == activeParam.id }),
-                   comp.boundArguments[activeParam.id]?.stringValue != resolved {
-                    for dyn in comp.dynamicParameters {
-                        comp.activeStep.boundArguments.removeValue(forKey: dyn.id)
-                    }
-                }
-                comp.activeStep.boundArguments[activeParam.id] = .literal(.string(resolved))
+                comp.activeStep.setArgument(.string(resolved), for: activeParam.id)
             case .text:
                 let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }
-                comp.activeStep.boundArguments[activeParam.id] = .literal(.string(trimmed))
+                comp.activeStep.setArgument(.string(trimmed), for: activeParam.id)
             }
             compositionMutationToken &+= 1
             let token = compositionMutationToken
@@ -1098,7 +1088,7 @@ struct LauncherView: View {
                 )
                 guard compositionMutationToken == token,
                       presentation.composition?.canonicalCommandID == cmdID else { return }
-                comp.dynamicParameters = nextDynamic
+                comp.activeStep.updateDynamicParameters(nextDynamic)
                 comp.selectNextUnboundParameter()
                 presentation.composition = comp
                 presentation.spec.query = ""
@@ -1614,12 +1604,7 @@ struct LauncherView: View {
             if comp.activeParameterIndex > 0 {
                 let prevIndex = comp.activeParameterIndex - 1
                 let prevParam = comp.allParameters[prevIndex]
-                comp.boundArguments.removeValue(forKey: prevParam.id)
-                if comp.baseParameters.contains(where: { $0.id == prevParam.id }) {
-                    for dyn in comp.dynamicParameters {
-                        comp.boundArguments.removeValue(forKey: dyn.id)
-                    }
-                }
+                comp.activeStep.setArgument(nil, for: prevParam.id)
                 let cmdID = comp.canonicalCommandID
                 let bound = comp.boundArguments
                 comp.activeParameterIndex = prevIndex
@@ -1633,7 +1618,7 @@ struct LauncherView: View {
                     guard compositionMutationToken == token,
                           var latest = presentation.composition,
                           latest.canonicalCommandID == cmdID else { return }
-                    latest.dynamicParameters = nextDynamic
+                    latest.activeStep.updateDynamicParameters(nextDynamic)
                     presentation.composition = latest
                 }
             } else {

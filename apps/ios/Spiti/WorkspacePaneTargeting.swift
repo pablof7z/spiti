@@ -173,6 +173,7 @@ extension WorkspaceLayoutController {
         widthSpec: PaneWidthSpec?,
         rootContainerWidth: CGFloat,
         availableSize: CGSize? = nil,
+        sourcePaneID: UUID? = nil,
         onPendingPaneCreated: (UUID) -> Void = { _ in }
     ) -> String? {
         let target = PaneCommandTarget(explicitTargetName)
@@ -197,9 +198,10 @@ extension WorkspaceLayoutController {
         }
         if case .handle? = target { return nil }
 
-        let originalPaneID = activePaneID
+        let originalPaneID = sourcePaneID ?? activePaneID
+        guard tabs.contains(where: { $0.root.containsPane(id: originalPaneID) }) else { return nil }
         let resolvedPaneID = WorkspaceNavigator.placeInWorkspace(
-            selection, disposition: disposition, sourcePaneID: nil, controller: self,
+            selection, disposition: disposition, sourcePaneID: originalPaneID, controller: self,
             availableSize: availableSize
         ) ?? originalPaneID
 
@@ -207,6 +209,7 @@ extension WorkspaceLayoutController {
             updatePane(id: resolvedPaneID) { pane in
                 pane.targetName = name
             }
+            persistImmediately()
         }
         if let widthSpec {
             applyVerticalSplitWidth(

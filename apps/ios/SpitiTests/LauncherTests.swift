@@ -1187,7 +1187,7 @@ final class LauncherTests: XCTestCase {
                 PluginCommandParameter(id: "ask_0", placeholder: "What do you want?", kind: .text),
             ],
             boundArguments: ["action": .string("check"), "agent": .string("pi-dev"), "ask_0": .string("is this true?")],
-            contextLogicalPath: "/projects/locks"
+            snapshot: .init(logicalPath: "/projects/locks")
         )
         XCTAssertEqual(
             comp.reusableTarget,
@@ -1827,11 +1827,13 @@ final class LauncherTests: XCTestCase {
             ],
             boundArguments: ["action": .string("check"), "agent": .string("pi-dev")],
             activeParameterIndex: 2,
-            contextLogicalPath: "/projects/locks",
-            contextSelection: PluginEditorSelection(
+            snapshot: .init(
                 logicalPath: "/projects/locks",
-                utf16SourceRange: 15..<26,
-                selectedText: "Hello world"
+                selection: PluginEditorSelection(
+                    logicalPath: "/projects/locks",
+                    utf16SourceRange: 15..<26,
+                    selectedText: "Hello world"
+                )
             )
         )
         var state = LauncherPresentationState(

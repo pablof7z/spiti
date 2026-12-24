@@ -525,6 +525,40 @@ final class CommandPipelineTests: XCTestCase {
         }
     }
 
+    func testSuppliedRuntimeInputsSurviveOpeningTheRemainingPrompt() {
+        let steps = [
+            CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .ask]),
+            CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .ask, "width": .ask]),
+        ]
+        let prepared = CommandPipelineRunner.bindRuntimeInputs(
+            ["0.uri": .string("/first"), "width": .int(320)],
+            to: steps
+        )
+        XCTAssertEqual(prepared[0].arguments["uri"], .literal(.string("/first")))
+        XCTAssertEqual(prepared[1].arguments["width"], .literal(.int(320)))
+        XCTAssertEqual(CommandPipeline.askSlots(in: prepared).map(\.stepIndex), [1])
+    }
+
+    func testChangingAnActionKeepsSavedBindingsAndPromptsSelectable() {
+        let action = PluginCommandParameter(id: "action", placeholder: "Action", kind: .entity)
+        let prompt = PluginCommandParameter(id: "ask_0", placeholder: "Question", kind: .text)
+        var step = LauncherCompositionStep(
+            canonicalCommandID: "test.action",
+            title: "Test Action",
+            baseParameters: [action],
+            dynamicParameters: [prompt],
+            boundArguments: ["action": .ask, "ask_0": .ask, "prior": .output(stepIndex: 0, field: "context")],
+            savedBindingIDs: ["action", "ask_0", "prior"]
+        )
+
+        step.setArgument(.string("example"), for: "action")
+        step.updateDynamicParameters([])
+
+        XCTAssertEqual(step.boundArguments["ask_0"], .ask)
+        XCTAssertEqual(step.boundArguments["prior"], .output(stepIndex: 0, field: "context"))
+        XCTAssertEqual(step.allParameters[step.firstUnboundParameterIndex ?? 0], prompt)
+    }
+
     func testMissingLaterPromptStopsPipelineBeforeSideEffects() async {
         let steps = [
             CommandPipelineStep(commandID: "first"),

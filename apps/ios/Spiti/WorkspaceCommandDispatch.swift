@@ -96,6 +96,19 @@ extension WorkspaceRootView {
         return selection
     }
 
+    private func capturePipelineContext(_ input: CommandInvocationInput) -> CommandPipelineRunner.SnapshotContext {
+        let path = input.logicalPath ?? store.pluginHost.selectedLogicalPath
+        return CommandPipelineRunner.SnapshotContext(
+            mode: input.mode,
+            logicalPath: path,
+            selection: selection(in: path),
+            invocationContext: input.invocationContext,
+            disposition: input.disposition,
+            sourcePaneID: input.sourcePaneID,
+            creationDirectory: commandCreationDirectory(for: path)
+        )
+    }
+
     /// Pure execution path for plugin launcher commands (used by interactive Omnibar,
     /// `CommandPipelineRunner`, `spiti run`, and hooks). Never touches `launcherSession`.
     func executePluginLauncherCommand(
@@ -153,15 +166,13 @@ extension WorkspaceRootView {
     func dispatchOpenURICommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
         if canPrompt, input.arguments.isEmpty {
             let command = BuiltInExecutableCommands.openURI
-            let path = input.logicalPath ?? store.pluginHost.selectedLogicalPath
             let composition = LauncherPipelineComposition(
                 canonicalCommandID: command.id,
                 title: command.title,
                 parameterSummary: command.parameterSummary,
                 baseParameters: command.parameters,
                 outputFields: command.outputFields,
-                contextLogicalPath: path,
-                contextSelection: selection(in: path)
+                snapshot: capturePipelineContext(input)
             )
             launcherSession.open(LauncherPresentationState(
                 spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
@@ -282,6 +293,7 @@ extension WorkspaceRootView {
             widthSpec: widthSpec,
             rootContainerWidth: macSplitContainerSize.width,
             availableSize: macSplitContainerSize,
+            sourcePaneID: input.sourcePaneID,
             onPendingPaneCreated: { paneID in
                 input.pipelineExecution?.onFailure {
                     layoutController.closePendingPane(id: paneID)
@@ -304,27 +316,13 @@ extension WorkspaceRootView {
     /// pre-Step-0 context snapshotting and `.pendingURI` rollback on downstream failure.
     func executePipelineSteps(
         _ steps: [CommandPipelineStep],
-        input: CommandInvocationInput,
-        runtimeInputs: [String: CommandValue] = [:],
-        capturedContext: CommandPipelineRunner.SnapshotContext? = nil
+        snapshot: CommandPipelineRunner.SnapshotContext
     ) async -> CommandDispatchResult {
-        let snapshotPath = input.logicalPath ?? store.pluginHost.selectedLogicalPath
-        let snapshotSelection = selection(in: snapshotPath)
-        let snapshot = capturedContext ?? CommandPipelineRunner.SnapshotContext(
-            mode: input.mode,
-            logicalPath: snapshotPath,
-            selection: snapshotSelection,
-            invocationContext: input.invocationContext,
-            disposition: input.disposition
-        )
-        let execution = CommandPipelineExecution(
-            snapshot: snapshot, creationDirectory: commandCreationDirectory(for: snapshot.logicalPath)
-        )
+        let execution = CommandPipelineExecution(snapshot: snapshot)
         let sceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
         let result = await CommandPipelineRunner.run(
             steps: steps,
             snapshot: snapshot,
-            runtimeInputs: runtimeInputs,
             executeStep: { _, commandID, arguments, snap in
                 var stepInput = CommandInvocationInput(
                     mode: snap.mode,
@@ -333,6 +331,7 @@ extension WorkspaceRootView {
                     invocationContext: snap.invocationContext,
                     disposition: snap.disposition
                 )
+                stepInput.sourcePaneID = snap.sourcePaneID
                 stepInput.pipelineExecution = execution
                 return await WorkspaceCommandRouter.shared.dispatch(
                     .command(id: commandID),
@@ -342,7 +341,7 @@ extension WorkspaceRootView {
             },
             rollback: execution.rollback
         )
-        if input.mode == .interactive {
+        if snapshot.mode == .interactive {
             switch result {
             case .failed(let reason), .unavailable(let reason):
                 showCommandPaletteToast(reason)
@@ -358,6 +357,20 @@ extension WorkspaceRootView {
     /// Unified async dispatch entrypoint for this scene (used by `WorkspaceCommandRouter`,
     /// `spiti run`, hooks, Omnibar, and `CommandPipelineRunner`).
     func dispatchCommandTargetAsync(
+        _ target: CommandTarget,
+        input: CommandInvocationInput
+    ) async -> CommandDispatchResult {
+        let sceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
+        return await store.pluginHost.withActiveScene(sceneID) {
+            let path = input.pipelineExecution.map { $0.snapshot.logicalPath }
+                ?? (input.logicalPath ?? store.pluginHost.selectedLogicalPath)
+            return await store.pluginHost.withCommandPath(path) {
+                await dispatchSnapshotCommand(target, input: input)
+            }
+        }
+    }
+
+    private func dispatchSnapshotCommand(
         _ target: CommandTarget,
         input: CommandInvocationInput
     ) async -> CommandDispatchResult {
@@ -379,20 +392,12 @@ extension WorkspaceRootView {
                 return await definition.dispatch(self, effectiveInput, canPrompt)
             }
             if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == normID }) {
-                let invocationPath: String?
-                let capturedSelection: PluginEditorSelection?
-                if let execution = effectiveInput.pipelineExecution {
-                    invocationPath = execution.snapshot.logicalPath
-                    capturedSelection = execution.snapshot.selection
-                } else {
-                    invocationPath = effectiveInput.logicalPath ?? store.pluginHost.selectedLogicalPath
-                    capturedSelection = selection(in: invocationPath)
-                }
+                let snapshot = effectiveInput.pipelineExecution?.snapshot ?? capturePipelineContext(effectiveInput)
                 let outcome = await executePluginLauncherCommand(
                     hostCmd,
                     input: effectiveInput,
-                    invocationPath: invocationPath,
-                    contextSelection: capturedSelection,
+                    invocationPath: snapshot.logicalPath,
+                    contextSelection: snapshot.selection,
                     canProceed: canProceed,
                     beforePerform: {
                         if effectiveInput.mode == .interactive {
@@ -421,8 +426,7 @@ extension WorkspaceRootView {
                                 outputFields: hostCmd.command.outputFields,
                                 boundArguments: resolvedArgs,
                                 activeParameterIndex: firstUnbound,
-                                contextLogicalPath: invocationPath,
-                                contextSelection: capturedSelection
+                                snapshot: snapshot
                             )
                         ))
                         return .executed(nil)
@@ -457,42 +461,36 @@ extension WorkspaceRootView {
                 }
                 return .staleTarget(label: label)
             }
-            let askSlots = pipeline.askSlots()
-            if canPrompt, !askSlots.isEmpty {
-                let snapPath = effectiveInput.logicalPath ?? store.pluginHost.selectedLogicalPath
-                let snapSel = selection(in: snapPath)
+            let steps = CommandPipelineRunner.bindRuntimeInputs(effectiveInput.arguments, to: pipeline.steps)
+            let snapshot = capturePipelineContext(effectiveInput)
+            if canPrompt, !CommandPipeline.askSlots(in: steps).isEmpty {
                 let descriptors = WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
                 var compSteps: [LauncherCompositionStep] = []
-                for step in pipeline.steps {
+                for (index, step) in steps.enumerated() {
                     let desc = descriptors.first { $0.id == step.commandID }
                     let literalArgs = step.arguments.compactMapValues { argument -> CommandValue? in
                         guard case .literal(let value) = argument else { return nil }
                         return value
                     }
-                    var dynamic = await store.pluginHost.dynamicParameters(for: step.commandID, boundArguments: literalArgs)
-                    let base = desc?.parameters ?? []
-                    let known = Set((base + dynamic).map(\.id))
-                    for id in step.arguments.keys.sorted() where !known.contains(id) {
-                        guard case .ask = step.arguments[id] else { continue }
-                        dynamic.append(PluginCommandParameter(id: id, placeholder: id, kind: .text))
-                    }
-                    compSteps.append(LauncherCompositionStep(
+                    let dynamic = await store.pluginHost.dynamicParameters(for: step.commandID, boundArguments: literalArgs)
+                    var draftStep = LauncherCompositionStep(
                         id: step.id,
                         canonicalCommandID: step.commandID,
                         title: desc?.title ?? step.commandID,
                         parameterSummary: desc?.parameterSummary,
-                        baseParameters: base,
-                        dynamicParameters: dynamic,
+                        baseParameters: desc?.parameters ?? [],
                         outputFields: desc?.outputFields ?? [],
-                        boundArguments: step.arguments
-                    ))
+                        boundArguments: step.arguments,
+                        savedBindingIDs: Set(pipeline.steps[index].arguments.keys)
+                    )
+                    draftStep.updateDynamicParameters(dynamic)
+                    compSteps.append(draftStep)
                 }
                 var composition = LauncherPipelineComposition(
                     steps: compSteps,
                     savedPipelineID: pipeline.id,
                     savedPipelineTitle: pipeline.title,
-                    contextLogicalPath: snapPath,
-                    contextSelection: snapSel
+                    snapshot: snapshot
                 )
                 composition.selectNextUnboundParameter()
                 guard !Task.isCancelled, canProceed() else { return .unavailable(reason: "Command cancelled") }
@@ -507,11 +505,7 @@ extension WorkspaceRootView {
             if effectiveInput.mode == .interactive {
                 await dismissLauncherBeforeCommand()
             }
-            return await executePipelineSteps(
-                pipeline.steps,
-                input: effectiveInput,
-                runtimeInputs: effectiveInput.arguments
-            )
+            return await executePipelineSteps(steps, snapshot: snapshot)
 
         default:
             return dispatchCommandTargetSync(

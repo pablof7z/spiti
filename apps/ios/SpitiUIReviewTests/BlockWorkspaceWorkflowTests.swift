@@ -1736,7 +1736,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "linked-settings"
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
         app.launch()
 
         openSettings(app)
@@ -1773,10 +1773,18 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Edit Composite Command"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.textFields["pipeline-name-field"].firstMatch.value as? String, "Open reference")
         capture("Saved composite command", in: app)
-        let delete = app.buttons["pipeline-delete"].firstMatch
-        XCTAssertTrue(scrollToFind(delete, in: app), app.debugDescription)
-        delete.tap()
-        XCTAssertTrue(app.staticTexts["No Composite Commands"].firstMatch.waitForExistence(timeout: 5))
+        app.navigationBars["Edit Composite Command"].buttons["Cancel"].tap()
+
+        // Launch a new scene so this runs through normal discovery of the saved command.
+        app.terminate()
+        app.launch()
+        runPaletteCommand("Open reference", in: app)
+        let prompt = app.textViews["launcher-composition-text-input"].firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5), app.debugDescription)
+        prompt.tap()
+        prompt.typeText("/3\n")
+        assertOpenedNote(in: app, containing: "Opens directly from README.")
+        capture("Saved composite command invoked from Omnibar", in: app)
     }
 
     @MainActor

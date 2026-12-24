@@ -4,12 +4,10 @@ import SpitiPluginKit
 @MainActor
 final class CommandPipelineExecution: Equatable {
     let snapshot: CommandPipelineRunner.SnapshotContext
-    let creationDirectory: String?
     private var rollbackActions: [@MainActor () -> Void] = []
 
-    init(snapshot: CommandPipelineRunner.SnapshotContext, creationDirectory: String? = nil) {
+    init(snapshot: CommandPipelineRunner.SnapshotContext) {
         self.snapshot = snapshot
-        self.creationDirectory = creationDirectory
     }
 
     nonisolated static func == (lhs: CommandPipelineExecution, rhs: CommandPipelineExecution) -> Bool {
@@ -37,17 +35,54 @@ final class CommandPipelineExecution: Equatable {
 /// - Short-circuits immediately on `.failed` or `.unavailable`, invoking the rollback operation
 ///   to undo reversible effects registered by command owners.
 enum CommandPipelineRunner {
-    struct SnapshotContext: Sendable {
+    struct SnapshotContext: Equatable, Sendable {
         let mode: CommandInvocationMode
         let logicalPath: String?
         let selection: PluginEditorSelection?
         let invocationContext: CommandValue?
-        let disposition: OpenDisposition?
+        var disposition: OpenDisposition?
+        let sourcePaneID: UUID?
+        let creationDirectory: String?
+
+        init(
+            mode: CommandInvocationMode = .interactive,
+            logicalPath: String? = nil,
+            selection: PluginEditorSelection? = nil,
+            invocationContext: CommandValue? = nil,
+            disposition: OpenDisposition? = nil,
+            sourcePaneID: UUID? = nil,
+            creationDirectory: String? = nil
+        ) {
+            self.mode = mode
+            self.logicalPath = logicalPath
+            self.selection = selection
+            self.invocationContext = invocationContext
+            self.disposition = disposition
+            self.sourcePaneID = sourcePaneID
+            self.creationDirectory = creationDirectory
+        }
     }
 
     /// Keyed by `"\(stepIndex).\(parameterID)"` or bare `parameterID` for single-step runtime prompts.
     static func runtimeInputKey(stepIndex: Int, parameterID: String) -> String {
         "\(stepIndex).\(parameterID)"
+    }
+
+    static func bindRuntimeInputs(
+        _ runtimeInputs: [String: CommandValue],
+        to steps: [CommandPipelineStep]
+    ) -> [CommandPipelineStep] {
+        let prompts = CommandPipeline.askSlots(in: steps)
+        let counts = Dictionary(grouping: prompts, by: \.parameterID).mapValues(\.count)
+        var bound = steps
+        for (index, parameterID) in prompts {
+            let key = runtimeInputKey(stepIndex: index, parameterID: parameterID)
+            let fallback = counts[parameterID] == 1 ? runtimeInputs[parameterID] : nil
+            if let value = runtimeInputs[key] ?? fallback, value.isBoundValue {
+                bound[index].arguments[parameterID] = .literal(value)
+            }
+        }
+        return bound
     }
 
     @MainActor
@@ -67,23 +102,17 @@ enum CommandPipelineRunner {
             return .failed(reason: "Pipeline has no steps.")
         }
 
-        let prompts = CommandPipeline.askSlots(in: steps)
-        let promptCounts = Dictionary(grouping: prompts, by: { $0.parameterID }).mapValues(\.count)
-        var promptInputs: [String: CommandValue] = [:]
-        for (index, parameterID) in prompts {
+        let boundSteps = bindRuntimeInputs(runtimeInputs, to: steps)
+        if let (index, parameterID) = CommandPipeline.askSlots(in: boundSteps).first {
             let key = runtimeInputKey(stepIndex: index, parameterID: parameterID)
-            let fallback = promptCounts[parameterID] == 1 ? runtimeInputs[parameterID] : nil
-            guard let input = runtimeInputs[key] ?? fallback, input.isBoundValue else {
-                return .failed(reason: "Missing required runtime input '\(key)' for step \(index + 1).")
-            }
-            promptInputs[key] = input
+            return .failed(reason: "Missing required runtime input '\(key)' for step \(index + 1).")
         }
 
         var outputs: [CommandValue?] = []
         outputs.reserveCapacity(steps.count)
         var lastResult: CommandDispatchResult = .executed(nil)
 
-        for (stepIndex, step) in steps.enumerated() {
+        for (stepIndex, step) in boundSteps.enumerated() {
             if Task.isCancelled {
                 rollback()
                 return .failed(reason: "Pipeline cancelled.")
@@ -95,8 +124,8 @@ enum CommandPipelineRunner {
                 case .literal(let value):
                     resolvedArgs[paramID] = value
                 case .ask:
-                    let scopedKey = runtimeInputKey(stepIndex: stepIndex, parameterID: paramID)
-                    resolvedArgs[paramID] = promptInputs[scopedKey]
+                    rollback()
+                    return .failed(reason: "Missing required runtime input '\(paramID)' for step \(stepIndex + 1).")
                 case .output(let sourceIndex, let field):
                     guard sourceIndex >= 0, sourceIndex < outputs.count,
                           let upstreamValue = outputs[sourceIndex],

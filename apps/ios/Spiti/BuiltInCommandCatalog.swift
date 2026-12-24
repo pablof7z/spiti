@@ -65,11 +65,12 @@ enum CommandRegistry {
     static let builtIns: [BuiltInCommandDefinition] = [
         // General
         BuiltInCommandDefinition(
-            id: CommandID.newNote, title: "New Note", subtitle: nil,
+            id: BuiltInExecutableCommands.newNote.id,
+            title: BuiltInExecutableCommands.newNote.title, subtitle: nil,
             scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("n"), modifiers: .command),
             iPadDefault: HotkeyBinding(key: .character("n"), modifiers: .command),
-            discovery: .init(scope: .window, description: "Create a new note in the active workspace", capability: \CommandMenuCapabilities.hasActiveWorkspace)
+            discovery: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.newTemplate, title: "New Template", subtitle: nil,

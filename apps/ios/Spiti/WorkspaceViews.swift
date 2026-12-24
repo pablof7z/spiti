@@ -2465,7 +2465,7 @@ struct WorkspaceRootView: View {
             ?? .root
         let fallbackDirectory: String
         if let execution = input.pipelineExecution {
-            guard let directory = execution.creationDirectory else {
+            guard let directory = execution.snapshot.creationDirectory else {
                 return .unavailable(reason: "The original note location is unavailable.")
             }
             fallbackDirectory = directory
@@ -2480,6 +2480,9 @@ struct WorkspaceRootView: View {
             if input.mode == .interactive { showCommandPaletteToast(reason) }
             return .unavailable(reason: reason)
         case .template(let request):
+            if !request.variables.isEmpty, input.mode == .programmatic || input.pipelineExecution != nil {
+                return .unavailable(reason: "This template requires values in the New Note dialog.")
+            }
             launcherSession.dismiss()
             startTemplateLaunch(request, disposition: input.disposition ?? .currentPane, sourcePaneID: input.sourcePaneID)
         case .blank(let targetDirectory, let effectiveTitle):
@@ -3187,6 +3190,7 @@ struct WorkspaceRootView: View {
             )
         }
 
+        commands += KeymapStore.shared.pipelines.map(makePipelineCommand)
         return commands
     }
 
@@ -3208,6 +3212,28 @@ struct WorkspaceRootView: View {
         }
     }
 
+    private func makePipelineCommand(_ pipeline: CommandPipeline) -> LauncherCommand {
+        let target = CommandTarget.pipeline(id: pipeline.id)
+        return LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                target: target,
+                title: pipeline.title,
+                subtitle: "Composite command (\(pipeline.steps.count) steps)",
+                category: .navigation,
+                systemImage: "arrow.triangle.branch",
+                keywords: ["pipeline", "composite", pipeline.title],
+                footerVerb: "run"
+            )
+        ) { _, disposition in
+            Task { @MainActor in
+                _ = await routeWorkspaceCommand(
+                    target,
+                    input: .interactive(disposition: disposition)
+                )
+            }
+        }
+    }
+
     private func routeWorkspaceCommand(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
         await WorkspaceCommandRouter.shared.dispatch(
             target,
@@ -3221,19 +3247,10 @@ struct WorkspaceRootView: View {
         disposition: OpenDisposition?
     ) {
         let steps = composition.toPipelineSteps()
-        let input = CommandInvocationInput.interactive(
-            logicalPath: composition.contextLogicalPath,
-            disposition: disposition
-        )
-        let snapshot = CommandPipelineRunner.SnapshotContext(
-            mode: .interactive,
-            logicalPath: composition.contextLogicalPath,
-            selection: composition.contextSelection,
-            invocationContext: nil,
-            disposition: disposition
-        )
+        var snapshot = composition.snapshot
+        snapshot.disposition = disposition ?? snapshot.disposition
         Task { @MainActor in
-            _ = await executePipelineSteps(steps, input: input, capturedContext: snapshot)
+            _ = await executePipelineSteps(steps, snapshot: snapshot)
         }
     }
 
@@ -3274,25 +3291,7 @@ struct WorkspaceRootView: View {
             guard let preset = KeymapStore.shared.preset(id: id) else { return nil }
             return makeLauncherPresetCommand(preset)
         case .pipeline(let id):
-            guard let pipeline = KeymapStore.shared.pipeline(id: id) else { return nil }
-            return LauncherCommand(
-                descriptor: LauncherCommandDescriptor(
-                    target: .pipeline(id: pipeline.id),
-                    title: pipeline.title,
-                    subtitle: "Composite command (\(pipeline.steps.count) steps)",
-                    category: .navigation,
-                    systemImage: "arrow.triangle.branch",
-                    keywords: ["pipeline", "composite", pipeline.title],
-                    footerVerb: "run"
-                )
-            ) { _, disposition in
-                Task { @MainActor in
-                    _ = await routeWorkspaceCommand(
-                        .pipeline(id: pipeline.id),
-                        input: .interactive(disposition: disposition)
-                    )
-                }
-            }
+            return KeymapStore.shared.pipeline(id: id).map(makePipelineCommand)
         case .command:
             return buildGlobalLauncherCommands().first(where: { $0.target == target })
         case .path:
@@ -3335,7 +3334,7 @@ struct WorkspaceRootView: View {
                 }
             }
             func creationDirectory() -> String? {
-                pipelineExecution == nil ? activeNewNoteDirectory : pipelineExecution?.creationDirectory
+                pipelineExecution == nil ? activeNewNoteDirectory : pipelineExecution?.snapshot.creationDirectory
             }
             switch id {
             case CommandID.newContact:
@@ -3512,8 +3511,8 @@ struct WorkspaceRootView: View {
                 return .unavailable(reason: label)
             }
 
-        case .parameterizedCommand:
-            return .unavailable(reason: "Parameterized commands require asynchronous dispatch")
+        case .parameterizedCommand, .pipeline:
+            return .unavailable(reason: "This command requires asynchronous dispatch")
 
         case .path(let canonicalPath):
             switch store.resolveTarget(forLogicalPath: canonicalPath.rawValue) {
@@ -3566,11 +3565,6 @@ struct WorkspaceRootView: View {
                 selectionToken: UUID(),
                 composition: nil
             ))
-            return .executed(nil)
-        case .pipeline:
-            Task { @MainActor in
-                _ = await routeWorkspaceCommand(target, input: .interactive(disposition: disposition))
-            }
             return .executed(nil)
         }
     }

@@ -78,6 +78,12 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     private weak var store: WorkspaceStore?
     private let sceneRegistry = SceneRegistry<ScenePluginRouter>()
     @TaskLocal private static var activeSceneID: String?
+
+    private struct CommandPath {
+        let logicalPath: String?
+    }
+
+    @TaskLocal private static var commandPath: CommandPath?
     private var presentedSheetSceneID: String?
     private var noteIndexCancellable: AnyCancellable?
     private var lastSyncedPeerID: ObjectIdentifier?
@@ -247,6 +253,10 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     func withActiveScene<T>(_ sceneID: String, perform body: () async throws -> T) async rethrows -> T {
         try await Self.$activeSceneID.withValue(sceneID, operation: body)
+    }
+
+    func withCommandPath<T>(_ logicalPath: String?, perform body: () async -> T) async -> T {
+        await Self.$commandPath.withValue(CommandPath(logicalPath: logicalPath), operation: body)
     }
 
     fileprivate var activeSceneRouter: ScenePluginRouter? {
@@ -934,7 +944,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     var activeGroupID: String? { store?.groupID?.uuidString }
 
     var selectedLogicalPath: String? {
-        sceneRegistry.activeEntry?.selectedLogicalPath()
+        if let commandPath = Self.commandPath { return commandPath.logicalPath }
+        return activeSceneRouter?.selectedLogicalPath()
     }
 
     func mountPoints(for pluginID: String) -> [PluginMountPoint] {

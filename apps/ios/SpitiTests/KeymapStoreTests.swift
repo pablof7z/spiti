@@ -324,11 +324,27 @@ final class KeymapStoreTests: XCTestCase {
         )
         store.savePreset(preset)
 
+        let pipeline = CommandPipeline(title: "Create in the nested folder", steps: [
+            CommandPipelineStep(commandID: CommandID.newNote, arguments: [
+                NewNoteCommandArgs.directory: .literal(.string(oldImplicitSubdir.rawValue)),
+                NewNoteCommandArgs.title: .literal(.string(oldImplicitSubdir.rawValue)),
+                NewNoteCommandArgs.template: .ask,
+            ])
+        ])
+        store.savePipeline(pipeline)
+
         store.rekeyPathOverrides(mapping: [
             oldNote: newNote,
             oldDir: newDir,
             collidingSource: existingTarget,
-        ])
+        ], pathParameterIDs: { commandID in
+            commandID == CommandID.newNote ? [NewNoteCommandArgs.directory, NewNoteCommandArgs.template] : []
+        })
+
+        let relocated = KeymapStore(defaults: defaults).pipeline(id: pipeline.id)?.steps.first?.arguments
+        XCTAssertEqual(relocated?[NewNoteCommandArgs.directory], .literal(.string(newImplicitSubdir.rawValue)))
+        XCTAssertEqual(relocated?[NewNoteCommandArgs.title], .literal(.string(oldImplicitSubdir.rawValue)))
+        XCTAssertEqual(relocated?[NewNoteCommandArgs.template], .ask)
 
         XCTAssertNil(store.binding(for: .path(oldNote)))
         XCTAssertEqual(store.binding(for: .path(newNote)), bNote)
