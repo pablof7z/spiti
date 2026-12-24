@@ -1,6 +1,6 @@
 ---
 name: spiti
-description: Use the Spiti+ CLI to find, read, create, edit, link, move, or archive notes, manage properties, and run View queries.
+description: Use the Spiti+ CLI to find, read, create, edit, link, move, or archive notes, manage properties, run View queries, and author note-event hooks.
 ---
 
 # Spiti+
@@ -24,3 +24,7 @@ spiti search --text "example" -g "$group"
 Use `edit` for a single note or outline update, `prop` for a property update that checks the note's revision, and `apply` for a batch. Read existing content before replacing it. Keep the read and edit in the same caller session when Spiti requires a prior read. Inspect the write receipt, then reread the target. If a write is blocked or its outcome is unclear, check the current state before retrying.
 
 See the [CLI reference](references/cli.md) for examples of editing, batch patches, properties, links, moves, archive, View queries, and opening or watching a note.
+
+## Author hooks
+
+Hooks run a script or app command when a note event matches a rule on the Spiti+ host. Use the [hooks reference](references/hooks.md) for configuration, the full stdin JSON and environment contract, app command context and argument bindings, and dry-run and live testing.
