@@ -28,6 +28,7 @@ struct LauncherView: View {
     @State private var selectedCompletionID: String?
     @State private var selectedPipeCommandID: String?
     @State private var compositionMutationToken: UInt64 = 0
+    @State private var isRefreshingComposition = false
 
     private var isEditingCompositionText: Bool {
         presentation.composition?.activeParameter?.kind == .text
@@ -315,6 +316,7 @@ struct LauncherView: View {
         .onDisappear {
             pendingURLOpen = nil
             compositionMutationToken &+= 1
+            isRefreshingComposition = false
             stopRecording(restoreFocus: false)
         }
         .onChange(of: presentation.spec) { previous, current in
@@ -327,6 +329,8 @@ struct LauncherView: View {
             urlFeedback = nil
         }
         .onChange(of: presentation.selectionToken) { _, _ in
+            compositionMutationToken &+= 1
+            isRefreshingComposition = false
             pendingURLOpen = nil
             urlFeedback = nil
             isSearchFocused = true
@@ -741,6 +745,7 @@ struct LauncherView: View {
             composition: comp,
             commandCatalog: store.commandCatalog,
             onFocusSlot: { stepIndex, paramIdx in
+                guard !isRefreshingComposition else { return }
                 compositionMutationToken &+= 1
                 var updated = comp
                 updated.isPickingNextPipeCommand = false
@@ -755,7 +760,7 @@ struct LauncherView: View {
     }
 
     private func beginPipeSelection() -> Bool {
-        guard var draft = presentation.composition, draft.canPipeNextStep else { return false }
+        guard !isRefreshingComposition, var draft = presentation.composition, draft.canPipeNextStep else { return false }
         compositionMutationToken &+= 1
         draft.isPickingNextPipeCommand = true
         selectedPipeCommandID = nil
@@ -773,13 +778,10 @@ struct LauncherView: View {
     }
 
     private func selectPipeCommand(_ descriptor: ExecutableCommandDescriptor) {
-        guard var draft = presentation.composition, draft.isPickingNextPipeCommand else { return }
-        compositionMutationToken &+= 1
+        guard !isRefreshingComposition, var draft = presentation.composition, draft.isPickingNextPipeCommand else { return }
         draft.appendPipedCommand(descriptor)
         selectedPipeCommandID = nil
-        presentation.composition = draft
-        presentation.spec.query = ""
-        isSearchFocused = true
+        updateCompositionParameters(draft, advance: true, executeIfReady: false)
     }
 
     @ViewBuilder
@@ -966,6 +968,7 @@ struct LauncherView: View {
 
                 if comp.steps.count > 1, comp.savedPipelineID == nil {
                     Button {
+                        guard !isRefreshingComposition else { return }
                         let saved = comp.makeSavedPipeline()
                         keymap.savePipeline(saved)
                         onDismiss()
@@ -1033,9 +1036,7 @@ struct LauncherView: View {
         #else
         modifiers = []
         #endif
-        if modifiers.isEmpty, let disposition = comp.snapshot.disposition {
-            return disposition
-        }
+        if modifiers.isEmpty { return comp.snapshot.disposition }
         return WorkspaceNavigationPolicy.resolve(
             support: support.dispositionSupport,
             surface: .launcher,
@@ -1045,7 +1046,7 @@ struct LauncherView: View {
     }
 
     private func selectCompositionCompletion(_ completion: PluginCommandCompletion) {
-        guard var comp = presentation.composition, let activeParam = comp.activeParameter,
+        guard !isRefreshingComposition, var comp = presentation.composition, let activeParam = comp.activeParameter,
               compositionCompletions.contains(where: { $0.id == completion.id }) else { return }
         comp.activeStep.setArgument(.string(completion.id), for: activeParam.id)
         updateCompositionParameters(comp, advance: true, executeIfReady: false)
@@ -1060,9 +1061,11 @@ struct LauncherView: View {
         compositionMutationToken &+= 1
         let token = compositionMutationToken
         let originSession = presentation.selectionToken
+        isRefreshingComposition = true
         presentation.composition = draft
         presentation.spec.query = ""
         Task { @MainActor in
+            defer { if compositionMutationToken == token { isRefreshingComposition = false } }
             let updated = await draft.refreshingActiveParameters(advance: advance) { id, arguments in
                 await store.commandCatalog.dynamicParameters(for: id, boundArguments: arguments)
             }
@@ -1070,6 +1073,7 @@ struct LauncherView: View {
                   presentation.selectionToken == originSession,
                   presentation.composition == draft else { return }
             presentation.composition = updated
+            isRefreshingComposition = false
             if executeIfReady && updated.isFullyBound {
                 runReadyComposition(updated, modifiers: modifiers)
             } else {
@@ -1081,6 +1085,7 @@ struct LauncherView: View {
     private func runReadyComposition(
         _ composition: LauncherPipelineComposition, modifiers: NavigationModifiers? = nil
     ) {
+        guard !isRefreshingComposition else { return }
         let disposition = resolvedCompositionDisposition(for: composition, explicitModifiers: modifiers)
         clearMacKeyModifiers()
         isSearchFocused = false
@@ -1092,7 +1097,7 @@ struct LauncherView: View {
         executeIfReady: Bool,
         explicitModifiers: NavigationModifiers? = nil
     ) {
-        guard var comp = presentation.composition else { return }
+        guard !isRefreshingComposition, var comp = presentation.composition else { return }
         if comp.isPickingNextPipeCommand {
             let ranked = rankedPipeCommands(for: comp)
             if let chosen = ranked.first(where: { $0.descriptor.id == selectedPipeCommandID }) ?? ranked.first {
@@ -1617,6 +1622,7 @@ struct LauncherView: View {
     }
 
     private func popScopeLevel() {
+        guard !isRefreshingComposition else { return }
         if var comp = presentation.composition {
             compositionMutationToken &+= 1
             if comp.activeParameterIndex > 0 {

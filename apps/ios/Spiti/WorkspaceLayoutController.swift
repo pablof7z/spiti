@@ -1061,9 +1061,11 @@ final class WorkspaceLayoutController: ObservableObject {
 
     func currentSnapshot() -> WorkspaceLayoutSnapshot {
         let persistentTabs: [WorkspaceTab] = tabs.compactMap { tab in
-            tab.strippingLeaves(where: { $0.selection.isTransientUpdatePane })
+            tab.strippingLeaves(where: { $0.selection.isTransientUpdatePane || $0.selection.isPendingURI })
         }
-        let resolvedTabs = persistentTabs.isEmpty ? tabs : persistentTabs
+        let resolvedTabs = persistentTabs.isEmpty
+            ? [WorkspaceTab(id: activeTabID, root: .leaf(WorkspacePaneState(id: activePaneID)), activePaneID: activePaneID)]
+            : persistentTabs
         let resolvedActiveID = resolvedTabs.contains(where: { $0.id == activeTabID })
             ? activeTabID
             : (resolvedTabs.first?.id ?? activeTabID)

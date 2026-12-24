@@ -2507,7 +2507,7 @@ struct WorkspaceRootView: View {
             if input.mode == .interactive { showCommandPaletteToast(reason) }
             return .unavailable(reason: reason)
         case .template(let request):
-            if !request.variables.isEmpty, input.mode == .programmatic || input.pipelineExecution != nil {
+            if !request.variables.isEmpty, input.mode == .programmatic || input.pipelineExecution?.isComposite == true {
                 return .unavailable(reason: "This template requires values in the New Note dialog.")
             }
             launcherSession.dismiss()
@@ -3262,10 +3262,11 @@ struct WorkspaceRootView: View {
         disposition: OpenDisposition?
     ) {
         let steps = composition.toPipelineSteps()
+        let isComposite = composition.savedPipelineID != nil || steps.count > 1
         var snapshot = composition.snapshot
         snapshot.disposition = disposition ?? snapshot.disposition
         Task { @MainActor in
-            _ = await executePipelineSteps(steps, snapshot: snapshot)
+            _ = await executePipelineSteps(steps, snapshot: snapshot, isComposite: isComposite)
         }
     }
 

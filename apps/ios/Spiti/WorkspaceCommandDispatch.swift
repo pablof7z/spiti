@@ -241,7 +241,7 @@ extension WorkspaceRootView {
                         return .executed(.object(["pane": .null, "uri": .string(rawURI)]))
                     }
                 }
-                guard input.pipelineExecution == nil else {
+                guard input.pipelineExecution?.isComposite != true else {
                     return .unavailable(reason: "This link changes workspace or window and must be opened on its own.")
                 }
                 #if targetEnvironment(macCatalyst)
@@ -258,8 +258,7 @@ extension WorkspaceRootView {
                 if case .folder = route {
                     return .unavailable(reason: "Opening a local folder is available on Mac.")
                 }
-                guard input.mode == .interactive, input.pipelineExecution == nil,
-                      let onOpenOwnedURI else {
+                guard input.mode == .interactive, let onOpenOwnedURI else {
                     return .unavailable(reason: "This link requires opening another workspace interactively.")
                 }
                 return await onOpenOwnedURI(route, requestedDisposition)
@@ -360,7 +359,8 @@ extension WorkspaceRootView {
     /// pre-Step-0 context snapshotting and `.pendingURI` rollback on downstream failure.
     func executePipelineSteps(
         _ steps: [CommandPipelineStep],
-        snapshot: CommandPipelineRunner.SnapshotContext
+        snapshot: CommandPipelineRunner.SnapshotContext,
+        isComposite: Bool = true
     ) async -> CommandDispatchResult {
         let definitions = await store.pluginHost.withCommandPath(snapshot.logicalPath) {
             WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
@@ -377,7 +377,9 @@ extension WorkspaceRootView {
             if snapshot.mode == .interactive { showCommandPaletteToast(reason) }
             return .failed(reason: reason)
         }
-        let execution = CommandPipelineExecution(snapshot: snapshot, workspaceToken: commandBridge.commandToken)
+        let execution = CommandPipelineExecution(
+            snapshot: snapshot, workspaceToken: commandBridge.commandToken, isComposite: isComposite
+        )
         let sceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
         let result = await CommandPipelineRunner.run(
             steps: steps,
