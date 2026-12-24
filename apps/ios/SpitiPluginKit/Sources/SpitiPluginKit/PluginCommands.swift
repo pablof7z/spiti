@@ -245,7 +245,7 @@ public struct PluginLauncherCommand: Identifiable {
     ) {
         switch registration {
         case .local(let id, let fields):
-            self.id = id
+            self.id = id.trimmingCharacters(in: .whitespacesAndNewlines)
             self.outputFields = fields
             self.headlessAction = nil
         case .headless(let action):

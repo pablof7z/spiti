@@ -771,13 +771,12 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     func launcherCommands() -> [PluginLauncherRegistration] {
         PluginLauncherRegistration.collect(from: uiPlugins, context: self) { error in
-            assertionFailure(error.localizedDescription)
+            NSLog("Invalid plugin launcher registration: %@", error.localizedDescription)
         }
     }
 
     private func resolveLauncherProvider(canonicalCommandID: String) -> PluginLauncherRegistration? {
-        PluginLauncherRegistration.collect(from: uiPlugins, context: self) { _ in }
-            .first { $0.canonicalCommandID == canonicalCommandID }
+        launcherCommands().first { $0.canonicalCommandID == canonicalCommandID }
     }
 
     func pluginExecutableCommandDescriptors() -> [ExecutableCommandDescriptor] {
