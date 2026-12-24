@@ -1196,6 +1196,12 @@ final class LauncherTests: XCTestCase {
                 boundArguments: ["action": .string("check"), "agent": .string("pi-dev")]
             )
         )
+        XCTAssertEqual(comp.toPipelineSteps().first?.arguments["ask_0"], .literal(.string("is this true?")))
+        XCTAssertEqual(comp.makeSavedPipeline().steps.first?.arguments, [
+            "action": .literal(.string("check")),
+            "agent": .literal(.string("pi-dev")),
+            "ask_0": .ask
+        ])
     }
 
     @MainActor

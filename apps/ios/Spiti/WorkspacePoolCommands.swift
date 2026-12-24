@@ -18,7 +18,9 @@ extension WorkspacePool {
                         return .unavailable(reason: "Workspace pool unavailable")
                     }
                     if input.mode == .programmatic || input.pipelineExecution?.isComposite == true {
-                        return await self.startHeadlessDevicePairingOffer(sceneID: sceneID)
+                        return await self.startHeadlessDevicePairingOffer(
+                            sceneID: sceneID, workspaceGroupID: input.workspaceGroupID
+                        )
                     }
                     guard let windowID = self.focusedWindowID ?? self.primaryFallbackWindowID() else {
                         return .unavailable(reason: "No active workspace window")
@@ -39,6 +41,7 @@ extension WorkspacePool {
             invocationContext: command.invocationContext
         )
 
+        input.workspaceGroupID = command.workspaceGroupID
         if let groupID = command.workspaceGroupID, !router.isAppScopedCommand(command.id) {
             if router.sceneID(forWorkspaceGroup: groupID) == nil,
                command.activate, let location = groupRegistry.entry(forGroupID: groupID)?.location,
@@ -48,7 +51,6 @@ extension WorkspacePool {
             guard let sceneID = router.sceneID(forWorkspaceGroup: groupID) else {
                 return .unavailable("No command window for the requested workspace.")
             }
-            input.workspaceGroupID = groupID
             let result = await router.dispatch(target, input: input, sceneID: sceneID)
             return finishCommand(result, activate: command.activate)
         }

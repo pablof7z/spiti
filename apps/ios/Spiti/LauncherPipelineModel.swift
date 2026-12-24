@@ -96,12 +96,23 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
         dynamicParameters = parameters + missingPrompts
     }
 
+    var reusableParameterIDs: Set<String> {
+        Set(allParameters.filter { $0.reuse != .perInvocation }.map(\.id))
+    }
+
     func toPipelineStep() -> CommandPipelineStep {
-        CommandPipelineStep(
-            id: id,
-            commandID: canonicalCommandID,
-            arguments: boundArguments
-        )
+        CommandPipelineStep(id: id, commandID: canonicalCommandID, arguments: boundArguments)
+    }
+
+    func toSavedPipelineStep() -> CommandPipelineStep {
+        var step = toPipelineStep()
+        let reusableIDs = reusableParameterIDs
+        for parameter in allParameters where !reusableIDs.contains(parameter.id) {
+            if case .literal = step.arguments[parameter.id] {
+                step.arguments[parameter.id] = .ask
+            }
+        }
+        return step
     }
 }
 
@@ -260,7 +271,7 @@ struct LauncherPipelineComposition: Equatable, Sendable {
             return .pipeline(id: savedPipelineID)
         }
         guard steps.count == 1, !isPickingNextPipeCommand else { return nil }
-        let reusableIDs = Set(activeStep.allParameters.filter { $0.reuse != .perInvocation }.map(\.id))
+        let reusableIDs = activeStep.reusableParameterIDs
         let pinnableArgs = activeStep.literalArgumentValues.filter { reusableIDs.contains($0.key) }
         return CommandTarget.command(id: activeStep.canonicalCommandID, boundArguments: pinnableArgs)
     }
@@ -273,6 +284,6 @@ struct LauncherPipelineComposition: Equatable, Sendable {
         let defaultTitle = steps.map(\.title).joined(separator: " → ")
         let resolvedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let savedTitle = resolvedTitle.flatMap { $0.isEmpty ? nil : $0 } ?? defaultTitle
-        return CommandPipeline(title: savedTitle, steps: toPipelineSteps())
+        return CommandPipeline(title: savedTitle, steps: steps.map { $0.toSavedPipelineStep() })
     }
 }

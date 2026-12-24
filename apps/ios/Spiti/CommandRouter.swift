@@ -445,11 +445,6 @@ final class WorkspaceCommandRouter: ObservableObject {
                 return .unavailable(reason: "The workspace changed while the composite command was running.")
             }
         }
-        if let groupID = input.workspaceGroupID {
-            guard let sceneID, sceneRegistry.entry(for: sceneID)?.workspaceGroupID() == groupID else {
-                return .unavailable(reason: "The requested workspace changed before dispatch.")
-            }
-        }
         var (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)
         let baseTarget = normalizedTarget
         if case .command(let id) = normalizedTarget,
@@ -475,6 +470,10 @@ final class WorkspaceCommandRouter: ObservableObject {
         // App-scoped commands registered in `appCommands` run via their single owner even with zero windows open.
         if case .command(let id) = normalizedTarget,
            let registration = appCommands[CommandID.normalize(id)] {
+            if let groupID = effectiveInput.workspaceGroupID, let sceneID,
+               sceneRegistry.entry(for: sceneID)?.workspaceGroupID() != groupID {
+                return .unavailable(reason: "The requested workspace changed before dispatch.")
+            }
             if effectiveInput.mode == .interactive, effectiveInput.pipelineExecution == nil {
                 activeSceneEntry?.dispatcher?.dismissLauncherIfOpen()
             }
@@ -484,6 +483,11 @@ final class WorkspaceCommandRouter: ObservableObject {
             return await registration.perform(effectiveInput, sceneID)
         }
 
+        if let groupID = effectiveInput.workspaceGroupID {
+            guard let sceneID, sceneRegistry.entry(for: sceneID)?.workspaceGroupID() == groupID else {
+                return .unavailable(reason: "The requested workspace changed before dispatch.")
+            }
+        }
         if let sceneID {
             guard let dispatcher = sceneRegistry.entry(for: sceneID)?.dispatcher else {
                 return .unavailable(reason: "Requested workspace window is unavailable")

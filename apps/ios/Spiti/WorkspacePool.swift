@@ -692,7 +692,7 @@ final class WorkspacePool: ObservableObject {
         return .executed(nil)
     }
 
-    func startHeadlessDevicePairingOffer(sceneID: String?) async -> CommandDispatchResult {
+    func startHeadlessDevicePairingOffer(sceneID: String?, workspaceGroupID: UUID?) async -> CommandDispatchResult {
         let targetLocation: WorkspaceLocation
         if let sceneID {
             guard let window = windowSceneIDs.first(where: { $0.value == sceneID }),
@@ -700,6 +700,11 @@ final class WorkspacePool: ObservableObject {
                 return .unavailable(reason: "The workspace that requested pairing is unavailable.")
             }
             targetLocation = location
+        } else if let workspaceGroupID {
+            guard let entry = groupRegistry.entry(forGroupID: workspaceGroupID) else {
+                return .unavailable(reason: "The workspace that requested pairing is unavailable.")
+            }
+            targetLocation = entry.location
         } else {
             targetLocation = focusedLocation ?? lastActiveLocation
         }
