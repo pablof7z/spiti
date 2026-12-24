@@ -168,7 +168,7 @@ extension WorkspaceRootView {
                             selectionToken: UUID(),
                             composition: LauncherPipelineComposition(
                                 canonicalCommandID: hostCmd.canonicalCommandID,
-                                title: hostCmd.command.title,
+                                title: hostCmd.displayTitle,
                                 parameterSummary: hostCmd.command.parameterSummary,
                                 baseParameters: hostCmd.command.parameters,
                                 dynamicParameters: dynamic,
@@ -181,7 +181,7 @@ extension WorkspaceRootView {
                         return .executed(nil)
                     }
                     let missing = (hostCmd.command.parameters + dynamic)[firstUnbound].placeholder
-                    return .failed(reason: "Enter '\(missing)' to run \(hostCmd.command.title).")
+                    return .failed(reason: "Enter '\(missing)' to run \(hostCmd.displayTitle).")
                 case .cancelled:
                     return .unavailable(reason: "Command cancelled")
                 case .unavailable(let reason):

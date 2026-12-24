@@ -192,7 +192,7 @@ public struct PluginLauncherCommand: Identifiable {
     }
 
     public let id: String
-    public private(set) var title: String
+    public let title: String
     public let subtitle: String?
     public let systemImage: String
     /// Natural-language summary template with `{param_id}` slots (e.g. `"Send {action} to {agent}"`).
@@ -204,12 +204,6 @@ public struct PluginLauncherCommand: Identifiable {
     /// The launcher prepares this same command for the registered daemon action.
     public let headlessAction: PluginHeadlessAction?
     public let perform: @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
-
-    public func replacingTitle(_ title: String) -> Self {
-        var command = self
-        command.title = title
-        return command
-    }
 
     public var producesOutput: Bool {
         !outputFields.isEmpty

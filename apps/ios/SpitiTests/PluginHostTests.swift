@@ -337,9 +337,9 @@ final class PluginHostTests: XCTestCase {
         )
 
         let commands = store.pluginHost.launcherCommands()
-        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Mount Mosaico View" && $0.command.acceptsPathParameter })
-        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Send Action to Agent" && $0.command.parameters.count == 2 })
-        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Open Channels" })
+        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Mount Mosaico View" && $0.command.acceptsPathParameter })
+        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Send Action to Agent" && $0.command.parameters.count == 2 })
+        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Open Channels" })
         let dispatch = try XCTUnwrap(store.pluginHost.pluginExecutableCommandDescriptors().first {
             $0.id == "plugin.mosaico.send-action"
         })
@@ -686,8 +686,8 @@ final class PluginHostTests: XCTestCase {
 
         // Launcher commands expose Comment Here and Annotations
         let commands = store.pluginHost.launcherCommands()
-        XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.command.title == "Pad: Comment Here" })
-        XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.command.title == "Pad: Annotations" })
+        XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.displayTitle == "Pad: Comment Here" })
+        XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.displayTitle == "Pad: Annotations" })
         XCTAssertNil(
             store.pluginHost.appSettingsEntries().first(where: { $0.id == "pad" }),
             "Zero-config Pad plugin must not expose a Settings entry"

@@ -7,9 +7,13 @@ struct PluginLauncherRegistration {
     let pluginID: String
     let pluginDisplayName: String
     let canonicalCommandID: String
-    let localActionID: String
     let command: PluginLauncherCommand
     let provider: any PluginLauncherCommandProviding
+
+    var displayTitle: String {
+        let prefix = "\(pluginDisplayName): "
+        return command.title.hasPrefix(prefix) ? command.title : "\(prefix)\(command.title)"
+    }
 
     static func collect(
         from plugins: [any SpitiUIPlugin],
@@ -39,23 +43,19 @@ struct PluginLauncherRegistration {
     private init(
         command: PluginLauncherCommand, provider: any PluginLauncherCommandProviding, context: any PluginHostContext
     ) throws {
-        let localID = command.id.trimmingCharacters(in: .whitespacesAndNewlines)
         let canonicalID: String
         if let action = command.headlessAction {
-            guard context.compiledHeadlessAction(pluginID: provider.pluginID, actionID: localID) == action else {
+            guard context.compiledHeadlessAction(pluginID: provider.pluginID, actionID: action.actionID) == action else {
                 throw CommandID.PluginCommandValidationError.mismatchedActionOwner(action.canonicalID, provider.pluginID)
             }
             canonicalID = action.canonicalID
         } else {
-            canonicalID = try CommandID.validatedPluginCommandID(pluginID: provider.pluginID, localActionID: localID)
+            canonicalID = try CommandID.validatedPluginCommandID(pluginID: provider.pluginID, localActionID: command.id)
         }
-        let prefix = "\(provider.displayName): "
-        let title = command.title.hasPrefix(prefix) ? command.title : "\(prefix)\(command.title)"
         self.pluginID = provider.pluginID
         self.pluginDisplayName = provider.displayName
         self.canonicalCommandID = canonicalID
-        self.localActionID = localID
-        self.command = command.replacingTitle(title)
+        self.command = command
         self.provider = provider
     }
 }

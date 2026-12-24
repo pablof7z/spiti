@@ -776,14 +776,15 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     private func resolveLauncherProvider(canonicalCommandID: String) -> PluginLauncherRegistration? {
-        launcherCommands().first { $0.canonicalCommandID == canonicalCommandID }
+        PluginLauncherRegistration.collect(from: uiPlugins, context: self) { _ in }
+            .first { $0.canonicalCommandID == canonicalCommandID }
     }
 
     func pluginExecutableCommandDescriptors() -> [ExecutableCommandDescriptor] {
         launcherCommands().map { hostCmd in
             ExecutableCommandDescriptor(
                 id: hostCmd.canonicalCommandID,
-                title: hostCmd.command.title,
+                title: hostCmd.displayTitle,
                 subtitle: hostCmd.command.subtitle,
                 systemImage: hostCmd.command.systemImage,
                 parameterSummary: hostCmd.command.parameterSummary,
@@ -809,7 +810,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             return []
         }
         return await resolved.provider.completeLauncherArgument(
-            commandID: resolved.localActionID,
+            commandID: resolved.command.id,
             parameterID: parameterID,
             query: query,
             boundArguments: boundArguments,
@@ -825,7 +826,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             return []
         }
         return await resolved.provider.dynamicParameters(
-            for: resolved.localActionID,
+            for: resolved.command.id,
             boundArguments: boundArguments,
             context: self
         )
@@ -840,7 +841,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             return nil
         }
         return resolved.provider.displayTitle(
-            for: resolved.localActionID,
+            for: resolved.command.id,
             parameterID: parameterID,
             value: value,
             context: self
