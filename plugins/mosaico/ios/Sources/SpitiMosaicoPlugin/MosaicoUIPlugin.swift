@@ -15,9 +15,9 @@ public final class MosaicoUIPlugin:
     PluginComputedPropertyProviding
 {
     private static let sendActionOutputFields = [
-        PluginCommandOutputField(id: "uri", label: "Channel URI", semanticType: .uri),
-        PluginCommandOutputField(id: "agent", label: "Agent", semanticType: .string),
-        PluginCommandOutputField(id: "channel", label: "Channel", semanticType: .string),
+        PluginCommandOutputField(id: "uri", label: "Channel URI", semanticType: .uri, mayBeMissing: true),
+        PluginCommandOutputField(id: "agent", label: "Agent", semanticType: .string, mayBeMissing: true),
+        PluginCommandOutputField(id: "channel", label: "Channel", semanticType: .string, mayBeMissing: true),
     ]
 
     public let pluginID = "mosaico"
