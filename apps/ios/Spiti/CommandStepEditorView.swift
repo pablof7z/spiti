@@ -82,10 +82,12 @@ struct CommandStepEditorView: View {
         LabeledContent {
             HStack {
                 switch current {
-                case .literal(let value):
-                    literalEditor(for: param, value: value.displayText)
-                case nil:
-                    literalEditor(for: param, value: "")
+                case .literal, nil:
+                    let text = switch current {
+                    case .literal(let value): value.displayText
+                    default: ""
+                    }
+                    literalEditor(for: param, value: text)
                 case .ask, .output:
                     EmptyView()
                 }
