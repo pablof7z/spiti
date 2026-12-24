@@ -469,13 +469,16 @@ final class WorkspaceCommandRouter: ObservableObject {
             }
         }
         var (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)
+        let baseTarget = normalizedTarget
         if case .command(let id) = normalizedTarget,
            let pipeline = CompositeCommandRegistry.shared.pipeline(commandID: id) {
             normalizedTarget = .pipeline(id: pipeline.id)
         }
         var effectiveInput = input
         effectiveInput.arguments = mergedArgs
-        effectiveInput.disposition = input.disposition ?? KeymapStore.shared.overrides[target]?.disposition?.openDisposition
+        let overrides = KeymapStore.shared.overrides
+        effectiveInput.disposition = input.disposition ?? overrides[target]?.disposition?.openDisposition
+            ?? overrides[baseTarget]?.disposition?.openDisposition
 
         #if targetEnvironment(macCatalyst)
         if sceneID == nil, case .command(let id) = normalizedTarget,

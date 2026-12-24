@@ -22,13 +22,7 @@ extension WorkspacePool {
                         return .unavailable(reason: "Workspace pool unavailable")
                     }
                     if input.mode == .programmatic || input.pipelineExecution?.isComposite == true {
-                        let resp = await self.startHeadlessDevicePairingOffer(activate: false)
-                        if resp.ok {
-                            return .executed(resp.result)
-                        }
-                        return resp.unavailable
-                            ? .unavailable(reason: resp.error ?? "Unavailable")
-                            : .failed(reason: resp.error ?? "Failed to start device pairing")
+                        return await self.startHeadlessDevicePairingOffer()
                     }
                     guard let windowID = self.focusedWindowID ?? self.primaryFallbackWindowID() else {
                         return .unavailable(reason: "No active workspace window")

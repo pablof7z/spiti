@@ -63,7 +63,7 @@ indirect enum PersistedSplitNode: Codable, Equatable {
                 id: id,
                 selection: persisted,
                 webTitle: Self.cleanedWebTitle(webTitle, for: persisted),
-                targetName: PaneCommandTarget(targetName)?.name
+                targetName: PaneTargetName(targetName)?.value
             ))
         case .split(let id, let axis, let ratio, let first, let second):
             return .split(
@@ -103,7 +103,7 @@ indirect enum PersistedSplitNode: Codable, Equatable {
                 id: id,
                 selection: selection,
                 webTitle: Self.cleanedWebTitle(directTitle, for: selection),
-                targetName: PaneCommandTarget(targetName)?.name
+                targetName: PaneTargetName(targetName)?.value
             )
         case .split:
             let axis = try container.decode(SplitAxis.self, forKey: .axis)
@@ -129,7 +129,7 @@ indirect enum PersistedSplitNode: Codable, Equatable {
             try container.encode(id, forKey: .id)
             try container.encode(persisted, forKey: .selection)
             try container.encodeIfPresent(Self.cleanedWebTitle(webTitle, for: persisted), forKey: .webTitle)
-            try container.encodeIfPresent(PaneCommandTarget(targetName)?.name, forKey: .targetName)
+            try container.encodeIfPresent(PaneTargetName(targetName)?.value, forKey: .targetName)
         case .split(let id, let axis, let ratio, let first, let second):
             try container.encode(Kind.split, forKey: .kind)
             try container.encode(id, forKey: .id)

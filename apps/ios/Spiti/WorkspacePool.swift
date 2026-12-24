@@ -687,7 +687,7 @@ final class WorkspacePool: ObservableObject {
         return .executed(nil)
     }
 
-    func startHeadlessDevicePairingOffer(activate: Bool) async -> MacAppCommandResponse {
+    func startHeadlessDevicePairingOffer() async -> CommandDispatchResult {
         let targetLocation = focusedLocation ?? lastActiveLocation
         let session: WorkspaceSession
         if let warm = cachedSession(for: targetLocation) {
@@ -696,7 +696,7 @@ final class WorkspacePool: ObservableObject {
             do {
                 session = try await openSession(for: targetLocation, priority: .userInitiated)
             } catch {
-                return .failure("Failed to open active workspace: \(error.localizedDescription)")
+                return .failed(reason: "Failed to open active workspace: \(error.localizedDescription)")
             }
         }
 
@@ -734,12 +734,9 @@ final class WorkspacePool: ObservableObject {
                     // Offer timed out, failed, or was cancelled by a subsequent offer.
                 }
             }
-            if activate {
-                MacAppCommandServer.activateApplication()
-            }
-            return .success(result: link.link.absoluteString)
+            return .executed(.string(link.link.absoluteString))
         } catch {
-            return .failure("Failed to create device pairing offer: \(error.localizedDescription)")
+            return .failed(reason: "Failed to create device pairing offer: \(error.localizedDescription)")
         }
     }
 

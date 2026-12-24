@@ -79,11 +79,22 @@ extension SplitNode {
     }
 }
 
+struct PaneTargetName {
+    static let reservedHandlePrefix = "pane:"
+    let value: String
+
+    init?(_ raw: String?) {
+        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty, !value.lowercased().hasPrefix(Self.reservedHandlePrefix) else { return nil }
+        self.value = value
+    }
+}
+
 enum PaneCommandTarget {
     case name(String)
     case handle(UUID?)
 
-    private static let handlePrefix = "pane:"
+    private static let handlePrefix = PaneTargetName.reservedHandlePrefix
 
     init?(_ raw: String?) {
         guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }

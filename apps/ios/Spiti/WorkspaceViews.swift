@@ -3329,7 +3329,6 @@ struct WorkspaceRootView: View {
         mode: CommandInvocationMode = .interactive,
         pipelineExecution: CommandPipelineExecution? = nil
     ) -> CommandDispatchResult {
-        let disposition = disposition ?? KeymapStore.shared.overrides[target]?.disposition?.openDisposition
         switch target {
         case .command(let id):
             if id == CommandID.launcher {
