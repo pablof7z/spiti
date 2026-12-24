@@ -72,6 +72,31 @@ extension WorkspaceRootView {
 
     /// Unified async dispatch entrypoint for this scene (used by `WorkspaceCommandRouter`,
     /// `spiti run`, hooks, Omnibar, and `CommandPipelineRunner`).
+    func dispatchOpenURICommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
+        if canPrompt, input.arguments.isEmpty {
+            let command = BuiltInExecutableCommands.openURI
+            let composition = LauncherPipelineComposition(
+                canonicalCommandID: command.id,
+                title: command.title,
+                parameterSummary: command.parameterSummary,
+                baseParameters: command.parameters,
+                outputFields: command.outputFields,
+                snapshot: capturePipelineContext(input)
+            )
+            launcherSession.open(LauncherPresentationState(
+                spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
+                querySelection: .end,
+                selectionToken: UUID(),
+                composition: composition
+            ))
+            return .executed(nil)
+        }
+        if input.mode == .interactive {
+            await prepareURICommandNavigation()
+        }
+        return await executeOpenURICommand(input: input)
+    }
+
     func dispatchCommandTargetAsync(
         _ target: CommandTarget,
         input: CommandInvocationInput

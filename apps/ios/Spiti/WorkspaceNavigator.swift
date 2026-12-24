@@ -737,25 +737,6 @@ struct ResolvedWorkspaceURL: Equatable, Sendable {
     }
 }
 
-/// URLs owned by the workspace lifecycle, independent of the way they were invoked.
-enum WorkspaceOwnedURI {
-    case folder(SpitiFolderDeepLink)
-    case note(SpitiNoteDeepLink)
-    case invitation(URL)
-
-    init?(url: URL) {
-        if let folder = SpitiFolderDeepLink(url: url) {
-            self = .folder(folder)
-        } else if let note = SpitiNoteDeepLink(url: url) {
-            self = .note(note)
-        } else if NotesInvite(url: url) != nil || DevicePairingLink(url: url) != nil {
-            self = .invitation(url)
-        } else {
-            return nil
-        }
-    }
-}
-
 /// Single execution entry point for opening workspace links across iOS and Mac Catalyst.
 @MainActor
 enum WorkspaceNavigator {
