@@ -150,7 +150,9 @@ extension WorkspacePool {
 
         switch resolved.destination {
         case .system:
-            let result = await WorkspaceNavigator.executeSystemURICommand(resolved, using: openSystemURL)
+            let result = await WorkspaceNavigator.executeSystemURICommand(
+                resolved, disposition: command.disposition, using: openSystemURL
+            )
             return finishCommand(result)
 
         case .browser, .plugin:

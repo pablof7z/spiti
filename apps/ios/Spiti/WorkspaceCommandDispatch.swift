@@ -266,11 +266,9 @@ extension WorkspaceRootView {
             }
             if let resolved = input.resolvedURI ?? WorkspaceNavigator.resolveURL(rawURI, pluginHost: store.pluginHost) {
                 if resolved.destination == .system || disposition == .externalApp {
-                    guard !arguments.hasPaneOptions,
-                          requestedDisposition == nil || requestedDisposition == .externalApp else {
-                        return .unavailable(reason: "This link opens in an external app and cannot be placed in a pane.")
-                    }
-                    return await WorkspaceNavigator.executeSystemURICommand(resolved) { url in
+                    return await WorkspaceNavigator.executeSystemURICommand(
+                        resolved, disposition: requestedDisposition, hasPaneOptions: arguments.hasPaneOptions
+                    ) { url in
                         await withCheckedContinuation { continuation in
                             openURL(url) { continuation.resume(returning: $0) }
                         }
