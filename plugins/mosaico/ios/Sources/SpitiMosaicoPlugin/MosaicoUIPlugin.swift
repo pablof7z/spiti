@@ -14,6 +14,12 @@ public final class MosaicoUIPlugin:
     PluginLauncherCommandProviding,
     PluginComputedPropertyProviding
 {
+    private static let sendActionOutputFields = [
+        PluginCommandOutputField(id: "uri", label: "Channel URI", semanticType: .uri),
+        PluginCommandOutputField(id: "agent", label: "Agent", semanticType: .string),
+        PluginCommandOutputField(id: "channel", label: "Channel", semanticType: .string),
+    ]
+
     public let pluginID = "mosaico"
     public let displayName = "Mosaico"
     public let registeredFenceLanguages: Set<String> = ["mosaico"]
@@ -288,11 +294,7 @@ public final class MosaicoUIPlugin:
                     PluginCommandParameter(id: "action", placeholder: "action", kind: .entity),
                     PluginCommandParameter(id: "agent", placeholder: "agent", kind: .entity),
                 ],
-                outputFields: [
-                    PluginCommandOutputField(id: "uri", label: "Channel URI", semanticType: .uri),
-                    PluginCommandOutputField(id: "agent", label: "Agent", semanticType: .string),
-                    PluginCommandOutputField(id: "channel", label: "Channel", semanticType: .string),
-                ],
+                outputFields: Self.sendActionOutputFields,
                 perform: { [weak self] invocation, _ in
                     guard let self else { return nil }
                     return try await self.performSendAction(invocation: invocation, context: context)
@@ -565,7 +567,11 @@ public final class MosaicoUIPlugin:
             let msg = result.payloadJSON.isEmpty ? "The action could not be dispatched." : result.payloadJSON
             throw MosaicoCommandError(errorDescription: msg)
         }
-        return try CommandValue.decodeJSONString(result.payloadJSON)
+        guard case .object(let values) = try CommandValue.decodeJSONString(result.payloadJSON) else {
+            throw MosaicoCommandError(errorDescription: "The action returned an invalid result.")
+        }
+        let publicFields = Set(Self.sendActionOutputFields.map(\.id))
+        return .object(values.filter { publicFields.contains($0.key) })
     }
 
     @MainActor

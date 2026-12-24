@@ -212,7 +212,7 @@ struct CommandPipelineEditorSheet: View {
             Section {
                 Button {
                     let upstream = upstreamFields(before: pipeline.steps.count)
-                    let ranked = CommandPipeline.rankPipeCandidates(
+                    let ranked = PipelineCommandChooser.rankPipeCandidates(
                         commands,
                         upstreamFields: upstream,
                         query: ""

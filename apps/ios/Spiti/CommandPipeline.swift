@@ -71,30 +71,12 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         }
     }
 
-    /// Ranks downstream commands for `|` piping: commands with a parameter matching an upstream
-    /// non-`.string` output field rank first, while keeping all other commands reachable (never filtered out).
-    static func rankPipeCandidates(
-        _ candidates: [ExecutableCommandDescriptor],
-        upstreamFields: [PipelineUpstreamField],
-        query: String
-    ) -> [(descriptor: ExecutableCommandDescriptor, autoMatchCount: Int)] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filtered = candidates.filter { desc in
-            q.isEmpty
-                || desc.title.lowercased().contains(q)
-                || desc.id.lowercased().contains(q)
-                || (desc.subtitle?.lowercased().contains(q) ?? false)
-        }
-        return filtered
-            .map { desc in
-                (descriptor: desc, autoMatchCount: desc.matchingAutoBindings(from: upstreamFields).count)
-            }
-            .sorted { lhs, rhs in
-                if lhs.autoMatchCount != rhs.autoMatchCount {
-                    return lhs.autoMatchCount > rhs.autoMatchCount
-                }
-                return lhs.descriptor.title.localizedCaseInsensitiveCompare(rhs.descriptor.title) == .orderedAscending
-            }
+    static func unavailableStepReason(
+        in steps: [CommandPipelineStep],
+        descriptor: (String) -> ExecutableCommandDescriptor?
+    ) -> String? {
+        guard let index = steps.firstIndex(where: { descriptor($0.commandID) == nil }) else { return nil }
+        return "Step \(index + 1) uses a command that is unavailable for composition: \(steps[index].commandID)."
     }
 
     static func validateBindings(

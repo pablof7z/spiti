@@ -6,7 +6,7 @@ import SpitiPluginKit
 enum CommandDiscovery {
     /// Daemon-only commands stay in CLI and hook discovery unless a UI plugin supplies a composer.
     static func composable(
-        appCommands: [String: AppCommandRegistration], pluginHost: SpitiPluginHost
+        appCommands: [String: AppCommandRegistration], plugins: [ExecutableCommandDescriptor]
     ) -> [ExecutableCommandDescriptor] {
         let app = appCommands.values.map(\.descriptor)
         let window = CommandRegistry.builtIns.compactMap { command -> ExecutableCommandDescriptor? in
@@ -18,7 +18,7 @@ enum CommandDiscovery {
                 scope: discovery.scope.rawValue, executionMode: "ui"
             )
         }
-        let commands = BuiltInExecutableCommands.all + pluginHost.pluginExecutableCommandDescriptors()
+        let commands = BuiltInExecutableCommands.all + plugins
             + (app + window).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         return commands.filter(\.supportsPipelineExecution)
     }
@@ -63,14 +63,19 @@ enum CommandDiscovery {
             byID[descriptor.id] = descriptor.appCommandDescriptor(available: true)
         }
 
+        let composableByID = Dictionary(
+            composable(appCommands: appCommands, plugins: plugins).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         for pipeline in pipelines {
+            let reason = hasWindow
+                ? CommandPipeline.unavailableStepReason(in: pipeline.steps, descriptor: { composableByID[$0] })
+                : noWindowReason
             let inputSchema = Dictionary(uniqueKeysWithValues: pipeline.promptParameters.map {
                 ($0.id, CommandValue.string("value"))
             })
             let lastID = pipeline.steps.last?.commandID
-            let producesOutput = lastID.flatMap { byID[$0]?.producesOutput }
-                ?? plugins.first(where: { $0.id == lastID })?.producesOutput
-                ?? false
+            let producesOutput = lastID.flatMap { composableByID[$0]?.producesOutput } ?? false
             byID[pipeline.commandID] = AppCommandDescriptor(
                 id: pipeline.commandID,
                 title: pipeline.title,
@@ -79,8 +84,8 @@ enum CommandDiscovery {
                 executionMode: "ui",
                 inputSchema: inputSchema,
                 producesOutput: producesOutput,
-                available: hasWindow,
-                unavailableReason: hasWindow ? nil : noWindowReason,
+                available: reason == nil,
+                unavailableReason: reason,
                 source: "mac_app"
             )
         }

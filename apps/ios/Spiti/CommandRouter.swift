@@ -516,7 +516,7 @@ final class WorkspaceCommandRouter: ObservableObject {
     }
 
     func commandPipelineCatalog(pluginHost: SpitiPluginHost) -> [ExecutableCommandDescriptor] {
-        CommandDiscovery.composable(appCommands: appCommands, pluginHost: pluginHost)
+        CommandDiscovery.composable(appCommands: appCommands, plugins: pluginHost.pluginExecutableCommandDescriptors())
     }
 
     func listCommandDescriptors(excluding daemonCommandIDs: Set<String> = []) -> [AppCommandDescriptor] {

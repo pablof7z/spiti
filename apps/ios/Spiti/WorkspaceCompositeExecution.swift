@@ -36,10 +36,7 @@ extension WorkspaceRootView {
             WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
         }
         let byID = Dictionary(definitions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        if isComposite, let unavailable = steps.first(where: { byID[$0.commandID] == nil }) {
-            let name = store.commandCatalog.command(id: unavailable.commandID)?.title
-                ?? CommandRegistry.builtInsByID[unavailable.commandID]?.title ?? unavailable.commandID
-            let reason = "\(name) is unavailable as a composite command step."
+        if isComposite, let reason = CommandPipeline.unavailableStepReason(in: steps, descriptor: { byID[$0] }) {
             if snapshot.mode == .interactive { showCommandPaletteToast(reason) }
             return .unavailable(reason: reason)
         }

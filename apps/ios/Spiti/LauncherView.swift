@@ -783,7 +783,7 @@ struct LauncherView: View {
     }
 
     private func rankedPipeCommands(for draft: LauncherPipelineComposition) -> [(descriptor: ExecutableCommandDescriptor, autoMatchCount: Int)] {
-        CommandPipeline.rankPipeCandidates(
+        PipelineCommandChooser.rankPipeCandidates(
             composableCommands(for: draft),
             upstreamFields: draft.upstreamFields(before: draft.steps.count), query: query
         )

@@ -148,6 +148,43 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertNil(available.unavailableReason)
     }
 
+    func testDiscoveryReflectsCompositeStepEligibility() throws {
+        let eligible = CommandPipeline(title: "Open", steps: [.init(commandID: CommandID.openURI)])
+        let standalone = CommandPipeline(title: "Save", steps: [.init(commandID: CommandID.saveNote)])
+        let stale = CommandPipeline(title: "Stale", steps: [.init(commandID: "plugin.example.removed")])
+        let descriptors = CommandDiscovery.live(
+            appCommands: [:], windowAvailable: true,
+            capabilities: CommandMenuCapabilities(hasActiveWorkspace: true, canEditActiveNote: true),
+            plugins: [], pipelines: [eligible, standalone, stale], excluding: []
+        )
+        let byID = Dictionary(uniqueKeysWithValues: descriptors.map { ($0.id, $0) })
+        XCTAssertEqual(byID[eligible.commandID]?.available, true)
+        XCTAssertEqual(byID[eligible.commandID]?.producesOutput, true)
+        XCTAssertEqual(byID[CommandID.saveNote]?.available, true)
+        XCTAssertEqual(byID[standalone.commandID]?.available, false)
+        XCTAssertEqual(byID[stale.commandID]?.available, false)
+    }
+
+    func testCompositeUsesExactOutputFieldID() async {
+        let result = await CommandPipelineRunner.run(
+            steps: [
+                .init(commandID: "fixture.source"),
+                .init(commandID: "fixture.destination", arguments: ["input": .output(stepIndex: 0, field: "item.uri")]),
+            ],
+            snapshot: .init(),
+            executeStep: { index, _, arguments, _ in
+                if index == 0 {
+                    return .executed(.object([
+                        "item.uri": .string("exact"),
+                        "item": .object(["uri": .string("nested")]),
+                    ]))
+                }
+                return .executed(arguments["input"])
+            }
+        )
+        XCTAssertEqual(result, .executed(.string("exact")))
+    }
+
     func testOpenURIValidatesTypedArgumentsBeforePlacement() throws {
         XCTAssertThrowsError(try OpenURIArguments(["uri": .int(42)]))
         XCTAssertThrowsError(try OpenURIArguments(["width": .string("wide")]))
@@ -201,7 +238,7 @@ final class CommandPipelineTests: XCTestCase {
             ],
             snapshot: .init(mode: .programmatic)
         )
-        XCTAssertEqual(result, .unavailable(reason: "Save Note is unavailable as a composite command step."))
+        XCTAssertEqual(result, .unavailable(reason: "Step 2 uses a command that is unavailable for composition: \(CommandID.saveNote)."))
     }
 
     func testCommandPathOverridesBelongToTheirWorkspaceHosts() async throws {
@@ -340,7 +377,7 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertNil(openURIBindings["disposition"], "Untyped .string parameters must never auto-bind")
         XCTAssertNil(openURIBindings["width"], "Untyped .string parameters must never auto-bind")
 
-        let ranked = CommandPipeline.rankPipeCandidates(
+        let ranked = PipelineCommandChooser.rankPipeCandidates(
             [mosaicoDesc, BuiltInExecutableCommands.openURI],
             upstreamFields: upstream,
             query: ""
