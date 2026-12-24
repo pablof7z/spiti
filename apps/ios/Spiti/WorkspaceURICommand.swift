@@ -159,7 +159,6 @@ extension WorkspaceRootView {
         )
     }
 
-
     private func executeOpenURI(
         address: WorkspaceURIAddress?,
         arguments: OpenURIArguments,
@@ -200,24 +199,34 @@ extension WorkspaceRootView {
                     outcome = navigateToDeepLink(target, existingOnly: true, sourcePaneID: input.sourcePaneID)
                         ? .executed() : .unavailable(reason: "That note is unavailable.")
                 case .workspace(let route):
-                    #if targetEnvironment(macCatalyst)
-                    guard let open = WorkspaceCommandRouter.shared.openOwnedURI else {
+                    guard let onOpenOwnedURI else {
                         return .unavailable(reason: "Workspace navigation unavailable.")
                     }
-                    outcome = await open(route, requestedDisposition, input.mode == .interactive)
-                    #else
-                    guard input.mode == .interactive, let onOpenOwnedURI else {
-                        return .unavailable(reason: "This link requires opening another workspace interactively.")
-                    }
-                    outcome = await onOpenOwnedURI(route, requestedDisposition)
-                    #endif
+                    outcome = await onOpenOwnedURI(route, requestedDisposition, input.mode == .interactive)
                 case .unavailable(let reason):
                     return .unavailable(reason: reason)
                 }
                 return OpenURIArguments.workspaceResult(uri: rawURI, outcome: outcome)
             }
             if let resolved = WorkspaceNavigator.resolveURIURL(address, pluginHost: store.pluginHost) {
-                if resolved.destination == .system || disposition == .externalApp {
+                let selection: WorkspaceSidebarSelection? = WorkspaceNavigator.dispatchResolvedURL(
+                    resolved,
+                    externally: disposition == .externalApp,
+                    openBrowser: { url in .web(url: url.absoluteString) },
+                    openPluginPane: { pane in
+                        let target = pane.navigationTarget
+                        #if targetEnvironment(macCatalyst)
+                        disposition = WorkspaceNavigator.pluginDisposition(
+                            for: target, requested: requestedDisposition, surface: .launcher
+                        )
+                        #else
+                        resolvedPluginTarget = target
+                        #endif
+                        return .pluginPane(target.descriptor)
+                    },
+                    openSystem: { nil }
+                )
+                guard let selection else {
                     let outcome = await WorkspaceNavigator.openSystemTarget(
                         resolved, disposition: requestedDisposition, hasPaneOptions: arguments.hasPaneOptions
                     ) { url in
@@ -227,24 +236,8 @@ extension WorkspaceRootView {
                     }
                     return OpenURIArguments.systemResult(outcome)
                 }
-                switch resolved.destination {
-                case .browser:
-                    disposition = requestedDisposition ?? .currentPane
-                    resolvedSelection = .web(url: resolved.url.absoluteString)
-                    resolvedURIValue = .string(resolved.url.absoluteString)
-                case .plugin(let pane):
-                    let target = pane.navigationTarget
-                    #if !targetEnvironment(macCatalyst)
-                    resolvedPluginTarget = target
-                    #endif
-                    resolvedSelection = .pluginPane(target.descriptor)
-                    #if targetEnvironment(macCatalyst)
-                    disposition = WorkspaceNavigator.pluginDisposition(for: target, requested: requestedDisposition, surface: .launcher)
-                    #endif
-                    resolvedURIValue = .string(resolved.url.absoluteString)
-                case .system:
-                    return .unavailable(reason: "The URI could not be opened.")
-                }
+                resolvedSelection = selection
+                resolvedURIValue = .string(resolved.url.absoluteString)
             } else if let selection = store.resolveSelection(forDeepLinkPath: rawURI, existingOnly: true) {
                 guard disposition != .externalApp else {
                     return .unavailable(reason: "This workspace path opens inside Spiti+.")

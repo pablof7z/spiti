@@ -6,10 +6,6 @@ extension WorkspacePool {
     /// Registers app-scoped commands owned by `WorkspacePool` (`app.add-device`) into
     /// `WorkspaceCommandRouter` so CLI, hooks, and UI share one authoritative handler.
     func registerPoolAppCommands() {
-        WorkspaceCommandRouter.shared.openOwnedURI = { [weak self] route, disposition, activate in
-            guard let self else { return .unavailable(reason: "Workspace unavailable") }
-            return await self.openOwnedURI(route, disposition: disposition, activate: activate)
-        }
         WorkspaceCommandRouter.shared.registerAppCommand(
             AppCommandRegistration(
                 id: CommandID.addDevice,

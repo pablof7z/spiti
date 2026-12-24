@@ -96,10 +96,14 @@ fn group_display_label(group: &Group) -> String {
     group.id.to_string()
 }
 
+fn group_selector_id(selector: &str) -> Option<Uuid> {
+    Uuid::parse_str(selector.trim()).ok()
+}
+
 pub(super) async fn resolve_group(socket: &Path, selector: Option<&str>) -> Result<(Uuid, String)> {
     let groups: Groups = serde_json::from_value(rpc(socket, &ControlRequest::ListGroups).await?)?;
     if let Some(sel) = selector.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(id) = Uuid::parse_str(sel) {
+        if let Some(id) = group_selector_id(sel) {
             let label = groups
                 .groups
                 .iter()

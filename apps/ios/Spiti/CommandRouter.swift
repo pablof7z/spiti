@@ -274,7 +274,6 @@ final class WorkspaceCommandRouter: ObservableObject {
     private var windowOpener: AppWindowOpener?
     private var appCommands: [String: AppCommandRegistration] = [:]
     private var dispatcherWaiters: [UUID: (ready: () -> Bool, continuation: CheckedContinuation<Bool, Never>)] = [:]
-    var openOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult)?
     private var activeSceneObserverID: Int?
 
     @Published private(set) var menuCapabilities = CommandMenuCapabilities()

@@ -809,6 +809,26 @@ enum WorkspaceNavigator {
         }
     }
 
+    static func dispatchResolvedURL<Outcome>(
+        _ target: ResolvedWorkspaceURL,
+        externally: Bool,
+        openBrowser: (URL) -> Outcome?,
+        openPluginPane: (PluginURLPane) -> Outcome?,
+        openSystem: () -> Outcome
+    ) -> Outcome {
+        if !externally {
+            switch target.destination {
+            case .browser:
+                if let outcome = openBrowser(target.url) { return outcome }
+            case .plugin(let pane):
+                if let outcome = openPluginPane(pane) { return outcome }
+            case .system:
+                break
+            }
+        }
+        return openSystem()
+    }
+
     static func openResolvedURL(
         _ target: ResolvedWorkspaceURL,
         externally: Bool = false,
@@ -817,26 +837,32 @@ enum WorkspaceNavigator {
         openPluginPane: ((PluginURLPane) -> Void)? = nil,
         completion: ((Bool) -> Void)? = nil
     ) {
-        if !externally {
-            switch target.destination {
-            case .browser where openBrowser?(target.url) == true:
+        dispatchResolvedURL(
+            target,
+            externally: externally,
+            openBrowser: { url -> Void? in
+                guard openBrowser?(url) == true else { return nil }
                 completion?(true)
-                return
-            case .plugin(let pane):
-                if let openPluginPane {
-                    openPluginPane(pane)
-                    completion?(true)
+                return ()
+            },
+            openPluginPane: { pane -> Void? in
+                guard let openPluginPane else { return nil }
+                openPluginPane(pane)
+                completion?(true)
+                return ()
+            },
+            openSystem: {
+                guard canOpenInSystem(target) else {
+                    completion?(false)
                     return
                 }
-            default:
-                break
+                if let completion {
+                    openURL(target.url, completion: completion)
+                } else {
+                    openURL(target.url)
+                }
             }
-        }
-        if let completion {
-            openURL(target.url, completion: completion)
-        } else {
-            openURL(target.url)
-        }
+        )
     }
 
     static func classifyWorkspaceLink(
@@ -986,15 +1012,18 @@ enum WorkspaceNavigator {
                 )
             })
         case .pluginPane(let pane, let url):
-            if resolvedDisposition == .externalApp {
-                openURL(url)
-                return
-            }
-            let nav = pluginNavigation ?? store.pluginHost.navigation
-            nav.openPluginTarget(
-                pane.navigationTarget,
-                disposition: resolvedDisposition.pluginOpenDisposition,
-                revealIfOpen: false
+            openResolvedURL(
+                ResolvedWorkspaceURL(url: url, destination: .plugin(pane)),
+                externally: resolvedDisposition == .externalApp,
+                openURL: openURL,
+                openPluginPane: { resolvedPane in
+                    let nav = pluginNavigation ?? store.pluginHost.navigation
+                    nav.openPluginTarget(
+                        resolvedPane.navigationTarget,
+                        disposition: resolvedDisposition.pluginOpenDisposition,
+                        revealIfOpen: false
+                    )
+                }
             )
         case .externalURL(let url):
             openExternalURL(

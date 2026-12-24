@@ -344,7 +344,7 @@ struct WorkspaceRootView: View {
     var tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
     var onDeepLinkNoteMissing: (() -> Void)? = nil
-    let onOpenOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?) async -> CommandDispatchResult)?
+    let onOpenOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult)?
     var showsSidebar: Bool = true
     var initialDetachedTarget: DetachedWindowTarget? = nil
     var onDetachedTitleChange: ((String) -> Void)? = nil
@@ -370,7 +370,7 @@ struct WorkspaceRootView: View {
         tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil,
         pendingDeepLink: Binding<SpitiNoteDeepLink?> = .constant(nil),
         onDeepLinkNoteMissing: (() -> Void)? = nil,
-        onOpenOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?) async -> CommandDispatchResult)? = nil,
+        onOpenOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult)? = nil,
         showsSidebar: Bool = true,
         initialDetachedTarget: DetachedWindowTarget? = nil,
         onDetachedTitleChange: ((String) -> Void)? = nil
@@ -612,7 +612,16 @@ struct WorkspaceRootView: View {
 
     func commandCreationDirectory(for logicalPath: String?, useActiveDirectory: Bool = true) -> String? {
         guard let logicalPath else { return useActiveDirectory ? activeNewNoteDirectory : defaultScopedNewNoteDirectory }
-        return store.commandCreationDirectory(at: logicalPath)
+        switch store.resolveTarget(forLogicalPath: logicalPath) {
+        case .root:
+            return ""
+        case .note(let storagePath, let isArchived) where !isArchived:
+            return store.pathCatalog.resolveScope(forStorageOwner: storagePath).directory
+        case .folder:
+            return store.pathCatalog.resolveScope(CanonicalLogicalPath(logicalPath))?.directory
+        default:
+            return nil
+        }
     }
 
     func dismissLauncherBeforeCommand() async {

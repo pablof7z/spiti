@@ -16,13 +16,12 @@ use spiti_host::{
     mac_ipc::{MacUiCommandRequest, MacUiRunParams},
 };
 use tokio::time::timeout;
-use uuid::Uuid;
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
 use super::mac_app::{exchange_connect_only, resolve_app_socket_path};
 use super::{
     mac_app::{ResponseWait, send_app_command},
-    resolve_group, rpc,
+    group_selector_id, resolve_group, rpc,
 };
 use crate::spiti_cli::RunArgs;
 
@@ -140,9 +139,9 @@ pub(crate) async fn run_app_command(
     }
 
     let workspace_group_id = match selector {
-        Some(group) => match Uuid::parse_str(group) {
-            Ok(id) => Some(id),
-            Err(_) => Some(resolve_group(daemon_socket, Some(group)).await?.0),
+        Some(group) => match group_selector_id(group) {
+            Some(id) => Some(id),
+            None => Some(resolve_group(daemon_socket, Some(group)).await?.0),
         },
         None => None,
     };

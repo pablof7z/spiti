@@ -89,6 +89,14 @@ extension WorkspaceNavigator {
         case failed(String)
     }
 
+    static func canOpenInSystem(_ target: ResolvedWorkspaceURL) -> Bool {
+        guard target.destination == .system, !target.hasExplicitSystemHandler,
+              let scheme = target.url.scheme else {
+            return true
+        }
+        return !OpenableWorkspaceAddress.isRegisteredAppScheme(scheme)
+    }
+
     static func openSystemTarget(
         _ target: ResolvedWorkspaceURL,
         disposition: OpenDisposition? = nil,
@@ -98,9 +106,8 @@ extension WorkspaceNavigator {
         guard !hasPaneOptions, disposition == nil || disposition == .externalApp else {
             return .unavailable("This link opens in an external app and cannot be placed in a pane.")
         }
-        if !target.hasExplicitSystemHandler,
-           let scheme = target.url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
-            return .failed("Unsupported \(scheme):// URI: \(target.url.absoluteString)")
+        guard canOpenInSystem(target) else {
+            return .failed("Unsupported URI: \(target.url.absoluteString)")
         }
         guard await open(target.url) else {
             return .failed("No handler available for URI: \(target.url.absoluteString)")

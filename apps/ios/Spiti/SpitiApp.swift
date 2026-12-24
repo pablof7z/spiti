@@ -957,6 +957,14 @@ private struct WorkspaceWindowHost: View {
         #endif
     }
 
+    private var sceneOwnedURIOpener: ((WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult)? {
+        #if targetEnvironment(macCatalyst)
+        return pool.openOwnedURI
+        #else
+        return nil
+        #endif
+    }
+
     @ViewBuilder
     private var mainContent: some View {
         switch loadState {
@@ -1008,7 +1016,8 @@ private struct WorkspaceWindowHost: View {
                 },
                 openSettings: openSettings,
                 openAddDevice: { showingAddDevice = true },
-                closeSettings: closeSettings
+                closeSettings: closeSettings,
+                openOwnedURI: sceneOwnedURIOpener
             )
             .environment(session.calendarMirror)
             .id(ObjectIdentifier(sync))
@@ -1383,6 +1392,7 @@ private struct DetachedWorkspaceWindowHost: View {
                     openGroupInNewWindow: nil,
                     windowSceneID: windowSceneID,
                     pendingDeepLink: $pendingDeepLink,
+                    onOpenOwnedURI: pool.openOwnedURI,
                     showsSidebar: false,
                     initialDetachedTarget: target,
                     onDetachedTitleChange: { nextTitle in
@@ -1531,6 +1541,7 @@ private struct SpitiRoot: View {
     let openSettings: () -> Void
     var openAddDevice: (() -> Void)? = nil
     let closeSettings: () -> Void
+    let openOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult)?
     @State private var joining = false
     @State private var alertState: RootAlert?
     @State private var pendingExternalJoin: (invite: NotesInvite, groupName: String)?
@@ -1577,7 +1588,12 @@ private struct SpitiRoot: View {
                             message: "That note is no longer in this workspace."
                         )
                     },
-                    onOpenOwnedURI: handleOwnedURI
+                    onOpenOwnedURI: openOwnedURI ?? { route, disposition, interactive in
+                        guard interactive else {
+                            return .unavailable(reason: "This link requires opening another workspace interactively.")
+                        }
+                        return await handleOwnedURI(route, disposition: disposition)
+                    }
                 )
             }
         }
