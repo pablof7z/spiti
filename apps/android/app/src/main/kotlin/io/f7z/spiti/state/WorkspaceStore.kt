@@ -2442,7 +2442,8 @@ class WorkspaceStore(
         val draft = destination.draft
         val markdown = pending.markdown
         val path = withContext(Dispatchers.IO) {
-            peer.createDraftNote(draft.directory, draft.explicitPath, draft.slugFor(markdown), markdown).path
+            val created = peer.createDraft(draft.directory, draft.explicitPath, draft.slugFor(markdown), markdown)
+            peer.publishDraft(created.path, null).note.path
         }
         val persisted = destination.copy(persistedPath = path)
         editedSinceSave = note

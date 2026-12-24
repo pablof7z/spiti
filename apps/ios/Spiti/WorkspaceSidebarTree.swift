@@ -319,7 +319,7 @@ enum WorkspaceSidebarTree {
         let entryByLowerPath = Dictionary(entries.map { ($0.path.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
         let root = FolderBucket(segment: "", fullDirPath: "")
         var contactPaths: Set<String> = []
-        for entry in entries where !entry.isArchived {
+        for entry in entries where entry.isDiscoveryAdmitted {
             if !includeHidden && entry.isHidden { continue }
             if entry.isContact {
                 contactPaths.insert(entry.path.lowercased())

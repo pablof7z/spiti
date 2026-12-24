@@ -123,7 +123,7 @@ struct SegmentedAutocompleteItem: Equatable {
 
             // 2. Workspace pages
             let pages = store.index.entries.filter { entry in
-                guard !entry.isArchived else { return false }
+                guard entry.isDiscoveryAdmitted else { return false }
                 guard store.showHiddenPaths || !entry.isHidden else { return false }
                 guard entry.path.caseInsensitiveCompare(currentPath) != .orderedSame else { return false }
                 if lowered.isEmpty { return true }

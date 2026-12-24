@@ -1220,7 +1220,7 @@ enum LauncherRanker {
         pathCatalog: LogicalPathCatalog
     ) -> Set<CanonicalLogicalPath> {
         var parents = Set<CanonicalLogicalPath>()
-        for entry in entries where !entry.isArchived && (includeHidden || !entry.isHidden) {
+        for entry in entries where entry.isDiscoveryAdmitted && (includeHidden || !entry.isHidden) {
             let entryScope = pathCatalog.canonicalLogicalPath(forStorage: entry.path)
             for ancestor in entryScope.ancestors where !ancestor.isRoot && ancestor != entryScope {
                 parents.insert(ancestor)

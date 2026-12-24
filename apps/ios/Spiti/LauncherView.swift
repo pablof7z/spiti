@@ -156,7 +156,7 @@ struct LauncherView: View {
         guard let pathScope = presentation.spec.pathScope else { return nil }
         return LauncherRanker.scope(
             for: pathScope,
-            entries: cachedActiveEntries.isEmpty ? store.index.entries.filter { !$0.isArchived } : cachedActiveEntries,
+            entries: cachedActiveEntries.isEmpty ? store.index.entries.filter(\.isDiscoveryAdmitted) : cachedActiveEntries,
             pathCatalog: store.pathCatalog
         )
     }
@@ -298,7 +298,7 @@ struct LauncherView: View {
             isSearchFocused = true
             refreshTabs(resetSelection: true, recordPerf: false)
             if LauncherPerfProbe.shared.isEnabled {
-                LauncherPerfProbe.shared.markLauncherReady(entryCount: store.index.entries.filter { !$0.isArchived }.count)
+                LauncherPerfProbe.shared.markLauncherReady(entryCount: store.index.entries.filter(\.isDiscoveryAdmitted).count)
             }
         }
         .onDisappear {
@@ -381,7 +381,7 @@ struct LauncherView: View {
             globalDescriptorsWithoutViews = cachedGlobalDescriptorsWithoutViews
             scopedDescriptors = cachedScopedDescriptors
         } else {
-            let filtered = store.index.entries.filter { !$0.isArchived }
+            let filtered = store.index.entries.filter(\.isDiscoveryAdmitted)
             let savePresetCommand = LauncherCommand(
                 descriptor: LauncherCommandDescriptor(
                     target: .command(id: CommandID.launcherSavePreset),

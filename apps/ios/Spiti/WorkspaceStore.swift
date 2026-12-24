@@ -74,7 +74,7 @@ struct TemplateLaunchRequest: Equatable, Sendable {
 
 @MainActor
 final class WorkspaceStore: ObservableObject {
-    @Published private(set) var paths: [String] = []
+    @Published var paths: [String] = []
     private(set) var revisionTick = 0
     /// Fires when a local plain-prose edit updates note body text without affecting
     /// sidebar, frontmatter, todos, topology, or views, so global `@ObservedObject`
@@ -94,7 +94,7 @@ final class WorkspaceStore: ObservableObject {
     private(set) var directoryTopologyRevision = 0
     private(set) var pinnedViewSummariesTick = 0
 
-    private func bumpRevisionTick(notifyUI: Bool = true) {
+    func bumpRevisionTick(notifyUI: Bool = true) {
         if notifyUI {
             objectWillChange.send()
         }
@@ -189,7 +189,7 @@ final class WorkspaceStore: ObservableObject {
         }
     }
     @Published private(set) var recentSearches: [RecentSearchEntry] = []
-    private(set) var pendingPaths: Set<String> = []
+    var pendingPaths: Set<String> = []
     @Published private(set) var unseenPaths: Set<String> = []
 
     let notes: LocalNotes
@@ -208,8 +208,8 @@ final class WorkspaceStore: ObservableObject {
     private var latestNoteFingerprints: [String: SeenNoteFingerprint] = [:]
     private var visibleNoteStack: [(token: UUID, path: String)] = []
     private(set) var isAppActive: Bool = true
-    private let beforeSave: ((String) throws -> Void)?
-    private var folderWatcher: FolderWatcher?
+    let beforeSave: ((String) throws -> Void)?
+    var folderWatcher: FolderWatcher?
     private var reconcileTask: Task<Void, Never>?
     private var hasPendingReconcile = false
     private var pendingReconcileForceReload = false
@@ -302,10 +302,10 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    private var markdown: [String: String] = [:]
-    private var editorSnapshots: [String: PeerNoteEditSnapshot] = [:]
-    private var createdAtByPath: [String: Date] = [:]
-    private var modifiedAtByPath: [String: Date] = [:]
+    var markdown: [String: String] = [:]
+    var editorSnapshots: [String: PeerNoteEditSnapshot] = [:]
+    var createdAtByPath: [String: Date] = [:]
+    var modifiedAtByPath: [String: Date] = [:]
     @Published private(set) var propertyRegistry: PropertyRegistry = .empty
     private var cachedIndexPropertyRegistry: PropertyRegistry?
     private(set) var pathMetadata = PathMetadataStore()
@@ -367,17 +367,15 @@ final class WorkspaceStore: ObservableObject {
     private var cachedNoteIconsAssetTick = -1
     private var cachedNoteIconsByLowerPath: [String: ResolvedNoteIcon] = [:]
     private var cachedNoteIconSourceByLowerPath: [String: String?] = [:]
-    private struct FailedDraft {
+    struct FailedDraft {
         let markdown: String
         let editorBase: PeerNoteEditSnapshot?
     }
 
-    private var failedDrafts: [String: FailedDraft] = [:]
-    private var failedLinkSaves: [String: (String) -> Void] = [:]
-    /// Initial markdown baselines for notes materialized from `NewNoteDraft` during this session.
-    /// Cleared on first leave/close; if the note was emptied back to its initial state before leaving,
-    /// `finalizeSessionDraftIfNeeded(at:)` deletes it so no empty file remains.
-    private var sessionDraftInitialMarkdownByLowerPath: [String: String] = [:]
+    var failedDrafts: [String: FailedDraft] = [:]
+    var failedLinkSaves: [String: (String) -> Void] = [:]
+    /// Storage paths currently marked as unpublished Loro drafts (`PeerNote.isDraft == true`).
+    var draftPaths: Set<String> = []
     private var indexPages = WorkspaceIndex.PageCache()
     private var cachedIndexTick = -1
     private var cachedIndexAssetTick = -1
@@ -430,7 +428,7 @@ final class WorkspaceStore: ObservableObject {
     private var cachedActiveUnseenShowHidden = false
     private var cachedActiveUnseenSource: Set<String> = []
     private var cachedActiveUnseenPaths: Set<String> = []
-    private var sidebarSignatureByPath: [String: WorkspaceSidebarTree.SidebarSignature] = [:]
+    var sidebarSignatureByPath: [String: WorkspaceSidebarTree.SidebarSignature] = [:]
     private struct NoteSummaryCacheKey: Hashable {
         let path: String
         let revisionTick: Int
@@ -443,15 +441,15 @@ final class WorkspaceStore: ObservableObject {
     private var parsedViewCacheRevisionTick = -1
     private var parsedViewCache: [String: WorkspaceView?] = [:]
     private var resolvedViewCache: [String: ViewResolution] = [:]
-    private var resolvedPropertyRows: [String: [String: PropertyObservation]] = [:]
+    var resolvedPropertyRows: [String: [String: PropertyObservation]] = [:]
     private var unavailableCheckpointPropertyKeys: Set<String> = []
     var unavailablePropertyKeys: Set<String> {
         unavailableCheckpointPropertyKeys.subtracting(
             pluginHost.computedPropertyDescriptors.map { PropertySchema.normalizeKey($0.key) }
         )
     }
-    private var archiveAncestors: [String: String] = [:]
-    private var activeFilePaths: Set<String> = []
+    var archiveAncestors: [String: String] = [:]
+    var activeFilePaths: Set<String> = []
     private var cachedViewSidebarSummariesKey: ViewSidebarSummariesCacheKey?
     private var cachedViewSidebarSummaries: [ViewSidebarSummary] = []
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
@@ -485,7 +483,7 @@ final class WorkspaceStore: ObservableObject {
         changeObservers.removeValue(forKey: id)
     }
 
-    private func notifyChangeObservers(_ event: WorkspaceChangeEvent) {
+    func notifyChangeObservers(_ event: WorkspaceChangeEvent) {
         for observer in changeObservers.values {
             observer(event)
         }
@@ -642,6 +640,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private var cachedPathCatalogPaths: [String]?
+    private var cachedPathCatalogDraftPaths: Set<String> = []
     private var cachedPathCatalogAssetTick = -1
     private var cachedPathCatalog: LogicalPathCatalog?
     private var cachedAppearanceSettingsKey: AppearanceCacheKey?
@@ -653,20 +652,27 @@ final class WorkspaceStore: ObservableObject {
         let shared: [String: SettingsNode]
     }
 
-    /// Cached `LogicalPathCatalog` invalidated only when the set of storage or asset paths changes,
+    /// Cached `LogicalPathCatalog` invalidated only when the set of published storage or asset paths changes,
     /// avoiding full `WorkspaceIndex` rebuilds (and Rust `LogicalPathResolver` FFI) on body edits.
     var pathCatalog: LogicalPathCatalog {
         if let cached = cachedPathCatalog,
            cachedPathCatalogPaths == paths,
+           cachedPathCatalogDraftPaths == draftPaths,
            cachedPathCatalogAssetTick == assetRevisionTick {
             return cached
         }
+        let publishedPaths = draftPaths.isEmpty ? paths : paths.filter { !draftPaths.contains($0) }
         let assetPaths = assetMetasByLowerPath.values.map(\.path).sorted()
-        let catalog = LogicalPathCatalog(storagePaths: paths, assetPaths: assetPaths)
+        let catalog = LogicalPathCatalog(storagePaths: publishedPaths, assetPaths: assetPaths)
         cachedPathCatalogPaths = paths
+        cachedPathCatalogDraftPaths = draftPaths
         cachedPathCatalogAssetTick = assetRevisionTick
         cachedPathCatalog = catalog
         return catalog
+    }
+
+    func isDraft(path: String) -> Bool {
+        draftPaths.contains(path)
     }
 
     func resolvedAppearance(forNotePath notePath: String?) -> ResolvedAppearance {
@@ -1280,53 +1286,6 @@ final class WorkspaceStore: ObservableObject {
         return .newDraft(draft)
     }
 
-    @discardableResult
-    func commitNewNoteDraft(_ draft: NewNoteDraft, markdown rawMarkdown: String) throws -> String {
-        let working = rawMarkdown
-
-        let slug = editedDraftSlug(
-            explicitPath: draft.explicitPath != nil, initialMarkdown: draft.initialMarkdown,
-            currentMarkdown: working, fallbackSlug: draft.fallbackSlug
-        )
-
-        try beforeSave?(working)
-        let created = try notes.createDraftNote(
-            directory: draft.directory, explicitPath: draft.explicitPath, slug: slug, markdown: working
-        )
-        let candidate = created.path
-        folderWatcher?.recordLocalWrite(relativePath: candidate, expectedByteCount: working.utf8.count)
-        let savedText = resolvedSavedText(for: candidate, fallback: working)
-        didWrite(recordAndMergeBacklinks(primary: [candidate: savedText], backlinks: created.updatedBacklinks))
-        sessionDraftInitialMarkdownByLowerPath[candidate.lowercased()] = draft.initialMarkdown
-        return candidate
-    }
-
-    /// Finalizes a note that was materialized from a `NewNoteDraft` in the current editing session.
-    /// If the user emptied it back to its initial draft state before closing/leaving, removes it so
-    /// no empty file remains; otherwise stops tracking it so later edits treat it as a normal note.
-    @discardableResult
-    func finalizeSessionDraftIfNeeded(at rawPath: String) -> Bool {
-        let key = rawPath.lowercased()
-        guard let initialMarkdown = sessionDraftInitialMarkdownByLowerPath.removeValue(forKey: key) else {
-            return false
-        }
-        guard let resolved = notePath(rawPath),
-              exists(resolved),
-              !didFailSave(resolved) else {
-            return false
-        }
-        let currentMarkdown = text(for: resolved)
-        guard !NewNoteDraft.shouldCommit(initialMarkdown: initialMarkdown, currentMarkdown: currentMarkdown) else {
-            return false
-        }
-        do {
-            try softDelete(resolved)
-            return true
-        } catch {
-            return false
-        }
-    }
-
     func prunePersonalSettings(forGroupID removedGroupID: UUID) {
         var next = localSettingsStore.load()
         guard next.pruneGroup(removedGroupID) else { return }
@@ -1486,9 +1445,13 @@ final class WorkspaceStore: ObservableObject {
         let saved = snapshot.saved
         let propertyRows = Dictionary(saved.map { ($0.path, $0.resolvedProperties) }, uniquingKeysWith: { first, _ in first })
         let nextActivePaths = Set(snapshot.visibility.activePaths)
-        let archiveScopeChanged = archiveAncestors != snapshot.visibility.archiveAncestors || activeFilePaths != nextActivePaths
+        let nextDraftPaths = Set(saved.filter(\.isDraft).map(\.path))
+        let archiveScopeChanged = archiveAncestors != snapshot.visibility.archiveAncestors
+            || activeFilePaths != nextActivePaths
+            || draftPaths != nextDraftPaths
         archiveAncestors = snapshot.visibility.archiveAncestors
         activeFilePaths = nextActivePaths
+        draftPaths = nextDraftPaths
         let resolvedPropertiesChanged = resolvedPropertyRows != propertyRows || unavailableCheckpointPropertyKeys != snapshot.unavailablePropertyKeys
         resolvedPropertyRows = propertyRows
         unavailableCheckpointPropertyKeys = snapshot.unavailablePropertyKeys
@@ -1970,6 +1933,7 @@ final class WorkspaceStore: ObservableObject {
                 pathCatalog: pathCatalog,
                 archiveAncestors: archiveAncestors,
                 activePaths: activeFilePaths,
+                draftPaths: draftPaths,
                 resolvedPropertiesByPath: resolvedPropertyRows
             )
             cachedIndexTick = revisionTick
@@ -2021,7 +1985,8 @@ final class WorkspaceStore: ObservableObject {
             } : nil,
             pathCatalog: pathCatalog,
             archiveAncestors: archiveAncestors,
-            activePaths: activeFilePaths
+            activePaths: activeFilePaths,
+            draftPaths: draftPaths
         )
         cachedLinkMetadataKey = key
         return cachedLinkMetadata
@@ -2663,7 +2628,7 @@ final class WorkspaceStore: ObservableObject {
     }
     #endif
 
-    private func notePath(_ rawPath: String) -> String? {
+    func notePath(_ rawPath: String) -> String? {
         guard let path = WorkspacePath.normalize(rawPath) else { return nil }
         guard markdown[path] == nil, failedDrafts[path] == nil else { return path }
         return paths.first { $0.caseInsensitiveCompare(path) == .orderedSame } ?? path
@@ -2894,7 +2859,7 @@ final class WorkspaceStore: ObservableObject {
         return failed.markdown
     }
 
-    private func recordAndMergeBacklinks(
+    func recordAndMergeBacklinks(
         primary: [String: String],
         backlinks: [PeerNoteWrite]
     ) -> [String: String] {
@@ -3128,7 +3093,7 @@ final class WorkspaceStore: ObservableObject {
             }
             sidebarSignatureByPath.removeValue(forKey: item.path)
             pendingPaths.remove(item.path)
-            sessionDraftInitialMarkdownByLowerPath.removeValue(forKey: item.path.lowercased())
+            draftPaths.remove(item.path)
             latestNoteFingerprints.removeValue(forKey: item.path.lowercased())
         }
         let syncSnapshot = notes.syncSnapshot()
@@ -3193,7 +3158,7 @@ final class WorkspaceStore: ObservableObject {
         notifyMetadataIndexChanged()
     }
 
-    private func didWrite(_ updates: [String: String]) {
+    func didWrite(_ updates: [String: String]) {
         localWriteGeneration &+= 1
         let prior = Dictionary(uniqueKeysWithValues: updates.keys.compactMap { path in
             markdown[path].map { (path, $0) }
@@ -3315,6 +3280,11 @@ final class WorkspaceStore: ObservableObject {
                 livePropertySignalBus.emit(path: path, changedKeys: updatedLoroKeys)
             }
             failedDrafts.removeValue(forKey: path)
+            if note.isDraft {
+                draftPaths.insert(path)
+            } else {
+                draftPaths.remove(path)
+            }
             editorSnapshots[path] = PeerNoteEditSnapshot(base: note.editBase, markdown: note.markdown)
             failedLinkSaves.removeValue(forKey: path)
             if note.pending {

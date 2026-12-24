@@ -3865,8 +3865,6 @@ struct WorkspaceDocumentScreen: View {
 
     @State private var activePath: String?
     @State private var activeDraft: NewNoteDraft?
-    @State private var draftSource: String
-    @State private var pendingDraftSaveTask: Task<Void, Never>?
     @State private var pendingBeginViewingTask: Task<Void, Never>?
     @State private var focusTitleTrigger = 0
     @State private var focusEditorTrigger = 0
@@ -4001,10 +3999,8 @@ struct WorkspaceDocumentScreen: View {
         let isUnwrittenSubNote = pendingSubNote != nil
             && !(path.map { store.exists($0) || store.didFailSave($0) } ?? false)
         let resolvedInitialPath = isUnwrittenSubNote ? nil : path
-        let initialDraftSource = pendingSubNote?.initialBody ?? draft?.initialMarkdown ?? ""
         _activePath = State(initialValue: resolvedInitialPath)
         _activeDraft = State(initialValue: draft)
-        _draftSource = State(initialValue: initialDraftSource)
         _isEditing = State(initialValue: effectiveAutoFocus || path == nil || isUnwrittenSubNote)
     }
 
@@ -4067,14 +4063,22 @@ struct WorkspaceDocumentScreen: View {
                 try saveMetadata(updated, at: activePath)
             }
             return change.receipt(for: store.text(for: activePath))
-        } else if draft != nil {
-            draftSource = try store.applyingPropertyMutations(
+        } else if let currentDraft = activeDraft ?? draft {
+            let initial = currentDraft.initialMarkdown
+            let updated = try store.applyingPropertyMutations(
                 [change],
-                to: draftSource,
-                targetDescription: effectivePath
+                to: initial,
+                targetDescription: currentDraft.displayTitle
             )
+            let created = try store.createDraft(currentDraft, initialMarkdown: updated)
+            activePath = created
+            isEditing = true
+            editorFlushHandle.promoteDraftPath?(created)
+            sync.showNote(created, editing: isEditorFocused)
+            onDraftCommitted?(created)
             hasEditedSinceLastExplicitSave = true
-            return change.receipt(for: draftSource)
+            publishDraftIfReady(path: created, markdown: updated, force: false)
+            return change.receipt(for: store.text(for: activePath ?? created))
         }
         throw NoteDocument.EditError.unavailable
     }
@@ -4103,17 +4107,19 @@ struct WorkspaceDocumentScreen: View {
         if let activePath { return activePath }
         if let initialPath { return initialPath }
         if let explicit = draft?.explicitPath { return explicit }
-        let dir = draftDirectory ?? ""
-        return dir.isEmpty ? "__draft__.md" : "\(dir)/__draft__.md"
+        return draftDirectory ?? ""
     }
 
     private var isDraft: Bool {
-        activePath == nil
+        if let activePath {
+            return store.isDraft(path: activePath)
+        }
+        return true
     }
 
     private var currentSource: String {
-        guard let activePath else { return draftSource }
-        return store.text(for: activePath)
+        if let activePath { return store.text(for: activePath) }
+        return pendingSubNote?.initialBody ?? (activeDraft ?? draft)?.initialMarkdown ?? ""
     }
 
     private var isContact: Bool {
@@ -4460,17 +4466,29 @@ struct WorkspaceDocumentScreen: View {
 
     private func flushAndCommitDraftIfNeeded(notifyRoute: Bool = true) {
         editorFlushHandle.flush?()
-        pendingDraftSaveTask?.cancel()
-        pendingDraftSaveTask = nil
-        if isDraft {
-            commitDraftIfReady(force: true, notifyRoute: notifyRoute)
+        if let activePath, store.isDraft(path: activePath) {
+            publishDraftIfReady(path: activePath, markdown: store.text(for: activePath), force: true, notifyRoute: notifyRoute)
         }
+    }
+
+    private func preferredDraftSlug(for path: String, markdown: String) -> String? {
+        guard let currentDraft = activeDraft ?? draft else { return nil }
+        if currentDraft.explicitPath != nil { return nil }
+        return editedDraftSlug(
+            explicitPath: false,
+            initialMarkdown: currentDraft.initialMarkdown,
+            currentMarkdown: markdown,
+            fallbackSlug: currentDraft.fallbackSlug
+        )
     }
 
     private func finalizeLeavingDocument(path oldPath: String, isCompactDraftHandoff: Bool) {
         let keptOpenElsewhere = shouldKeepPresenceOpen?(oldPath) == true
         let prunedEmptyDraft = (!isCompactDraftHandoff && !keptOpenElsewhere)
-            ? store.finalizeSessionDraftIfNeeded(at: oldPath)
+            ? store.finalizeDraftOnLeave(
+                at: oldPath,
+                preferredSlug: preferredDraftSlug(for: oldPath, markdown: store.text(for: oldPath))
+            )
             : false
         if !prunedEmptyDraft {
             markExplicitSave(for: oldPath, force: false)
@@ -4507,7 +4525,6 @@ struct WorkspaceDocumentScreen: View {
         let isUnwrittenSubNote = pendingSubNote != nil
             && !(initialPath.map { store.exists($0) || store.didFailSave($0) } ?? false)
         let nextActivePath = isUnwrittenSubNote ? nil : initialPath
-        let nextDraftSource = pendingSubNote?.initialBody ?? draft?.initialMarkdown ?? ""
         let nextDocument: NoteDocument? = {
             if let nextActivePath {
                 return NoteDocument(store.text(for: nextActivePath))
@@ -4522,7 +4539,6 @@ struct WorkspaceDocumentScreen: View {
 
         activePath = nextActivePath
         activeDraft = draft
-        draftSource = nextDraftSource
         isEditing = nextIsEditing
         hasEditedSinceLastExplicitSave = false
         if let nextActivePath, isActivePane, !nextIsView {
@@ -5022,7 +5038,7 @@ struct WorkspaceDocumentScreen: View {
         return SegmentedNoteEditor(
             store: store,
             sync: sync,
-            path: effectivePath,
+            path: activePath,
             movedFromPath: movedDocumentFrom,
             bodyText: editorBody,
             bodySourceOffsetUTF16: document.bodyOffset,
@@ -5233,7 +5249,7 @@ struct WorkspaceDocumentScreen: View {
     }
 
     private func ensureNotePathForAttachment() -> String {
-        if let pendingSubNote, isDraft {
+        if let pendingSubNote, activePath == nil {
             let target = store.proposedSubNotePath(for: pendingSubNote)
             activePath = target
             isEditing = true
@@ -5241,29 +5257,28 @@ struct WorkspaceDocumentScreen: View {
                 parentPath: pendingSubNote.parentPath,
                 block: pendingSubNote.block,
                 targetPath: target,
-                initialText: draftSource.isEmpty ? pendingSubNote.initialBody : draftSource
+                initialText: pendingSubNote.initialBody
             )
             editorFlushHandle.promoteDraftPath?(target)
             hasEditedSinceLastExplicitSave = true
             return target
         }
-        if isDraft && pendingSubNote == nil {
-            flushAndCommitDraftIfNeeded()
-            if activePath == nil {
-                if let currentDraft = activeDraft ?? draft,
-                   let created = try? store.commitNewNoteDraft(currentDraft, markdown: draftSource) {
-                    activePath = created
-                    activeDraft = nil
-                    isEditing = true
-                    editorFlushHandle.promoteDraftPath?(created)
-                    sync.showNote(created, editing: isEditorFocused)
-                    onDraftCommitted?(created)
-                } else {
-                    let created = store.createNote(inDirectory: currentDirectory, title: "Attachment", body: NoteDocument(draftSource).body)
-                    activePath = created
-                    editorFlushHandle.promoteDraftPath?(created)
-                }
+        if activePath == nil && pendingSubNote == nil {
+            if let currentDraft = activeDraft ?? draft,
+               let created = try? store.createDraft(currentDraft, initialMarkdown: currentDraft.initialMarkdown) {
+                activePath = created
+                isEditing = true
+                editorFlushHandle.promoteDraftPath?(created)
+                sync.showNote(created, editing: isEditorFocused)
+                onDraftCommitted?(created)
+            } else {
+                let created = store.createNote(inDirectory: currentDirectory, title: "Attachment", body: "")
+                activePath = created
+                editorFlushHandle.promoteDraftPath?(created)
             }
+        }
+        if let path = activePath, store.isDraft(path: path) {
+            publishDraftIfReady(path: path, markdown: store.text(for: path), force: true)
         }
         return effectivePath
     }
@@ -5292,8 +5307,7 @@ struct WorkspaceDocumentScreen: View {
     }
 
     private func handleBodyEdit(_ newBody: String, base: NoteDocument, snapshot: PeerNoteEditSnapshot?) {
-        if let pendingSubNote, isDraft {
-            draftSource = newBody
+        if let pendingSubNote, activePath == nil {
             let content = newBody.trimmingCharacters(in: .whitespacesAndNewlines)
             let prefilledTitle = pendingSubNote.initialBody.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !content.isEmpty, content != prefilledTitle else { return }
@@ -5326,63 +5340,50 @@ struct WorkspaceDocumentScreen: View {
                 store.edit(activePath, text: updated)
             }
             hasEditedSinceLastExplicitSave = true
+            if store.isDraft(path: activePath) {
+                publishDraftIfReady(path: activePath, markdown: updated, force: false)
+            }
             return
         }
-        // Deferred draft mode: preserve any template/quick-action frontmatter and only create the file
-        // once the user has written content beyond an in-progress title line (or modified metadata).
-        let updatedSource = NoteDocument(draftSource).replacingBody(with: newBody)
-        draftSource = updatedSource
-        hasEditedSinceLastExplicitSave = true
-        pendingDraftSaveTask?.cancel()
-        pendingDraftSaveTask = nil
-        guard let currentDraft = activeDraft ?? draft,
-              NewNoteDraft.shouldAutoCommitWhileEditing(
-                  initialMarkdown: currentDraft.initialMarkdown,
-                  currentMarkdown: updatedSource
-              ) else {
+        // First edit on an uncreated new-note screen: create a real Loro-backed draft immediately
+        // so all subsequent typing, snapshots, properties, and sync use one store path.
+        guard let currentDraft = activeDraft ?? draft else { return }
+        let updatedSource = NoteDocument(currentDraft.initialMarkdown).replacingBody(with: newBody)
+        guard NewNoteDraft.shouldCommit(
+            initialMarkdown: currentDraft.initialMarkdown,
+            currentMarkdown: updatedSource
+        ) else {
             return
         }
-        let initialBodyEmpty = NewNoteDraft.normalizedComparableBody(NoteDocument(currentDraft.initialMarkdown).body).isEmpty
-        let normalizedCurrentBody = NewNoteDraft.normalizedComparableBody(newBody)
-        if initialBodyEmpty && normalizedCurrentBody.contains("\n") {
-            commitDraftIfReady(force: false)
-            return
-        }
-        pendingDraftSaveTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(750))
-            guard !Task.isCancelled else { return }
-            editorFlushHandle.flush?()
-            commitDraftIfReady(force: false)
-        }
-    }
-
-    private func commitDraftIfReady(force: Bool, notifyRoute: Bool = true) {
-        guard isDraft, pendingSubNote == nil, let currentDraft = activeDraft ?? draft else { return }
-        let ready = force
-            ? NewNoteDraft.shouldCommit(initialMarkdown: currentDraft.initialMarkdown, currentMarkdown: draftSource)
-            : NewNoteDraft.shouldAutoCommitWhileEditing(initialMarkdown: currentDraft.initialMarkdown, currentMarkdown: draftSource)
-        guard ready else { return }
-        guard let created = try? store.commitNewNoteDraft(currentDraft, markdown: draftSource) else { return }
-        var current = store.text(for: created)
-        let createdDoc = NoteDocument(current)
-        if let promoted = createdDoc.promotingLeadingInlineProperty(
-            in: createdDoc.body,
-            previousBody: "",
-            isContact: false,
-            roster: store.roster,
-            registry: store.propertyRegistry
-        ) {
-            current = promoted.source
-            store.edit(created, text: current)
-        }
+        guard let created = try? store.createDraft(currentDraft, initialMarkdown: updatedSource) else { return }
         activePath = created
-        activeDraft = nil
         isEditing = true
         editorFlushHandle.promoteDraftPath?(created)
         sync.showNote(created, editing: isEditorFocused)
-        if notifyRoute {
-            onDraftCommitted?(created)
+        onDraftCommitted?(created)
+        hasEditedSinceLastExplicitSave = true
+        publishDraftIfReady(path: created, markdown: updatedSource, force: false)
+    }
+
+    private func publishDraftIfReady(path: String, markdown: String, force: Bool, notifyRoute: Bool = true) {
+        guard store.isDraft(path: path), pendingSubNote == nil else { return }
+        let initialMarkdown = (activeDraft ?? draft)?.initialMarkdown ?? ""
+        let ready = force
+            ? NewNoteDraft.shouldCommit(initialMarkdown: initialMarkdown, currentMarkdown: markdown)
+            : NewNoteDraft.shouldAutoCommitWhileEditing(initialMarkdown: initialMarkdown, currentMarkdown: markdown)
+        guard ready else { return }
+        let slug = preferredDraftSlug(for: path, markdown: markdown)
+        guard let published = try? store.publishDraft(at: path, preferredSlug: slug) else { return }
+        if published != path {
+            movedDocumentFrom = path
+            activePath = published
+            editorFlushHandle.promoteDraftPath?(published)
+            sync.showNote(published, editing: isEditorFocused)
+            if notifyRoute {
+                onDraftCommitted?(published)
+            }
         }
+        activeDraft = nil
     }
 
     private func handleCreateOrOpenSubNote(_ block: MarkdownBlock) {

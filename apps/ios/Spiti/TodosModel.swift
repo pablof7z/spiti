@@ -440,7 +440,7 @@ extension WorkspaceIndex {
                 if let allowedItemIDs,
                    !allowedItemIDs.contains(parent.id),
                    let parentEntry = entry(forPath: parent.pagePath),
-                   parentEntry.isArchived || parentEntry.isHidden {
+                   !parentEntry.isDiscoveryAdmitted || parentEntry.isHidden {
                     break
                 }
                 root = parent

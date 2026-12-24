@@ -14,7 +14,7 @@ final class EditorFlushHandle {
 struct SegmentedNoteEditor: View {
     let store: WorkspaceStore
     var sync: WorkspaceSyncCoordinator? = nil
-    let path: String
+    let path: String?
     var movedFromPath: String? = nil
     let bodyText: String
     var bodySourceOffsetUTF16: Int = 0
@@ -80,7 +80,12 @@ struct SegmentedNoteEditor: View {
     }
 
     private final class InitialLoadTracker {
+        var hasLoaded: Bool = false
         var loadedPath: String?
+    }
+
+    private var resolvedStoragePath: String {
+        path ?? ""
     }
 
     private final class PluginSelectionBox {
@@ -358,12 +363,12 @@ struct SegmentedNoteEditor: View {
         guard let block = session.parsed.blocks.first(where: { $0.id == blockID }) else { return nil }
         switch block {
         case .attachment(_, _, let target):
-            let resolved = store.resolveAssetPath(target, relativeTo: path) ?? target
+            let resolved = store.resolveAssetPath(target, relativeTo: resolvedStoragePath) ?? target
             let kind = WorkspacePath.attachmentKind(for: resolved)
             if kind == .image {
                 guard let gallery = session.imageGallerySession(
                     startingAt: blockID,
-                    resolveAssetPath: { store.resolveAssetPath($0, relativeTo: path) }
+                    resolveAssetPath: { store.resolveAssetPath($0, relativeTo: resolvedStoragePath) }
                 ) else {
                     return nil
                 }
@@ -469,7 +474,7 @@ struct SegmentedNoteEditor: View {
     private func imageGalleryTile(entry: ImageGalleryEntry, isLastInGallery: Bool) -> some View {
         let isSelected = session.selectedBlockID == entry.blockID
         let isCursorPlaced = session.isAnyBlockFocused || activeField != nil
-        let resolvedAssetPath = store.resolveAssetPath(entry.target, relativeTo: path)
+        let resolvedAssetPath = store.resolveAssetPath(entry.target, relativeTo: resolvedStoragePath)
         let assetMeta = resolvedAssetPath.flatMap { store.assetMeta(for: $0) }
         let localURL = resolvedAssetPath.flatMap { store.localAssetURL(for: $0) }
         let uiImage = imageProvider(entry.target)
@@ -595,37 +600,29 @@ struct SegmentedNoteEditor: View {
     }
 
     private func acknowledgeAgentSelection() {
-        guard liveMarkers.contains(where: { $0.actorID != nil }),
+        guard let path,
+              liveMarkers.contains(where: { $0.actorID != nil }),
               session.path == path, session.flushPendingPersist() else { return }
         store.notes.acknowledgeEditPreview(path: path, markdown: store.text(for: path))
     }
 
-    private func isDraftPromotion(from previousPath: String?, to newPath: String) -> Bool {
-        guard let previousPath,
-              previousPath.hasSuffix("__draft__.md"),
-              !newPath.hasSuffix("__draft__.md"),
-              session.persistedBody == bodyText else {
-            return false
-        }
-        guard WorkspacePath.parentDirectory(of: previousPath) == WorkspacePath.parentDirectory(of: newPath) else {
-            return false
-        }
-        return !store.pathCatalog.isFolderReadme(forStorage: newPath)
+    private func isInPlacePathTransition(from previousPath: String?, to newPath: String?) -> Bool {
+        (previousPath == nil && newPath != nil)
+            || (previousPath != nil && newPath != nil && movedFromPath == previousPath && previousPath != newPath)
     }
 
     private func syncSessionContext() {
+        let isInitialLoad = !initialLoadTracker.hasLoaded
         let previousPath = initialLoadTracker.loadedPath
-        let isInitialLoad = (previousPath == nil)
         let isPathSwitch = (!isInitialLoad && previousPath != path)
-        let promotedFromDraft = isPathSwitch && isDraftPromotion(from: previousPath, to: path)
-        let isMove = isPathSwitch && movedFromPath == previousPath
-        if isPathSwitch && !promotedFromDraft {
+        let inPlaceTransition = isPathSwitch && isInPlacePathTransition(from: previousPath, to: path)
+        if isPathSwitch && !inPlaceTransition {
             // Flush any pending debounced edit on the outgoing note before switching session context.
             session.flushPendingPersist()
             audioCoordinator.pause()
         }
         session.store = store
-        session.path = path
+        session.path = resolvedStoragePath
         session.showsProperties = showsProperties
         session.syncLinkListDisplayOptions(LinkListDisplayOptions(
             folderSort: folderSort,
@@ -649,10 +646,11 @@ struct SegmentedNoteEditor: View {
             activeField = field
         }
         if isInitialLoad || isPathSwitch {
+            initialLoadTracker.hasLoaded = true
             initialLoadTracker.loadedPath = path
             session.allowsEditing = allowsEditing
-            if isInitialLoad || (!promotedFromDraft && (!isMove || session.persistedBody != bodyText)) {
-                session.loadFromBody(bodyText, preserveBlockIDs: !isPathSwitch || isMove)
+            if isInitialLoad || (!inPlaceTransition || session.persistedBody != bodyText) {
+                session.loadFromBody(bodyText, preserveBlockIDs: !isPathSwitch || inPlaceTransition)
             }
         }
         flushHandle?.flush = { [weak session] in
@@ -674,7 +672,7 @@ struct SegmentedNoteEditor: View {
         let _ = syncSessionContext()
         let _ = store.assetRevisionTick
         let _ = observedPluginDecorationsRevision
-        let logicalNotePath = store.pathCatalog.logicalPath(forStorage: path)
+        let logicalNotePath = path.map { store.pathCatalog.logicalPath(forStorage: $0) } ?? ""
         let _ = {
             pluginSelectionBox.bodyOffset = bodySourceOffsetUTF16
             pluginSelectionBox.logicalPath = logicalNotePath
@@ -948,7 +946,7 @@ struct SegmentedNoteEditor: View {
                                     workspaceRevisionTick: store.linkMetadataTick,
                                     linkPresentationRevision: store.pluginHost.linkPresentationInvalidator.revision,
                                     resolveLinkPresentation: { target in
-                                        store.linkPresentation(for: target, from: path)
+                                        store.linkPresentation(for: target, from: resolvedStoragePath)
                                     },
                                     onFocusChanged: { focused in
                                         if focused {
@@ -1034,7 +1032,7 @@ struct SegmentedNoteEditor: View {
                                         )
                                     },
                                     autocompleteItems: { trigger in
-                                        SegmentedAutocompleteItem.items(for: trigger, store: store, currentPath: path)
+                                        SegmentedAutocompleteItem.items(for: trigger, store: store, currentPath: resolvedStoragePath)
                                     },
                                     pluginDecorations: blockDecorations,
                                     onTapPluginDecoration: { pluginID, decorationID in
@@ -1067,7 +1065,7 @@ struct SegmentedNoteEditor: View {
                                         NavigationHoverTarget.workspaceLink(
                                             id: hoverID,
                                             rawTarget: rawTarget,
-                                            from: path,
+                                            from: resolvedStoragePath,
                                             store: store,
                                             surface: .note,
                                             visibility: .always
@@ -1101,7 +1099,7 @@ struct SegmentedNoteEditor: View {
                                     items: items,
                                     projection: projection,
                                     store: store,
-                                    parentPath: path,
+                                    parentPath: resolvedStoragePath,
                                     appearance: appearance,
                                     allowsEditing: allowsEditing,
                                     isNoteActivelyEditing: allowsEditing && (session.isAnyBlockFocused || activeField != nil),
@@ -1129,11 +1127,11 @@ struct SegmentedNoteEditor: View {
                                     onRemoveItems: { itemIDs in
                                         session.removeLinkListItems(blockID: blockID, itemIDs: itemIDs)
                                     },
-                                    deletionCandidates: deletionCandidates?.storeID == deletionStoreID && deletionCandidates?.path == path
+                                    deletionCandidates: deletionCandidates?.storeID == deletionStoreID && deletionCandidates?.path == resolvedStoragePath
                                         ? (deletionCandidates?.targets ?? []) : [],
                                     onDeleteLinkedNote: { item, target in
                                         let saved = try await session.deleteLinkedNote(blockID: blockID, item: item, target: target)
-                                        if deletionCandidates?.storeID == deletionStoreID, deletionCandidates?.path == path {
+                                        if deletionCandidates?.storeID == deletionStoreID, deletionCandidates?.path == resolvedStoragePath {
                                             deletionCandidates?.targets.remove(target.path)
                                         }
                                         return saved
@@ -1209,10 +1207,10 @@ struct SegmentedNoteEditor: View {
                                     workspaceRevisionTick: store.linkMetadataTick,
                                     linkPresentationRevision: store.pluginHost.linkPresentationInvalidator.revision,
                                     allowsEditing: allowsEditing,
-                                    sourcePath: path,
+                                    sourcePath: resolvedStoragePath,
                                     documentUndoManager: session.undoManager,
                                     resolveLinkPresentation: { target in
-                                        store.linkPresentation(for: target, from: path)
+                                        store.linkPresentation(for: target, from: resolvedStoragePath)
                                     },
                                     onOpenLink: { target in
                                         onOpenLinkedTarget(target, nil)
@@ -1247,7 +1245,7 @@ struct SegmentedNoteEditor: View {
                                 SegmentedCardsSection(
                                     rawCode: rawCode,
                                     store: store,
-                                    parentPath: path,
+                                    parentPath: resolvedStoragePath,
                                     appearance: appearance,
                                     accentColor: accent,
                                     allowsEditing: allowsEditing,
@@ -1284,7 +1282,7 @@ struct SegmentedNoteEditor: View {
                                 )
 
                             case .pluginBlock(let blockID, let language, let rawCode, _):
-                                let logical = store.pathCatalog.logicalPath(forStorage: path)
+                                let logical = store.pathCatalog.logicalPath(forStorage: resolvedStoragePath)
                                 let box = pluginBlockBoxRegistry.box(for: blockID)
                                 let _ = {
                                     box.onUpdateSource = { newSource, undoActionName in
@@ -1357,7 +1355,7 @@ struct SegmentedNoteEditor: View {
                                     rawCode: rawCode,
                                     store: store,
                                     sync: sync,
-                                    parentPath: path,
+                                    parentPath: resolvedStoragePath,
                                     appearance: appearance,
                                     accentColor: accent,
                                     allowsEditing: allowsEditing,
@@ -1401,7 +1399,7 @@ struct SegmentedNoteEditor: View {
                                 SegmentedKanbanColumnSection(
                                     rawCode: rawCode,
                                     store: store,
-                                    parentPath: path,
+                                    parentPath: resolvedStoragePath,
                                     allowsEditing: allowsEditing,
                                     onOpenPage: { targetPath in
                                         if let onOpenWorkspacePage {
@@ -1444,7 +1442,7 @@ struct SegmentedNoteEditor: View {
                                 SegmentedChecklistSection(
                                     items: items,
                                     store: store,
-                                    parentPath: path,
+                                    parentPath: resolvedStoragePath,
                                     accent: accent,
                                     appearance: appearance,
                                     allowsChecklistEditing: allowsEditing,
@@ -1511,7 +1509,7 @@ struct SegmentedNoteEditor: View {
                             case .attachment(let blockID, let label, let target):
                                 let isSelected = session.selectedBlockID == blockID
                                 let isCursorPlaced = session.isAnyBlockFocused || activeField != nil
-                                let resolvedAssetPath = store.resolveAssetPath(target, relativeTo: path)
+                                let resolvedAssetPath = store.resolveAssetPath(target, relativeTo: resolvedStoragePath)
                                 let kind = WorkspacePath.attachmentKind(for: resolvedAssetPath ?? target)
                                 let assetMeta = resolvedAssetPath.flatMap { store.assetMeta(for: $0) }
                                 let localURL = resolvedAssetPath.flatMap { store.localAssetURL(for: $0) }
@@ -1872,15 +1870,14 @@ struct SegmentedNoteEditor: View {
                 .onChange(of: path) { oldPath, newPath in
                     guard oldPath != newPath else { return }
                     pluginSelectionBox.latest = nil
-                    let nextLogical = store.pathCatalog.logicalPath(forStorage: newPath)
+                    let nextLogical = newPath.map { store.pathCatalog.logicalPath(forStorage: $0) } ?? ""
                     registerPluginEditorHandlers(
                         logicalNotePath: nextLogical,
                         isActivePane: isActiveWorkspacePane,
                         proxy: proxy
                     )
-                    let promotedFromDraft = isDraftPromotion(from: oldPath, to: newPath)
-                    let isMove = movedFromPath == oldPath
-                    if !promotedFromDraft && !isMove {
+                    let inPlaceTransition = isInPlacePathTransition(from: oldPath, to: newPath)
+                    if !inPlaceTransition {
                         annotationFocus = .none
                         proseBlockFrames.removeAll()
                         proseLocalAnchorRects.removeAll()
@@ -1890,9 +1887,9 @@ struct SegmentedNoteEditor: View {
                         proxy.scrollTo("segmented-editor-top", anchor: .top)
                     }
                     if session.persistedBody != bodyText {
-                        session.loadFromBody(bodyText, preserveBlockIDs: promotedFromDraft || isMove)
+                        session.loadFromBody(bodyText, preserveBlockIDs: inPlaceTransition)
                     }
-                    session.path = newPath
+                    session.path = newPath ?? ""
                 }
                 .onChange(of: focusEditorTrigger) { _, _ in
                     guard allowsEditing, isActiveWorkspacePane else { return }

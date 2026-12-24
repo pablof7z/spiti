@@ -844,7 +844,7 @@ final class SegmentedEditorTests: XCTestCase {
 
         let session = SegmentedEditorSession()
         session.store = store
-        session.path = "__draft__.md"
+        session.path = ""
         session.loadFromBody(initial)
         XCTAssertNil(session.snapshotForEdit())
 
@@ -879,12 +879,11 @@ final class SegmentedEditorTests: XCTestCase {
 
         let session = SegmentedEditorSession()
         session.store = store
-        session.path = "__draft__.md"
+        session.path = ""
         session.persistDebounceNanoseconds = 350_000_000
         session.loadFromBody("")
 
         var activePath: String? = nil
-        var draftSource = ""
         var conflictCount = 0
         var onEditCallCount = 0
 
@@ -899,27 +898,37 @@ final class SegmentedEditorTests: XCTestCase {
                 }
                 let updated = NoteDocument(source).replacingBody(with: body)
                 store.applyEditorEdit(path, from: snapshot, markdown: updated)
+                if store.isDraft(path: path),
+                   NewNoteDraft.shouldAutoCommitWhileEditing(initialMarkdown: draft.initialMarkdown, currentMarkdown: updated) {
+                    let published = try! store.publishDraft(at: path, preferredSlug: "my-ai-psychosis")
+                    activePath = published
+                    session?.promoteDraftPath(published)
+                    // Mirror WorkspaceLayoutController.navigatePane -> flushPane re-entering flushPendingPersist.
+                    _ = session?.flushPendingPersist()
+                }
                 return true
             }
-            draftSource = NoteDocument(draftSource).replacingBody(with: body)
-            if NewNoteDraft.shouldAutoCommitWhileEditing(initialMarkdown: draft.initialMarkdown, currentMarkdown: draftSource) {
-                guard let created = try? store.commitNewNoteDraft(draft, markdown: draftSource) else {
-                    XCTFail("Expected draft commit to succeed")
-                    return false
-                }
-                activePath = created
-                session?.promoteDraftPath(created)
-                // Mirror WorkspaceLayoutController.navigatePane -> flushPane re-entering flushPendingPersist.
-                _ = session?.flushPendingPersist()
+            let updatedSource = NoteDocument(draft.initialMarkdown).replacingBody(with: body)
+            guard let created = try? store.createDraft(draft, initialMarkdown: updatedSource) else {
+                XCTFail("Expected Loro draft creation to succeed")
+                return false
             }
+            activePath = created
+            session?.promoteDraftPath(created)
+            // Mirror WorkspaceLayoutController.navigatePane -> flushPane re-entering flushPendingPersist.
+            _ = session?.flushPendingPersist()
             return true
         }
 
-        // Type title, then jump into body and type prose before debounced flush commits the draft.
+        // First edit creates a real Loro draft (hidden from discovery, real PeerNoteEditSnapshot).
         session.updateTitle("My AI psychosis")
         XCTAssertTrue(session.flushPendingPersist())
-        XCTAssertNil(activePath)
+        let draftPath = try XCTUnwrap(activePath)
+        XCTAssertTrue(store.isDraft(path: draftPath))
+        XCTAssertFalse(store.index.activeEntries.contains(where: { $0.path == draftPath }))
+        XCTAssertEqual(session.snapshotForEdit()?.markdown, "# My AI psychosis\n")
 
+        // Writing into the body auto-publishes with the title slug and preserves snapshot continuity.
         session.jumpFromTitleIntoBody(carrying: "")
         guard case .prose(let proseID, _) = session.parsed.blocks.first else {
             return XCTFail("Expected prose block after jumping from title")
@@ -927,17 +936,19 @@ final class SegmentedEditorTests: XCTestCase {
         session.updateProse(blockID: proseID, text: "We all take")
         XCTAssertTrue(session.flushPendingPersist())
 
-        let createdPath = try XCTUnwrap(activePath)
-        XCTAssertEqual(conflictCount, 0, "Re-entrant flush during draft auto-commit must not raise a conflict")
+        let publishedPath = try XCTUnwrap(activePath)
+        XCTAssertEqual(conflictCount, 0, "Re-entrant flush during draft publish must not raise a conflict")
         XCTAssertEqual(onEditCallCount, 2, "Re-entrant flush must be a no-op while the outer commit is in flight")
-        XCTAssertEqual(session.path, createdPath)
+        XCTAssertFalse(store.isDraft(path: publishedPath))
+        XCTAssertTrue(store.index.activeEntries.contains(where: { $0.path == publishedPath }))
+        XCTAssertEqual(session.path, publishedPath)
         XCTAssertEqual(session.snapshotForEdit()?.markdown, "# My AI psychosis\n\nWe all take\n")
 
         // Immediately type another character before SwiftUI re-renders SegmentedNoteEditor.
         session.updateProse(blockID: proseID, text: "We all take t")
         XCTAssertTrue(session.flushPendingPersist())
         XCTAssertEqual(conflictCount, 0)
-        XCTAssertEqual(store.text(for: createdPath), "# My AI psychosis\n\nWe all take t\n")
+        XCTAssertEqual(store.text(for: publishedPath), "# My AI psychosis\n\nWe all take t\n")
     }
 
     func testFlushPendingPersistPreservesFastDebouncedEditsBeforeLeavingEditMode() {
@@ -2330,8 +2341,8 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual((row0Beta.contentConfiguration as? UIListContentConfiguration)?.secondaryText, "Beta decisions")
         XCTAssertTrue(edits.isEmpty)
 
-        // 2. Navigating from projects/alpha/__draft__.md to unrelated projects/beta/README.md must NOT be classified as draft promotion
-        host.rootView = makeEditor(path: "projects/alpha/__draft__.md", body: sharedBody)
+        // 2. Navigating from an unrelated note path to projects/beta/README.md (without movedFromPath) must dismiss editing
+        host.rootView = makeEditor(path: "projects/alpha/draft.md", body: sharedBody)
         pump(host)
         let cvDraft = try XCTUnwrap(findCollectionView(in: host.view))
         let idDraft = try XCTUnwrap(cvDraft.cellForItem(at: IndexPath(item: 0, section: 0))?.accessibilityIdentifier)

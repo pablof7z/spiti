@@ -444,7 +444,7 @@ struct WorkspaceSearchIndex {
         for (rawIdx, entry) in entries.enumerated() {
             let docID = Int32(rawIdx)
             allEntryIDs.append(docID)
-            if !(entry.isArchived) { activeEntryIDs.append(docID) }
+            if entry.isDiscoveryAdmitted { activeEntryIDs.append(docID) }
             entryIDsByKind[entry.documentKind, default: []].append(docID)
 
             let lowerPath = entry.path.lowercased()
@@ -484,7 +484,7 @@ struct WorkspaceSearchIndex {
             allTodoGroupIDs.append(gid)
             let lowerPath = group.pagePath.lowercased()
             let entry = entriesByLowerPath[lowerPath]
-            if !(entry?.isArchived ?? false) { todoGroupsActive.append(gid) }
+            if entry?.isDiscoveryAdmitted ?? true { todoGroupsActive.append(gid) }
             todoGroupIDsByKind[group.documentKind, default: []].append(gid)
             if calendarLowerPaths.contains(lowerPath) {
                 todoGroupsCalendar.append(gid)
@@ -536,7 +536,7 @@ struct WorkspaceSearchIndex {
             let cid = Int32(rawIdx)
             allCalendarItemIDs.append(cid)
             let entry = entriesByLowerPath[item.pagePath.lowercased()]
-            if !(entry?.isArchived ?? false) { calItemsActive.append(cid) }
+            if entry?.isDiscoveryAdmitted ?? true { calItemsActive.append(cid) }
             calendarItemIDsByKind[item.documentKind, default: []].append(cid)
 
             calFacetsBuilder.add(

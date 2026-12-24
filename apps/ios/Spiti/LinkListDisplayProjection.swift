@@ -64,7 +64,7 @@ enum LinkListDisplayProjection {
                   let resolved = store.linkedNoteSummary(item.target, from: parentPath) else {
                 return true
             }
-            return !resolved.isArchived
+            return resolved.isDiscoveryAdmitted
         }
 
         let sorted: [SegmentedLinkListItem]

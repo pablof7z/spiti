@@ -70,10 +70,11 @@ data class WorkspaceEntrySummary(
     val isView: Boolean = false,
     val isDirectlyArchived: Boolean = false,
     val archivedAncestorPath: String? = null,
+    val isDraft: Boolean = false,
     val isDiscoveryAdmitted: Boolean = true,
 ) {
     val id: String get() = path
-    val isArchived: Boolean get() = !isDiscoveryAdmitted
+    val isArchived: Boolean get() = isDirectlyArchived || archivedAncestorPath != null
 
     fun dueLabel(today: LocalDate = LocalDate.now()): DueLabel? {
         val due = dueDate ?: return null
@@ -542,7 +543,7 @@ class WorkspaceIndex(
             }
 
             for ((position, page) in pages.withIndex()) {
-                if (entries[position].isArchived) continue
+                if (!entries[position].isDiscoveryAdmitted) continue
                 for ((id, key) in page.customPropertyKeys) {
                     if (id !in propertyKeysById) propertyKeysById[id] = key
                 }
