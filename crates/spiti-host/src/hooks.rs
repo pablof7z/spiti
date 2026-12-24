@@ -51,9 +51,7 @@ use crate::{
     write_tx::sha256_hex,
 };
 use notes_peer::frontmatter::normalized_key;
-use notes_peer::spiti_plugin_api::{
-    CommandInvocationContext, parse_canonical_plugin_command_id,
-};
+use notes_peer::spiti_plugin_api::{CommandInvocationContext, parse_canonical_plugin_command_id};
 
 pub const MAX_CONCURRENT_HOOKS: usize = 4;
 pub const HOOK_ERRORS_FILENAME: &str = "hook-errors.json";
