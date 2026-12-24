@@ -305,7 +305,7 @@ final class CommandPipelineTests: XCTestCase {
             changeFolder: { _ in },
             switchGroup: { _ in },
             createGroup: { _, _ in },
-            joinGroup: { _, _ in },
+            joinGroup: { _ in },
             leaveGroup: { _ in },
             pairingCoordinator: DevicePairingCoordinator(storageDirectory: store.markdownFolderURL),
             acceptPairingLink: { _ in 0 }
