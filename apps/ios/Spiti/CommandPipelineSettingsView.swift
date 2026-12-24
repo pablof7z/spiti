@@ -132,9 +132,15 @@ struct CommandPipelineEditorSheet: View {
         self.onCancel = onCancel
     }
 
+    private var bindingError: String? {
+        CommandPipeline.validateBindings(in: pipeline.steps) { id in
+            commands.first(where: { $0.id == id }).map { Set($0.outputFields.map(\.id)) }
+        }
+    }
+
     private var canSave: Bool {
         !pipeline.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !pipeline.steps.isEmpty
+            && !pipeline.steps.isEmpty && bindingError == nil
     }
 
     var body: some View {
@@ -151,12 +157,9 @@ struct CommandPipelineEditorSheet: View {
                         selectedCommandID: step.commandID,
                         upstreamFields: upstreamFields(before: index),
                         onSelectCommand: { newID in
+                            guard let command = commands.first(where: { $0.id == newID }) else { return }
                             let upstream = upstreamFields(before: index)
-                            let autoBindings = commands
-                                .first(where: { $0.id == newID })?
-                                .matchingAutoBindings(from: upstream) ?? [:]
-                            pipeline.steps[index].commandID = newID
-                            pipeline.steps[index].arguments = autoBindings
+                            pipeline.replaceCommand(at: index, with: command, autoBindings: command.matchingAutoBindings(from: upstream))
                         },
                         argumentBinding: { paramID in
                             pipeline.steps[index].arguments[paramID]
@@ -197,6 +200,13 @@ struct CommandPipelineEditorSheet: View {
                             .accessibilityIdentifier("pipeline-remove-step-\(index)")
                         }
                     }
+                }
+            }
+
+            if let bindingError {
+                Section {
+                    Label(bindingError, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.secondary)
                 }
             }
 

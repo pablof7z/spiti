@@ -221,6 +221,8 @@ struct WorkspacePaneState: Equatable, Identifiable {
         copy.selection = selection.persistedSelection
         copy.detailNavPath = []
         copy.pendingAutoFocusPath = nil
+        copy.targetName = nil
+        copy.commandTargetHandle = nil
         return copy
     }
 

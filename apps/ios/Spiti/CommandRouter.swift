@@ -359,12 +359,6 @@ final class WorkspaceCommandRouter: ObservableObject {
     }
 
     @discardableResult
-    func openFolderPickerIfAvailable() -> Bool {
-        guard let openFolder = windowOpener?.openFolderPicker else { return false }
-        openFolder()
-        return true
-    }
-
     private func dispatcherReady(in sceneID: String?) -> Bool {
         if let sceneID { return sceneRegistry.entry(for: sceneID)?.dispatcher != nil }
         return hasActiveDispatcher

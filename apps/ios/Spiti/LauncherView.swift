@@ -26,6 +26,7 @@ struct LauncherView: View {
     @State private var keyboardScrollToken: Int = 0
     @State private var completionResult: (request: CompletionRequest, items: [PluginCommandCompletion])?
     @State private var selectedCompletionID: String?
+    @State private var selectedPipeCommandID: String?
     @State private var compositionMutationToken: UInt64 = 0
 
     private var isEditingCompositionText: Bool {
@@ -748,6 +749,7 @@ struct LauncherView: View {
                 compositionMutationToken &+= 1
                 var updated = comp
                 updated.isPickingNextPipeCommand = true
+                selectedPipeCommandID = nil
                 presentation.composition = updated
                 presentation.spec.query = ""
                 isSearchFocused = true
@@ -755,21 +757,30 @@ struct LauncherView: View {
         )
     }
 
+    private func rankedPipeCommands(for draft: LauncherPipelineComposition) -> [(descriptor: ExecutableCommandDescriptor, autoMatchCount: Int)] {
+        LauncherPipelineComposition.rankPipeCandidates(
+            WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost),
+            upstreamFields: draft.upstreamFields(before: draft.steps.count), query: query
+        )
+    }
+
+    private func selectPipeCommand(_ descriptor: ExecutableCommandDescriptor) {
+        guard var draft = presentation.composition, draft.isPickingNextPipeCommand else { return }
+        compositionMutationToken &+= 1
+        draft.appendPipedCommand(descriptor)
+        selectedPipeCommandID = nil
+        presentation.composition = draft
+        presentation.spec.query = ""
+        isSearchFocused = true
+    }
+
     @ViewBuilder
     private func compositionResultsView(_ comp: LauncherPipelineComposition) -> some View {
         if comp.isPickingNextPipeCommand {
             LauncherPipePickerListView(
-                composition: comp,
-                candidates: WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost),
-                query: query,
-                onSelectCommand: { descriptor in
-                    compositionMutationToken &+= 1
-                    var updated = comp
-                    updated.appendPipedCommand(descriptor)
-                    presentation.composition = updated
-                    presentation.spec.query = ""
-                    isSearchFocused = true
-                }
+                ranked: rankedPipeCommands(for: comp),
+                selection: $selectedPipeCommandID,
+                onSelectCommand: selectPipeCommand
             )
         } else if let activeParam = comp.activeParameter {
             switch activeParam.kind {
@@ -1076,18 +1087,9 @@ struct LauncherView: View {
     ) {
         guard var comp = presentation.composition else { return }
         if comp.isPickingNextPipeCommand {
-            let upstream = comp.upstreamFields(before: comp.steps.count)
-            let ranked = LauncherPipelineComposition.rankPipeCandidates(
-                WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost),
-                upstreamFields: upstream,
-                query: query
-            )
-            if let chosen = ranked.first?.descriptor {
-                compositionMutationToken &+= 1
-                comp.appendPipedCommand(chosen)
-                presentation.composition = comp
-                presentation.spec.query = ""
-                isSearchFocused = true
+            let ranked = rankedPipeCommands(for: comp)
+            if let chosen = ranked.first(where: { $0.descriptor.id == selectedPipeCommandID }) ?? ranked.first {
+                selectPipeCommand(chosen.descriptor)
             }
             return
         }
@@ -1556,20 +1558,24 @@ struct LauncherView: View {
     }
 
     private func moveSelection(by delta: Int) {
-        if presentation.composition != nil {
-            guard !compositionCompletions.isEmpty else { return }
-            let ids = compositionCompletions.map(\.id)
-            if let current = selectedCompletionID, let idx = ids.firstIndex(of: current) {
-                let nextIdx = (idx + delta + ids.count) % ids.count
-                selectedCompletionID = ids[nextIdx]
+        if let draft = presentation.composition {
+            if draft.isPickingNextPipeCommand {
+                let ids = rankedPipeCommands(for: draft).map(\.descriptor.id)
+                selectedPipeCommandID = offsetSelection(selectedPipeCommandID, by: delta, in: ids)
             } else {
-                selectedCompletionID = ids.first
+                let ids = compositionCompletions.map(\.id)
+                selectedCompletionID = offsetSelection(selectedCompletionID, by: delta, in: ids)
             }
             keyboardScrollToken &+= 1
             return
         }
         selectedItemID = LauncherSelection.moved(from: selectedItemID, by: delta, in: activeRankedItems)
         keyboardScrollToken &+= 1
+    }
+
+    private func offsetSelection(_ selection: String?, by delta: Int, in ids: [String]) -> String? {
+        guard let selection, let index = ids.firstIndex(of: selection) else { return ids.first }
+        return ids[(index + delta + ids.count) % ids.count]
     }
 
     private func completeSelectedItem() {

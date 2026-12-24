@@ -59,6 +59,36 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         }
     }
 
+    mutating func replaceCommand(at index: Int, with command: ExecutableCommandDescriptor, autoBindings: [String: CommandStepArgument]) {
+        steps[index].commandID = command.id
+        steps[index].arguments = autoBindings
+        let availableFields = Set(command.outputFields.map(\.id))
+        for next in steps.indices where next > index {
+            steps[next].arguments = steps[next].arguments.filter { _, argument in
+                guard case .output(let sourceIndex, let field) = argument, sourceIndex == index else { return true }
+                return availableFields.contains(field)
+            }
+        }
+    }
+
+    static func validateBindings(
+        in steps: [CommandPipelineStep],
+        availableFields: (String) -> Set<String>? = { _ in nil }
+    ) -> String? {
+        for (index, step) in steps.enumerated() {
+            for argument in step.arguments.values {
+                guard case .output(let source, let field) = argument else { continue }
+                guard steps.indices.contains(source), source < index else {
+                    return "Step \(index + 1) must bind '\(field)' to an earlier step."
+                }
+                if let fields = availableFields(steps[source].commandID), !fields.contains(field) {
+                    return "Step \(source + 1) does not return '\(field)'."
+                }
+            }
+        }
+        return nil
+    }
+
     var promptParameters: [PluginCommandParameter] {
         askSlots().map { slot in
             PluginCommandParameter(

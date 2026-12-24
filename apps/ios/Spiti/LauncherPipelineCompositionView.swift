@@ -142,19 +142,12 @@ struct LauncherPipelineHeaderView: View {
 
 /// Ranked downstream command picker shown after pressing `|` in Omnibar composition.
 struct LauncherPipePickerListView: View {
-    let composition: LauncherPipelineComposition
-    let candidates: [ExecutableCommandDescriptor]
-    let query: String
+    let ranked: [(descriptor: ExecutableCommandDescriptor, autoMatchCount: Int)]
+    @Binding var selection: String?
     let onSelectCommand: (ExecutableCommandDescriptor) -> Void
 
     var body: some View {
-        let upstream = composition.upstreamFields(before: composition.steps.count)
-        let ranked = LauncherPipelineComposition.rankPipeCandidates(
-            candidates,
-            upstreamFields: upstream,
-            query: query
-        )
-        List {
+        List(selection: $selection) {
             ForEach(ranked, id: \.descriptor.id) { entry in
                 Button {
                     onSelectCommand(entry.descriptor)
@@ -186,6 +179,7 @@ struct LauncherPipePickerListView: View {
                     .padding(.vertical, 4)
                 }
                 .buttonStyle(.plain)
+                .tag(entry.descriptor.id)
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
                 .accessibilityIdentifier("launcher-pipe-candidate-\(entry.descriptor.id)")

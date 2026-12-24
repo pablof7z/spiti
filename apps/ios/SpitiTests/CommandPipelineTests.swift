@@ -104,6 +104,27 @@ final class CommandPipelineTests: XCTestCase {
         )
     }
 
+    func testOpenURIValidatesTypedArgumentsBeforePlacement() throws {
+        XCTAssertThrowsError(try OpenURIArguments(["uri": .int(42)]))
+        XCTAssertThrowsError(try OpenURIArguments(["width": .string("wide")]))
+        XCTAssertEqual(try OpenURIArguments(["width": .int(320)]).width, .pixels(320))
+        XCTAssertEqual(try OpenURIArguments(["width": .double(0.25)]).width, .fraction(0.25))
+        XCTAssertNil(try OpenURIArguments(["uri": .null]).uri)
+    }
+
+    func testClosingOnlyPaneInvalidatesItsCommandTarget() throws {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
+        let target = try XCTUnwrap(controller.openOrReuseTargetPane(
+            selection: .web(url: "https://example.com"), explicitTargetName: "Example",
+            disposition: .currentPane, widthSpec: nil, rootContainerWidth: 1200
+        ))
+        XCTAssertNotNil(controller.findPane(matchingTarget: target))
+        XCTAssertTrue(controller.closeActivePaneOrTab())
+        XCTAssertNil(controller.findPane(matchingTarget: target))
+        XCTAssertTrue(controller.reopenClosedTab())
+        XCTAssertNil(controller.findPane(matchingTarget: target))
+    }
+
     func testPipelineFailureRollsBackPendingPane() async {
         let snapshot = CommandPipelineRunner.SnapshotContext(
             mode: .interactive, logicalPath: "/note", selection: nil, invocationContext: nil, disposition: nil
@@ -406,7 +427,6 @@ final class CommandPipelineTests: XCTestCase {
             let menuButtons = views.compactMap { $0 as? UIButton }.filter { $0.menu != nil }
             XCTAssertTrue(menuButtons.contains { $0.menu?.children.contains(where: { $0.title == "Open URI" }) == true })
             XCTAssertTrue(menuButtons.contains { $0.menu?.children.contains(where: { $0.title == "Open in New Tab" }) == true })
-
         }
     }
 
@@ -430,9 +450,8 @@ final class CommandPipelineTests: XCTestCase {
                 onTapPipe: {}
             )
             LauncherPipePickerListView(
-                composition: composition,
-                candidates: [command],
-                query: "",
+                ranked: [(command, 0)],
+                selection: .constant(nil),
                 onSelectCommand: { _ in }
             )
         }) { views in
@@ -745,7 +764,14 @@ final class CommandPipelineTests: XCTestCase {
 
     private func withMountedViews<Content: View>(_ content: Content, height: CGFloat = 640, inspect: ([UIView]) -> Void) {
         let host = UIHostingController(rootView: content)
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: height))
+        let frame = CGRect(x: 0, y: 0, width: 760, height: height)
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+            window.frame = frame
+        } else {
+            window = UIWindow(frame: frame)
+        }
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
@@ -754,7 +780,7 @@ final class CommandPipelineTests: XCTestCase {
         host.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
 
-        inspect(descendants(of: host.view))
+        inspect(descendants(of: window))
     }
 
     private func descendants(of view: UIView) -> [UIView] {

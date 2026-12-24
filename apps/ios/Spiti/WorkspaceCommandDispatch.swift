@@ -194,22 +194,21 @@ extension WorkspaceRootView {
     /// and optional `width` (fraction `0..<1` or pixels).
     /// Returns `{"pane": "<resolved-target>", "uri": "<uri-or-null>"}`.
     func executeOpenURICommand(input: CommandInvocationInput) async -> CommandDispatchResult {
-        let rawURI = input.stringArgument("uri")
-        let explicitTarget = input.stringArgument("target")
-        let rawDisposition = input.arguments["disposition"]
-        let parsedDisposition = OpenDisposition(wireValue: rawDisposition?.stringValue)
-        if let rawDisposition, rawDisposition != .null, parsedDisposition == nil {
-            return .failed(reason: "Invalid open disposition: \(rawDisposition.displayText)")
+        let arguments: OpenURIArguments
+        do {
+            arguments = try OpenURIArguments(input.arguments)
+        } catch {
+            return .failed(reason: error.localizedDescription)
         }
-        let requestedDisposition = parsedDisposition ?? input.disposition
+        let rawURI = arguments.uri
+        let explicitTarget = arguments.target
+        let requestedDisposition = arguments.disposition ?? input.disposition
         var disposition = requestedDisposition ?? .currentPane
-        let widthSpec = PaneWidthSpec.parse(input.stringArgument("width"))
 
         let resolvedSelection: WorkspaceSidebarSelection
         let resolvedURIValue: CommandValue
         #if !targetEnvironment(macCatalyst)
-        guard input.arguments["target"]?.isBoundValue != true,
-              input.arguments["width"]?.isBoundValue != true else {
+        guard arguments.target == nil, arguments.width == nil else {
             return .unavailable(reason: "Named panes and pane sizing are available on Mac.")
         }
         var resolvedPluginTarget: PluginNavigationTarget?
@@ -276,7 +275,9 @@ extension WorkspaceRootView {
                     return .unavailable(reason: "The URI could not be opened.")
                 }
             } else if let selection = store.resolveSelection(forDeepLinkPath: rawURI, existingOnly: true) {
-                // Also support workspace-relative logical paths passed to open-uri.
+                guard disposition != .externalApp else {
+                    return .unavailable(reason: "This workspace path opens inside Spiti+.")
+                }
                 resolvedSelection = selection
                 resolvedURIValue = .string(rawURI)
             } else {
@@ -301,11 +302,14 @@ extension WorkspaceRootView {
             openInNewWindow(resolvedSelection, false, nil)
             return .executed(.object(["pane": .null, "uri": resolvedURIValue]))
         }
+        guard disposition != .externalApp else {
+            return .unavailable(reason: "Opening an external app requires a URI.")
+        }
         guard let target = layoutController.openOrReuseTargetPane(
             selection: resolvedSelection,
             explicitTargetName: explicitTarget,
             disposition: disposition,
-            widthSpec: widthSpec,
+            widthSpec: arguments.width,
             rootContainerWidth: macSplitContainerSize.width,
             availableSize: macSplitContainerSize,
             sourcePaneID: input.sourcePaneID,
@@ -335,6 +339,15 @@ extension WorkspaceRootView {
         _ steps: [CommandPipelineStep],
         snapshot: CommandPipelineRunner.SnapshotContext
     ) async -> CommandDispatchResult {
+        let definitions = await store.pluginHost.withCommandPath(snapshot.logicalPath) {
+            WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
+        }
+        if let reason = CommandPipeline.validateBindings(in: steps, availableFields: { id in
+            definitions.first(where: { $0.id == id }).map { Set($0.outputFields.map(\.id)) }
+        }) {
+            if snapshot.mode == .interactive { showCommandPaletteToast(reason) }
+            return .failed(reason: reason)
+        }
         let execution = CommandPipelineExecution(snapshot: snapshot)
         let sceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
         let result = await CommandPipelineRunner.run(

@@ -102,6 +102,10 @@ enum CommandPipelineRunner {
             return .failed(reason: "Pipeline has no steps.")
         }
 
+        if let reason = CommandPipeline.validateBindings(in: steps) {
+            return .failed(reason: reason)
+        }
+
         let boundSteps = bindRuntimeInputs(runtimeInputs, to: steps)
         if let (index, parameterID) = CommandPipeline.askSlots(in: boundSteps).first {
             let key = runtimeInputKey(stepIndex: index, parameterID: parameterID)
