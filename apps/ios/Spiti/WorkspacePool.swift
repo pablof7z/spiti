@@ -370,6 +370,11 @@ final class WorkspacePool: ObservableObject {
         reconcileSyncActivity()
     }
 
+    func existingNoteIsAvailable(_ link: SpitiNoteDeepLink, in location: WorkspaceLocation) async -> Bool {
+        let session = try? await openSession(for: location, priority: .userInitiated)
+        return session?.store.resolveSelection(forDeepLinkPath: link.path, existingOnly: true) != nil
+    }
+
     func waitForCommandScene(windowID: UUID) async -> String? {
         await commandRouter.waitForWindowDispatcher(sceneID: { [weak self] in
             self?.windowSceneIDs[windowID]
@@ -784,7 +789,8 @@ final class WorkspacePool: ObservableObject {
     func routeNoteDeepLink(
         _ deepLink: SpitiNoteDeepLink,
         activate: Bool,
-        receivingWindowID: UUID? = nil
+        receivingWindowID: UUID? = nil,
+        existingNoteOnly: Bool = false
     ) async -> CommandDispatchResult {
         let targetGroupID: UUID?
         let targetLocation: WorkspaceLocation
@@ -800,6 +806,10 @@ final class WorkspacePool: ObservableObject {
             targetLocation = receivingWindowID.flatMap { windowLocations[$0] } ?? focusedLocation ?? lastActiveLocation
             targetEntry = groupRegistry.entry(forLocation: targetLocation)
             targetGroupID = targetEntry?.groupID
+        }
+
+        if existingNoteOnly, !(await existingNoteIsAvailable(deepLink, in: targetLocation)) {
+            return .unavailable(reason: "That note is unavailable.")
         }
 
         let fallbackPrimaryID: UUID
@@ -821,7 +831,9 @@ final class WorkspacePool: ObservableObject {
                     return .failed(reason: "Failed to open group workspace: \(error.localizedDescription)")
                 }
             }
-            guard let selection = session.store.resolveSelection(forDeepLinkPath: deepLink.path) else {
+            guard let selection = session.store.resolveSelection(
+                forDeepLinkPath: deepLink.path, existingOnly: existingNoteOnly
+            ) else {
                 return .failed(reason: "Could not resolve path: \(deepLink.path)")
             }
             let isDraft: Bool

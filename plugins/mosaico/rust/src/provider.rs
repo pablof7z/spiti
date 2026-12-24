@@ -1246,8 +1246,9 @@ impl PathProvider for MosaicoPathProvider {
         action: ProviderAction,
     ) -> Result<ProviderActionResult, PluginError> {
         let target = MosaicoResourcePath::mounted(validate_rel_path(rel_path)?);
-        let payload = serde_json::from_str(&action.payload_json)
-            .map_err(|error| PluginError::InvalidAction(format!("invalid payload_json: {error}")))?;
+        let payload = serde_json::from_str(&action.payload_json).map_err(|error| {
+            PluginError::InvalidAction(format!("invalid payload_json: {error}"))
+        })?;
         self.invoke_target(
             &Self::parse_options(ctx),
             target,

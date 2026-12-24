@@ -270,6 +270,14 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         XCTAssertFalse(unlinked.ok)
         XCTAssertTrue(unlinked.error?.contains("not linked") == true)
 
+        let missingNote = try XCTUnwrap(SpitiNoteDeepLink(groupID: nil, path: "/missing-command-note"))
+        let missing = await pool.openOwnedURI(
+            .note(missingNote), disposition: .newWindow, activate: false,
+            receivingWindowID: primaryID, existingNoteOnly: true
+        )
+        XCTAssertEqual(missing, .unavailable(reason: "That note is unavailable."))
+        XCTAssertNil(pool.pendingDeepLinkDelivery)
+
         // 4. Local spiti:// note link preserves itemID and applies command disposition override.
         let noteResp = await pool.handleCommand(.openURI(MacAppOpenURICommand(
             uri: "spiti://local/projects/spiti?item=todo-42&disposition=split-left",

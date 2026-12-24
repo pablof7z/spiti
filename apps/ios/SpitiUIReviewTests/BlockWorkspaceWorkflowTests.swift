@@ -1765,6 +1765,13 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let ask = app.buttons["Ask when run"].firstMatch
         XCTAssertTrue(ask.waitForExistence(timeout: 5), app.debugDescription)
         ask.tap()
+        let addStep = app.buttons["pipeline-add-step"].firstMatch
+        XCTAssertTrue(scrollToFind(addStep, in: app), app.debugDescription)
+        addStep.tap()
+        let removeAddedStep = app.buttons["pipeline-remove-step-1"].firstMatch
+        XCTAssertTrue(scrollToFind(removeAddedStep, in: app), app.debugDescription)
+        removeAddedStep.tap()
+        XCTAssertTrue(removeAddedStep.waitForNonExistence(timeout: 5))
         capture("Composite command editor", in: app)
         editor.buttons["Save"].tap()
 
@@ -1785,6 +1792,15 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         prompt.typeText("/3\n")
         assertOpenedNote(in: app, containing: "Opens directly from README.")
         capture("Saved composite command invoked from Omnibar", in: app)
+
+        openSettings(app)
+        XCTAssertTrue(scrollToFind(commands, in: app), app.debugDescription)
+        commands.tap()
+        app.buttons["Edit"].firstMatch.tap()
+        let delete = app.buttons["pipeline-delete"].firstMatch
+        XCTAssertTrue(scrollToFind(delete, in: app), app.debugDescription)
+        delete.tap()
+        XCTAssertTrue(app.staticTexts["Open reference"].firstMatch.waitForNonExistence(timeout: 5))
     }
 
     @MainActor

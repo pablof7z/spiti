@@ -89,7 +89,7 @@ extension WorkspacePool {
 
     func openOwnedURI(
         _ route: WorkspaceOwnedURI, disposition: OpenDisposition?, activate: Bool,
-        receivingWindowID: UUID? = nil
+        receivingWindowID: UUID? = nil, existingNoteOnly: Bool = false
     ) async -> CommandDispatchResult {
         switch route {
         case .folder(let folderLink):
@@ -104,7 +104,8 @@ extension WorkspacePool {
             return await routeNoteDeepLink(
                 noteLink.withDisposition(disposition ?? noteLink.disposition),
                 activate: activate,
-                receivingWindowID: receivingWindowID
+                receivingWindowID: receivingWindowID,
+                existingNoteOnly: existingNoteOnly
             )
         case .invitation(let url):
             switch await ensurePrimaryWindow(activate: activate) {

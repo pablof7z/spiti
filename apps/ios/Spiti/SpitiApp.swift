@@ -960,7 +960,10 @@ private struct WorkspaceWindowHost: View {
     private var sceneOwnedURIOpener: ((WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult)? {
         #if targetEnvironment(macCatalyst)
         return { route, disposition, activate in
-            await pool.openOwnedURI(route, disposition: disposition, activate: activate, receivingWindowID: windowID)
+            await pool.openOwnedURI(
+                route, disposition: disposition, activate: activate,
+                receivingWindowID: windowID, existingNoteOnly: true
+            )
         }
         #else
         return nil
@@ -1019,7 +1022,8 @@ private struct WorkspaceWindowHost: View {
                 openSettings: openSettings,
                 openAddDevice: { showingAddDevice = true },
                 closeSettings: closeSettings,
-                openOwnedURI: sceneOwnedURIOpener
+                openOwnedURI: sceneOwnedURIOpener,
+                existingNoteIsAvailable: pool.existingNoteIsAvailable
             )
             .environment(session.calendarMirror)
             .id(ObjectIdentifier(sync))
@@ -1395,7 +1399,8 @@ private struct DetachedWorkspaceWindowHost: View {
                     pendingDeepLink: $pendingDeepLink,
                     onOpenOwnedURI: { route, disposition, activate in
                         await pool.openOwnedURI(
-                            route, disposition: disposition, activate: activate, receivingWindowID: windowID
+                            route, disposition: disposition, activate: activate,
+                            receivingWindowID: windowID, existingNoteOnly: true
                         )
                     },
                     showsSidebar: false,
@@ -1514,6 +1519,7 @@ private struct SpitiRoot: View {
     var openAddDevice: (() -> Void)? = nil
     let closeSettings: () -> Void
     let openOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult)?
+    let existingNoteIsAvailable: (SpitiNoteDeepLink, WorkspaceLocation) async -> Bool
     @State private var joining = false
     @State private var alertState: RootAlert?
     @State private var pendingExternalJoin: (invite: NotesInvite, groupName: String)?
@@ -1563,6 +1569,13 @@ private struct SpitiRoot: View {
                     onOpenOwnedURI: openOwnedURI ?? { route, disposition, interactive in
                         guard interactive else {
                             return .unavailable(reason: "This link requires opening another workspace interactively.")
+                        }
+                        if case .note(let link) = route,
+                           let entry = joinedGroups.first(where: {
+                               link.matches(groupID: $0.groupID, groupName: $0.name, matchesLocalWhenUnspecified: false)
+                           }),
+                           !(await existingNoteIsAvailable(link, entry.location)) {
+                            return .unavailable(reason: "That note is unavailable.")
                         }
                         return await handleOwnedURI(route, disposition: disposition)
                     }
