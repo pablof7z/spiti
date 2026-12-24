@@ -1,11 +1,32 @@
 import SwiftUI
+import UIKit
 
 struct PendingCommandPane: View {
     let title: String
 
     var body: some View {
-        ProgressView(title.isEmpty ? "Waiting for command…" : title)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .accessibilityIdentifier("pending-uri-pane-view")
+        VStack(spacing: 8) {
+            CommandActivityIndicator()
+            Text(title.isEmpty ? "Waiting for command…" : title)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("pending-uri-pane-view")
+    }
+
+    private struct CommandActivityIndicator: UIViewRepresentable {
+        func makeUIView(context: Context) -> UIActivityIndicatorView {
+            let indicator = UIActivityIndicatorView(style: .medium)
+            indicator.startAnimating()
+            return indicator
+        }
+
+        func updateUIView(_ indicator: UIActivityIndicatorView, context: Context) {}
+
+        static func dismantleUIView(_ indicator: UIActivityIndicatorView, coordinator: ()) {
+            indicator.stopAnimating()
+        }
     }
 }

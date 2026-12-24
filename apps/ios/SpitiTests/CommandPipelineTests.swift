@@ -546,15 +546,32 @@ final class CommandPipelineTests: XCTestCase {
     func testWorkspaceShowsNativeProgressUntilPendingCommandPaneResolves() async throws {
         let store = try makeWorkspaceStore()
         store.edit("destination.md", text: "# Command destination\n\nResolved command output.")
-        let sceneID = "command-progress-\(UUID())"
-        let workspace = WorkspaceRootView(
+        let controller = WorkspaceLayoutController(initialSelection: .empty)
+        let workspace = WorkspaceSplitView(
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
             joinedGroups: [],
             activeGroupLocation: .legacyRoot,
-            switchGroup: { _ in },
-            openSettings: {},
-            windowSceneID: sceneID,
+            onSwitchGroup: { _ in },
+            selection: Binding(
+                get: { controller.activeSelection },
+                set: { if let selection = $0 { controller.navigateActivePane(to: selection) } }
+            ),
+            detailNavPath: .constant([]),
+            pendingAutoFocusPath: .constant(nil),
+            searchQuery: .constant(""),
+            searchSelectedTags: .constant([]),
+            pendingSearchFocus: .constant(false),
+            onShowSettings: {},
+            onShowSearch: { _, _ in },
+            onOpenEntry: { _ in },
+            onCreateNote: { _ in },
+            onSelectHistoryTarget: { _ in },
+            canGoBack: false,
+            canGoForward: false,
+            onGoBack: {},
+            onGoForward: {},
+            layoutController: controller,
             showsSidebar: false
         )
         let host = UIHostingController(rootView: workspace)
@@ -565,27 +582,25 @@ final class CommandPipelineTests: XCTestCase {
         host.view.frame = window.bounds
         host.view.layoutIfNeeded()
 
-        let router = WorkspaceCommandRouter.shared
-        let ready = await router.waitForActiveDispatcher(sceneID: sceneID, timeout: .seconds(2))
-        XCTAssertTrue(ready)
         XCTAssertFalse(hasVisibleCommandActivityIndicator(in: host.view))
-        let pending = await router.dispatch(
-            .command(id: CommandID.openURI),
-            input: .programmatic(arguments: ["disposition": .string("split-right")]),
-            sceneID: sceneID
-        )
-        let target = try XCTUnwrap(pending.returnedValue?.field("pane")?.stringValue)
+        let target = try XCTUnwrap(controller.openOrReuseTargetPane(
+            selection: .pendingURI(title: "Waiting for command"),
+            explicitTargetName: nil,
+            disposition: .split(.right),
+            widthSpec: nil,
+            rootContainerWidth: 900,
+            availableSize: window.bounds.size
+        ))
         try await assertCommandActivityVisibility(true, in: host.view)
 
-        let opened = await router.dispatch(
-            .command(id: CommandID.openURI),
-            input: .programmatic(arguments: [
-                "uri": .string("/destination"), "target": .string(target),
-            ]),
-            sceneID: sceneID
+        let selection = WorkspaceSidebarSelection.note(path: "destination.md")
+        let resolved = controller.openOrReuseTargetPane(
+            selection: selection, explicitTargetName: target, disposition: .currentPane,
+            widthSpec: nil, rootContainerWidth: 900
         )
-        XCTAssertEqual(opened.returnedValue?.field("pane")?.stringValue, target)
-        XCTAssertEqual(opened.returnedValue?.field("uri")?.stringValue, "/destination")
+        XCTAssertEqual(resolved, target)
+        XCTAssertEqual(controller.activePane.selection, selection)
+        XCTAssertFalse(controller.activePane.canGoBack)
         try await assertCommandActivityVisibility(false, in: host.view)
     }
 
