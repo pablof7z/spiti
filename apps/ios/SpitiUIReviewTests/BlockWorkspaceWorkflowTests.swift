@@ -869,10 +869,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let input = app.textFields["launcher-input"].firstMatch
         XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
         input.typeText(title)
-        let command = app.descendants(matching: .any)
-            .matching(identifier: "launcher-row-cmd:action")
-            .matching(NSPredicate(format: "label CONTAINS[c] %@", title))
-            .firstMatch
+        let commandRows = app.descendants(matching: .any).matching(identifier: "launcher-row-cmd:action")
+        let titleMatches = NSPredicate(format: "label ==[c] %@ OR label BEGINSWITH[c] %@", title, title + ",")
+        let directlyLabeledRow = commandRows.matching(titleMatches).firstMatch
+        let labeledButton = commandRows.buttons.matching(titleMatches).firstMatch
+        let command = directlyLabeledRow.exists ? directlyLabeledRow : labeledButton
         XCTAssertTrue(command.waitForExistence(timeout: 5), app.debugDescription)
         command.tap()
     }

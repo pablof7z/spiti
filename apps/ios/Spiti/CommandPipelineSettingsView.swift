@@ -6,14 +6,20 @@ struct CommandPipelineSettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var keymap: KeymapStore = .shared
     @ObservedObject private var composites: CompositeCommandRegistry
-    @State private var editingPipeline: CommandPipeline?
-    @State private var isCreatingNew = false
+    @State private var editor: EditorPresentation?
+
+    private struct EditorPresentation: Identifiable {
+        let pipeline: CommandPipeline
+        let isNew: Bool
+
+        var id: UUID { pipeline.id }
+    }
 
     init(store: WorkspaceStore, keymap: KeymapStore = .shared, editing pipeline: CommandPipeline? = nil) {
         self.store = store
         self.keymap = keymap
         self.composites = keymap.compositeCommands
-        _editingPipeline = State(initialValue: pipeline)
+        _editor = State(initialValue: pipeline.map { EditorPresentation(pipeline: $0, isNew: false) })
     }
 
     private var availableCommands: [ExecutableCommandDescriptor] {
@@ -51,8 +57,7 @@ struct CommandPipelineSettingsView: View {
                                     .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 5))
                             }
                             Button("Edit") {
-                                isCreatingNew = false
-                                editingPipeline = pipeline
+                                editor = EditorPresentation(pipeline: pipeline, isNew: false)
                             }
                             .buttonStyle(.bordered)
                             .accessibilityIdentifier("pipeline-edit-row")
@@ -66,10 +71,8 @@ struct CommandPipelineSettingsView: View {
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     guard let command = availableCommands.first else { return }
-                    isCreatingNew = true
-                    editingPipeline = CommandPipeline(
-                        title: "", steps: [CommandPipelineStep(commandID: command.id)]
-                    )
+                    let draft = CommandPipeline(title: "", steps: [CommandPipelineStep(commandID: command.id)])
+                    editor = EditorPresentation(pipeline: draft, isNew: true)
                 } label: {
                     Label("New Composite Command", systemImage: "plus")
                 }
@@ -77,23 +80,23 @@ struct CommandPipelineSettingsView: View {
                 .accessibilityIdentifier("pipeline-new-button")
             }
         }
-        .sheet(item: $editingPipeline) { draft in
+        .sheet(item: $editor) { presentation in
             NavigationStack {
                 CommandPipelineEditorSheet(
-                    initialPipeline: draft,
-                    isNew: isCreatingNew,
+                    initialPipeline: presentation.pipeline,
+                    isNew: presentation.isNew,
                     commands: availableCommands,
                     commandCatalog: store.commandCatalog,
                     onSave: { saved in
                         composites.save(saved)
-                        editingPipeline = nil
+                        editor = nil
                     },
-                    onDelete: isCreatingNew ? nil : {
-                        composites.delete(id: draft.id)
-                        editingPipeline = nil
+                    onDelete: presentation.isNew ? nil : {
+                        composites.delete(id: presentation.id)
+                        editor = nil
                     },
                     onCancel: {
-                        editingPipeline = nil
+                        editor = nil
                     }
                 )
             }
