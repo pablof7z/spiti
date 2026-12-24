@@ -153,6 +153,35 @@ class GuardrailsTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 MOD.collect_live_git_diff(root, "nonexistent/ref")
 
+    def test_effect_dep_graph_ratchet_catches_new_errors_and_honors_baseline(self) -> None:
+        real_dep_graph = pathlib.Path(__file__).resolve().parents[3] / "tools" / "dep_graph.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tools").mkdir(parents=True)
+            (root / "tools" / "dep_graph.py").write_text(real_dep_graph.read_text(encoding="utf-8"), encoding="utf-8")
+            (root / "plugins" / "demo" / "rust" / "src").mkdir(parents=True)
+            (root / "plugins" / "demo" / "rust" / "src" / "lib.rs").write_text(
+                'impl SpitiRustPlugin for DemoPlugin {\n'
+                '    fn query_plugin(&self, query_id: &str, _p: &str) -> Result<String, PluginError> {\n'
+                '        match query_id {\n'
+                '            "read_status" => Ok(std::fs::read_to_string("/tmp/x").unwrap_or_default()),\n'
+                '            _ => Err(PluginError::NotFound),\n'
+                '        }\n'
+                '    }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = MOD.check_effect_dep_graph(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("[rust-query-purity]", errors[0])
+
+            # Ratcheting the known error suppresses it while any new error still fails.
+            (root / "tools" / "dep_graph_baseline.json").write_text(
+                '{"allowed_errors": [["rust-query-purity", "ffi::query_plugin:demo:read_status", "sink::FS_IO"]]}\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(MOD.check_effect_dep_graph(root), [])
+
 
 if __name__ == "__main__":
     unittest.main()

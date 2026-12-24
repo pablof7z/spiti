@@ -97,10 +97,12 @@ test('AUDIT_RULES includes Rule 9 and buildAuditBrief renders all 9 rules', () =
     target: { repo: '/tmp/r', base_ref: 'origin/master', revision: 'abcdef1234567890' },
     hazards: [{ file: 'Foo.swift', line: 10, kind: 'timer-or-poll-loop', snippet: 'Task.sleep' }],
     structuralInventory: 'Oversized Swift files: 0',
+    depGraphMermaid: 'flowchart LR\n  A --> B',
   })
   assert.match(brief, /9\. \*\*Inverted signals/)
   assert.match(brief, /Runtime Signal Trace REQUIRED/)
   assert.match(brief, /Foo\.swift:10/)
+  assert.match(brief, /```mermaid\nflowchart LR\n  A --> B\n```/)
 })
 
 test('validateAttestation enforces strict blockers array and Runtime Signal Trace', () => {

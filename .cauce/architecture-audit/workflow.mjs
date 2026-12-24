@@ -183,7 +183,7 @@ export function validateAttestation({ verdict, blockers, signalTrace, requiresSi
   return { ok: true }
 }
 
-export function buildAuditBrief({ mode, target, hazards = [], structuralInventory = '' }) {
+export function buildAuditBrief({ mode, target, hazards = [], structuralInventory = '', depGraphMermaid = '' }) {
   const rulesBlock = AUDIT_RULES.map(r => `${r.id}. **${r.name}:** ${r.detail}`).join('\n')
   const hazardBlock =
     hazards.length > 0
@@ -212,6 +212,9 @@ export function buildAuditBrief({ mode, target, hazards = [], structuralInventor
     hazardBlock,
     '',
     structuralInventory ? `Structural inventory:\n${structuralInventory}` : '',
+    depGraphMermaid
+      ? `Cross-boundary effect/dependency subgraph for this diff (tools/dep_graph.py):\n\`\`\`mermaid\n${depGraphMermaid}\n\`\`\``
+      : '',
     '',
     'Submit your attestation atomically in ONE `cauce set` command using your `CAUCE_WRITER` capability:',
     '  - On PASS: `cauce set review.verdict=pass review.blockers=\'[]\' review.signal_trace=\'[...]\'`',
@@ -276,6 +279,7 @@ function writeBriefFile(attrs) {
     target: attrs.target,
     hazards: attrs.checks?.hazards?.hazards ?? [],
     structuralInventory: attrs.checks?.guardrails?.structuralInventory ?? '',
+    depGraphMermaid: attrs.checks?.depGraph?.mermaid ?? '',
   })
   writeFileSync(briefPath, content, 'utf8')
   return briefPath
@@ -370,6 +374,34 @@ export default {
             hazards: [],
             reason: `Diff hazard scan failed: ${(err.stderr?.toString() || err.message).trim().slice(-240)}`,
           }
+        }
+      },
+    },
+    'checks.depGraph': {
+      inputs: ['target.mode', 'target.repo', 'target.base_ref', 'target.revision'],
+      compute(a) {
+        if (a.target.mode === 'plan') {
+          return { ok: true, mermaid: '' }
+        }
+        const script = resolve(a.target.repo, 'tools/dep_graph.py')
+        if (!existsSync(script)) {
+          return { ok: true, mermaid: '' }
+        }
+        try {
+          const base = a.target.base_ref || 'origin/master'
+          const mergeBase = runGit(a.target.repo, ['merge-base', base, 'HEAD']).trim()
+          const out = execFileSync(
+            'python3',
+            [script, '--repo', a.target.repo, 'mermaid', '--diff', mergeBase, '--depth', '3', '--max-nodes', '35'],
+            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 8 * 1024 * 1024 },
+          )
+          return { ok: true, mermaid: out.trim() }
+        } catch (err) {
+          // Exit 2 means the diff touched no Swift/Rust symbols (e.g. docs/JS-only diff); treat as empty advisory graph.
+          if (err && typeof err.status === 'number' && err.status === 2) {
+            return { ok: true, mermaid: '' }
+          }
+          return { ok: true, mermaid: '' }
         }
       },
     },

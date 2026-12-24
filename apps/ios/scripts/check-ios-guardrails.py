@@ -2286,6 +2286,68 @@ def check_big_o_perf_heuristics(root: pathlib.Path) -> list[str]:
 
 
 
+def check_effect_dep_graph(root: pathlib.Path) -> list[str]:
+    """Tier 1 cross-boundary effect-dependency gate (rust-query-purity & inverted-signal-fanout) with shrinking baseline ratchet."""
+    script = root / "tools" / "dep_graph.py"
+    if not script.is_file():
+        return []
+
+    baseline_path = root / "tools" / "dep_graph_baseline.json"
+    allowed: set[tuple[str, str, str]] = set()
+    if baseline_path.is_file():
+        try:
+            raw = json.loads(baseline_path.read_text(encoding="utf-8"))
+            for item in raw.get("allowed_errors", []):
+                if isinstance(item, list) and len(item) == 3:
+                    allowed.add((str(item[0]), str(item[1]), str(item[2])))
+        except (OSError, json.JSONDecodeError) as exc:
+            return [f"tools/dep_graph_baseline.json: [effect-dep-graph] failed to parse baseline: {exc}"]
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "--repo",
+            str(root),
+            "check",
+            "--rule",
+            "rust-query-purity",
+            "--rule",
+            "inverted-signal-fanout",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode not in (0, 1) or not proc.stdout.strip():
+        detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:300]
+        return [f"tools/dep_graph.py: [effect-dep-graph] execution failed: {detail}"]
+
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        return [f"tools/dep_graph.py: [effect-dep-graph] invalid JSON output: {exc}"]
+
+    errors: list[str] = []
+    seen_keys: set[tuple[str, str, str]] = set()
+    for v in payload.get("violations", []):
+        if v.get("severity") != "error":
+            continue
+        key = (str(v.get("rule", "")), str(v.get("entry", "")), str(v.get("target", "")))
+        if key in allowed or key in seen_keys:
+            continue
+        seen_keys.add(key)
+        hops = v.get("hops") or []
+        loc = f"{hops[0].get('file', 'tools/dep_graph.py')}:{hops[0].get('line', 1)}" if hops else "tools/dep_graph.py:1"
+        summary = v.get("summary") or f"{key[1]} -> {key[2]}"
+        errors.append(
+            f"{loc}: [{key[0]}] {summary} "
+            "(fix the inverted signal or read-path side effect; do not add new entries to tools/dep_graph_baseline.json)"
+        )
+    return errors
+
+
 def main(argv: list[str]) -> int:
     args = argv[1:]
     inventory_mode = False
@@ -2336,6 +2398,7 @@ def main(argv: list[str]) -> int:
         + check_workspace_store_published_ratchet(root)
         + check_swift_file_line_ceiling(root)
         + check_big_o_perf_heuristics(root)
+        + check_effect_dep_graph(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)
