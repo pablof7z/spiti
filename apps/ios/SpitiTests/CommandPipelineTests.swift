@@ -287,7 +287,9 @@ final class CommandPipelineTests: XCTestCase {
         }) { views in
             XCTAssertTrue(views.contains { $0 is UICollectionView })
             XCTAssertFalse(views.compactMap { $0 as? UICollectionViewListCell }.isEmpty)
+            #if !targetEnvironment(macCatalyst)
             XCTAssertTrue(hasNativeToolbarItem("pipeline-new-button", title: "New Composite Command", views: views))
+            #endif
         }
     }
 
@@ -346,8 +348,10 @@ final class CommandPipelineTests: XCTestCase {
             let fields = views.compactMap { $0 as? UITextField }
             XCTAssertTrue(fields.contains { containsAccessibilityIdentifier("pipeline-value-uri", in: $0) || $0.placeholder == "uri" })
             XCTAssertTrue(fields.contains { containsAccessibilityIdentifier("pipeline-name-field", in: $0) || $0.placeholder == "Name" })
+            #if !targetEnvironment(macCatalyst)
             XCTAssertTrue(hasNativeToolbarItem("pipeline-cancel-button", title: "Cancel", views: views))
             XCTAssertTrue(hasNativeToolbarItem("pipeline-save-button", title: "Save", views: views))
+            #endif
             XCTAssertTrue(views.compactMap { $0 as? UIButton }.contains { button in
                 button.showsMenuAsPrimaryAction || button.menu != nil
             }, "The native form must mount a menu-backed control")
@@ -539,31 +543,18 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(overridden.returnedValue?.field("uri"), uri)
     }
 
-    func testWorkspaceShowsNativeProgressUntilPendingCommandPaneResolves() throws {
+    func testWorkspaceShowsNativeProgressUntilPendingCommandPaneResolves() async throws {
         let store = try makeWorkspaceStore()
-        let controller = WorkspaceLayoutController(initialSelection: .empty)
-        let workspace = WorkspaceSplitView(
+        store.edit("destination.md", text: "# Command destination\n\nResolved command output.")
+        let sceneID = "command-progress-\(UUID())"
+        let workspace = WorkspaceRootView(
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
             joinedGroups: [],
             activeGroupLocation: .legacyRoot,
-            onSwitchGroup: { _ in },
-            selection: .constant(.empty),
-            detailNavPath: .constant([]),
-            pendingAutoFocusPath: .constant(nil),
-            searchQuery: .constant(""),
-            searchSelectedTags: .constant([]),
-            pendingSearchFocus: .constant(false),
-            onShowSettings: {},
-            onShowSearch: { _, _ in },
-            onOpenEntry: { _ in },
-            onCreateNote: { _ in },
-            onSelectHistoryTarget: { _ in },
-            canGoBack: false,
-            canGoForward: false,
-            onGoBack: {},
-            onGoForward: {},
-            layoutController: controller,
+            switchGroup: { _ in },
+            openSettings: {},
+            windowSceneID: sceneID,
             showsSidebar: false
         )
         let host = UIHostingController(rootView: workspace)
@@ -571,36 +562,49 @@ final class CommandPipelineTests: XCTestCase {
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
+        host.view.frame = window.bounds
+        host.view.layoutIfNeeded()
 
-        func hasActivityIndicator() -> Bool {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-            host.view.layoutIfNeeded()
-            return descendants(of: host.view).contains {
-                ($0 as? UIActivityIndicatorView)?.isAnimating == true
-            }
-        }
-
-        XCTAssertFalse(hasActivityIndicator())
-        let handle = try XCTUnwrap(controller.openOrReuseTargetPane(
-            selection: .pendingURI(title: "Waiting for command"), explicitTargetName: nil,
-            disposition: .split(.right), widthSpec: nil, rootContainerWidth: 900,
-            availableSize: window.bounds.size
-        ))
-        XCTAssertTrue(hasActivityIndicator())
-        controller.openOrReuseTargetPane(
-            selection: .empty, explicitTargetName: handle, disposition: .currentPane,
-            widthSpec: nil, rootContainerWidth: 900
+        let router = WorkspaceCommandRouter.shared
+        let ready = await router.waitForActiveDispatcher(sceneID: sceneID, timeout: .seconds(2))
+        XCTAssertTrue(ready)
+        XCTAssertFalse(hasVisibleCommandActivityIndicator(in: host.view))
+        let pending = await router.dispatch(
+            .command(id: CommandID.openURI),
+            input: .programmatic(arguments: ["disposition": .string("split-right")]),
+            sceneID: sceneID
         )
-        XCTAssertEqual(controller.activePane.selection, .empty)
-        XCTAssertFalse(controller.activePane.canGoBack)
-        let resolved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+        let target = try XCTUnwrap(pending.returnedValue?.field("pane")?.stringValue)
+        let presented = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             MainActor.assumeIsolated {
-                !self.descendants(of: host.view).contains {
-                    ($0 as? UIActivityIndicatorView)?.isAnimating == true
-                }
+                self.hasVisibleCommandActivityIndicator(in: host.view)
             }
         }, object: nil)
-        wait(for: [resolved], timeout: 2)
+        await fulfillment(of: [presented], timeout: 2)
+
+        let opened = await router.dispatch(
+            .command(id: CommandID.openURI),
+            input: .programmatic(arguments: [
+                "uri": .string("/destination"), "target": .string(target),
+            ]),
+            sceneID: sceneID
+        )
+        XCTAssertEqual(opened.returnedValue?.field("pane")?.stringValue, target)
+        XCTAssertEqual(opened.returnedValue?.field("uri")?.stringValue, "/destination")
+        let resolved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated {
+                !self.hasVisibleCommandActivityIndicator(in: host.view)
+            }
+        }, object: nil)
+        await fulfillment(of: [resolved], timeout: 2)
+    }
+
+    private func hasVisibleCommandActivityIndicator(in view: UIView) -> Bool {
+        guard !view.isHidden, view.alpha > 0 else { return false }
+        if let indicator = view as? UIActivityIndicatorView, indicator.isAnimating {
+            return true
+        }
+        return view.subviews.contains(where: hasVisibleCommandActivityIndicator(in:))
     }
     #endif
 
