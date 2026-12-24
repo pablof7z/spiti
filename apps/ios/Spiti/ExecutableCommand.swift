@@ -22,10 +22,10 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
 
     static func unparameterized(
         id: String, title: String, subtitle: String?, scope: String, executionMode: String,
-        producesOutput: Bool = false
+        producesOutput: Bool = false, systemImage: String = "command"
     ) -> ExecutableCommandDescriptor {
         ExecutableCommandDescriptor(
-            id: id, title: title, subtitle: subtitle, systemImage: "command",
+            id: id, title: title, subtitle: subtitle, systemImage: systemImage,
             parameterSummary: nil, parameters: [], outputFields: [], dispositionSupport: nil,
             scope: scope, executionMode: executionMode, source: "mac_app",
             returnsUnstructuredValue: producesOutput
@@ -140,6 +140,16 @@ enum BuiltInExecutableCommands {
         source: "mac_app"
     )
 
+    static let newContact = ExecutableCommandDescriptor.unparameterized(
+        id: CommandID.newContact, title: "New Contact", subtitle: "Open the New Contact form",
+        scope: "window", executionMode: "ui", systemImage: "person.badge.plus"
+    )
+
+    static let newView = ExecutableCommandDescriptor.unparameterized(
+        id: CommandID.newView, title: "New View", subtitle: "Open the New View form",
+        scope: "window", executionMode: "ui", systemImage: "doc.text.magnifyingglass"
+    )
+
     struct Definition: Sendable {
         let descriptor: ExecutableCommandDescriptor
         let launcherCategory: LauncherCommandCategory
@@ -176,6 +186,20 @@ enum BuiltInExecutableCommands {
             complete: { _, _ in [] },
             display: { _, _ in nil },
             dispatch: { workspace, input, _ in workspace.dispatchNewNoteCommand(input) }
+        ),
+        Definition(
+            descriptor: newContact, launcherCategory: .note,
+            launcherKeywords: ["create", "person", "contact", "add"], launcherFooterVerb: "create",
+            showsCreationLocation: true, composesInLauncher: false,
+            complete: { _, _ in [] }, display: { _, _ in nil },
+            dispatch: { workspace, input, _ in workspace.dispatchNewContactCommand(input) }
+        ),
+        Definition(
+            descriptor: newView, launcherCategory: .views,
+            launcherKeywords: ["create", "view", "kanban", "calendar", "todos", "contacts", "add"], launcherFooterVerb: "create",
+            showsCreationLocation: true, composesInLauncher: false,
+            complete: { _, _ in [] }, display: { _, _ in nil },
+            dispatch: { workspace, input, _ in workspace.dispatchNewViewCommand(input) }
         ),
     ]
 

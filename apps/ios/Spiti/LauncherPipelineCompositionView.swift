@@ -5,7 +5,7 @@ import SwiftUI
 /// Keeps `LauncherView.swift` under its line ceiling while unifying single-command and multi-step piping.
 struct LauncherPipelineHeaderView: View {
     let composition: LauncherPipelineComposition
-    let pluginHost: SpitiPluginHost
+    let commandCatalog: ParameterizedCommandCatalog
     let onFocusSlot: (_ stepIndex: Int, _ parameterIndex: Int) -> Void
     let onTapPipe: () -> Void
 
@@ -80,8 +80,7 @@ struct LauncherPipelineHeaderView: View {
                 let label: String = {
                     switch binding {
                     case .literal(let v):
-                        return WorkspaceCommandRouter.shared.displayArgument(
-                            pluginHost: pluginHost,
+                        return commandCatalog.displayArgument(
                             for: step.canonicalCommandID,
                             parameterID: param.id,
                             value: v

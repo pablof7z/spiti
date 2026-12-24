@@ -1585,7 +1585,7 @@ private struct SpitiRoot: View {
             guard let url else { return }
             incomingURL = nil
             if let route = WorkspaceOwnedURI(url: url) {
-                handleOwnedURI(route, disposition: nil)
+                Task { _ = await handleOwnedURI(route, disposition: nil) }
             } else {
                 handleExternalInviteURL(url)
             }
@@ -1656,21 +1656,26 @@ private struct SpitiRoot: View {
         }
     }
 
-    private func handleOwnedURI(_ route: WorkspaceOwnedURI, disposition: OpenDisposition?) {
+    private func handleOwnedURI(_ route: WorkspaceOwnedURI, disposition: OpenDisposition?) async -> CommandDispatchResult {
         switch route {
-        case .note(let link): handleNoteDeepLink(link.withDisposition(disposition ?? link.disposition))
-        case .invitation(let url): handleExternalInviteURL(url)
-        case .folder: break
+        case .note(let link):
+            return await handleNoteDeepLink(link.withDisposition(disposition ?? link.disposition))
+        case .invitation(let url):
+            handleExternalInviteURL(url)
+            return .unavailable(reason: "Complete the invitation in Spiti+.")
+        case .folder:
+            return .unavailable(reason: "Opening a local folder is available on Mac.")
         }
     }
 
-    private func handleNoteDeepLink(_ deepLink: SpitiNoteDeepLink) {
+    private func handleNoteDeepLink(_ deepLink: SpitiNoteDeepLink) async -> CommandDispatchResult {
+        func unavailable(_ title: String, _ reason: String) -> CommandDispatchResult {
+            alertState = RootAlert(title: title, message: reason)
+            return .unavailable(reason: reason)
+        }
+
         guard !needsOnboarding else {
-            alertState = RootAlert(
-                title: "Note Unavailable",
-                message: "Join or open a household workspace before opening a note link."
-            )
-            return
+            return unavailable("Note Unavailable", "Join or open a household workspace before opening a note link.")
         }
         closeSettings()
         let currentGroupID = sync.store.groupID
@@ -1682,30 +1687,22 @@ private struct SpitiRoot: View {
             guard let entry = joinedGroups.first(where: {
                 deepLink.matches(groupID: $0.groupID, groupName: $0.name, matchesLocalWhenUnspecified: false)
             }) else {
-                alertState = RootAlert(
-                    title: "Workspace Not Linked",
-                    message: "That household isn’t linked on this device."
-                )
-                return
+                return unavailable("Workspace Not Linked", "That household isn’t linked on this device.")
             }
             pendingDeepLink = deepLink
-            Task {
-                do {
-                    try await switchGroup(entry)
-                } catch {
-                    pendingDeepLink = nil
-                    alertState = RootAlert(title: "Couldn’t Open Note", message: error.localizedDescription)
-                }
+            do {
+                try await switchGroup(entry)
+            } catch {
+                pendingDeepLink = nil
+                alertState = RootAlert(title: "Couldn’t Open Note", message: error.localizedDescription)
+                return .failed(reason: error.localizedDescription)
             }
-            return
         } else if deepLink.groupID == nil && deepLink.groupName == nil && currentGroupID != nil {
-            alertState = RootAlert(
-                title: "Note Unavailable",
-                message: "That link points to a local workspace that isn’t currently open."
-            )
-            return
+            return unavailable("Note Unavailable", "That link points to a local workspace that isn’t currently open.")
+        } else {
+            pendingDeepLink = deepLink
         }
-        pendingDeepLink = deepLink
+        return .executed(nil)
     }
 
     private func handleExternalInviteURL(_ url: URL) {

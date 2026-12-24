@@ -290,6 +290,7 @@ final class CommandPipelineTests: XCTestCase {
             #if !targetEnvironment(macCatalyst)
             XCTAssertTrue(hasNativeToolbarItem("pipeline-new-button", title: "New Composite Command", views: views))
             XCTAssertTrue(hasNativeListRow("pipeline-edit-row", views: views))
+            XCTAssertTrue(hasNativeControl("pipeline-edit-row", views: views))
             #endif
         }
     }
@@ -402,9 +403,10 @@ final class CommandPipelineTests: XCTestCase {
             XCTAssertTrue(hasNativeListRow("pipeline-add-step", views: actionViews))
             XCTAssertTrue(hasNativeListRow("pipeline-delete", views: actionViews))
             #endif
-            XCTAssertTrue(views.compactMap { $0 as? UIButton }.contains { button in
-                button.showsMenuAsPrimaryAction || button.menu != nil
-            }, "The native form must mount a menu-backed control")
+            let menuButtons = views.compactMap { $0 as? UIButton }.filter { $0.menu != nil }
+            XCTAssertTrue(menuButtons.contains { $0.menu?.children.contains(where: { $0.title == "Open URI" }) == true })
+            XCTAssertTrue(menuButtons.contains { $0.menu?.children.contains(where: { $0.title == "Open in New Tab" }) == true })
+
         }
     }
 
@@ -423,7 +425,7 @@ final class CommandPipelineTests: XCTestCase {
         withMountedViews(VStack {
             LauncherPipelineHeaderView(
                 composition: composition,
-                pluginHost: store.pluginHost,
+                commandCatalog: store.commandCatalog,
                 onFocusSlot: { _, _ in },
                 onTapPipe: {}
             )
@@ -483,6 +485,20 @@ final class CommandPipelineTests: XCTestCase {
             XCTAssertTrue(hasNativeListRow("launcher-composition-save-pipeline-row", views: views))
             #endif
         }
+    }
+
+    func testOnlySavedCompositesHaveAReusableTarget() {
+        let steps = [
+            LauncherCompositionStep(canonicalCommandID: CommandID.openURI, title: "Open URI", baseParameters: []),
+            LauncherCompositionStep(canonicalCommandID: CommandID.saveNote, title: "Save Note", baseParameters: []),
+        ]
+        let draft = LauncherPipelineComposition(steps: steps)
+        XCTAssertNil(draft.reusableTarget)
+
+        let saved = draft.makeSavedPipeline()
+        let reopened = LauncherPipelineComposition(steps: steps, savedPipelineID: saved.id)
+        XCTAssertEqual(reopened.reusableTarget, .pipeline(id: saved.id))
+        XCTAssertNotEqual(reopened.makeSavedPipeline().id, saved.id)
     }
 
     func testRemovingEarlierStepReindexesSurvivingOutputBindings() {
@@ -787,7 +803,7 @@ final class CommandPipelineTests: XCTestCase {
         }
         return views.compactMap { $0 as? UIButton }.contains { button in
             guard let menu = button.menu else { return false }
-            return containsAccessibilityIdentifier(id, in: button) || containsAction(menu)
+            return containsAccessibilityIdentifier(id, in: button) && containsAction(menu)
         }
     }
 

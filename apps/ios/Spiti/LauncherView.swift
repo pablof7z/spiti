@@ -24,15 +24,41 @@ struct LauncherView: View {
     @ObservedObject private var keymap = KeymapStore.shared
     @State private var selectedItemID: LauncherItem.ID?
     @State private var keyboardScrollToken: Int = 0
-    @State private var compositionCompletions: [PluginCommandCompletion] = []
+    @State private var completionResult: (request: CompletionRequest, items: [PluginCommandCompletion])?
     @State private var selectedCompletionID: String?
-    @State private var isLoadingCompletions: Bool = false
     @State private var compositionMutationToken: UInt64 = 0
 
     private var isEditingCompositionText: Bool {
         presentation.composition?.activeParameter?.kind == .text
     }
-    @State private var completionFetchGeneration: UInt64 = 0
+    private struct CompletionRequest: Equatable {
+        let sessionID: UUID
+        let stepID: UUID
+        let commandID: String
+        let parameterID: String
+        let query: String
+        let arguments: [String: CommandValue]
+    }
+
+    private var completionRequest: CompletionRequest? {
+        guard let draft = presentation.composition,
+              let parameter = draft.activeParameter, parameter.kind == .entity else { return nil }
+        return CompletionRequest(
+            sessionID: presentation.selectionToken, stepID: draft.activeStep.id,
+            commandID: draft.canonicalCommandID, parameterID: parameter.id,
+            query: query, arguments: draft.boundArguments
+        )
+    }
+
+    private var compositionCompletions: [PluginCommandCompletion] {
+        guard let completionResult, completionResult.request == completionRequest else { return [] }
+        return completionResult.items
+    }
+
+    private var isLoadingCompletions: Bool {
+        guard let completionRequest else { return false }
+        return completionResult?.request != completionRequest
+    }
     @State private var pinnedTargetsSnapshot: [CommandTarget]
     @State private var historySnapshot: [CommandTarget: LauncherHistoryEntry]
     @State private var executableCommands: [CommandTarget: LauncherCommand] = [:]
@@ -45,6 +71,7 @@ struct LauncherView: View {
     private struct CommandsVersion: Equatable {
         let revision: Int
         let presets: [LauncherPreset]
+        let pipelines: [CommandPipeline]
         let scope: CanonicalLogicalPath?
         let showHiddenPaths: Bool
     }
@@ -279,7 +306,6 @@ struct LauncherView: View {
         .onAppear {
             isSearchFocused = true
             refreshTabs(resetSelection: true, recordPerf: false)
-            refreshCompositionCompletionsIfNeeded()
             if LauncherPerfProbe.shared.isEnabled {
                 LauncherPerfProbe.shared.markLauncherReady(entryCount: store.index.entries.filter { !$0.isArchived }.count)
             }
@@ -293,12 +319,10 @@ struct LauncherView: View {
             pendingURLOpen = nil
             if previous.query != current.query { urlFeedback = nil }
             refreshTabs(resetSelection: true, recordPerf: true)
-            refreshCompositionCompletionsIfNeeded()
         }
         .onChange(of: presentation.composition) { _, _ in
             pendingURLOpen = nil
             urlFeedback = nil
-            refreshCompositionCompletionsIfNeeded()
         }
         .onChange(of: presentation.selectionToken) { _, _ in
             pendingURLOpen = nil
@@ -314,6 +338,12 @@ struct LauncherView: View {
         }
         .onChange(of: keymap.presets) { _, _ in
             refreshTabs(resetSelection: false)
+        }
+        .onChange(of: keymap.pipelines) { _, _ in
+            refreshTabs(resetSelection: false)
+        }
+        .task(id: completionRequest) {
+            await loadCompositionCompletions(request: completionRequest)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("launcher-modal")
@@ -342,6 +372,7 @@ struct LauncherView: View {
         let commandsVersion = CommandsVersion(
             revision: store.revisionTick,
             presets: keymap.presets,
+            pipelines: keymap.pipelines,
             scope: scope?.logicalPath,
             showHiddenPaths: store.showHiddenPaths
         )
@@ -702,7 +733,7 @@ struct LauncherView: View {
     private func compositionHeaderPrefix(_ comp: LauncherPipelineComposition) -> some View {
         LauncherPipelineHeaderView(
             composition: comp,
-            pluginHost: store.pluginHost,
+            commandCatalog: store.commandCatalog,
             onFocusSlot: { stepIndex, paramIdx in
                 compositionMutationToken &+= 1
                 var updated = comp
@@ -887,7 +918,7 @@ struct LauncherView: View {
                     let disposition = resolvedCompositionDisposition(for: comp, explicitModifiers: nil)
                     clearMacKeyModifiers()
                     isSearchFocused = false
-                    historyStore.recordUse(target: comp.reusableTarget)
+                    recordCompositionUse(comp)
                     onRunComposedCommand(comp, disposition)
                 } label: {
                     HStack(spacing: 10) {
@@ -922,7 +953,7 @@ struct LauncherView: View {
                 .listRowBackground(Color.clear)
                 .accessibilityIdentifier("launcher-composition-ready-row")
 
-                if comp.steps.count > 1 {
+                if comp.steps.count > 1, comp.savedPipelineID == nil {
                     Button {
                         let saved = comp.makeSavedPipeline()
                         keymap.savePipeline(saved)
@@ -950,37 +981,26 @@ struct LauncherView: View {
         }
     }
 
-    private func refreshCompositionCompletionsIfNeeded() {
-        guard let comp = presentation.composition,
-              let param = comp.activeParameter,
-              param.kind == .entity else {
-            compositionCompletions = []
+    private func loadCompositionCompletions(request: CompletionRequest?) async {
+        guard let request else {
+            completionResult = nil
             selectedCompletionID = nil
-            isLoadingCompletions = false
             return
         }
-        completionFetchGeneration &+= 1
-        let gen = completionFetchGeneration
-        let cmdID = comp.canonicalCommandID
-        let paramID = param.id
-        let q = query
-        let bound = comp.boundArguments
-        isLoadingCompletions = true
-        Task { @MainActor in
-            let items = await store.commandCatalog.completeArgument(
-                canonicalCommandID: cmdID,
-                parameterID: paramID,
-                query: q,
-                boundArguments: bound
-            )
-            guard gen == completionFetchGeneration else { return }
-            isLoadingCompletions = false
-            compositionCompletions = items
-            if let current = selectedCompletionID, items.contains(where: { $0.id == current }) {
-                selectedCompletionID = current
-            } else {
-                selectedCompletionID = items.first?.id
-            }
+        let items = await store.commandCatalog.completeArgument(
+            canonicalCommandID: request.commandID, parameterID: request.parameterID,
+            query: request.query, boundArguments: request.arguments
+        )
+        guard !Task.isCancelled, request == completionRequest else { return }
+        completionResult = (request, items)
+        if !items.contains(where: { $0.id == selectedCompletionID }) {
+            selectedCompletionID = items.first?.id
+        }
+    }
+
+    private func recordCompositionUse(_ composition: LauncherPipelineComposition) {
+        if let target = composition.reusableTarget {
+            historyStore.recordUse(target: target)
         }
     }
 
@@ -1014,8 +1034,8 @@ struct LauncherView: View {
     }
 
     private func selectCompositionCompletion(_ completion: PluginCommandCompletion) {
-        guard var comp = presentation.composition,
-              let activeParam = comp.activeParameter else { return }
+        guard var comp = presentation.composition, let activeParam = comp.activeParameter,
+              compositionCompletions.contains(where: { $0.id == completion.id }) else { return }
         comp.activeStep.setArgument(.string(completion.id), for: activeParam.id)
         compositionMutationToken &+= 1
         let token = compositionMutationToken
@@ -1096,7 +1116,7 @@ struct LauncherView: View {
                     let disposition = resolvedCompositionDisposition(for: comp, explicitModifiers: explicitModifiers)
                     clearMacKeyModifiers()
                     isSearchFocused = false
-                    historyStore.recordUse(target: comp.reusableTarget)
+                    recordCompositionUse(comp)
                     onRunComposedCommand(comp, disposition)
                 } else {
                     isSearchFocused = true
@@ -1106,7 +1126,7 @@ struct LauncherView: View {
             let disposition = resolvedCompositionDisposition(for: comp, explicitModifiers: explicitModifiers)
             clearMacKeyModifiers()
             isSearchFocused = false
-            historyStore.recordUse(target: comp.reusableTarget)
+            recordCompositionUse(comp)
             onRunComposedCommand(comp, disposition)
         }
     }
@@ -1498,7 +1518,7 @@ struct LauncherView: View {
 
     private func handleLauncherScopedCommand(_ commandID: String) {
         if let comp = presentation.composition {
-            let target = comp.reusableTarget
+            guard let target = comp.reusableTarget else { return }
             let label = compositionDisplayLabel(comp)
             switch commandID {
             case CommandID.launcherTogglePin:
@@ -1573,7 +1593,7 @@ struct LauncherView: View {
         }
         guard let item = selectedItem else { return }
         let isParameterized = item.target.map {
-            WorkspaceCommandRouter.shared.isParameterizedCommand($0, pluginHost: store.pluginHost)
+            store.commandCatalog.isParameterized($0)
         } ?? false
         switch LauncherRanker.tabTransition(
             for: item,

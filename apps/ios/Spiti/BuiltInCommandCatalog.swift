@@ -418,16 +418,16 @@ enum CommandRegistry {
             macDefault: nil, iPadDefault: nil
         ),
         BuiltInCommandDefinition(
-            id: CommandID.newContact, title: "New Contact", subtitle: nil,
+            id: BuiltInExecutableCommands.newContact.id, title: BuiltInExecutableCommands.newContact.title, subtitle: nil,
             scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
             macDefault: nil, iPadDefault: nil,
-            discovery: .init(scope: .window, description: "Create a new contact note", capability: \CommandMenuCapabilities.hasNewContact)
+            discovery: nil
         ),
         BuiltInCommandDefinition(
-            id: CommandID.newView, title: "New View", subtitle: nil,
+            id: BuiltInExecutableCommands.newView.id, title: BuiltInExecutableCommands.newView.title, subtitle: nil,
             scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
             macDefault: nil, iPadDefault: nil,
-            discovery: .init(scope: .window, description: "Create a new dynamic View", capability: \CommandMenuCapabilities.hasNewView)
+            discovery: nil
         ),
     ]
 

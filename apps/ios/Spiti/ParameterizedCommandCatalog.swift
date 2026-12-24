@@ -16,7 +16,7 @@ final class ParameterizedCommandCatalog {
     }
 
     func command(id: String) -> ExecutableCommandDescriptor? {
-        WorkspaceCommandRouter.shared.parameterizedDescriptor(id: id, pluginHost: store?.pluginHost)
+        Self.descriptor(id: id, pluginHost: store?.pluginHost)
     }
 
     func pickerTitle(for command: ExecutableCommandDescriptor) -> String {
@@ -26,9 +26,100 @@ final class ParameterizedCommandCatalog {
         return command.title
     }
 
+    static func descriptor(id: String, pluginHost: SpitiPluginHost?) -> ExecutableCommandDescriptor? {
+        let id = CommandID.normalize(id)
+        return BuiltInExecutableCommands.descriptor(for: id)
+            ?? pluginHost?.pluginExecutableCommandDescriptors().first { $0.id == id }
+    }
+
     func isParameterized(_ target: CommandTarget) -> Bool {
-        guard let host = store?.pluginHost else { return false }
-        return WorkspaceCommandRouter.shared.isParameterizedCommand(target, pluginHost: host)
+        switch target {
+        case .command(let id), .parameterizedCommand(let id, _):
+            if let definition = BuiltInExecutableCommands.definition(for: id) {
+                return definition.composesInLauncher
+            }
+            return command(id: id)?.parameters.isEmpty == false
+        default:
+            return false
+        }
+    }
+
+    static func completeCommandArgument(
+        pluginHost: SpitiPluginHost,
+        canonicalCommandID: String,
+        parameterID: String,
+        query: String,
+        boundArguments: [String: CommandValue]
+    ) async -> [PluginCommandCompletion] {
+        if BuiltInExecutableCommands.descriptor(for: canonicalCommandID) != nil {
+            return BuiltInExecutableCommands.completeArgument(
+                commandID: canonicalCommandID, parameterID: parameterID, query: query
+            )
+        }
+        return await pluginHost.completeLauncherArgument(
+            canonicalCommandID: canonicalCommandID, parameterID: parameterID, query: query,
+            boundArguments: boundArguments
+        )
+    }
+
+    func displayArgument(
+        for commandID: String,
+        parameterID: String,
+        value: CommandValue
+    ) -> String {
+        if commandID == CommandID.newNote, let path = value.stringValue {
+            return displayTitleForNewNote(parameterID: parameterID, value: path) ?? path
+        }
+        return BuiltInExecutableCommands.displayTitle(commandID: commandID, parameterID: parameterID, value: value)
+            ?? store?.pluginHost.displayTitle(for: commandID, parameterID: parameterID, value: value)
+            ?? value.displayText
+    }
+
+    /// Single shared formatter for parameterized command labels across Launcher pills, pins, recents, and keymaps.
+    func formattedParameterizedTitle(
+        pluginHost: SpitiPluginHost,
+        canonicalCommandID: String,
+        fallbackTitle: String,
+        parameterSummary: String?,
+        parameters: [PluginCommandParameter],
+        boundArguments: [String: CommandValue],
+        includePluginPrefix: Bool
+    ) -> String {
+        guard let summary = parameterSummary, !summary.isEmpty else { return fallbackTitle }
+        var rendered = summary
+        for param in parameters {
+            let token = "{\(param.id)}"
+            if let value = boundArguments[param.id], value.isBoundValue {
+                let label = displayArgument(
+                    for: canonicalCommandID,
+                    parameterID: param.id,
+                    value: value
+                )
+                rendered = rendered.replacingOccurrences(of: token, with: label)
+            }
+        }
+        if parameters.contains(where: { rendered.contains("{\($0.id)}") }) {
+            let firstValue = parameters.compactMap { parameter -> String? in
+                guard let value = boundArguments[parameter.id], value.isBoundValue else { return nil }
+                return displayArgument(for: canonicalCommandID, parameterID: parameter.id, value: value)
+            }.first
+            rendered = firstValue.map { "\(fallbackTitle): \($0)" } ?? fallbackTitle
+        }
+        if includePluginPrefix,
+           CommandID.isPluginCommand(canonicalCommandID),
+           let hostCmd = pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == canonicalCommandID }) {
+            let prefix = "\(hostCmd.pluginDisplayName): "
+            return rendered.hasPrefix(prefix) ? rendered : "\(prefix)\(rendered)"
+        }
+        return rendered
+    }
+
+    static func commandParameters(id: String, pluginHost: SpitiPluginHost?) -> [PluginCommandParameter] {
+        let id = CommandID.normalize(id)
+        if let pipeline = KeymapStore.shared.pipelines.first(where: { $0.commandID == id }) {
+            return pipeline.promptParameters
+        }
+        return descriptor(id: id, pluginHost: pluginHost)?.parameters ?? []
     }
 
     func dispositionSupport(for target: CommandTarget, defaultOverride: OpenDisposition? = nil) -> DispositionSupport {
@@ -64,7 +155,7 @@ final class ParameterizedCommandCatalog {
             return completeNewNoteArgument(parameterID: parameterID, query: query)
         }
         guard let pluginHost = store?.pluginHost else { return [] }
-        return await WorkspaceCommandRouter.shared.completeArgument(
+        return await Self.completeCommandArgument(
             pluginHost: pluginHost,
             canonicalCommandID: normalized,
             parameterID: parameterID,
@@ -97,7 +188,7 @@ final class ParameterizedCommandCatalog {
         guard let host = store?.pluginHost, let descriptor = command(id: normalized) else {
             return canonicalCommandID
         }
-        return WorkspaceCommandRouter.shared.formattedParameterizedTitle(
+        return formattedParameterizedTitle(
             pluginHost: host,
             canonicalCommandID: normalized,
             fallbackTitle: descriptor.title,

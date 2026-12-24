@@ -344,7 +344,7 @@ struct WorkspaceRootView: View {
     var tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
     var onDeepLinkNoteMissing: (() -> Void)? = nil
-    let onOpenOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?) -> Void)?
+    let onOpenOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?) async -> CommandDispatchResult)?
     var showsSidebar: Bool = true
     var initialDetachedTarget: DetachedWindowTarget? = nil
     var onDetachedTitleChange: ((String) -> Void)? = nil
@@ -370,7 +370,7 @@ struct WorkspaceRootView: View {
         tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil,
         pendingDeepLink: Binding<SpitiNoteDeepLink?> = .constant(nil),
         onDeepLinkNoteMissing: (() -> Void)? = nil,
-        onOpenOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?) -> Void)? = nil,
+        onOpenOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?) async -> CommandDispatchResult)? = nil,
         showsSidebar: Bool = true,
         initialDetachedTarget: DetachedWindowTarget? = nil,
         onDetachedTitleChange: ((String) -> Void)? = nil
@@ -1396,7 +1396,7 @@ struct WorkspaceRootView: View {
             onRunCommand: { command, typedTitle, disposition in
                 let keepsLauncherOpen: Bool = {
                     if case .launcherPreset = command.target { return true }
-                    return WorkspaceCommandRouter.shared.isParameterizedCommand(command.target, pluginHost: store.pluginHost)
+                    return store.commandCatalog.isParameterized(command.target)
                 }()
                 if usesSidebarNavigation {
                     if keepsLauncherOpen {
@@ -1489,12 +1489,9 @@ struct WorkspaceRootView: View {
         #if targetEnvironment(macCatalyst)
         let activeSelection = layoutController.activeSelection
         #else
-        if !usesSidebarNavigation, case .file(let pushedPath, _, _) = compactNavPath.last {
-            return store.pluginHost.isKnownVirtualOrUnavailablePath(pushedPath)
-                ? pushedPath
-                : store.pathCatalog.logicalPath(forStorage: pushedPath)
-        }
-        if usesSidebarNavigation, case .file(let pushedPath, _, _) = splitDetailNavPath.last {
+        let presentedPath = usesSidebarNavigation ? splitDetailNavPath : compactNavPath
+        if let latest = presentedPath.last {
+            guard case .file(let pushedPath, _, _) = latest else { return nil }
             return store.pluginHost.isKnownVirtualOrUnavailablePath(pushedPath)
                 ? pushedPath
                 : store.pathCatalog.logicalPath(forStorage: pushedPath)
@@ -1799,13 +1796,18 @@ struct WorkspaceRootView: View {
             return
         }
         pendingDeepLink = nil
-        guard let target = store.resolveSelection(forDeepLinkPath: deepLink.path) else {
-            onDeepLinkNoteMissing?()
-            return
+        if !navigateToDeepLink(deepLink) { onDeepLinkNoteMissing?() }
+    }
+
+    @discardableResult
+    func navigateToDeepLink(_ link: SpitiNoteDeepLink, existingOnly: Bool = false) -> Bool {
+        guard let target = store.resolveSelection(forDeepLinkPath: link.path, existingOnly: existingOnly) else {
+            return false
         }
         showingTreeSheet = false
         launcherSession.dismiss()
-        openDeepLinkSelection(target, disposition: deepLink.disposition)
+        openDeepLinkSelection(target, disposition: link.disposition)
+        return true
     }
 
     private func openDeepLinkSelection(
@@ -2458,6 +2460,27 @@ struct WorkspaceRootView: View {
         }
     }
 
+    func dispatchNewContactCommand(_ input: CommandInvocationInput) -> CommandDispatchResult {
+        presentCreationForm(input, present: presentNewContact)
+    }
+
+    func dispatchNewViewCommand(_ input: CommandInvocationInput) -> CommandDispatchResult {
+        presentCreationForm(input, present: presentNewView)
+    }
+
+    private func presentCreationForm(
+        _ input: CommandInvocationInput, present: (String) -> Void
+    ) -> CommandDispatchResult {
+        let directory = input.pipelineExecution.map { $0.snapshot.creationDirectory }
+            ?? commandCreationDirectory(for: input.logicalPath)
+        guard let directory else {
+            return .unavailable(reason: "The original note location is unavailable.")
+        }
+        launcherSession.dismiss()
+        present(directory)
+        return .executed(nil)
+    }
+
     func dispatchNewNoteCommand(_ input: CommandInvocationInput) -> CommandDispatchResult {
         let contextScope = input.logicalPath.map { CanonicalLogicalPath($0) }
         let anchorScope = contextScope
@@ -2870,18 +2893,6 @@ struct WorkspaceRootView: View {
             )
         }
 
-        addDispatched(CommandID.newContact, title: "New Contact",
-            subtitle: activeCreateTarget == nil ? "Create in workspace root" : nil,
-            category: .note, systemImage: "person.badge.plus",
-            keywords: ["create", "person", "contact", "add"],
-            boundTarget: activeCreateTarget, footerVerb: "create")
-
-        addDispatched(CommandID.newView, title: "New View",
-            subtitle: activeCreateTarget == nil ? "Create in workspace root" : nil,
-            category: .views, systemImage: "doc.text.magnifyingglass",
-            keywords: ["create", "view", "kanban", "calendar", "todos", "contacts", "add"],
-            boundTarget: activeCreateTarget, footerVerb: "create")
-
         addDispatched(CommandID.newTemplate, title: "New Template",
             subtitle: activeCreateTarget == nil ? "Create in workspace root" : nil,
             category: .note, systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
@@ -3257,8 +3268,7 @@ struct WorkspaceRootView: View {
     private func resolveLauncherCommand(for target: CommandTarget) -> LauncherCommand? {
         switch target {
         case .parameterizedCommand(let id, let boundArguments):
-            let router = WorkspaceCommandRouter.shared
-            guard let descriptor = router.parameterizedDescriptor(id: id, pluginHost: store.pluginHost) else { return nil }
+            guard let descriptor = store.commandCatalog.command(id: id) else { return nil }
             let title = store.commandCatalog.formattedTitle(canonicalCommandID: id, boundArguments: boundArguments)
             let isNewNote = id == CommandID.newNote
             return LauncherCommand(
@@ -3305,6 +3315,7 @@ struct WorkspaceRootView: View {
         input: String?,
         disposition: OpenDisposition? = nil,
         sourcePaneID: UUID? = nil,
+        mode: CommandInvocationMode = .interactive,
         pipelineExecution: CommandPipelineExecution? = nil
     ) -> CommandDispatchResult {
         let disposition = disposition ?? KeymapStore.shared.overrides[target]?.disposition?.openDisposition
@@ -3325,7 +3336,7 @@ struct WorkspaceRootView: View {
             if let pipelineExecution, let requirement = CommandRegistry.definition(for: target)?.pipelineContext,
                requirement != .none {
                 guard let originalPath = pipelineExecution.snapshot.logicalPath,
-                      store.pluginHost.selectedLogicalPath.map({ CanonicalLogicalPath($0) }) == CanonicalLogicalPath(originalPath) else {
+                      currentSelectedLogicalPath().map({ CanonicalLogicalPath($0) }) == CanonicalLogicalPath(originalPath) else {
                     return .unavailable(reason: "The note active when this command started is no longer selected.")
                 }
                 if requirement == .editorSelection,
@@ -3337,14 +3348,6 @@ struct WorkspaceRootView: View {
                 pipelineExecution == nil ? activeNewNoteDirectory : pipelineExecution?.snapshot.creationDirectory
             }
             switch id {
-            case CommandID.newContact:
-                guard let creationDirectory = creationDirectory() else { return .unavailable(reason: "The original note location is unavailable.") }
-                presentNewContact(inDirectory: creationDirectory)
-                return .executed(nil)
-            case CommandID.newView:
-                guard let creationDirectory = creationDirectory() else { return .unavailable(reason: "The original note location is unavailable.") }
-                presentNewView(inDirectory: creationDirectory)
-                return .executed(nil)
             case CommandID.newTemplate:
                 guard let creationDirectory = creationDirectory() else { return .unavailable(reason: "The original note location is unavailable.") }
                 return createNewTemplate(directory: creationDirectory)
@@ -3502,7 +3505,8 @@ struct WorkspaceRootView: View {
                     action(tabIdx)
                     return .executed(nil)
                 }
-                if let cmd = buildGlobalLauncherCommands().first(where: { $0.target == target }) {
+                if mode == .interactive, pipelineExecution == nil,
+                   let cmd = buildGlobalLauncherCommands().first(where: { $0.target == target }) {
                     cmd.perform(input, disposition)
                     return .executed(nil)
                 }

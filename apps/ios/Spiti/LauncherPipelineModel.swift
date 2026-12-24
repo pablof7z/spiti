@@ -268,10 +268,11 @@ struct LauncherPipelineComposition: Equatable, Sendable {
     }
 
     /// Canonical `CommandTarget` for pinning (`⌥P`) or hotkeying (`⇧⌘K`) single-step compositions.
-    var reusableTarget: CommandTarget {
+    var reusableTarget: CommandTarget? {
         if let savedPipelineID {
             return .pipeline(id: savedPipelineID)
         }
+        guard steps.count == 1, !isPickingNextPipeCommand else { return nil }
         let nonTextIDs = Set(activeStep.allParameters.filter { $0.kind != .text }.map(\.id))
         let pinnableArgs = activeStep.literalArgumentValues.filter { nonTextIDs.contains($0.key) }
         return CommandTarget.command(id: activeStep.canonicalCommandID, boundArguments: pinnableArgs)
@@ -285,10 +286,6 @@ struct LauncherPipelineComposition: Equatable, Sendable {
         let defaultTitle = steps.map(\.title).joined(separator: " → ")
         let resolvedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let savedTitle = resolvedTitle.flatMap { $0.isEmpty ? nil : $0 } ?? defaultTitle
-        return CommandPipeline(
-            id: savedPipelineID ?? UUID(),
-            title: savedTitle,
-            steps: toPipelineSteps()
-        )
+        return CommandPipeline(title: savedTitle, steps: toPipelineSteps())
     }
 }

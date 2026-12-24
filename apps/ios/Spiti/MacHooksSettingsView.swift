@@ -281,7 +281,7 @@ struct MacHookRuleEditorView: View {
 
     private var commandParameters: [PluginCommandParameter] {
         guard let id = draft.appCommand?.commandId else { return [] }
-        return WorkspaceCommandRouter.shared.commandParameters(id: id, pluginHost: pluginHost)
+        return ParameterizedCommandCatalog.commandParameters(id: id, pluginHost: pluginHost)
     }
 
     private var allDeclaredParameters: [PluginCommandParameter] {
@@ -739,7 +739,7 @@ struct MacHookRuleEditorView: View {
         var nextCompletions: [String: [PluginCommandCompletion]] = [:]
         let allParams = commandParameters + dyn
         for param in allParams where param.kind == .entity {
-            nextCompletions[param.id] = await WorkspaceCommandRouter.shared.completeArgument(
+            nextCompletions[param.id] = await ParameterizedCommandCatalog.completeCommandArgument(
                 pluginHost: host,
                 canonicalCommandID: commandID,
                 parameterID: param.id,

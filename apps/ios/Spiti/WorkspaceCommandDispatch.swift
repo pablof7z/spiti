@@ -227,14 +227,25 @@ extension WorkspaceRootView {
                     return failure
                 }
                 #else
+                if case .note(let link) = route,
+                   link.matches(
+                       groupID: store.groupID, groupName: store.groupName,
+                       matchesLocalWhenUnspecified: true
+                   ), link.groupID != nil || link.groupName != nil || store.groupID == nil {
+                    let target = link.withDisposition(requestedDisposition ?? link.disposition)
+                    guard navigateToDeepLink(target, existingOnly: true) else {
+                        return .unavailable(reason: "That note is unavailable.")
+                    }
+                    return .executed(.object(["pane": .null, "uri": .string(rawURI)]))
+                }
                 if case .folder = route {
                     return .unavailable(reason: "Opening a local folder is available on Mac.")
                 }
-                guard let onOpenOwnedURI else {
-                    return .unavailable(reason: "Workspace navigation unavailable.")
+                guard input.mode == .interactive, input.pipelineExecution == nil,
+                      let onOpenOwnedURI else {
+                    return .unavailable(reason: "This link requires opening another workspace interactively.")
                 }
-                onOpenOwnedURI(route, requestedDisposition)
-                return .executed(.object(["pane": .null, "uri": .string(rawURI)]))
+                return await onOpenOwnedURI(route, requestedDisposition)
                 #endif
             }
             if let resolved = input.resolvedURI ?? WorkspaceNavigator.resolveURL(rawURI, pluginHost: store.pluginHost) {
@@ -447,6 +458,7 @@ extension WorkspaceRootView {
                 input: effectiveInput.stringArgument("title") ?? effectiveInput.logicalPath,
                 disposition: effectiveInput.disposition,
                 sourcePaneID: effectiveInput.sourcePaneID,
+                mode: effectiveInput.mode,
                 pipelineExecution: effectiveInput.pipelineExecution
             )
 
