@@ -497,6 +497,7 @@ async fn execute_daemon_plugin_command(
     execute_daemon_plugin_action(
         daemon_socket,
         selector,
+        command_id,
         plugin_id,
         action,
         args,
@@ -508,12 +509,12 @@ async fn execute_daemon_plugin_command(
 async fn execute_daemon_plugin_action(
     daemon_socket: &Path,
     selector: Option<&str>,
+    command_id: &str,
     plugin_id: &str,
     action: &str,
     args: &RunArgs,
     parsed_arguments: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<()> {
-    let command_id = format!("plugin.{plugin_id}.{action}");
     let path = args
         .path
         .as_deref()

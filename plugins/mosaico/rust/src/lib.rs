@@ -260,7 +260,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 #[derive(serde::Deserialize)]
                 struct ReadChannelParams {
                     channel: Option<String>,
-                    channel_id: Option<String>,
+                    route: Option<String>,
                     #[serde(default)]
                     relay: Option<String>,
                 }
@@ -269,7 +269,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 })?;
                 let artifact = self.provider.read_direct_channel(
                     params.channel.as_deref(),
-                    params.channel_id.as_deref(),
+                    params.route.as_deref(),
                     params.relay.as_deref(),
                 )?;
                 let payload_val: serde_json::Value = serde_json::from_slice(&artifact.bytes)
@@ -284,7 +284,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 #[derive(serde::Deserialize)]
                 struct PollChannelParams {
                     channel: Option<String>,
-                    channel_id: Option<String>,
+                    route: Option<String>,
                     #[serde(default)]
                     since_cursor: Option<String>,
                     #[serde(default)]
@@ -295,7 +295,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 })?;
                 let delta = self.provider.poll_direct_channel(
                     params.channel.as_deref(),
-                    params.channel_id.as_deref(),
+                    params.route.as_deref(),
                     params.relay.as_deref(),
                     params.since_cursor.as_deref(),
                     std::time::Duration::from_secs(25),
@@ -327,20 +327,16 @@ impl SpitiRustPlugin for MosaicoPlugin {
         action_id: &str,
         params_json: &str,
     ) -> Result<spiti_plugin_api::PluginGlobalActionResult, PluginError> {
-        let provider_action_id = match action_id {
-            "send_channel_message" => "send_to_session",
-            "answer_channel_question" => "answer_question",
-            other => {
-                return Err(PluginError::NotFound(format!(
-                    "unsupported Mosaico plugin action: {other}"
-                )));
-            }
-        };
+        if !matches!(action_id, "send_to_session" | "answer_question") {
+            return Err(PluginError::NotFound(format!(
+                "unsupported Mosaico plugin action: {action_id}"
+            )));
+        }
         let parsed: serde_json::Value = serde_json::from_str(params_json).map_err(|e| {
             PluginError::InvalidAction(format!("invalid {action_id} params JSON: {e}"))
         })?;
         let channel = parsed.get("channel").and_then(serde_json::Value::as_str);
-        let channel_id = parsed.get("channel_id").and_then(serde_json::Value::as_str);
+        let route = parsed.get("route").and_then(serde_json::Value::as_str);
         let relay = parsed
             .get("relay")
             .and_then(serde_json::Value::as_str)
@@ -348,10 +344,10 @@ impl SpitiRustPlugin for MosaicoPlugin {
             .filter(|s| !s.is_empty());
         let res = self.provider.invoke_direct_channel(
             channel,
-            channel_id,
+            route,
             relay,
             spiti_plugin_api::ProviderAction {
-                action_id: provider_action_id.to_string(),
+                action_id: action_id.to_string(),
                 payload_json: params_json.to_string(),
             },
         )?;

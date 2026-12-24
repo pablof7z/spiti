@@ -3292,13 +3292,13 @@ struct WorkspaceRootView: View {
             if isLauncherOpen {
                 launcherSession.dismiss()
             }
-            if let pipelineExecution,
-               CommandRegistry.definition(for: target)?.discovery?.scope == .path || CommandID.editorAction(for: id) != nil {
+            if let pipelineExecution, let requirement = CommandRegistry.definition(for: target)?.pipelineContext,
+               requirement != .none {
                 guard let originalPath = pipelineExecution.snapshot.logicalPath,
                       store.pluginHost.selectedLogicalPath.map({ CanonicalLogicalPath($0) }) == CanonicalLogicalPath(originalPath) else {
                     return .unavailable(reason: "The note active when this command started is no longer selected.")
                 }
-                if CommandID.editorAction(for: id) != nil,
+                if requirement == .editorSelection,
                    store.pluginHost.editor.currentSelection != pipelineExecution.snapshot.selection {
                     return .unavailable(reason: "The editor selection changed after this command started.")
                 }

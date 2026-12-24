@@ -230,10 +230,10 @@ fn format_mosaico_channel_uri(
         query.push(format!("agent={}", percent_encode_uri_component(agent)));
     }
     if encoded_channel.is_empty() || agent.is_none() {
-        let coordinates = serde_json::json!({
-            "version": 1,
-            "group_id": encoded_channel.is_empty().then_some(group_id),
-            "agent_key": agent.is_none().then(|| agent_key.to_hex()),
+        let coordinates = serde_json::json!(MosaicoRouteCoordinates {
+            version: 1,
+            group_id: encoded_channel.is_empty().then(|| group_id.to_string()),
+            agent_key: agent.is_none().then(|| agent_key.to_hex()),
         });
         query.push(format!(
             "route={}",
@@ -250,6 +250,34 @@ fn displayed_agent_handle(handle: &str) -> Option<String> {
     let handle = handle.trim().trim_start_matches('@');
     (!handle.is_empty() && !handle.starts_with("npub1") && PublicKey::from_hex(handle).is_err())
         .then(|| handle.to_string())
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct MosaicoRouteCoordinates {
+    version: u8,
+    group_id: Option<String>,
+    agent_key: Option<String>,
+}
+
+impl MosaicoRouteCoordinates {
+    fn decode(reference: Option<&str>) -> Result<Self, PluginError> {
+        let Some(reference) = reference else {
+            return Ok(Self::default());
+        };
+        let decoded = URL_SAFE_NO_PAD
+            .decode(reference)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .filter(|coordinates| coordinates.version == 1);
+        decoded.ok_or_else(|| PluginError::InvalidAction("Invalid Mosaico route reference.".into()))
+    }
+
+    fn channel_target<'a>(
+        &'a self,
+        channel: Option<&'a str>,
+    ) -> Result<MosaicoReadTarget<'a>, PluginError> {
+        MosaicoReadTarget::direct_channel(channel, self.group_id.as_deref())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -321,26 +349,28 @@ impl MosaicoPathProvider {
     pub fn read_direct_channel(
         &self,
         channel: Option<&str>,
-        group_id: Option<&str>,
+        route_reference: Option<&str>,
         relay: Option<&str>,
     ) -> Result<ArtifactPayload, PluginError> {
+        let coordinates = MosaicoRouteCoordinates::decode(route_reference)?;
         self.read_target(
             &Self::direct_channel_options(relay),
-            MosaicoReadTarget::direct_channel(channel, group_id)?,
+            coordinates.channel_target(channel)?,
         )
     }
 
     pub fn poll_direct_channel(
         &self,
         channel: Option<&str>,
-        group_id: Option<&str>,
+        route_reference: Option<&str>,
         relay: Option<&str>,
         since_cursor: Option<&str>,
         timeout: Duration,
     ) -> Result<Option<ProviderDelta>, PluginError> {
+        let coordinates = MosaicoRouteCoordinates::decode(route_reference)?;
         self.poll_target(
             &Self::direct_channel_options(relay),
-            MosaicoReadTarget::direct_channel(channel, group_id)?,
+            coordinates.channel_target(channel)?,
             since_cursor,
             timeout,
         )
@@ -349,13 +379,15 @@ impl MosaicoPathProvider {
     pub fn invoke_direct_channel(
         &self,
         channel: Option<&str>,
-        group_id: Option<&str>,
+        route_reference: Option<&str>,
         relay: Option<&str>,
         action: ProviderAction,
     ) -> Result<ProviderActionResult, PluginError> {
+        let coordinates = MosaicoRouteCoordinates::decode(route_reference)?;
         self.invoke_target(
             &Self::direct_channel_options(relay),
-            MosaicoReadTarget::direct_channel(channel, group_id)?,
+            coordinates.channel_target(channel)?,
+            coordinates.agent_key.as_deref(),
             action,
         )
     }
@@ -1595,7 +1627,7 @@ impl PathProvider for MosaicoPathProvider {
         action: ProviderAction,
     ) -> Result<ProviderActionResult, PluginError> {
         let target = MosaicoReadTarget::mounted(ctx, validate_rel_path(rel_path)?);
-        self.invoke_target(&Self::parse_options(ctx), target, action)
+        self.invoke_target(&Self::parse_options(ctx), target, None, action)
     }
 }
 
@@ -1739,6 +1771,7 @@ impl MosaicoPathProvider {
         &self,
         opts: &MosaicoMountOptions,
         destination: MosaicoReadTarget<'_>,
+        default_recipient: Option<&str>,
         action: ProviderAction,
     ) -> Result<ProviderActionResult, PluginError> {
         let payload: Value = serde_json::from_str(&action.payload_json)
@@ -1751,6 +1784,7 @@ impl MosaicoPathProvider {
                     .and_then(Value::as_str)
                     .map(|s| s.trim().trim_start_matches('@'))
                     .filter(|s| !s.is_empty())
+                    .or(default_recipient)
                     .ok_or_else(|| {
                         PluginError::InvalidAction("missing target handle".to_string())
                     })?;
@@ -1806,7 +1840,10 @@ impl MosaicoPathProvider {
                 let updated = self.read_target(opts, destination).ok();
                 Ok(ProviderActionResult {
                     ok: true,
-                    message: Some(format!("Sent to @{target} ({event_id})")),
+                    message: Some(match displayed_agent_handle(target) {
+                        Some(handle) => format!("Sent to @{handle} ({event_id})"),
+                        None => format!("Sent to the linked agent ({event_id})"),
+                    }),
                     updated_payload: updated,
                 })
             }
@@ -2730,15 +2767,22 @@ mod tests {
         });
 
         // Pre-folding cursor must advance so poll_delta returns Some(...) even though answers fold.
-        let delta = provider
-            .poll_delta(
-                &ctx,
-                "channels/household",
-                Some(&initial_cursor),
-                Duration::from_millis(500),
-            )
-            .unwrap()
-            .expect("poll_delta should fire when an older question is answered");
+        // The relay can deliver the two answers on separate subscription turns.
+        let mut observed_cursor = initial_cursor.clone();
+        let delta = (0..4)
+            .find_map(|_| {
+                let delta = provider
+                    .poll_delta(
+                        &ctx,
+                        "channels/household",
+                        Some(&observed_cursor),
+                        Duration::from_millis(500),
+                    )
+                    .unwrap()?;
+                observed_cursor.clone_from(&delta.cursor);
+                delta.cursor.starts_with("120:").then_some(delta)
+            })
+            .expect("poll_delta should advance to the latest answer");
         assert_ne!(delta.cursor, initial_cursor);
         assert!(delta.cursor.starts_with("120:"));
 

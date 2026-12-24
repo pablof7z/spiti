@@ -34,11 +34,6 @@ indirect enum PersistedSplitNode: Codable, Equatable {
         return (trimmed?.isEmpty == false) ? trimmed : nil
     }
 
-    private static func cleanedTargetName(_ raw: String?) -> String? {
-        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (trimmed?.isEmpty == false) ? trimmed : nil
-    }
-
     init(from node: SplitNode) {
         switch node {
         case .leaf(let pane):
@@ -47,7 +42,7 @@ indirect enum PersistedSplitNode: Codable, Equatable {
                 id: pane.id,
                 selection: persisted,
                 webTitle: Self.cleanedWebTitle(pane.webTitle, for: persisted),
-                targetName: Self.cleanedTargetName(pane.targetName)
+                targetName: pane.targetName
             )
         case .split(let id, let axis, let ratio, let first, let second):
             self = .split(
@@ -68,7 +63,7 @@ indirect enum PersistedSplitNode: Codable, Equatable {
                 id: id,
                 selection: persisted,
                 webTitle: Self.cleanedWebTitle(webTitle, for: persisted),
-                targetName: Self.cleanedTargetName(targetName)
+                targetName: PaneCommandTarget(targetName)?.name
             ))
         case .split(let id, let axis, let ratio, let first, let second):
             return .split(
@@ -77,23 +72,6 @@ indirect enum PersistedSplitNode: Codable, Equatable {
                 ratio: SplitNode.clampedRatio(ratio),
                 first: first.toSplitNode(),
                 second: second.toSplitNode()
-            )
-        }
-    }
-
-    func mappingLeaves(
-        _ transform: (UUID, WorkspaceSidebarSelection, String?) -> PersistedSplitNode
-    ) -> PersistedSplitNode {
-        switch self {
-        case .leaf(let id, let selection, let webTitle, _):
-            return transform(id, selection, webTitle)
-        case .split(let id, let axis, let ratio, let first, let second):
-            return .split(
-                id: id,
-                axis: axis,
-                ratio: ratio,
-                first: first.mappingLeaves(transform),
-                second: second.mappingLeaves(transform)
             )
         }
     }
@@ -111,7 +89,7 @@ indirect enum PersistedSplitNode: Codable, Equatable {
                 id: id,
                 selection: selection,
                 webTitle: Self.cleanedWebTitle(directTitle, for: selection),
-                targetName: Self.cleanedTargetName(targetName)
+                targetName: PaneCommandTarget(targetName)?.name
             )
         case .split:
             let axis = try container.decode(SplitAxis.self, forKey: .axis)
@@ -137,7 +115,7 @@ indirect enum PersistedSplitNode: Codable, Equatable {
             try container.encode(id, forKey: .id)
             try container.encode(persisted, forKey: .selection)
             try container.encodeIfPresent(Self.cleanedWebTitle(webTitle, for: persisted), forKey: .webTitle)
-            try container.encodeIfPresent(Self.cleanedTargetName(targetName), forKey: .targetName)
+            try container.encodeIfPresent(PaneCommandTarget(targetName)?.name, forKey: .targetName)
         case .split(let id, let axis, let ratio, let first, let second):
             try container.encode(Kind.split, forKey: .kind)
             try container.encode(id, forKey: .id)

@@ -78,25 +78,50 @@ extension SplitNode {
     }
 }
 
-private enum PaneCommandTarget {
-    static let handlePrefix = "pane:"
+enum PaneCommandTarget {
+    case name(String)
+    case handle(UUID?)
+
+    private static let handlePrefix = "pane:"
+
+    init?(_ raw: String?) {
+        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        if value.lowercased().hasPrefix(Self.handlePrefix) {
+            self = .handle(UUID(uuidString: String(value.dropFirst(Self.handlePrefix.count))))
+        } else {
+            self = .name(value)
+        }
+    }
+
+    var name: String? {
+        guard case .name(let name) = self else { return nil }
+        return name
+    }
+
+    var wireValue: String? {
+        switch self {
+        case .name(let name): return name
+        case .handle(let id): return id.map { Self.handlePrefix + $0.uuidString.lowercased() }
+        }
+    }
+
+    func matches(_ pane: WorkspacePaneState) -> Bool {
+        switch self {
+        case .name(let name): return pane.targetName?.caseInsensitiveCompare(name) == .orderedSame
+        case .handle(let id): return id != nil && pane.commandTargetHandle == id
+        }
+    }
 }
 
 extension WorkspaceLayoutController {
-    /// Finds an existing pane matching `target` by explicit `targetName` (case-insensitive)
-    /// or by an opaque command handle, preferring the active tab before scanning other tabs.
     func findPane(matchingTarget rawTarget: String) -> (tabID: UUID, paneID: UUID)? {
-        let needle = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return nil }
-        let isHandle = needle.hasPrefix(PaneCommandTarget.handlePrefix)
-        let uuidNeedle = isHandle ? UUID(uuidString: String(needle.dropFirst(PaneCommandTarget.handlePrefix.count))) : nil
+        guard let target = PaneCommandTarget(rawTarget) else { return nil }
+        return findPane(matching: target)
+    }
 
+    private func findPane(matching target: PaneCommandTarget) -> (tabID: UUID, paneID: UUID)? {
         func match(in tab: WorkspaceTab) -> UUID? {
-            if isHandle {
-                guard let uuidNeedle else { return nil }
-                return tab.root.allLeaves.first { $0.commandTargetHandle == uuidNeedle }?.id
-            }
-            return tab.root.allLeaves.first { $0.targetName?.caseInsensitiveCompare(needle) == .orderedSame }?.id
+            tab.root.allLeaves.first(where: target.matches)?.id
         }
 
         if let paneID = match(in: activeTab) {
@@ -145,12 +170,8 @@ extension WorkspaceLayoutController {
         availableSize: CGSize? = nil,
         onPendingPaneCreated: (UUID) -> Void = { _ in }
     ) -> String? {
-        let trimmedTarget = explicitTargetName?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let nonEmptyTarget = (trimmedTarget?.isEmpty == false) ? trimmedTarget : nil
-
-        // 1. Reuse existing pane when `target` matches an open pane name or UUID.
-        if let target = nonEmptyTarget, let existing = findPane(matchingTarget: target) {
+        let target = PaneCommandTarget(explicitTargetName)
+        if let target, let existing = findPane(matching: target) {
             if disposition != .backgroundTab && existing.tabID != activeTabID {
                 selectTab(id: existing.tabID)
             }
@@ -167,9 +188,9 @@ extension WorkspaceLayoutController {
                     rootContainerWidth: rootContainerWidth
                 )
             }
-            return target
+            return target.wireValue
         }
-        if nonEmptyTarget?.hasPrefix(PaneCommandTarget.handlePrefix) == true { return nil }
+        if case .handle? = target { return nil }
 
         let originalPaneID = activePaneID
         let resolvedPaneID = WorkspaceNavigator.placeInWorkspace(
@@ -177,9 +198,9 @@ extension WorkspaceLayoutController {
             availableSize: availableSize
         ) ?? originalPaneID
 
-        if let target = nonEmptyTarget {
+        if let name = target?.name {
             updatePane(id: resolvedPaneID) { pane in
-                pane.targetName = target
+                pane.targetName = name
             }
         }
         if let widthSpec {
@@ -192,7 +213,7 @@ extension WorkspaceLayoutController {
         if selection.isPendingURI && resolvedPaneID != originalPaneID {
             onPendingPaneCreated(resolvedPaneID)
         }
-        if let nonEmptyTarget { return nonEmptyTarget }
+        if let name = target?.name { return name }
         var handle = UUID()
         updatePane(id: resolvedPaneID) { pane in
             if let existing = pane.commandTargetHandle {
@@ -201,7 +222,7 @@ extension WorkspaceLayoutController {
                 pane.commandTargetHandle = handle
             }
         }
-        return PaneCommandTarget.handlePrefix + handle.uuidString.lowercased()
+        return PaneCommandTarget.handle(handle).wireValue
     }
 
     /// Rolls back a pane created by the current command if it is still pending.

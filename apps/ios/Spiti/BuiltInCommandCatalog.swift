@@ -40,6 +40,16 @@ struct BuiltInCommandDefinition: Identifiable, Equatable, Sendable {
     let iPadDefault: HotkeyBinding?
 
     var discovery: BuiltInCommandDiscovery? = nil
+    var requiresNoteContext = false
+
+    enum PipelineContext {
+        case none, note, editorSelection
+    }
+
+    var pipelineContext: PipelineContext {
+        if CommandID.editorAction(for: id) != nil { return .editorSelection }
+        return requiresNoteContext ? .note : .none
+    }
 
     var target: CommandTarget {
         .command(id: id)
@@ -84,7 +94,8 @@ enum CommandRegistry {
             scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("s"), modifiers: .command),
             iPadDefault: HotkeyBinding(key: .character("s"), modifiers: .command),
-            discovery: .init(scope: .path, description: "Flush and save the active note", capability: \CommandMenuCapabilities.canEditActiveNote, unavailableReason: "No editable note active")
+            discovery: .init(scope: .path, description: "Flush and save the active note", capability: \CommandMenuCapabilities.canEditActiveNote, unavailableReason: "No editable note active"),
+            requiresNoteContext: true
         ),
         BuiltInCommandDefinition(
             id: CommandID.insertInlineView, title: "Insert Inline View", subtitle: "Embed a live View in the current note",
@@ -190,7 +201,8 @@ enum CommandRegistry {
             scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .character("i"), modifiers: [.command, .option]),
             iPadDefault: nil,
-            discovery: .init(scope: .path, description: "Show or hide note properties", capability: \CommandMenuCapabilities.hasToggleProperties, unavailableReason: "No active note")
+            discovery: .init(scope: .path, description: "Show or hide note properties", capability: \CommandMenuCapabilities.hasToggleProperties, unavailableReason: "No active note"),
+            requiresNoteContext: true
         ),
         BuiltInCommandDefinition(
             id: CommandID.toggleHiddenPaths, title: "Show Hidden Paths", subtitle: nil,

@@ -117,9 +117,11 @@ public struct MosaicoSessionDetailView: View {
                 Divider()
                 MosaicoReplyComposer(
                     targetHandle: session.handle,
-                    placeholder: "Reply to @\(session.handle)…",
-                    onSend: onSend
-                )
+                    placeholder: "Reply to @\(session.handle)…"
+                ) { handle, message in
+                    guard let handle else { return "Select an agent to reply." }
+                    return await onSend(handle, message)
+                }
             }
         } else {
             ContentUnavailableView(

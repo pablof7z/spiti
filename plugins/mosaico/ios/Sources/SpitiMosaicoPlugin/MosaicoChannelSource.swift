@@ -5,20 +5,20 @@ import SpitiPluginKit
 /// from a sidebar mount (`logicalPath`) or directly from a `mosaico://` URI pane without a mount.
 public enum MosaicoChannelSource: Equatable, Hashable, Sendable {
     case mounted(logicalPath: String)
-    case direct(channel: String?, relay: String? = nil, groupID: String? = nil)
+    case direct(channel: String?, relay: String? = nil, routeReference: String? = nil)
 
     public var identityKey: String {
         switch self {
         case .mounted(let path): return "mounted:\(path)"
-        case .direct(let channel, let relay, let groupID):
-            return "direct:\(relay ?? ""):\(channel ?? ""):\(groupID ?? "")"
+        case .direct(let channel, let relay, let routeReference):
+            return "direct:\(relay ?? ""):\(channel ?? ""):\(routeReference ?? "")"
         }
     }
 
-    private func directParameters(channel: String?, relay: String?, groupID: String?) -> [String: Any] {
+    private func directParameters(channel: String?, relay: String?, routeReference: String?) -> [String: Any] {
         var parameters: [String: Any] = [:]
         parameters["channel"] = channel
-        parameters["channel_id"] = groupID
+        parameters["route"] = routeReference
         parameters["relay"] = relay
         return parameters
     }
@@ -48,8 +48,8 @@ public enum MosaicoChannelSource: Equatable, Hashable, Sendable {
             let artifact = try await context.readVirtualResource(at: logicalPath)
             let decoded = try JSONDecoder().decode(MosaicoChannelPayload.self, from: artifact.bytes)
             return (decoded, artifact.cursor)
-        case .direct(let channel, let relay, let groupID):
-            let paramsData = try JSONSerialization.data(withJSONObject: directParameters(channel: channel, relay: relay, groupID: groupID))
+        case .direct(let channel, let relay, let routeReference):
+            let paramsData = try JSONSerialization.data(withJSONObject: directParameters(channel: channel, relay: relay, routeReference: routeReference))
             let paramsJSON = String(data: paramsData, encoding: .utf8) ?? "{}"
             let bytes = try await context.queryPlugin(
                 pluginID: "mosaico",
@@ -78,8 +78,8 @@ public enum MosaicoChannelSource: Equatable, Hashable, Sendable {
                 return nil
             }
             return (decoded, delta.cursor)
-        case .direct(let channel, let relay, let groupID):
-            var body = directParameters(channel: channel, relay: relay, groupID: groupID)
+        case .direct(let channel, let relay, let routeReference):
+            var body = directParameters(channel: channel, relay: relay, routeReference: routeReference)
             if let sinceCursor {
                 body["since_cursor"] = sinceCursor
             }
@@ -101,20 +101,19 @@ public enum MosaicoChannelSource: Equatable, Hashable, Sendable {
     }
 
     private struct Reply: Encodable {
-        let target: String
+        let target: String?
         let message: String
     }
 
     @MainActor
     public func sendReply(
         context: any PluginHostContext,
-        target: String,
+        target: String?,
         message: String
     ) async -> (updated: MosaicoChannelPayload?, cursor: String?, error: String?) {
         await invoke(
             context: context,
-            mountedAction: "send_to_session",
-            directAction: "send_channel_message",
+            actionID: "send_to_session",
             body: Reply(target: target, message: message),
             failure: "Send failed"
         )
@@ -128,8 +127,7 @@ public enum MosaicoChannelSource: Equatable, Hashable, Sendable {
     ) async -> (updated: MosaicoChannelPayload?, cursor: String?, error: String?) {
         await invoke(
             context: context,
-            mountedAction: "answer_question",
-            directAction: "answer_channel_question",
+            actionID: "answer_question",
             body: MosaicoDeltaPoller.AnswerQuestionRequestBody(question_event_id: questionEventID, answers: answers),
             failure: "Could not submit answer"
         )
@@ -138,8 +136,7 @@ public enum MosaicoChannelSource: Equatable, Hashable, Sendable {
     @MainActor
     private func invoke(
         context: any PluginHostContext,
-        mountedAction: String,
-        directAction: String,
+        actionID: String,
         body: some Encodable,
         failure: String
     ) async -> (updated: MosaicoChannelPayload?, cursor: String?, error: String?) {
@@ -149,21 +146,21 @@ public enum MosaicoChannelSource: Equatable, Hashable, Sendable {
             case .mounted(let logicalPath):
                 let result = try await context.invokeVirtualAction(
                     at: logicalPath,
-                    actionID: mountedAction,
+                    actionID: actionID,
                     payloadJSON: String(decoding: encoded, as: UTF8.self)
                 )
                 let updated = result.updatedPayload.flatMap {
                     try? JSONDecoder().decode(MosaicoChannelPayload.self, from: $0.bytes)
                 }
                 return (updated, result.updatedPayload?.cursor, result.ok ? nil : (result.message ?? failure))
-            case .direct(let channel, let relay, let groupID):
-                var params = directParameters(channel: channel, relay: relay, groupID: groupID)
+            case .direct(let channel, let relay, let routeReference):
+                var params = directParameters(channel: channel, relay: relay, routeReference: routeReference)
                 let arguments = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] ?? [:]
                 params.merge(arguments) { routeValue, _ in routeValue }
                 let json = String(decoding: try JSONSerialization.data(withJSONObject: params), as: UTF8.self)
                 let result = try await context.invokePluginAction(
                     pluginID: "mosaico",
-                    actionID: directAction,
+                    actionID: actionID,
                     paramsJSON: json
                 )
                 let envelope = try? JSONDecoder().decode(DirectActionPayloadEnvelope.self, from: Data(result.payloadJSON.utf8))

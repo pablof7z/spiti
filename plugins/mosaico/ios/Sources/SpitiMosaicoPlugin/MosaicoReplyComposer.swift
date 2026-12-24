@@ -6,10 +6,11 @@ import SwiftUI
 public struct MosaicoReplyComposer: View {
     public let targetHandle: String?
     private let targetLabel: String?
+    private let usesLinkedRecipient: Bool
     public let placeholder: String
     public let availableTargets: [MosaicoSessionSummary]
     public let onSelectTarget: ((String) -> Void)?
-    public let onSend: @MainActor (String, String) async -> String?
+    public let onSend: @MainActor (String?, String) async -> String?
 
     @State private var draft = ""
     @State private var isSending = false
@@ -18,13 +19,15 @@ public struct MosaicoReplyComposer: View {
     public init(
         targetHandle: String?,
         targetLabel: String? = nil,
+        usesLinkedRecipient: Bool = false,
         placeholder: String,
         availableTargets: [MosaicoSessionSummary] = [],
         onSelectTarget: ((String) -> Void)? = nil,
-        onSend: @escaping @MainActor (String, String) async -> String?
+        onSend: @escaping @MainActor (String?, String) async -> String?
     ) {
         self.targetHandle = targetHandle
         self.targetLabel = targetLabel
+        self.usesLinkedRecipient = usesLinkedRecipient
         self.placeholder = placeholder
         self.availableTargets = availableTargets
         self.onSelectTarget = onSelectTarget
@@ -82,7 +85,7 @@ public struct MosaicoReplyComposer: View {
                     TextField(placeholder, text: $draft, axis: .vertical)
                         .textFieldStyle(.plain)
                         .lineLimit(1...5)
-                        .disabled(isSending || targetHandle == nil)
+                        .disabled(isSending || !hasRecipient)
                         .onSubmit(submit)
                         .padding(.vertical, 7)
                         .padding(.leading, 12)
@@ -114,20 +117,22 @@ public struct MosaicoReplyComposer: View {
         .background(Color(.systemBackground))
     }
 
+    private var hasRecipient: Bool { targetHandle?.isEmpty == false || usesLinkedRecipient }
+
     private var canSend: Bool {
         !isSending
-            && targetHandle != nil
+            && hasRecipient
             && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func submit() {
-        guard let target = targetHandle, !target.isEmpty else { return }
+        guard hasRecipient else { return }
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isSending else { return }
         isSending = true
         statusMessage = nil
         Task { @MainActor in
-            let feedback = await onSend(target, trimmed)
+            let feedback = await onSend(targetHandle, trimmed)
             isSending = false
             if feedback == nil {
                 draft = ""

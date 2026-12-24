@@ -150,6 +150,33 @@ extension WorkspaceRootView {
         }
     }
 
+    func dispatchOpenURICommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
+        if canPrompt, input.arguments.isEmpty {
+            let command = BuiltInExecutableCommands.openURI
+            let path = input.logicalPath ?? store.pluginHost.selectedLogicalPath
+            let composition = LauncherPipelineComposition(
+                canonicalCommandID: command.id,
+                title: command.title,
+                parameterSummary: command.parameterSummary,
+                baseParameters: command.parameters,
+                outputFields: command.outputFields,
+                contextLogicalPath: path,
+                contextSelection: selection(in: path)
+            )
+            launcherSession.open(LauncherPresentationState(
+                spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
+                querySelection: .end,
+                selectionToken: UUID(),
+                composition: composition
+            ))
+            return .executed(nil)
+        }
+        if input.mode == .interactive || input.resolvedURI != nil {
+            await prepareURICommandNavigation()
+        }
+        return await executeOpenURICommand(input: input)
+    }
+
     /// Single scene-side executor for `workspace.open-uri`.
     /// Accepts optional `uri`, optional `target` (named pane or prior pane UUID),
     /// optional `disposition` (`current-pane`, `split-right`, `split-below`, `new-tab`, `background-tab`, `new-window`),
@@ -350,31 +377,8 @@ extension WorkspaceRootView {
         switch normalizedTarget {
         case .command(let id):
             let normID = CommandID.normalize(id)
-            if normID == CommandID.openURI {
-                if canPrompt, effectiveInput.arguments.isEmpty {
-                    let command = BuiltInExecutableCommands.openURI
-                    let path = effectiveInput.logicalPath ?? store.pluginHost.selectedLogicalPath
-                    let composition = LauncherPipelineComposition(
-                        canonicalCommandID: command.id,
-                        title: command.title,
-                        parameterSummary: command.parameterSummary,
-                        baseParameters: command.parameters,
-                        outputFields: command.outputFields,
-                        contextLogicalPath: path,
-                        contextSelection: selection(in: path)
-                    )
-                    launcherSession.open(LauncherPresentationState(
-                        spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
-                        querySelection: .end,
-                        selectionToken: UUID(),
-                        composition: composition
-                    ))
-                    return .executed(nil)
-                }
-                if effectiveInput.mode == .interactive || effectiveInput.resolvedURI != nil {
-                    await prepareURICommandNavigation()
-                }
-                return await executeOpenURICommand(input: effectiveInput)
+            if let definition = BuiltInExecutableCommands.definition(for: normID) {
+                return await definition.dispatch(self, effectiveInput, canPrompt)
             }
             if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == normID }) {
                 let invocationPath: String?

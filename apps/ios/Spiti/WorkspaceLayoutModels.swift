@@ -148,8 +148,7 @@ struct WorkspacePaneState: Equatable, Identifiable {
         let defaultIndex = resolvedHistory.count - 1
         self.historyIndex = min(max(0, historyIndex ?? defaultIndex), resolvedHistory.count - 1)
         self.pendingAutoFocusPath = pendingAutoFocusPath
-        let trimmedTarget = targetName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.targetName = (trimmedTarget?.isEmpty == false) ? trimmedTarget : nil
+        self.targetName = PaneCommandTarget(targetName)?.name
     }
 
     var canGoBack: Bool {

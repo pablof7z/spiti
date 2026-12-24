@@ -119,24 +119,45 @@ enum BuiltInExecutableCommands {
         source: "mac_app"
     )
 
-    static let all: [ExecutableCommandDescriptor] = [
-        openURI,
-    ]
-
-    static func descriptor(for id: String) -> ExecutableCommandDescriptor? {
-        let normalized = CommandID.normalize(id)
-        return all.first { $0.id == normalized }
+    struct Definition: Sendable {
+        let descriptor: ExecutableCommandDescriptor
+        let complete: @Sendable (String, String) -> [PluginCommandCompletion]
+        let display: @Sendable (String, CommandValue) -> String?
+        let dispatch: @MainActor @Sendable (WorkspaceRootView, CommandInvocationInput, Bool) async -> CommandDispatchResult
     }
 
-    static func completeArgument(
-        commandID: String,
-        parameterID: String,
-        query: String
-    ) -> [PluginCommandCompletion] {
-        guard CommandID.normalize(commandID) == CommandID.openURI,
-              parameterID == "disposition" else {
-            return []
-        }
+    private static let definitions = [
+        Definition(
+            descriptor: openURI,
+            complete: { parameter, query in completeOpenURIArgument(parameterID: parameter, query: query) },
+            display: { parameter, value in displayOpenURIArgument(parameterID: parameter, value: value) },
+            dispatch: { workspace, input, canPrompt in
+                await workspace.dispatchOpenURICommand(input, canPrompt: canPrompt)
+            }
+        ),
+    ]
+
+    static var all: [ExecutableCommandDescriptor] { definitions.map(\.descriptor) }
+
+    static func definition(for id: String) -> Definition? {
+        let normalized = CommandID.normalize(id)
+        return definitions.first { $0.descriptor.id == normalized }
+    }
+
+    static func descriptor(for id: String) -> ExecutableCommandDescriptor? {
+        definition(for: id)?.descriptor
+    }
+
+    static func completeArgument(commandID: String, parameterID: String, query: String) -> [PluginCommandCompletion] {
+        definition(for: commandID)?.complete(parameterID, query) ?? []
+    }
+
+    static func displayTitle(commandID: String, parameterID: String, value: CommandValue) -> String? {
+        definition(for: commandID)?.display(parameterID, value)
+    }
+
+    private static func completeOpenURIArgument(parameterID: String, query: String) -> [PluginCommandCompletion] {
+        guard parameterID == "disposition" else { return [] }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return OpenDisposition.wireDispositions
             .compactMap { disposition in
@@ -153,13 +174,8 @@ enum BuiltInExecutableCommands {
             }
     }
 
-    static func displayTitle(
-        commandID: String,
-        parameterID: String,
-        value: CommandValue
-    ) -> String? {
-        guard CommandID.normalize(commandID) == CommandID.openURI,
-              parameterID == "disposition",
+    private static func displayOpenURIArgument(parameterID: String, value: CommandValue) -> String? {
+        guard parameterID == "disposition",
               let raw = value.stringValue else {
             return nil
         }
