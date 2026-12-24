@@ -122,10 +122,12 @@ final class ParameterizedCommandCatalog {
         switch target {
         case .command(let id), .parameterizedCommand(let id, _):
             guard let support = command(id: id)?.dispositionSupport else { return .none }
-            if let defaultOverride {
-                return .allPaneTargets(default: defaultOverride)
+            if let defaultOverride,
+               case .navigable(_, let supported) = support,
+               supported.contains(defaultOverride) {
+                return .navigable(default: defaultOverride, supported: supported)
             }
-            return support.dispositionSupport
+            return support
         case .path:
             return .allPaneTargets(default: defaultOverride ?? .currentPane)
         case .scopedCommand, .launcherPreset, .pipeline:
