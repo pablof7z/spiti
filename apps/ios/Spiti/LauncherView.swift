@@ -1001,8 +1001,11 @@ struct LauncherView: View {
                     Button {
                         guard !isRefreshingComposition else { return }
                         let saved = comp.makeSavedPipeline()
-                        composites.save(saved)
-                        onDismiss()
+                        let commands = composableCommands(for: comp)
+                        let schemas = Dictionary(uniqueKeysWithValues: comp.steps.map { ($0.id, $0.dynamicParameters) })
+                        if composites.save(saved, descriptor: { id in commands.first { $0.id == id } }, dynamicParameters: schemas) {
+                            onDismiss()
+                        }
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: "star")

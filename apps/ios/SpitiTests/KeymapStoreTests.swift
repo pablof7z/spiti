@@ -331,7 +331,7 @@ final class KeymapStoreTests: XCTestCase {
                 NewNoteCommandArgs.template: .ask,
             ])
         ])
-        store.compositeCommands.save(pipeline)
+        XCTAssertTrue(store.compositeCommands.save(pipeline, descriptor: BuiltInExecutableCommands.descriptor(for:)))
 
         store.rekeyPathOverrides(mapping: [
             oldNote: newNote,

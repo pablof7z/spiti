@@ -14,7 +14,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
         let keymap = KeymapStore(defaults: defaults)
         keymap.compositeCommands.save(CommandPipeline(title: "Open reference", steps: [
             CommandPipelineStep(commandID: CommandID.openURI)
-        ]))
+        ]), descriptor: BuiltInExecutableCommands.descriptor(for:))
 
         withMountedViews(NavigationStack {
             CommandPipelineSettingsView(store: store, keymap: keymap)
@@ -131,7 +131,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
                 isNew: false,
                 commands: [command],
                 commandCatalog: store.commandCatalog,
-                onSave: { _ in },
+                onSave: { _, _ in },
                 onDelete: {},
                 onCancel: {}
             )

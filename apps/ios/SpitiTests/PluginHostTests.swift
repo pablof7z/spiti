@@ -1241,7 +1241,6 @@ final class PluginHostTests: XCTestCase {
         router.registerAppCommand(AppCommandRegistration(
             id: CommandID.settings,
             executionMode: "foreground",
-            producesOutput: false,
             isAvailable: { true },
             unavailableReason: { nil },
             perform: { _, _ in .executed(nil) }
@@ -1249,7 +1248,6 @@ final class PluginHostTests: XCTestCase {
         router.registerAppCommand(AppCommandRegistration(
             id: CommandID.newWindow,
             executionMode: "foreground",
-            producesOutput: false,
             isAvailable: { true },
             unavailableReason: { nil },
             perform: { _, _ in .executed(nil) }

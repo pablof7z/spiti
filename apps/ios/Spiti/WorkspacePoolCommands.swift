@@ -10,7 +10,9 @@ extension WorkspacePool {
             AppCommandRegistration(
                 id: CommandID.addDevice,
                 executionMode: "headless",
-                producesOutput: true,
+                scalarOutput: PluginCommandOutputField(
+                    id: "uri", label: "Pairing URI", semanticType: .uri, mayBeMissing: true
+                ),
                 isAvailable: { true },
                 unavailableReason: { nil },
                 perform: { [weak self] input, sceneID in

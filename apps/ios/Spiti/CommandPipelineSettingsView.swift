@@ -87,9 +87,11 @@ struct CommandPipelineSettingsView: View {
                     isNew: presentation.isNew,
                     commands: availableCommands,
                     commandCatalog: store.commandCatalog,
-                    onSave: { saved in
-                        composites.save(saved)
-                        editor = nil
+                    onSave: { saved, schemas in
+                        let commands = availableCommands
+                        if composites.save(saved, descriptor: { id in commands.first { $0.id == id } }, dynamicParameters: schemas) {
+                            editor = nil
+                        }
                     },
                     onDelete: presentation.isNew ? nil : {
                         composites.delete(id: presentation.id)
@@ -113,7 +115,7 @@ struct CommandPipelineEditorSheet: View {
     let isNew: Bool
     let commands: [ExecutableCommandDescriptor]
     let commandCatalog: ParameterizedCommandCatalog
-    let onSave: (CommandPipeline) -> Void
+    let onSave: (CommandPipeline, [UUID: [PluginCommandParameter]]) -> Void
     let onDelete: (() -> Void)?
     let onCancel: () -> Void
 
@@ -128,10 +130,9 @@ struct CommandPipelineEditorSheet: View {
     }
 
     private func schemaInput(for step: CommandPipelineStep) -> SchemaInput {
-        let baseIDs = Set((descriptor(for: step.commandID)?.parameters ?? []).map(\.id))
         return SchemaInput(
             stepID: step.id, commandID: step.commandID,
-            baseArguments: step.literalArguments.filter { baseIDs.contains($0.key) }
+            baseArguments: step.literalArguments(for: descriptor(for: step.commandID)?.parameters ?? [])
         )
     }
 
@@ -140,7 +141,7 @@ struct CommandPipelineEditorSheet: View {
         isNew: Bool,
         commands: [ExecutableCommandDescriptor],
         commandCatalog: ParameterizedCommandCatalog,
-        onSave: @escaping (CommandPipeline) -> Void,
+        onSave: @escaping (CommandPipeline, [UUID: [PluginCommandParameter]]) -> Void,
         onDelete: (() -> Void)?,
         onCancel: @escaping () -> Void
     ) {
@@ -153,15 +154,21 @@ struct CommandPipelineEditorSheet: View {
         self.onCancel = onCancel
     }
 
+    private var currentSchemas: [UUID: [PluginCommandParameter]] {
+        var schemas: [UUID: [PluginCommandParameter]] = [:]
+        for step in pipeline.steps {
+            schemas[step.id] = resolvedSchemas[schemaInput(for: step)]
+        }
+        return schemas
+    }
+
     private var bindingError: String? {
-        let schemas = Dictionary(uniqueKeysWithValues: resolvedSchemas.map { ($0.key.stepID, $0.value) })
-        return CommandPipeline.unavailableStepReason(in: pipeline.steps, descriptor: descriptor(for:))
-            ?? CommandPipeline.validateBindings(in: pipeline.steps, descriptor: descriptor(for:), dynamicParameters: schemas)
+        pipeline.authoringError(descriptor: descriptor(for:), dynamicParameters: currentSchemas)
     }
 
     private var canSave: Bool {
         !pipeline.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !pipeline.steps.isEmpty && pipeline.steps.allSatisfy { resolvedSchemas[schemaInput(for: $0)] != nil }
+            && currentSchemas.count == pipeline.steps.count
             && bindingError == nil
     }
 
@@ -273,7 +280,7 @@ struct CommandPipelineEditorSheet: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") {
-                    onSave(pipeline)
+                    onSave(pipeline, currentSchemas)
                 }
                 .disabled(!canSave)
                 .accessibilityIdentifier("pipeline-save-button")

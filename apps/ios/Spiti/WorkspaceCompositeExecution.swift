@@ -55,12 +55,9 @@ extension WorkspaceRootView {
             var result: [UUID: [PluginCommandParameter]] = [:]
             for step in steps where isComposite {
                 guard let command = byID[step.commandID],
-                      !step.arguments.values.contains(where: {
-                          if case .literal = $0 { return false }
-                          return true
-                      }) else { continue }
+                      !step.hasUnresolvedBinding(for: command.parameters) else { continue }
                 let arguments = invocation.implicitArguments(for: command.parameters)
-                    .merging(step.literalArguments) { _, literal in literal }
+                    .merging(step.literalArguments(for: command.parameters)) { _, literal in literal }
                 result[step.id] = await store.commandCatalog.dynamicParameters(for: step.commandID, boundArguments: arguments)
                 guard !Task.isCancelled else { break }
             }
@@ -78,6 +75,7 @@ extension WorkspaceRootView {
         let result = await CommandPipelineRunner.run(
             steps: steps,
             snapshot: snapshot,
+            readOutput: { commandID, field, value in byID[commandID]?.outputValue(field, from: value) },
             executeStep: { index, commandID, arguments, snap in
                 var stepInput = CommandInvocationInput(
                     mode: snap.mode,

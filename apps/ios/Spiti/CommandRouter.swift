@@ -240,8 +240,8 @@ struct AppWindowOpener {
 struct AppCommandRegistration {
     let id: String
     let executionMode: String
-    let producesOutput: Bool
     var supportsPipelineExecution = true
+    var scalarOutput: PluginCommandOutputField?
     let isAvailable: @MainActor () -> Bool
     let unavailableReason: @MainActor () -> String?
     let perform: @MainActor (_ input: CommandInvocationInput, _ sceneID: String?) async -> CommandDispatchResult
@@ -252,8 +252,8 @@ struct AppCommandRegistration {
     var descriptor: ExecutableCommandDescriptor {
         .unparameterized(
             id: id, title: title, subtitle: description,
-            scope: "app", executionMode: executionMode, producesOutput: producesOutput,
-            supportsPipelineExecution: supportsPipelineExecution
+            scope: "app", executionMode: executionMode,
+            supportsPipelineExecution: supportsPipelineExecution, scalarOutput: scalarOutput
         )
     }
 }

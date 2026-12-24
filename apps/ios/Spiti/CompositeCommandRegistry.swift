@@ -28,17 +28,28 @@ final class CompositeCommandRegistry: ObservableObject {
         all.first { $0.commandID == commandID }
     }
 
-    func save(_ pipeline: CommandPipeline) {
-        guard !pipeline.title.isEmpty, !pipeline.steps.isEmpty else { return }
-        if let index = all.firstIndex(where: { $0.id == pipeline.id }) {
-            all[index] = CommandPipeline(
-                id: pipeline.id, title: pipeline.title, steps: pipeline.steps,
-                commandID: all[index].commandID
-            )
-        } else {
-            all.insert(pipeline, at: 0)
+    @discardableResult
+    func save(
+        _ pipeline: CommandPipeline,
+        descriptor: (String) -> ExecutableCommandDescriptor?,
+        dynamicParameters: [UUID: [PluginCommandParameter]] = [:]
+    ) -> Bool {
+        guard !pipeline.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              pipeline.authoringError(descriptor: descriptor, dynamicParameters: dynamicParameters) == nil else {
+            return false
         }
-        didChange?(.saved(pipeline))
+        let index = all.firstIndex { $0.id == pipeline.id }
+        let saved = CommandPipeline(
+            id: pipeline.id, title: pipeline.title, steps: pipeline.steps,
+            commandID: index.map { all[$0].commandID } ?? pipeline.commandID
+        )
+        if let index {
+            all[index] = saved
+        } else {
+            all.insert(saved, at: 0)
+        }
+        didChange?(.saved(saved))
+        return true
     }
 
     func delete(id: UUID) {

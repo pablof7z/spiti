@@ -252,7 +252,7 @@ extension WorkspaceRootView {
             #if !targetEnvironment(macCatalyst)
             return .unavailable(reason: "Opening an empty pane is available on Mac.")
             #else
-            let title = explicitTarget.map { "Waiting for \($0)…" } ?? "Waiting for command…"
+            let title = PaneCommandTarget(explicitTarget)?.name.map { "Waiting for \($0)…" } ?? "Waiting for command…"
             resolvedSelection = .pendingURI(title: title)
             resolvedURIValue = .null
             #endif
@@ -294,7 +294,7 @@ extension WorkspaceRootView {
                     layoutController.closePendingPane(id: paneID)
                 }
             }
-        ) else { return .staleTarget(label: explicitTarget ?? "Pane") }
+        ) else { return .staleTarget(label: PaneCommandTarget(explicitTarget)?.name ?? "Pane") }
         resolvedPaneTarget = .string(target)
         #else
         guard openURISelection(resolvedSelection, pluginTarget: resolvedPluginTarget, disposition: disposition) else {

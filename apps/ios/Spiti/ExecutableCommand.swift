@@ -18,24 +18,31 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
     let scope: String
     let executionMode: String
     let source: String
-    var returnsUnstructuredValue = false
     var supportsPipelineExecution = true
+    var projectsScalarOutput = false
 
     static func unparameterized(
         id: String, title: String, subtitle: String?, scope: String, executionMode: String,
-        producesOutput: Bool = false, systemImage: String = "command",
-        supportsPipelineExecution: Bool = true
+        systemImage: String = "command",
+        supportsPipelineExecution: Bool = true,
+        scalarOutput: PluginCommandOutputField? = nil
     ) -> ExecutableCommandDescriptor {
         ExecutableCommandDescriptor(
             id: id, title: title, subtitle: subtitle, systemImage: systemImage,
-            parameterSummary: nil, parameters: [], outputFields: [], dispositionSupport: nil,
+            parameterSummary: nil, parameters: [], outputFields: scalarOutput.map { [$0] } ?? [], dispositionSupport: nil,
             scope: scope, executionMode: executionMode, source: "mac_app",
-            returnsUnstructuredValue: producesOutput, supportsPipelineExecution: supportsPipelineExecution
+            supportsPipelineExecution: supportsPipelineExecution,
+            projectsScalarOutput: scalarOutput != nil
         )
     }
 
     var producesOutput: Bool {
-        returnsUnstructuredValue || !outputFields.isEmpty
+        !outputFields.isEmpty
+    }
+
+    func outputValue(_ field: String, from result: CommandValue) -> CommandValue? {
+        if projectsScalarOutput, outputFields.first?.id == field { return result }
+        return result.field(field)
     }
 
     var inputSchema: [String: CommandValue] {
@@ -207,11 +214,12 @@ enum BuiltInExecutableCommands {
     }
 
     private static func displayOpenURIArgument(parameterID: String, value: CommandValue) -> String? {
-        guard parameterID == OpenURIArguments.Parameter.disposition.rawValue,
-              let raw = value.stringValue else {
-            return nil
+        guard let raw = value.stringValue else { return nil }
+        switch OpenURIArguments.Parameter(rawValue: parameterID) {
+        case .target: return PaneCommandTarget(raw)?.name ?? "Pane"
+        case .disposition: return OpenDisposition(wireValue: raw)?.presentation(surface: .launcher, support: .none).actionTitle ?? raw
+        case .uri, .width, nil: return nil
         }
-        return OpenDisposition(wireValue: raw)?.presentation(surface: .launcher, support: .none).actionTitle ?? raw
     }
 }
 

@@ -97,6 +97,9 @@ enum CommandPipelineRunner {
         steps: [CommandPipelineStep],
         snapshot: SnapshotContext,
         runtimeInputs: [String: CommandValue] = [:],
+        readOutput: (_ commandID: String, _ field: String, _ value: CommandValue) -> CommandValue? = { _, field, value in
+            value.field(field)
+        },
         executeStep: @MainActor (
             _ stepIndex: Int,
             _ commandID: String,
@@ -138,7 +141,8 @@ enum CommandPipelineRunner {
                     return .failed(reason: "Step \(stepIndex + 1) requires a value.")
                 case .output(let sourceIndex, let field):
                     guard sourceIndex >= 0, sourceIndex < outputs.count,
-                          let extracted = outputs[sourceIndex]?.field(field),
+                          let value = outputs[sourceIndex],
+                          let extracted = readOutput(boundSteps[sourceIndex].commandID, field, value),
                           extracted.isBoundValue else {
                         rollback()
                         return .failed(reason: "Step \(stepIndex + 1) could not read the selected output from Step \(sourceIndex + 1).")

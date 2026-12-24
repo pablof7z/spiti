@@ -11,7 +11,6 @@ enum SpitiAppCommandRegistration {
         router.registerAppCommand(AppCommandRegistration(
             id: CommandID.newWindow,
             executionMode: "ui",
-            producesOutput: false,
             isAvailable: { true },
             unavailableReason: { nil },
             perform: { _, _ in
@@ -23,7 +22,6 @@ enum SpitiAppCommandRegistration {
         router.registerAppCommand(AppCommandRegistration(
             id: CommandID.settings,
             executionMode: "ui",
-            producesOutput: false,
             isAvailable: canOpenSettings,
             unavailableReason: { "Settings unavailable" },
             perform: { _, _ in
@@ -34,7 +32,6 @@ enum SpitiAppCommandRegistration {
         router.registerAppCommand(AppCommandRegistration(
             id: CommandID.editorToggleToolbar,
             executionMode: "ui",
-            producesOutput: false,
             isAvailable: { true },
             unavailableReason: { nil },
             perform: { _, _ in
@@ -46,7 +43,6 @@ enum SpitiAppCommandRegistration {
             router.registerAppCommand(AppCommandRegistration(
                 id: CommandID.openFolder,
                 executionMode: "ui",
-                producesOutput: false,
                 supportsPipelineExecution: false,
                 isAvailable: { true },
                 unavailableReason: { nil },

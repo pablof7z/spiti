@@ -113,9 +113,31 @@ final class ParameterizedCommandCatalog {
     static func commandParameters(id: String, pluginHost: SpitiPluginHost?) -> [PluginCommandParameter] {
         let id = CommandID.normalize(id)
         if let pipeline = CompositeCommandRegistry.shared.pipeline(commandID: id) {
-            return pipeline.promptParameters { descriptor(id: $0, pluginHost: pluginHost) }
+            return pipeline.promptParameters(descriptor: { descriptor(id: $0, pluginHost: pluginHost) })
         }
         return descriptor(id: id, pluginHost: pluginHost)?.parameters ?? []
+    }
+
+    static func resolvedCommandParameters(
+        id: String, pluginHost: SpitiPluginHost, boundArguments: [String: CommandValue]
+    ) async -> [PluginCommandParameter] {
+        let id = CommandID.normalize(id)
+        func lookup(_ commandID: String) -> ExecutableCommandDescriptor? {
+            descriptor(id: commandID, pluginHost: pluginHost)
+        }
+        guard let pipeline = CompositeCommandRegistry.shared.pipeline(commandID: id) else {
+            let dynamic = await pluginHost.dynamicParameters(for: id, boundArguments: boundArguments)
+            return (lookup(id)?.parameters ?? []) + dynamic
+        }
+        var schemas: [UUID: [PluginCommandParameter]] = [:]
+        for step in CommandPipelineRunner.bindRuntimeInputs(boundArguments, to: pipeline.steps) {
+            guard let command = lookup(step.commandID), !step.hasUnresolvedBinding(for: command.parameters) else { continue }
+            schemas[step.id] = await pluginHost.dynamicParameters(
+                for: step.commandID, boundArguments: step.literalArguments(for: command.parameters)
+            )
+            guard !Task.isCancelled else { return [] }
+        }
+        return pipeline.promptParameters(descriptor: lookup, dynamicParameters: schemas)
     }
 
     func dispositionSupport(for target: CommandTarget, defaultOverride: OpenDisposition? = nil) -> DispositionSupport {

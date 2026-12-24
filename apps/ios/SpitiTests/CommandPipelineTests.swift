@@ -114,13 +114,13 @@ final class CommandPipelineTests: XCTestCase {
         let initial = CommandPipeline(title: "Open reference", steps: [
             CommandPipelineStep(commandID: CommandID.openURI)
         ])
-        preferences.compositeCommands.save(initial)
+        XCTAssertTrue(preferences.compositeCommands.save(initial, descriptor: BuiltInExecutableCommands.descriptor(for:)))
         let target = CommandTarget.pipeline(id: initial.id)
         let shortcut = HotkeyBinding(key: .character("8"), modifiers: [.command, .shift])
         keymap.setBinding(shortcut, for: target, title: initial.title)
 
         let renamed = CommandPipeline(id: initial.id, title: "Open guide", steps: initial.steps)
-        preferences.compositeCommands.save(renamed)
+        XCTAssertTrue(preferences.compositeCommands.save(renamed, descriptor: BuiltInExecutableCommands.descriptor(for:)))
         let reloaded = KeymapStore(defaults: defaults)
         XCTAssertEqual(reloaded.compositeCommands.pipeline(id: initial.id)?.commandID, initial.commandID)
         XCTAssertEqual(reloaded.overrides[target]?.lastKnownTitle, renamed.title)
@@ -511,7 +511,28 @@ final class CommandPipelineTests: XCTestCase {
             }
         )
         guard case .failed(let reason) = result else { return XCTFail("Expected failure") }
-        XCTAssertTrue(reason.contains("1.message"))
+        XCTAssertEqual(reason, "Step 2 requires a value.")
+    }
+
+    func testPipelineBindsAnAdvertisedScalarResultWithoutWrappingIt() async {
+        let source = ExecutableCommandDescriptor.unparameterized(
+            id: "fixture.link", title: "Get Link", subtitle: nil, scope: "app", executionMode: "headless",
+            scalarOutput: PluginCommandOutputField(id: "uri", label: "Link", semanticType: .uri)
+        )
+        let steps = [
+            CommandPipelineStep(commandID: source.id),
+            CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .output(stepIndex: 0, field: "uri")]),
+        ]
+        let uri = CommandValue.string("https://example.com/")
+        let result = await CommandPipelineRunner.run(
+            steps: steps, snapshot: .init(),
+            readOutput: { _, field, value in source.outputValue(field, from: value) },
+            executeStep: { index, _, arguments, _ in
+                if index == 1 { XCTAssertEqual(arguments["uri"], uri) }
+                return .executed(uri)
+            }
+        )
+        XCTAssertEqual(result, .executed(uri))
     }
 
     func testSavedPromptSelectionAdvancesAcrossSteps() {

@@ -32,6 +32,20 @@ struct CommandPipelineStep: Codable, Hashable, Identifiable, Sendable {
         Self.literalArguments(in: arguments)
     }
 
+    func literalArguments(for parameters: [PluginCommandParameter]) -> [String: CommandValue] {
+        let keys = Set(parameters.map(\.id))
+        return literalArguments.filter { keys.contains($0.key) }
+    }
+
+    func hasUnresolvedBinding(for parameters: [PluginCommandParameter]) -> Bool {
+        parameters.contains { parameter in
+            switch arguments[parameter.id] {
+            case .ask, .output: return true
+            case .literal, nil: return false
+            }
+        }
+    }
+
     static func literalArguments(in arguments: [String: CommandStepArgument]) -> [String: CommandValue] {
         arguments.compactMapValues { argument in
             guard case .literal(let value) = argument, value.isBoundValue else { return nil }
@@ -105,6 +119,15 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         return "Step \(index + 1) uses a command that is unavailable for composition."
     }
 
+    func authoringError(
+        descriptor: (String) -> ExecutableCommandDescriptor?,
+        dynamicParameters: [UUID: [PluginCommandParameter]]
+    ) -> String? {
+        guard !steps.isEmpty else { return "Add at least one command step." }
+        return Self.unavailableStepReason(in: steps, descriptor: descriptor)
+            ?? Self.validateBindings(in: steps, descriptor: descriptor, dynamicParameters: dynamicParameters)
+    }
+
     static func validateBindings(
         in steps: [CommandPipelineStep],
         descriptor: (String) -> ExecutableCommandDescriptor? = { _ in nil },
@@ -139,11 +162,13 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
     }
 
     func promptParameters(
-        descriptor: (String) -> ExecutableCommandDescriptor?
+        descriptor: (String) -> ExecutableCommandDescriptor?,
+        dynamicParameters: [UUID: [PluginCommandParameter]] = [:]
     ) -> [PluginCommandParameter] {
         Self.askSlots(in: steps).map { slot in
-            let command = descriptor(steps[slot.stepIndex].commandID)
-            let parameter = command?.parameters.first { $0.id == slot.parameterID }
+            let step = steps[slot.stepIndex]
+            let parameters = (descriptor(step.commandID)?.parameters ?? []) + (dynamicParameters[step.id] ?? [])
+            let parameter = parameters.first { $0.id == slot.parameterID }
             return PluginCommandParameter(
                 id: CommandPipelineRunner.runtimeInputKey(stepIndex: slot.stepIndex, parameterID: slot.parameterID),
                 placeholder: "Step \(slot.stepIndex + 1): \(parameter?.placeholder ?? "Input")",
