@@ -526,6 +526,7 @@ cmd_drive() {
           "-only-testing:SpitiTests/MacHooksSettingsTests"
           "-only-testing:SpitiTests/MacHookFailureBannerTests"
           "-only-testing:SpitiTests/KeymapStoreTests/testKeymapRekeyPathOverridesUpdatesTargetsNestedSubfoldersAndHandlesCollisionsDeterministically"
+          "-only-testing:SpitiTests/LocalDirectoryWorkspaceTests/testWorkspacePoolHandleOpenURICommandRouting"
         )
       fi
       ;;
