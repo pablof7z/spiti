@@ -441,7 +441,7 @@ final class CommandPipelineTests: XCTestCase {
                 canonicalCommandID: command.id,
                 title: command.title,
                 baseParameters: command.parameters,
-                boundArguments: ["uri": .string("https://example.com")],
+                boundArguments: ["uri": .literal(.string("https://example.com"))],
                 activeParameterIndex: command.parameters.count
             )
         }
