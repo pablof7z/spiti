@@ -43,10 +43,20 @@ enum MosaicoResourceAction {
     func invokeMounted<Payload: Decodable>(
         context: any PluginHostContext, path: String, returning _: Payload.Type
     ) async -> (updated: Payload?, cursor: String?, error: String?) {
-        do {
-            let result = try await context.invokeVirtualAction(
+        await invoke(returning: Payload.self) {
+            try await context.invokeVirtualAction(
                 at: path, actionID: id, payloadJSON: String(decoding: encodedBody(), as: UTF8.self)
             )
+        }
+    }
+
+    @MainActor
+    func invoke<Payload: Decodable>(
+        returning _: Payload.Type,
+        perform: () async throws -> PluginActionResult
+    ) async -> (updated: Payload?, cursor: String?, error: String?) {
+        do {
+            let result = try await perform()
             let updated = result.updatedPayload.flatMap {
                 try? JSONDecoder().decode(Payload.self, from: $0.bytes)
             }

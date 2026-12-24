@@ -33,11 +33,6 @@ public enum MosaicoChannelSource: Equatable, Hashable, Sendable {
         let payload: MosaicoChannelPayload?
     }
 
-    private struct DirectActionPayloadEnvelope: Decodable {
-        let cursor: String?
-        let payload: MosaicoChannelPayload?
-    }
-
     @MainActor
     public func read(
         context: any PluginHostContext
@@ -115,18 +110,12 @@ public enum MosaicoChannelSource: Equatable, Hashable, Sendable {
         case .mounted(let logicalPath):
             return await action.invokeMounted(context: context, path: logicalPath, returning: MosaicoChannelPayload.self)
         case .direct(let channel, let relay):
-            do {
+            return await action.invoke(returning: MosaicoChannelPayload.self) {
                 var params = directParameters(channel: channel, relay: relay)
                 let arguments = try JSONSerialization.jsonObject(with: action.encodedBody()) as? [String: Any] ?? [:]
                 params.merge(arguments) { routeValue, _ in routeValue }
                 let json = String(decoding: try JSONSerialization.data(withJSONObject: params), as: UTF8.self)
-                let result = try await context.invokePluginAction(
-                    pluginID: "mosaico", actionID: action.id, paramsJSON: json
-                )
-                let envelope = try? JSONDecoder().decode(DirectActionPayloadEnvelope.self, from: Data(result.payloadJSON.utf8))
-                return (envelope?.payload, envelope?.cursor, result.ok ? nil : (result.message ?? action.failure))
-            } catch {
-                return (nil, nil, error.localizedDescription)
+                return try await context.invokePluginAction(pluginID: "mosaico", actionID: action.id, paramsJSON: json)
             }
         }
     }

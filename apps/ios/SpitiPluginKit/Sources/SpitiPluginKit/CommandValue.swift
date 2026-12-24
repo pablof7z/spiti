@@ -197,16 +197,3 @@ public struct CommandSemanticType: RawRepresentable, Codable, Hashable, Sendable
         self != .string
     }
 }
-
-/// Result returned by mount-independent `PluginHostContext.invokePluginAction`.
-public struct PluginGlobalActionResult: Equatable, Hashable, Sendable {
-    public let ok: Bool
-    public let message: String?
-    public let payloadJSON: String
-
-    public init(ok: Bool, message: String? = nil, payloadJSON: String = "{}") {
-        self.ok = ok
-        self.message = message
-        self.payloadJSON = payloadJSON
-    }
-}

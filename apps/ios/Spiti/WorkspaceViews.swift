@@ -612,16 +612,7 @@ struct WorkspaceRootView: View {
 
     func commandCreationDirectory(for logicalPath: String?) -> String? {
         guard let logicalPath else { return activeNewNoteDirectory }
-        switch store.resolveTarget(forLogicalPath: logicalPath) {
-        case .root:
-            return ""
-        case .note(let storagePath, let isArchived) where !isArchived:
-            return store.pathCatalog.companionDirectory(forStorage: storagePath)
-        case .folder:
-            return store.pathCatalog.storageDirectory(for: CanonicalLogicalPath(logicalPath))
-        default:
-            return nil
-        }
+        return store.commandCreationDirectory(at: logicalPath)
     }
 
     func dismissLauncherBeforeCommand() async {

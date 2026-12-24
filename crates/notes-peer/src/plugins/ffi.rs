@@ -189,23 +189,6 @@ impl From<PluginNoteActionResult> for FfiPluginNoteActionResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct FfiPluginGlobalActionResult {
-    pub ok: bool,
-    pub message: Option<String>,
-    pub payload_json: String,
-}
-
-impl From<spiti_plugin_api::PluginGlobalActionResult> for FfiPluginGlobalActionResult {
-    fn from(r: spiti_plugin_api::PluginGlobalActionResult) -> Self {
-        Self {
-            ok: r.ok,
-            message: r.message,
-            payload_json: r.payload_json,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiPluginDescriptor {
     pub id: String,
     pub display_name: String,
@@ -1054,7 +1037,7 @@ impl LocalNotes {
         plugin_id: String,
         action_id: String,
         params_json: String,
-    ) -> Result<FfiPluginGlobalActionResult, FfiPluginError> {
+    ) -> Result<FfiProviderActionResult, FfiPluginError> {
         let result =
             self.plugin_registry()
                 .invoke_plugin_action(&plugin_id, &action_id, &params_json)?;

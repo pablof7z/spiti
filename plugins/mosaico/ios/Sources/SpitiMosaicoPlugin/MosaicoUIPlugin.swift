@@ -534,9 +534,12 @@ public final class MosaicoUIPlugin:
                 payload["selection"] = sel.selectedText
             }
         }
-        for (k, v) in invocation.arguments where k.hasPrefix("ask_") {
-            if let s = v.stringValue {
-                payload[k] = s
+        let prompts = await dynamicParameters(
+            for: "send-action", boundArguments: invocation.arguments, context: context
+        )
+        for prompt in prompts {
+            if let answer = invocation.arguments[prompt.id]?.stringValue {
+                payload[prompt.id] = answer
             }
         }
         if let ws = invocation.stringArgument("workspace") {
@@ -563,30 +566,6 @@ public final class MosaicoUIPlugin:
             throw MosaicoCommandError(errorDescription: msg)
         }
         return try CommandValue.decodeJSONString(result.payloadJSON)
-    }
-
-    private func presentActionError(
-        title: String,
-        message: String,
-        context: any PluginHostContext
-    ) {
-        context.presentSheet(
-            AnyView(
-                NavigationStack {
-                    ContentUnavailableView(
-                        title,
-                        systemImage: "exclamationmark.triangle",
-                        description: Text(message)
-                    )
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { context.dismissSheet() }
-                        }
-                    }
-                }
-                .presentationDetents([.medium])
-            )
-        )
     }
 
     @MainActor

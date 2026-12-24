@@ -729,11 +729,15 @@ struct ResolvedWorkspaceURL: Equatable, Sendable {
     let url: URL
     let destination: Destination
     let isInferred: Bool
+    let hasExplicitSystemHandler: Bool
 
-    fileprivate init(url: URL, destination: Destination, isInferred: Bool = false) {
+    fileprivate init(
+        url: URL, destination: Destination, isInferred: Bool = false, hasExplicitSystemHandler: Bool = false
+    ) {
         self.url = url
         self.destination = destination
         self.isInferred = isInferred
+        self.hasExplicitSystemHandler = hasExplicitSystemHandler
     }
 }
 
@@ -774,10 +778,11 @@ enum WorkspaceNavigator {
         case .external(let url):
             switch pluginResolution(url) {
             case .pane(let pane): return ResolvedWorkspaceURL(url: url, destination: .plugin(pane))
-            case .system: return ResolvedWorkspaceURL(url: url, destination: .system)
+            case .system: return ResolvedWorkspaceURL(url: url, destination: .system, hasExplicitSystemHandler: true)
             case .invalid: return nil
             case .unhandled:
-                if let browserAddress {
+                if let browserAddress,
+                   url.scheme.map({ !OpenableWorkspaceAddress.isRegisteredAppScheme($0) }) ?? true {
                     return ResolvedWorkspaceURL(url: browserAddress.url, destination: .browser, isInferred: true)
                 }
                 return ResolvedWorkspaceURL(url: url, destination: .system)
@@ -793,25 +798,15 @@ enum WorkspaceNavigator {
         pluginHost: SpitiPluginHost
     ) -> ResolvedWorkspaceURL? {
         resolveAddress(OpenableWorkspaceAddress.parse(address), inferring: browserAddress) {
-            resolvePluginURL($0, host: pluginHost)
+            pluginHost.resolvePluginURL($0)
         }
     }
 
     static func resolveURIURL(_ address: WorkspaceURIAddress, pluginHost: SpitiPluginHost?) -> ResolvedWorkspaceURL? {
         guard case .url(let url) = address.destination else { return nil }
         return resolveAddress(url) { url in
-            guard let pluginHost else { return .unhandled }
-            return resolvePluginURL(url, host: pluginHost)
+            pluginHost?.resolvePluginURL(url) ?? .unhandled
         }
-    }
-
-    private static func resolvePluginURL(_ url: URL, host: SpitiPluginHost) -> PluginURLResolution {
-        let resolution = host.resolvePluginURL(url)
-        if case .unhandled = resolution,
-           let scheme = url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
-            return .system
-        }
-        return resolution
     }
 
     static func openResolvedURL(

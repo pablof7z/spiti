@@ -534,11 +534,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         pluginID: String,
         actionID: String,
         paramsJSON: String
-    ) async throws -> PluginGlobalActionResult {
+    ) async throws -> PluginActionResult {
         guard let peer = store?.notes else {
             throw FfiPluginError.NotFound(detail: pluginID)
         }
-        return try await withCheckedThrowingContinuation { continuation in
+        let result: FfiProviderActionResult = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
                     let res = try peer.invokePluginAction(
@@ -546,16 +546,13 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                         actionId: actionID,
                         paramsJson: paramsJSON
                     )
-                    continuation.resume(returning: PluginGlobalActionResult(
-                        ok: res.ok,
-                        message: res.message,
-                        payloadJSON: res.payloadJson
-                    ))
+                    continuation.resume(returning: res)
                 } catch {
                     continuation.resume(throwing: error)
                 }
             }
         }
+        return Self.mapActionResult(result)
     }
 
     func appSettingsEntries() -> [PluginAppSettingsEntry] {
@@ -1093,6 +1090,10 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 payloadJson: payloadJSON
             )
         }.value
+        return Self.mapActionResult(result)
+    }
+
+    private static func mapActionResult(_ result: FfiProviderActionResult) -> PluginActionResult {
         return PluginActionResult(
             ok: result.ok,
             message: result.message,

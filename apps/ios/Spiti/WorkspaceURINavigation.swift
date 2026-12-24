@@ -78,51 +78,59 @@ extension WorkspaceNavigator {
         return .workspace(route)
     }
 
+    enum SystemURIOpenOutcome {
+        case opened(URL)
+        case unavailable(String)
+        case failed(String)
+    }
+
     static func openSystemTarget(
         _ target: ResolvedWorkspaceURL,
         disposition: OpenDisposition? = nil,
         hasPaneOptions: Bool = false,
         using open: (URL) async -> Bool
-    ) async -> CommandDispatchResult {
+    ) async -> SystemURIOpenOutcome {
         guard !hasPaneOptions, disposition == nil || disposition == .externalApp else {
-            return .unavailable(reason: "This link opens in an external app and cannot be placed in a pane.")
+            return .unavailable("This link opens in an external app and cannot be placed in a pane.")
         }
-        if let scheme = target.url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
-            return .failed(reason: "Unsupported \(scheme):// URI: \(target.url.absoluteString)")
+        if !target.hasExplicitSystemHandler,
+           let scheme = target.url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
+            return .failed("Unsupported \(scheme):// URI: \(target.url.absoluteString)")
         }
         guard await open(target.url) else {
-            return .failed(reason: "No handler available for URI: \(target.url.absoluteString)")
+            return .failed("No handler available for URI: \(target.url.absoluteString)")
         }
-        return OpenURIArguments.opened(uri: .string(target.url.absoluteString))
+        return .opened(target.url)
     }
 
     #if targetEnvironment(macCatalyst)
-    static func openURIFromMacApp(
+    enum MacAppURIDestination {
+        case owned(WorkspaceOwnedURI)
+        case system(ResolvedWorkspaceURL)
+        case workspace
+        case invalid
+    }
+
+    static func macAppURIDestination(
         _ address: WorkspaceURIAddress,
-        disposition: OpenDisposition?,
         hasWindow: Bool,
-        windowlessPluginHost: () async -> SpitiPluginHost?,
-        openOwnedURI: (WorkspaceOwnedURI) async -> CommandDispatchResult,
-        openSystemURL: (URL) async -> Bool,
-        openInWorkspace: (WorkspaceURIAddress) async -> CommandDispatchResult
-    ) async -> CommandDispatchResult {
+        windowlessPluginHost: () async -> SpitiPluginHost?
+    ) async -> MacAppURIDestination {
         switch address.destination {
         case .workspace(let route):
-            return OpenURIArguments.workspaceResult(uri: address.rawValue, outcome: await openOwnedURI(route))
+            return .owned(route)
         case .url(let addressType):
-            // A windowless external link can use the system without creating a workspace window.
+            // Without a window, an external link may open directly in the system.
             // A plugin pane is always resolved in the host of the receiving window.
             if !hasWindow, case .external = addressType {
                 guard let resolved = resolveURIURL(address, pluginHost: await windowlessPluginHost()) else {
-                    return .failed(reason: "Invalid URI: \(address.rawValue)")
+                    return .invalid
                 }
-                if resolved.destination == .system {
-                    return await WorkspaceNavigator.openSystemTarget(resolved, disposition: disposition, using: openSystemURL)
-                }
+                if resolved.destination == .system { return .system(resolved) }
             }
-            return await openInWorkspace(address)
+            return .workspace
         case .logicalPath:
-            return .failed(reason: "Invalid URI: \(address.rawValue)")
+            return .invalid
         }
     }
     #endif

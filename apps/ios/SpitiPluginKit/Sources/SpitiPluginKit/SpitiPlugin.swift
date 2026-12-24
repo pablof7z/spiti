@@ -938,7 +938,7 @@ public protocol PluginHostContext: AnyObject {
     func setPluginGroupSettingsJSON(_ settingsJSON: String, for pluginID: String) throws
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data
-    func invokePluginAction(pluginID: String, actionID: String, paramsJSON: String) async throws -> PluginGlobalActionResult
+    func invokePluginAction(pluginID: String, actionID: String, paramsJSON: String) async throws -> PluginActionResult
     func mountPoints(for pluginID: String) -> [PluginMountPoint]
     func mountBindings(for pluginID: String) -> [PluginMountBinding]
     func upsertMount(_ binding: PluginMountBinding) throws
@@ -977,8 +977,8 @@ public extension PluginHostContext {
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
         Data()
     }
-    func invokePluginAction(pluginID: String, actionID: String, paramsJSON: String) async throws -> PluginGlobalActionResult {
-        PluginGlobalActionResult(ok: false, message: "Plugin actions unavailable", payloadJSON: "{}")
+    func invokePluginAction(pluginID: String, actionID: String, paramsJSON: String) async throws -> PluginActionResult {
+        PluginActionResult(ok: false, message: "Plugin actions unavailable")
     }
     func mountBindings(for pluginID: String) -> [PluginMountBinding] { [] }
     func upsertMount(_ binding: PluginMountBinding) throws {}

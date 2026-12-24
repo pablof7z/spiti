@@ -364,6 +364,24 @@ enum WorkspacePath {
     static let blankBrowserURLString = "about:blank"
     static let blankBrowserURL = URL(string: blankBrowserURLString)!
 
+    struct DeepLinkReference {
+        let path: String
+        let isRoot: Bool
+        let isStorageRelative: Bool
+
+        init?(_ rawPath: String) {
+            let path = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !path.isEmpty else { return nil }
+            self.path = path
+            isRoot = path.allSatisfy { $0 == "/" }
+            isStorageRelative = !path.hasPrefix("/")
+        }
+
+        var draftStoragePath: String? {
+            isStorageRelative ? WorkspacePath.normalize(path) : nil
+        }
+    }
+
     static func normalize(_ input: String) -> String? {
         normalizeNotePath(path: input)
     }

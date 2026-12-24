@@ -266,7 +266,7 @@ impl PluginRegistry {
         plugin_id: &str,
         action_id: &str,
         params_json: &str,
-    ) -> Result<spiti_plugin_api::PluginGlobalActionResult, PluginError> {
+    ) -> Result<spiti_plugin_api::ProviderActionResult, PluginError> {
         let plugin = self
             .get(plugin_id)
             .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;

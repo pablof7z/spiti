@@ -66,6 +66,14 @@ struct OpenURIArguments {
         outcome.isExecuted ? opened(uri: .string(uri)) : outcome
     }
 
+    static func systemResult(_ outcome: WorkspaceNavigator.SystemURIOpenOutcome) -> CommandDispatchResult {
+        switch outcome {
+        case .opened(let url): return opened(uri: .string(url.absoluteString))
+        case .unavailable(let reason): return .unavailable(reason: reason)
+        case .failed(let reason): return .failed(reason: reason)
+        }
+    }
+
     let uri: String?
     let target: String?
     let disposition: OpenDisposition?
@@ -226,13 +234,14 @@ extension WorkspaceRootView {
             }
             if let resolved = WorkspaceNavigator.resolveURIURL(address, pluginHost: store.pluginHost) {
                 if resolved.destination == .system || disposition == .externalApp {
-                    return await WorkspaceNavigator.openSystemTarget(
+                    let outcome = await WorkspaceNavigator.openSystemTarget(
                         resolved, disposition: requestedDisposition, hasPaneOptions: arguments.hasPaneOptions
                     ) { url in
                         await withCheckedContinuation { continuation in
                             openURL(url) { continuation.resume(returning: $0) }
                         }
                     }
+                    return OpenURIArguments.systemResult(outcome)
                 }
                 switch resolved.destination {
                 case .browser:

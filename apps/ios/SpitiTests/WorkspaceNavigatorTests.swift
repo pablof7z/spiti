@@ -66,6 +66,24 @@ final class WorkspaceNavigatorTests: XCTestCase {
         XCTAssertFalse(accepted)
     }
 
+    func testOpenURIRoutesRegisteredSchemesOnlyWithExplicitHandler() async throws {
+        let uri = "spiti://synthetic-workspace"
+        let unhandled = try XCTUnwrap(WorkspaceNavigator.resolveURL(uri))
+        let explicit = try XCTUnwrap(WorkspaceNavigator.resolveURL(uri) { _ in .system })
+        let declined = await WorkspaceNavigator.openSystemTarget(unhandled) { _ in
+            XCTFail("Unclaimed Spiti URLs must not re-enter the application.")
+            return true
+        }
+        guard case .failed = declined else { return XCTFail("Expected an unsupported URI error.") }
+
+        let accepted = await WorkspaceNavigator.openSystemTarget(explicit) { url in
+            XCTAssertEqual(url.absoluteString, uri)
+            return true
+        }
+        guard case .opened(let url) = accepted else { return XCTFail("Expected an explicit system handoff.") }
+        XCTAssertEqual(url.absoluteString, uri)
+    }
+
     // MARK: - Split Placement (Cross-Platform)
 
     func testSplitNodeSupportsFourWayPlacement() {

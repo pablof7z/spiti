@@ -434,15 +434,6 @@ pub struct PluginNoteActionResult {
     pub payload_json: String,
 }
 
-/// Structured JSON result returned by mount-independent `SpitiRustPlugin::invoke_plugin_action`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginGlobalActionResult {
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    pub payload_json: String,
-}
-
 /// Root trait implemented by every compiled Rust plugin crate.
 pub trait SpitiRustPlugin: Send + Sync {
     fn descriptor(&self) -> PluginDescriptor;
@@ -475,7 +466,7 @@ pub trait SpitiRustPlugin: Send + Sync {
         &self,
         action_id: &str,
         _params_json: &str,
-    ) -> Result<PluginGlobalActionResult, PluginError> {
+    ) -> Result<ProviderActionResult, PluginError> {
         Err(PluginError::NotFound(format!(
             "unsupported plugin action: {action_id}"
         )))

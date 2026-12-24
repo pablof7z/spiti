@@ -321,7 +321,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
         &self,
         action_id: &str,
         params_json: &str,
-    ) -> Result<spiti_plugin_api::PluginGlobalActionResult, PluginError> {
+    ) -> Result<spiti_plugin_api::ProviderActionResult, PluginError> {
         let parsed: serde_json::Value = serde_json::from_str(params_json).map_err(|e| {
             PluginError::InvalidAction(format!("invalid {action_id} params JSON: {e}"))
         })?;
@@ -334,28 +334,14 @@ impl SpitiRustPlugin for MosaicoPlugin {
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let res = self.provider.invoke_direct_channel(
+        self.provider.invoke_direct_channel(
             channel,
             relay,
             spiti_plugin_api::ProviderAction {
                 action_id: action_id.to_string(),
                 payload_json: params_json.to_string(),
             },
-        )?;
-        let updated_payload = res.updated_payload.as_ref().and_then(|p| {
-            let val = serde_json::from_slice::<serde_json::Value>(&p.bytes).ok()?;
-            Some(serde_json::json!({
-                "cursor": p.cursor,
-                "payload": val,
-            }))
-        });
-        Ok(spiti_plugin_api::PluginGlobalActionResult {
-            ok: res.ok,
-            message: res.message,
-            payload_json: updated_payload
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "{}".to_string()),
-        })
+        )
     }
 
     fn owned_property_descriptors(&self) -> Vec<PluginPropertyDescriptor> {
