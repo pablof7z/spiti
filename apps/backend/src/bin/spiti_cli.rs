@@ -265,6 +265,16 @@ pub(crate) enum Command {
     )]
     Attach(AttachArgs),
 
+    /// Inspect or materialize attachments referenced by a note
+    #[command(
+        display_order = 105,
+        after_long_help = styled_examples(&[
+            "spiti attachments /inbox/voice-note -g personal",
+            "spiti attachments /inbox/voice-note --kind audio --materialize --json -g personal",
+        ])
+    )]
+    Attachments(AttachmentsArgs),
+
     /// Move or rename a note and rewrite backlinks
     #[command(
         display_order = 105,
@@ -870,6 +880,49 @@ pub(crate) struct AttachArgs {
     pub(crate) alt: String,
     #[command(flatten)]
     pub(crate) group: GroupArgs,
+    #[command(flatten)]
+    pub(crate) socket: SocketArgs,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub(crate) enum AttachmentKindArg {
+    Image,
+    Audio,
+    File,
+}
+
+impl From<AttachmentKindArg> for notes_peer::workspace_path::AttachmentKind {
+    fn from(value: AttachmentKindArg) -> Self {
+        match value {
+            AttachmentKindArg::Image => Self::Image,
+            AttachmentKindArg::Audio => Self::Audio,
+            AttachmentKindArg::File => Self::File,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct AttachmentsArgs {
+    /// Logical path to an existing note
+    #[arg(value_name = "PATH")]
+    pub(crate) path: String,
+
+    /// Filter attachments by kind
+    #[arg(long, value_enum, value_name = "KIND")]
+    pub(crate) kind: Option<AttachmentKindArg>,
+
+    /// Materialize locally available blobs under the attachments directory
+    #[arg(long)]
+    pub(crate) materialize: bool,
+
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub(crate) json: bool,
+
+    #[command(flatten)]
+    pub(crate) group: GroupArgs,
+
     #[command(flatten)]
     pub(crate) socket: SocketArgs,
 }
@@ -1773,5 +1826,31 @@ mod tests {
             },
             _ => panic!("expected Run"),
         }
+    }
+
+    #[test]
+    fn attachments_parses_kind_materialize_json_and_group() {
+        let parsed = parse_cli_from([
+            "spiti",
+            "attachments",
+            "/inbox/voice",
+            "--kind",
+            "audio",
+            "--materialize",
+            "--json",
+            "-g",
+            "personal",
+        ]);
+        let ParseOutcome::Run(cli) = parsed else {
+            panic!("attachments command should parse");
+        };
+        let Some(Command::Attachments(args)) = cli.command else {
+            panic!("expected attachments command");
+        };
+        assert_eq!(args.path, "/inbox/voice");
+        assert_eq!(args.kind, Some(AttachmentKindArg::Audio));
+        assert!(args.materialize);
+        assert!(args.json);
+        assert_eq!(args.group.resolved().as_deref(), Some("personal"));
     }
 }

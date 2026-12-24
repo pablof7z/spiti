@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::{
     logical_path::{PathResolver, WorkspaceLinkTarget},
     markdown::split_verbatim_frontmatter,
-    workspace_path::{AssetPath, WorkspacePath},
+    workspace_path::{AssetPath, AttachmentKind, WorkspacePath},
 };
 
 pub fn relative_posix_path(from_file: &str, to_file: &str) -> String {
@@ -29,7 +29,11 @@ pub fn relative_posix_path(from_file: &str, to_file: &str) -> String {
 
 fn is_external_or_special_target(target: &str) -> bool {
     let trimmed = target.trim();
-    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('?') {
+    if trimmed.is_empty()
+        || trimmed.starts_with('#')
+        || trimmed.starts_with('?')
+        || trimmed.starts_with("//")
+    {
         return true;
     }
     if let Some(colon) = trimmed.find(':') {
@@ -1057,17 +1061,27 @@ fn reference_link_targets(paragraph: &str) -> Vec<String> {
     targets
 }
 
-/// Returns the comparison keys of all live workspace assets referenced in the Markdown
-/// body of `markdown` (via either `![label](target)` or `[label](target)`), skipping
-/// YAML frontmatter, fenced code blocks, and inline code spans.
-pub fn referenced_asset_keys_in_body(
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReferencedAsset {
+    pub label: String,
+    pub target: String,
+    pub markdown: String,
+    pub asset_path: AssetPath,
+    pub kind: AttachmentKind,
+    pub is_embed: bool,
+}
+
+/// Returns all workspace assets referenced in the Markdown body of `markdown`
+/// (via either `![label](target)` or `[label](target)`), skipping YAML
+/// frontmatter, fenced code blocks, inline code spans, and external URLs.
+pub fn referenced_assets_in_body(
     markdown: &str,
     from_source: &WorkspacePath,
     resolver: &PathResolver,
     live_assets: &HashMap<String, AssetPath>,
-) -> HashSet<String> {
+) -> Vec<ReferencedAsset> {
     let (_, body) = split_verbatim_frontmatter(markdown);
-    let mut refs = HashSet::new();
+    let mut refs = Vec::new();
     let mut open_fence: Option<(u8, usize)> = None;
     for raw_line in body.lines() {
         let line = raw_line.trim_end_matches('\r');
@@ -1079,16 +1093,40 @@ pub fn referenced_asset_keys_in_body(
     refs
 }
 
+/// Returns the comparison keys of all live workspace assets referenced in the Markdown
+/// body of `markdown` (via either `![label](target)` or `[label](target)`), skipping
+/// YAML frontmatter, fenced code blocks, and inline code spans.
+pub fn referenced_asset_keys_in_body(
+    markdown: &str,
+    from_source: &WorkspacePath,
+    resolver: &PathResolver,
+    live_assets: &HashMap<String, AssetPath>,
+) -> HashSet<String> {
+    referenced_assets_in_body(markdown, from_source, resolver, live_assets)
+        .into_iter()
+        .map(|asset| asset.asset_path.comparison_key())
+        .collect()
+}
+
 fn collect_asset_refs_in_line(
     line: &str,
     from_source: &WorkspacePath,
     resolver: &PathResolver,
     live_assets: &HashMap<String, AssetPath>,
-    out: &mut HashSet<String>,
+    out: &mut Vec<ReferencedAsset>,
 ) {
     let bytes = line.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
+        // Respect backslash escapes so `\![Not](a.m4a)`, `\``, or `\—` advances on a UTF-8 char boundary.
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            if let Some(ch) = line[i + 1..].chars().next() {
+                i += 1 + ch.len_utf8();
+            } else {
+                i += 1;
+            }
+            continue;
+        }
         if bytes[i] == b'`' {
             let mut ticks = 0;
             while i < bytes.len() && bytes[i] == b'`' {
@@ -1125,6 +1163,10 @@ fn collect_asset_refs_in_line(
                 && bytes[close_bracket + 1] == b'('
                 && let Some(close_paren) = find_matching_paren(line, close_bracket + 1)
             {
+                let label = &line[bracket_start + 1..close_bracket];
+                if label.contains('[') {
+                    collect_asset_refs_in_line(label, from_source, resolver, live_assets, out);
+                }
                 let raw_target = &line[close_bracket + 2..close_paren];
                 let (dest_part, _) = split_destination_and_title(raw_target);
                 let trimmed = dest_part.trim();
@@ -1134,16 +1176,51 @@ fn collect_asset_refs_in_line(
                     .unwrap_or(trimmed);
                 let (path_part, _) = split_target_suffix(inner);
                 if !path_part.is_empty() && !is_external_or_special_target(path_part) {
-                    if is_image {
-                        if let Some(asset) =
-                            resolver.resolve_embed_asset(path_part, from_source, live_assets)
-                        {
-                            out.insert(asset.comparison_key());
+                    let resolved = if is_image {
+                        if path_part.ends_with('/') {
+                            None
+                        } else {
+                            resolver
+                                .resolve_embed_asset(path_part, from_source, live_assets)
+                                .filter(|path| {
+                                    live_assets.contains_key(&path.comparison_key())
+                                        || !matches!(
+                                            resolver.resolve_workspace_link(
+                                                path_part,
+                                                Some(from_source),
+                                                live_assets,
+                                            ),
+                                            Some(WorkspaceLinkTarget::Note(resolved_note))
+                                                if resolver
+                                                    .resolve_existing(
+                                                        &resolver.logical_for_storage(&resolved_note),
+                                                    )
+                                                    .as_ref()
+                                                    .is_some_and(|existing| {
+                                                        existing.comparison_key()
+                                                            == resolved_note.comparison_key()
+                                                    })
+                                                    || !has_non_markdown_extension(path_part)
+                                        )
+                                })
+                                .map(|path| (path.kind(), path))
                         }
-                    } else if let Some(WorkspaceLinkTarget::Attachment { path, .. }) =
+                    } else if let Some(WorkspaceLinkTarget::Attachment { kind, path }) =
                         resolver.resolve_workspace_link(path_part, Some(from_source), live_assets)
                     {
-                        out.insert(path.comparison_key());
+                        Some((kind, path))
+                    } else {
+                        None
+                    };
+                    if let Some((kind, asset_path)) = resolved {
+                        out.push(ReferencedAsset {
+                            label: label.to_owned(),
+                            target: path_part.to_owned(),
+                            markdown: line[i..=close_paren].to_owned(),
+                            asset_path,
+                            kind,
+                            is_embed: is_image,
+                        });
                     }
                 }
                 i = close_paren + 1;
@@ -1338,6 +1415,185 @@ mod tests {
         assert!(
             got.contains("[v1.0.md]: https://example.com\n"),
             "reference link definition corrupted: {got}"
+        );
+    }
+
+    #[test]
+    fn referenced_assets_skips_frontmatter_fences_inline_code_and_external_urls() {
+        let note = wp("notes/daily.md");
+        let resolver = PathResolver::new([&note]);
+        let audio = AssetPath::parse("notes/voice memo (1).m4a").unwrap();
+        let pdf = AssetPath::parse("notes/transcript.pdf").unwrap();
+        let mut live_assets = HashMap::new();
+        live_assets.insert(audio.comparison_key(), audio.clone());
+        live_assets.insert(pdf.comparison_key(), pdf.clone());
+
+        let md = concat!(
+            "---\n",
+            "cover: ![Frontmatter](notes/ignored.png)\n",
+            "---\n",
+            "# Daily\n",
+            "![Remote](https://example.com/remote.m4a)\n",
+            "`![Inline](notes/inline.m4a)`\n",
+            "```md\n",
+            "![Fenced](notes/fenced.m4a)\n",
+            "```\n",
+            "~~~\n",
+            "![Tilde](notes/tilde.m4a)\n",
+            "~~~\n",
+            "![Voice memo](<voice memo (1).m4a>)\n",
+            "[Transcript](transcript.pdf)\n",
+        );
+
+        let refs = referenced_assets_in_body(md, &note, &resolver, &live_assets);
+        assert_eq!(
+            refs,
+            vec![
+                ReferencedAsset {
+                    label: "Voice memo".to_owned(),
+                    target: "voice memo (1).m4a".to_owned(),
+                    markdown: "![Voice memo](<voice memo (1).m4a>)".to_owned(),
+                    asset_path: audio.clone(),
+                    kind: AttachmentKind::Audio,
+                    is_embed: true,
+                },
+                ReferencedAsset {
+                    label: "Transcript".to_owned(),
+                    target: "transcript.pdf".to_owned(),
+                    markdown: "[Transcript](transcript.pdf)".to_owned(),
+                    asset_path: pdf.clone(),
+                    kind: AttachmentKind::File,
+                    is_embed: false,
+                },
+            ]
+        );
+        let keys = referenced_asset_keys_in_body(md, &note, &resolver, &live_assets);
+        assert_eq!(
+            keys,
+            HashSet::from([audio.comparison_key(), pdf.comparison_key()])
+        );
+    }
+
+    #[test]
+    fn referenced_assets_collects_linked_images_and_nested_brackets() {
+        let note = wp("notes/daily.md");
+        let resolver = PathResolver::new([&note]);
+        let img = AssetPath::parse("notes/img.png").unwrap();
+        let pdf = AssetPath::parse("notes/transcript.pdf").unwrap();
+        let mut live_assets = HashMap::new();
+        live_assets.insert(img.comparison_key(), img.clone());
+        live_assets.insert(pdf.comparison_key(), pdf.clone());
+
+        let md = concat!(
+            "[![alt](img.png)](https://example.com)\n",
+            "[![alt](img.png)](transcript.pdf)\n",
+        );
+
+        let refs = referenced_assets_in_body(md, &note, &resolver, &live_assets);
+        assert_eq!(
+            refs,
+            vec![
+                ReferencedAsset {
+                    label: "alt".to_owned(),
+                    target: "img.png".to_owned(),
+                    markdown: "![alt](img.png)".to_owned(),
+                    asset_path: img.clone(),
+                    kind: AttachmentKind::Image,
+                    is_embed: true,
+                },
+                ReferencedAsset {
+                    label: "alt".to_owned(),
+                    target: "img.png".to_owned(),
+                    markdown: "![alt](img.png)".to_owned(),
+                    asset_path: img,
+                    kind: AttachmentKind::Image,
+                    is_embed: true,
+                },
+                ReferencedAsset {
+                    label: "![alt](img.png)".to_owned(),
+                    target: "transcript.pdf".to_owned(),
+                    markdown: "[![alt](img.png)](transcript.pdf)".to_owned(),
+                    asset_path: pdf,
+                    kind: AttachmentKind::File,
+                    is_embed: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn referenced_assets_respects_backslash_escapes() {
+        let note = wp("notes/daily.md");
+        let resolver = PathResolver::new([&note]);
+        let audio = AssetPath::parse("notes/a.m4a").unwrap();
+        let mut live_assets = HashMap::new();
+        live_assets.insert(audio.comparison_key(), audio.clone());
+
+        let md = concat!(
+            "\\![Not](missing.m4a)\n",
+            "\\[Not](a.m4a)\n",
+            "!\\[Not](a.m4a)\n",
+            "\\` ![Real](a.m4a)\n",
+        );
+
+        let refs = referenced_assets_in_body(md, &note, &resolver, &live_assets);
+        assert_eq!(
+            refs,
+            vec![ReferencedAsset {
+                label: "Real".to_owned(),
+                target: "a.m4a".to_owned(),
+                markdown: "![Real](a.m4a)".to_owned(),
+                asset_path: audio,
+                kind: AttachmentKind::Audio,
+                is_embed: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn referenced_assets_skips_protocol_relative_trailing_slash_and_note_embeds() {
+        let note = wp("notes/daily.md");
+        let existing_note = wp("notes/existing.md");
+        let dotted_note = wp("notes/v1.0.md");
+        let resolver = PathResolver::new([&note, &existing_note, &dotted_note]);
+        let live_extensionless = AssetPath::parse("notes/LICENSE").unwrap();
+        let mut live_assets = HashMap::new();
+        live_assets.insert(
+            live_extensionless.comparison_key(),
+            live_extensionless.clone(),
+        );
+
+        let md = concat!(
+            "![CDN](//cdn.example.com/a.png)\n",
+            "![Folder](assets/)\n",
+            "![Existing](existing)\n",
+            "![Dotted](v1.0)\n",
+            "![MissingNote](no-such-note)\n",
+            "![Unsynced](voice/memo.m4a)\n",
+            "![License](LICENSE)\n",
+        );
+
+        let refs = referenced_assets_in_body(md, &note, &resolver, &live_assets);
+        assert_eq!(
+            refs,
+            vec![
+                ReferencedAsset {
+                    label: "Unsynced".to_owned(),
+                    target: "voice/memo.m4a".to_owned(),
+                    markdown: "![Unsynced](voice/memo.m4a)".to_owned(),
+                    asset_path: AssetPath::parse("notes/voice/memo.m4a").unwrap(),
+                    kind: AttachmentKind::Audio,
+                    is_embed: true,
+                },
+                ReferencedAsset {
+                    label: "License".to_owned(),
+                    target: "LICENSE".to_owned(),
+                    markdown: "![License](LICENSE)".to_owned(),
+                    asset_path: live_extensionless,
+                    kind: AttachmentKind::File,
+                    is_embed: true,
+                },
+            ]
         );
     }
 }

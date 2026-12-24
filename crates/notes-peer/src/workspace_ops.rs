@@ -9,7 +9,10 @@ use crate::{
     checkpoint::{CheckpointRead, CheckpointStore, RoomCheckpoint},
     folder::{FolderProjection, prepare_blob_asset},
     frontmatter::set_boolean_property,
-    link_rewrite::{note_reference_targets, referenced_asset_keys_in_body, rewrite_links_for_move},
+    link_rewrite::{
+        note_reference_targets, referenced_asset_keys_in_body, referenced_assets_in_body,
+        rewrite_links_for_move,
+    },
     linked_checklist::{
         CHECKED_PROPERTY_KEY, diff_linked_checklist_states, read_checked_property,
         rewrite_backlinking_checklists,
@@ -18,8 +21,8 @@ use crate::{
     markdown::MarkdownRoot,
     path_scope::PathScope,
     workspace::{
-        ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog,
-        apply_settings_json, merge_settings_json, read_settings_json,
+        ASSETS_ROOM, AssetEntry, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM,
+        SettingsCatalog, apply_settings_json, merge_settings_json, read_settings_json,
     },
     workspace_path::{AssetPath, AttachmentKind, SettingsPath, WorkspacePath},
 };
@@ -31,6 +34,19 @@ pub struct WorkspaceMoveOutcome {
     pub asset_mapping: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ResolvedNoteAttachment {
+    pub label: String,
+    pub target: String,
+    pub markdown: String,
+    pub asset_path: String,
+    pub kind: AttachmentKind,
+    pub is_embed: bool,
+    pub blake3_hash: Option<String>,
+    pub byte_len: Option<u64>,
+    pub local_path: Option<String>,
+}
+
 fn live_assets_map(store: &CheckpointStore) -> Result<HashMap<String, AssetPath>> {
     if !store.contains(ASSETS_ROOM)? {
         return Ok(HashMap::new());
@@ -38,12 +54,79 @@ fn live_assets_map(store: &CheckpointStore) -> Result<HashMap<String, AssetPath>
     live_assets_in_checkpoint(&store.load(ASSETS_ROOM)?)
 }
 
-fn live_assets_in_checkpoint(checkpoint: &RoomCheckpoint) -> Result<HashMap<String, AssetPath>> {
+pub fn live_assets_in_checkpoint(
+    checkpoint: &RoomCheckpoint,
+) -> Result<HashMap<String, AssetPath>> {
     let catalog = AssetsCatalog::load(&checkpoint.document)?;
     Ok(catalog
         .entries()
         .map(|entry| (entry.path.comparison_key(), entry.path))
         .collect())
+}
+
+/// Resolves attachments referenced in `markdown` for `note_path`, optionally filtered
+/// by `kind_filter`. Materializes locally available blobs only when `materialize` is `true`.
+pub fn resolve_note_attachments(
+    store: &mut CheckpointStore,
+    note_path: &WorkspacePath,
+    markdown: &str,
+    kind_filter: Option<AttachmentKind>,
+    materialize: bool,
+) -> Result<Vec<ResolvedNoteAttachment>> {
+    let (referenced, assets_by_key) = {
+        let file_catalog = store.file_catalog()?;
+        let resolver = file_catalog.resolver();
+        let (live_assets, assets_by_key) = if store.contains(ASSETS_ROOM)? {
+            let checkpoint = store.load(ASSETS_ROOM)?;
+            let live = live_assets_in_checkpoint(&checkpoint)?;
+            let catalog = AssetsCatalog::load(&checkpoint.document)?;
+            let by_key: HashMap<String, AssetEntry> = catalog
+                .entries()
+                .map(|entry| (entry.path.comparison_key(), entry))
+                .collect();
+            (live, by_key)
+        } else {
+            (HashMap::new(), HashMap::new())
+        };
+        let referenced = referenced_assets_in_body(markdown, note_path, resolver, &live_assets);
+        (referenced, assets_by_key)
+    };
+
+    let mut out = Vec::new();
+    for item in referenced {
+        if let Some(filter) = kind_filter
+            && item.kind != filter
+        {
+            continue;
+        }
+        let (blake3_hash, byte_len, local_path) =
+            match assets_by_key.get(&item.asset_path.comparison_key()) {
+                Some(entry) => {
+                    let local_path = if materialize {
+                        store
+                            .blob_store()
+                            .materialize_for_asset(&entry.path, &entry.blake3_hash)?
+                            .map(|path| path.to_string_lossy().into_owned())
+                    } else {
+                        None
+                    };
+                    (Some(entry.blake3_hex()), Some(entry.byte_len), local_path)
+                }
+                None => (None, None, None),
+            };
+        out.push(ResolvedNoteAttachment {
+            label: item.label,
+            target: item.target,
+            markdown: item.markdown,
+            asset_path: item.asset_path.as_str().to_owned(),
+            kind: item.kind,
+            is_embed: item.is_embed,
+            blake3_hash,
+            byte_len,
+            local_path,
+        });
+    }
+    Ok(out)
 }
 
 fn load_all_live_notes(store: &CheckpointStore) -> Result<BTreeMap<String, String>> {
@@ -1563,6 +1646,69 @@ mod tests {
         )?;
         let icons = folder_icon_assets(&store, &unrestricted)?;
         assert!(!icons.contains_key("proj"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_note_attachments_filters_kind_and_materializes_only_when_requested() -> Result<()> {
+        let tmp = tempdir()?;
+        let state = tmp.path().join("state.sqlite");
+        let mut store = CheckpointStore::open(&state)?;
+
+        let wp = WorkspacePath::parse("inbox/voice.md")?;
+        let cat_doc = store.load(CATALOG_ROOM)?;
+        let cat = Catalog::load(&cat_doc.document)?;
+        let id = Uuid::new_v4();
+        cat.insert(&cat_doc.document, id, &wp)?;
+        let room = format!("note/{id}");
+        let cp = store.load(&room)?;
+        let body = "# Voice note\n\n![Clip](<voice/memo (1).m4a>)\n![Pic](voice/snap.png)\n![Remote](https://example.com/clip.m4a)\n";
+        crate::workspace::write_note_content(&cp.document, body)?;
+        store.save_all(&[(room.as_str(), &cp), (CATALOG_ROOM, &cat_doc)])?;
+
+        let src_audio = tmp.path().join("memo (1).m4a");
+        std::fs::write(&src_audio, b"m4a-audio-bytes")?;
+        let (_, audio_hash, audio_len) = import_asset_from_file(
+            &mut store,
+            None,
+            &src_audio,
+            &AssetPath::parse("inbox/voice/memo (1).m4a")?,
+        )?;
+        let expected_audio_hex = blake3::Hash::from_bytes(audio_hash).to_hex().to_string();
+
+        let src_img = tmp.path().join("snap.png");
+        std::fs::write(&src_img, b"png-bytes")?;
+        import_asset_from_file(
+            &mut store,
+            None,
+            &src_img,
+            &AssetPath::parse("inbox/voice/snap.png")?,
+        )?;
+
+        let without_materialize =
+            resolve_note_attachments(&mut store, &wp, body, Some(AttachmentKind::Audio), false)?;
+        assert_eq!(without_materialize.len(), 1);
+        assert_eq!(without_materialize[0].kind, AttachmentKind::Audio);
+        assert_eq!(
+            without_materialize[0].asset_path,
+            "inbox/voice/memo (1).m4a"
+        );
+        assert_eq!(
+            without_materialize[0].blake3_hash.as_deref(),
+            Some(expected_audio_hex.as_str())
+        );
+        assert_eq!(without_materialize[0].byte_len, Some(audio_len));
+        assert_eq!(without_materialize[0].local_path, None);
+
+        let with_materialize =
+            resolve_note_attachments(&mut store, &wp, body, Some(AttachmentKind::Audio), true)?;
+        assert_eq!(with_materialize.len(), 1);
+        let local_path = with_materialize[0]
+            .local_path
+            .as_deref()
+            .expect("expected materialized local_path");
+        assert_eq!(std::fs::read(local_path)?, b"m4a-audio-bytes");
 
         Ok(())
     }

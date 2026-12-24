@@ -25,7 +25,7 @@ use crate::{
     workspace_peer::ReadNoteOutcome,
     write_tx::EditSession,
 };
-use notes_peer::presence::PresenceActivity;
+use notes_peer::{presence::PresenceActivity, workspace_path::AttachmentKind};
 
 fn default_true() -> bool {
     true
@@ -99,6 +99,15 @@ pub enum ControlRequest {
         image_base64: String,
         alt: String,
         session: Option<EditSession>,
+    },
+    Attachments {
+        #[serde(default)]
+        group: Option<String>,
+        path: String,
+        #[serde(default)]
+        kind: Option<AttachmentKind>,
+        #[serde(default)]
+        materialize: bool,
     },
     Move {
         #[serde(default)]
@@ -886,6 +895,70 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 },
             }
         }
+        ControlRequest::Attachments {
+            group,
+            path,
+            kind,
+            materialize,
+        } => {
+            let entry = match manager.resolve(group.as_deref()).await {
+                Ok(entry) => entry,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "group_not_found".into(),
+                        message: err.to_string(),
+                    };
+                }
+            };
+            let workspace = entry.workspace.clone();
+            match tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
+                workspace.with_checkpoint(|store, _| {
+                    let (storage, display_path, markdown) = {
+                        let catalog = store.file_catalog()?;
+                        let resolver = catalog.resolver();
+                        let (logical, existing, hint) =
+                            resolve_existing_with_hint(&path, resolver)?;
+                        let Some(storage) = existing else {
+                            anyhow::bail!("{}", missing_note_error(&logical, hint.as_ref()));
+                        };
+                        let Some(entry) = catalog.exact(&storage) else {
+                            anyhow::bail!("{}", missing_note_error(&logical, hint.as_ref()));
+                        };
+                        let cp = store.load(&entry.room)?;
+                        let markdown = cp.document.get_text("content").to_string();
+                        let display_path =
+                            resolver.logical_for_storage(&storage).as_str().to_owned();
+                        (storage, display_path, markdown)
+                    };
+                    let attachments = notes_peer::workspace_ops::resolve_note_attachments(
+                        store,
+                        &storage,
+                        &markdown,
+                        kind,
+                        materialize,
+                    )?;
+                    Ok(serde_json::json!({
+                        "path": display_path,
+                        "attachments": attachments,
+                    }))
+                })
+            })
+            .await
+            {
+                Ok(Ok(body)) => ControlResponse::Ok { ok: true, body },
+                Ok(Err(err)) => ControlResponse::Error {
+                    ok: false,
+                    error: "attachments_failed".into(),
+                    message: err.to_string(),
+                },
+                Err(err) => ControlResponse::Error {
+                    ok: false,
+                    error: "internal_error".into(),
+                    message: err.to_string(),
+                },
+            }
+        }
         ControlRequest::Move {
             group,
             from,
@@ -1279,6 +1352,83 @@ mod tests {
 
         let _ = shutdown_tx2.send(());
         let _ = task2.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn control_socket_attachments_respects_kind_and_materialize() -> Result<()> {
+        let dir = TempDir::new()?;
+        let (manager, socket_path) = setup_test_manager(&dir)?;
+        let entry = manager.resolve(None).await?;
+
+        let src_audio = dir.path().join("memo.m4a");
+        fs::write(&src_audio, b"rpc-audio-bytes")?;
+        let src_img = dir.path().join("shot.png");
+        fs::write(&src_img, b"rpc-image-bytes")?;
+
+        let body = "# Voice\n\n![Memo](voice/memo.m4a)\n![Shot](voice/shot.png)\n";
+        entry.workspace.with_checkpoint(|store, files| {
+            let wp = notes_peer::workspace_path::WorkspacePath::parse("inbox/voice.md")?;
+            crate::write_tx::write_live_note_to_store(store, files, &wp, body, None)?;
+            notes_peer::workspace_ops::import_asset_from_file(
+                store,
+                Some(files),
+                &src_audio,
+                &notes_peer::workspace_path::AssetPath::parse("inbox/voice/memo.m4a")?,
+            )?;
+            notes_peer::workspace_ops::import_asset_from_file(
+                store,
+                Some(files),
+                &src_img,
+                &notes_peer::workspace_path::AssetPath::parse("inbox/voice/shot.png")?,
+            )?;
+            Ok(())
+        })?;
+
+        let server = ControlSocketServer::bind(&socket_path, manager)?;
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _ = server
+                .run_until_shutdown(shutdown_rx, std::time::Duration::from_secs(2))
+                .await;
+        });
+
+        let without_mat = send_rpc(
+            &socket_path,
+            &ControlRequest::Attachments {
+                group: None,
+                path: "/inbox/voice".into(),
+                kind: Some(AttachmentKind::Audio),
+                materialize: false,
+            },
+        )
+        .await?;
+        assert_eq!(without_mat["ok"], true);
+        assert_eq!(without_mat["path"], "/inbox/voice");
+        let items = without_mat["attachments"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["kind"], "audio");
+        assert_eq!(items[0]["asset_path"], "inbox/voice/memo.m4a");
+        assert!(items[0]["local_path"].is_null());
+
+        let with_mat = send_rpc(
+            &socket_path,
+            &ControlRequest::Attachments {
+                group: None,
+                path: "/inbox/voice".into(),
+                kind: Some(AttachmentKind::Audio),
+                materialize: true,
+            },
+        )
+        .await?;
+        assert_eq!(with_mat["ok"], true);
+        let mat_items = with_mat["attachments"].as_array().unwrap();
+        assert_eq!(mat_items.len(), 1);
+        let local_path = mat_items[0]["local_path"].as_str().unwrap();
+        assert_eq!(fs::read(local_path)?, b"rpc-audio-bytes");
+
+        let _ = shutdown_tx.send(());
+        let _ = task.await;
         Ok(())
     }
 }

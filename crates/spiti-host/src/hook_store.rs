@@ -675,6 +675,7 @@ mod tests {
             group: Some("personal".to_owned()),
             events: vec![HookEvent::NoteSaved],
             paths: Vec::new(),
+            attachment_kinds: Vec::new(),
             frontmatter: Default::default(),
             where_clause: None,
             view_path: None,

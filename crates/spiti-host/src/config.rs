@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use notes_peer::workspace_path::AttachmentKind;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -86,6 +87,7 @@ pub struct HookAppCommand {
 pub const HOOK_MUTABLE_JSON_KEYS: &[&str] = &[
     "group",
     "paths",
+    "attachment_kinds",
     "frontmatter",
     "where",
     "view_path",
@@ -159,6 +161,8 @@ pub struct HookConfig {
     pub events: Vec<HookEvent>,
     #[serde(default)]
     pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_kinds: Vec<AttachmentKind>,
     #[serde(default)]
     pub frontmatter: BTreeMap<String, String>,
     #[serde(rename = "where", default)]

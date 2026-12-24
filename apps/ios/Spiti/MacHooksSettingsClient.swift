@@ -142,6 +142,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
     var group: String?
     var events: [HookEventKind]
     var paths: [String]
+    var attachmentKinds: [String]
     var frontmatter: [String: String]
     var whereClauseJSON: String?
     var viewPath: String?
@@ -167,6 +168,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         case group
         case events
         case paths
+        case attachmentKinds = "attachment_kinds"
         case frontmatter
         case whereClause = "where"
         case viewPath = "view_path"
@@ -189,6 +191,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         group: String? = nil,
         events: [HookEventKind] = [.noteSaved],
         paths: [String] = [],
+        attachmentKinds: [String] = [],
         frontmatter: [String: String] = [:],
         whereClauseJSON: String? = nil,
         viewPath: String? = nil,
@@ -209,6 +212,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         self.group = group
         self.events = events
         self.paths = paths
+        self.attachmentKinds = attachmentKinds
         self.frontmatter = frontmatter
         self.whereClauseJSON = whereClauseJSON
         self.viewPath = viewPath
@@ -232,6 +236,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         group = try c.decodeIfPresent(String.self, forKey: .group)
         events = try c.decodeIfPresent([HookEventKind].self, forKey: .events) ?? [.noteUpdated]
         paths = try c.decodeIfPresent([String].self, forKey: .paths) ?? []
+        attachmentKinds = try c.decodeIfPresent([String].self, forKey: .attachmentKinds) ?? []
         frontmatter = try c.decodeIfPresent([String: String].self, forKey: .frontmatter) ?? [:]
         if let rawWhere = try c.decodeIfPresent(SettingsJSONValue.self, forKey: .whereClause),
            let data = try? JSONEncoder().encode(rawWhere),
@@ -264,6 +269,9 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         try c.encode(events, forKey: .events)
         if !paths.isEmpty {
             try c.encode(paths, forKey: .paths)
+        }
+        if !attachmentKinds.isEmpty {
+            try c.encode(attachmentKinds, forKey: .attachmentKinds)
         }
         if !frontmatter.isEmpty {
             try c.encode(frontmatter, forKey: .frontmatter)

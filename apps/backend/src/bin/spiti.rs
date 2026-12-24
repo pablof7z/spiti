@@ -18,10 +18,10 @@ use notes_peer::{
     group::{GroupInvite, PEOPLE_ROOM, People, label},
 };
 use spiti_cli::{
-    ApplyArgs, AttachArgs, Cli, Command, DeviceCommand, EditArgs, GroupCommand, GroupJoinArgs,
-    GroupLeaveArgs, GroupListArgs, HookCommand, HookLogArgs, HookTestArgs, ListArgs, MoveArgs,
-    ParseOutcome, PresenceCommand, PropCommand, ReadArgs, WatchArgs, build_cli_command, cli_styles,
-    generate_completions, parse_cli_from,
+    ApplyArgs, AttachArgs, AttachmentsArgs, Cli, Command, DeviceCommand, EditArgs, GroupCommand,
+    GroupJoinArgs, GroupLeaveArgs, GroupListArgs, HookCommand, HookLogArgs, HookTestArgs, ListArgs,
+    MoveArgs, ParseOutcome, PresenceCommand, PropCommand, ReadArgs, WatchArgs, build_cli_command,
+    cli_styles, generate_completions, parse_cli_from,
 };
 use spiti_host::{
     cli_path::{display_path_without_catalog, missing_note_error},
@@ -118,6 +118,7 @@ async fn run(cli: Cli) -> Result<()> {
             run_apply(&socket_path, group, args).await
         }
         Command::Attach(args) => run_attach(args).await,
+        Command::Attachments(args) => run_attachments(args).await,
         Command::Mv(args) => {
             let socket_path = args.socket.resolve_socket_path()?;
             let group = args.group.resolved();
@@ -832,7 +833,7 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
         ),
     };
 
-    let ctx = build_note_context_from_store(
+    let mut ctx = build_note_context_from_store(
         &peer,
         &store,
         &catalog,
@@ -845,6 +846,9 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
         event,
         false,
     )?;
+    if hook.enabled && !hook.attachment_kinds.is_empty() {
+        catalog.populate_attachment_kinds(&store, &mut ctx);
+    }
     let mut decision = evaluate_hook(&hook, &ctx);
     let mut search_error: Option<String> = None;
     if decision.matched {
@@ -1418,6 +1422,42 @@ async fn run_attach(args: AttachArgs) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(&response)?);
     if has_blocked_tree_result(&response) {
         std::process::exit(3);
+    }
+    Ok(())
+}
+
+async fn run_attachments(args: AttachmentsArgs) -> Result<()> {
+    let socket = args.socket.resolve_socket_path()?;
+    let group = args.group.resolved();
+    let response = rpc_call(
+        &socket,
+        &ControlRequest::Attachments {
+            group,
+            path: args.path,
+            kind: args.kind.map(Into::into),
+            materialize: args.materialize,
+        },
+    )
+    .await?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&response)?);
+    } else if let Some(items) = response.get("attachments").and_then(|v| v.as_array()) {
+        for item in items {
+            let kind = item.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            let asset_path = item
+                .get("asset_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let local_path = item
+                .get("local_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if local_path.is_empty() {
+                println!("{kind}\t{asset_path}");
+            } else {
+                println!("{kind}\t{asset_path}\t{local_path}");
+            }
+        }
     }
     Ok(())
 }

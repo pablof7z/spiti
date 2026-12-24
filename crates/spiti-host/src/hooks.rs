@@ -443,6 +443,7 @@ pub struct NoteEventContext {
     pub related_notes: Vec<notes_peer::SearchNote>,
     pub catalog_mappings_at_deletion: Option<Vec<notes_peer::LogicalPathMapping>>,
     pub presence: Option<notes_peer::PeerNotePresence>,
+    pub attachment_kinds: Vec<notes_peer::workspace_path::AttachmentKind>,
     pub body: Option<String>,
     pub diff: Option<String>,
     pub archived_at_event: bool,
@@ -553,6 +554,14 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
     {
         return MatchDecision::no("note path does not match configured path globs");
     }
+    if !hook.attachment_kinds.is_empty()
+        && !ctx
+            .attachment_kinds
+            .iter()
+            .any(|kind| hook.attachment_kinds.contains(kind))
+    {
+        return MatchDecision::no("note has no matching attachment kinds");
+    }
     MatchDecision::yes()
 }
 
@@ -631,6 +640,13 @@ impl HookSearchCatalog {
             .files
             .is_archived_with_previous_content(&WorkspacePath::parse(target_path)?, deleted_body);
         Self::make_search_scope(store, &self.files, view_path, archived)
+    }
+
+    pub fn populate_attachment_kinds(&self, store: &CheckpointStore, ctx: &mut NoteEventContext) {
+        if let Some(body) = ctx.body.as_deref() {
+            ctx.attachment_kinds =
+                note_attachment_kinds(store, self.files.resolver(), &ctx.path, body);
+        }
     }
 
     fn make_search_scope(
@@ -1006,6 +1022,9 @@ pub async fn test_hook_match(
                 event,
                 false,
             )?;
+            if hook_for_build.enabled && !hook_for_build.attachment_kinds.is_empty() {
+                catalog.populate_attachment_kinds(store, &mut ctx);
+            }
             if let Some(raw_origin) = origin_for_build.as_deref() {
                 match raw_origin.trim().to_ascii_lowercase().as_str() {
                     "human_ui" | "human" => {
@@ -2111,6 +2130,7 @@ fn build_note_context(
             related_notes: Vec::new(),
             catalog_mappings_at_deletion: None,
             presence: None,
+            attachment_kinds: Vec::new(),
             body: None,
             diff: None,
             archived_at_event: false,
@@ -2210,6 +2230,7 @@ fn build_note_context(
         related_notes: linked_notes,
         catalog_mappings_at_deletion: None,
         presence,
+        attachment_kinds: Vec::new(),
         body: Some(text),
         diff,
         archived_at_event: false,
@@ -2312,6 +2333,7 @@ struct KnownNoteState {
     last_version: loro::VersionVector,
     archived: bool,
     last_plugin_version: Option<loro::VersionVector>,
+    attachment_kinds: Option<Vec<notes_peer::workspace_path::AttachmentKind>>,
 }
 
 pub(crate) fn has_non_agent_change_since(
@@ -2366,12 +2388,14 @@ fn last_saved_advanced(current: Option<i64>, previous: Option<i64>) -> bool {
 fn snapshot_known_notes(
     peer: &LocalNotes,
     store: &mut CheckpointStore,
+    compute_attachment_kinds: bool,
 ) -> Result<HashMap<Uuid, KnownNoteState>> {
     let mut map = HashMap::new();
     let files = store.file_catalog()?;
     let projection = peer.property_read_context(store)?;
     let (roster, types, unavailable_property_keys) = peer.captured_query_context(&projection);
     let search_roster = Arc::new(SearchRoster::from_parts(roster, types));
+    let live_assets = compute_attachment_kinds.then(|| live_assets_map(store));
     for entry in files.winning_claims() {
         let room = format!("note/{}", entry.document);
         let (text, last_saved_ms, last_version, note_metadata, properties) =
@@ -2411,6 +2435,9 @@ fn snapshot_known_notes(
             .ok()
             .flatten()
             .map(|doc| doc.oplog_vv());
+        let attachment_kinds = live_assets.as_ref().map(|assets| {
+            note_attachment_kinds_with_assets(files.resolver(), entry.path.as_str(), &text, assets)
+        });
         map.insert(
             entry.document,
             KnownNoteState {
@@ -2433,6 +2460,7 @@ fn snapshot_known_notes(
                 last_version,
                 archived,
                 last_plugin_version,
+                attachment_kinds,
             },
         );
     }
@@ -2669,10 +2697,15 @@ fn spawn_group_hook_watcher_with_engine(
             }
         };
 
+        let initial_snapshot = active_rx.borrow().clone();
+        let initial_needs_attachment_kinds = initial_snapshot
+            .hooks
+            .iter()
+            .any(|h| h.enabled && !h.attachment_kinds.is_empty());
         let init = workspace.with_checkpoint(|store, _| {
             let change_log = store.change_log();
             let cursor = change_log.current_seq();
-            let known = snapshot_known_notes(&peer, store)?;
+            let known = snapshot_known_notes(&peer, store, initial_needs_attachment_kinds)?;
             Ok((change_log, cursor, known))
         });
         let (change_log, mut cursor, initial_known) = match init {
@@ -2683,7 +2716,6 @@ fn spawn_group_hook_watcher_with_engine(
             }
         };
 
-        let initial_snapshot = active_rx.borrow().clone();
         let mut hooks_enabled = initial_snapshot.hooks_enabled;
         let mut hooks = initial_snapshot.hooks.clone();
         let mut hook_known: Vec<HashMap<Uuid, KnownNoteState>> = vec![initial_known; hooks.len()];
@@ -2710,8 +2742,14 @@ fn spawn_group_hook_watcher_with_engine(
                         .zip(prev_known)
                         .map(|(h, k)| (h.id, k))
                         .collect();
+                    let next_needs_attachment_kinds = next
+                        .hooks
+                        .iter()
+                        .any(|h| h.enabled && !h.attachment_kinds.is_empty());
                     let fallback_known = workspace
-                        .with_checkpoint(|store, _| snapshot_known_notes(&peer, store))
+                        .with_checkpoint(|store, _| {
+                            snapshot_known_notes(&peer, store, next_needs_attachment_kinds)
+                        })
                         .unwrap_or_default();
                     hook_known = hooks
                         .iter()
@@ -2736,7 +2774,9 @@ fn spawn_group_hook_watcher_with_engine(
                             cursor = next_seq;
                             let mut catalog_changed = false;
                             let mut settings_changed = false;
+                            let mut assets_changed = false;
                             let mut catalog_remote = false;
+                            let mut assets_remote = false;
                             for room in rooms {
                                 if room == CATALOG_ROOM {
                                     catalog_changed = true;
@@ -2748,6 +2788,14 @@ fn spawn_group_hook_watcher_with_engine(
                                     if change_log.has_remote_change_since(prev_cursor, SETTINGS_ROOM)
                                     {
                                         catalog_remote = true;
+                                    }
+                                } else if room == notes_peer::workspace::ASSETS_ROOM {
+                                    assets_changed = true;
+                                    if change_log.has_remote_change_since(
+                                        prev_cursor,
+                                        notes_peer::workspace::ASSETS_ROOM,
+                                    ) {
+                                        assets_remote = true;
                                     }
                                 } else if let Some(uuid) = parse_note_room_uuid(&room) {
                                     let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
@@ -2852,6 +2900,16 @@ fn spawn_group_hook_watcher_with_engine(
                                     settings_changed,
                                 );
                             }
+                            if assets_changed {
+                                schedule_attachment_diff(
+                                    &workspace,
+                                    &hooks,
+                                    &hook_known,
+                                    &mut pending,
+                                    now,
+                                    assets_remote,
+                                );
+                            }
                         }
                         RoomDelta::FullSync { next_seq } => {
                             cursor = next_seq;
@@ -2891,6 +2949,8 @@ fn spawn_group_hook_watcher_with_engine(
                             && hook.events.contains(&HookEvent::NoteSaved);
                         let prepared = workspace.with_checkpoint(|store, _| {
                             let catalog = HookSearchCatalog::cached(&mut search_catalog, store)?;
+                            let compute_attachment_kinds =
+                                hook.enabled && !hook.attachment_kinds.is_empty();
                             let Some(ctx) = process_ready_note(
                                 &peer,
                                 store,
@@ -2902,6 +2962,7 @@ fn spawn_group_hook_watcher_with_engine(
                                 note_uuid,
                                 pending_info.saw_remote,
                                 emit_note_saved,
+                                compute_attachment_kinds,
                                 &mut hook_known[hook_idx],
                             )? else {
                                 return Ok(None);
@@ -3140,6 +3201,118 @@ fn schedule_catalog_diff(
     }
 }
 
+fn live_assets_map(
+    store: &CheckpointStore,
+) -> HashMap<String, notes_peer::workspace_path::AssetPath> {
+    store
+        .contains(notes_peer::workspace::ASSETS_ROOM)
+        .ok()
+        .filter(|exists| *exists)
+        .and_then(|_| store.load(notes_peer::workspace::ASSETS_ROOM).ok())
+        .and_then(|cp| notes_peer::workspace_ops::live_assets_in_checkpoint(&cp).ok())
+        .unwrap_or_default()
+}
+
+fn note_attachment_kinds_with_assets(
+    resolver: &notes_peer::logical_path::PathResolver,
+    storage_path: &str,
+    markdown: &str,
+    live_assets: &HashMap<String, notes_peer::workspace_path::AssetPath>,
+) -> Vec<notes_peer::workspace_path::AttachmentKind> {
+    let Ok(source) = WorkspacePath::parse(storage_path) else {
+        return Vec::new();
+    };
+    let mut kinds = Vec::new();
+    for asset in notes_peer::link_rewrite::referenced_assets_in_body(
+        markdown,
+        &source,
+        resolver,
+        live_assets,
+    ) {
+        if !kinds.contains(&asset.kind) {
+            kinds.push(asset.kind);
+        }
+    }
+    kinds
+}
+
+fn note_attachment_kinds(
+    store: &CheckpointStore,
+    resolver: &notes_peer::logical_path::PathResolver,
+    storage_path: &str,
+    markdown: &str,
+) -> Vec<notes_peer::workspace_path::AttachmentKind> {
+    let live_assets = live_assets_map(store);
+    note_attachment_kinds_with_assets(resolver, storage_path, markdown, &live_assets)
+}
+
+fn schedule_attachment_diff(
+    workspace: &FolderWorkspace,
+    hooks: &[HookConfig],
+    hook_known: &[HashMap<Uuid, KnownNoteState>],
+    pending: &mut HashMap<(Uuid, usize), PendingNote>,
+    now: tokio::time::Instant,
+    saw_remote: bool,
+) {
+    let relevant_hooks: Vec<usize> = hooks
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, hook)| {
+            (hook.enabled && !hook.attachment_kinds.is_empty()).then_some(idx)
+        })
+        .collect();
+    if relevant_hooks.is_empty() {
+        return;
+    }
+    let Ok(changed_pairs) = workspace.with_checkpoint(|store, _| {
+        let files = store.file_catalog()?;
+        let live_assets = live_assets_map(store);
+        let mut changed = Vec::new();
+        for entry in files.winning_claims() {
+            if files.is_archived(&entry.path) {
+                continue;
+            }
+            for &hook_idx in &relevant_hooks {
+                let Some(prev) = hook_known[hook_idx].get(&entry.document) else {
+                    continue;
+                };
+                let current_kinds = note_attachment_kinds_with_assets(
+                    files.resolver(),
+                    entry.path.as_str(),
+                    &prev.last_markdown,
+                    &live_assets,
+                );
+                let changed_for_hook = match prev.attachment_kinds.as_deref() {
+                    Some(prev_kinds) => prev_kinds != current_kinds.as_slice(),
+                    None => !current_kinds.is_empty(),
+                };
+                if changed_for_hook {
+                    changed.push((entry.document, hook_idx));
+                }
+            }
+        }
+        Ok(changed)
+    }) else {
+        return;
+    };
+    for (uuid, hook_idx) in changed_pairs {
+        let deadline = now + Duration::from_secs(hooks[hook_idx].debounce_secs);
+        pending
+            .entry((uuid, hook_idx))
+            .and_modify(|p| {
+                if !p.is_explicit_save {
+                    p.deadline = deadline;
+                }
+                p.saw_remote |= saw_remote;
+            })
+            .or_insert(PendingNote {
+                deadline,
+                saw_remote,
+                is_explicit_save: false,
+            });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn process_ready_note(
     peer: &LocalNotes,
@@ -3152,6 +3325,7 @@ fn process_ready_note(
     note_uuid: Uuid,
     saw_remote: bool,
     emit_note_saved: bool,
+    compute_attachment_kinds: bool,
     known_notes: &mut HashMap<Uuid, KnownNoteState>,
 ) -> Result<Option<NoteEventContext>> {
     let files = &catalog.files;
@@ -3205,6 +3379,13 @@ fn process_ready_note(
         ctx.catalog_mappings_at_deletion = Some(prev.catalog_mappings);
         ctx.diff = unified_line_diff(&prev.last_markdown, "");
         ctx.body = Some(prev.last_markdown);
+        if compute_attachment_kinds {
+            if let Some(prev_kinds) = prev.attachment_kinds {
+                ctx.attachment_kinds = prev_kinds;
+            } else {
+                catalog.populate_attachment_kinds(store, &mut ctx);
+            }
+        }
         return Ok(Some(ctx));
     };
 
@@ -3241,6 +3422,9 @@ fn process_ready_note(
         !saw_remote,
         Some(&current_doc),
     )?;
+    if compute_attachment_kinds {
+        catalog.populate_attachment_kinds(store, &mut ctx);
+    }
     ctx.archived_at_event = files.is_archived(&WorkspacePath::parse(&path)?);
 
     let new_sha = ctx.content_sha256.clone().unwrap_or_default();
@@ -3248,6 +3432,7 @@ fn process_ready_note(
         body_changed,
         path_changed,
         props_changed,
+        attachment_kinds_changed,
         explicit_save,
         note_advanced,
         plugin_advanced,
@@ -3257,6 +3442,11 @@ fn process_ready_note(
         let body_changed = prev.content_sha256 != new_sha;
         let path_changed = prev.path != path;
         let props_changed = prev.frontmatter != ctx.frontmatter;
+        let attachment_kinds_changed = compute_attachment_kinds
+            && match prev.attachment_kinds.as_deref() {
+                Some(prev_kinds) => prev_kinds != ctx.attachment_kinds.as_slice(),
+                None => !ctx.attachment_kinds.is_empty(),
+            };
         let explicit_save =
             emit_note_saved && last_saved_advanced(current_last_saved_ms, prev.last_saved_ms);
         let note_advanced = prev.last_version != current_version;
@@ -3265,6 +3455,7 @@ fn process_ready_note(
             body_changed,
             path_changed,
             props_changed,
+            attachment_kinds_changed,
             explicit_save,
             note_advanced,
             plugin_advanced,
@@ -3272,18 +3463,30 @@ fn process_ready_note(
             prev.last_plugin_version.clone(),
         )
     } else {
-        (true, true, true, emit_note_saved, true, false, None, None)
+        (
+            true,
+            true,
+            true,
+            false,
+            emit_note_saved,
+            true,
+            false,
+            None,
+            None,
+        )
     };
 
     if let Some(prev) = known_notes.get_mut(&note_uuid)
         && !body_changed
         && !path_changed
         && !props_changed
+        && !attachment_kinds_changed
         && !explicit_save
     {
         prev.last_version = current_version;
         prev.archived = ctx.archived_at_event;
         prev.last_plugin_version = current_plugin_version;
+        prev.attachment_kinds = compute_attachment_kinds.then(|| ctx.attachment_kinds.clone());
         return Ok(None);
     }
 
@@ -3335,8 +3538,13 @@ fn process_ready_note(
         ctx.added_lines = 0;
         ctx.removed_lines = 0;
         ctx.diff = None;
-    } else if !note_advanced && props_changed && !body_changed && !path_changed && !explicit_save {
-        // Resolved properties changed via group settings (e.g., plugin enabled/disabled).
+    } else if !note_advanced
+        && (props_changed || attachment_kinds_changed)
+        && !body_changed
+        && !path_changed
+        && !explicit_save
+    {
+        // Resolved properties or linked attachments changed outside the note room.
         ctx.timestamp_ms = now_epoch_ms();
         ctx.author_id = None;
         ctx.author_name = None;
@@ -3397,6 +3605,7 @@ fn process_ready_note(
             last_version: current_version,
             archived: ctx.archived_at_event,
             last_plugin_version: current_plugin_version,
+            attachment_kinds: compute_attachment_kinds.then(|| ctx.attachment_kinds.clone()),
         },
     );
     Ok(Some(ctx))
@@ -3442,6 +3651,7 @@ mod tests {
             group: Some("personal".to_owned()),
             events: vec![HookEvent::NoteUpdated],
             paths: vec!["projects/**/*.md".to_owned()],
+            attachment_kinds: Vec::new(),
             frontmatter: BTreeMap::new(),
             where_clause: None,
             view_as: None,
@@ -3496,6 +3706,7 @@ mod tests {
             related_notes: Vec::new(),
             catalog_mappings_at_deletion: None,
             presence: None,
+            attachment_kinds: Vec::new(),
             body: Some("---\nworkflow: '@tango-agy'\n---\nSECRET PRIVATE BODY".to_owned()),
             diff: Some("@@ -1,1 +1,1 @@\n-old\n+SECRET PRIVATE DIFF\n".to_owned()),
             archived_at_event: false,
@@ -3513,6 +3724,274 @@ mod tests {
         allow_all.ignore_local = false;
         allow_all.ignore_agent_edits = false;
         assert!(evaluate_hook(&allow_all, &sample_ctx(true, Some("sess-1"))).matched);
+    }
+
+    #[test]
+    fn attachment_kinds_filters_matching_and_non_matching_notes() {
+        let mut hook = sample_hook("voice-hook", vec!["/usr/bin/true".into()]);
+        hook.attachment_kinds = vec![notes_peer::workspace_path::AttachmentKind::Audio];
+
+        let mut no_attach = sample_ctx(false, None);
+        no_attach.attachment_kinds = Vec::new();
+        let res = evaluate_hook(&hook, &no_attach);
+        assert!(!res.matched);
+        assert_eq!(
+            res.reason.as_deref(),
+            Some("note has no matching attachment kinds")
+        );
+
+        let mut image_only = sample_ctx(false, None);
+        image_only.attachment_kinds = vec![notes_peer::workspace_path::AttachmentKind::Image];
+        let res = evaluate_hook(&hook, &image_only);
+        assert!(!res.matched);
+        assert_eq!(
+            res.reason.as_deref(),
+            Some("note has no matching attachment kinds")
+        );
+
+        let mut with_audio = sample_ctx(false, None);
+        with_audio.attachment_kinds = vec![
+            notes_peer::workspace_path::AttachmentKind::Image,
+            notes_peer::workspace_path::AttachmentKind::Audio,
+        ];
+        assert!(evaluate_hook(&hook, &with_audio).matched);
+    }
+
+    #[test]
+    fn process_ready_note_computes_attachment_kinds_for_live_and_deleted_notes() -> Result<()> {
+        let dir = tempdir()?;
+        let root = dir.path().join("notes");
+        fs::create_dir_all(&root)?;
+        let ws = FolderWorkspace::open(&dir.path().join("workspace.sqlite"), &root)?;
+        let peer = ws.peer()?;
+        let note_path = WorkspacePath::parse("projects/spiti/voice.md")?;
+        peer.save_note(
+            note_path.as_str().into(),
+            "# Voice\n\n![Clip](voice/memo.m4a)\n".into(),
+        )?;
+        let (uuid, mut known) = ws.with_checkpoint(|store, _| {
+            let uuid = store
+                .file_catalog()?
+                .winning_claim_at(&note_path)
+                .unwrap()
+                .document;
+            Ok((uuid, HashMap::new()))
+        })?;
+        let endpoint = iroh::SecretKey::from_bytes(&[1; 32]).public();
+
+        let created = ws
+            .with_checkpoint(|store, _| {
+                let catalog = HookSearchCatalog::load(store)?;
+                process_ready_note(
+                    &peer,
+                    store,
+                    &catalog,
+                    Uuid::nil(),
+                    None,
+                    &root,
+                    endpoint,
+                    uuid,
+                    true,
+                    false,
+                    true,
+                    &mut known,
+                )
+            })?
+            .expect("created note should emit context");
+        assert_eq!(
+            created.attachment_kinds,
+            vec![notes_peer::workspace_path::AttachmentKind::Audio]
+        );
+
+        peer.delete_notes_with_assets(vec![note_path.as_str().into()])?;
+        let deleted = ws
+            .with_checkpoint(|store, _| {
+                let catalog = HookSearchCatalog::load(store)?;
+                process_ready_note(
+                    &peer,
+                    store,
+                    &catalog,
+                    Uuid::nil(),
+                    None,
+                    &root,
+                    endpoint,
+                    uuid,
+                    true,
+                    false,
+                    true,
+                    &mut known,
+                )
+            })?
+            .expect("deleted note should emit context");
+        assert_eq!(deleted.event, HookEvent::NoteDeleted);
+        assert_eq!(
+            deleted.attachment_kinds,
+            vec![notes_peer::workspace_path::AttachmentKind::Audio]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn note_deleted_reuses_attachment_kinds_snapshot_for_linked_asset_deleted_with_note()
+    -> Result<()> {
+        let dir = tempdir()?;
+        let root = dir.path().join("notes");
+        fs::create_dir_all(&root)?;
+        let ws = FolderWorkspace::open(&dir.path().join("workspace.sqlite"), &root)?;
+        let peer = ws.peer()?;
+        let note_path = WorkspacePath::parse("projects/spiti/linked.md")?;
+        let asset_path =
+            notes_peer::workspace_path::AssetPath::parse("projects/spiti/linked/memo.m4a")?;
+        let tmp_audio = dir.path().join("memo.m4a");
+        fs::write(&tmp_audio, b"fake m4a bytes")?;
+        peer.save_note(
+            note_path.as_str().into(),
+            "# Linked\n\n[Clip](linked/memo.m4a)\n".into(),
+        )?;
+        ws.with_checkpoint(|store, folder| {
+            notes_peer::workspace_ops::import_asset_from_file(
+                store,
+                Some(folder),
+                &tmp_audio,
+                &asset_path,
+            )?;
+            Ok(())
+        })?;
+        let (uuid, mut known) = ws.with_checkpoint(|store, _| {
+            let uuid = store
+                .file_catalog()?
+                .winning_claim_at(&note_path)
+                .unwrap()
+                .document;
+            let known = snapshot_known_notes(&peer, store, true)?;
+            Ok((uuid, known))
+        })?;
+        assert_eq!(
+            known.get(&uuid).and_then(|s| s.attachment_kinds.as_deref()),
+            Some([notes_peer::workspace_path::AttachmentKind::Audio].as_slice())
+        );
+
+        peer.delete_notes_with_assets(vec![note_path.as_str().into()])?;
+        let endpoint = iroh::SecretKey::from_bytes(&[2; 32]).public();
+        let deleted = ws
+            .with_checkpoint(|store, _| {
+                let catalog = HookSearchCatalog::load(store)?;
+                process_ready_note(
+                    &peer,
+                    store,
+                    &catalog,
+                    Uuid::nil(),
+                    None,
+                    &root,
+                    endpoint,
+                    uuid,
+                    true,
+                    false,
+                    true,
+                    &mut known,
+                )
+            })?
+            .expect("deleted note should emit context");
+        assert_eq!(deleted.event, HookEvent::NoteDeleted);
+        assert_eq!(
+            deleted.attachment_kinds,
+            vec![notes_peer::workspace_path::AttachmentKind::Audio]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watcher_fires_attachment_kinds_hook_when_linked_asset_arrives_in_assets_room()
+    -> Result<()> {
+        let dir = tempdir()?;
+        let md_dir = dir.path().join("notes");
+        fs::create_dir_all(&md_dir)?;
+        let ws = Arc::new(FolderWorkspace::open(
+            &dir.path().join("workspace.sqlite"),
+            &md_dir,
+        )?);
+        let peer = Arc::new(ws.peer()?);
+        let note_path = WorkspacePath::parse("projects/spiti/late.md")?;
+        peer.save_note(
+            note_path.as_str().into(),
+            "# Late\n\n[Clip](late/memo.m4a)\n".into(),
+        )?;
+
+        let fires_file = dir.path().join("fires.jsonl");
+        let hook_script = dir.path().join("on_hook.sh");
+        write_executable(
+            &hook_script,
+            &format!(
+                "#!/bin/sh\ncat >> '{}'\nprintf '\\n' >> '{}'\n",
+                fires_file.display(),
+                fires_file.display()
+            ),
+        )?;
+
+        let mut hook = sample_hook("late-audio", vec![hook_script.to_string_lossy().into()]);
+        hook.paths.clear();
+        hook.frontmatter.clear();
+        hook.events = vec![HookEvent::NoteUpdated];
+        hook.attachment_kinds = vec![notes_peer::workspace_path::AttachmentKind::Audio];
+        hook.ignore_local = false;
+        hook.debounce_secs = 0;
+
+        let log_file = dir.path().join("hooks.log.jsonl");
+        let error_store = Arc::new(HookErrorStore::new(hook_errors_path_for_log(&log_file)));
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (_active_tx, active_rx) = watch::channel(Arc::new(ActiveHookSnapshot {
+            revision: String::new(),
+            hooks_enabled: true,
+            hooks: vec![hook],
+            sources: HashMap::new(),
+        }));
+        let handle = spawn_group_hook_watcher_with_engine(
+            Uuid::nil(),
+            Arc::new(RwLock::new(Some("Personal".into()))),
+            md_dir.clone(),
+            ws.clone(),
+            peer.clone(),
+            active_rx,
+            log_file,
+            error_store,
+            Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
+            new_ui_command_bridge_slot(),
+            stop_rx,
+            None,
+        );
+
+        tokio::task::yield_now().await;
+        assert!(
+            !fires_file.exists(),
+            "hook must not fire before linked asset arrives"
+        );
+
+        let tmp_audio = dir.path().join("memo.m4a");
+        fs::write(&tmp_audio, b"late fake m4a")?;
+        let asset_path =
+            notes_peer::workspace_path::AssetPath::parse("projects/spiti/late/memo.m4a")?;
+        ws.with_checkpoint(|store, folder| {
+            notes_peer::workspace_ops::import_asset_from_file(
+                store,
+                Some(folder),
+                &tmp_audio,
+                &asset_path,
+            )?;
+            Ok(())
+        })?;
+
+        let raw = wait_for_test_lines(&fires_file, 1).await?;
+        let _ = stop_tx.send(true);
+        let _ = handle.await;
+
+        let payload: Value = serde_json::from_str(raw.trim())?;
+        assert_eq!(payload["hook_id"], "late-audio");
+        assert_eq!(payload["event"], "note.updated");
+        assert_eq!(payload["path"], "/projects/spiti/late");
+        assert_eq!(payload["added_lines"], 0);
+        assert_eq!(payload["removed_lines"], 0);
+        assert!(payload.get("diff").is_none());
+        Ok(())
     }
 
     #[tokio::test]
@@ -4777,11 +5256,11 @@ esac
                 .to_string_lossy()
                 .into_owned(),
         )?;
-        let mut known = snapshot_known_notes(&peer, &mut store)?;
+        let mut known = snapshot_known_notes(&peer, &mut store, false)?;
         assert!(known.contains_key(&loser));
         catalog.insert(&checkpoint.document, winner, &winning_path)?;
         store.save(CATALOG_ROOM, &checkpoint)?;
-        let known_snapshot = snapshot_known_notes(&peer, &mut store)?;
+        let known_snapshot = snapshot_known_notes(&peer, &mut store, false)?;
         assert_eq!(known_snapshot.len(), 1);
         assert!(known_snapshot.contains_key(&winner));
 
@@ -4799,6 +5278,7 @@ esac
                 endpoint,
                 note_uuid,
                 true,
+                false,
                 false,
                 &mut known,
             )?
@@ -4841,6 +5321,7 @@ esac
             winner,
             true,
             false,
+            false,
             &mut known,
         )?
         .expect("genuine deletion should dispatch");
@@ -4866,7 +5347,7 @@ esac
                 .winning_claim_at(&child)
                 .unwrap()
                 .document;
-            Ok((uuid, snapshot_known_notes(&peer, store)?))
+            Ok((uuid, snapshot_known_notes(&peer, store, false)?))
         })?;
         assert!(!known[&uuid].archived);
 
@@ -4886,6 +5367,7 @@ esac
                 &root,
                 iroh::SecretKey::from_bytes(&[1; 32]).public(),
                 uuid,
+                false,
                 false,
                 false,
                 &mut known,
@@ -4938,7 +5420,7 @@ esac
             Ok(())
         })?;
 
-        let mut known = ws.with_checkpoint(|store, _| snapshot_known_notes(&peer, store))?;
+        let mut known = ws.with_checkpoint(|store, _| snapshot_known_notes(&peer, store, false))?;
         let process = |known: &mut HashMap<Uuid, KnownNoteState>| {
             ws.with_checkpoint(|store, _| {
                 let catalog = HookSearchCatalog::load(store)?;
@@ -4952,6 +5434,7 @@ esac
                     local_endpoint,
                     note_uuid,
                     true,
+                    false,
                     false,
                     known,
                 )
@@ -5659,6 +6142,7 @@ esac
             group: None,
             events: vec![HookEvent::NoteCreated, HookEvent::NoteUpdated],
             paths: vec![],
+            attachment_kinds: Vec::new(),
             frontmatter: BTreeMap::new(),
             where_clause: None,
             view_as: None,
@@ -5770,6 +6254,7 @@ esac
             group: None,
             events: vec![HookEvent::NoteUpdated],
             paths: vec![],
+            attachment_kinds: Vec::new(),
             frontmatter: BTreeMap::new(),
             where_clause: None,
             view_as: None,
