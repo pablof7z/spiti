@@ -18,6 +18,7 @@ On M3, the Android `apps/android/gradlew` entry point also uses the shared workl
 
 ## Spiti+ for Android
 
+- Require Android verification only for tasks that specifically target Android behavior or delivery. For other tasks, proceed with the applicable release checks and record `android: not-verified` on the tracked work item when Android verification is skipped. Shared code changes alone do not make Android verification a release gate.
 - Run all Android test builds, JVM tests, emulator and device tests, and USB deployments on the M1 laptop. Use the Android section of `~/.agents/skills/m1-simulator-tests/SKILL.md` for the tested SSH, Gradle, emulator, and Daylight workflow.
 - Use `~/Work/household` as the Git anchor on M1. Put disposable Android worktrees and native and Gradle build output outside the mirrored `~/Work` tree. Copy test reports, screenshots, and delivery artifacts to the retained evidence location before removing the worktree.
 - Run `python3 apps/android/scripts/check-android-guardrails.py` locally before committing Android changes. Rebuild `libnotes_peer.so` and the Kotlin bindings on M1 with `apps/android/scripts/build-notes-peer.sh` whenever `crates/notes-peer` changes.
@@ -40,6 +41,7 @@ On M3, the Android `apps/android/gradlew` entry point also uses the shared workl
 | Rule | Enforced by |
 | --- | --- |
 | iOS/Rust/plugin static guardrails (native UI, neutral accent, path boundaries, zero legacy shims, deleted subsystems, `pbxproj` sync for `Spiti`/`SpitiTests`/`SpitiUIReviewTests`) | `python3 apps/ios/scripts/check-ios-guardrails.py` (local + CI `ios-guardrails`) |
+| Android runtime verification gates Android-specific work only | [Ship & Verify](.agents/skills/speckit-ship-verify/SKILL.md) applies task scope and records the Android verification status on the work item |
 | Android static guardrails (path layer, zero legacy shims, Loro metadata, no `Saved View` terminology) | `python3 apps/android/scripts/check-android-guardrails.py` (local + CI `android-guardrails`) |
 | Views are called "View" / "Views" (never "Saved View", `SavedQuery*`, or `saved-view-*`) across iOS, Android, backend, `DESIGN.md`, and `.agents/skills/` | `no-saved-view-terminology` in `check-ios-guardrails.py` & `check-android-guardrails.py` (local + CI) |
 | `Spiti`, `SpitiTests`, and `SpitiUIReviewTests` compile cleanly after pushes to `master` that affect those targets | `.github/workflows/notes-peer.yml` (`apple-framework`: `build-for-testing` for `Spiti` & `SpitiUIReview`) |

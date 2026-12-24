@@ -230,7 +230,7 @@ final class LauncherTests: XCTestCase {
             "archive/old.md",
         ])
 
-        // Record mixed MRU: note (t1), global command (t2), bound quick action (t3)
+        // Record mixed MRU: note (t1), global command (t2), pinned command (t3)
         let historyStore = LauncherHistoryStore(namespace: "test-workspace", defaults: defaults)
         let noteKey = CommandTarget.logicalPath("/archive/old")
         let cmdKey = CommandTarget.globalCommand("open-settings")
