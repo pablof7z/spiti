@@ -153,6 +153,13 @@ struct SpitiCommands: Commands {
         capabilities.isLauncherOpen
     }
 
+    private func canRunBuiltIn(_ id: String) -> Bool {
+        guard let discovery = CommandRegistry.builtInsByID[id]?.discovery else { return false }
+        return discovery.unavailableReason(
+            hasWindow: router.hasActiveDispatcher, capabilities: capabilities
+        ) == nil
+    }
+
     private func shortcut(for commandID: String) -> KeyboardShortcut? {
         keymap.activeShortcut(forCommandID: commandID, isLauncherOpen: isLauncherOpen)
     }
@@ -171,17 +178,17 @@ struct SpitiCommands: Commands {
                 router.dispatchInteractive(.command(id: CommandID.newNote))
             }
             .hotkeyShortcut(shortcut(for: CommandID.newNote))
-            .disabled(!capabilities.hasActiveWorkspace)
+            .disabled(!canRunBuiltIn(CommandID.newNote))
 
             Button("New Contact…") {
                 router.dispatchInteractive(.command(id: CommandID.newContact))
             }
-            .disabled(!capabilities.hasNewContact)
+            .disabled(!canRunBuiltIn(CommandID.newContact))
 
             Button("New View…") {
                 router.dispatchInteractive(.command(id: CommandID.newView))
             }
-            .disabled(!capabilities.hasNewView)
+            .disabled(!canRunBuiltIn(CommandID.newView))
 
             Button("New Template") {
                 router.dispatchInteractive(.command(id: CommandID.newTemplate))

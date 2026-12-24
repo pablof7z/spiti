@@ -11,7 +11,7 @@ enum CommandDiscovery {
         let app = appCommands.values.map(\.descriptor)
         let window = CommandRegistry.builtIns.compactMap { command -> ExecutableCommandDescriptor? in
             guard let discovery = command.discovery, appCommands[command.id] == nil,
-                  BuiltInExecutableCommands.descriptor(for: command.id) == nil,
+                  command.executable == nil,
                   DevicePlatform.isMac || !command.isMacOnly else { return nil }
             return .unparameterized(
                 id: command.id, title: command.title, subtitle: discovery.description,
@@ -45,17 +45,14 @@ enum CommandDiscovery {
             )
         }
 
-        // 2. Built-in parameterized commands (single source of truth: BuiltInExecutableCommands)
-        for exec in BuiltInExecutableCommands.all {
-            byID[exec.id] = exec.appCommandDescriptor(
-                available: hasWindow,
-                unavailableReason: hasWindow ? nil : noWindowReason
-            )
-        }
-
-        // 3. Window/path built-in commands from `CommandRegistry`
         for command in CommandRegistry.builtIns where byID[command.id] == nil {
-            if let discovery = command.discovery {
+            guard let discovery = command.discovery else { continue }
+            if let executable = command.executable?.descriptor {
+                let reason = discovery.unavailableReason(hasWindow: hasWindow, capabilities: caps)
+                byID[command.id] = executable.appCommandDescriptor(
+                    available: reason == nil, unavailableReason: reason
+                )
+            } else {
                 byID[command.id] = discovery.descriptor(
                     id: command.id, title: command.title, hasWindow: hasWindow, caps: caps
                 )

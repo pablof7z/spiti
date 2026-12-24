@@ -19,7 +19,7 @@ struct CommandInvocationInput: Equatable, Sendable {
     var sourcePaneID: UUID?
     var workspaceGroupID: UUID?
     var pipelineExecution: CommandPipelineExecution?
-    var resolvedURI: ResolvedWorkspaceURL?
+    var defaultBrowserDisposition: OpenDisposition?
 
     init(
         mode: CommandInvocationMode = .interactive,

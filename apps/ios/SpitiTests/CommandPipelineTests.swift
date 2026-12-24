@@ -104,6 +104,22 @@ final class CommandPipelineTests: XCTestCase {
         )
     }
 
+    func testNewViewDiscoveryUsesTheRegisteredWorkspaceCapability() throws {
+        func discoverNewView(canCreate: Bool) throws -> AppCommandDescriptor {
+            try XCTUnwrap(CommandDiscovery.live(
+                appCommands: [:], windowAvailable: true,
+                capabilities: CommandMenuCapabilities(hasActiveWorkspace: true, hasNewView: canCreate),
+                plugins: [], pipelines: [], excluding: []
+            ).first { $0.id == CommandID.newView })
+        }
+        let unavailable = try discoverNewView(canCreate: false)
+        XCTAssertFalse(unavailable.available)
+        XCTAssertEqual(unavailable.unavailableReason, "Views unavailable in current workspace")
+        let available = try discoverNewView(canCreate: true)
+        XCTAssertTrue(available.available)
+        XCTAssertNil(available.unavailableReason)
+    }
+
     func testOpenURIValidatesTypedArgumentsBeforePlacement() throws {
         XCTAssertThrowsError(try OpenURIArguments(["uri": .int(42)]))
         XCTAssertThrowsError(try OpenURIArguments(["width": .string("wide")]))

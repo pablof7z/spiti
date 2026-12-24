@@ -176,7 +176,7 @@ extension WorkspaceRootView {
             ))
             return .executed(nil)
         }
-        if input.mode == .interactive || input.resolvedURI != nil {
+        if input.mode == .interactive || input.defaultBrowserDisposition != nil {
             await prepareURICommandNavigation()
         }
         return await executeOpenURICommand(input: input)
@@ -258,7 +258,7 @@ extension WorkspaceRootView {
                 return await onOpenOwnedURI(route, requestedDisposition)
                 #endif
             }
-            if let resolved = input.resolvedURI ?? WorkspaceNavigator.resolveURL(rawURI, pluginHost: store.pluginHost) {
+            if let resolved = WorkspaceNavigator.resolveURL(rawURI, pluginHost: store.pluginHost) {
                 if resolved.destination == .system || disposition == .externalApp {
                     return await WorkspaceNavigator.executeSystemURICommand(
                         resolved, disposition: requestedDisposition, hasPaneOptions: arguments.hasPaneOptions
@@ -270,6 +270,7 @@ extension WorkspaceRootView {
                 }
                 switch resolved.destination {
                 case .browser:
+                    disposition = requestedDisposition ?? input.defaultBrowserDisposition ?? .currentPane
                     resolvedSelection = .web(url: resolved.url.absoluteString)
                     resolvedURIValue = .string(resolved.url.absoluteString)
                 case .plugin(let pane):
@@ -424,10 +425,7 @@ extension WorkspaceRootView {
         _ target: CommandTarget,
         input: CommandInvocationInput
     ) async -> CommandDispatchResult {
-        let (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)
-        var effectiveInput = input
-        effectiveInput.arguments = mergedArgs
-        let canPrompt = effectiveInput.mode == .interactive && effectiveInput.pipelineExecution == nil
+        let canPrompt = input.mode == .interactive && input.pipelineExecution == nil
         let launcherToken = canPrompt && launcherSession.isOpen
             ? launcherSession.presentation.selectionToken : nil
         let canProceed = {
@@ -435,22 +433,21 @@ extension WorkspaceRootView {
             return launcherSession.isOpen && launcherSession.presentation.selectionToken == launcherToken
         }
 
-        switch normalizedTarget {
+        switch target {
         case .command(let id):
-            let normID = CommandID.normalize(id)
-            if let definition = BuiltInExecutableCommands.definition(for: normID) {
-                return await definition.dispatch(self, effectiveInput, canPrompt)
+            if let definition = BuiltInExecutableCommands.definition(for: id) {
+                return await definition.dispatch(self, input, canPrompt)
             }
-            if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == normID }) {
-                let snapshot = effectiveInput.pipelineExecution?.snapshot ?? capturePipelineContext(effectiveInput)
+            if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }) {
+                let snapshot = input.pipelineExecution?.snapshot ?? capturePipelineContext(input)
                 let outcome = await executePluginLauncherCommand(
                     hostCmd,
-                    input: effectiveInput,
+                    input: input,
                     invocationPath: snapshot.logicalPath,
                     contextSelection: snapshot.selection,
                     canProceed: canProceed,
                     beforePerform: {
-                        if effectiveInput.mode == .interactive {
+                        if input.mode == .interactive {
                             await dismissLauncherBeforeCommand()
                         }
                     }
@@ -486,34 +483,34 @@ extension WorkspaceRootView {
                 case .cancelled:
                     return .unavailable(reason: "Command cancelled")
                 case .failed(let reason):
-                    if effectiveInput.mode == .interactive {
+                    if input.mode == .interactive {
                         showCommandPaletteToast(reason)
                     }
                     return .failed(reason: reason)
                 }
             }
             return dispatchCommandTargetSync(
-                normalizedTarget,
-                input: effectiveInput.stringArgument("title") ?? effectiveInput.logicalPath,
-                disposition: effectiveInput.disposition,
-                sourcePaneID: effectiveInput.sourcePaneID,
-                mode: effectiveInput.mode,
-                pipelineExecution: effectiveInput.pipelineExecution
+                target,
+                input: input.stringArgument("title") ?? input.logicalPath,
+                disposition: input.disposition,
+                sourcePaneID: input.sourcePaneID,
+                mode: input.mode,
+                pipelineExecution: input.pipelineExecution
             )
 
         case .pipeline(let pipelineID):
-            guard effectiveInput.pipelineExecution == nil else {
+            guard input.pipelineExecution == nil else {
                 return .failed(reason: "A composite command cannot contain another composite command.")
             }
             guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: pipelineID) else {
-                let label = KeymapStore.shared.title(for: normalizedTarget)
-                if effectiveInput.mode == .interactive {
+                let label = KeymapStore.shared.title(for: target)
+                if input.mode == .interactive {
                     showCommandPaletteToast("Composite command not found: \(label)")
                 }
                 return .staleTarget(label: label)
             }
-            let steps = CommandPipelineRunner.bindRuntimeInputs(effectiveInput.arguments, to: pipeline.steps)
-            let snapshot = capturePipelineContext(effectiveInput)
+            let steps = CommandPipelineRunner.bindRuntimeInputs(input.arguments, to: pipeline.steps)
+            let snapshot = capturePipelineContext(input)
             if canPrompt, !CommandPipeline.askSlots(in: steps).isEmpty {
                 let descriptors = WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
                 var compSteps: [LauncherCompositionStep] = []
@@ -553,17 +550,17 @@ extension WorkspaceRootView {
                 ))
                 return .executed(nil)
             }
-            if effectiveInput.mode == .interactive {
+            if input.mode == .interactive {
                 await dismissLauncherBeforeCommand()
             }
             return await executePipelineSteps(steps, snapshot: snapshot)
 
         default:
             return dispatchCommandTargetSync(
-                normalizedTarget,
-                input: effectiveInput.stringArgument("title") ?? effectiveInput.logicalPath,
-                disposition: effectiveInput.disposition,
-                sourcePaneID: effectiveInput.sourcePaneID
+                target,
+                input: input.stringArgument("title") ?? input.logicalPath,
+                disposition: input.disposition,
+                sourcePaneID: input.sourcePaneID
             )
         }
     }

@@ -163,57 +163,58 @@ enum BuiltInExecutableCommands {
         let dispatch: @MainActor @Sendable (WorkspaceRootView, CommandInvocationInput, Bool) async -> CommandDispatchResult
     }
 
-    static let definitions = [
-        Definition(
-            descriptor: openURI,
-            launcherCategory: .navigation,
-            launcherKeywords: ["url", "link", "open"],
-            launcherFooterVerb: "open",
-            showsCreationLocation: false,
-            composesInLauncher: true,
-            complete: { parameter, query in completeOpenURIArgument(parameterID: parameter, query: query) },
-            display: { parameter, value in displayOpenURIArgument(parameterID: parameter, value: value) },
-            dispatch: { workspace, input, canPrompt in
-                await workspace.dispatchOpenURICommand(input, canPrompt: canPrompt)
-            }
-        ),
-        Definition(
-            descriptor: newNote,
-            launcherCategory: .note,
-            launcherKeywords: ["create", "draft", "document", "add"],
-            launcherFooterVerb: "create",
-            showsCreationLocation: true,
-            composesInLauncher: false,
-            complete: { _, _ in [] },
-            display: { _, _ in nil },
-            launcherTextParameterID: NewNoteCommandArgs.title,
-            dispatch: { workspace, input, _ in workspace.dispatchNewNoteCommand(input) }
-        ),
-        Definition(
-            descriptor: newContact, launcherCategory: .note,
-            launcherKeywords: ["create", "person", "contact", "add"], launcherFooterVerb: "create",
-            showsCreationLocation: true, composesInLauncher: false,
-            complete: { _, _ in [] }, display: { _, _ in nil },
-            dispatch: { workspace, input, _ in workspace.dispatchNewContactCommand(input) }
-        ),
-        Definition(
-            descriptor: newView, launcherCategory: .views,
-            launcherKeywords: ["create", "view", "kanban", "calendar", "todos", "contacts", "add"], launcherFooterVerb: "create",
-            showsCreationLocation: true, composesInLauncher: false,
-            complete: { _, _ in [] }, display: { _, _ in nil },
-            dispatch: { workspace, input, _ in workspace.dispatchNewViewCommand(input) }
-        ),
-    ]
+    static let openURIDefinition = Definition(
+        descriptor: openURI,
+        launcherCategory: .navigation,
+        launcherKeywords: ["url", "link", "open"],
+        launcherFooterVerb: "open",
+        showsCreationLocation: false,
+        composesInLauncher: true,
+        complete: { parameter, query in completeOpenURIArgument(parameterID: parameter, query: query) },
+        display: { parameter, value in displayOpenURIArgument(parameterID: parameter, value: value) },
+        dispatch: { workspace, input, canPrompt in
+            await workspace.dispatchOpenURICommand(input, canPrompt: canPrompt)
+        }
+    )
 
+    static let newNoteDefinition = Definition(
+        descriptor: newNote,
+        launcherCategory: .note,
+        launcherKeywords: ["create", "draft", "document", "add"],
+        launcherFooterVerb: "create",
+        showsCreationLocation: true,
+        composesInLauncher: false,
+        complete: { _, _ in [] },
+        display: { _, _ in nil },
+        launcherTextParameterID: NewNoteCommandArgs.title,
+        dispatch: { workspace, input, _ in workspace.dispatchNewNoteCommand(input) }
+    )
+
+    static let newContactDefinition = Definition(
+        descriptor: newContact, launcherCategory: .note,
+        launcherKeywords: ["create", "person", "contact", "add"], launcherFooterVerb: "create",
+        showsCreationLocation: true, composesInLauncher: false,
+        complete: { _, _ in [] }, display: { _, _ in nil },
+        dispatch: { workspace, input, _ in workspace.dispatchNewContactCommand(input) }
+    )
+
+    static let newViewDefinition = Definition(
+        descriptor: newView, launcherCategory: .views,
+        launcherKeywords: ["create", "view", "kanban", "calendar", "todos", "contacts", "add"], launcherFooterVerb: "create",
+        showsCreationLocation: true, composesInLauncher: false,
+        complete: { _, _ in [] }, display: { _, _ in nil },
+        dispatch: { workspace, input, _ in workspace.dispatchNewViewCommand(input) }
+    )
+
+    static var definitions: [Definition] { CommandRegistry.builtIns.compactMap(\.executable) }
     static var all: [ExecutableCommandDescriptor] { definitions.map(\.descriptor) }
 
     static func definition(for id: String) -> Definition? {
-        let normalized = CommandID.normalize(id)
-        return definitions.first { $0.descriptor.id == normalized }
+        CommandRegistry.builtInsByID[CommandID.normalize(id)]?.executable
     }
 
     static func descriptor(for id: String) -> ExecutableCommandDescriptor? {
-        all.first { $0.id == CommandID.normalize(id) }
+        definition(for: id)?.descriptor
     }
 
     static func completeArgument(commandID: String, parameterID: String, query: String) -> [PluginCommandCompletion] {

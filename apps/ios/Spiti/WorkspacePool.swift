@@ -86,14 +86,6 @@ final class WorkspacePool: ObservableObject {
         await UIApplication.shared.open(url)
     }
 
-    /// URL resolver bridging `OpenableWorkspaceAddress` + `SpitiPluginHost`; injectable for tests.
-    var resolveWorkspaceURL: @MainActor (String, SpitiPluginHost?) -> ResolvedWorkspaceURL? = { address, pluginHost in
-        if let pluginHost {
-            return WorkspaceNavigator.resolveURL(address, pluginHost: pluginHost)
-        }
-        return WorkspaceNavigator.resolveURL(address)
-    }
-
     #if targetEnvironment(macCatalyst)
     /// Pending detached-window open request originating from the local IPC command server.
     struct PendingDetachedOpen: Equatable {

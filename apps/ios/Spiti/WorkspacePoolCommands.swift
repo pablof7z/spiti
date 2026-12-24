@@ -45,7 +45,7 @@ extension WorkspacePool {
 
     func handleRunCommand(_ command: MacAppRunCommand) async -> MacAppCommandResponse {
         let router = commandRouter
-        let target = CommandTarget.command(id: command.id, boundArguments: command.arguments)
+        let target = CommandTarget.command(id: command.id)
         var input = CommandInvocationInput.programmatic(
             logicalPath: command.path,
             arguments: command.arguments,
@@ -136,48 +136,46 @@ extension WorkspacePool {
             return await openOwnedURI(route, disposition: command.disposition, activate: command.activate)
         }
 
-        let targetLocation = focusedLocation ?? lastActiveLocation
-        let session: WorkspaceSession?
-        if let warm = cachedSession(for: targetLocation) {
-            session = warm
-        } else {
-            session = try? await openSession(for: targetLocation, priority: .userInitiated)
-        }
-
-        guard let resolved = resolveWorkspaceURL(command.uri, session?.store.pluginHost) else {
-            return .failure("Invalid URI: \(command.uri)")
-        }
-
-        switch resolved.destination {
-        case .system:
-            let result = await WorkspaceNavigator.executeSystemURICommand(
-                resolved, disposition: command.disposition, using: openSystemURL
-            )
-            return finishCommand(result)
-
-        case .browser, .plugin:
-            let windowID: UUID
-            switch await ensurePrimaryWindow(activate: command.activate) {
-            case .ready(let id):
-                windowID = id
-            case .failed(let message):
-                return .failure(message)
+        if primaryFallbackWindowID() == nil {
+            let location = lastActiveLocation
+            var session = cachedSession(for: location)
+            if session == nil {
+                session = try? await openSession(for: location, priority: .userInitiated)
             }
-            let router = commandRouter
-            let disposition = command.disposition ?? (resolved.destination == .browser ? WorkspaceNavigator.browserDefaultDisposition : nil)
-            let args: [String: CommandValue] = ["uri": .string(resolved.url.absoluteString)]
-            let target = CommandTarget.command(id: CommandID.openURI)
-            var runInput = CommandInvocationInput.programmatic(
-                arguments: args,
-                disposition: disposition
-            )
-            runInput.resolvedURI = resolved
-            guard let sceneID = await waitForCommandScene(windowID: windowID) else {
-                return .unavailable("Requested workspace window is unavailable")
+            let resolved = if let host = session?.store.pluginHost {
+                WorkspaceNavigator.resolveURL(command.uri, pluginHost: host)
+            } else {
+                WorkspaceNavigator.resolveURL(command.uri)
             }
-            let dispatchResult = await router.dispatch(target, input: runInput, sceneID: sceneID)
-            return finishCommand(dispatchResult, activate: command.activate)
+            guard let resolved else {
+                return .failure("Invalid URI: \(command.uri)")
+            }
+            if resolved.destination == .system {
+                let result = await WorkspaceNavigator.executeSystemURICommand(
+                    resolved, disposition: command.disposition, using: openSystemURL
+                )
+                return finishCommand(result)
+            }
         }
+
+        let windowID: UUID
+        switch await ensurePrimaryWindow(activate: command.activate) {
+        case .ready(let id):
+            windowID = id
+        case .failed(let reason):
+            return .failure(reason)
+        }
+        guard let sceneID = await waitForCommandScene(windowID: windowID) else {
+            return .unavailable("Requested workspace window is unavailable")
+        }
+        var input = CommandInvocationInput.programmatic(
+            arguments: ["uri": .string(command.uri)],
+            disposition: command.disposition
+        )
+        input.defaultBrowserDisposition = WorkspaceNavigator.browserDefaultDisposition
+        let result = await commandRouter.dispatch(.command(id: CommandID.openURI), input: input, sceneID: sceneID)
+        let openedPane = result.returnedValue?.field("pane")?.stringValue != nil
+        return finishCommand(result, activate: command.activate && openedPane)
     }
 }
 #endif

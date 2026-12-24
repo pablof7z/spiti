@@ -12,15 +12,16 @@ struct BuiltInCommandDiscovery: Equatable, Sendable {
     var unavailableReason: String? = nil
     var requiresWindow = true
 
-    func descriptor(id: String, title: String, hasWindow: Bool, caps: CommandMenuCapabilities) -> AppCommandDescriptor {
-        let reason: String?
-        if requiresWindow && !hasWindow {
-            reason = "No active workspace window"
-        } else if let capability, !caps[keyPath: capability] {
-            reason = unavailableReason ?? "Command unavailable in the active workspace"
-        } else {
-            reason = nil
+    func unavailableReason(hasWindow: Bool, capabilities: CommandMenuCapabilities) -> String? {
+        if requiresWindow && !hasWindow { return "No active workspace window" }
+        if let capability, !capabilities[keyPath: capability] {
+            return unavailableReason ?? "Command unavailable in the active workspace"
         }
+        return nil
+    }
+
+    func descriptor(id: String, title: String, hasWindow: Bool, caps: CommandMenuCapabilities) -> AppCommandDescriptor {
+        let reason = unavailableReason(hasWindow: hasWindow, capabilities: caps)
         return AppCommandDescriptor(
             id: id, title: title, description: description, scope: scope.rawValue,
             executionMode: "ui", inputSchema: [:], producesOutput: false,
@@ -29,7 +30,7 @@ struct BuiltInCommandDiscovery: Equatable, Sendable {
     }
 }
 
-struct BuiltInCommandDefinition: Identifiable, Equatable, Sendable {
+struct BuiltInCommandDefinition: Identifiable, Sendable {
     let id: String
     let title: String
     let subtitle: String?
@@ -42,6 +43,7 @@ struct BuiltInCommandDefinition: Identifiable, Equatable, Sendable {
     var discovery: BuiltInCommandDiscovery? = nil
     var requiresNoteContext = false
     var unmanagedWindowAction: UnmanagedWindowAction? = nil
+    var executable: BuiltInExecutableCommands.Definition? = nil
 
     enum UnmanagedWindowAction: Equatable, Sendable {
         case close
@@ -78,13 +80,17 @@ struct BuiltInCommandDefinition: Identifiable, Equatable, Sendable {
 enum CommandRegistry {
     static let builtIns: [BuiltInCommandDefinition] = [
         // General
-        BuiltInCommandDefinition(
-            id: BuiltInExecutableCommands.newNote.id,
-            title: BuiltInExecutableCommands.newNote.title, subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("n"), modifiers: .command),
-            iPadDefault: HotkeyBinding(key: .character("n"), modifiers: .command),
-            discovery: nil
+        executable(
+            BuiltInExecutableCommands.openURIDefinition, host: .dynamicShortcutsMenu,
+            discovery: .init(scope: .window, description: "Open a URI in the active workspace")
+        ),
+        executable(
+            BuiltInExecutableCommands.newNoteDefinition, host: .menuBar,
+            binding: HotkeyBinding(key: .character("n"), modifiers: .command),
+            discovery: .init(
+                scope: .window, description: "Create a new note in the current scope",
+                capability: \.hasActiveWorkspace, unavailableReason: "No active workspace"
+            )
         ),
         BuiltInCommandDefinition(
             id: CommandID.newTemplate, title: "New Template", subtitle: nil,
@@ -431,19 +437,32 @@ enum CommandRegistry {
             scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: nil, iPadDefault: nil
         ),
-        BuiltInCommandDefinition(
-            id: BuiltInExecutableCommands.newContact.id, title: BuiltInExecutableCommands.newContact.title, subtitle: nil,
-            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
-            macDefault: nil, iPadDefault: nil,
-            discovery: nil
+        executable(
+            BuiltInExecutableCommands.newContactDefinition, host: .dynamicShortcutsMenu,
+            discovery: .init(
+                scope: .window, description: "Create a new contact in the active workspace",
+                capability: \.hasNewContact, unavailableReason: "Contacts unavailable in current workspace"
+            )
         ),
-        BuiltInCommandDefinition(
-            id: BuiltInExecutableCommands.newView.id, title: BuiltInExecutableCommands.newView.title, subtitle: nil,
-            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
-            macDefault: nil, iPadDefault: nil,
-            discovery: nil
+        executable(
+            BuiltInExecutableCommands.newViewDefinition, host: .dynamicShortcutsMenu,
+            discovery: .init(
+                scope: .window, description: "Create a new View in the active workspace",
+                capability: \.hasNewView, unavailableReason: "Views unavailable in current workspace"
+            )
         ),
     ]
+
+    private static func executable(
+        _ definition: BuiltInExecutableCommands.Definition,
+        host: ShortcutHost, binding: HotkeyBinding? = nil, discovery: BuiltInCommandDiscovery
+    ) -> BuiltInCommandDefinition {
+        BuiltInCommandDefinition(
+            id: definition.descriptor.id, title: definition.descriptor.title, subtitle: nil,
+            scope: .global, host: host, isMacOnly: false, macDefault: binding, iPadDefault: binding,
+            discovery: discovery, executable: definition
+        )
+    }
 
     static let builtInsByID: [String: BuiltInCommandDefinition] = {
         var map: [String: BuiltInCommandDefinition] = [:]

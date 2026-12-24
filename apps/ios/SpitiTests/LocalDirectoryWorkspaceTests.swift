@@ -323,30 +323,15 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         )))
         XCTAssertTrue(webNewWin.ok)
         XCTAssertEqual(recorder.dispatched.last?.1.disposition, .newWindow)
-        XCTAssertEqual(recorder.dispatched.last?.1.resolvedURI?.destination, .browser)
 
         let webDefault = await pool.handleCommand(.openURI(MacAppOpenURICommand(
             uri: "https://example.com/default", activate: false
         )))
         XCTAssertTrue(webDefault.ok)
-        XCTAssertEqual(recorder.dispatched.last?.1.disposition, .newTab)
+        XCTAssertNil(recorder.dispatched.last?.1.disposition)
+        XCTAssertEqual(recorder.dispatched.last?.1.defaultBrowserDisposition, .newTab)
 
-        // 6. Plugin URI routes to .plugin delivery (and --new-window to detached plugin pane).
-        let stubPane = PluginURLPane(
-            descriptor: PluginPaneDescriptor(
-                pluginID: "demo-plugin",
-                paneKind: "item",
-                payloadJSON: #"{"id":"abc"}"#,
-                title: "Demo Item",
-                systemImage: "sparkles"
-            ),
-            actionTitle: "Open Demo"
-        )
-        pool.resolveWorkspaceURL = { address, _ in
-            WorkspaceNavigator.resolveURL(address) { url in
-                url.scheme == "demo" ? .pane(stubPane) : .unhandled
-            }
-        }
+        // 6. The receiving workspace owns resolution of the original plugin URI.
         let pluginResp = await pool.handleCommand(.openURI(MacAppOpenURICommand(
             uri: "demo://item/abc",
             disposition: .newTab,
@@ -364,7 +349,7 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         )))
         XCTAssertTrue(pluginNewWin.ok)
         XCTAssertEqual(recorder.dispatched.last?.1.disposition, .newWindow)
-        XCTAssertEqual(recorder.dispatched.last?.1.resolvedURI?.destination, .plugin(stubPane))
+        XCTAssertEqual(recorder.dispatched.last?.1.stringArgument("uri"), "demo://item/abc")
     }
     #endif
 }
