@@ -115,6 +115,10 @@ enum PaneCommandTarget {
 }
 
 extension WorkspaceLayoutController {
+    func canReuseEmptyPane(_ selection: WorkspaceSidebarSelection, opening target: WorkspaceSidebarSelection?) -> Bool {
+        isSingleTabSinglePane && selection == .empty && target?.isPendingURI != true
+    }
+
     func findPane(matchingTarget rawTarget: String) -> (tabID: UUID, paneID: UUID)? {
         guard let target = PaneCommandTarget(rawTarget) else { return nil }
         return findPane(matching: target)

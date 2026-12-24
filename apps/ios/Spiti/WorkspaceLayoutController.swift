@@ -180,7 +180,7 @@ final class WorkspaceLayoutController: ObservableObject {
     ) -> Bool {
         let tabIdx = activeTabIndex
         guard let sourcePane = tabs[tabIdx].root.pane(id: targetID) else { return false }
-        if isSingleTabSinglePane && sourcePane.selection == .empty && target?.isPendingURI != true {
+        if canReuseEmptyPane(sourcePane.selection, opening: target) {
             guard let target else { return false }
             navigatePane(id: sourcePane.id, to: target)
             if autoFocus, let notePath = target.activeNotePath {
@@ -402,7 +402,7 @@ final class WorkspaceLayoutController: ObservableObject {
     @discardableResult
     func createTab(opening target: WorkspaceSidebarSelection? = nil, autoFocus: Bool = false) -> UUID {
         let resolvedTarget = target ?? fallbackSelection
-        if isSingleTabSinglePane && activeSelection == .empty && !resolvedTarget.isPendingURI {
+        if canReuseEmptyPane(activeSelection, opening: resolvedTarget) {
             let paneID = activePaneID
             navigatePane(id: paneID, to: resolvedTarget)
             if autoFocus, let notePath = resolvedTarget.activeNotePath {
@@ -421,7 +421,7 @@ final class WorkspaceLayoutController: ObservableObject {
 
     @discardableResult
     func createBackgroundTab(opening target: WorkspaceSidebarSelection) -> UUID {
-        if isSingleTabSinglePane && activeSelection == .empty && !target.isPendingURI {
+        if canReuseEmptyPane(activeSelection, opening: target) {
             navigatePane(id: activePaneID, to: target)
             return activeTabID
         }
