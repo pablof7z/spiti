@@ -34,6 +34,36 @@ struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertibl
         self.init(identity)
     }
 
+    /// Absolute authored paths can be relocated without an invoking note's context.
+    init?(absoluteReference: String) {
+        guard absoluteReference.hasPrefix("/") else { return nil }
+        self.init(absoluteReference)
+    }
+
+    struct Relocation {
+        private let mapping: [CanonicalLogicalPath: CanonicalLogicalPath]
+        private let ancestors: [(CanonicalLogicalPath, CanonicalLogicalPath)]
+
+        init?(_ mapping: [CanonicalLogicalPath: CanonicalLogicalPath]) {
+            // The nearest renamed ancestor takes precedence for descendants.
+            let ancestors = mapping.filter { !$0.key.isRoot && $0.key != $0.value }
+                .sorted { $0.key.ancestors.count > $1.key.ancestors.count }
+            guard !ancestors.isEmpty else { return nil }
+            self.mapping = mapping
+            self.ancestors = ancestors.map { ($0.key, $0.value) }
+        }
+
+        func resolve(_ path: CanonicalLogicalPath) -> CanonicalLogicalPath {
+            if let exact = mapping[path] { return exact }
+            for (oldAncestor, newAncestor) in ancestors {
+                if let rewritten = path.replacingAncestor(oldAncestor, with: newAncestor) {
+                    return rewritten
+                }
+            }
+            return path
+        }
+    }
+
     init(storageDirectory directory: String) {
         if let identity = storageDirectoryScopeIdentity(directory: directory) {
             self.init(identity)

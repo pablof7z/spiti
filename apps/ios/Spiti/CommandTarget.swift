@@ -195,6 +195,16 @@ enum NewNoteCommandArgs {
 }
 
 /// Single canonical identity for every bindable, pinnable, MRU-tracked, and runnable target in Spiti+.
+extension CanonicalLogicalPath.Relocation {
+    func rewriteCommandPathArgument(_ argument: CommandValue) -> CommandValue {
+        guard let value = argument.stringValue, let current = CanonicalLogicalPath(absoluteReference: value) else {
+            return argument
+        }
+        let mapped = resolve(current)
+        return mapped == current ? argument : .string(mapped.authoredPath)
+    }
+}
+
 enum CommandTarget: Codable, Hashable, Sendable {
     /// Any global, built-in, contextual active-note, group-switch, or plugin command.
     case command(id: String)

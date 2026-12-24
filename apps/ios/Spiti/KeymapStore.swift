@@ -777,8 +777,9 @@ final class KeymapStore: ObservableObject {
             case .parameterizedCommand(let id, let boundArguments):
                 let pathKeys = pathParameterIDs(id)
                 return boundArguments.contains { key, argument in
-                    guard pathKeys.contains(key), let value = argument.stringValue, value.hasPrefix("/") else { return false }
-                    return prunedPaths.contains(CanonicalLogicalPath(value))
+                    guard pathKeys.contains(key), let value = argument.stringValue,
+                          let path = CanonicalLogicalPath(absoluteReference: value) else { return false }
+                    return prunedPaths.contains(path)
                 }
             case .command, .launcherPreset, .pipeline:
                 return false
@@ -795,32 +796,7 @@ final class KeymapStore: ObservableObject {
         mapping: [CanonicalLogicalPath: CanonicalLogicalPath],
         pathParameterIDs: (String) -> Set<String> = { _ in [] }
     ) {
-        guard !mapping.isEmpty else { return }
-
-        // Longest-ancestor-first ordering so nested folders rewrite before outer ancestors.
-        let orderedAncestors = mapping
-            .filter { !$0.key.isRoot && $0.key != $0.value }
-            .sorted { $0.key.ancestors.count > $1.key.ancestors.count }
-        guard !orderedAncestors.isEmpty else { return }
-
-        func mappedPath(for path: CanonicalLogicalPath) -> CanonicalLogicalPath {
-            if let exact = mapping[path] {
-                return exact
-            }
-            for (oldAncestor, newAncestor) in orderedAncestors {
-                if let rewritten = path.replacingAncestor(oldAncestor, with: newAncestor) {
-                    return rewritten
-                }
-            }
-            return path
-        }
-
-        func rewritePathArgument(_ argument: CommandValue) -> CommandValue {
-            guard let value = argument.stringValue, value.hasPrefix("/") else { return argument }
-            let current = CanonicalLogicalPath(value)
-            let mapped = mappedPath(for: current)
-            return mapped == current ? argument : .string(mapped.authoredPath)
-        }
+        guard let relocation = CanonicalLogicalPath.Relocation(mapping) else { return }
 
         var unmovedEntries: [(CommandTarget, KeymapOverride)] = []
         var movedEntries: [(CommandTarget, CommandTarget, KeymapOverride)] = []
@@ -830,15 +806,15 @@ final class KeymapStore: ObservableObject {
             let updatedTarget: CommandTarget
             switch target {
             case .path(let path):
-                let next = mappedPath(for: path)
+                let next = relocation.resolve(path)
                 updatedTarget = next == path ? target : .path(next)
             case .scopedCommand(let commandID, let scopePath):
-                let next = mappedPath(for: scopePath)
+                let next = relocation.resolve(scopePath)
                 updatedTarget = next == scopePath ? target : .scopedCommand(commandID: commandID, scopePath: next)
             case .parameterizedCommand(let id, let boundArguments):
                 var remapped = boundArguments
                 for key in pathParameterIDs(id) {
-                    if let argument = remapped[key] { remapped[key] = rewritePathArgument(argument) }
+                    if let argument = remapped[key] { remapped[key] = relocation.rewriteCommandPathArgument(argument) }
                 }
                 updatedTarget = remapped == boundArguments ? target : .command(id: id, boundArguments: remapped)
             case .command, .launcherPreset, .pipeline:
@@ -868,7 +844,7 @@ final class KeymapStore: ObservableObject {
         var nextPresets = presets
         for idx in nextPresets.indices {
             if let pathScope = nextPresets[idx].spec.pathScope {
-                let next = mappedPath(for: pathScope.path)
+                let next = relocation.resolve(pathScope.path)
                 if next != pathScope.path {
                     nextPresets[idx].spec.pathScope = LauncherPathScope(path: next, mode: pathScope.mode)
                     changed = true
@@ -881,7 +857,7 @@ final class KeymapStore: ObservableObject {
             presets = nextPresets
         }
         let compositesChanged = compositeCommands.relocatePaths(
-            parameterIDs: pathParameterIDs, rewrite: rewritePathArgument
+            parameterIDs: pathParameterIDs, rewrite: relocation.rewriteCommandPathArgument
         )
         if changed && !compositesChanged { persistAndNotify() }
     }
