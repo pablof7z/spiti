@@ -135,12 +135,12 @@ enum CommandRegistry {
         ),
         BuiltInCommandDefinition(
             id: CommandID.insertInlineView, title: "Insert Inline View", subtitle: "Embed a live View in the current note",
-            scope: .global, host: .viewLocal, isMacOnly: false,
+            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
             macDefault: nil, iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.insertKanbanColumn, title: "Insert Kanban Column", subtitle: "Embed a Kanban board column in the current note",
-            scope: .global, host: .viewLocal, isMacOnly: false,
+            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
             macDefault: nil,
             iPadDefault: nil
         ),
@@ -158,7 +158,7 @@ enum CommandRegistry {
         ),
         BuiltInCommandDefinition(
             id: CommandID.addDevice, title: "Add a Device", subtitle: "Create a pairing link for another device",
-            scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
             macDefault: nil,
             iPadDefault: nil
         ),
@@ -453,13 +453,13 @@ enum CommandRegistry {
             macDefault: nil, iPadDefault: nil
         ),
         executable(
-            BuiltInExecutableCommands.newContactDefinition, host: .dynamicShortcutsMenu,
+            BuiltInExecutableCommands.newContactDefinition, host: .menuBar,
             availability: .init(
                 capability: \CommandMenuCapabilities.hasNewContact, explanation: "Contacts unavailable in current workspace"
             )
         ),
         executable(
-            BuiltInExecutableCommands.newViewDefinition, host: .dynamicShortcutsMenu,
+            BuiltInExecutableCommands.newViewDefinition, host: .menuBar,
             availability: .init(
                 capability: \CommandMenuCapabilities.hasNewView, explanation: "Views unavailable in current workspace"
             )

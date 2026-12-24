@@ -463,4 +463,41 @@ final class KeymapStoreTests: XCTestCase {
             HotkeyBinding(key: .character("t"), modifiers: .command)
         )
     }
+
+    func testCustomHotkeysOnMenuBarAndDynamicCommandsAreNeverStranded() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = KeymapStore(defaults: defaults, isMac: true)
+
+        // Commands hosted in SpitiCommands' File -> New menu keep host == .menuBar
+        // (and attach .hotkeyShortcut in SpitiCommands) so they never duplicate in Shortcuts.
+        let menuHostedIDs = [CommandID.newContact, CommandID.newView, CommandID.newTemplate]
+        for (idx, id) in menuHostedIDs.enumerated() {
+            XCTAssertEqual(CommandRegistry.host(for: .command(id: id)), .menuBar, "\(id) should be menuBar-hosted")
+            let binding = HotkeyBinding(key: .character("\(idx + 1)"), modifiers: [.control, .option])
+            store.setBinding(binding, for: .command(id: id))
+            XCTAssertFalse(
+                store.customShortcutEntries.contains(where: { $0.target == .command(id: id) }),
+                "\(id) is menuBar-hosted and must not duplicate in customShortcutEntries"
+            )
+        }
+
+        // Commands with no menu bar button or view-local shortcut must route through
+        // .dynamicShortcutsMenu so user-recorded hotkeys register in CommandMenu("Shortcuts").
+        let dynamicIDs = [CommandID.addDevice, CommandID.insertInlineView, CommandID.insertKanbanColumn]
+        for (idx, id) in dynamicIDs.enumerated() {
+            XCTAssertEqual(CommandRegistry.host(for: .command(id: id)), .dynamicShortcutsMenu, "\(id) should route through Shortcuts menu")
+            let binding = HotkeyBinding(key: .character("\(idx + 4)"), modifiers: [.control, .option])
+            store.setBinding(binding, for: .command(id: id))
+            XCTAssertTrue(
+                store.customShortcutEntries.contains(where: { $0.target == .command(id: id) && $0.binding == binding }),
+                "\(id) must appear in customShortcutEntries when bound"
+            )
+        }
+
+        // Only commands with an actual view-local .hotkeyShortcut(...) registration may claim .viewLocal.
+        let viewLocalIDs = CommandRegistry.builtIns.filter { $0.host == .viewLocal }.map(\.id)
+        XCTAssertEqual(viewLocalIDs, [CommandID.calendarToday])
+    }
 }

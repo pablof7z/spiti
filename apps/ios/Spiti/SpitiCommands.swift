@@ -183,16 +183,19 @@ struct SpitiCommands: Commands {
             Button("New Contact…") {
                 router.dispatchInteractive(.command(id: CommandID.newContact))
             }
+            .hotkeyShortcut(shortcut(for: CommandID.newContact))
             .disabled(!canRunBuiltIn(CommandID.newContact))
 
             Button("New View…") {
                 router.dispatchInteractive(.command(id: CommandID.newView))
             }
+            .hotkeyShortcut(shortcut(for: CommandID.newView))
             .disabled(!canRunBuiltIn(CommandID.newView))
 
             Button("New Template") {
                 router.dispatchInteractive(.command(id: CommandID.newTemplate))
             }
+            .hotkeyShortcut(shortcut(for: CommandID.newTemplate))
             .disabled(!capabilities.hasActiveWorkspace)
 
             Button("New Browser Tab") {
