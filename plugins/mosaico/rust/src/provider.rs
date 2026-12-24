@@ -2690,7 +2690,11 @@ mod tests {
             mock_relay.push(answer_ev).await;
         });
 
-        let snap2 = provider.load_session_properties(&handles, None);
+        let update = provider
+            .wait_session_properties(&handles, &snap1.revision, Duration::from_secs(2), None)
+            .unwrap();
+        assert!(update.changed);
+        let snap2 = update.snapshot;
         assert_ne!(snap1.revision, snap2.revision);
         assert_eq!(
             snap2.sessions.get("flint-138-agy"),
