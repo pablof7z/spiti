@@ -289,9 +289,34 @@ final class CommandPipelineTests: XCTestCase {
             XCTAssertFalse(views.compactMap { $0 as? UICollectionViewListCell }.isEmpty)
             #if !targetEnvironment(macCatalyst)
             XCTAssertTrue(hasNativeToolbarItem("pipeline-new-button", title: "New Composite Command", views: views))
+            XCTAssertTrue(hasNativeListRow("pipeline-edit-row", views: views))
             #endif
         }
     }
+
+    #if !targetEnvironment(macCatalyst)
+    func testSettingsMountsTheCompositeCommandsNavigationRow() throws {
+        let store = try makeWorkspaceStore()
+        let settings = SettingsView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: nil,
+            changeFolder: { _ in },
+            switchGroup: { _ in },
+            createGroup: { _, _ in },
+            joinGroup: { _, _ in },
+            leaveGroup: { _ in },
+            pairingCoordinator: DevicePairingCoordinator(storageDirectory: store.markdownFolderURL),
+            acceptPairingLink: { _ in 0 }
+        )
+        for size in [UserInterfaceSizeClass.compact, .regular] {
+            withMountedViews(settings.environment(\.horizontalSizeClass, size), height: 900) { views in
+                XCTAssertTrue(hasNativeListRow("settings-composite-commands-row", views: views))
+            }
+        }
+    }
+    #endif
 
     func testOpeningCompositeCommandPresentsNativeEditorSheet() throws {
         let store = try makeWorkspaceStore()
@@ -311,6 +336,14 @@ final class CommandPipelineTests: XCTestCase {
 
         let editor = try XCTUnwrap(host.presentedViewController)
         XCTAssertNotNil(editor.presentationController)
+        #if !targetEnvironment(macCatalyst)
+        XCTAssertNotNil(editor.sheetPresentationController)
+        editor.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        let views = descendants(of: editor.view)
+        XCTAssertTrue(views.contains { $0 is UICollectionView })
+        XCTAssertTrue(views.contains { $0 is UINavigationBar })
+        #endif
     }
 
     func testEmptyCompositeCommandsUsesNativeUnavailableView() throws {
@@ -351,6 +384,10 @@ final class CommandPipelineTests: XCTestCase {
             #if !targetEnvironment(macCatalyst)
             XCTAssertTrue(hasNativeToolbarItem("pipeline-cancel-button", title: "Cancel", views: views))
             XCTAssertTrue(hasNativeToolbarItem("pipeline-save-button", title: "Save", views: views))
+            XCTAssertTrue(hasNativeMenu("pipeline-command-picker", action: "Open URI", views: views))
+            XCTAssertTrue(hasNativeMenu("pipeline-source-uri", action: "Ask when run", views: views))
+            XCTAssertTrue(hasNativeMenu("pipeline-value-disposition", action: "Open in New Tab", views: views))
+            XCTAssertTrue(hasNativeControl("pipeline-remove-step-0", views: views))
             #endif
             XCTAssertTrue(views.compactMap { $0 as? UIButton }.contains { button in
                 button.showsMenuAsPrimaryAction || button.menu != nil
@@ -387,6 +424,12 @@ final class CommandPipelineTests: XCTestCase {
             XCTAssertTrue(views.contains { $0 is UICollectionView })
             XCTAssertFalse(views.compactMap { $0 as? UICollectionViewListCell }.isEmpty)
             XCTAssertTrue(views.contains { $0 is UIScrollView && !($0 is UICollectionView) })
+            #if !targetEnvironment(macCatalyst)
+            XCTAssertTrue(hasNativeListRow("launcher-pipe-candidate-\(command.id)", views: views))
+            XCTAssertTrue(hasNativeControl("launcher-composition-pipe-button", views: views))
+            XCTAssertTrue(hasNativeControl("launcher-composition-pill-uri", views: views))
+            XCTAssertTrue(hasNativeMenu("launcher-composition-options-0", action: "pane target", views: views))
+            #endif
         }
     }
 
@@ -398,6 +441,7 @@ final class CommandPipelineTests: XCTestCase {
                 canonicalCommandID: command.id,
                 title: command.title,
                 baseParameters: command.parameters,
+                boundArguments: ["uri": .string("https://example.com")],
                 activeParameterIndex: command.parameters.count
             )
         }
@@ -422,6 +466,9 @@ final class CommandPipelineTests: XCTestCase {
             onDismiss: {}
         )) { views in
             XCTAssertGreaterThanOrEqual(views.filter { $0 is UICollectionViewListCell }.count, 2)
+            #if !targetEnvironment(macCatalyst)
+            XCTAssertTrue(hasNativeListRow("launcher-composition-save-pipeline-row", views: views))
+            #endif
         }
     }
 
@@ -672,6 +719,31 @@ final class CommandPipelineTests: XCTestCase {
         return contains(root)
     }
 
+    #if !targetEnvironment(macCatalyst)
+    private func hasNativeListRow(_ id: String, views: [UIView]) -> Bool {
+        views.compactMap { $0 as? UICollectionViewListCell }.contains {
+            containsAccessibilityIdentifier(id, in: $0)
+        }
+    }
+
+    private func hasNativeControl(_ id: String, views: [UIView]) -> Bool {
+        views.compactMap { $0 as? UIControl }.contains {
+            containsAccessibilityIdentifier(id, in: $0)
+        }
+    }
+
+    private func hasNativeMenu(_ id: String, action: String, views: [UIView]) -> Bool {
+        func containsAction(_ menu: UIMenu) -> Bool {
+            menu.children.contains { element in
+                element.title == action || (element as? UIMenu).map(containsAction) == true
+            }
+        }
+        return views.compactMap { $0 as? UIButton }.contains { button in
+            guard let menu = button.menu else { return false }
+            return containsAccessibilityIdentifier(id, in: button) || containsAction(menu)
+        }
+    }
+
     private func hasNativeToolbarItem(_ id: String, title: String, views: [UIView]) -> Bool {
         views.compactMap { $0 as? UINavigationBar }.contains { bar in
             (bar.items ?? []).contains { item in
@@ -682,4 +754,5 @@ final class CommandPipelineTests: XCTestCase {
             }
         }
     }
+    #endif
 }
