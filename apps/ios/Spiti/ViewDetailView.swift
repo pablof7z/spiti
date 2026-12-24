@@ -350,7 +350,9 @@ struct ViewDetailView: View {
                     Text(appleCalendarErrorMessage ?? "")
                 }
         } else if case .invalidDefinition(let message) = resolution {
-            InvalidViewMessage(message: message)
+            NativeUnavailableMessage(
+                title: "Invalid View", message: message, systemImage: "exclamationmark.triangle"
+            )
                 .navigationTitle("View")
         } else if let diagnostic = viewDiagnostic(for: resolution) {
             brokenBaseView(title: diagnostic.title, message: diagnostic.message)
@@ -406,26 +408,6 @@ struct ViewDetailView: View {
             .buttonStyle(.bordered)
         }
         .navigationTitle("View")
-    }
-
-    private struct InvalidViewMessage: UIViewRepresentable {
-        let message: String
-
-        private var configuration: UIContentUnavailableConfiguration {
-            var configuration = UIContentUnavailableConfiguration.empty()
-            configuration.image = UIImage(systemName: "exclamationmark.triangle")
-            configuration.text = "Invalid View"
-            configuration.secondaryText = message
-            return configuration
-        }
-
-        func makeUIView(context: Context) -> UIContentUnavailableView {
-            UIContentUnavailableView(configuration: configuration)
-        }
-
-        func updateUIView(_ view: UIContentUnavailableView, context: Context) {
-            view.configuration = configuration
-        }
     }
 
     @ViewBuilder

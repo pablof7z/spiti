@@ -1,6 +1,5 @@
 import SpitiPluginKit
 import SwiftUI
-import UIKit
 
 /// Native Settings screen for authoring, editing, and hotkey-binding multi-step `CommandPipeline`s.
 struct CommandPipelineSettingsView: View {
@@ -23,7 +22,11 @@ struct CommandPipelineSettingsView: View {
         List {
             if keymap.pipelines.isEmpty {
                 Section {
-                    EmptyCompositeCommandsView()
+                    NativeUnavailableMessage(
+                        title: "No Composite Commands",
+                        message: "Chain commands with | in Command P or create a reusable multi-step flow here.",
+                        systemImage: "arrow.triangle.branch"
+                    )
                 }
             } else {
                 Section("Saved Composite Commands") {
@@ -99,24 +102,6 @@ struct CommandPipelineSettingsView: View {
             .frame(minWidth: 520, minHeight: 500)
             #endif
         }
-    }
-}
-
-private struct EmptyCompositeCommandsView: UIViewRepresentable {
-    private var configuration: UIContentUnavailableConfiguration {
-        var configuration = UIContentUnavailableConfiguration.empty()
-        configuration.image = UIImage(systemName: "arrow.triangle.branch")
-        configuration.text = "No Composite Commands"
-        configuration.secondaryText = "Chain commands with | in Command P or create a reusable multi-step flow here."
-        return configuration
-    }
-
-    func makeUIView(context: Context) -> UIContentUnavailableView {
-        UIContentUnavailableView(configuration: configuration)
-    }
-
-    func updateUIView(_ view: UIContentUnavailableView, context: Context) {
-        view.configuration = configuration
     }
 }
 
