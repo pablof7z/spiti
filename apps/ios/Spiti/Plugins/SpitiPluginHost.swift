@@ -77,7 +77,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     private let sidebarAccessoriesEnabled: Bool
     private weak var store: WorkspaceStore?
     private let sceneRegistry = SceneRegistry<ScenePluginRouter>()
-    private struct SceneBinding: Sendable {
+    private struct SceneBinding: Equatable, Sendable {
         let id: String
         let token: UUID?
     }
@@ -1029,8 +1029,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func dismissSheet() {
-        if let binding = presentedSheetScene ?? commandSceneBinding {
-            presentedSheetScene = nil
+        if let binding = commandSceneBinding ?? presentedSheetScene {
+            if binding == presentedSheetScene { presentedSheetScene = nil }
             registeredRouter(for: binding)?.dismissSheet()
             return
         }
