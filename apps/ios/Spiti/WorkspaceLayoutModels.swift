@@ -118,7 +118,7 @@ struct WorkspacePaneState: Equatable, Identifiable {
     var historyIndex: Int
     var pendingAutoFocusPath: String?
     /// Optional explicit user-assigned target name for `workspace.open-uri` reuse.
-    /// Never populated for anonymous panes (anonymous panes match by `id.uuidString`).
+    /// Anonymous panes use a transient command target handle.
     var targetName: String? = nil
     var commandTargetHandle: UUID? = nil
 
@@ -171,13 +171,14 @@ struct WorkspacePaneState: Equatable, Identifiable {
         } else if selection != target {
             webTitle = nil
         }
-        let wasEmptyPlaceholder = (selection == .empty && history == [WorkspaceHistoryEntry(selection: .empty)])
+        let wasPlaceholder = (selection == .empty || selection.isPendingURI)
+            && history == [WorkspaceHistoryEntry(selection: selection)]
         selection = target
         detailNavPath = []
         guard recordHistory else { return }
         if case .newDraft = target { return }
         let entry = WorkspaceHistoryEntry(selection: target)
-        if wasEmptyPlaceholder && target != .empty {
+        if wasPlaceholder {
             history = [entry]
             historyIndex = 0
             return

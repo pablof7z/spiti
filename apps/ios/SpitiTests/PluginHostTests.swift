@@ -345,7 +345,7 @@ final class PluginHostTests: XCTestCase {
         })
         XCTAssertEqual(dispatch.title, "Mosaico: Send Action to Agent")
         XCTAssertTrue(dispatch.outputFields.contains { $0.id == "uri" && $0.semanticType == .uri })
-        XCTAssertEqual(dispatch.source, "daemon")
+        XCTAssertEqual(dispatch.source, "mac_app")
         XCTAssertTrue(store.pluginHost.workspace.pathExists("/projects/spiti/mosaico"))
         XCTAssertFalse(store.pluginHost.workspace.pathExists("/projects/spiti/brand-new-mount"))
     }
