@@ -166,7 +166,7 @@ extension WorkspacePool {
             return .unavailable("Requested workspace window is unavailable")
         }
         var input = CommandInvocationInput.programmatic(
-            arguments: ["uri": .string(command.uri)],
+            arguments: [OpenURIArguments.Parameter.uri.rawValue: .string(command.uri)],
             disposition: command.disposition
         )
         input.uriWindowOptions = .init(

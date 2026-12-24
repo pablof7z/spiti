@@ -76,51 +76,7 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
 
 /// Authoritative catalog of built-in parameterized commands (single source of truth).
 enum BuiltInExecutableCommands {
-    static let openURI = ExecutableCommandDescriptor(
-        id: CommandID.openURI,
-        title: "Open URI",
-        subtitle: "Open a URI or prepare a named pane target",
-        systemImage: "arrow.up.forward.app",
-        parameterSummary: "Open {uri} in {disposition}",
-        parameters: [
-            PluginCommandParameter(
-                id: "uri",
-                placeholder: "uri",
-                kind: .text,
-                semanticType: .uri,
-                isOptional: true
-            ),
-            PluginCommandParameter(
-                id: "disposition",
-                placeholder: "disposition",
-                kind: .entity,
-                semanticType: .string,
-                isOptional: true
-            ),
-            PluginCommandParameter(
-                id: "target",
-                placeholder: "pane target",
-                kind: .text,
-                semanticType: .pane,
-                isOptional: true
-            ),
-            PluginCommandParameter(
-                id: "width",
-                placeholder: "width (px or fraction)",
-                kind: .text,
-                semanticType: .string,
-                isOptional: true
-            ),
-        ],
-        outputFields: [
-            PluginCommandOutputField(id: "pane", label: "Pane Target", semanticType: .pane),
-            PluginCommandOutputField(id: "uri", label: "URI", semanticType: .uri),
-        ],
-        dispositionSupport: .allPaneTargets(default: .currentPane),
-        scope: "window",
-        executionMode: "ui",
-        source: "mac_app"
-    )
+    static let openURI = OpenURIArguments.descriptor
 
     static let newNote = ExecutableCommandDescriptor(
         id: CommandID.newNote,
@@ -227,7 +183,7 @@ enum BuiltInExecutableCommands {
     }
 
     private static func completeOpenURIArgument(parameterID: String, query: String) -> [PluginCommandCompletion] {
-        guard parameterID == "disposition" else { return [] }
+        guard parameterID == OpenURIArguments.Parameter.disposition.rawValue else { return [] }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return OpenURIArguments.supportedDispositions
             .compactMap { disposition in
@@ -245,7 +201,7 @@ enum BuiltInExecutableCommands {
     }
 
     private static func displayOpenURIArgument(parameterID: String, value: CommandValue) -> String? {
-        guard parameterID == "disposition",
+        guard parameterID == OpenURIArguments.Parameter.disposition.rawValue,
               let raw = value.stringValue else {
             return nil
         }

@@ -24,68 +24,6 @@ enum PaneWidthSpec: Equatable, Sendable {
     }
 }
 
-/// Validates the wire values for Open URI before navigation can change pane state.
-struct OpenURIArguments {
-    let uri: String?
-    let target: String?
-    let disposition: OpenDisposition?
-    let width: PaneWidthSpec?
-
-    var hasPaneOptions: Bool { target != nil || width != nil }
-
-    static var supportedDispositions: [OpenDisposition] {
-        #if targetEnvironment(macCatalyst)
-        OpenDisposition.wireDispositions
-        #else
-        [.currentPane]
-        #endif
-    }
-
-    struct InvalidValue: LocalizedError {
-        let parameter: String
-        let expected: String
-
-        var errorDescription: String? { "Invalid \(parameter): expected \(expected)." }
-    }
-
-    init(_ arguments: [String: CommandValue]) throws {
-        func text(_ key: String) throws -> String? {
-            guard let argument = arguments[key], argument != .null else { return nil }
-            guard let value = argument.nonEmptyTrimmedString else {
-                throw InvalidValue(parameter: key, expected: "nonempty text")
-            }
-            return value
-        }
-
-        uri = try text("uri")
-        target = try text("target")
-        if let requestedDisposition = try text("disposition") {
-            guard let result = OpenDisposition(wireValue: requestedDisposition) else {
-                throw InvalidValue(parameter: "disposition", expected: "a supported open disposition")
-            }
-            disposition = result
-        } else {
-            disposition = nil
-        }
-
-        if let rawWidth = arguments["width"], rawWidth != .null {
-            let input: String?
-            switch rawWidth {
-            case .string, .int, .unsignedInt, .double:
-                input = rawWidth.displayText
-            default:
-                input = nil
-            }
-            guard let value = PaneWidthSpec.parse(input) else {
-                throw InvalidValue(parameter: "width", expected: "a positive fraction or pixel width")
-            }
-            width = value
-        } else {
-            width = nil
-        }
-    }
-}
-
 extension SplitNode {
     /// Returns the split ID and whether `paneID` sits in `.first` or `.second` for the
     /// nearest enclosing `.vertical` split ancestor, along with that ancestor's effective
