@@ -644,19 +644,20 @@ struct WorkspaceRootView: View {
     #if !targetEnvironment(macCatalyst)
     func openURISelection(
         _ selection: WorkspaceSidebarSelection, pluginTarget: PluginNavigationTarget?, disposition: OpenDisposition
-    ) {
+    ) -> Bool {
         switch selection {
-        case .note(let path):
-            openEntry(path, disposition: disposition)
+        case .note, .empty, .search:
+            openDeepLinkSelection(selection, disposition: disposition)
         case .web(let address):
-            if let url = URL(string: address) { openInAppBrowser(url: url, disposition: disposition) }
+            guard let url = URL(string: address) else { return false }
+            openInAppBrowser(url: url, disposition: disposition)
         case .pluginPane:
-            if let pluginTarget {
-                openPluginTarget(pluginTarget, disposition: disposition.pluginOpenDisposition, revealIfOpen: false)
-            }
+            guard let pluginTarget else { return false }
+            openPluginTarget(pluginTarget, disposition: disposition.pluginOpenDisposition, revealIfOpen: false)
         default:
-            break
+            return false
         }
+        return true
     }
     #endif
 

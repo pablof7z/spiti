@@ -915,11 +915,7 @@ struct LauncherView: View {
         } else {
             List {
                 Button {
-                    let disposition = resolvedCompositionDisposition(for: comp, explicitModifiers: nil)
-                    clearMacKeyModifiers()
-                    isSearchFocused = false
-                    recordCompositionUse(comp)
-                    onRunComposedCommand(comp, disposition)
+                    runReadyComposition(comp)
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "arrow.turn.down.left")
@@ -1037,23 +1033,41 @@ struct LauncherView: View {
         guard var comp = presentation.composition, let activeParam = comp.activeParameter,
               compositionCompletions.contains(where: { $0.id == completion.id }) else { return }
         comp.activeStep.setArgument(.string(completion.id), for: activeParam.id)
+        updateCompositionParameters(comp, advance: true, executeIfReady: false)
+    }
+
+    private func updateCompositionParameters(
+        _ draft: LauncherPipelineComposition,
+        advance: Bool,
+        executeIfReady: Bool,
+        modifiers: NavigationModifiers? = nil
+    ) {
         compositionMutationToken &+= 1
         let token = compositionMutationToken
-        let cmdID = comp.canonicalCommandID
-        let bound = comp.boundArguments
+        let origin = presentation
         Task { @MainActor in
-            let nextDynamic = await store.commandCatalog.dynamicParameters(
-                for: cmdID,
-                boundArguments: bound
-            )
-            guard compositionMutationToken == token,
-                  presentation.composition?.canonicalCommandID == cmdID else { return }
-            comp.activeStep.updateDynamicParameters(nextDynamic)
-            comp.selectNextUnboundParameter()
-            presentation.composition = comp
+            let updated = await draft.refreshingActiveParameters(advance: advance) { id, arguments in
+                await store.commandCatalog.dynamicParameters(for: id, boundArguments: arguments)
+            }
+            guard !Task.isCancelled, compositionMutationToken == token, presentation == origin else { return }
+            presentation.composition = updated
             presentation.spec.query = ""
-            isSearchFocused = true
+            if executeIfReady && updated.isFullyBound {
+                runReadyComposition(updated, modifiers: modifiers)
+            } else {
+                isSearchFocused = true
+            }
         }
+    }
+
+    private func runReadyComposition(
+        _ composition: LauncherPipelineComposition, modifiers: NavigationModifiers? = nil
+    ) {
+        let disposition = resolvedCompositionDisposition(for: composition, explicitModifiers: modifiers)
+        clearMacKeyModifiers()
+        isSearchFocused = false
+        recordCompositionUse(composition)
+        onRunComposedCommand(composition, disposition)
     }
 
     private func advanceCompositionSlot(
@@ -1097,37 +1111,9 @@ struct LauncherView: View {
                 guard !trimmed.isEmpty else { return }
                 comp.activeStep.setArgument(.string(trimmed), for: activeParam.id)
             }
-            compositionMutationToken &+= 1
-            let token = compositionMutationToken
-            let cmdID = comp.canonicalCommandID
-            let bound = comp.boundArguments
-            Task { @MainActor in
-                let nextDynamic = await store.commandCatalog.dynamicParameters(
-                    for: cmdID,
-                    boundArguments: bound
-                )
-                guard compositionMutationToken == token,
-                      presentation.composition?.canonicalCommandID == cmdID else { return }
-                comp.activeStep.updateDynamicParameters(nextDynamic)
-                comp.selectNextUnboundParameter()
-                presentation.composition = comp
-                presentation.spec.query = ""
-                if executeIfReady && comp.isFullyBound {
-                    let disposition = resolvedCompositionDisposition(for: comp, explicitModifiers: explicitModifiers)
-                    clearMacKeyModifiers()
-                    isSearchFocused = false
-                    recordCompositionUse(comp)
-                    onRunComposedCommand(comp, disposition)
-                } else {
-                    isSearchFocused = true
-                }
-            }
+            updateCompositionParameters(comp, advance: true, executeIfReady: executeIfReady, modifiers: explicitModifiers)
         } else if executeIfReady && comp.isFullyBound {
-            let disposition = resolvedCompositionDisposition(for: comp, explicitModifiers: explicitModifiers)
-            clearMacKeyModifiers()
-            isSearchFocused = false
-            recordCompositionUse(comp)
-            onRunComposedCommand(comp, disposition)
+            runReadyComposition(comp, modifiers: explicitModifiers)
         }
     }
 
@@ -1620,27 +1606,14 @@ struct LauncherView: View {
     private func popScopeLevel() {
         if var comp = presentation.composition {
             compositionMutationToken &+= 1
-            let token = compositionMutationToken
             if comp.activeParameterIndex > 0 {
                 let prevIndex = comp.activeParameterIndex - 1
                 let prevParam = comp.allParameters[prevIndex]
                 comp.activeStep.setArgument(nil, for: prevParam.id)
-                let cmdID = comp.canonicalCommandID
-                let bound = comp.boundArguments
                 comp.activeParameterIndex = prevIndex
                 presentation.composition = comp
                 presentation.spec.query = ""
-                Task { @MainActor in
-                    let nextDynamic = await store.commandCatalog.dynamicParameters(
-                        for: cmdID,
-                        boundArguments: bound
-                    )
-                    guard compositionMutationToken == token,
-                          var latest = presentation.composition,
-                          latest.canonicalCommandID == cmdID else { return }
-                    latest.activeStep.updateDynamicParameters(nextDynamic)
-                    presentation.composition = latest
-                }
+                updateCompositionParameters(comp, advance: false, executeIfReady: false)
             } else {
                 presentation.composition = nil
                 presentation.spec.query = ""

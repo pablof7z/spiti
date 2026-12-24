@@ -209,6 +209,18 @@ struct LauncherPipelineComposition: Equatable, Sendable {
         activeParameterIndex = allParameters.count
     }
 
+    @MainActor
+    func refreshingActiveParameters(
+        advance: Bool,
+        load: @MainActor (String, [String: CommandValue]) async -> [PluginCommandParameter]
+    ) async -> Self {
+        var updated = self
+        let parameters = await load(canonicalCommandID, boundArguments)
+        updated.activeStep.updateDynamicParameters(parameters)
+        if advance { updated.selectNextUnboundParameter() }
+        return updated
+    }
+
     var canPipeNextStep: Bool {
         !isPickingNextPipeCommand && activeStep.isFullyBound
     }

@@ -208,6 +208,10 @@ extension WorkspaceRootView {
         let resolvedSelection: WorkspaceSidebarSelection
         let resolvedURIValue: CommandValue
         #if !targetEnvironment(macCatalyst)
+        guard input.arguments["target"]?.isBoundValue != true,
+              input.arguments["width"]?.isBoundValue != true else {
+            return .unavailable(reason: "Named panes and pane sizing are available on Mac.")
+        }
         var resolvedPluginTarget: PluginNavigationTarget?
         #endif
 
@@ -313,7 +317,9 @@ extension WorkspaceRootView {
         ) else { return .staleTarget(label: explicitTarget ?? "Pane") }
         resolvedPaneTarget = .string(target)
         #else
-        openURISelection(resolvedSelection, pluginTarget: resolvedPluginTarget, disposition: disposition)
+        guard openURISelection(resolvedSelection, pluginTarget: resolvedPluginTarget, disposition: disposition) else {
+            return .unavailable(reason: "That destination is unavailable on this device.")
+        }
         resolvedPaneTarget = .null
         #endif
 
