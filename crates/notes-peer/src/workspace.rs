@@ -210,6 +210,7 @@ const PATHS: &str = "paths";
 const HASHES: &str = "hashes";
 const SIZES: &str = "sizes";
 const TOMBSTONES: &str = "tombstones";
+const DRAFTS: &str = "drafts";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogEntry {
@@ -220,6 +221,7 @@ pub struct CatalogEntry {
 pub struct Catalog {
     paths: BTreeMap<Uuid, WorkspacePath>,
     tombstones: BTreeSet<Uuid>,
+    drafts: BTreeSet<Uuid>,
 }
 
 impl Catalog {
@@ -238,6 +240,10 @@ impl Catalog {
         let LoroValue::Map(tombstones) = document.get_map(TOMBSTONES).get_deep_value() else {
             bail!("invalid workspace tombstones");
         };
+        let drafts = match document.get_map(DRAFTS).get_deep_value() {
+            LoroValue::Map(map) => map,
+            _ => bail!("invalid workspace drafts"),
+        };
         let present = store.present_note_rooms()?;
         if scope.is_unrestricted() {
             let mut received = 0u64;
@@ -252,6 +258,9 @@ impl Catalog {
                         matches!(tombstone, LoroValue::Bool(true)),
                         "invalid tombstone"
                     );
+                    continue;
+                }
+                if matches!(drafts.get(key), Some(LoroValue::Bool(true))) {
                     continue;
                 }
                 total += 1;
@@ -273,6 +282,9 @@ impl Catalog {
                     matches!(tombstone, LoroValue::Bool(true)),
                     "invalid tombstone"
                 );
+                continue;
+            }
+            if matches!(drafts.get(key), Some(LoroValue::Bool(true))) {
                 continue;
             }
             active.push((key.clone(), WorkspacePath::parse(raw_path)?));
@@ -302,6 +314,11 @@ impl Catalog {
 
     pub(crate) fn record_delete(&mut self, id: Uuid) {
         self.tombstones.insert(id);
+        self.drafts.remove(&id);
+    }
+
+    pub fn is_draft(&self, id: Uuid) -> bool {
+        self.drafts.contains(&id)
     }
 
     pub fn load(document: &LoroDoc) -> Result<Self> {
@@ -311,6 +328,10 @@ impl Catalog {
         };
         let LoroValue::Map(tombstones) = document.get_map(TOMBSTONES).get_deep_value() else {
             bail!("invalid workspace tombstones");
+        };
+        let drafts_map = match document.get_map(DRAFTS).get_deep_value() {
+            LoroValue::Map(map) => map,
+            _ => bail!("invalid workspace drafts"),
         };
         let paths = paths
             .iter()
@@ -330,7 +351,22 @@ impl Catalog {
                 Ok(id)
             })
             .collect::<Result<BTreeSet<_>>>()?;
-        Ok(Self { paths, tombstones })
+        let mut drafts = BTreeSet::new();
+        for (key, value) in drafts_map.iter() {
+            let id = canonical_id(key)?;
+            match value {
+                LoroValue::Bool(true) => {
+                    drafts.insert(id);
+                }
+                LoroValue::Bool(false) => {}
+                _ => bail!("invalid draft flag"),
+            }
+        }
+        Ok(Self {
+            paths,
+            tombstones,
+            drafts,
+        })
     }
 
     /// Reject changes that erase a tombstone. In-place path updates (`Catalog::move_path`)
@@ -390,6 +426,74 @@ impl Catalog {
         Ok(())
     }
 
+    pub fn insert_draft(
+        &self,
+        document: &LoroDoc,
+        id: Uuid,
+        path: &WorkspacePath,
+        commit_message: Option<&str>,
+    ) -> Result<()> {
+        ensure!(
+            !self.paths.contains_key(&id) && !self.tombstones.contains(&id),
+            "document ID is already in use"
+        );
+        let key = id.to_string();
+        document.get_map(PATHS).insert(&key, path.as_str())?;
+        document.get_map(DRAFTS).insert(&key, true)?;
+        if let Some(msg) = commit_message {
+            document.set_next_commit_message(msg);
+        }
+        document.commit();
+        Ok(())
+    }
+
+    pub fn set_draft(
+        &self,
+        document: &LoroDoc,
+        id: Uuid,
+        is_draft: bool,
+        commit_message: Option<&str>,
+    ) -> Result<()> {
+        ensure!(
+            self.paths.contains_key(&id) && !self.tombstones.contains(&id),
+            "cannot update draft state of unknown or tombstoned workspace document"
+        );
+        let key = id.to_string();
+        if is_draft {
+            document.get_map(DRAFTS).insert(&key, true)?;
+        } else {
+            document.get_map(DRAFTS).delete(&key)?;
+        }
+        if let Some(msg) = commit_message {
+            document.set_next_commit_message(msg);
+        }
+        document.commit();
+        Ok(())
+    }
+
+    pub fn publish_and_optionally_move(
+        &self,
+        document: &LoroDoc,
+        id: Uuid,
+        new_path: Option<&WorkspacePath>,
+        commit_message: Option<&str>,
+    ) -> Result<()> {
+        ensure!(
+            self.paths.contains_key(&id) && !self.tombstones.contains(&id),
+            "cannot publish unknown or tombstoned workspace document"
+        );
+        let key = id.to_string();
+        document.get_map(DRAFTS).delete(&key)?;
+        if let Some(path) = new_path {
+            document.get_map(PATHS).insert(&key, path.as_str())?;
+        }
+        if let Some(msg) = commit_message {
+            document.set_next_commit_message(msg);
+        }
+        document.commit();
+        Ok(())
+    }
+
     pub fn delete(&self, document: &LoroDoc, id: Uuid) -> Result<()> {
         self.delete_with_message(document, id, None)
     }
@@ -409,14 +513,31 @@ impl Catalog {
         Ok(())
     }
 
+    /// Published (non-tombstoned, non-draft) entries in deterministic UUID order.
     pub fn entries(&self) -> impl Iterator<Item = CatalogEntry> + '_ {
         self.paths
             .iter()
-            .filter(|(id, _)| !self.tombstones.contains(id))
+            .filter(|(id, _)| !self.tombstones.contains(id) && !self.drafts.contains(id))
             .map(|(id, path)| CatalogEntry {
                 document: *id,
                 path: path.clone(),
             })
+    }
+
+    /// All non-tombstoned entries (published + drafts) in published-first, then UUID order.
+    pub fn all_entries(&self) -> impl Iterator<Item = CatalogEntry> + '_ {
+        let published = self
+            .paths
+            .iter()
+            .filter(|(id, _)| !self.tombstones.contains(id) && !self.drafts.contains(id));
+        let drafts = self
+            .paths
+            .iter()
+            .filter(|(id, _)| !self.tombstones.contains(id) && self.drafts.contains(id));
+        published.chain(drafts).map(|(id, path)| CatalogEntry {
+            document: *id,
+            path: path.clone(),
+        })
     }
 
     pub(crate) fn note_rooms(&self, store: &CheckpointStore) -> Result<Vec<(bool, String)>> {
@@ -425,7 +546,7 @@ impl Catalog {
             .ok()
             .flatten()
             .map(|wp| wp.comparison_key());
-        let entries: Vec<_> = self.entries().collect();
+        let entries: Vec<_> = self.all_entries().collect();
         // The on-disk checkpoints are the resume cursor. Fetch missing notes
         // first, prioritizing the group's start page, while still exchanging
         // known notes to pick up concurrent edits.
@@ -446,9 +567,22 @@ impl Catalog {
             })
     }
 
+    /// Published-only path claims.
     pub fn claims(&self) -> BTreeMap<String, Vec<CatalogEntry>> {
         let mut claims = BTreeMap::<String, Vec<CatalogEntry>>::new();
         for entry in self.entries() {
+            claims
+                .entry(entry.path.comparison_key())
+                .or_default()
+                .push(entry);
+        }
+        claims
+    }
+
+    /// All non-tombstoned path claims (published + drafts), ordered published-first.
+    pub fn all_claims(&self) -> BTreeMap<String, Vec<CatalogEntry>> {
+        let mut claims = BTreeMap::<String, Vec<CatalogEntry>>::new();
+        for entry in self.all_entries() {
             claims
                 .entry(entry.path.comparison_key())
                 .or_default()

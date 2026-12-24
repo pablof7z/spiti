@@ -854,6 +854,9 @@ pub fn delete_notes_with_assets(
         .filter_map(|p| WorkspacePath::parse(p).ok())
         .collect();
     let resolver = PathResolver::new(&existing_note_paths);
+    let catalog_doc = store.load(CATALOG_ROOM)?;
+    let catalog = Catalog::load(&catalog_doc.document)?;
+    let all_claims = catalog.all_claims();
 
     let mut delete_note_keys = HashSet::new();
     let mut deleted = Vec::new();
@@ -870,10 +873,11 @@ pub fn delete_notes_with_assets(
         if resolver.info_for_storage(&wp).logical_path.is_root() {
             continue;
         }
-        if !all_notes.contains_key(wp.as_str()) {
+        let key = wp.comparison_key();
+        if !all_notes.contains_key(wp.as_str()) && !all_claims.contains_key(&key) {
             continue;
         }
-        delete_note_keys.insert(wp.comparison_key());
+        delete_note_keys.insert(key);
         deleted.push(wp);
     }
     if delete_note_keys.is_empty() {
@@ -886,13 +890,10 @@ pub fn delete_notes_with_assets(
         None
     };
 
-    // Tombstone deleted notes.
-    let catalog_doc = store.load(CATALOG_ROOM)?;
-    let catalog = Catalog::load(&catalog_doc.document)?;
-    let claims = catalog.claims();
+    // Tombstone deleted notes (including drafts).
     let mut removed_notes = Vec::new();
     for key in &delete_note_keys {
-        if let Some(entries) = claims.get(key) {
+        if let Some(entries) = all_claims.get(key) {
             for entry in entries {
                 catalog.delete(&catalog_doc.document, entry.document)?;
                 removed_notes.push((format!("note/{}", entry.document), entry.path.clone()));

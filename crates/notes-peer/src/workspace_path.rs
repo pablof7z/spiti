@@ -687,26 +687,41 @@ mod tests {
         notes
             .save_note("Projects/Straße.md".into(), "# Existing".into())
             .unwrap();
-        let path = notes
-            .create_draft_note(
+        let draft = notes
+            .create_draft(
                 "Projects".into(),
                 Some("Projects/STRASSE.md".into()),
                 "straße".into(),
                 "# New note".into(),
             )
             .unwrap();
-        let path = path.path;
+        let path = draft.path;
         assert_eq!(path, "Projects/straße-2.md");
+        assert!(draft.is_draft);
+        // Unpublished draft is hidden from published `notes()`, visible in `local_editor_snapshot()`.
         let documents = notes.notes().unwrap();
         assert!(
             documents
                 .iter()
                 .any(|note| note.path == "Projects/Straße.md" && note.markdown == "# Existing")
         );
+        assert!(!documents.iter().any(|note| note.path == path));
+        let snapshot = notes.local_editor_snapshot().unwrap();
+        assert!(
+            snapshot
+                .notes
+                .iter()
+                .any(|note| note.path == path && note.is_draft && note.markdown == "# New note")
+        );
+        // Publishing exposes the note in `notes()` with `is_draft == false`.
+        let published = notes.publish_draft(path.clone(), None).unwrap();
+        assert!(!published.note.is_draft);
+        assert_eq!(published.note.path, path);
+        let documents = notes.notes().unwrap();
         assert!(
             documents
                 .iter()
-                .any(|note| note.path == path && note.markdown == "# New note")
+                .any(|note| note.path == path && !note.is_draft && note.markdown == "# New note")
         );
     }
 

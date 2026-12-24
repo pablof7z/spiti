@@ -173,3 +173,109 @@ async fn stale_editor_edits_preserve_peer_insertions_and_delete_only_the_observe
     cli.pause().await;
     Ok(())
 }
+
+#[test]
+fn loro_draft_stays_hidden_from_discovery_and_disk_until_published_with_slug_rename() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("folder");
+    std::fs::create_dir_all(&folder)?;
+    let notes = LocalNotes::open_with_folder(
+        dir.path().join("notes.db").to_string_lossy().into_owned(),
+        folder.to_string_lossy().into_owned(),
+    )?;
+
+    // Existing sibling folder README must not have its logical path altered by an unpublished draft.
+    notes.save_note("projects/README.md".into(), "# Projects\n".into())?;
+
+    let draft = notes.create_draft(
+        "".into(),
+        Some("projects.md".into()),
+        "note".into(),
+        "# My AI psychosis\n".into(),
+    )?;
+    assert!(draft.is_draft);
+    assert_eq!(draft.path, "projects.md");
+    assert!(
+        !folder.join("projects.md").exists(),
+        "unpublished draft must not be projected to disk"
+    );
+    assert!(
+        !notes.notes()?.iter().any(|n| n.path == "projects.md"),
+        "unpublished draft must be excluded from published notes()"
+    );
+    let snap = notes.local_editor_snapshot()?;
+    assert!(
+        snap.notes
+            .iter()
+            .any(|n| n.path == "projects.md" && n.is_draft),
+        "unpublished draft must be present in local_editor_snapshot()"
+    );
+    assert!(
+        !snap
+            .visibility
+            .active_paths
+            .iter()
+            .any(|p| p == "projects.md"),
+        "unpublished draft must be excluded from visibility.active_paths"
+    );
+
+    // Editing via apply_note_edit and save_note keeps the draft off disk.
+    let edit_snap = notes.note_edit_snapshot("projects.md".into())?;
+    let edited = notes.apply_note_edit(
+        "projects.md".into(),
+        edit_snap,
+        "# My AI psychosis\n\nWe all take\n".into(),
+    )?;
+    assert_eq!(
+        edited.snapshot.markdown,
+        "# My AI psychosis\n\nWe all take\n"
+    );
+    assert!(!folder.join("projects.md").exists());
+
+    // Publish with a preferred slug: clears draft, renames in place preserving note_id, projects to disk.
+    let published = notes.publish_draft("projects.md".into(), Some("my-ai-psychosis".into()))?;
+    assert!(!published.note.is_draft);
+    assert_eq!(published.note.note_id, draft.note_id);
+    assert_eq!(published.note.path, "my-ai-psychosis.md");
+    assert!(
+        published
+            .visibility
+            .active_paths
+            .iter()
+            .any(|p| p == "my-ai-psychosis.md")
+    );
+    assert!(folder.join("my-ai-psychosis.md").exists());
+    assert!(!folder.join("projects.md").exists());
+    assert!(
+        notes
+            .notes()?
+            .iter()
+            .any(|n| n.path == "my-ai-psychosis.md" && !n.is_draft)
+    );
+    Ok(())
+}
+
+#[test]
+fn abandoned_loro_draft_is_deleted_cleanly_via_delete_notes_with_assets() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let notes = LocalNotes::open(dir.path().join("notes.db").to_string_lossy().into_owned())?;
+    let draft = notes.create_draft("".into(), None, "note".into(), "# Temp\n".into())?;
+    assert!(draft.is_draft);
+    assert!(
+        notes
+            .local_editor_snapshot()?
+            .notes
+            .iter()
+            .any(|n| n.path == draft.path && n.is_draft)
+    );
+    notes.delete_notes_with_assets(vec![draft.path.clone()])?;
+    assert!(
+        !notes
+            .local_editor_snapshot()?
+            .notes
+            .iter()
+            .any(|n| n.path == draft.path)
+    );
+    Ok(())
+}

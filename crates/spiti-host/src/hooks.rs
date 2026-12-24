@@ -2500,6 +2500,46 @@ fn deliver_plugin_hook_event(
     failures
 }
 
+fn dispatch_newly_published_plugin_subscribers(
+    group_id: Uuid,
+    peer: &Arc<LocalNotes>,
+    workspace: &Arc<FolderWorkspace>,
+    known_published_uuids: &mut HashSet<Uuid>,
+    saw_remote: bool,
+    subscribers: &[(
+        String,
+        Arc<dyn notes_peer::spiti_plugin_api::PluginHookSubscriber>,
+    )],
+    semaphore: &Arc<Semaphore>,
+) {
+    let Ok(current_published) = workspace.with_checkpoint(|store, _| {
+        let files = store.file_catalog()?;
+        Ok(files
+            .winning_claims()
+            .map(|entry| entry.document)
+            .collect::<HashSet<Uuid>>())
+    }) else {
+        return;
+    };
+    let newly_published: Vec<Uuid> = current_published
+        .iter()
+        .copied()
+        .filter(|uuid| !known_published_uuids.contains(uuid))
+        .collect();
+    *known_published_uuids = current_published;
+    for uuid in newly_published {
+        dispatch_plugin_hook_subscribers(
+            group_id,
+            peer,
+            workspace,
+            uuid,
+            saw_remote,
+            subscribers,
+            semaphore,
+        );
+    }
+}
+
 fn dispatch_plugin_hook_subscribers(
     group_id: Uuid,
     peer: &Arc<LocalNotes>,
@@ -2718,6 +2758,7 @@ fn spawn_group_hook_watcher_with_engine(
 
         let mut hooks_enabled = initial_snapshot.hooks_enabled;
         let mut hooks = initial_snapshot.hooks.clone();
+        let mut known_published_uuids: HashSet<Uuid> = initial_known.keys().copied().collect();
         let mut hook_known: Vec<HashMap<Uuid, KnownNoteState>> = vec![initial_known; hooks.len()];
         let plugin_subscribers =
             notes_peer::plugins::PluginRegistry::from_compiled().hook_subscribers();
@@ -2899,6 +2940,17 @@ fn spawn_group_hook_watcher_with_engine(
                                     catalog_remote,
                                     settings_changed,
                                 );
+                                if catalog_changed && !plugin_subscribers.is_empty() {
+                                    dispatch_newly_published_plugin_subscribers(
+                                        group_id,
+                                        &peer,
+                                        &workspace,
+                                        &mut known_published_uuids,
+                                        catalog_remote,
+                                        &plugin_subscribers,
+                                        &semaphore,
+                                    );
+                                }
                             }
                             if assets_changed {
                                 schedule_attachment_diff(
@@ -2922,6 +2974,17 @@ fn spawn_group_hook_watcher_with_engine(
                                 true,
                                 true,
                             );
+                            if !plugin_subscribers.is_empty() {
+                                dispatch_newly_published_plugin_subscribers(
+                                    group_id,
+                                    &peer,
+                                    &workspace,
+                                    &mut known_published_uuids,
+                                    true,
+                                    &plugin_subscribers,
+                                    &semaphore,
+                                );
+                            }
                         }
                     }
                 }

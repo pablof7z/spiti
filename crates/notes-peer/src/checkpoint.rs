@@ -200,8 +200,9 @@ fn load_room_from_conn(db: &Connection, author: u64, room: &str) -> Result<RoomC
 }
 
 fn search_catalog_entries_from_conn(db: &Connection) -> Result<Vec<(String, String)>> {
-    let mut statement =
-        db.prepare_cached("SELECT room, path FROM search_catalog ORDER BY room ASC")?;
+    let mut statement = db.prepare_cached(
+        "SELECT room, path FROM search_catalog WHERE is_draft = 0 ORDER BY room ASC",
+    )?;
     let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
         .map_err(Into::into)
@@ -222,71 +223,85 @@ pub struct FileCatalog {
 pub struct CatalogNote {
     pub room: String,
     pub path: WorkspacePath,
+    pub is_draft: bool,
     pub timestamps: Option<(i64, i64)>,
 }
 
 impl FileCatalog {
     fn capture(db: &Connection, author: u64) -> Result<Self> {
         let mut stmt = db.prepare_cached(
-            "SELECT sc.room, sc.path, rc.room IS NOT NULL, sn.is_directly_archived,
+            "SELECT sc.room, sc.path, sc.is_draft, rc.room IS NOT NULL, sn.is_directly_archived,
                     sn.created_at_ms, sn.updated_at_ms
              FROM search_catalog sc
              LEFT JOIN room_checkpoint rc ON rc.room = sc.room
              LEFT JOIN search_note sn ON sn.room = sc.room
-             ORDER BY sc.room",
+             ORDER BY sc.is_draft ASC, sc.room ASC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, bool>(2)?,
-                row.get::<_, Option<bool>>(3)?,
-                row.get::<_, Option<i64>>(4)?
-                    .zip(row.get::<_, Option<i64>>(5)?)
+                row.get::<_, bool>(3)?,
+                row.get::<_, Option<bool>>(4)?,
+                row.get::<_, Option<i64>>(5)?
+                    .zip(row.get::<_, Option<i64>>(6)?)
                     .filter(|(created, _)| *created > 0),
             ))
         })?;
 
         let mut paths = Vec::new();
         let mut notes = Vec::new();
+        let mut seen_note_keys = std::collections::HashSet::new();
         let mut direct_archives = Vec::new();
         let mut winners = HashMap::new();
         let mut claim_paths = HashMap::new();
         for row in rows {
-            let (room, raw_path, exists, directly_archived, timestamps) = row?;
+            let (room, raw_path, is_draft, exists, directly_archived, timestamps) = row?;
             let path = WorkspacePath::parse(&raw_path)?;
             let room_id = room
                 .strip_prefix("note/")
                 .context("invalid note room in file catalog")?;
             let document = uuid::Uuid::parse_str(room_id)?;
             let key = path.comparison_key();
-            claim_paths.insert(document, key.clone());
-            if winners.contains_key(&key) {
-                continue;
-            }
-            winners.insert(
-                key,
-                crate::workspace::CatalogEntry {
-                    document,
-                    path: path.clone(),
-                },
-            );
-            paths.push(path.clone());
-            if exists {
-                let directly_archived = match directly_archived {
-                    Some(value) => value,
-                    None => {
-                        let checkpoint = load_room_from_conn(db, author, &room)?;
-                        let markdown = checkpoint.document.get_text("content").to_string();
-                        search_index::note_is_directly_archived(&markdown)
-                    }
-                };
-                if directly_archived {
-                    direct_archives.push(path.clone());
+            if !is_draft {
+                claim_paths.insert(document, key.clone());
+                if winners.contains_key(&key) {
+                    continue;
                 }
+                winners.insert(
+                    key.clone(),
+                    crate::workspace::CatalogEntry {
+                        document,
+                        path: path.clone(),
+                    },
+                );
+                paths.push(path.clone());
+                if exists {
+                    let directly_archived = match directly_archived {
+                        Some(value) => value,
+                        None => {
+                            let checkpoint = load_room_from_conn(db, author, &room)?;
+                            let markdown = checkpoint.document.get_text("content").to_string();
+                            search_index::note_is_directly_archived(&markdown)
+                        }
+                    };
+                    if directly_archived {
+                        direct_archives.push(path.clone());
+                    }
+                    seen_note_keys.insert(key);
+                    notes.push(CatalogNote {
+                        room,
+                        path,
+                        is_draft: false,
+                        timestamps,
+                    });
+                }
+            } else if exists && seen_note_keys.insert(key) {
                 notes.push(CatalogNote {
                     room,
                     path,
+                    is_draft: true,
                     timestamps,
                 });
             }
@@ -429,7 +444,7 @@ impl FileCatalog {
     pub fn active(&self) -> impl Iterator<Item = &CatalogNote> {
         self.notes
             .iter()
-            .filter(|note| !self.is_archived(&note.path))
+            .filter(|note| !note.is_draft && !self.is_archived(&note.path))
     }
 }
 
@@ -476,6 +491,7 @@ impl<'a> CheckpointReadTx<'a> {
              FROM search_catalog sc
              JOIN room_checkpoint rc ON rc.room = sc.room
              LEFT JOIN search_note sn ON sn.room = sc.room
+             WHERE sc.is_draft = 0
              ORDER BY sc.room ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -939,7 +955,8 @@ impl CheckpointStore {
                     "SELECT COUNT(sc.room),
                             COALESCE(SUM(CASE WHEN rc.applied_version IS NOT NULL AND (rc.applied_version != ?1 OR rc.confirmed_coverage IS NOT NULL) THEN 1 ELSE 0 END), 0)
                      FROM search_catalog sc
-                     LEFT JOIN room_checkpoint rc ON rc.room = sc.room",
+                     LEFT JOIN room_checkpoint rc ON rc.room = sc.room
+                     WHERE sc.is_draft = 0",
                 )?
                 .query_row(params![empty], |row| Ok((row.get(0)?, row.get(1)?)))?;
             return Ok(Some((received.max(0) as u64, total.max(0) as u64)));
@@ -948,7 +965,8 @@ impl CheckpointStore {
             "SELECT sc.path,
                     (rc.applied_version IS NOT NULL AND (rc.applied_version != ?1 OR rc.confirmed_coverage IS NOT NULL)) AS has_doc
              FROM search_catalog sc
-             LEFT JOIN room_checkpoint rc ON rc.room = sc.room",
+             LEFT JOIN room_checkpoint rc ON rc.room = sc.room
+             WHERE sc.is_draft = 0",
         )?;
         let rows = stmt
             .query_map(params![empty], |row| {
@@ -1455,12 +1473,17 @@ impl CheckpointStore {
         }))
     }
 
-    /// Returns the winning room and storage path for each active canonical path.
+    /// Returns the winning room and storage path for each published canonical path.
     pub fn search_catalog_winners(&mut self) -> Result<Vec<(String, String)>> {
         self.ensure_search_index_populated()?;
         let mut statement = self.db.prepare_cached(
-            "SELECT room, path FROM search_catalog
-             WHERE room IN (SELECT MIN(room) FROM search_catalog GROUP BY path_lower)
+            "SELECT room, path FROM (
+                 SELECT room, path,
+                        ROW_NUMBER() OVER (PARTITION BY path_lower ORDER BY is_draft ASC, room ASC) AS rn
+                 FROM search_catalog
+                 WHERE is_draft = 0
+             )
+             WHERE rn = 1
              ORDER BY room ASC",
         )?;
         let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;

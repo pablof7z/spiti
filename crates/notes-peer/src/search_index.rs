@@ -14,7 +14,7 @@ use crate::{
     workspace_path::WorkspacePath,
 };
 
-pub const SEARCH_INDEX_VERSION: &[u8] = b"10";
+pub const SEARCH_INDEX_VERSION: &[u8] = b"11";
 pub const SEARCH_INDEX_VERSION_KEY: &str = "search-index-version";
 const UNCLASSIFIED_DOCUMENT_KIND: &str = "uncertain";
 
@@ -47,7 +47,8 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS search_catalog (
              room TEXT PRIMARY KEY NOT NULL,
              path TEXT NOT NULL,
-             path_lower TEXT NOT NULL
+             path_lower TEXT NOT NULL,
+             is_draft INTEGER NOT NULL DEFAULT 0 CHECK (is_draft IN (0, 1))
          ) STRICT;
          CREATE INDEX IF NOT EXISTS idx_search_catalog_path_lower
              ON search_catalog (path_lower);
@@ -113,7 +114,9 @@ fn has_sibling_note_for_dir_in_tx(tx: &Transaction<'_>, dir: &str) -> Result<boo
     };
     let key = sibling.comparison_key();
     Ok(tx
-        .prepare_cached("SELECT 1 FROM search_catalog WHERE path_lower = ?1 LIMIT 1")?
+        .prepare_cached(
+            "SELECT 1 FROM search_catalog WHERE path_lower = ?1 AND is_draft = 0 LIMIT 1",
+        )?
         .query_row([&key], |_| Ok(()))
         .optional()?
         .is_some())
@@ -245,8 +248,12 @@ pub(crate) fn sync_catalog_in_tx(tx: &Transaction<'_>, catalog_doc: &LoroDoc) ->
     let LoroValue::Map(tombstones) = catalog_doc.get_map("tombstones").get_deep_value() else {
         return Ok(());
     };
+    let drafts = match catalog_doc.get_map("drafts").get_deep_value() {
+        LoroValue::Map(map) => Some(map),
+        _ => None,
+    };
 
-    let mut active: HashMap<String, WorkspacePath> = HashMap::with_capacity(paths.len());
+    let mut active: HashMap<String, (WorkspacePath, bool)> = HashMap::with_capacity(paths.len());
     for (id, value) in paths.iter() {
         if matches!(tombstones.get(id), Some(LoroValue::Bool(true))) {
             continue;
@@ -254,24 +261,29 @@ pub(crate) fn sync_catalog_in_tx(tx: &Transaction<'_>, catalog_doc: &LoroDoc) ->
         let LoroValue::String(raw_path) = value else {
             continue;
         };
+        let is_draft = drafts
+            .as_ref()
+            .is_some_and(|map| matches!(map.get(id), Some(LoroValue::Bool(true))));
         if let Ok(parsed) = WorkspacePath::parse(raw_path.as_ref()) {
-            active.insert(format!("note/{id}"), parsed);
+            active.insert(format!("note/{id}"), (parsed, is_draft));
         }
     }
 
-    let mut existing: HashMap<String, (String, String)> = HashMap::new();
+    let mut existing: HashMap<String, (String, String, bool)> = HashMap::new();
     {
-        let mut stmt = tx.prepare_cached("SELECT room, path, path_lower FROM search_catalog")?;
+        let mut stmt =
+            tx.prepare_cached("SELECT room, path, path_lower, is_draft FROM search_catalog")?;
         let rows = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, bool>(3)?,
             ))
         })?;
         for row in rows {
-            let (room, path, path_lower) = row?;
-            existing.insert(room, (path, path_lower));
+            let (room, path, path_lower, is_draft) = row?;
+            existing.insert(room, (path, path_lower, is_draft));
         }
     }
 
@@ -284,18 +296,21 @@ pub(crate) fn sync_catalog_in_tx(tx: &Transaction<'_>, catalog_doc: &LoroDoc) ->
     }
 
     let mut upsert_cat = tx.prepare_cached(
-        "INSERT INTO search_catalog (room, path, path_lower) VALUES (?1, ?2, ?3)
-         ON CONFLICT(room) DO UPDATE SET path = excluded.path, path_lower = excluded.path_lower",
+        "INSERT INTO search_catalog (room, path, path_lower, is_draft) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(room) DO UPDATE SET path = excluded.path, path_lower = excluded.path_lower, is_draft = excluded.is_draft",
     )?;
-    for (room, path) in active {
+    for (room, (path, is_draft)) in active {
         let path_key = path.comparison_key();
-        let unchanged = existing
-            .get(&room)
-            .is_some_and(|(old_path, old_key)| old_path == path.as_str() && old_key == &path_key);
+        let previous = existing.get(&room);
+        let unchanged = previous.is_some_and(|(old_path, old_key, old_draft)| {
+            old_path == path.as_str() && old_key == &path_key && *old_draft == is_draft
+        });
         if !unchanged {
-            let was_existing = existing.contains_key(&room);
-            upsert_cat.execute(params![room, path.as_str(), path_key])?;
-            if was_existing {
+            let path_changed = previous.is_some_and(|(old_path, old_key, _)| {
+                old_path != path.as_str() || old_key != &path_key
+            });
+            upsert_cat.execute(params![room, path.as_str(), path_key, i64::from(is_draft)])?;
+            if path_changed {
                 // In-place move/rename: drop stale note/tag/prefix/frontmatter rows so
                 // commit_with_source backfills `search_note` at the new path in the same SQLite
                 // transaction, while preserving plugin-owned `search_property` rows.

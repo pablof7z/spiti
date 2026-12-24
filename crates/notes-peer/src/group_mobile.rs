@@ -991,12 +991,11 @@ impl ScopeSnapshot {
             None
         } else if storage.contains(CATALOG_ROOM)? {
             let catalog = Catalog::load(&storage.load(CATALOG_ROOM)?.document)?;
-            let mut active_notes = HashMap::new();
-            let mut paths = Vec::new();
-            for entry in catalog.entries() {
-                paths.push(entry.path.clone());
-                active_notes.insert(entry.document, entry.path);
-            }
+            let paths: Vec<WorkspacePath> = catalog.entries().map(|entry| entry.path).collect();
+            let active_notes: HashMap<Uuid, WorkspacePath> = catalog
+                .all_entries()
+                .map(|entry| (entry.document, entry.path))
+                .collect();
             let resolver = PathResolver::new(&paths);
             Some(RestrictedCatalogIndex {
                 active_notes,

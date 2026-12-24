@@ -86,22 +86,15 @@ enum NoteWriteCondition<'a> {
     },
 }
 
-struct DraftNoteWrite<'a> {
-    directory: &'a str,
-    explicit_path: Option<&'a str>,
-    slug: &'a str,
-    markdown: &'a str,
-}
-
 enum NoteWriteOutcome {
     Rejected,
     Saved,
-    CreatedDraft(WorkspacePath),
 }
 
 #[derive(uniffi::Record)]
-pub struct PeerCreatedDraft {
-    pub path: String,
+pub struct PeerPublishedDraft {
+    pub note: PeerNote,
+    pub visibility: PeerFileVisibility,
     pub updated_backlinks: Vec<PeerNoteWrite>,
 }
 
@@ -110,6 +103,7 @@ pub struct PeerNote {
     pub path: String,
     pub markdown: String,
     pub pending: bool,
+    pub is_draft: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub created_by_id: Option<String>,
@@ -1678,7 +1672,7 @@ impl LocalNotes {
                         own_scope.is_unrestricted()
                             || own_scope.matches_workspace_path(&note.path, catalog.resolver())
                     })
-                    .map(|note| (note.room.as_str(), &note.path)),
+                    .map(|note| (note.room.as_str(), &note.path, false)),
             )
         })()
         .map_err(|_| WorkspaceError::Read)
@@ -1700,7 +1694,7 @@ impl LocalNotes {
                         own_scope.is_unrestricted()
                             || own_scope.matches_workspace_path(&note.path, files.resolver())
                     })
-                    .map(|note| (note.room.as_str(), &note.path)),
+                    .map(|note| (note.room.as_str(), &note.path, note.is_draft)),
             )?;
             Ok(PeerWorkspaceSnapshot {
                 notes,
@@ -1738,17 +1732,24 @@ impl LocalNotes {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
             let own_scope = self.own_scope_locked(&store)?;
             let context = self.property_read_context(&store)?;
+            let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
             let rooms = paths
                 .iter()
                 .map(|path| {
                     let entry = editor_note_entry(&store, path, &own_scope)?;
-                    Ok((format!("note/{}", entry.document), path))
+                    Ok((
+                        format!("note/{}", entry.document),
+                        path,
+                        catalog.is_draft(entry.document),
+                    ))
                 })
                 .collect::<Result<Vec<_>>>()?;
             let notes = self.read_notes_from_rooms(
                 &store,
                 &context,
-                rooms.iter().map(|(room, path)| (room.as_str(), *path)),
+                rooms
+                    .iter()
+                    .map(|(room, path, is_draft)| (room.as_str(), *path, *is_draft)),
             )?;
             anyhow::ensure!(
                 notes.len() == paths.len(),
@@ -1944,27 +1945,239 @@ impl LocalNotes {
         })
     }
 
-    /// Materialize a draft at its requested path or the next available name.
-    pub fn create_draft_note(
+    /// Create a Loro-backed draft note hidden from discovery, disk projection, and hooks until published.
+    pub fn create_draft(
         &self,
         directory: String,
         explicit_path: Option<String>,
-        slug: String,
-        markdown: String,
-    ) -> Result<PeerCreatedDraft, WorkspaceError> {
-        let draft = DraftNoteWrite {
-            directory: &directory,
-            explicit_path: explicit_path.as_deref(),
-            slug: &slug,
-            markdown: &markdown,
-        };
-        match self.save_note_write_plan(&[], &[], None, &[], Some(draft)) {
-            Ok((NoteWriteOutcome::CreatedDraft(path), updated_backlinks)) => Ok(PeerCreatedDraft {
-                path: path.as_str().to_owned(),
+        fallback_slug: String,
+        initial_markdown: String,
+    ) -> Result<PeerNote, WorkspaceError> {
+        (|| -> Result<PeerNote> {
+            let mut store = self
+                .store
+                .lock()
+                .map_err(|_| anyhow::anyhow!("could not create draft"))?;
+            let people = GroupMobile::people(&store)?;
+            if let Some(people) = &people {
+                ensure!(
+                    people.is_active_peer(&self.peer.endpoint_id()),
+                    "workspace approval is required"
+                );
+            }
+            let own_scope = people
+                .as_ref()
+                .map(|roster| roster.peer_scope(&self.peer.endpoint_id()).clone())
+                .unwrap_or_else(PathScope::unrestricted);
+            let catalog_doc = store.load(CATALOG_ROOM)?;
+            let catalog = Catalog::load(&catalog_doc.document)?;
+            let existing: HashSet<String> = catalog
+                .all_entries()
+                .map(|entry| entry.path.comparison_key())
+                .collect();
+            let explicit = explicit_path
+                .as_deref()
+                .map(WorkspacePath::parse_normalized)
+                .transpose()?;
+            let dir = explicit
+                .as_ref()
+                .map(WorkspacePath::parent_dir)
+                .unwrap_or(directory.trim_matches('/'));
+            let slug = if fallback_slug.is_empty() {
+                "note"
+            } else {
+                fallback_slug.as_str()
+            };
+            let path = match &explicit {
+                Some(path) if !existing.contains(&path.comparison_key()) => path.clone(),
+                _ => WorkspacePath::parse_normalized(
+                    &crate::workspace_path::select_note_storage_path(dir, slug, &existing),
+                )?,
+            };
+            if let Some(folder) = &self.folder {
+                folder.validate_writable_note(&path, &initial_markdown)?;
+            }
+            if !own_scope.is_unrestricted() {
+                let published_paths: Vec<WorkspacePath> =
+                    catalog.entries().map(|entry| entry.path).collect();
+                let resolver = PathResolver::new(&published_paths);
+                ensure!(
+                    own_scope.matches_workspace_path(&path, &resolver),
+                    "draft path outside peer path scope"
+                );
+            }
+            let id = Uuid::new_v4();
+            catalog.insert_draft(&catalog_doc.document, id, &path, None)?;
+            let room = format!("note/{id}");
+            let checkpoint = store.load(&room)?;
+            let now_ms = unix_timestamp_ms();
+            let note_map = checkpoint.document.get_map("note");
+            note_map.insert("created", true)?;
+            note_map.insert("created_at_ms", now_ms)?;
+            note_map.insert("updated_at_ms", now_ms)?;
+            let creator_npub = crate::group_mobile::load_store_nostr_keypair(&store)
+                .map(|k| k.npub())
+                .or_else(|| {
+                    people.as_ref().and_then(|p| {
+                        p.npub_for_endpoint(&self.peer.endpoint_id())
+                            .map(str::to_owned)
+                    })
+                });
+            if let Some(npub) = creator_npub {
+                note_map.insert("created_by", npub)?;
+            }
+            checkpoint
+                .document
+                .get_text("content")
+                .update(&initial_markdown, Default::default())
+                .context("write initial draft markdown")?;
+            checkpoint.document.commit();
+            store.save_all(&[(CATALOG_ROOM, &catalog_doc), (&room, &checkpoint)])?;
+            let context = self.property_read_context(&store)?;
+            let mut notes =
+                self.read_notes_from_rooms(&store, &context, [(room.as_str(), &path, true)])?;
+            notes.pop().context("created draft note unavailable")
+        })()
+        .map_err(|_| WorkspaceError::Save)
+    }
+
+    /// Publish an existing draft note, optionally renaming it to `preferred_slug` in the same transaction.
+    pub fn publish_draft(
+        &self,
+        raw_path: String,
+        preferred_slug: Option<String>,
+    ) -> Result<PeerPublishedDraft, WorkspaceError> {
+        (|| -> Result<PeerPublishedDraft> {
+            let path = WorkspacePath::parse(&raw_path)?;
+            let mut store = self
+                .store
+                .lock()
+                .map_err(|_| anyhow::anyhow!("could not publish draft"))?;
+            let people = GroupMobile::people(&store)?;
+            if let Some(people) = &people {
+                ensure!(
+                    people.is_active_peer(&self.peer.endpoint_id()),
+                    "workspace approval is required"
+                );
+            }
+            let own_scope = people
+                .as_ref()
+                .map(|roster| roster.peer_scope(&self.peer.endpoint_id()).clone())
+                .unwrap_or_else(PathScope::unrestricted);
+            let entry = editor_note_entry(&store, &path, &own_scope)?;
+            let catalog_doc = store.load(CATALOG_ROOM)?;
+            let catalog = Catalog::load(&catalog_doc.document)?;
+            let room = format!("note/{}", entry.document);
+            let checkpoint = store.load(&room)?;
+            let markdown = crate::workspace::read_note_content(&checkpoint.document);
+            let target_path = if let Some(slug) = preferred_slug
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let other_keys: HashSet<String> = catalog
+                    .all_entries()
+                    .filter(|item| item.document != entry.document)
+                    .map(|item| item.path.comparison_key())
+                    .collect();
+                let candidate = WorkspacePath::parse_normalized(
+                    &crate::workspace_path::select_note_storage_path(
+                        entry.path.parent_dir(),
+                        slug,
+                        &other_keys,
+                    ),
+                )?;
+                if candidate != entry.path {
+                    if !own_scope.is_unrestricted() {
+                        let published_paths: Vec<WorkspacePath> =
+                            catalog.entries().map(|item| item.path).collect();
+                        let resolver = PathResolver::new(&published_paths);
+                        ensure!(
+                            own_scope.matches_workspace_path(&candidate, &resolver),
+                            "published path outside peer path scope"
+                        );
+                    }
+                    Some(candidate)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let final_path = target_path.clone().unwrap_or_else(|| entry.path.clone());
+            if let Some(folder) = &self.folder {
+                folder.validate_writable_note(&final_path, &markdown)?;
+            }
+            catalog.publish_and_optionally_move(
+                &catalog_doc.document,
+                entry.document,
+                target_path.as_ref(),
+                None,
+            )?;
+            let mut extra_reconciled: Vec<PeerNoteWrite> = Vec::new();
+            let mut published_markdown = markdown.clone();
+            if own_scope.is_unrestricted()
+                && let Some(folder) = &self.folder
+            {
+                FolderProjection::new(&mut store, folder).commit_editor_note(
+                    &room,
+                    &final_path,
+                    &checkpoint,
+                    &[(CATALOG_ROOM, &catalog_doc), (&room, &checkpoint)],
+                )?;
+                if let Ok(projected) = store.load(&room) {
+                    let after = crate::workspace::read_note_content(&projected.document);
+                    if after != published_markdown {
+                        published_markdown = after.clone();
+                        extra_reconciled.push(PeerNoteWrite {
+                            path: final_path.as_str().to_owned(),
+                            markdown: after,
+                        });
+                    }
+                }
+            } else {
+                store.save_all(&[(CATALOG_ROOM, &catalog_doc)])?;
+            }
+            let mut planned = crate::workspace_ops::plan_checked_sync_updates(
+                &mut store,
+                &[(final_path.clone(), None, published_markdown)],
+                &[],
+                &std::collections::BTreeMap::new(),
+            )?;
+            if !own_scope.is_unrestricted() && !planned.is_empty() {
+                let files = store.file_catalog()?;
+                planned.retain(|(p, _)| own_scope.matches_workspace_path(p, files.resolver()));
+            }
+            let applied = crate::workspace_ops::apply_checked_sync_updates(
+                &mut store,
+                self.folder
+                    .as_deref()
+                    .filter(|_| own_scope.is_unrestricted()),
+                &planned,
+            )?;
+            let mut updated_backlinks = extra_reconciled;
+            for (p, md) in applied {
+                updated_backlinks.push(PeerNoteWrite {
+                    path: p.as_str().to_owned(),
+                    markdown: md,
+                });
+            }
+            let files = store.file_catalog()?;
+            let visibility = PeerFileVisibility::from_catalog(&files, &own_scope);
+            let context = self.property_read_context(&store)?;
+            let mut notes = self.read_notes_from_rooms(
+                &store,
+                &context,
+                [(room.as_str(), &final_path, false)],
+            )?;
+            let note = notes.pop().context("published note unavailable")?;
+            Ok(PeerPublishedDraft {
+                note,
+                visibility,
                 updated_backlinks,
-            }),
-            _ => Err(WorkspaceError::Save),
-        }
+            })
+        })()
+        .map_err(|_| WorkspaceError::Save)
     }
 
     pub fn create_linked_note_if_unchanged(
@@ -2507,11 +2720,11 @@ impl LocalNotes {
             .map_err(|_| anyhow::anyhow!("could not read notes"))?;
         let own_scope = self.own_scope_locked(&store)?;
         let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
-        let entries: Vec<CatalogEntry> = catalog.entries().collect();
-        let resolver = (!own_scope.is_unrestricted())
-            .then(|| PathResolver::new(entries.iter().map(|entry| &entry.path)));
-        Ok(entries
-            .into_iter()
+        let published_paths: Vec<WorkspacePath> =
+            catalog.entries().map(|entry| entry.path).collect();
+        let resolver = (!own_scope.is_unrestricted()).then(|| PathResolver::new(&published_paths));
+        Ok(catalog
+            .all_entries()
             .find(|entry| {
                 entry.path.as_str() == path
                     && resolver
@@ -2550,7 +2763,7 @@ impl LocalNotes {
         &self,
         store: &CheckpointStore,
         context: &PropertyReadContext,
-        rooms: impl IntoIterator<Item = (&'a str, &'a WorkspacePath)>,
+        rooms: impl IntoIterator<Item = (&'a str, &'a WorkspacePath, bool)>,
     ) -> Result<Vec<PeerNote>> {
         let local_author = store.author();
         let local_fork_authors = store.local_fork_authors()?;
@@ -2560,7 +2773,7 @@ impl LocalNotes {
             .and_then(|peer| peer.person);
         let local_npub = &context.local_npub;
         let mut available = Vec::new();
-        for (room, path) in rooms {
+        for (room, path, is_draft) in rooms {
             if store.has_document(room)? {
                 let note_id =
                     Uuid::parse_str(room.strip_prefix("note/").context("invalid note room")?)?;
@@ -2590,6 +2803,7 @@ impl LocalNotes {
                         .confirmed_coverage
                         .as_ref()
                         .is_none_or(|version| !version.includes_vv(&vv)),
+                    is_draft,
                     created_at_ms: meta.created_at_ms,
                     updated_at_ms: meta.updated_at_ms,
                     created_by_id: meta.created_by_id,
@@ -3101,15 +3315,16 @@ impl LocalNotes {
         }
         let own_scope = self.own_scope_locked(&store)?;
         let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
-        let entries: Vec<CatalogEntry> = catalog.entries().collect();
-        let Some(entry) = entries
-            .iter()
+        let Some(entry) = catalog
+            .all_entries()
             .find(|entry| entry.path.comparison_key() == path.comparison_key())
         else {
             return Ok(Vec::new());
         };
         if !own_scope.is_unrestricted() {
-            let resolver = PathResolver::new(entries.iter().map(|item| &item.path));
+            let published_paths: Vec<WorkspacePath> =
+                catalog.entries().map(|item| item.path).collect();
+            let resolver = PathResolver::new(&published_paths);
             if !own_scope.matches_workspace_path(&entry.path, &resolver) {
                 return Ok(Vec::new());
             }
@@ -3177,8 +3392,10 @@ impl LocalNotes {
             .unwrap_or_else(PathScope::unrestricted);
         let entry = editor_note_entry(&store, &path, &own_scope)?;
         ensure!(entry.document == snapshot.base.note_id, "note was replaced");
+        let is_draft = Catalog::load(&store.load(CATALOG_ROOM)?.document)?.is_draft(entry.document);
         let room = format!("note/{}", entry.document);
-        if own_scope.is_unrestricted()
+        if !is_draft
+            && own_scope.is_unrestricted()
             && let Some(folder) = &self.folder
             && store.projection(&room)?.is_some_and(|job| job.pending)
         {
@@ -3206,7 +3423,8 @@ impl LocalNotes {
                 updated_backlinks: Vec::new(),
             });
         }
-        let final_snapshot = if own_scope.is_unrestricted()
+        let final_snapshot = if !is_draft
+            && own_scope.is_unrestricted()
             && let Some(folder) = &self.folder
         {
             folder.validate_writable_note(
@@ -3228,6 +3446,12 @@ impl LocalNotes {
             store.save_all(&[(&room, &checkpoint)])?;
             editor_note_snapshot(entry.document, &checkpoint.document)
         };
+        if is_draft {
+            return Ok(PeerNoteEditResult {
+                snapshot: final_snapshot,
+                updated_backlinks: Vec::new(),
+            });
+        }
         let after_markdown = final_snapshot.markdown.clone();
         let mut planned = crate::workspace_ops::plan_checked_sync_updates(
             &mut store,
@@ -3282,13 +3506,14 @@ impl LocalNotes {
             .unwrap_or_else(PathScope::unrestricted);
         ensure!(store.contains(CATALOG_ROOM)?, "note not found");
         let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
-        let entries: Vec<CatalogEntry> = catalog.entries().collect();
-        let entry = entries
-            .iter()
+        let entry = catalog
+            .all_entries()
             .find(|entry| entry.path.comparison_key() == path.comparison_key())
             .with_context(|| format!("note not found: {}", path.as_str()))?;
         if !own_scope.is_unrestricted() {
-            let resolver = PathResolver::new(entries.iter().map(|item| &item.path));
+            let published_paths: Vec<WorkspacePath> =
+                catalog.entries().map(|item| item.path).collect();
+            let resolver = PathResolver::new(&published_paths);
             ensure!(
                 own_scope.matches_workspace_path(&entry.path, &resolver),
                 "note path outside peer path scope"
@@ -3346,7 +3571,7 @@ impl LocalNotes {
         conditions: &[(&str, NoteWriteCondition<'_>)],
     ) -> Result<(bool, Vec<PeerNoteWrite>)> {
         let (outcome, backlinks) =
-            self.save_note_write_plan(notes, deletes, commit_message, conditions, None)?;
+            self.save_note_write_plan(notes, deletes, commit_message, conditions)?;
         Ok((!matches!(outcome, NoteWriteOutcome::Rejected), backlinks))
     }
 
@@ -3356,13 +3581,12 @@ impl LocalNotes {
         deletes: &[String],
         commit_message: Option<&str>,
         conditions: &[(&str, NoteWriteCondition<'_>)],
-        draft: Option<DraftNoteWrite<'_>>,
     ) -> Result<(NoteWriteOutcome, Vec<PeerNoteWrite>)> {
         let parsed_deletes: Vec<WorkspacePath> = deletes
             .iter()
             .map(|raw_path| WorkspacePath::parse(raw_path))
             .collect::<Result<Vec<_>>>()?;
-        let mut parsed_notes: Vec<(WorkspacePath, &str)> = notes
+        let parsed_notes: Vec<(WorkspacePath, &str)> = notes
             .iter()
             .map(|(raw_path, markdown)| {
                 let path = WorkspacePath::parse(raw_path)?;
@@ -3380,7 +3604,7 @@ impl LocalNotes {
         let catalog_doc = store.load(CATALOG_ROOM)?;
         let mut catalog = Catalog::load(&catalog_doc.document)?;
         let people = GroupMobile::people(&store)?;
-        if (!conditions.is_empty() || draft.is_some())
+        if !conditions.is_empty()
             && let Some(people) = &people
         {
             ensure!(
@@ -3388,38 +3612,7 @@ impl LocalNotes {
                 "workspace approval is required"
             );
         }
-        let outcome = if let Some(draft) = draft {
-            let existing: HashSet<_> = catalog
-                .entries()
-                .map(|entry| entry.path.comparison_key())
-                .collect();
-            let explicit = draft
-                .explicit_path
-                .map(WorkspacePath::parse_normalized)
-                .transpose()?;
-            let directory = explicit
-                .as_ref()
-                .map(WorkspacePath::parent_dir)
-                .unwrap_or(draft.directory.trim_matches('/'));
-            let slug = if draft.slug.is_empty() {
-                "note"
-            } else {
-                draft.slug
-            };
-            let path = match &explicit {
-                Some(path) if !existing.contains(&path.comparison_key()) => path.clone(),
-                _ => WorkspacePath::parse_normalized(
-                    &crate::workspace_path::select_note_storage_path(directory, slug, &existing),
-                )?,
-            };
-            if let Some(folder) = &self.folder {
-                folder.validate_writable_note(&path, draft.markdown)?;
-            }
-            parsed_notes.push((path.clone(), draft.markdown));
-            NoteWriteOutcome::CreatedDraft(path)
-        } else {
-            NoteWriteOutcome::Saved
-        };
+        let outcome = NoteWriteOutcome::Saved;
         let own_scope = people
             .as_ref()
             .map(|roster| roster.peer_scope(&self.peer.endpoint_id()).clone())
@@ -3448,7 +3641,7 @@ impl LocalNotes {
             let path = WorkspacePath::parse(raw_path)?;
             let key = path.comparison_key();
             let mut matching = catalog
-                .entries()
+                .all_entries()
                 .filter(|entry| entry.path.comparison_key() == key);
             let allowed = match (condition, matching.next()) {
                 (NoteWriteCondition::Missing, None) => true,
@@ -3511,7 +3704,7 @@ impl LocalNotes {
             &mut catalog,
         )?;
         let catalog_version = catalog_doc.document.oplog_vv();
-        let mut claims = catalog.claims();
+        let mut claims = catalog.all_claims();
         let mut deleted_entries = Vec::new();
         let mut deleted_created_by_key: HashMap<String, i64> = HashMap::new();
         let mut deleted_created_by_hash: HashMap<String, Vec<i64>> = HashMap::new();
@@ -3636,12 +3829,15 @@ impl LocalNotes {
                 checkpoint.document.set_next_commit_message(message);
             }
             checkpoint.document.commit();
-            edited_for_checked_sync.push((path.clone(), before_markdown, markdown.to_owned()));
-            changed.push((room, path, checkpoint));
+            let is_draft = catalog.is_draft(id);
+            if !is_draft {
+                edited_for_checked_sync.push((path.clone(), before_markdown, markdown.to_owned()));
+            }
+            changed.push((room, path, checkpoint, is_draft));
         }
         let mut writes: Vec<_> = changed
             .iter()
-            .map(|(room, _, checkpoint)| (room.as_str(), checkpoint))
+            .map(|(room, _, checkpoint, _)| (room.as_str(), checkpoint))
             .collect();
         if catalog_doc.document.oplog_vv() != catalog_version {
             writes.push((CATALOG_ROOM, &catalog_doc));
@@ -3654,10 +3850,10 @@ impl LocalNotes {
         }
         let mut extra_reconciled: Vec<PeerNoteWrite> = Vec::new();
         if own_scope.is_unrestricted()
-            && (matches!(outcome, NoteWriteOutcome::CreatedDraft(_)) || linked_source.is_some())
+            && linked_source.is_some()
             && let Some(folder) = &self.folder
         {
-            let (room, path, checkpoint) = changed.first().context("missing draft write")?;
+            let (room, path, checkpoint, _) = changed.first().context("missing linked write")?;
             FolderProjection::new(&mut store, folder)
                 .commit_editor_note(room, path, checkpoint, &writes)?;
         } else {
@@ -3673,7 +3869,10 @@ impl LocalNotes {
                         }
                     }
                 }
-                for (room, path, checkpoint) in &changed {
+                for (room, path, checkpoint, is_draft) in &changed {
+                    if *is_draft {
+                        continue;
+                    }
                     let conflict_count = claims.get(&path.comparison_key()).map_or(0, Vec::len);
                     ensure!(conflict_count == 1, "conflicting workspace paths");
                     if let Some(reconciled) = projection
@@ -3810,17 +4009,25 @@ fn editor_note_entry(
     own_scope: &PathScope,
 ) -> Result<CatalogEntry> {
     let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
-    let entries: Vec<CatalogEntry> = catalog.entries().collect();
-    let mut matching = entries
+    let all_entries: Vec<CatalogEntry> = catalog.all_entries().collect();
+    let matching: Vec<&CatalogEntry> = all_entries
         .iter()
-        .filter(|entry| entry.path.comparison_key() == path.comparison_key());
-    let entry = matching.next().context("note no longer exists")?.clone();
+        .filter(|entry| entry.path.comparison_key() == path.comparison_key())
+        .collect();
+    let entry = (*matching.first().context("note no longer exists")?).clone();
+    // Allow a published note to win cleanly even if a remote draft temporarily collides on path;
+    // reject only when two entries of the same draft/published class collide or casing differs.
+    let same_class_collision = matching
+        .iter()
+        .skip(1)
+        .any(|other| catalog.is_draft(other.document) == catalog.is_draft(entry.document));
     ensure!(
-        entry.path == *path && matching.next().is_none(),
+        entry.path == *path && !same_class_collision,
         "note path changed"
     );
     if !own_scope.is_unrestricted() {
-        let resolver = PathResolver::new(entries.iter().map(|item| &item.path));
+        let published_paths: Vec<WorkspacePath> = catalog.entries().map(|item| item.path).collect();
+        let resolver = PathResolver::new(&published_paths);
         ensure!(
             own_scope.matches_workspace_path(&entry.path, &resolver),
             "note path outside peer path scope"
