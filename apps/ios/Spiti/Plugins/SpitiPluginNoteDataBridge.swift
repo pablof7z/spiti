@@ -6,28 +6,35 @@ import SpitiPluginKit
 /// typed `invocationContext`) to `LocalNotes` off `@MainActor`.
 @MainActor
 final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
-    private weak var host: SpitiPluginHost?
+    private let notes: () -> LocalNotes?
+    private let revisions: () -> (workspace: Int, noteData: Int)
+    private let invalidate: () -> Void
 
-    init(host: SpitiPluginHost) {
-        self.host = host
+    init(
+        notes: @escaping () -> LocalNotes?,
+        revisions: @escaping () -> (workspace: Int, noteData: Int),
+        invalidate: @escaping () -> Void
+    ) {
+        self.notes = notes
+        self.revisions = revisions
+        self.invalidate = invalidate
     }
 
-    var dataRevision: Int {
-        host?.noteDataRevision ?? 0
-    }
+    var dataRevision: Int { revisions().noteData }
 
     var documentRevision: Int {
-        (host?.hostStore?.revisionTick ?? 0) &+ (host?.noteDataRevision ?? 0)
+        let revision = revisions()
+        return revision.workspace &+ revision.noteData
     }
 
     func readEntries(for logicalPath: String, pluginID: String) throws -> [PluginNoteEntry] {
-        guard let peer = host?.hostStore?.notes else { return [] }
+        guard let peer = notes() else { return [] }
         let entries = try peer.readPluginNoteEntries(logicalPath: logicalPath, pluginId: pluginID)
         return entries.map { PluginNoteEntry(key: $0.key, valueJSON: $0.valueJson) }
     }
 
     func upsertEntry(for logicalPath: String, pluginID: String, key: String, valueJSON: String) throws {
-        guard let peer = host?.hostStore?.notes else { return }
+        guard let peer = notes() else { return }
         try peer.upsertPluginNoteEntry(
             logicalPath: logicalPath,
             pluginId: pluginID,
@@ -35,11 +42,11 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
             valueJson: valueJSON
         )
         peer.nudgeSync()
-        host?.bumpNoteDataRevision()
+        invalidate()
     }
 
     func deleteEntry(for logicalPath: String, pluginID: String, key: String) throws -> Bool {
-        guard let peer = host?.hostStore?.notes else { return false }
+        guard let peer = notes() else { return false }
         let removed = try peer.deletePluginNoteEntry(
             logicalPath: logicalPath,
             pluginId: pluginID,
@@ -47,13 +54,13 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
         )
         if removed {
             peer.nudgeSync()
-            host?.bumpNoteDataRevision()
+            invalidate()
         }
         return removed
     }
 
     func createTextAnchor(for logicalPath: String, utf16Start: UInt32, utf16End: UInt32) throws -> PluginTextAnchor {
-        guard let peer = host?.hostStore?.notes else {
+        guard let peer = notes() else {
             throw WorkspaceError.Save
         }
         let anchor = try peer.createTextAnchor(
@@ -68,7 +75,7 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
         for logicalPath: String,
         anchors: [PluginTextAnchor]
     ) throws -> [PluginResolvedTextAnchor] {
-        guard let peer = host?.hostStore?.notes, !anchors.isEmpty else { return [] }
+        guard let peer = notes(), !anchors.isEmpty else { return [] }
         let ffiAnchors = anchors.map {
             FfiTextAnchor(
                 startCursor: $0.startCursor,
@@ -105,7 +112,7 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
         role: String,
         invocationContext: CommandValue?
     ) async throws -> PluginNoteActionResult {
-        guard let peer = host?.hostStore?.notes else {
+        guard let peer = notes() else {
             throw WorkspaceError.Save
         }
         let contextJSON = invocationContext?.encodedJSONString()
@@ -120,9 +127,8 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
                 invocationContextJson: contextJSON
             )
         }.value
-        if result.didMutate && actionID != "list" && result.ok {
-            peer.nudgeSync()
-            host?.bumpNoteDataRevision()
+        if result.didMutate {
+            invalidate()
         }
         return PluginNoteActionResult(
             ok: result.ok,

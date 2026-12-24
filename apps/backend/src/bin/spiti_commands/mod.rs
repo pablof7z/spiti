@@ -1,6 +1,9 @@
+mod mac_app;
 mod open;
+mod run;
 mod search;
-pub(crate) use open::{open, run_app_command};
+pub(crate) use open::open;
+pub(crate) use run::run_app_command;
 pub(crate) use search::{list_query, read_query, search};
 
 use std::{

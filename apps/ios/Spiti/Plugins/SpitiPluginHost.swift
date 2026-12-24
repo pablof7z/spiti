@@ -102,7 +102,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     private lazy var workspaceBridge: SpitiPluginWorkspaceBridge = SpitiPluginWorkspaceBridge(host: self)
     private lazy var navigationBridge: SpitiPluginSceneNavigationBridge = SpitiPluginSceneNavigationBridge(host: self)
-    private lazy var noteDataBridge: SpitiPluginNoteDataBridge = SpitiPluginNoteDataBridge(host: self)
+    private lazy var noteDataBridge = SpitiPluginNoteDataBridge(
+        notes: { [weak self] in self?.store?.notes },
+        revisions: { [weak self] in (self?.store?.revisionTick ?? 0, self?.noteDataRevision ?? 0) },
+        invalidate: { [weak self] in self?.bumpNoteDataRevision() }
+    )
     private lazy var editorBridge: SpitiPluginEditorBridge = SpitiPluginEditorBridge(host: self)
 
     var workspace: any PluginWorkspaceHost { workspaceBridge }
@@ -1321,7 +1325,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
     }
 
-    func bumpNoteDataRevision() {
+    private func bumpNoteDataRevision() {
         cachedEditorDecorations.removeAll()
         refreshPersistedPluginProperties()
         noteDataRevision &+= 1
@@ -1336,7 +1340,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         invalidateActiveEditorToolbars()
     }
 
-    var hostStore: WorkspaceStore? { store }
+    fileprivate var hostStore: WorkspaceStore? { store }
 
     private static func mapBinding(_ b: FfiMountBinding) -> PluginMountBinding {
         PluginMountBinding(

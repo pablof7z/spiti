@@ -779,7 +779,15 @@ enum WorkspaceNavigator {
         inferring browserAddress: WorkspaceWebAddress? = nil,
         pluginResolution: (URL) -> PluginURLResolution = { _ in .unhandled }
     ) -> ResolvedWorkspaceURL? {
-        switch OpenableWorkspaceAddress.parse(address) {
+        resolveAddress(OpenableWorkspaceAddress.parse(address), inferring: browserAddress, pluginResolution: pluginResolution)
+    }
+
+    private nonisolated static func resolveAddress(
+        _ address: OpenableWorkspaceAddress?,
+        inferring browserAddress: WorkspaceWebAddress? = nil,
+        pluginResolution: (URL) -> PluginURLResolution
+    ) -> ResolvedWorkspaceURL? {
+        switch address {
         case .web(let web):
             return ResolvedWorkspaceURL(url: web.url, destination: .browser)
         case .external(let url):
@@ -803,14 +811,26 @@ enum WorkspaceNavigator {
         inferring browserAddress: WorkspaceWebAddress? = nil,
         pluginHost: SpitiPluginHost
     ) -> ResolvedWorkspaceURL? {
-        resolveURL(address, inferring: browserAddress) { url in
-            let resolution = pluginHost.resolvePluginURL(url)
-            if case .unhandled = resolution,
-               let scheme = url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
-                return .system
-            }
-            return resolution
+        resolveAddress(OpenableWorkspaceAddress.parse(address), inferring: browserAddress) {
+            resolvePluginURL($0, host: pluginHost)
         }
+    }
+
+    static func resolveURIURL(_ address: WorkspaceURIAddress, pluginHost: SpitiPluginHost?) -> ResolvedWorkspaceURL? {
+        guard case .url(let url) = address.destination else { return nil }
+        return resolveAddress(url) { url in
+            guard let pluginHost else { return .unhandled }
+            return resolvePluginURL(url, host: pluginHost)
+        }
+    }
+
+    private static func resolvePluginURL(_ url: URL, host: SpitiPluginHost) -> PluginURLResolution {
+        let resolution = host.resolvePluginURL(url)
+        if case .unhandled = resolution,
+           let scheme = url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
+            return .system
+        }
+        return resolution
     }
 
     static func openResolvedURL(

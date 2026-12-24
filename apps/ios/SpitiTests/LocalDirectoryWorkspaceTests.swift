@@ -287,12 +287,16 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         XCTAssertEqual(pool.pendingDeepLinkDelivery?.deepLink.itemID, "todo-42")
         XCTAssertEqual(pool.pendingDeepLinkDelivery?.deepLink.disposition, .newTab)
 
-        // 5. Web URI routes through `workspace.open-uri` on WorkspaceCommandRouter and --new-window routes to detached open.
+        // 5. A web URI is placed by the receiving scene.
         final class RecordingDispatcher: WorkspaceCommandDispatcher, CommandTargetCatalog {
-            var dispatched: [(CommandTarget, CommandInvocationInput)] = []
+            var opened: [(uri: String, disposition: OpenDisposition?, activate: Bool)] = []
             func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
-                dispatched.append((target, input))
-                return .executed(.object(["pane": .string("pane-1"), "uri": input.arguments["uri"] ?? .null]))
+                XCTFail("An external URL open must reach the scene navigation handler.")
+                return .unavailable(reason: "Unexpected command dispatch")
+            }
+            func openURIFromMacApp(_ address: WorkspaceURIAddress, disposition: OpenDisposition?, activate: Bool) async -> CommandDispatchResult {
+                opened.append((address.rawValue, disposition, activate))
+                return OpenURIArguments.opened(uri: .string(address.rawValue), pane: .string("pane-1"))
             }
             func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
                 ResolvedCommandTargetInfo(title: "Rec", subtitle: nil, systemImage: "command", isStale: false)
@@ -317,9 +321,8 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             activate: false
         )))
         XCTAssertTrue(webResp.ok)
-        XCTAssertEqual(recorder.dispatched.last?.0, .command(id: CommandID.openURI))
-        XCTAssertEqual(recorder.dispatched.last?.1.stringArgument("uri"), "https://example.com/docs")
-        XCTAssertEqual(recorder.dispatched.last?.1.disposition, .split(.right))
+        XCTAssertEqual(recorder.opened.last?.uri, "https://example.com/docs")
+        XCTAssertEqual(recorder.opened.last?.disposition, .split(.right))
 
         let webNewWin = await pool.handleCommand(.openURI(MacAppOpenURICommand(
             uri: "https://example.com/window",
@@ -327,14 +330,14 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             activate: false
         )))
         XCTAssertTrue(webNewWin.ok)
-        XCTAssertEqual(recorder.dispatched.last?.1.disposition, .newWindow)
+        XCTAssertEqual(recorder.opened.last?.disposition, .newWindow)
 
         let webDefault = await pool.handleCommand(.openURI(MacAppOpenURICommand(
             uri: "https://example.com/default", activate: false
         )))
         XCTAssertTrue(webDefault.ok)
-        XCTAssertNil(recorder.dispatched.last?.1.disposition)
-        XCTAssertEqual(recorder.dispatched.last?.1.uriWindowOptions?.defaultBrowserDisposition, .newTab)
+        XCTAssertNil(recorder.opened.last?.disposition)
+        XCTAssertEqual(recorder.opened.last?.activate, false)
 
         // 6. The receiving workspace owns resolution of the original plugin URI.
         let pluginResp = await pool.handleCommand(.openURI(MacAppOpenURICommand(
@@ -343,9 +346,8 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             activate: false
         )))
         XCTAssertTrue(pluginResp.ok)
-        XCTAssertEqual(recorder.dispatched.last?.0, .command(id: CommandID.openURI))
-        XCTAssertEqual(recorder.dispatched.last?.1.stringArgument("uri"), "demo://item/abc")
-        XCTAssertEqual(recorder.dispatched.last?.1.disposition, .newTab)
+        XCTAssertEqual(recorder.opened.last?.uri, "demo://item/abc")
+        XCTAssertEqual(recorder.opened.last?.disposition, .newTab)
 
         let pluginNewWin = await pool.handleCommand(.openURI(MacAppOpenURICommand(
             uri: "demo://item/abc",
@@ -353,8 +355,8 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             activate: false
         )))
         XCTAssertTrue(pluginNewWin.ok)
-        XCTAssertEqual(recorder.dispatched.last?.1.disposition, .newWindow)
-        XCTAssertEqual(recorder.dispatched.last?.1.stringArgument("uri"), "demo://item/abc")
+        XCTAssertEqual(recorder.opened.last?.disposition, .newWindow)
+        XCTAssertEqual(recorder.opened.last?.uri, "demo://item/abc")
     }
     #endif
 }

@@ -2,6 +2,28 @@ import Foundation
 import SpitiPluginKit
 import SwiftUI
 
+struct WorkspaceURIAddress {
+    enum Destination {
+        case workspace(WorkspaceOwnedURI)
+        case url(OpenableWorkspaceAddress)
+        case logicalPath
+    }
+
+    let rawValue: String
+    let destination: Destination
+
+    init(_ rawValue: String) {
+        self.rawValue = rawValue
+        if let uri = URL(string: rawValue).flatMap(WorkspaceOwnedURI.init(url:)) {
+            destination = .workspace(uri)
+        } else if let url = OpenableWorkspaceAddress.parse(rawValue) {
+            destination = .url(url)
+        } else {
+            destination = .logicalPath
+        }
+    }
+}
+
 /// Validates the wire values for Open URI before navigation can change pane state.
 struct OpenURIArguments {
     enum Parameter: String {
@@ -66,10 +88,6 @@ struct OpenURIArguments {
         outcome.isExecuted ? opened(uri: .string(uri)) : outcome
     }
 
-    static func workspaceDestination(_ uri: String) -> WorkspaceOwnedURI? {
-        URL(string: uri).flatMap(WorkspaceOwnedURI.init(url:))
-    }
-
     static func openSystemTarget(
         _ target: ResolvedWorkspaceURL,
         disposition: OpenDisposition? = nil,
@@ -108,6 +126,13 @@ struct OpenURIArguments {
         let expected: String
 
         var errorDescription: String? { "Invalid \(parameter): expected \(expected)." }
+    }
+
+    init() {
+        uri = nil
+        target = nil
+        disposition = nil
+        width = nil
     }
 
     init(_ arguments: [String: CommandValue]) throws {
@@ -169,7 +194,7 @@ extension WorkspaceRootView {
             ))
             return .executed(nil)
         }
-        if input.mode == .interactive || input.uriWindowOptions != nil {
+        if input.mode == .interactive {
             await prepareURICommandNavigation()
         }
         return await executeOpenURICommand(input: input)
@@ -187,7 +212,33 @@ extension WorkspaceRootView {
         } catch {
             return .failed(reason: error.localizedDescription)
         }
-        let rawURI = arguments.uri
+        return await executeOpenURI(
+            address: arguments.uri.map(WorkspaceURIAddress.init),
+            arguments: arguments,
+            input: input
+        )
+    }
+
+    #if targetEnvironment(macCatalyst)
+    func openURIFromMacApp(_ address: WorkspaceURIAddress, disposition: OpenDisposition?, activate: Bool) async -> CommandDispatchResult {
+        await prepareURICommandNavigation()
+        return await executeOpenURI(
+            address: address,
+            arguments: OpenURIArguments(),
+            input: .programmatic(disposition: disposition),
+            defaultBrowserDisposition: WorkspaceNavigator.browserDefaultDisposition,
+            activate: activate
+        )
+    }
+    #endif
+
+    private func executeOpenURI(
+        address: WorkspaceURIAddress?,
+        arguments: OpenURIArguments,
+        input: CommandInvocationInput,
+        defaultBrowserDisposition: OpenDisposition = .currentPane,
+        activate: Bool = false
+    ) async -> CommandDispatchResult {
         let explicitTarget = arguments.target
         let requestedDisposition = arguments.disposition ?? input.disposition
         var disposition = requestedDisposition ?? .currentPane
@@ -204,8 +255,9 @@ extension WorkspaceRootView {
         var resolvedPluginTarget: PluginNavigationTarget?
         #endif
 
-        if let rawURI {
-            if let route = OpenURIArguments.workspaceDestination(rawURI) {
+        if let address {
+            let rawURI = address.rawValue
+            if case .workspace(let route) = address.destination {
                 guard !arguments.hasPaneOptions else {
                     return .unavailable(reason: "Workspace links select their own workspace.")
                 }
@@ -250,7 +302,7 @@ extension WorkspaceRootView {
                 )
                 #endif
             }
-            if let resolved = WorkspaceNavigator.resolveURL(rawURI, pluginHost: store.pluginHost) {
+            if let resolved = WorkspaceNavigator.resolveURIURL(address, pluginHost: store.pluginHost) {
                 if resolved.destination == .system || disposition == .externalApp {
                     return await OpenURIArguments.openSystemTarget(
                         resolved, disposition: requestedDisposition, hasPaneOptions: arguments.hasPaneOptions
@@ -262,7 +314,7 @@ extension WorkspaceRootView {
                 }
                 switch resolved.destination {
                 case .browser:
-                    disposition = requestedDisposition ?? input.uriWindowOptions?.defaultBrowserDisposition ?? .currentPane
+                    disposition = requestedDisposition ?? defaultBrowserDisposition
                     resolvedSelection = .web(url: resolved.url.absoluteString)
                     resolvedURIValue = .string(resolved.url.absoluteString)
                 case .plugin(let pane):
@@ -303,7 +355,7 @@ extension WorkspaceRootView {
             guard !arguments.hasPaneOptions else {
                 return .unavailable(reason: "Opening a new window does not support a named pane or pane width.")
             }
-            guard rawURI != nil, let openInNewWindow = macOpenInNewWindowHandler else {
+            guard address != nil, let openInNewWindow = macOpenInNewWindowHandler else {
                 return .failed(reason: "Opening a window requires a URI.")
             }
             let placed = WorkspaceNavigator.execute(
@@ -334,7 +386,7 @@ extension WorkspaceRootView {
                 }
             }
         ) else { return .staleTarget(label: explicitTarget ?? "Pane") }
-        if input.uriWindowOptions?.activate == true { MacMenuBarBridge.shared.activateApp() }
+        if activate { MacMenuBarBridge.shared.activateApp() }
         resolvedPaneTarget = .string(target)
         #else
         guard openURISelection(resolvedSelection, pluginTarget: resolvedPluginTarget, disposition: disposition) else {
@@ -346,3 +398,36 @@ extension WorkspaceRootView {
         return OpenURIArguments.opened(uri: resolvedURIValue, pane: resolvedPaneTarget)
     }
 }
+
+#if targetEnvironment(macCatalyst)
+extension WorkspaceNavigator {
+    static func openURIFromMacApp(
+        _ address: WorkspaceURIAddress,
+        disposition: OpenDisposition?,
+        hasWindow: Bool,
+        windowlessPluginHost: () async -> SpitiPluginHost?,
+        openOwnedURI: (WorkspaceOwnedURI) async -> CommandDispatchResult,
+        openSystemURL: (URL) async -> Bool,
+        openInWorkspace: (WorkspaceURIAddress) async -> CommandDispatchResult
+    ) async -> CommandDispatchResult {
+        switch address.destination {
+        case .workspace(let route):
+            return OpenURIArguments.workspaceResult(uri: address.rawValue, outcome: await openOwnedURI(route))
+        case .url(let addressType):
+            // A windowless external link can use the system without creating a workspace window.
+            // A plugin pane is always resolved in the host of the receiving window.
+            if !hasWindow, case .external = addressType {
+                guard let resolved = resolveURIURL(address, pluginHost: await windowlessPluginHost()) else {
+                    return .failed(reason: "Invalid URI: \(address.rawValue)")
+                }
+                if resolved.destination == .system {
+                    return await OpenURIArguments.openSystemTarget(resolved, disposition: disposition, using: openSystemURL)
+                }
+            }
+            return await openInWorkspace(address)
+        case .logicalPath:
+            return .failed(reason: "Invalid URI: \(address.rawValue)")
+        }
+    }
+}
+#endif

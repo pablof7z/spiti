@@ -129,52 +129,35 @@ extension WorkspacePool {
     }
 
     func handleOpenURICommand(_ command: MacAppOpenURICommand) async -> MacAppCommandResponse {
-        if let route = OpenURIArguments.workspaceDestination(command.uri) {
-            let outcome = await openOwnedURI(route, disposition: command.disposition, activate: command.activate)
-            return finishCommand(OpenURIArguments.workspaceResult(uri: command.uri, outcome: outcome))
-        }
-
-        if primaryFallbackWindowID() == nil {
-            let location = lastActiveLocation
-            var session = cachedSession(for: location)
-            if session == nil {
-                session = try? await openSession(for: location, priority: .userInitiated)
-            }
-            let resolved = if let host = session?.store.pluginHost {
-                WorkspaceNavigator.resolveURL(command.uri, pluginHost: host)
-            } else {
-                WorkspaceNavigator.resolveURL(command.uri)
-            }
-            guard let resolved else {
-                return .failure("Invalid URI: \(command.uri)")
-            }
-            if resolved.destination == .system {
-                let result = await OpenURIArguments.openSystemTarget(
-                    resolved, disposition: command.disposition, using: openSystemURL
+        let result = await WorkspaceNavigator.openURIFromMacApp(
+            WorkspaceURIAddress(command.uri),
+            disposition: command.disposition,
+            hasWindow: primaryFallbackWindowID() != nil,
+            windowlessPluginHost: {
+                let location = lastActiveLocation
+                if let session = cachedSession(for: location) { return session.store.pluginHost }
+                return try? await openSession(for: location, priority: .userInitiated).store.pluginHost
+            },
+            openOwnedURI: { route in
+                await openOwnedURI(route, disposition: command.disposition, activate: command.activate)
+            },
+            openSystemURL: openSystemURL,
+            openInWorkspace: { address in
+                let windowID: UUID
+                switch await ensurePrimaryWindow(activate: command.activate) {
+                case .ready(let id):
+                    windowID = id
+                case .failed(let reason):
+                    return .failed(reason: reason)
+                }
+                guard let sceneID = await waitForCommandScene(windowID: windowID) else {
+                    return .unavailable(reason: "Requested workspace window is unavailable")
+                }
+                return await commandRouter.openURIFromMacApp(
+                    address, disposition: command.disposition, activate: command.activate, sceneID: sceneID
                 )
-                return finishCommand(result)
             }
-        }
-
-        let windowID: UUID
-        switch await ensurePrimaryWindow(activate: command.activate) {
-        case .ready(let id):
-            windowID = id
-        case .failed(let reason):
-            return .failure(reason)
-        }
-        guard let sceneID = await waitForCommandScene(windowID: windowID) else {
-            return .unavailable("Requested workspace window is unavailable")
-        }
-        var input = CommandInvocationInput.programmatic(
-            arguments: [OpenURIArguments.Parameter.uri.rawValue: .string(command.uri)],
-            disposition: command.disposition
         )
-        input.uriWindowOptions = .init(
-            defaultBrowserDisposition: WorkspaceNavigator.browserDefaultDisposition,
-            activate: command.activate
-        )
-        let result = await commandRouter.dispatch(.command(id: CommandID.openURI), input: input, sceneID: sceneID)
         return finishCommand(result)
     }
 }

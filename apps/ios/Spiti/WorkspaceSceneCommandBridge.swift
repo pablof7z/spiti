@@ -6,6 +6,9 @@ import SwiftUI
 @MainActor
 final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTargetCatalog {
     var dispatchHandler: ((CommandTarget, CommandInvocationInput) async -> CommandDispatchResult)?
+    #if targetEnvironment(macCatalyst)
+    var openURIFromMacAppHandler: ((WorkspaceURIAddress, OpenDisposition?, Bool) async -> CommandDispatchResult)?
+    #endif
     var dismissLauncherHandler: (() -> Void)?
     var catalogHandler: ((CommandTarget) -> ResolvedCommandTargetInfo)?
     var pluginDescriptorsHandler: (() -> [ExecutableCommandDescriptor])?
@@ -56,6 +59,15 @@ final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTarg
         }
         return await dispatchHandler(target, input)
     }
+
+    #if targetEnvironment(macCatalyst)
+    func openURIFromMacApp(_ address: WorkspaceURIAddress, disposition: OpenDisposition?, activate: Bool) async -> CommandDispatchResult {
+        guard let openURIFromMacAppHandler else {
+            return .unavailable(reason: "Workspace navigation unavailable")
+        }
+        return await openURIFromMacAppHandler(address, disposition, activate)
+    }
+    #endif
 
     func dismissLauncherIfOpen() {
         dismissLauncherHandler?()
