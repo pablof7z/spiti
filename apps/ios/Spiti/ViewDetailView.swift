@@ -302,6 +302,10 @@ struct ViewDetailView: View {
                     let currentKey = ViewStickyRetention.ResetKey(viewID: path, filter: activeView.filter, viewAs: activeView.viewAs, searchQuery: inlineSearchQuery, kanbanConfig: activeView.viewAs == .kanban ? activeView.effectiveKanbanConfig : nil)
                     stickyRetention.sync(with: cachedEvaluation(for: activeView), key: currentKey, index: store.index)
                 }
+                .onChange(of: liveSignalRevision) { _, _ in
+                    guard isActiveWorkspacePane else { return }
+                    stickyRetention.sync(with: cachedEvaluation(for: activeView), key: retentionKey, index: store.index)
+                }
                 .onChange(of: isActiveWorkspacePane) { _, active in if !active { stickyRetention.clear() } }
                 .onDisappear { stickyRetention.clear() }
                 .alert("Rename View", isPresented: $isRenamingCalendar) {

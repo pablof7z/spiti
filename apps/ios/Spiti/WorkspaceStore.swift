@@ -407,7 +407,7 @@ final class WorkspaceStore: ObservableObject {
     private var cachedAllLogicalPathsTopologyRevision = -1
     private var cachedAllLogicalPaths: [String] = []
     private var checklistPreviewCache: [String: (source: String, preview: String?)] = [:]
-    private struct ViewSidebarSummariesCacheKey: Equatable {
+    struct ViewSidebarSummariesCacheKey: Equatable {
         let revisionTick: Int
         let pinnedViews: [WorkspaceView]
         let currentMemberID: UUID?
@@ -450,7 +450,7 @@ final class WorkspaceStore: ObservableObject {
     }
     var archiveAncestors: [String: String] = [:]
     var activeFilePaths: Set<String> = []
-    private var cachedViewSidebarSummariesKey: ViewSidebarSummariesCacheKey?
+    var cachedViewSidebarSummariesKey: ViewSidebarSummariesCacheKey?
     private var cachedViewSidebarSummaries: [ViewSidebarSummary] = []
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     private var reviewRoster: HouseholdRoster?

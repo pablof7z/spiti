@@ -8,6 +8,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     let tree: [WorkspaceSidebarNode]
     var pinnedViewSummariesByPath: [String: ViewSidebarSummary] = [:]
     var pinnedViewSummariesPublisher: AnyPublisher<[String: ViewSidebarSummary], Never>? = nil
+    var pinnedViewSummariesPublisherID: ObjectIdentifier? = nil
     let pinnedItems: [WorkspaceEntrySummary]
     var assetRevisionTick: Int = 0
     var pinnedCommandsRevisionTick: Int = 0
@@ -53,6 +54,13 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
 
     final class Coordinator {
         var pinnedViewSummariesCancellable: AnyCancellable?
+        var subscribedPublisherID: ObjectIdentifier?
+        func sync(_ publisher: AnyPublisher<[String: ViewSidebarSummary], Never>?, id: ObjectIdentifier?, controller: WorkspaceSidebarOutlineController) {
+            guard let publisher else { pinnedViewSummariesCancellable = nil; subscribedPublisherID = nil; return }
+            if let id, subscribedPublisherID == id, pinnedViewSummariesCancellable != nil { return }
+            subscribedPublisherID = id
+            pinnedViewSummariesCancellable = publisher.sink { [weak controller] in controller?.updatePinnedViewSummaries($0) }
+        }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -113,9 +121,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             hoistRootPath: hoistRootPath,
             extraContentInsets: extraContentInsets
         )
-        context.coordinator.pinnedViewSummariesCancellable = pinnedViewSummariesPublisher?.sink { [weak controller] updated in
-            controller?.updatePinnedViewSummaries(updated)
-        }
+        context.coordinator.sync(pinnedViewSummariesPublisher, id: pinnedViewSummariesPublisherID, controller: controller)
         return controller
     }
 
@@ -172,12 +178,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             hoistRootPath: hoistRootPath,
             extraContentInsets: extraContentInsets
         )
-        if context.coordinator.pinnedViewSummariesCancellable == nil,
-           let pinnedViewSummariesPublisher {
-            context.coordinator.pinnedViewSummariesCancellable = pinnedViewSummariesPublisher.sink { [weak controller] updated in
-                controller?.updatePinnedViewSummaries(updated)
-            }
-        }
+        context.coordinator.sync(pinnedViewSummariesPublisher, id: pinnedViewSummariesPublisherID, controller: controller)
     }
 }
 

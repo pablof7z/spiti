@@ -74,7 +74,9 @@ struct ViewLiveDependency: Equatable, Hashable, Sendable {
 
         if let rowProperties = view.rowProperties {
             for rowProp in rowProperties {
-                if let custom = rowProp.customName {
+                if rowProp == .status {
+                    keys.insert("status")
+                } else if let custom = rowProp.customName {
                     let normalized = PropertySchema.normalizeKey(custom)
                     if !normalized.isEmpty {
                         keys.insert(normalized)
@@ -94,6 +96,27 @@ struct ViewLiveDependency: Equatable, Hashable, Sendable {
             referencedPropertyKeys: keys,
             dependsOnPresenceInfo: dependsOnPresence,
             pathScopePrefixes: pathScopePrefixes
+        )
+    }
+
+    static func forSort(_ sort: SortSpec) -> ViewLiveDependency {
+        var keys = Set<String>()
+        var dependsOnPresence = false
+        for clause in sort.clauses {
+            switch clause.key {
+            case .property(let key):
+                let normalized = PropertySchema.normalizeKey(key)
+                if !normalized.isEmpty { keys.insert(normalized) }
+            case .lastPresence:
+                dependsOnPresence = true
+            default:
+                break
+            }
+        }
+        return ViewLiveDependency(
+            referencedPropertyKeys: keys,
+            dependsOnPresenceInfo: dependsOnPresence,
+            pathScopePrefixes: nil
         )
     }
 
@@ -120,16 +143,14 @@ struct ViewLiveDependency: Equatable, Hashable, Sendable {
             var normalized: [String] = []
             var allAbsolute = !rawValues.isEmpty
             for raw in rawValues {
-                var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard trimmed.hasPrefix("/") else {
                     allAbsolute = false
                     break
                 }
-                while trimmed.count > 1 && trimmed.hasSuffix("/") {
-                    trimmed.removeLast()
-                }
-                if !trimmed.isEmpty {
-                    normalized.append(trimmed)
+                let comparisonKey = WorkspaceSearchIndex.pathComparisonKey(trimmed)
+                if !comparisonKey.isEmpty {
+                    normalized.append(comparisonKey)
                 }
             }
             if allAbsolute && !normalized.isEmpty {
@@ -194,7 +215,8 @@ struct LivePropertyDelta: Equatable, Sendable {
     }
 
     private static func matchesAnyPrefix(_ lowerStoragePath: String, prefixes: [String]) -> Bool {
-        let normalized = lowerStoragePath.hasPrefix("/") ? lowerStoragePath : "/\(lowerStoragePath)"
+        let withSlash = lowerStoragePath.hasPrefix("/") ? lowerStoragePath : "/\(lowerStoragePath)"
+        let normalized = WorkspaceSearchIndex.pathComparisonKey(withSlash)
         for prefix in prefixes {
             if prefix == "/" { return true }
             if normalized == prefix
@@ -254,10 +276,13 @@ final class LivePropertySignalBus {
         subject.send(delta)
     }
 
-    func publisher(forPath storagePath: String) -> AnyPublisher<Void, Never> {
+    func publisher(forPath storagePath: String, sort: SortSpec? = nil) -> AnyPublisher<Void, Never> {
         let lower = storagePath.lowercased()
+        let sortDep = sort.map(ViewLiveDependency.forSort)
         return subject
-            .filter { $0.affectsPath(lower) }
+            .filter { delta in
+                delta.affectsPath(lower) || (sortDep.map { delta.intersects($0) } ?? false)
+            }
             .map { _ in () }
             .eraseToAnyPublisher()
     }
@@ -401,9 +426,12 @@ extension WorkspaceStore {
                 didChange = true
             }
         }
-        if didChange, debouncedPinnedViewSummariesDict != nil {
-            debouncedPinnedViewSummariesDict = cachedPinnedViewSummariesDict
-            debouncedPinnedViewSummariesPaths = currentPinned
+        if didChange {
+            cachedViewSidebarSummariesKey = nil
+            if debouncedPinnedViewSummariesDict != nil {
+                debouncedPinnedViewSummariesDict = cachedPinnedViewSummariesDict
+                debouncedPinnedViewSummariesPaths = currentPinned
+            }
         }
         return didChange
     }

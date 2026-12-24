@@ -1098,7 +1098,7 @@ struct WorkspaceDocumentScreen: View {
                 .ignoresSafeArea(.container, edges: .bottom)
             }
         }
-        .onReceive(store.livePropertySignalBus.publisher(forPath: effectivePath)) {
+        .onReceive(store.livePropertySignalBus.publisher(forPath: effectivePath, sort: store.folderSort(forNotePath: effectivePath))) {
             titleMetadataSignalRevision &+= 1
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -2929,4 +2929,390 @@ mod tests {
             vec!["flint-138-agy".to_string()]
         );
     }
+
+    #[test]
+    fn interrogate_r1_channel_initial_sync_timeout_keeps_session_incomplete() {
+        let relay_url = "wss://nip29.test.local";
+        let relay = RelayUrl::parse(relay_url).unwrap();
+        let transport = Arc::new(MockTransport::new());
+        let mock_relay = transport.relay(&relay);
+
+        let relay_signer = LocalSigner::generate();
+        let agent_signer = LocalSigner::generate();
+        let q_event = build_question_event(
+            &agent_signer,
+            "household",
+            120,
+            "Ready to ship?",
+            &[sample_single_choice_question()],
+        );
+        mock_relay.store([
+            sign_event(
+                &relay_signer,
+                EventBuilder::new()
+                    .kind(KIND_SIMPLE_GROUP_METADATA)
+                    .created_at(Timestamp::from_secs(100))
+                    .tag(custom_tag("d", ["household"]))
+                    .tag(custom_tag("name", ["household"])),
+            ),
+            sign_event(
+                &agent_signer,
+                EventBuilder::new()
+                    .kind(KIND_PROFILE)
+                    .created_at(Timestamp::from_secs(101))
+                    .set_content(r#"{"name":"flint-138-agy"}"#),
+            ),
+            sign_event(
+                &agent_signer,
+                EventBuilder::new()
+                    .kind(KIND_STATUS)
+                    .created_at(Timestamp::from_secs(102))
+                    .tag(custom_tag("d", ["status"]))
+                    .tag(custom_tag("state", ["working"]))
+                    .tag(custom_tag("h", ["household"])),
+            ),
+            q_event,
+        ]);
+
+        let client = Arc::new(
+            MosaicoNip29Client::with_transport(
+                MosaicoLocalConfig {
+                    relay: Some(relay_url.to_string()),
+                    nsec: None,
+                },
+                Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
+            )
+            .with_initial_sync_timeout(Duration::from_millis(80)),
+        );
+        let provider = MosaicoPathProvider::new(Arc::clone(&client));
+
+        // Sync base subscriptions (groups, profiles, statuses) first.
+        let _ = client.fetch_group_metadata(None).unwrap();
+        let _ = client.fetch_profiles(None).unwrap();
+        let _ = client.fetch_statuses(None).unwrap();
+
+        // Now stall the channel REQ so EOSE never arrives before timeout.
+        mock_relay.silent(true);
+        let timed_out = provider.session_properties_delta(&["flint-138-agy".to_string()], 0, None);
+        assert_eq!(
+            timed_out.changed.get("flint-138-agy"),
+            Some(&MosaicoSessionPropertyStateDto {
+                unanswered_questions: None,
+                unanswered_count: 0,
+                complete: false,
+            }),
+            "Channel REQ timeout without EOSE must NOT latch ch.synced = true"
+        );
+
+        // Once the relay answers the held REQ and delivers EOSE, the session becomes complete.
+        mock_relay.silent(false);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(mock_relay.answer_held());
+        let recovered = provider.session_properties_delta(&["flint-138-agy".to_string()], 0, None);
+        assert_eq!(
+            recovered.changed.get("flint-138-agy"),
+            Some(&MosaicoSessionPropertyStateDto {
+                unanswered_questions: Some(true),
+                unanswered_count: 1,
+                complete: true,
+            })
+        );
+    }
+
+    #[test]
+    fn interrogate_r2_relay_closed_after_eose_unsyncs_and_evicts_channel() {
+        let relay_url = "wss://nip29.test.local";
+        let relay = RelayUrl::parse(relay_url).unwrap();
+        let transport = Arc::new(MockTransport::new());
+        let mock_relay = transport.relay(&relay);
+
+        let relay_signer = LocalSigner::generate();
+        let agent_signer = LocalSigner::generate();
+        mock_relay.store([
+            sign_event(
+                &relay_signer,
+                EventBuilder::new()
+                    .kind(KIND_SIMPLE_GROUP_METADATA)
+                    .created_at(Timestamp::from_secs(100))
+                    .tag(custom_tag("d", ["household"]))
+                    .tag(custom_tag("name", ["household"])),
+            ),
+            sign_event(
+                &agent_signer,
+                EventBuilder::new()
+                    .kind(KIND_PROFILE)
+                    .created_at(Timestamp::from_secs(101))
+                    .set_content(r#"{"name":"flint-138-agy"}"#),
+            ),
+            sign_event(
+                &agent_signer,
+                EventBuilder::new()
+                    .kind(KIND_STATUS)
+                    .created_at(Timestamp::from_secs(102))
+                    .tag(custom_tag("d", ["status"]))
+                    .tag(custom_tag("state", ["working"]))
+                    .tag(custom_tag("h", ["household"])),
+            ),
+        ]);
+
+        let client = Arc::new(
+            MosaicoNip29Client::with_transport(
+                MosaicoLocalConfig {
+                    relay: Some(relay_url.to_string()),
+                    nsec: None,
+                },
+                Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
+            )
+            .with_initial_sync_timeout(Duration::from_millis(80)),
+        );
+        let provider = Arc::new(MosaicoPathProvider::new(Arc::clone(&client)));
+        let handles = vec!["flint-138-agy".to_string()];
+
+        let initial = provider.session_properties_delta(&handles, 0, None);
+        assert_eq!(
+            initial.changed.get("flint-138-agy"),
+            Some(&MosaicoSessionPropertyStateDto {
+                unanswered_questions: Some(false),
+                unanswered_count: 0,
+                complete: true,
+            })
+        );
+
+        let channel_sub_id = transport
+            .reqs()
+            .into_iter()
+            .find(|(_, _, filters)| {
+                filters
+                    .iter()
+                    .any(|f| f.kinds.as_ref().is_some_and(|ks| ks.contains(&KIND_CHAT)))
+            })
+            .map(|(_, sub_id, _)| sub_id)
+            .expect("channel kind:9 REQ must have been sent");
+        let chat_req_count_before = transport
+            .reqs()
+            .into_iter()
+            .filter(|(_, _, filters)| {
+                filters
+                    .iter()
+                    .any(|f| f.kinds.as_ref().is_some_and(|ks| ks.contains(&KIND_CHAT)))
+            })
+            .count();
+
+        // Simulate relay sending CLOSED on the already-synced channel subscription.
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let relay_for_close = transport.relay(&relay);
+        let sub_id_for_close = channel_sub_id.clone();
+        let rev_after_close = rt.block_on(async {
+            let close_task = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                relay_for_close
+                    .reply(fava_primitives::RelayMessage::Closed {
+                        subscription_id: sub_id_for_close,
+                        message: "restricted: members only".to_string(),
+                    })
+                    .await;
+            });
+            let next_rev = tokio::time::timeout(
+                Duration::from_secs(3),
+                provider.wait_roster_change(initial.revision),
+            )
+            .await
+            .expect("CLOSED on synced channel must unsync and wake roster waiters");
+            close_task.await.unwrap();
+            next_rev
+        });
+        assert!(rev_after_close > initial.revision);
+
+        // Make the relay silent so we can observe the unsynced state before the replacement REQ settles.
+        mock_relay.silent(true);
+        let after_close = provider.session_properties_delta(&handles, initial.revision, None);
+        assert_eq!(
+            after_close.changed.get("flint-138-agy"),
+            Some(&MosaicoSessionPropertyStateDto {
+                unanswered_questions: None,
+                unanswered_count: 0,
+                complete: false,
+            }),
+            "CLOSED channel must report complete: false, unanswered_questions: None"
+        );
+
+        // Unsilence the relay so the re-subscribed channel REQ completes EOSE and recovers.
+        mock_relay.silent(false);
+        rt.block_on(mock_relay.answer_held());
+        let recovered = provider.session_properties_delta(&handles, after_close.revision, None);
+        assert_eq!(
+            recovered.changed.get("flint-138-agy"),
+            Some(&MosaicoSessionPropertyStateDto {
+                unanswered_questions: Some(false),
+                unanswered_count: 0,
+                complete: true,
+            }),
+            "Evicted channel must re-subscribe and recover to complete: true once relay answers"
+        );
+        let chat_req_count_after = transport
+            .reqs()
+            .into_iter()
+            .filter(|(_, _, filters)| {
+                filters
+                    .iter()
+                    .any(|f| f.kinds.as_ref().is_some_and(|ks| ks.contains(&KIND_CHAT)))
+            })
+            .count();
+        assert!(
+            chat_req_count_after > chat_req_count_before,
+            "CLOSED channel subscription must be evicted so next request re-subscribes"
+        );
+    }
+
+    #[test]
+    fn interrogate_r3_resolve_defaults_invalidates_cache_on_env_mutation() {
+        struct EnvGuard {
+            prev_relay: Option<std::ffi::OsString>,
+            prev_nsec: Option<std::ffi::OsString>,
+        }
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match &self.prev_relay {
+                    Some(v) => unsafe { std::env::set_var("MOSAICO_RELAY", v) },
+                    None => unsafe { std::env::remove_var("MOSAICO_RELAY") },
+                }
+                match &self.prev_nsec {
+                    Some(v) => unsafe { std::env::set_var("MOSAICO_NSEC", v) },
+                    None => unsafe { std::env::remove_var("MOSAICO_NSEC") },
+                }
+            }
+        }
+        let _guard = EnvGuard {
+            prev_relay: std::env::var_os("MOSAICO_RELAY"),
+            prev_nsec: std::env::var_os("MOSAICO_NSEC"),
+        };
+
+        let relay_a = "wss://nip29-env-a.test.local";
+        let relay_b = "wss://nip29-env-b.test.local";
+        let nsec_1 = "11".repeat(32);
+        let nsec_2 = "22".repeat(32);
+        let signer_1 = crate::signer::parse_local_signer(&nsec_1).unwrap();
+        let signer_2 = crate::signer::parse_local_signer(&nsec_2).unwrap();
+
+        let transport = Arc::new(MockTransport::new());
+        let client = MosaicoNip29Client::with_transport(
+            MosaicoLocalConfig::default(),
+            Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
+        );
+
+        unsafe {
+            std::env::set_var("MOSAICO_RELAY", relay_a);
+            std::env::set_var("MOSAICO_NSEC", &nsec_1);
+        }
+        assert_eq!(client.operator_pubkey(None), Some(signer_1.public_key()));
+        assert_eq!(client.signer_resolution_count(), 1);
+        // Steady-state call hits cache with zero extra derivations.
+        assert_eq!(client.operator_pubkey(None), Some(signer_1.public_key()));
+        assert_eq!(client.signer_resolution_count(), 1);
+
+        // Mutating MOSAICO_NSEC invalidates cache immediately.
+        unsafe {
+            std::env::set_var("MOSAICO_NSEC", &nsec_2);
+        }
+        assert_eq!(client.operator_pubkey(None), Some(signer_2.public_key()));
+        assert_eq!(client.signer_resolution_count(), 2);
+
+        // Mutating MOSAICO_RELAY invalidates cache immediately.
+        unsafe {
+            std::env::set_var("MOSAICO_RELAY", relay_b);
+        }
+        assert_eq!(client.operator_pubkey(None), Some(signer_2.public_key()));
+        assert_eq!(client.signer_resolution_count(), 3);
+    }
+
+    #[test]
+    fn interrogate_r4_duplicate_handles_deterministically_prefer_newest_status() {
+        use crate::roster::{RosterRevisionClock, SessionRoster};
+        use fava::ObservationChange;
+
+        let older_signer = LocalSigner::generate();
+        let newer_signer = LocalSigner::generate();
+
+        let older_profile = Arc::new(sign_event(
+            &older_signer,
+            EventBuilder::new()
+                .kind(KIND_PROFILE)
+                .created_at(Timestamp::from_secs(100))
+                .set_content(r#"{"name":"dup-agent"}"#),
+        ));
+        let newer_profile = Arc::new(sign_event(
+            &newer_signer,
+            EventBuilder::new()
+                .kind(KIND_PROFILE)
+                .created_at(Timestamp::from_secs(200))
+                .set_content(r#"{"name":"dup-agent"}"#),
+        ));
+        let older_status = Arc::new(sign_event(
+            &older_signer,
+            EventBuilder::new()
+                .kind(KIND_STATUS)
+                .created_at(Timestamp::from_secs(100))
+                .tag(custom_tag("d", ["status"]))
+                .tag(custom_tag("state", ["working"]))
+                .tag(custom_tag("h", ["household"])),
+        ));
+        let newer_status = Arc::new(sign_event(
+            &newer_signer,
+            EventBuilder::new()
+                .kind(KIND_STATUS)
+                .created_at(Timestamp::from_secs(200))
+                .tag(custom_tag("d", ["status"]))
+                .tag(custom_tag("state", ["working"]))
+                .tag(custom_tag("h", ["household"])),
+        ));
+        let older_question = Arc::new(build_question_event(
+            &older_signer,
+            "household",
+            120,
+            "Old agent question?",
+            &[sample_single_choice_question()],
+        ));
+
+        for iteration in 0..32 {
+            let clock = Arc::new(RosterRevisionClock::new());
+            let roster = SessionRoster::new(clock);
+            let profiles = if iteration % 2 == 0 {
+                vec![Arc::clone(&older_profile), Arc::clone(&newer_profile)]
+            } else {
+                vec![Arc::clone(&newer_profile), Arc::clone(&older_profile)]
+            };
+            let statuses = if iteration % 2 == 0 {
+                vec![Arc::clone(&older_status), Arc::clone(&newer_status)]
+            } else {
+                vec![Arc::clone(&newer_status), Arc::clone(&older_status)]
+            };
+            roster.apply_profiles_change(ObservationChange {
+                added_or_updated: profiles.into_iter().collect(),
+                removed: Default::default(),
+            });
+            roster.apply_statuses_change(ObservationChange {
+                added_or_updated: statuses.into_iter().collect(),
+                removed: Default::default(),
+            });
+            roster.apply_channel_change(
+                "household",
+                ObservationChange {
+                    added_or_updated: [Arc::clone(&older_question)].into_iter().collect(),
+                    removed: Default::default(),
+                },
+            );
+            roster.mark_channel_synced("household");
+
+            let snap = roster.delta(&["dup-agent".to_string()], 0);
+            assert_eq!(
+                snap.changed.get("dup-agent"),
+                Some(&MosaicoSessionPropertyStateDto {
+                    unanswered_questions: Some(false),
+                    unanswered_count: 0,
+                    complete: true,
+                }),
+                "iteration {iteration}: newest status pubkey must win deterministically over older duplicate handle"
+            );
+        }
+    }
 }

@@ -95,6 +95,7 @@ struct WorkspaceSplitSidebarColumn: View {
             tree: projection.nodes,
             pinnedViewSummariesByPath: store.sidebarPinnedViewSummariesByPath,
             pinnedViewSummariesPublisher: store.pinnedViewSummariesSubject.eraseToAnyPublisher(),
+            pinnedViewSummariesPublisherID: ObjectIdentifier(store.pinnedViewSummariesSubject),
             pinnedItems: store.pinnedEntries(for: resolvedActiveLayoutID),
             assetRevisionTick: store.assetRevisionTick,
             pinnedCommandsRevisionTick: store.pinnedCommandsRevisionTick,

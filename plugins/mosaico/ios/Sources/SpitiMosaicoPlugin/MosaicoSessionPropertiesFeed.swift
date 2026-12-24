@@ -134,6 +134,7 @@ final class MosaicoSessionPropertiesFeed {
     private var generation: UInt64 = 0
     private var streamState: StreamState?
     private var snapshotTask: Task<Void, Never>?
+    private var snapshotTaskToken: UUID?
     private var pushTask: Task<Void, Never>?
     private var pushTaskToken: UUID?
     private var cancellingPushTask: Task<Void, Never>?
@@ -208,6 +209,7 @@ final class MosaicoSessionPropertiesFeed {
             streamState = nil
             snapshotTask?.cancel()
             snapshotTask = nil
+            snapshotTaskToken = nil
         } else {
             startSnapshotIfNeeded()
         }
@@ -218,14 +220,23 @@ final class MosaicoSessionPropertiesFeed {
         let handles = unionHandles()
         guard !handles.isEmpty else { return }
         let activeGeneration = generation
+        let token = UUID()
+        snapshotTaskToken = token
 
         snapshotTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            var shouldRetryAfterBackoff = false
             do {
                 guard let params = Self.encodeJSON([
                     "handles": handles,
                     "since_revision": 0,
-                ]) else { return }
+                ]) else {
+                    if self.snapshotTaskToken == token {
+                        self.snapshotTask = nil
+                        self.snapshotTaskToken = nil
+                    }
+                    return
+                }
                 let data = try await self.querySource.query(
                     queryID: "session_properties_delta",
                     paramsJSON: params
@@ -245,13 +256,17 @@ final class MosaicoSessionPropertiesFeed {
                     self.publish(sessions: state.sessions)
                 }
             } catch {
-                if Task.isCancelled { return }
-                if activeGeneration == self.generation {
+                if !Task.isCancelled && activeGeneration == self.generation {
                     try? await Task.sleep(for: .seconds(5))
+                    if !Task.isCancelled && activeGeneration == self.generation && !self.unionHandles().isEmpty {
+                        shouldRetryAfterBackoff = true
+                    }
                 }
             }
+            guard self.snapshotTaskToken == token else { return }
             self.snapshotTask = nil
-            if activeGeneration != self.generation {
+            self.snapshotTaskToken = nil
+            if activeGeneration != self.generation || shouldRetryAfterBackoff {
                 self.startSnapshotIfNeeded()
             }
             self.startPushIfReady()

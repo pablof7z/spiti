@@ -87,20 +87,23 @@ struct SyncedSubscription {
 
 impl SyncedSubscription {
     async fn wait_initial_sync(&self, timeout: Duration) -> Result<(), PluginError> {
-        if let Some(reason) = self.closed_reason() {
-            return Err(PluginError::ProviderFailure(format!(
-                "Mosaico relay closed subscription: {reason}"
-            )));
-        }
+        self.check_closed()?;
         if self.eose.load(Ordering::Acquire) {
             return Ok(());
         }
         let notified = self.eose_notify.notified();
+        self.check_closed()?;
         if self.eose.load(Ordering::Acquire) {
-            return self.check_closed();
+            return Ok(());
         }
         let _ = tokio::time::timeout(timeout, notified).await;
-        self.check_closed()
+        self.check_closed()?;
+        if !self.eose.load(Ordering::Acquire) {
+            return Err(PluginError::ProviderFailure(
+                "Mosaico relay timed out waiting for EOSE".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     fn closed_reason(&self) -> Option<String> {
@@ -125,12 +128,14 @@ struct RelaySession {
     profiles: Arc<SyncedSubscription>,
     statuses: Arc<SyncedSubscription>,
     roster: Arc<SessionRoster>,
-    channels: Mutex<HashMap<String, Arc<SyncedSubscription>>>,
+    channels: Arc<Mutex<HashMap<String, Arc<SyncedSubscription>>>>,
     fetched_profile_authors: Mutex<HashSet<PublicKey>>,
 }
 
 #[derive(Clone)]
 struct ResolvedDefaultConfig {
+    env_relay_raw: Option<String>,
+    env_nsec_raw: Option<String>,
     default_relay_url: Option<String>,
     signer: Option<Arc<LocalSigner>>,
 }
@@ -140,6 +145,7 @@ pub struct MosaicoNip29Client {
     config: RwLock<MosaicoLocalConfig>,
     resolved_defaults: RwLock<Option<ResolvedDefaultConfig>>,
     transport_override: Option<Arc<dyn Transport>>,
+    initial_sync_timeout: Duration,
     runtime: Mutex<Option<Arc<Runtime>>>,
     sessions: Mutex<HashMap<(String, Option<PublicKey>), Arc<RelaySession>>>,
     roster_clock: Arc<RosterRevisionClock>,
@@ -158,6 +164,7 @@ impl MosaicoNip29Client {
             config: RwLock::new(MosaicoLocalConfig::default()),
             resolved_defaults: RwLock::new(None),
             transport_override: None,
+            initial_sync_timeout: INITIAL_SYNC_TIMEOUT,
             runtime: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
             roster_clock: Arc::new(RosterRevisionClock::new()),
@@ -172,11 +179,18 @@ impl MosaicoNip29Client {
             config: RwLock::new(config.normalized()),
             resolved_defaults: RwLock::new(None),
             transport_override: Some(transport),
+            initial_sync_timeout: INITIAL_SYNC_TIMEOUT,
             runtime: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
             roster_clock: Arc::new(RosterRevisionClock::new()),
             signer_resolution_count: AtomicU64::new(0),
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_initial_sync_timeout(mut self, timeout: Duration) -> Self {
+        self.initial_sync_timeout = timeout;
+        self
     }
 
     pub fn update_local_config(&self, config: MosaicoLocalConfig) {
@@ -231,10 +245,11 @@ impl MosaicoNip29Client {
         let groups = Arc::clone(&session.groups);
         let profiles = Arc::clone(&session.profiles);
         let statuses = Arc::clone(&session.statuses);
+        let sync_timeout = self.initial_sync_timeout;
         let base_synced = self.run_async(async move {
-            groups.wait_initial_sync(INITIAL_SYNC_TIMEOUT).await?;
-            profiles.wait_initial_sync(INITIAL_SYNC_TIMEOUT).await?;
-            statuses.wait_initial_sync(INITIAL_SYNC_TIMEOUT).await?;
+            groups.wait_initial_sync(sync_timeout).await?;
+            profiles.wait_initial_sync(sync_timeout).await?;
+            statuses.wait_initial_sync(sync_timeout).await?;
             Ok::<(), PluginError>(())
         });
         if !matches!(base_synced, Ok(Ok(()))) {
@@ -253,10 +268,26 @@ impl MosaicoNip29Client {
         }
         if !channel_subs.is_empty() {
             let roster = Arc::clone(&session.roster);
+            let channels = Arc::clone(&session.channels);
             let _ = self.run_async(async move {
                 for (gid, sub) in channel_subs {
-                    if sub.wait_initial_sync(INITIAL_SYNC_TIMEOUT).await.is_ok() {
-                        roster.mark_channel_synced(&gid);
+                    match sub.wait_initial_sync(sync_timeout).await {
+                        Ok(()) => {
+                            roster.mark_channel_synced(&gid);
+                        }
+                        Err(_) => {
+                            if sub.closed_reason().is_some() {
+                                roster.mark_channel_unsynced(&gid);
+                                if let Ok(mut map) = channels.lock() {
+                                    if map
+                                        .get(&gid)
+                                        .is_some_and(|existing| Arc::ptr_eq(existing, &sub))
+                                    {
+                                        map.remove(&gid);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             });
@@ -282,16 +313,30 @@ impl MosaicoNip29Client {
     }
 
     fn resolve_defaults(&self) -> Result<ResolvedDefaultConfig, PluginError> {
+        let local_cfg = self.local_config();
+        let env_relay_raw = if local_cfg.relay.is_none() {
+            std::env::var("MOSAICO_RELAY").ok()
+        } else {
+            None
+        };
+        let env_nsec_raw = if local_cfg.nsec.is_none() {
+            std::env::var("MOSAICO_NSEC").ok()
+        } else {
+            None
+        };
         if let Ok(guard) = self.resolved_defaults.read() {
             if let Some(cached) = guard.as_ref() {
-                return Ok(cached.clone());
+                if cached.env_relay_raw == env_relay_raw && cached.env_nsec_raw == env_nsec_raw {
+                    return Ok(cached.clone());
+                }
             }
         }
-        let local_cfg = self.local_config();
         let default_relay_url = resolve_relay_url(None, &local_cfg).ok();
         let signer = self.resolve_signer(&local_cfg)?.map(Arc::new);
         self.signer_resolution_count.fetch_add(1, Ordering::AcqRel);
         let resolved = ResolvedDefaultConfig {
+            env_relay_raw,
+            env_nsec_raw,
             default_relay_url,
             signer,
         };
@@ -444,7 +489,7 @@ impl MosaicoNip29Client {
                 profiles,
                 statuses,
                 roster,
-                channels: Mutex::new(HashMap::new()),
+                channels: Arc::new(Mutex::new(HashMap::new())),
                 fetched_profile_authors: Mutex::new(HashSet::new()),
             }))
         })??;
@@ -463,7 +508,10 @@ impl MosaicoNip29Client {
             .lock()
             .map_err(|_| PluginError::ProviderFailure("Channel map lock poisoned".to_string()))?;
         if let Some(sub) = guard.get(group_id) {
-            return Ok(Arc::clone(sub));
+            if sub.closed_reason().is_none() {
+                return Ok(Arc::clone(sub));
+            }
+            guard.remove(group_id);
         }
 
         let group = SimpleGroup::new(group_id, [session.relay.as_str()]).map_err(|e| {
@@ -478,11 +526,14 @@ impl MosaicoNip29Client {
         let eose_n = Arc::clone(&eose_notify);
         let change_n = Arc::clone(&change_notify);
         let closed_slot = Arc::clone(&closed_reason);
-        let closed_flag = Arc::clone(&eose);
+        let closed_slot_for_eose = Arc::clone(&closed_reason);
         let closed_n = Arc::clone(&eose_notify);
         let fava = session.fava.clone();
         let roster_for_eose = Arc::clone(&session.roster);
         let gid_for_eose = group_id.to_string();
+        let roster_for_closed = Arc::clone(&session.roster);
+        let gid_for_closed = group_id.to_string();
+        let channels_for_closed = Arc::downgrade(&session.channels);
         let roster_for_change = Arc::clone(&session.roster);
         let gid_for_change = group_id.to_string();
 
@@ -493,15 +544,30 @@ impl MosaicoNip29Client {
                 })
                 .groupable(false)
                 .on_eose(move |_, _| {
-                    roster_for_eose.mark_channel_synced(&gid_for_eose);
-                    eose_flag.store(true, Ordering::Release);
+                    let is_closed = closed_slot_for_eose
+                        .lock()
+                        .ok()
+                        .is_some_and(|slot| slot.is_some());
+                    if !is_closed {
+                        roster_for_eose.mark_channel_synced(&gid_for_eose);
+                        eose_flag.store(true, Ordering::Release);
+                    }
                     eose_n.notify_waiters();
                 })
                 .on_closed(move |_, _, reason| {
                     if let Ok(mut slot) = closed_slot.lock() {
                         *slot = Some(reason.to_string());
                     }
-                    closed_flag.store(true, Ordering::Release);
+                    roster_for_closed.mark_channel_unsynced(&gid_for_closed);
+                    if let Some(channels) = channels_for_closed.upgrade() {
+                        if let Ok(mut map) = channels.lock() {
+                            if map.get(&gid_for_closed).is_some_and(|existing| {
+                                Arc::ptr_eq(&existing.closed_reason, &closed_slot)
+                            }) {
+                                map.remove(&gid_for_closed);
+                            }
+                        }
+                    }
                     closed_n.notify_waiters();
                 })
                 .on_change(move |change| {
@@ -885,7 +951,6 @@ fn start_synced_sub(
     let eose_n = Arc::clone(&eose_notify);
     let change_n = Arc::clone(&change_notify);
     let closed_slot = Arc::clone(&closed_reason);
-    let closed_flag = Arc::clone(&eose);
     let closed_n = Arc::clone(&eose_notify);
 
     let sub = fava
@@ -900,7 +965,6 @@ fn start_synced_sub(
             if let Ok(mut slot) = closed_slot.lock() {
                 *slot = Some(reason.to_string());
             }
-            closed_flag.store(true, Ordering::Release);
             closed_n.notify_waiters();
         })
         .on_change(move |change| {

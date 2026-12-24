@@ -30,6 +30,7 @@ struct WorkspaceSearchView: View {
     @State private var kanbanAlertTitle = ""
     @State private var kanbanAlertMessage: String?
     @State private var stickyRetention = ViewStickyRetention()
+    @State private var liveSignalRevision: UInt64 = 0
     @State private var saveErrorMessage: String?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
@@ -99,6 +100,7 @@ struct WorkspaceSearchView: View {
     var body: some View {
         let _ = store.revisionTick
         let _ = store.recentSearches
+        let _ = liveSignalRevision
         let previewView = WorkspaceView(
             id: "__search_preview__",
             title: "Search",
@@ -188,12 +190,16 @@ struct WorkspaceSearchView: View {
             index: store.index
         )
 
+        let liveDependency = hasActiveSearch ? ViewLiveDependency.extract(from: previewView) : .none
         Group {
             if hasActiveSearch {
                 activeResultsBody(previewView: previewView, evaluation: evaluation, resolved: resolved)
             } else {
                 recentSearchesList
             }
+        }
+        .onReceive(store.livePropertySignalBus.publisher(for: liveDependency)) {
+            liveSignalRevision &+= 1
         }
         .navigationTitle(isActiveWorkspacePane ? "Search" : "")
         .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .large : .inline)
@@ -350,6 +356,11 @@ struct WorkspaceSearchView: View {
             }
         }
         .onChange(of: store.revisionTick) { _, _ in
+            if isActiveWorkspacePane && hasActiveSearch {
+                stickyRetention.sync(with: evaluation, key: retentionKey, index: store.index)
+            }
+        }
+        .onChange(of: liveSignalRevision) { _, _ in
             if isActiveWorkspacePane && hasActiveSearch {
                 stickyRetention.sync(with: evaluation, key: retentionKey, index: store.index)
             }

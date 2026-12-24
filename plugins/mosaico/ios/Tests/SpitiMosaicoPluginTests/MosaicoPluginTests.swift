@@ -1295,4 +1295,148 @@ final class MosaicoPluginTests: XCTestCase {
             "A malformed response must back off instead of immediately re-querying in a tight loop"
         )
     }
+
+    @MainActor
+    func testInterrogate_InitialSnapshotTransientErrorKillsFeedPermanently() async throws {
+        let feed = MosaicoSessionPropertiesFeed(querySource: MosaicoSessionPropertiesQuerySource())
+        let plugin = MosaicoUIPlugin(sessionPropertiesFeed: feed)
+        let context = MockMosaicoHostContext()
+        context.bindingsByPropertyKey["mosaico-agent"] = [
+            ("/projects/spiti/work/a", "flint-138-agy"),
+        ]
+
+        let healthyDelta = MosaicoSessionPropertiesDelta(
+            revision: 2,
+            fullSnapshot: true,
+            changed: [
+                "flint-138-agy": MosaicoSessionPropertyState(
+                    unansweredQuestions: true,
+                    unansweredCount: 1,
+                    complete: true
+                ),
+            ]
+        )
+        let healthyData = try JSONEncoder().encode(healthyDelta)
+
+        var queryCount = 0
+        context.queryHandler = { _, queryID, _ in
+            XCTAssertEqual(queryID, "session_properties_delta")
+            queryCount += 1
+            if queryCount == 1 {
+                throw NSError(domain: "relay-offline-at-launch", code: 1)
+            }
+            return healthyData
+        }
+
+        var latestPublished: [String: [PluginNoteMetadataField]] = [:]
+        let sink = PluginMetadataSink { fields in
+            latestPublished = fields
+        }
+
+        plugin.onComputedMetadataLifecycleChanged(enabled: true, context: context, sink: sink)
+        // Wait past the 5-second backoff in startSnapshotIfNeeded()
+        try await Task.sleep(for: .milliseconds(5500))
+        plugin.onComputedMetadataLifecycleChanged(enabled: false, context: context, sink: sink)
+
+        XCTAssertGreaterThanOrEqual(
+            queryCount,
+            2,
+            "After a transient initial snapshot failure and 5s backoff, feed must retry hydration instead of dying permanently"
+        )
+        XCTAssertEqual(
+            latestPublished["/projects/spiti/work/a"]?.first?.value,
+            "true",
+            "Live Mosaico properties must publish once transient initial query error clears"
+        )
+    }
+
+    @MainActor
+    func testInterrogate_RemoveAndReupdateWhileSnapshotInFlightSpawnsDuplicateConcurrentSnapshots() async throws {
+        let feed = MosaicoSessionPropertiesFeed(querySource: MosaicoSessionPropertiesQuerySource())
+        let pluginA = MosaicoUIPlugin(sessionPropertiesFeed: feed)
+        let pluginB = MosaicoUIPlugin(sessionPropertiesFeed: feed)
+        let ctxA = MockMosaicoHostContext()
+        let ctxB = MockMosaicoHostContext()
+        ctxA.bindingsByPropertyKey["mosaico-agent"] = [
+            ("/projects/spiti/work/a", "flint-138-agy"),
+        ]
+        ctxB.bindingsByPropertyKey["mosaico-agent"] = [
+            ("/projects/spiti/work/b", "ember-agy"),
+        ]
+
+        let deltaA = try JSONEncoder().encode(MosaicoSessionPropertiesDelta(revision: 1, fullSnapshot: true, changed: [:]))
+        let deltaB = try JSONEncoder().encode(MosaicoSessionPropertiesDelta(
+            revision: 2,
+            fullSnapshot: true,
+            changed: [
+                "ember-agy": MosaicoSessionPropertyState(
+                    unansweredQuestions: true,
+                    unansweredCount: 1,
+                    complete: true
+                ),
+            ]
+        ))
+
+        var firstQueryContinuation: CheckedContinuation<Data, Error>?
+        var gen3Continuations: [CheckedContinuation<Data, Error>] = []
+        let firstQueryStarted = expectation(description: "first query started")
+        let secondQueryStarted = expectation(description: "gen3 query started")
+        var gen3QueryCount = 0
+        var activeGen3Queries = 0
+        var maxConcurrentGen3Queries = 0
+
+        ctxA.queryHandler = { _, _, _ in
+            // Simulates non-cancellable Rust FFI via PluginProviderFFI.call returning normally even if Swift Task was cancelled
+            try await withCheckedThrowingContinuation { cont in
+                firstQueryContinuation = cont
+                firstQueryStarted.fulfill()
+            }
+        }
+        ctxB.queryHandler = { _, _, _ in
+            gen3QueryCount += 1
+            activeGen3Queries += 1
+            maxConcurrentGen3Queries = max(maxConcurrentGen3Queries, activeGen3Queries)
+            defer { activeGen3Queries -= 1 }
+            if gen3QueryCount == 1 {
+                secondQueryStarted.fulfill()
+            }
+            return try await withCheckedThrowingContinuation { cont in
+                gen3Continuations.append(cont)
+            }
+        }
+
+        let sink = PluginMetadataSink { _ in }
+        pluginA.onComputedMetadataLifecycleChanged(enabled: true, context: ctxA, sink: sink)
+        await fulfillment(of: [firstQueryStarted], timeout: 2.0)
+
+        // Remove last binding -> remove(id) cancels task #1 and clears self.snapshotTask = nil
+        pluginA.onComputedMetadataLifecycleChanged(enabled: false, context: ctxA, sink: sink)
+        // Immediately register pluginB -> starts task #2 for gen 3
+        pluginB.onComputedMetadataLifecycleChanged(enabled: true, context: ctxB, sink: sink)
+        await fulfillment(of: [secondQueryStarted], timeout: 2.0)
+
+        // Task #1's non-cancellable FFI call finishes normally
+        firstQueryContinuation?.resume(returning: deltaA)
+        try await Task.sleep(for: .milliseconds(80))
+
+        // Unblock all gen 3 continuations so test tears down cleanly
+        let toResume = gen3Continuations
+        gen3Continuations.removeAll()
+        for cont in toResume {
+            cont.resume(returning: deltaB)
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        pluginB.onComputedMetadataLifecycleChanged(enabled: false, context: ctxB, sink: sink)
+
+        XCTAssertEqual(
+            maxConcurrentGen3Queries,
+            1,
+            "Cancelled stale snapshotTask must not clobber active snapshotTask and spawn duplicate concurrent snapshot queries"
+        )
+        XCTAssertEqual(
+            gen3QueryCount,
+            1,
+            "Single-flight snapshot hydration must run only 1 query for generation 3"
+        )
+    }
 }

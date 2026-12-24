@@ -345,6 +345,22 @@ impl SessionRoster {
         }
     }
 
+    pub fn mark_channel_unsynced(&self, group_id: &str) {
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        let changed = match inner.channels.get_mut(group_id) {
+            Some(ch) if ch.synced => {
+                ch.synced = false;
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            recompute_handles(&mut inner, &self.clock);
+        }
+    }
+
     /// Returns unique channel `group_id`s currently referenced by any of `normalized_handles`.
     pub fn group_ids_for_handles(&self, normalized_handles: &[String]) -> Vec<String> {
         let Ok(inner) = self.inner.lock() else {
@@ -420,8 +436,14 @@ impl SessionRoster {
 
 fn recompute_handles(inner: &mut RosterInner, clock: &RosterRevisionClock) {
     let now = now_unix_secs();
-    let mut next_entries: HashMap<String, (Vec<String>, MosaicoSessionPropertyStateDto)> =
-        HashMap::new();
+    let mut next_entries: HashMap<
+        String,
+        (
+            (u64, PublicKey),
+            Vec<String>,
+            MosaicoSessionPropertyStateDto,
+        ),
+    > = HashMap::new();
 
     for (pk, st) in &inner.statuses_by_pk {
         if st.expiration != 0 && st.expiration <= now {
@@ -440,6 +462,13 @@ fn recompute_handles(inner: &mut RosterInner, clock: &RosterRevisionClock) {
         let handle = normalize_session_handle(&raw_handle);
         if handle.is_empty() {
             continue;
+        }
+
+        let candidate_rank = (st.created_at, *pk);
+        if let Some((existing_rank, _, _)) = next_entries.get(&handle) {
+            if *existing_rank >= candidate_rank {
+                continue;
+            }
         }
 
         let state = if st.channels_h.is_empty() {
@@ -521,11 +550,11 @@ fn recompute_handles(inner: &mut RosterInner, clock: &RosterRevisionClock) {
             }
         };
 
-        next_entries.insert(handle, (st.channels_h.clone(), state));
+        next_entries.insert(handle, (candidate_rank, st.channels_h.clone(), state));
     }
 
     let mut changed_handles: Vec<String> = Vec::new();
-    for (handle, (group_ids, state)) in &next_entries {
+    for (handle, (_, group_ids, state)) in &next_entries {
         let needs_update = match inner.handle_states.get(handle) {
             Some(prev) => prev.state != *state || prev.group_ids != *group_ids,
             None => true,
@@ -551,7 +580,7 @@ fn recompute_handles(inner: &mut RosterInner, clock: &RosterRevisionClock) {
         inner.handle_removed_rev.insert(handle, new_rev);
     }
     for handle in changed_handles {
-        if let Some((group_ids, state)) = next_entries.remove(&handle) {
+        if let Some((_, group_ids, state)) = next_entries.remove(&handle) {
             inner.handle_removed_rev.remove(&handle);
             inner.handle_states.insert(
                 handle,
