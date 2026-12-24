@@ -191,6 +191,24 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(try OpenURIArguments(["width": .int(320)]).width, .pixels(320))
         XCTAssertEqual(try OpenURIArguments(["width": .double(0.25)]).width, .fraction(0.25))
         XCTAssertNil(try OpenURIArguments(["uri": .null]).uri)
+        XCTAssertEqual(try OpenURIArguments(["width": .string("0.5px")]).width, .pixels(0.5))
+    }
+
+    func testReusableOpenURIKeepsPaneAndAddressArguments() {
+        let arguments: [String: CommandValue] = [
+            "uri": .string("https://example.com"),
+            "target": .string("Reference"),
+            "width": .double(0.4)
+        ]
+        let command = BuiltInExecutableCommands.openURI
+        let composition = LauncherPipelineComposition(
+            canonicalCommandID: command.id,
+            title: command.title,
+            parameterSummary: command.parameterSummary,
+            baseParameters: command.parameters,
+            boundArguments: arguments
+        )
+        XCTAssertEqual(composition.reusableTarget, .command(id: command.id, boundArguments: arguments))
     }
 
     func testPendingPaneDoesNotRestoreItsReservedName() {

@@ -13,11 +13,12 @@ enum PaneWidthSpec: Equatable, Sendable {
               !trimmed.isEmpty else {
             return nil
         }
-        let cleaned = trimmed.hasSuffix("px") ? String(trimmed.dropLast(2)) : trimmed
+        let isExplicitPixels = trimmed.hasSuffix("px")
+        let cleaned = isExplicitPixels ? String(trimmed.dropLast(2)) : trimmed
         guard let number = Double(cleaned), number > 0, number.isFinite else {
             return nil
         }
-        if number < 1.0 {
+        if !isExplicitPixels && number < 1.0 {
             return .fraction(CGFloat(number))
         }
         return .pixels(CGFloat(number))

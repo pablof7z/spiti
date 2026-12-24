@@ -20,8 +20,9 @@ use tokio::time::timeout;
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
 use super::mac_app::{exchange_connect_only, resolve_app_socket_path};
 use super::{
+    group_selector_id,
     mac_app::{ResponseWait, send_app_command},
-    group_selector_id, resolve_group, rpc,
+    resolve_group, rpc,
 };
 use crate::spiti_cli::RunArgs;
 

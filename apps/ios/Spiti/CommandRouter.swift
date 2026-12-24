@@ -243,7 +243,7 @@ struct AppCommandRegistration {
     var supportsPipelineExecution = true
     let isAvailable: @MainActor () -> Bool
     let unavailableReason: @MainActor () -> String?
-    let perform: @MainActor (_ input: CommandInvocationInput) async -> CommandDispatchResult
+    let perform: @MainActor (_ input: CommandInvocationInput, _ sceneID: String?) async -> CommandDispatchResult
 
     var title: String { CommandRegistry.builtInsByID[id]?.title ?? id }
     var description: String { CommandRegistry.builtInsByID[id]?.subtitle ?? title }
@@ -481,7 +481,7 @@ final class WorkspaceCommandRouter: ObservableObject {
             if !registration.isAvailable() {
                 return .unavailable(reason: registration.unavailableReason() ?? "Command unavailable")
             }
-            return await registration.perform(effectiveInput)
+            return await registration.perform(effectiveInput, sceneID)
         }
 
         if let sceneID {

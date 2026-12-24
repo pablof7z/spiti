@@ -260,8 +260,8 @@ struct LauncherPipelineComposition: Equatable, Sendable {
             return .pipeline(id: savedPipelineID)
         }
         guard steps.count == 1, !isPickingNextPipeCommand else { return nil }
-        let nonTextIDs = Set(activeStep.allParameters.filter { $0.kind != .text }.map(\.id))
-        let pinnableArgs = activeStep.literalArgumentValues.filter { nonTextIDs.contains($0.key) }
+        let reusableIDs = Set(activeStep.allParameters.filter { $0.reuse != .perInvocation }.map(\.id))
+        let pinnableArgs = activeStep.literalArgumentValues.filter { reusableIDs.contains($0.key) }
         return CommandTarget.command(id: activeStep.canonicalCommandID, boundArguments: pinnableArgs)
     }
 

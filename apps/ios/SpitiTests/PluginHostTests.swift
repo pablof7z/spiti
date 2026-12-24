@@ -1244,7 +1244,7 @@ final class PluginHostTests: XCTestCase {
             producesOutput: false,
             isAvailable: { true },
             unavailableReason: { nil },
-            perform: { _ in .executed(nil) }
+            perform: { _, _ in .executed(nil) }
         ))
         router.registerAppCommand(AppCommandRegistration(
             id: CommandID.newWindow,
@@ -1252,7 +1252,7 @@ final class PluginHostTests: XCTestCase {
             producesOutput: false,
             isAvailable: { true },
             unavailableReason: { nil },
-            perform: { _ in .executed(nil) }
+            perform: { _, _ in .executed(nil) }
         ))
 
         // At zero windows: app-scoped commands available; window-scoped commands unavailable with reason.

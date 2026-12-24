@@ -89,7 +89,9 @@ enum BuiltInExecutableCommands {
         parameters: [
             PluginCommandParameter(id: NewNoteCommandArgs.template, placeholder: "template", kind: .path, isOptional: true),
             PluginCommandParameter(id: NewNoteCommandArgs.directory, placeholder: "folder", kind: .path, isOptional: true),
-            PluginCommandParameter(id: NewNoteCommandArgs.title, placeholder: "title", kind: .text, isOptional: true),
+            PluginCommandParameter(
+                id: NewNoteCommandArgs.title, placeholder: "title", kind: .text, isOptional: true, reuse: .perInvocation
+            ),
         ],
         outputFields: [],
         dispositionSupport: .allPaneTargets(default: .currentPane),

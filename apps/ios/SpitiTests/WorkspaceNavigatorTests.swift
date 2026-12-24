@@ -32,6 +32,19 @@ final class WorkspaceNavigatorTests: XCTestCase {
         )
 
         XCTAssertEqual(openedURL?.absoluteString, target)
+
+        let noteURI = "spiti://local/projects/spiti"
+        WorkspaceNavigator.openWorkspaceLink(
+            noteURI,
+            from: "invalid:source",
+            store: store,
+            openURL: OpenURLAction { url in
+                openedURL = url
+                return .handled
+            },
+            onOpenNote: { _, _ in XCTFail("Expected handoff to the workspace URL handler") }
+        )
+        XCTAssertEqual(openedURL?.absoluteString, noteURI)
     }
 
     func testOpenResolvedURLUsesThePluginPaneAndOriginalURLForExternalOpen() throws {

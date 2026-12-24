@@ -1174,7 +1174,7 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(a, b)
         XCTAssertEqual(a.storageID, b.storageID)
 
-        // Reusable target excludes .text prompt values while preserving .entity bindings
+        // Reusable targets retain fixed bindings and ask for fresh per-invocation values.
         let comp = LauncherPipelineComposition(
             canonicalCommandID: "plugin.mosaico.send-action",
             title: "Mosaico: Send Action to Agent",
@@ -1184,7 +1184,7 @@ final class LauncherTests: XCTestCase {
                 PluginCommandParameter(id: "agent", placeholder: "agent", kind: .entity),
             ],
             dynamicParameters: [
-                PluginCommandParameter(id: "ask_0", placeholder: "What do you want?", kind: .text),
+                PluginCommandParameter(id: "ask_0", placeholder: "What do you want?", kind: .text, reuse: .perInvocation),
             ],
             boundArguments: ["action": .string("check"), "agent": .string("pi-dev"), "ask_0": .string("is this true?")],
             snapshot: .init(logicalPath: "/projects/locks")

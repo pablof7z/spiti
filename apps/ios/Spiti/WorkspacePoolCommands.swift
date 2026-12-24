@@ -13,12 +13,12 @@ extension WorkspacePool {
                 producesOutput: true,
                 isAvailable: { true },
                 unavailableReason: { nil },
-                perform: { [weak self] input in
+                perform: { [weak self] input, sceneID in
                     guard let self else {
                         return .unavailable(reason: "Workspace pool unavailable")
                     }
                     if input.mode == .programmatic || input.pipelineExecution?.isComposite == true {
-                        return await self.startHeadlessDevicePairingOffer()
+                        return await self.startHeadlessDevicePairingOffer(sceneID: sceneID)
                     }
                     guard let windowID = self.focusedWindowID ?? self.primaryFallbackWindowID() else {
                         return .unavailable(reason: "No active workspace window")
@@ -88,7 +88,8 @@ extension WorkspacePool {
     }
 
     func openOwnedURI(
-        _ route: WorkspaceOwnedURI, disposition: OpenDisposition?, activate: Bool
+        _ route: WorkspaceOwnedURI, disposition: OpenDisposition?, activate: Bool,
+        receivingWindowID: UUID? = nil
     ) async -> CommandDispatchResult {
         switch route {
         case .folder(let folderLink):
@@ -102,7 +103,8 @@ extension WorkspacePool {
         case .note(let noteLink):
             return await routeNoteDeepLink(
                 noteLink.withDisposition(disposition ?? noteLink.disposition),
-                activate: activate
+                activate: activate,
+                receivingWindowID: receivingWindowID
             )
         case .invitation(let url):
             switch await ensurePrimaryWindow(activate: activate) {
@@ -125,11 +127,12 @@ extension WorkspacePool {
     }
 
     func openExternalURI(
-        _ address: WorkspaceURIAddress, disposition: OpenDisposition?, activate: Bool
+        _ address: WorkspaceURIAddress, disposition: OpenDisposition?, activate: Bool,
+        receivingWindowID: UUID? = nil
     ) async -> CommandDispatchResult {
         let destination = await WorkspaceNavigator.macAppURIDestination(
             address,
-            hasWindow: primaryFallbackWindowID() != nil,
+            hasWindow: receivingWindowID != nil || primaryFallbackWindowID() != nil,
             windowlessPluginHost: {
                 let location = lastActiveLocation
                 if let session = cachedSession(for: location) { return session.store.pluginHost }
@@ -138,7 +141,9 @@ extension WorkspacePool {
         )
         switch destination {
         case .owned(let route):
-            let outcome = await openOwnedURI(route, disposition: disposition, activate: activate)
+            let outcome = await openOwnedURI(
+                route, disposition: disposition, activate: activate, receivingWindowID: receivingWindowID
+            )
             return OpenURIArguments.workspaceResult(uri: address.rawValue, outcome: outcome)
         case .system(let target):
             let outcome = await WorkspaceNavigator.openSystemTarget(
@@ -149,11 +154,13 @@ extension WorkspacePool {
             return .failed(reason: "Invalid URI: \(address.rawValue)")
         case .workspace:
             let windowID: UUID
-            switch await ensurePrimaryWindow(activate: activate) {
-            case .ready(let id):
-                windowID = id
-            case .failed(let reason):
-                return .failed(reason: reason)
+            if let receivingWindowID {
+                windowID = receivingWindowID
+            } else {
+                switch await ensurePrimaryWindow(activate: activate) {
+                case .ready(let id): windowID = id
+                case .failed(let reason): return .failed(reason: reason)
+                }
             }
             guard let sceneID = await waitForCommandScene(windowID: windowID) else {
                 return .unavailable(reason: "Requested workspace window is unavailable")

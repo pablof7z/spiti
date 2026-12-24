@@ -15,12 +15,17 @@ public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable
         case invocationPath
     }
 
+    public enum Reuse: String, Codable, Hashable, Sendable {
+        case perInvocation
+    }
+
     public let id: String
     public let placeholder: String
     public let kind: Kind
     public let semanticType: CommandSemanticType
     public let isOptional: Bool
     public let implicitInput: ImplicitInput?
+    public let reuse: Reuse?
 
     public init(
         id: String,
@@ -28,7 +33,8 @@ public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable
         kind: Kind,
         semanticType: CommandSemanticType = .string,
         isOptional: Bool = false,
-        implicitInput: ImplicitInput? = nil
+        implicitInput: ImplicitInput? = nil,
+        reuse: Reuse? = nil
     ) {
         self.id = id
         self.placeholder = placeholder
@@ -36,6 +42,7 @@ public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable
         self.semanticType = semanticType
         self.isOptional = isOptional
         self.implicitInput = implicitInput
+        self.reuse = reuse
     }
 }
 

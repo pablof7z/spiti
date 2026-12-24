@@ -687,8 +687,17 @@ final class WorkspacePool: ObservableObject {
         return .executed(nil)
     }
 
-    func startHeadlessDevicePairingOffer() async -> CommandDispatchResult {
-        let targetLocation = focusedLocation ?? lastActiveLocation
+    func startHeadlessDevicePairingOffer(sceneID: String?) async -> CommandDispatchResult {
+        let targetLocation: WorkspaceLocation
+        if let sceneID {
+            guard let window = windowSceneIDs.first(where: { $0.value == sceneID }),
+                  let location = windowLocations[window.key] else {
+                return .unavailable(reason: "The workspace that requested pairing is unavailable.")
+            }
+            targetLocation = location
+        } else {
+            targetLocation = focusedLocation ?? lastActiveLocation
+        }
         let session: WorkspaceSession
         if let warm = cachedSession(for: targetLocation) {
             session = warm
@@ -774,7 +783,8 @@ final class WorkspacePool: ObservableObject {
 
     func routeNoteDeepLink(
         _ deepLink: SpitiNoteDeepLink,
-        activate: Bool
+        activate: Bool,
+        receivingWindowID: UUID? = nil
     ) async -> CommandDispatchResult {
         let targetGroupID: UUID?
         let targetLocation: WorkspaceLocation
@@ -787,7 +797,7 @@ final class WorkspacePool: ObservableObject {
             targetLocation = entry.location
             targetEntry = entry
         } else {
-            targetLocation = focusedLocation ?? lastActiveLocation
+            targetLocation = receivingWindowID.flatMap { windowLocations[$0] } ?? focusedLocation ?? lastActiveLocation
             targetEntry = groupRegistry.entry(forLocation: targetLocation)
             targetGroupID = targetEntry?.groupID
         }

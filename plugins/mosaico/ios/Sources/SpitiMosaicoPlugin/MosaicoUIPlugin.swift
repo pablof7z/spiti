@@ -488,7 +488,7 @@ public final class MosaicoUIPlugin:
             return []
         }
         return inspected.askPrompts.map { spec in
-            PluginCommandParameter(id: spec.key, placeholder: spec.question, kind: .text)
+            PluginCommandParameter(id: spec.key, placeholder: spec.question, kind: .text, reuse: .perInvocation)
         }
     }
 

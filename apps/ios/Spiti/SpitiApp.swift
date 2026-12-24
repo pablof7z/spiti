@@ -884,7 +884,7 @@ private struct WorkspaceWindowHost: View {
     private func handleIncomingURL(_ url: URL) {
         Task {
             let result = await pool.openExternalURI(
-                WorkspaceURIAddress(url.absoluteString), disposition: nil, activate: true
+                WorkspaceURIAddress(url.absoluteString), disposition: nil, activate: true, receivingWindowID: windowID
             )
             switch result {
             case .executed: break
@@ -959,7 +959,9 @@ private struct WorkspaceWindowHost: View {
 
     private var sceneOwnedURIOpener: ((WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult)? {
         #if targetEnvironment(macCatalyst)
-        return pool.openOwnedURI
+        return { route, disposition, activate in
+            await pool.openOwnedURI(route, disposition: disposition, activate: activate, receivingWindowID: windowID)
+        }
         #else
         return nil
         #endif
@@ -1302,7 +1304,6 @@ private struct DetachedWorkspaceWindowHost: View {
     let openSettingsWindow: () -> Void
 
     @Environment(\.scenePhase) private var phase
-    @Environment(\.openWindow) private var openWindow
     @State private var windowID = UUID()
     @State private var windowSceneID: String?
     @State private var hostedScene: UIWindowScene?
@@ -1392,7 +1393,11 @@ private struct DetachedWorkspaceWindowHost: View {
                     openGroupInNewWindow: nil,
                     windowSceneID: windowSceneID,
                     pendingDeepLink: $pendingDeepLink,
-                    onOpenOwnedURI: pool.openOwnedURI,
+                    onOpenOwnedURI: { route, disposition, activate in
+                        await pool.openOwnedURI(
+                            route, disposition: disposition, activate: activate, receivingWindowID: windowID
+                        )
+                    },
                     showsSidebar: false,
                     initialDetachedTarget: target,
                     onDetachedTitleChange: { nextTitle in
@@ -1445,44 +1450,11 @@ private struct DetachedWorkspaceWindowHost: View {
             pool.unregisterWindow(windowID)
         }
         .onOpenURL { url in
-            guard let deepLink = SpitiNoteDeepLink(url: url) else { return }
-            let targetLocation: WorkspaceLocation = {
-                if let matched = pool.groupRegistry.entry(matching: deepLink)?.location {
-                    return matched
-                }
-                return target.location
-            }()
-            if deepLink.disposition == .newWindow {
-                Task {
-                    let session: WorkspaceSession?
-                    if let warm = pool.cachedSession(for: targetLocation) {
-                        session = warm
-                    } else {
-                        session = try? await pool.openSession(for: targetLocation, priority: .userInitiated)
-                    }
-                    guard let session,
-                          let selection = session.store.resolveSelection(forDeepLinkPath: deepLink.path)
-                    else {
-                        return
-                    }
-                    let isDraft: Bool
-                    if case .newDraft = selection { isDraft = true } else { isDraft = false }
-                    openWindow(
-                        id: "detached",
-                        value: DetachedWindowTarget(
-                            location: targetLocation,
-                            sidebarSelection: selection,
-                            autoFocus: isDraft
-                        )
-                    )
-                }
-                return
-            }
-            let primaryWindowID = pool.preferredWindowID(for: targetLocation, fallback: windowID)
-            if primaryWindowID != windowID {
-                pool.routeDeepLink(deepLink, toWindowID: primaryWindowID)
-            } else {
-                pendingDeepLink = deepLink
+            Task {
+                _ = await pool.openExternalURI(
+                    WorkspaceURIAddress(url.absoluteString),
+                    disposition: nil, activate: true, receivingWindowID: windowID
+                )
             }
         }
         .onChange(of: phase) { _, newPhase in

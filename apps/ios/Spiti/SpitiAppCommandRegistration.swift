@@ -14,7 +14,7 @@ enum SpitiAppCommandRegistration {
             producesOutput: false,
             isAvailable: { true },
             unavailableReason: { nil },
-            perform: { _ in
+            perform: { _, _ in
                 opener.openNewWindow()
                 return .executed(nil)
             }
@@ -26,7 +26,7 @@ enum SpitiAppCommandRegistration {
             producesOutput: false,
             isAvailable: canOpenSettings,
             unavailableReason: { "Settings unavailable" },
-            perform: { _ in
+            perform: { _, _ in
                 openSettings()
                 return .executed(nil)
             }
@@ -37,7 +37,7 @@ enum SpitiAppCommandRegistration {
             producesOutput: false,
             isAvailable: { true },
             unavailableReason: { nil },
-            perform: { _ in
+            perform: { _, _ in
                 EditorPreferencesStore.shared.toggleToolbar()
                 return .executed(nil)
             }
@@ -50,7 +50,7 @@ enum SpitiAppCommandRegistration {
                 supportsPipelineExecution: false,
                 isAvailable: { true },
                 unavailableReason: { nil },
-                perform: { _ in
+                perform: { _, _ in
                     openFolder()
                     return .executed(nil)
                 }

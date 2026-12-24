@@ -95,6 +95,7 @@ extension WorkspaceNavigator {
             return true
         }
         return !OpenableWorkspaceAddress.isRegisteredAppScheme(scheme)
+            || WorkspaceOwnedURI(url: target.url) != nil
     }
 
     static func openSystemTarget(
