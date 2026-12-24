@@ -77,13 +77,13 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     private let sidebarAccessoriesEnabled: Bool
     private weak var store: WorkspaceStore?
     private let sceneRegistry = SceneRegistry<ScenePluginRouter>()
-    @TaskLocal private static var activeSceneID: String?
+    @TaskLocal private static var activeSceneIDs: [ObjectIdentifier: String] = [:]
 
-    private struct CommandPath {
+    private struct CommandPath: Sendable {
         let logicalPath: String?
     }
 
-    @TaskLocal private static var commandPath: CommandPath?
+    @TaskLocal private static var commandPaths: [ObjectIdentifier: CommandPath] = [:]
     private var presentedSheetSceneID: String?
     private var noteIndexCancellable: AnyCancellable?
     private var lastSyncedPeerID: ObjectIdentifier?
@@ -248,22 +248,33 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func withActiveScene<T>(_ sceneID: String, perform body: () throws -> T) rethrows -> T {
-        try Self.$activeSceneID.withValue(sceneID, operation: body)
+        var scenes = Self.activeSceneIDs
+        scenes[ObjectIdentifier(self)] = sceneID
+        return try Self.$activeSceneIDs.withValue(scenes, operation: body)
     }
 
     func withActiveScene<T>(_ sceneID: String, perform body: () async throws -> T) async rethrows -> T {
-        try await Self.$activeSceneID.withValue(sceneID, operation: body)
+        var scenes = Self.activeSceneIDs
+        scenes[ObjectIdentifier(self)] = sceneID
+        return try await Self.$activeSceneIDs.withValue(scenes, operation: body)
     }
 
     func withCommandPath<T>(_ logicalPath: String?, perform body: () async -> T) async -> T {
-        await Self.$commandPath.withValue(CommandPath(logicalPath: logicalPath), operation: body)
+        var paths = Self.commandPaths
+        paths[ObjectIdentifier(self)] = CommandPath(logicalPath: logicalPath)
+        return await Self.$commandPaths.withValue(paths, operation: body)
+    }
+
+    private var commandSceneID: String? {
+        if let overrideID = Self.activeSceneIDs[ObjectIdentifier(self)],
+           sceneRegistry.entry(for: overrideID) != nil {
+            return overrideID
+        }
+        return sceneRegistry.activeSceneID
     }
 
     fileprivate var activeSceneRouter: ScenePluginRouter? {
-        if let overrideID = Self.activeSceneID, let entry = sceneRegistry.entry(for: overrideID) {
-            return entry
-        }
-        return sceneRegistry.activeEntry
+        commandSceneID.flatMap { sceneRegistry.entry(for: $0) }
     }
 
     private struct CachedEditorDecorationsEntry {
@@ -944,7 +955,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     var activeGroupID: String? { store?.groupID?.uuidString }
 
     var selectedLogicalPath: String? {
-        if let commandPath = Self.commandPath { return commandPath.logicalPath }
+        if let commandPath = Self.commandPaths[ObjectIdentifier(self)] { return commandPath.logicalPath }
         return activeSceneRouter?.selectedLogicalPath()
     }
 
@@ -994,7 +1005,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func presentSheet(_ view: AnyView) {
-        let targetSceneID = Self.activeSceneID ?? sceneRegistry.activeSceneID
+        let targetSceneID = commandSceneID
         presentedSheetSceneID = targetSceneID
         activeSceneRouter?.presentSheet(IdentifiedPluginSheet(view: view))
     }

@@ -62,6 +62,28 @@ struct OpenURIArguments {
         .executed(.object([Output.pane.rawValue: pane, Output.uri.rawValue: uri]))
     }
 
+    static func workspaceDestination(_ uri: String) -> WorkspaceOwnedURI? {
+        URL(string: uri).flatMap(WorkspaceOwnedURI.init(url:))
+    }
+
+    static func openSystemTarget(
+        _ target: ResolvedWorkspaceURL,
+        disposition: OpenDisposition? = nil,
+        hasPaneOptions: Bool = false,
+        using open: (URL) async -> Bool
+    ) async -> CommandDispatchResult {
+        guard !hasPaneOptions, disposition == nil || disposition == .externalApp else {
+            return .unavailable(reason: "This link opens in an external app and cannot be placed in a pane.")
+        }
+        if let scheme = target.url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
+            return .failed(reason: "Unsupported \(scheme):// URI: \(target.url.absoluteString)")
+        }
+        guard await open(target.url) else {
+            return .failed(reason: "No handler available for URI: \(target.url.absoluteString)")
+        }
+        return opened(uri: .string(target.url.absoluteString))
+    }
+
     let uri: String?
     let target: String?
     let disposition: OpenDisposition?
@@ -179,7 +201,7 @@ extension WorkspaceRootView {
         #endif
 
         if let rawURI {
-            if let url = URL(string: rawURI), let route = WorkspaceOwnedURI(url: url) {
+            if let route = OpenURIArguments.workspaceDestination(rawURI) {
                 guard !arguments.hasPaneOptions else {
                     return .unavailable(reason: "Workspace links select their own workspace.")
                 }
@@ -227,7 +249,7 @@ extension WorkspaceRootView {
             }
             if let resolved = WorkspaceNavigator.resolveURL(rawURI, pluginHost: store.pluginHost) {
                 if resolved.destination == .system || disposition == .externalApp {
-                    return await WorkspaceNavigator.executeSystemURICommand(
+                    return await OpenURIArguments.openSystemTarget(
                         resolved, disposition: requestedDisposition, hasPaneOptions: arguments.hasPaneOptions
                     ) { url in
                         await withCheckedContinuation { continuation in

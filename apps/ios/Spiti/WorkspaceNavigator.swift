@@ -813,24 +813,6 @@ enum WorkspaceNavigator {
         }
     }
 
-    static func executeSystemURICommand(
-        _ target: ResolvedWorkspaceURL,
-        disposition: OpenDisposition? = nil,
-        hasPaneOptions: Bool = false,
-        using open: (URL) async -> Bool
-    ) async -> CommandDispatchResult {
-        guard !hasPaneOptions, disposition == nil || disposition == .externalApp else {
-            return .unavailable(reason: "This link opens in an external app and cannot be placed in a pane.")
-        }
-        if let scheme = target.url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
-            return .failed(reason: "Unsupported \(scheme):// URI: \(target.url.absoluteString)")
-        }
-        guard await open(target.url) else {
-            return .failed(reason: "No handler available for URI: \(target.url.absoluteString)")
-        }
-        return .executed(.object(["pane": .null, "uri": .string(target.url.absoluteString)]))
-    }
-
     static func openResolvedURL(
         _ target: ResolvedWorkspaceURL,
         externally: Bool = false,

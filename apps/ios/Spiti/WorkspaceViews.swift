@@ -661,8 +661,8 @@ struct WorkspaceRootView: View {
     }
     #endif
 
-    var body: some View {
-        let capabilities = CommandMenuCapabilities(
+    private var commandMenuCapabilities: CommandMenuCapabilities {
+        CommandMenuCapabilities(
             hasActiveWorkspace: true,
             canGoBack: canGoBack,
             canGoForward: canGoForward,
@@ -689,6 +689,10 @@ struct WorkspaceRootView: View {
             canTakePhoto: activeEditorTarget.canTakePhoto,
             isEditorToolbarVisible: EditorPreferencesStore.shared.toolbarPlacement.isVisible
         )
+    }
+
+    var body: some View {
+        let capabilities = commandMenuCapabilities
         let _ = editorCapabilitiesRevision
         let resolvedSceneID = windowSceneID ?? "default"
         let _ = {
@@ -3361,6 +3365,9 @@ struct WorkspaceRootView: View {
                 guard let creationDirectory = creationDirectory() else { return .unavailable(reason: "The original note location is unavailable.") }
                 return createNewTemplate(directory: creationDirectory)
             case CommandID.saveNote:
+                if let reason = CommandRegistry.builtInsByID[id]?.discovery?.unavailableReason(
+                    hasWindow: true, capabilities: commandMenuCapabilities
+                ) { return .unavailable(reason: reason) }
                 saveActiveNote()
                 return .executed(nil)
             case CommandID.insertInlineView, CommandID.insertKanbanColumn:

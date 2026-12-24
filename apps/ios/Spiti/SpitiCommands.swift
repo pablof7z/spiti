@@ -245,7 +245,7 @@ struct SpitiCommands: Commands {
                 router.dispatchInteractive(.command(id: CommandID.saveNote))
             }
             .hotkeyShortcut(shortcut(for: CommandID.saveNote))
-            .disabled(!capabilities.hasActiveWorkspace)
+            .disabled(!canRunBuiltIn(CommandID.saveNote))
         }
 
         CommandGroup(after: .textEditing) {

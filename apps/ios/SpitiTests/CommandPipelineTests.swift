@@ -178,6 +178,21 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertNil(controller.findPane(matchingTarget: target))
     }
 
+    func testCommandPathOverridesBelongToTheirWorkspaceHosts() async throws {
+        let first = try makeWorkspaceStore()
+        let second = try makeWorkspaceStore()
+        let originalSecondPath = second.pluginHost.selectedLogicalPath
+        await first.pluginHost.withCommandPath("/notes/first") {
+            XCTAssertEqual(first.pluginHost.selectedLogicalPath, "/notes/first")
+            XCTAssertEqual(second.pluginHost.selectedLogicalPath, originalSecondPath)
+            await second.pluginHost.withCommandPath("/notes/second") {
+                XCTAssertEqual(first.pluginHost.selectedLogicalPath, "/notes/first")
+                XCTAssertEqual(second.pluginHost.selectedLogicalPath, "/notes/second")
+            }
+            XCTAssertEqual(second.pluginHost.selectedLogicalPath, originalSecondPath)
+        }
+    }
+
     func testPipelineCannotContinueAfterItsSceneSwitchesWorkspace() async {
         let router = WorkspaceCommandRouter()
         let original = WorkspaceSceneCommandBridge()

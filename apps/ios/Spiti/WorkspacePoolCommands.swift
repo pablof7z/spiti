@@ -129,7 +129,7 @@ extension WorkspacePool {
     }
 
     func handleOpenURICommand(_ command: MacAppOpenURICommand) async -> MacAppCommandResponse {
-        if let url = URL(string: command.uri), let route = WorkspaceOwnedURI(url: url) {
+        if let route = OpenURIArguments.workspaceDestination(command.uri) {
             return finishCommand(await openOwnedURI(route, disposition: command.disposition, activate: command.activate))
         }
 
@@ -148,7 +148,7 @@ extension WorkspacePool {
                 return .failure("Invalid URI: \(command.uri)")
             }
             if resolved.destination == .system {
-                let result = await WorkspaceNavigator.executeSystemURICommand(
+                let result = await OpenURIArguments.openSystemTarget(
                     resolved, disposition: command.disposition, using: openSystemURL
                 )
                 return finishCommand(result)
