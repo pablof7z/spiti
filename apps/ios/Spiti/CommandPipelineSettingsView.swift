@@ -133,9 +133,9 @@ struct CommandPipelineEditorSheet: View {
     }
 
     private var bindingError: String? {
-        CommandPipeline.validateBindings(in: pipeline.steps) { id in
-            commands.first(where: { $0.id == id }).map { Set($0.outputFields.map(\.id)) }
-        }
+        CommandPipeline.validateBindings(in: pipeline.steps, descriptor: { id in
+            commands.first(where: { $0.id == id })
+        })
     }
 
     private var canSave: Bool {

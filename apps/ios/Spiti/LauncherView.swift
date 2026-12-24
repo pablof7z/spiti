@@ -794,9 +794,8 @@ struct LauncherView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollViewReader { scrollProxy in
-                        List {
+                        List(selection: $selectedCompletionID) {
                             ForEach(compositionCompletions) { option in
-                                let isSelected = option.id == selectedCompletionID
                                 Button {
                                     selectCompositionCompletion(option)
                                 } label: {
@@ -804,12 +803,12 @@ struct LauncherView: View {
                                         if let img = option.systemImage {
                                             Image(systemName: img)
                                                 .font(.system(size: 14, weight: .medium))
-                                                .foregroundStyle(isSelected ? .primary : .secondary)
+                                                .foregroundStyle(.secondary)
                                                 .frame(width: 22)
                                         }
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(option.title)
-                                                .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                                                .font(.system(size: 13.5, weight: .medium))
                                                 .foregroundStyle(.primary)
                                                 .lineLimit(1)
                                             if let subtitle = option.subtitle, !subtitle.isEmpty {
@@ -834,14 +833,11 @@ struct LauncherView: View {
                                     }
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 7)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(isSelected ? Color(uiColor: .secondarySystemFill) : Color.clear)
-                                    )
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .id(option.id)
+                                .tag(option.id)
                                 .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
                                 .listRowSeparator(.hidden)
                                 .listRowBackground(Color.clear)
@@ -1055,14 +1051,17 @@ struct LauncherView: View {
     ) {
         compositionMutationToken &+= 1
         let token = compositionMutationToken
-        let origin = presentation
+        let originSession = presentation.selectionToken
+        presentation.composition = draft
+        presentation.spec.query = ""
         Task { @MainActor in
             let updated = await draft.refreshingActiveParameters(advance: advance) { id, arguments in
                 await store.commandCatalog.dynamicParameters(for: id, boundArguments: arguments)
             }
-            guard !Task.isCancelled, compositionMutationToken == token, presentation == origin else { return }
+            guard !Task.isCancelled, compositionMutationToken == token,
+                  presentation.selectionToken == originSession,
+                  presentation.composition == draft else { return }
             presentation.composition = updated
-            presentation.spec.query = ""
             if executeIfReady && updated.isFullyBound {
                 runReadyComposition(updated, modifiers: modifiers)
             } else {

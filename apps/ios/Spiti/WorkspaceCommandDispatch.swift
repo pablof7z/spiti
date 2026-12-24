@@ -222,6 +222,21 @@ extension WorkspaceRootView {
                 guard !arguments.hasPaneOptions else {
                     return .unavailable(reason: "Workspace links select their own workspace.")
                 }
+                if case .note(let link) = route,
+                   link.matches(
+                       groupID: store.groupID, groupName: store.groupName,
+                       matchesLocalWhenUnspecified: true
+                   ), link.groupID != nil || link.groupName != nil || store.groupID == nil,
+                   requestedDisposition != .newWindow && requestedDisposition != .externalApp {
+                    let target = link.withDisposition(requestedDisposition ?? link.disposition)
+                    guard navigateToDeepLink(target, existingOnly: true) else {
+                        return .unavailable(reason: "That note is unavailable.")
+                    }
+                    return .executed(.object(["pane": .null, "uri": .string(rawURI)]))
+                }
+                guard input.pipelineExecution == nil else {
+                    return .unavailable(reason: "This link changes workspace or window and must be opened on its own.")
+                }
                 #if targetEnvironment(macCatalyst)
                 guard let open = WorkspaceCommandRouter.shared.openOwnedURI else {
                     return .unavailable(reason: "Workspace navigation unavailable.")
@@ -233,17 +248,6 @@ extension WorkspaceRootView {
                     return failure
                 }
                 #else
-                if case .note(let link) = route,
-                   link.matches(
-                       groupID: store.groupID, groupName: store.groupName,
-                       matchesLocalWhenUnspecified: true
-                   ), link.groupID != nil || link.groupName != nil || store.groupID == nil {
-                    let target = link.withDisposition(requestedDisposition ?? link.disposition)
-                    guard navigateToDeepLink(target, existingOnly: true) else {
-                        return .unavailable(reason: "That note is unavailable.")
-                    }
-                    return .executed(.object(["pane": .null, "uri": .string(rawURI)]))
-                }
                 if case .folder = route {
                     return .unavailable(reason: "Opening a local folder is available on Mac.")
                 }
@@ -354,9 +358,15 @@ extension WorkspaceRootView {
         let definitions = await store.pluginHost.withCommandPath(snapshot.logicalPath) {
             WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
         }
-        if let reason = CommandPipeline.validateBindings(in: steps, availableFields: { id in
-            definitions.first(where: { $0.id == id }).map { Set($0.outputFields.map(\.id)) }
-        }) {
+        if let reason = CommandPipeline.validateBindings(
+            in: steps, descriptor: { id in definitions.first(where: { $0.id == id }) },
+            implicitInputs: { command in
+                guard snapshot.mode == .programmatic, snapshot.logicalPath != nil,
+                      CommandID.isPluginCommand(command.id),
+                      let pathParameter = command.parameters.first(where: { $0.kind == .path }) else { return [] }
+                return [pathParameter.id]
+            }
+        ) {
             if snapshot.mode == .interactive { showCommandPaletteToast(reason) }
             return .failed(reason: reason)
         }

@@ -73,15 +73,28 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
 
     static func validateBindings(
         in steps: [CommandPipelineStep],
-        availableFields: (String) -> Set<String>? = { _ in nil }
+        descriptor: (String) -> ExecutableCommandDescriptor? = { _ in nil },
+        implicitInputs: (ExecutableCommandDescriptor) -> Set<String> = { _ in [] }
     ) -> String? {
         for (index, step) in steps.enumerated() {
+            if let command = descriptor(step.commandID) {
+                let implicit = implicitInputs(command)
+                for parameter in command.parameters where !parameter.isOptional && !implicit.contains(parameter.id) {
+                    if let binding = step.arguments[parameter.id] {
+                        if case .literal(let value) = binding, !value.isBoundValue {
+                            return "Step \(index + 1) requires a value for '\(parameter.placeholder)'."
+                        }
+                    } else {
+                        return "Step \(index + 1) requires a value for '\(parameter.placeholder)'."
+                    }
+                }
+            }
             for argument in step.arguments.values {
                 guard case .output(let source, let field) = argument else { continue }
                 guard steps.indices.contains(source), source < index else {
                     return "Step \(index + 1) must bind '\(field)' to an earlier step."
                 }
-                if let fields = availableFields(steps[source].commandID), !fields.contains(field) {
+                if let upstream = descriptor(steps[source].commandID), !upstream.outputFields.contains(where: { $0.id == field }) {
                     return "Step \(source + 1) does not return '\(field)'."
                 }
             }
