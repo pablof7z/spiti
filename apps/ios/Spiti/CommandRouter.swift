@@ -624,7 +624,7 @@ final class WorkspaceCommandRouter: ObservableObject {
 
     /// Returns live command descriptors for all Mac app commands (app commands, built-in parameterized
     /// commands, window built-ins, and active Swift UI plugins).
-    func listCommandDescriptors() -> [AppCommandDescriptor] {
+    func listCommandDescriptors(excluding daemonCommandIDs: Set<String> = []) -> [AppCommandDescriptor] {
         let hasWindow = activeSceneEntry?.dispatcher != nil
         let caps = activeSceneEntry?.capabilities ?? CommandMenuCapabilities()
         let noWindowReason = "No active workspace window"
@@ -666,7 +666,7 @@ final class WorkspaceCommandRouter: ObservableObject {
         }
 
         let plugins = activeSceneEntry?.catalog?.activePluginCommandDescriptors() ?? []
-        for descriptor in plugins where descriptor.source == "mac_app" && byID[descriptor.id] == nil {
+        for descriptor in plugins where !daemonCommandIDs.contains(descriptor.id) && byID[descriptor.id] == nil {
             byID[descriptor.id] = descriptor.appCommandDescriptor(available: true)
         }
 

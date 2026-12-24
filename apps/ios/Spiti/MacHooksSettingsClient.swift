@@ -543,10 +543,6 @@ struct InProcessMacHooksService: MacHooksService {
     }
 }
 
-private struct ListCommandsResponseEnvelope: Decodable {
-    let commands: [AppCommandDescriptor]
-}
-
 @MainActor
 final class MacHooksSettingsViewModel: ObservableObject {
     @Published private(set) var status: HooksStatusModel?
@@ -573,9 +569,8 @@ final class MacHooksSettingsViewModel: ObservableObject {
             mergedByID[cmd.id.lowercased()] = cmd
         }
         if let raw = try? await service.listCommandsJSON(),
-           let data = raw.data(using: .utf8),
-           let envelope = try? JSONDecoder().decode(ListCommandsResponseEnvelope.self, from: data) {
-            for descriptor in envelope.commands {
+           let commands = try? MacControlHostBridge.decodeCommandList(raw) {
+            for descriptor in commands {
                 mergedByID[descriptor.id.lowercased()] = descriptor
             }
         }

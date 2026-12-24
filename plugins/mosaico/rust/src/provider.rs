@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use fava_event_builder::EventBuilder;
 use fava_nip19::Nip19;
 use fava_primitives::{Event, PublicKey};
@@ -196,7 +195,7 @@ pub struct DispatchActionPromptResult {
     pub dispatched_new_session: bool,
     pub agent: Option<String>,
     pub channel: Option<String>,
-    pub uri: String,
+    pub uri: Option<String>,
 }
 
 fn percent_encode_uri_component(input: &str) -> String {
@@ -208,17 +207,11 @@ fn percent_encode_uri_component(input: &str) -> String {
     utf8_percent_encode(input, URI_COMPONENT).to_string()
 }
 
-fn format_mosaico_channel_uri(
-    channel: Option<&str>,
-    group_id: &str,
-    agent: Option<&str>,
-    agent_key: PublicKey,
-    relay: Option<&str>,
-) -> String {
-    let clean_channel = channel.unwrap_or_default().trim_matches('/');
-    let encoded_channel = clean_channel
+fn format_mosaico_channel_uri(channel: &str, agent: Option<&str>, relay: Option<&str>) -> String {
+    let encoded_channel = channel
+        .trim_matches('/')
         .split('/')
-        .filter(|seg| !seg.is_empty())
+        .filter(|segment| !segment.is_empty())
         .map(percent_encode_uri_component)
         .collect::<Vec<_>>()
         .join("/");
@@ -226,21 +219,14 @@ fn format_mosaico_channel_uri(
     if let Some(agent) = agent {
         query.push(format!("agent={}", percent_encode_uri_component(agent)));
     }
-    if encoded_channel.is_empty() || agent.is_none() {
-        let coordinates = serde_json::json!(MosaicoRouteCoordinates {
-            version: 1,
-            group_id: encoded_channel.is_empty().then(|| group_id.to_string()),
-            agent_key: agent.is_none().then(|| agent_key.to_hex()),
-        });
-        query.push(format!(
-            "route={}",
-            URL_SAFE_NO_PAD.encode(coordinates.to_string())
-        ));
-    }
     if let Some(relay) = relay {
         query.push(format!("relay={}", percent_encode_uri_component(relay)));
     }
-    format!("mosaico://{encoded_channel}/?{}", query.join("&"))
+    if query.is_empty() {
+        format!("mosaico://{encoded_channel}/")
+    } else {
+        format!("mosaico://{encoded_channel}/?{}", query.join("&"))
+    }
 }
 
 fn displayed_agent_handle(handle: &str) -> Option<String> {
@@ -249,88 +235,39 @@ fn displayed_agent_handle(handle: &str) -> Option<String> {
         .then(|| handle.to_string())
 }
 
-#[derive(Default, Deserialize, Serialize)]
-struct MosaicoRouteCoordinates {
-    version: u8,
-    group_id: Option<String>,
-    agent_key: Option<String>,
-}
-
-impl MosaicoRouteCoordinates {
-    fn decode(reference: Option<&str>) -> Result<Self, PluginError> {
-        let Some(reference) = reference else {
-            return Ok(Self::default());
-        };
-        let decoded = URL_SAFE_NO_PAD
-            .decode(reference)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
-            .filter(|coordinates| coordinates.version == 1);
-        decoded.ok_or_else(|| PluginError::InvalidAction("Invalid Mosaico route reference.".into()))
-    }
-
-    fn channel_target<'a>(
-        &'a self,
-        channel: Option<&'a str>,
-    ) -> Result<MosaicoReadTarget<'a>, PluginError> {
-        MosaicoReadTarget::direct_channel(channel, self.group_id.as_deref())
-    }
-}
-
-#[derive(Clone, Copy)]
-enum MosaicoChannel<'a> {
-    Name(&'a str),
-    GroupID(&'a str),
-}
-
 #[derive(Clone, Copy)]
 enum MosaicoReadTarget<'a> {
-    Channel(MosaicoChannel<'a>),
+    Channel(&'a str),
     Mounted {
         context: &'a ProviderContext,
         path: &'a str,
     },
 }
 
-enum MosaicoActionOrigin<'a> {
+enum MosaicoActionOrigin {
     Mounted,
-    DirectChannel { default_recipient: Option<&'a str> },
-}
-
-impl<'a> MosaicoActionOrigin<'a> {
-    fn default_recipient(&self) -> Option<&'a str> {
-        match self {
-            Self::Mounted => None,
-            Self::DirectChannel { default_recipient } => *default_recipient,
-        }
-    }
+    DirectChannel,
 }
 
 impl<'a> MosaicoReadTarget<'a> {
     fn mounted(context: &'a ProviderContext, path: &'a str) -> Self {
         match path.strip_prefix("channels/") {
-            Some(channel) => Self::Channel(MosaicoChannel::Name(channel)),
+            Some(channel) => Self::Channel(channel),
             None => Self::Mounted { context, path },
         }
     }
 
-    fn direct_channel(
-        channel: Option<&'a str>,
-        group_id: Option<&'a str>,
-    ) -> Result<Self, PluginError> {
-        if let Some(id) = group_id.filter(|id| !id.is_empty()) {
-            return Ok(Self::Channel(MosaicoChannel::GroupID(id)));
+    fn direct_channel(channel: &'a str) -> Result<Self, PluginError> {
+        let name = channel.trim().trim_start_matches('#').trim_matches('/');
+        if name.is_empty() {
+            return Err(PluginError::InvalidAction(
+                "A channel name is required.".into(),
+            ));
         }
-        let name = channel
-            .map(|name| name.trim().trim_start_matches('#').trim_matches('/'))
-            .filter(|name| !name.is_empty())
-            .ok_or_else(|| {
-                PluginError::InvalidAction("A channel name or group ID is required.".into())
-            })?;
-        Ok(Self::Channel(MosaicoChannel::Name(name)))
+        Ok(Self::Channel(name))
     }
 
-    fn channel(self) -> Option<MosaicoChannel<'a>> {
+    fn channel(self) -> Option<&'a str> {
         match self {
             Self::Channel(channel) => Some(channel),
             Self::Mounted { .. } => None,
@@ -359,29 +296,25 @@ impl MosaicoPathProvider {
 
     pub fn read_direct_channel(
         &self,
-        channel: Option<&str>,
-        route_reference: Option<&str>,
+        channel: &str,
         relay: Option<&str>,
     ) -> Result<ArtifactPayload, PluginError> {
-        let coordinates = MosaicoRouteCoordinates::decode(route_reference)?;
         self.read_target(
             &Self::direct_channel_options(relay),
-            coordinates.channel_target(channel)?,
+            MosaicoReadTarget::direct_channel(channel)?,
         )
     }
 
     pub fn poll_direct_channel(
         &self,
-        channel: Option<&str>,
-        route_reference: Option<&str>,
+        channel: &str,
         relay: Option<&str>,
         since_cursor: Option<&str>,
         timeout: Duration,
     ) -> Result<Option<ProviderDelta>, PluginError> {
-        let coordinates = MosaicoRouteCoordinates::decode(route_reference)?;
         self.poll_target(
             &Self::direct_channel_options(relay),
-            coordinates.channel_target(channel)?,
+            MosaicoReadTarget::direct_channel(channel)?,
             since_cursor,
             timeout,
         )
@@ -389,18 +322,14 @@ impl MosaicoPathProvider {
 
     pub fn invoke_direct_channel(
         &self,
-        channel: Option<&str>,
-        route_reference: Option<&str>,
+        channel: &str,
         relay: Option<&str>,
         action: ProviderAction,
     ) -> Result<ProviderActionResult, PluginError> {
-        let coordinates = MosaicoRouteCoordinates::decode(route_reference)?;
         self.invoke_target(
             &Self::direct_channel_options(relay),
-            coordinates.channel_target(channel)?,
-            MosaicoActionOrigin::DirectChannel {
-                default_recipient: coordinates.agent_key.as_deref(),
-            },
+            MosaicoReadTarget::direct_channel(channel)?,
+            MosaicoActionOrigin::DirectChannel,
             action,
         )
     }
@@ -543,13 +472,9 @@ impl MosaicoPathProvider {
                 .find(|c| c.group_id == *group_id)
                 .map(|c| strip_hash_prefix(&c.display_path).to_string());
             let agent = displayed_agent_handle(&session.dto.handle);
-            let uri = format_mosaico_channel_uri(
-                channel.as_deref(),
-                group_id,
-                agent.as_deref(),
-                session.pubkey,
-                opts.relay.as_deref(),
-            );
+            let uri = channel.as_deref().map(|name| {
+                format_mosaico_channel_uri(name, agent.as_deref(), opts.relay.as_deref())
+            });
             return Ok(DispatchActionPromptResult {
                 event_id,
                 dispatched_new_session: false,
@@ -607,14 +532,9 @@ impl MosaicoPathProvider {
             .iter()
             .find(|c| c.group_id == route_group_id)
             .map(|c| strip_hash_prefix(&c.display_path).to_string());
-        let uri = format_mosaico_channel_uri(
-            resolved_channel.as_deref(),
-            &route_group_id,
-            resolved_agent.as_deref(),
-            spawned_pubkey,
-            opts.relay.as_deref(),
-        );
-
+        let uri = resolved_channel.as_deref().map(|name| {
+            format_mosaico_channel_uri(name, resolved_agent.as_deref(), opts.relay.as_deref())
+        });
         Ok(DispatchActionPromptResult {
             event_id: prompt_event_id,
             dispatched_new_session: true,
@@ -1527,7 +1447,7 @@ impl PathProvider for MosaicoPathProvider {
         }
 
         if let Some(channel) = rel.strip_prefix("channels/") {
-            return self.read_channel(&opts, MosaicoChannel::Name(channel));
+            return self.read_channel(&opts, channel);
         }
 
         if let Some(raw_handle) = rel.strip_prefix("sessions/") {
@@ -1663,21 +1583,17 @@ impl MosaicoPathProvider {
 
     fn channel_group_id(
         &self,
-        target: MosaicoChannel<'_>,
+        target: &str,
         channels: &[ResolvedChannel],
     ) -> Result<String, PluginError> {
-        match target {
-            MosaicoChannel::GroupID(id) => Ok(id.to_string()),
-            MosaicoChannel::Name(name) => self.resolve_group_id(name, channels).ok_or_else(|| {
-                PluginError::NotFound(format!("channel {}", ensure_hash_prefix(name)))
-            }),
-        }
+        self.resolve_group_id(target, channels)
+            .ok_or_else(|| PluginError::NotFound(format!("channel {}", ensure_hash_prefix(target))))
     }
 
     fn read_channel(
         &self,
         opts: &MosaicoMountOptions,
-        target: MosaicoChannel<'_>,
+        target: &str,
     ) -> Result<ArtifactPayload, PluginError> {
         let channels = self.load_channels(opts)?;
         let profiles = self.load_profiles(opts)?;
@@ -1789,7 +1705,7 @@ impl MosaicoPathProvider {
         &self,
         opts: &MosaicoMountOptions,
         destination: MosaicoReadTarget<'_>,
-        origin: MosaicoActionOrigin<'_>,
+        origin: MosaicoActionOrigin,
         action: ProviderAction,
     ) -> Result<ProviderActionResult, PluginError> {
         let payload: Value = serde_json::from_str(&action.payload_json)
@@ -1802,7 +1718,6 @@ impl MosaicoPathProvider {
                     .and_then(Value::as_str)
                     .map(|s| s.trim().trim_start_matches('@'))
                     .filter(|s| !s.is_empty())
-                    .or(origin.default_recipient())
                     .ok_or_else(|| {
                         PluginError::InvalidAction("missing target handle".to_string())
                     })?;
@@ -1866,7 +1781,7 @@ impl MosaicoPathProvider {
                 })
             }
             "dispatch_agent" => {
-                if matches!(origin, MosaicoActionOrigin::DirectChannel { .. }) {
+                if matches!(origin, MosaicoActionOrigin::DirectChannel) {
                     return Err(PluginError::InvalidAction(
                         "Agent dispatch requires a mounted Mosaico view.".into(),
                     ));
@@ -2409,6 +2324,18 @@ mod tests {
     fn sign_event(signer: &LocalSigner, draft: EventBuilder) -> Event {
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(signer.sign(draft)).unwrap()
+    }
+
+    #[test]
+    fn unnamed_recipient_returns_a_channel_link() {
+        assert_eq!(
+            format_mosaico_channel_uri("household/android", None, None),
+            "mosaico://household/android/"
+        );
+        assert_eq!(
+            format_mosaico_channel_uri("household", Some("agent+test"), None),
+            "mosaico://household/?agent=agent%2Btest"
+        );
     }
 
     #[test]

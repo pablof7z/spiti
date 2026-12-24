@@ -4,15 +4,13 @@ import SwiftUI
 
 /// Serializable pane descriptor payload for a `mosaico://<channel>/?agent=<handle>` pane.
 public struct MosaicoChannelPanePayload: Codable, Equatable, Hashable, Sendable {
-    public let channel: String?
+    public let channel: String
     public let agent: String?
-    public let routeReference: String?
     public let relay: String?
 
-    public init(channel: String?, agent: String? = nil, routeReference: String? = nil, relay: String? = nil) {
+    public init(channel: String, agent: String? = nil, relay: String? = nil) {
         self.channel = channel
         self.agent = agent
-        self.routeReference = routeReference
         self.relay = relay
     }
 
@@ -59,9 +57,8 @@ public enum MosaicoURLParser {
             }
             .filter { !$0.isEmpty }
 
-        let channel = cleanedSegments.isEmpty ? nil : cleanedSegments.joined(separator: "/")
-        let routeReference = components.queryItems?.first(where: { $0.name == "route" })?.value
-        guard channel != nil || routeReference?.isEmpty == false else { return nil }
+        guard !cleanedSegments.isEmpty else { return nil }
+        let channel = cleanedSegments.joined(separator: "/")
 
         let rawAgent = components.queryItems?
             .first(where: { $0.name.lowercased() == "agent" })?
@@ -80,7 +77,7 @@ public enum MosaicoURLParser {
                   relayURL.host?.isEmpty == false else { return nil }
         }
         return MosaicoChannelPanePayload(
-            channel: channel, agent: normalizedAgent, routeReference: routeReference, relay: relay
+            channel: channel, agent: normalizedAgent, relay: relay
         )
     }
 }
@@ -93,7 +90,7 @@ extension MosaicoUIPlugin: PluginURLHandling, PluginPaneProviding {
         guard let payload = MosaicoURLParser.parseChannelURL(url) else {
             return .invalid
         }
-        let title = payload.channel.map { "#\($0)" } ?? String(localized: "Mosaico Channel")
+        let title = "#\(payload.channel)"
         let descriptor = PluginPaneDescriptor(
             pluginID: pluginID,
             paneKind: MosaicoURLParser.channelPaneKind,
@@ -120,8 +117,7 @@ extension MosaicoUIPlugin: PluginURLHandling, PluginPaneProviding {
               descriptor.paneKind == MosaicoURLParser.channelPaneKind else {
             return nil
         }
-        guard let payload = MosaicoChannelPanePayload.decode(from: descriptor.payloadJSON),
-              payload.routeReference != nil || payload.channel != nil else {
+        guard let payload = MosaicoChannelPanePayload.decode(from: descriptor.payloadJSON) else {
             return AnyView(
                 ContentUnavailableView(
                     "Invalid Mosaico Link",
@@ -132,10 +128,9 @@ extension MosaicoUIPlugin: PluginURLHandling, PluginPaneProviding {
         }
         return AnyView(
             MosaicoChannelView(
-                source: .direct(channel: payload.channel, relay: payload.relay, routeReference: payload.routeReference),
+                source: .direct(channel: payload.channel, relay: payload.relay),
                 context: context,
-                initialTargetHandle: payload.agent,
-                usesLinkedAgent: payload.agent == nil && payload.routeReference != nil
+                initialTargetHandle: payload.agent
             )
         )
     }

@@ -552,7 +552,12 @@ final class WorkspacePool: ObservableObject {
         case .ping:
             return .success
         case .listCommands:
-            return .success(commands: WorkspaceCommandRouter.shared.listCommandDescriptors())
+            do {
+                let daemonCommands = try MacControlHostBridge.decodeCommandList(MacControlHostBridge.shared.listCommandsJSON())
+                return .success(commands: commandRouter.listCommandDescriptors(excluding: Set(daemonCommands.map(\.id))))
+            } catch {
+                return .failure(error.localizedDescription)
+            }
         case .navigate(let navigate):
             return await handleNavigateCommand(navigate)
         case .openFolder(let openFolder):

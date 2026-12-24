@@ -6,7 +6,6 @@ public struct MosaicoChannelView: View {
     public let source: MosaicoChannelSource
     public let context: any PluginHostContext
     public let initialTargetHandle: String?
-    private let usesLinkedAgent: Bool
     @ObservedObject private var localSettings = MosaicoLocalSettingsStore.shared
     @State private var payload: MosaicoChannelPayload?
     @State private var errorMessage: String?
@@ -38,8 +37,7 @@ public struct MosaicoChannelView: View {
         context: any PluginHostContext,
         initialPayload: MosaicoChannelPayload? = nil,
         initialError: String? = nil,
-        initialTargetHandle: String? = nil,
-        usesLinkedAgent: Bool = false
+        initialTargetHandle: String? = nil
     ) {
         self.source = source
         self.context = context
@@ -47,11 +45,10 @@ public struct MosaicoChannelView: View {
             .map(MosaicoUIPlugin.normalizeAgentHandle)
             .flatMap { $0.isEmpty ? nil : $0 }
         self.initialTargetHandle = normalizedInitial
-        self.usesLinkedAgent = usesLinkedAgent
         let rev = MosaicoLocalSettingsStore.shared.revision
         _payload = State(initialValue: initialPayload)
         _errorMessage = State(initialValue: initialError)
-        _selectedTarget = State(initialValue: usesLinkedAgent ? "" : normalizedInitial ?? initialPayload?.onlineAgents.first?.handle ?? "")
+        _selectedTarget = State(initialValue: normalizedInitial ?? initialPayload?.onlineAgents.first?.handle ?? "")
         _isLoading = State(initialValue: initialPayload == nil && initialError == nil)
         _loadedKey = State(initialValue: (initialPayload != nil || initialError != nil) ? "\(source.identityKey)#\(rev)" : nil)
     }
@@ -60,9 +57,7 @@ public struct MosaicoChannelView: View {
         Group {
             if let payload {
                 let entries = MosaicoChatEntry.buildEntries(from: payload.messages)
-                let usesLinkedRecipient = usesLinkedAgent && selectedTarget.isEmpty
-                let effectiveTarget = usesLinkedRecipient ? nil : selectedTarget.isEmpty ? payload.onlineAgents.first?.handle : selectedTarget
-                let targetLabel = usesLinkedRecipient ? String(localized: "Linked agent") : effectiveTarget.map { "@\($0)" }
+                let effectiveTarget = selectedTarget.isEmpty ? payload.onlineAgents.first?.handle : selectedTarget
                 VStack(spacing: 0) {
                     if payload.messages.isEmpty {
                         ContentUnavailableView(
@@ -119,9 +114,7 @@ public struct MosaicoChannelView: View {
 
                     MosaicoReplyComposer(
                         targetHandle: effectiveTarget,
-                        targetLabel: targetLabel,
-                        usesLinkedRecipient: usesLinkedRecipient,
-                        placeholder: targetLabel.map { "Message \($0) in \(payload.channel)…" } ?? "No online agents in \(payload.channel)",
+                        placeholder: effectiveTarget.map { "Message @\($0) in \(payload.channel)…" } ?? "No online agents in \(payload.channel)",
                         availableTargets: payload.onlineAgents,
                         onSelectTarget: { selectedTarget = $0 },
                         onSend: sendReply
@@ -167,7 +160,7 @@ public struct MosaicoChannelView: View {
             let loaded = try await source.read(context: context)
             payload = loaded.payload
             lastCursor = loaded.cursor
-            if selectedTarget.isEmpty && !usesLinkedAgent {
+            if selectedTarget.isEmpty {
                 selectedTarget = initialTargetHandle ?? loaded.payload.onlineAgents.first?.handle ?? ""
             }
             errorMessage = nil
@@ -183,14 +176,14 @@ public struct MosaicoChannelView: View {
         }, onUpdate: { incoming, cursor in
             lastCursor = cursor
             payload = incoming
-            if selectedTarget.isEmpty && !usesLinkedAgent {
+            if selectedTarget.isEmpty {
                 selectedTarget = initialTargetHandle ?? incoming.onlineAgents.first?.handle ?? ""
             }
         })
     }
 
     @MainActor
-    private func sendReply(target: String?, message: String) async -> String? {
+    private func sendReply(target: String, message: String) async -> String? {
         let res = await source.sendReply(context: context, target: target, message: message)
         if let updated = res.updated {
             payload = updated

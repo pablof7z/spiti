@@ -134,5 +134,10 @@ final class MacControlHostBridge: @unchecked Sendable {
     func listCommandsJSON() throws -> String {
         try server.listCommandsJson()
     }
+
+    static func decodeCommandList(_ json: String) throws -> [AppCommandDescriptor] {
+        struct Response: Decodable { let commands: [AppCommandDescriptor] }
+        return try JSONDecoder().decode(Response.self, from: Data(json.utf8)).commands
+    }
 }
 #endif

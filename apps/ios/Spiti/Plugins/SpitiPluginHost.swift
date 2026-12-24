@@ -749,7 +749,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             parameterSummary: cmd.parameterSummary,
             parameters: cmd.parameters,
             outputFields: cmd.outputFields,
-            daemonOwnsInvocation: cmd.daemonOwnsInvocation,
             dispositionSupport: cmd.dispositionSupport,
             perform: cmd.perform
         )
@@ -846,7 +845,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 dispositionSupport: hostCmd.command.dispositionSupport,
                 scope: hostCmd.command.acceptsPathParameter ? "path" : "window",
                 executionMode: "ui",
-                source: hostCmd.command.daemonOwnsInvocation ? "daemon" : "mac_app"
+                source: "mac_app"
             )
         }
     }

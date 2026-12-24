@@ -1,8 +1,7 @@
 import Foundation
 import SpitiPluginKit
 
-/// Shared virtual-resource delta polling and `answer_question` invocation helpers
-/// reused across `MosaicoChannelView` and `MosaicoSessionView`.
+/// Shared delta polling for mounted sessions and mounted or direct channels.
 @MainActor
 enum MosaicoDeltaPoller {
     static func pollLoop<Payload: Decodable>(
@@ -33,38 +32,6 @@ enum MosaicoDeltaPoller {
             } else {
                 try? await Task.sleep(nanoseconds: idleRetryNanoseconds)
             }
-        }
-    }
-
-    struct AnswerQuestionRequestBody: Encodable {
-        let question_event_id: String
-        let answers: [MosaicoQuestionAnswer]
-    }
-
-    static func invokeAnswerQuestion<Payload: Decodable>(
-        context: any PluginHostContext,
-        logicalPath: String,
-        questionEventID: String,
-        answers: [MosaicoQuestionAnswer],
-        onPayload: @MainActor (Payload, String?) -> Void
-    ) async -> String? {
-        do {
-            let body = try JSONEncoder().encode(
-                AnswerQuestionRequestBody(question_event_id: questionEventID, answers: answers)
-            )
-            let json = String(data: body, encoding: .utf8) ?? "{}"
-            let result = try await context.invokeVirtualAction(
-                at: logicalPath,
-                actionID: "answer_question",
-                payloadJSON: json
-            )
-            if let updated = result.updatedPayload,
-               let decoded = try? JSONDecoder().decode(Payload.self, from: updated.bytes) {
-                onPayload(decoded, updated.cursor)
-            }
-            return result.ok ? nil : (result.message ?? "Failed to submit answer")
-        } catch {
-            return error.localizedDescription
         }
     }
 }

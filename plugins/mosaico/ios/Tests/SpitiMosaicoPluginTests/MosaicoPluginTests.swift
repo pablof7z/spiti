@@ -343,24 +343,6 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertEqual(plugin.resolveURL(URL(string: "https://example.com")!), .unhandled)
     }
 
-    func testMosaicoURLKeepsOpaqueRoutingReferencesOutOfPaneLabels() throws {
-        let plugin = MosaicoUIPlugin(processState: .init())
-        let agentKey = String(repeating: "a", count: 64)
-        let coordinates = """
-        {"version":1,"group_id":"opaque-group","agent_key":"\(agentKey)"}
-        """
-        let reference = Data(coordinates.utf8).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-        let url = try XCTUnwrap(URL(string: "mosaico:///?route=\(reference)"))
-        guard case .pane(let pane) = plugin.resolveURL(url) else { return XCTFail("Expected a Mosaico pane") }
-        let payload = try XCTUnwrap(MosaicoChannelPanePayload.decode(from: pane.descriptor.payloadJSON))
-        XCTAssertNil(payload.channel)
-        XCTAssertNil(payload.agent)
-        XCTAssertEqual(payload.routeReference, reference)
-        XCTAssertEqual(pane.descriptor.title, "Mosaico Channel")
-    }
-
     func testMosaicoActionsSettingsAndEditorMountNativeControls() {
         let ctx = MockMosaicoHostContext()
         let settingsView = NavigationStack {

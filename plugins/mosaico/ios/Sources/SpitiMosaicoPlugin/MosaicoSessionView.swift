@@ -79,44 +79,19 @@ public struct MosaicoSessionView: View {
 
     @MainActor
     private func sendReply(target: String, message: String) async -> String? {
-        do {
-            let body = try JSONSerialization.data(
-                withJSONObject: ["target": target, "message": message]
-            )
-            let json = String(data: body, encoding: .utf8) ?? "{}"
-            let result = try await context.invokeVirtualAction(
-                at: logicalPath,
-                actionID: "send_to_session",
-                payloadJSON: json
-            )
-            if let updated = result.updatedPayload,
-               let decoded = try? JSONDecoder().decode(MosaicoSessionPayload.self, from: updated.bytes) {
-                payload = decoded
-                if let cursor = updated.cursor {
-                    lastCursor = cursor
-                }
-            }
-            return result.ok ? nil : (result.message ?? "Send failed")
-        } catch {
-            return error.localizedDescription
-        }
+        await invoke(.reply(target: target, message: message))
     }
 
     @MainActor
-    private func answerQuestion(
-        questionEventID: String,
-        answers: [MosaicoQuestionAnswer]
-    ) async -> String? {
-        await MosaicoDeltaPoller.invokeAnswerQuestion(
-            context: context,
-            logicalPath: logicalPath,
-            questionEventID: questionEventID,
-            answers: answers
-        ) { (decoded: MosaicoSessionPayload, cursor: String?) in
-            payload = decoded
-            if let cursor {
-                lastCursor = cursor
-            }
-        }
+    private func answerQuestion(questionEventID: String, answers: [MosaicoQuestionAnswer]) async -> String? {
+        await invoke(.answer(questionEventID: questionEventID, answers: answers))
+    }
+
+    @MainActor
+    private func invoke(_ action: MosaicoResourceAction) async -> String? {
+        let result = await action.invokeMounted(context: context, path: logicalPath, returning: MosaicoSessionPayload.self)
+        if let updated = result.updated { payload = updated }
+        if let cursor = result.cursor { lastCursor = cursor }
+        return result.error
     }
 }
