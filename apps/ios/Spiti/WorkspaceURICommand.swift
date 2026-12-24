@@ -303,8 +303,16 @@ extension WorkspaceRootView {
             guard rawURI != nil, let openInNewWindow = macOpenInNewWindowHandler else {
                 return .failed(reason: "Opening a window requires a URI.")
             }
-            openInNewWindow(resolvedSelection, false, nil)
-            return OpenURIArguments.opened(uri: resolvedURIValue)
+            let placed = WorkspaceNavigator.execute(
+                selection: resolvedSelection, disposition: disposition,
+                sourcePaneID: input.sourcePaneID, controller: layoutController,
+                availableSize: macSplitContainerSize, openExternalURL: { _ in },
+                openInNewWindow: { selection, autoFocus in
+                    openInNewWindow(selection, autoFocus, nil)
+                }
+            )
+            return placed ? OpenURIArguments.opened(uri: resolvedURIValue)
+                : .unavailable(reason: "Could not open a new workspace window.")
         }
         guard disposition != .externalApp else {
             return .unavailable(reason: "Opening an external app requires a URI.")

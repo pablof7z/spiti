@@ -141,7 +141,7 @@ extension WorkspaceRootView {
                 case .cancelled:
                     return .unavailable(reason: "Command cancelled")
                 case .failed(let reason):
-                    if input.mode == .interactive {
+                    if input.mode == .interactive && input.pipelineExecution == nil {
                         showCommandPaletteToast(reason)
                     }
                     return .failed(reason: reason)

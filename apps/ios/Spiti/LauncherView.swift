@@ -761,7 +761,7 @@ struct LauncherView: View {
     }
 
     private func beginPipeSelection() -> Bool {
-        guard !isRefreshingComposition, var draft = presentation.composition, draft.canPipeNextStep else { return false }
+        guard !isRefreshingComposition, var draft = presentation.composition, draft.canPipeNextStep(catalog: store.commandCatalog) else { return false }
         compositionMutationToken &+= 1
         draft.isPickingNextPipeCommand = true
         selectedPipeCommandID = nil

@@ -13,7 +13,7 @@ struct LauncherPipelineHeaderView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 if let logicalPath = composition.contextLogicalPath, !logicalPath.isEmpty {
-                    let displayName = URL(fileURLWithPath: logicalPath).lastPathComponent
+                    let displayName = CanonicalLogicalPath(logicalPath).leaf ?? logicalPath
                     HStack(spacing: 4) {
                         Image(systemName: "doc.text")
                             .font(.system(size: 11, weight: .medium))
@@ -51,7 +51,7 @@ struct LauncherPipelineHeaderView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(Color.spitiAccent, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                } else if composition.canPipeNextStep {
+                } else if composition.canPipeNextStep(catalog: commandCatalog) {
                     Button("+ |", action: onTapPipe)
                         .buttonStyle(.bordered)
                         .controlSize(.small)

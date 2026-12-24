@@ -221,8 +221,10 @@ struct LauncherPipelineComposition: Equatable, Sendable {
         return updated
     }
 
-    var canPipeNextStep: Bool {
+    @MainActor
+    func canPipeNextStep(catalog: ParameterizedCommandCatalog) -> Bool {
         !isPickingNextPipeCommand && activeStep.isFullyBound
+            && steps.allSatisfy { catalog.command(id: $0.canonicalCommandID)?.supportsPipelineExecution != false }
     }
 
     /// All upstream output fields emitted by steps strictly before `stepIndex`.

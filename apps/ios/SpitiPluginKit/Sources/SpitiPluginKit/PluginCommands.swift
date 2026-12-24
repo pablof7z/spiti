@@ -141,6 +141,7 @@ public struct PluginLauncherCommand: Identifiable {
     public let parameters: [PluginCommandParameter]
     public let outputFields: [PluginCommandOutputField]
     public let dispositionSupport: PluginDispositionSupport?
+    public let supportsPipelineExecution: Bool
     public let perform: @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
 
     public var producesOutput: Bool {
@@ -160,6 +161,7 @@ public struct PluginLauncherCommand: Identifiable {
         parameters: [PluginCommandParameter] = [],
         outputFields: [PluginCommandOutputField] = [],
         dispositionSupport: PluginDispositionSupport? = nil,
+        supportsPipelineExecution: Bool = true,
         perform: @escaping @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
     ) {
         self.id = id
@@ -170,6 +172,7 @@ public struct PluginLauncherCommand: Identifiable {
         self.parameters = parameters
         self.outputFields = outputFields
         self.dispositionSupport = dispositionSupport
+        self.supportsPipelineExecution = supportsPipelineExecution
         self.perform = perform
     }
 }

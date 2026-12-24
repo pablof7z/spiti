@@ -42,6 +42,7 @@ struct BuiltInCommandDefinition: Identifiable, Sendable {
 
     var discovery: BuiltInCommandDiscovery? = nil
     var requiresNoteContext = false
+    var supportsPipelineExecution = true
     var unmanagedWindowAction: UnmanagedWindowAction? = nil
     var executable: BuiltInExecutableCommands.Definition? = nil
 
@@ -116,7 +117,7 @@ enum CommandRegistry {
             macDefault: HotkeyBinding(key: .character("s"), modifiers: .command),
             iPadDefault: HotkeyBinding(key: .character("s"), modifiers: .command),
             discovery: .init(scope: .path, description: "Flush and save the active note", capability: \CommandMenuCapabilities.canEditActiveNote, unavailableReason: "No editable note active"),
-            requiresNoteContext: true
+            requiresNoteContext: true, supportsPipelineExecution: false
         ),
         BuiltInCommandDefinition(
             id: CommandID.insertInlineView, title: "Insert Inline View", subtitle: "Embed a live View in the current note",

@@ -176,6 +176,7 @@ public final class PadUIPlugin:
                 title: "Comment Here",
                 subtitle: "Start an anchored comment thread on the current note",
                 systemImage: "text.bubble",
+                supportsPipelineExecution: false,
                 perform: { [weak context] invocation, _ in
                     guard let context, let targetPath = invocation.logicalPath else {
                         throw MissingCommandNote()

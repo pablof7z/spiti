@@ -310,6 +310,7 @@ public final class MosaicoUIPlugin:
                         implicitInput: .invocationPath
                     ),
                 ],
+                supportsPipelineExecution: false,
                 perform: { invocation, _ in
                     guard let path = invocation.stringArgument("path") else {
                         throw MosaicoCommandError(errorDescription: "A mount path is required.")
@@ -376,6 +377,7 @@ public final class MosaicoUIPlugin:
                 title: "Refresh Roster",
                 subtitle: "Reload active agents and channels",
                 systemImage: "arrow.clockwise",
+                supportsPipelineExecution: false,
                 perform: { [weak self] _, _ in
                     guard let self else { return nil }
                     let currentMounts = context.mountPoints(for: self.pluginID).filter(\.available)

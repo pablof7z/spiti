@@ -241,6 +241,7 @@ struct AppCommandRegistration {
     let id: String
     let executionMode: String
     let producesOutput: Bool
+    var supportsPipelineExecution = true
     let isAvailable: @MainActor () -> Bool
     let unavailableReason: @MainActor () -> String?
     let perform: @MainActor (_ input: CommandInvocationInput) async -> CommandDispatchResult
@@ -251,7 +252,8 @@ struct AppCommandRegistration {
     var descriptor: ExecutableCommandDescriptor {
         .unparameterized(
             id: id, title: title, subtitle: description,
-            scope: "app", executionMode: executionMode, producesOutput: producesOutput
+            scope: "app", executionMode: executionMode, producesOutput: producesOutput,
+            supportsPipelineExecution: supportsPipelineExecution
         )
     }
 }

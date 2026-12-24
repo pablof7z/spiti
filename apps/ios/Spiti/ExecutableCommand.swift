@@ -19,16 +19,18 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
     let executionMode: String
     let source: String
     var returnsUnstructuredValue = false
+    var supportsPipelineExecution = true
 
     static func unparameterized(
         id: String, title: String, subtitle: String?, scope: String, executionMode: String,
-        producesOutput: Bool = false, systemImage: String = "command"
+        producesOutput: Bool = false, systemImage: String = "command",
+        supportsPipelineExecution: Bool = true
     ) -> ExecutableCommandDescriptor {
         ExecutableCommandDescriptor(
             id: id, title: title, subtitle: subtitle, systemImage: systemImage,
             parameterSummary: nil, parameters: [], outputFields: [], dispositionSupport: nil,
             scope: scope, executionMode: executionMode, source: "mac_app",
-            returnsUnstructuredValue: producesOutput
+            returnsUnstructuredValue: producesOutput, supportsPipelineExecution: supportsPipelineExecution
         )
     }
 
@@ -98,12 +100,12 @@ enum BuiltInExecutableCommands {
 
     static let newContact = ExecutableCommandDescriptor.unparameterized(
         id: CommandID.newContact, title: "New Contact", subtitle: "Open the New Contact form",
-        scope: "window", executionMode: "ui", systemImage: "person.badge.plus"
+        scope: "window", executionMode: "ui", systemImage: "person.badge.plus", supportsPipelineExecution: false
     )
 
     static let newView = ExecutableCommandDescriptor.unparameterized(
         id: CommandID.newView, title: "New View", subtitle: "Open the New View form",
-        scope: "window", executionMode: "ui", systemImage: "doc.text.magnifyingglass"
+        scope: "window", executionMode: "ui", systemImage: "doc.text.magnifyingglass", supportsPipelineExecution: false
     )
 
     struct Definition: Sendable {

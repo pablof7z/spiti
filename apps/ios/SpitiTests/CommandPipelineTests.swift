@@ -178,6 +178,28 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertNil(controller.findPane(matchingTarget: target))
     }
 
+    func testCompositeRejectsCommandsThatCannotUseItsCapturedContext() async throws {
+        let store = try makeWorkspaceStore()
+        let workspace = WorkspaceRootView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: .legacyRoot,
+            switchGroup: { _ in },
+            openSettings: {}
+        )
+        let catalog = WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
+        XCTAssertFalse(catalog.contains { $0.id == CommandID.saveNote || $0.id == CommandID.newView })
+        let result = await workspace.executePipelineSteps(
+            [
+                CommandPipelineStep(commandID: CommandID.openURI),
+                CommandPipelineStep(commandID: CommandID.saveNote),
+            ],
+            snapshot: .init(mode: .programmatic)
+        )
+        XCTAssertEqual(result, .unavailable(reason: "Save Note is unavailable as a composite command step."))
+    }
+
     func testCommandPathOverridesBelongToTheirWorkspaceHosts() async throws {
         let first = try makeWorkspaceStore()
         let second = try makeWorkspaceStore()

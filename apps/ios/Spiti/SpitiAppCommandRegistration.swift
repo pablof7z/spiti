@@ -47,6 +47,7 @@ enum SpitiAppCommandRegistration {
                 id: CommandID.openFolder,
                 executionMode: "ui",
                 producesOutput: false,
+                supportsPipelineExecution: false,
                 isAvailable: { true },
                 unavailableReason: { nil },
                 perform: { _ in

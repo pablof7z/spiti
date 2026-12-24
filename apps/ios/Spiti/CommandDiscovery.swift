@@ -11,15 +11,16 @@ enum CommandDiscovery {
         let app = appCommands.values.map(\.descriptor)
         let window = CommandRegistry.builtIns.compactMap { command -> ExecutableCommandDescriptor? in
             guard let discovery = command.discovery, appCommands[command.id] == nil,
-                  command.executable == nil,
+                  command.executable == nil, command.supportsPipelineExecution,
                   DevicePlatform.isMac || !command.isMacOnly else { return nil }
             return .unparameterized(
                 id: command.id, title: command.title, subtitle: discovery.description,
                 scope: discovery.scope.rawValue, executionMode: "ui"
             )
         }
-        return BuiltInExecutableCommands.all + pluginHost.pluginExecutableCommandDescriptors()
+        let commands = BuiltInExecutableCommands.all + pluginHost.pluginExecutableCommandDescriptors()
             + (app + window).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        return commands.filter(\.supportsPipelineExecution)
     }
 
     /// Returns live command descriptors for all Mac app commands (app commands, built-in parameterized
