@@ -89,7 +89,7 @@ enum CommandRegistry {
             binding: HotkeyBinding(key: .character("n"), modifiers: .command),
             discovery: .init(
                 scope: .window, description: "Create a new note in the current scope",
-                capability: \.hasActiveWorkspace, unavailableReason: "No active workspace"
+                capability: \CommandMenuCapabilities.hasActiveWorkspace, unavailableReason: "No active workspace"
             )
         ),
         BuiltInCommandDefinition(
@@ -441,14 +441,14 @@ enum CommandRegistry {
             BuiltInExecutableCommands.newContactDefinition, host: .dynamicShortcutsMenu,
             discovery: .init(
                 scope: .window, description: "Create a new contact in the active workspace",
-                capability: \.hasNewContact, unavailableReason: "Contacts unavailable in current workspace"
+                capability: \CommandMenuCapabilities.hasNewContact, unavailableReason: "Contacts unavailable in current workspace"
             )
         ),
         executable(
             BuiltInExecutableCommands.newViewDefinition, host: .dynamicShortcutsMenu,
             discovery: .init(
                 scope: .window, description: "Create a new View in the active workspace",
-                capability: \.hasNewView, unavailableReason: "Views unavailable in current workspace"
+                capability: \CommandMenuCapabilities.hasNewView, unavailableReason: "Views unavailable in current workspace"
             )
         ),
     ]
