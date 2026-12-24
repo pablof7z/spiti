@@ -570,7 +570,15 @@ final class MacHooksSettingsViewModel: ObservableObject {
             daemon = []
         }
         let app = await WorkspaceCommandRouter.shared.listCommandDescriptors(excluding: Set(daemon.map(\.id)))
-        availableCommands = CommandDiscovery.forHooks(daemon: daemon, app: app).sorted { lhs, rhs in
+        let merged: [AppCommandDescriptor]
+        do {
+            merged = try MacControlHostBridge.mergeCommandCatalogs(daemon + app)
+        } catch {
+            errorMessage = error.localizedDescription
+            availableCommands = []
+            return
+        }
+        availableCommands = merged.sorted { lhs, rhs in
             if lhs.executionMode != rhs.executionMode {
                 return lhs.executionMode == "headless"
             }

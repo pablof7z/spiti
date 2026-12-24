@@ -139,5 +139,11 @@ final class MacControlHostBridge: @unchecked Sendable {
         struct Response: Decodable { let commands: [AppCommandDescriptor] }
         return try JSONDecoder().decode(Response.self, from: Data(json.utf8)).commands
     }
+
+    static func mergeCommandCatalogs(_ commands: [AppCommandDescriptor]) throws -> [AppCommandDescriptor] {
+        let json = String(decoding: try JSONEncoder().encode(commands), as: UTF8.self)
+        let merged = try mergeCommandCatalogsJson(commandsJson: json)
+        return try JSONDecoder().decode([AppCommandDescriptor].self, from: Data(merged.utf8))
+    }
 }
 #endif

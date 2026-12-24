@@ -3309,6 +3309,17 @@ struct WorkspaceRootView: View {
     ) -> CommandDispatchResult {
         switch target {
         case .command(let id):
+            if let capturedContext, let requirement = CommandRegistry.definition(for: target)?.contextRequirement,
+               requirement != .none {
+                guard let originalPath = capturedContext.logicalPath,
+                      currentSelectedLogicalPath().map({ CanonicalLogicalPath($0) }) == CanonicalLogicalPath(originalPath) else {
+                    return .unavailable(reason: "The note active when this command started is no longer selected.")
+                }
+                if requirement == .editorSelection,
+                   capturedContext.selection == nil || store.pluginHost.liveEditorSelection != capturedContext.selection {
+                    return .unavailable(reason: "The command has no matching editor selection.")
+                }
+            }
             if let reason = CommandRegistry.builtInsByID[id]?.availability?.unavailableReason(
                 hasWindow: true, capabilities: commandMenuCapabilities
             ) { return .unavailable(reason: reason) }
@@ -3323,17 +3334,6 @@ struct WorkspaceRootView: View {
             // Dismiss any open Launcher before executing non-launcher commands.
             if isLauncherOpen {
                 launcherSession.dismiss()
-            }
-            if let capturedContext, let requirement = CommandRegistry.definition(for: target)?.contextRequirement,
-               requirement != .none {
-                guard let originalPath = capturedContext.logicalPath,
-                      currentSelectedLogicalPath().map({ CanonicalLogicalPath($0) }) == CanonicalLogicalPath(originalPath) else {
-                    return .unavailable(reason: "The note active when this command started is no longer selected.")
-                }
-                if requirement == .editorSelection,
-                   capturedContext.selection == nil || store.pluginHost.liveEditorSelection != capturedContext.selection {
-                    return .unavailable(reason: "The command has no matching editor selection.")
-                }
             }
             switch id {
             case CommandID.newTemplate:

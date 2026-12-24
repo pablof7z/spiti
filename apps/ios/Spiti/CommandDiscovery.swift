@@ -92,23 +92,4 @@ enum CommandDiscovery {
 
         return byID.values.sorted { $0.id < $1.id }
     }
-
-    static func forHooks(daemon: [AppCommandDescriptor], app: [AppCommandDescriptor]) -> [AppCommandDescriptor] {
-        var commands: [String: AppCommandDescriptor] = [:]
-        for descriptor in daemon { commands[descriptor.id] = descriptor }
-        for descriptor in app {
-            if let existing = commands[descriptor.id] {
-                commands[descriptor.id] = AppCommandDescriptor(
-                    id: existing.id, title: existing.title, description: existing.description, scope: existing.scope,
-                    executionMode: existing.executionMode, inputSchema: existing.inputSchema,
-                    producesOutput: existing.producesOutput, outputFields: existing.outputFields,
-                    available: false, unavailableReason: "This command is registered by both the daemon and the Mac app.",
-                    source: existing.source
-                )
-            } else {
-                commands[descriptor.id] = descriptor
-            }
-        }
-        return Array(commands.values)
-    }
 }

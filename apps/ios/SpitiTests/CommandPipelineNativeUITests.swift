@@ -161,13 +161,21 @@ final class CommandPipelineNativeUITests: XCTestCase {
             let dispositionAction = "Open"
             #endif
             XCTAssertTrue(hasNativeMenuAction(dispositionAction, views: views))
+            let source = views.compactMap { $0 as? UIButton }.first {
+                $0.accessibilityIdentifier == "pipeline-source-uri" && $0.menu != nil
+            }
+            if let source {
+                XCTAssertTrue(hasNativeMenuAction("Fixed value", views: [source]))
+                XCTAssertTrue(hasNativeMenuAction("Ask when run", views: [source]))
+                XCTAssertTrue(hasNativeMenuAction("Unset", views: [source]))
+            }
         }
     }
 
     func testPipelineOmnibarMountsNativePickerListAndScrollableHeader() throws {
         let store = try makeCommandPipelineTestStore()
         let command = BuiltInExecutableCommands.openURI
-        let composition = LauncherPipelineComposition(
+        var composition = LauncherPipelineComposition(
             canonicalCommandID: command.id,
             title: command.title,
             parameterSummary: command.parameterSummary,
@@ -176,6 +184,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
             boundArguments: ["uri": .string("https://example.com")],
             activeParameterIndex: command.parameters.count
         )
+        composition.appendPipedCommand(command)
         withMountedViews(VStack {
             LauncherPipelineHeaderView(
                 composition: composition,
@@ -191,6 +200,13 @@ final class CommandPipelineNativeUITests: XCTestCase {
             XCTAssertFalse(views.compactMap { $0 as? UICollectionViewListCell }.isEmpty)
             XCTAssertTrue(views.contains { $0 is UIScrollView && !($0 is UICollectionView) })
             XCTAssertTrue(hasSingleSelectedNativeListRow(views))
+            let backingButton = views.compactMap { $0 as? UIButton }.first {
+                $0.accessibilityIdentifier == "launcher-composition-options-1" && $0.menu != nil
+            }
+            if let backingButton {
+                XCTAssertTrue(hasNativeMenuAction("Step 1 → URI", views: [backingButton]))
+                XCTAssertTrue(hasNativeMenuAction("Enter Value", views: [backingButton]))
+            }
         }
     }
 

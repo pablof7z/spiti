@@ -307,8 +307,27 @@ final class WorkspaceCommandRouter: ObservableObject {
         appCommands[CommandID.normalize(registration.id)] = registration
     }
 
-    func isAppScopedCommand(_ id: String) -> Bool {
-        appCommands[CommandID.normalize(id)] != nil
+    enum DispatchDestination {
+        case app(AppCommandRegistration)
+        #if targetEnvironment(macCatalyst)
+        case unmanagedWindow(BuiltInCommandDefinition.UnmanagedWindowAction, sceneID: String)
+        #endif
+        case workspace
+    }
+
+    func dispatchDestination(for target: CommandTarget, allowUnmanagedWindow: Bool) -> DispatchDestination {
+        guard case .command(let rawID) = target else { return .workspace }
+        let id = CommandID.normalize(rawID)
+        #if targetEnvironment(macCatalyst)
+        if allowUnmanagedWindow,
+           let action = CommandRegistry.builtInsByID[id]?.unmanagedWindowAction,
+           let keySceneID = ActiveSceneTracker.shared.currentKeySceneID(),
+           sceneRegistry.entry(for: keySceneID) == nil {
+            return .unmanagedWindow(action, sceneID: keySceneID)
+        }
+        #endif
+        if let registration = appCommands[id] { return .app(registration) }
+        return .workspace
     }
 
     @discardableResult
@@ -464,19 +483,15 @@ final class WorkspaceCommandRouter: ObservableObject {
         effectiveInput.disposition = input.disposition ?? overrides[target]?.disposition?.openDisposition
             ?? overrides[baseTarget]?.disposition?.openDisposition
 
+        switch dispatchDestination(
+            for: normalizedTarget, allowUnmanagedWindow: sceneID == nil && effectiveInput.workspaceGroupID == nil
+        ) {
         #if targetEnvironment(macCatalyst)
-        if sceneID == nil, case .command(let id) = normalizedTarget,
-           let action = CommandRegistry.builtInsByID[id]?.unmanagedWindowAction,
-           let keySceneID = ActiveSceneTracker.shared.currentKeySceneID(),
-           sceneRegistry.entry(for: keySceneID) == nil,
-           action.perform(sceneID: keySceneID) {
-            return .executed(nil)
-        }
+        case .unmanagedWindow(let action, let sceneID):
+            return action.perform(sceneID: sceneID)
+                ? .executed(nil) : .unavailable(reason: "The active window changed before dispatch.")
         #endif
-
-        // App-scoped commands registered in `appCommands` run via their single owner even with zero windows open.
-        if case .command(let id) = normalizedTarget,
-           let registration = appCommands[CommandID.normalize(id)] {
+        case .app(let registration):
             if let groupID = effectiveInput.workspaceGroupID, let sceneID,
                sceneRegistry.entry(for: sceneID)?.workspaceGroupID() != groupID {
                 return .unavailable(reason: "The requested workspace changed before dispatch.")
@@ -488,6 +503,8 @@ final class WorkspaceCommandRouter: ObservableObject {
                 return .unavailable(reason: registration.unavailableReason() ?? "Command unavailable")
             }
             return await registration.perform(effectiveInput, sceneID)
+        case .workspace:
+            break
         }
 
         if let groupID = effectiveInput.workspaceGroupID {
@@ -512,7 +529,9 @@ final class WorkspaceCommandRouter: ObservableObject {
         CommandDiscovery.composable(appCommands: appCommands, plugins: pluginHost.pluginExecutableCommandDescriptors())
     }
 
-    func listCommandDescriptors(excluding daemonCommandIDs: Set<String> = []) async -> [AppCommandDescriptor] {
+    func listCommandDescriptors(
+        excluding daemonCommandIDs: Set<String> = [], includeDynamicParameters: Bool = true
+    ) async -> [AppCommandDescriptor] {
         let scene = activeSceneEntry
         let host = scene?.catalog?.commandPluginHost
         let registeredCommands = appCommands
@@ -521,7 +540,7 @@ final class WorkspaceCommandRouter: ObservableObject {
         let plugins = host?.pluginExecutableCommandDescriptors() ?? []
         let pipelines = CompositeCommandRegistry.shared.all
         let schemas: [UUID: [PluginCommandParameter]]
-        if let host, hasWindow {
+        if includeDynamicParameters, let host, hasWindow {
             let commands = CommandDiscovery.composable(appCommands: registeredCommands, plugins: plugins)
             let byID = Dictionary(commands.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let steps = pipelines.filter { !CommandPipeline.askSlots(in: $0.steps).isEmpty }.flatMap(\.steps)

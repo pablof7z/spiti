@@ -1778,6 +1778,20 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let source = app.buttons["pipeline-source-uri"].firstMatch
         XCTAssertTrue(scrollToFind(source, in: app), app.debugDescription)
         source.tap()
+        let fixed = app.buttons["Fixed value"].firstMatch
+        XCTAssertTrue(fixed.waitForExistence(timeout: 5), app.debugDescription)
+        fixed.tap()
+        let literal = app.textFields["pipeline-value-uri"].firstMatch
+        XCTAssertTrue(literal.waitForExistence(timeout: 5), app.debugDescription)
+        literal.tap()
+        literal.typeText("/old")
+        XCTAssertEqual(literal.value as? String, "/old")
+        source.tap()
+        let unset = app.buttons["Unset"].firstMatch
+        XCTAssertTrue(unset.waitForExistence(timeout: 5), app.debugDescription)
+        unset.tap()
+        XCTAssertNotEqual(literal.value as? String, "/old")
+        source.tap()
         let ask = app.buttons["Ask when run"].firstMatch
         XCTAssertTrue(ask.waitForExistence(timeout: 5), app.debugDescription)
         ask.tap()
@@ -1791,6 +1805,18 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let addStep = app.buttons["pipeline-add-step"].firstMatch
         XCTAssertTrue(scrollToFind(addStep, in: app), app.debugDescription)
         addStep.tap()
+        let secondCommand = app.buttons.matching(identifier: "pipeline-command-picker").element(boundBy: 1)
+        XCTAssertTrue(scrollToFind(secondCommand, in: app), app.debugDescription)
+        secondCommand.tap()
+        XCTAssertTrue(openURI.waitForExistence(timeout: 5), app.debugDescription)
+        openURI.tap()
+        let downstreamSource = app.buttons.matching(identifier: "pipeline-source-uri").element(boundBy: 1)
+        XCTAssertTrue(scrollToFind(downstreamSource, in: app), app.debugDescription)
+        downstreamSource.tap()
+        let upstreamURI = app.buttons["Step 1 → URI"].firstMatch
+        XCTAssertTrue(upstreamURI.waitForExistence(timeout: 5), app.debugDescription)
+        upstreamURI.tap()
+        XCTAssertEqual(downstreamSource.label, "Step 1 → URI")
         let removeAddedStep = app.buttons["pipeline-remove-step-1"].firstMatch
         XCTAssertTrue(scrollToFind(removeAddedStep, in: app), app.debugDescription)
         removeAddedStep.tap()
@@ -1806,7 +1832,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(cancel.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(app.textFields["pipeline-name-field"].firstMatch.value as? String, "Open reference")
         capture("Saved composite command", in: app)
+        name.tap()
+        name.typeText(" draft")
         cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Open reference"].firstMatch.exists)
 
         // Launch a new scene so this runs through normal discovery of the saved command.
         app.terminate()
@@ -1862,6 +1892,13 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let uriBinding = app.buttons["uri"].firstMatch
         XCTAssertTrue(uriBinding.waitForExistence(timeout: 5), app.debugDescription)
         uriBinding.tap()
+        let enter = app.buttons["Enter Value"].firstMatch
+        XCTAssertTrue(enter.waitForExistence(timeout: 5), app.debugDescription)
+        enter.tap()
+        XCTAssertTrue(app.textViews["launcher-composition-text-input"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        options.tap()
+        XCTAssertTrue(uriBinding.waitForExistence(timeout: 5), app.debugDescription)
+        uriBinding.tap()
         let priorURI = app.buttons["Step 1 → URI"].firstMatch
         XCTAssertTrue(priorURI.waitForExistence(timeout: 5), app.debugDescription)
         priorURI.tap()
@@ -1880,6 +1917,17 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(app.buttons["launcher-composition-pill-disposition"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
         let save = app.buttons["launcher-composition-save-pipeline-row"].firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
+        input.tap()
+        input.typeText("|")
+        XCTAssertTrue(picker.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertNotEqual(input.value as? String, "|")
+        let boundDisposition = app.buttons["launcher-composition-pill-disposition"].firstMatch
+        XCTAssertTrue(boundDisposition.waitForExistence(timeout: 5), app.debugDescription)
+        boundDisposition.tap()
+        XCTAssertTrue(openInCurrentPane.waitForExistence(timeout: 5), app.debugDescription)
+        openInCurrentPane.tap()
+        XCTAssertTrue(save.waitForExistence(timeout: 5), app.debugDescription)
         capture("Composite command in Omnibar", in: app)
         save.tap()
 
@@ -1893,6 +1941,13 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launch()
         runPaletteCommand("Open URI", in: app)
         let ready = app.buttons["launcher-composition-ready-row"].firstMatch
+        let initialOptions = app.buttons["launcher-composition-options-0"].firstMatch
+        XCTAssertTrue(initialOptions.waitForExistence(timeout: 5), app.debugDescription)
+        initialOptions.tap()
+        XCTAssertTrue(disposition.waitForExistence(timeout: 5), app.debugDescription)
+        disposition.tap()
+        XCTAssertTrue(openInCurrentPane.waitForExistence(timeout: 5), app.debugDescription)
+        openInCurrentPane.tap()
         XCTAssertTrue(ready.waitForExistence(timeout: 5), app.debugDescription)
         ready.tap()
         #if targetEnvironment(macCatalyst)

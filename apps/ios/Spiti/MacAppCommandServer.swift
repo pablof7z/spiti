@@ -102,7 +102,7 @@ enum MacAppCommandError: LocalizedError, Equatable, Sendable {
 
 enum MacAppCommand: Decodable, Equatable, Sendable {
     case ping
-    case listCommands
+    case listCommands(includeDynamicParameters: Bool)
     case navigate(MacAppNavigateCommand)
     case openFolder(MacAppOpenFolderCommand)
     case openURI(MacAppOpenURICommand)
@@ -111,6 +111,14 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case command
         case params
+    }
+
+    private struct RawListCommandsParams: Decodable {
+        let includeDynamicParameters: Bool?
+
+        private enum CodingKeys: String, CodingKey {
+            case includeDynamicParameters = "include_dynamic_parameters"
+        }
     }
 
     private struct RawNavigateParams: Decodable {
@@ -173,7 +181,8 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
         case "ping":
             self = .ping
         case "list-commands":
-            self = .listCommands
+            let params = try container.decodeIfPresent(RawListCommandsParams.self, forKey: .params)
+            self = .listCommands(includeDynamicParameters: params?.includeDynamicParameters ?? true)
         case "navigate":
             let rawParams = try container.decodeIfPresent(RawNavigateParams.self, forKey: .params)
             guard let rawPath = rawParams?.path,

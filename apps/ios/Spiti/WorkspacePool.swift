@@ -555,11 +555,12 @@ final class WorkspacePool: ObservableObject {
         switch command {
         case .ping:
             return .success
-        case .listCommands:
+        case .listCommands(let includeDynamicParameters):
             do {
                 let daemonCommands = try MacControlHostBridge.decodeCommandList(MacControlHostBridge.shared.listCommandsJSON())
                 let commands = await commandRouter.listCommandDescriptors(
-                    excluding: Set(daemonCommands.map(\.id))
+                    excluding: Set(daemonCommands.map(\.id)),
+                    includeDynamicParameters: includeDynamicParameters
                 )
                 return .success(commands: commands)
             } catch {
