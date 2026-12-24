@@ -1,23 +1,13 @@
+import Combine
 import SwiftUI
 import UIKit
-
-enum WorkspaceSidebarMode: Equatable {
-    case fullSidebar
-    case compactDrawer
-    case pathMultiPicker
-}
-
-struct SidebarPinnedCommandItem: Equatable, Hashable, Sendable {
-    let resolved: ResolvedPinnedCommand
-    let title: String
-    let systemImage: String
-}
 
 struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var mode: WorkspaceSidebarMode = .fullSidebar
     var groupTitle: String = "Notes"
     let tree: [WorkspaceSidebarNode]
     var pinnedViewSummariesByPath: [String: ViewSidebarSummary] = [:]
+    var pinnedViewSummariesPublisher: AnyPublisher<[String: ViewSidebarSummary], Never>? = nil
     let pinnedItems: [WorkspaceEntrySummary]
     var assetRevisionTick: Int = 0
     var pinnedCommandsRevisionTick: Int = 0
@@ -60,6 +50,14 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     #if targetEnvironment(macCatalyst)
     @Environment(\.navigationHoverPreview) private var hoverPreview
     #endif
+
+    final class Coordinator {
+        var pinnedViewSummariesCancellable: AnyCancellable?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeUIViewController(context: Context) -> WorkspaceSidebarOutlineController {
         let controller = WorkspaceSidebarOutlineController()
@@ -115,6 +113,9 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             hoistRootPath: hoistRootPath,
             extraContentInsets: extraContentInsets
         )
+        context.coordinator.pinnedViewSummariesCancellable = pinnedViewSummariesPublisher?.sink { [weak controller] updated in
+            controller?.updatePinnedViewSummaries(updated)
+        }
         return controller
     }
 
@@ -171,42 +172,13 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             hoistRootPath: hoistRootPath,
             extraContentInsets: extraContentInsets
         )
+        if context.coordinator.pinnedViewSummariesCancellable == nil,
+           let pinnedViewSummariesPublisher {
+            context.coordinator.pinnedViewSummariesCancellable = pinnedViewSummariesPublisher.sink { [weak controller] updated in
+                controller?.updatePinnedViewSummaries(updated)
+            }
+        }
     }
-}
-
-private final class ModifierFlagsTrackingGestureRecognizer: UIGestureRecognizer {
-    var latestModifierFlags: UIKeyModifierFlags = []
-
-    override init(target: Any?, action: Selector?) {
-        super.init(target: target, action: action)
-        cancelsTouchesInView = false
-        delaysTouchesBegan = false
-        delaysTouchesEnded = false
-    }
-
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        latestModifierFlags = event.modifierFlags
-        state = .failed
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        latestModifierFlags = event.modifierFlags
-        state = .failed
-    }
-}
-
-enum WorkspaceSidebarDropTargetKind: Equatable {
-    case topNonHome
-    case home
-    case pinnedSection
-    case note(WorkspaceSidebarNode)
-    case notesEmptyArea
-    case outsideDropArea
-}
-
-enum WorkspaceSidebarDropPayload: Equatable {
-    case notes([WorkspaceSidebarNode])
-    case pinned([String])
 }
 
 enum WorkspaceSidebarDropDecision: Equatable {
@@ -1584,6 +1556,27 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 hasSyncedInitialScrollOffset = true
             }
         }
+    }
+
+    func updatePinnedViewSummaries(_ summaries: [String: ViewSidebarSummary]) {
+        guard summaries != self.pinnedViewSummariesByPath else { return }
+        let previousPinnedSummaries = self.pinnedViewSummariesByPath
+        self.pinnedViewSummariesByPath = summaries
+        var changedPinnedPaths: [String] = []
+        for item in currentPinnedItems {
+            let lower = item.path.lowercased()
+            if previousPinnedSummaries[lower] != summaries[lower] {
+                changedPinnedPaths.append(item.path)
+            }
+        }
+        guard !changedPinnedPaths.isEmpty else { return }
+        applySnapshots(
+            treeChanged: false,
+            pinnedChanged: true,
+            expandedChanged: false,
+            changedNodeIDs: [],
+            changedPinnedPaths: changedPinnedPaths
+        )
     }
 
     func update(

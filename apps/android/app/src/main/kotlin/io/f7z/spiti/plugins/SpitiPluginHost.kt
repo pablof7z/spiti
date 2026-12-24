@@ -616,6 +616,11 @@ class SpitiPluginHost(
         }
     }
 
+    override suspend fun waitPluginStreamChange(pluginId: String, streamId: String, afterRev: ULong): ULong {
+        val peer = adapter?.activePeer ?: throw IllegalStateException("No active peer")
+        return peer.waitPluginStreamChange(pluginId, streamId, afterRev)
+    }
+
     override fun pathExists(logicalPath: String): Boolean {
         val trimmed = logicalPath.trim()
         if (trimmed.isEmpty()) return false

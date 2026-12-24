@@ -54,6 +54,35 @@ final class MosaicoSessionPropertiesQuerySource {
         throw lastError ?? MosaicoSessionPropertiesFeedError.noQueryContext
     }
 
+    func waitStreamChange(streamID: String, afterRev: UInt64) async throws -> UInt64 {
+        let candidates = liveContexts()
+        guard !candidates.isEmpty else {
+            throw MosaicoSessionPropertiesFeedError.noQueryContext
+        }
+
+        var lastError: Error?
+        for candidate in candidates {
+            do {
+                let rev = try await candidate.context.waitPluginStreamChange(
+                    pluginID: "mosaico",
+                    streamID: streamID,
+                    afterRev: afterRev
+                )
+                selectedID = candidate.id
+                return rev
+            } catch {
+                if Task.isCancelled || error is CancellationError {
+                    throw error
+                }
+                lastError = error
+                if selectedID == candidate.id {
+                    selectedID = nil
+                }
+            }
+        }
+        throw lastError ?? MosaicoSessionPropertiesFeedError.noQueryContext
+    }
+
     private func liveContexts() -> [(id: UUID, context: any PluginHostContext)] {
         contexts = contexts.filter { $0.value.value != nil }
         var result: [(id: UUID, context: any PluginHostContext)] = []
@@ -84,6 +113,8 @@ struct MosaicoSessionNoteBinding: Equatable {
 
 @MainActor
 final class MosaicoSessionPropertiesFeed {
+    private static let streamID = "session_roster"
+
     private struct Registration {
         let bindings: [MosaicoSessionNoteBinding]
         let settingsRevision: Int
@@ -91,18 +122,21 @@ final class MosaicoSessionPropertiesFeed {
         var publishedFieldsByLogicalPath: [String: [PluginNoteMetadataField]]
     }
 
-    private struct SnapshotState {
+    private struct StreamState {
         let generation: UInt64
         let handles: [String]
-        var revision: String
+        var revision: UInt64
+        var sessions: [String: MosaicoSessionPropertyState]
     }
 
     private let querySource: MosaicoSessionPropertiesQuerySource
     private var registrations: [UUID: Registration] = [:]
     private var generation: UInt64 = 0
-    private var snapshotState: SnapshotState?
+    private var streamState: StreamState?
     private var snapshotTask: Task<Void, Never>?
-    private var pollTask: Task<Void, Never>?
+    private var pushTask: Task<Void, Never>?
+    private var pushTaskToken: UUID?
+    private var cancellingPushTask: Task<Void, Never>?
 
     init(querySource: MosaicoSessionPropertiesQuerySource) {
         self.querySource = querySource
@@ -139,7 +173,10 @@ final class MosaicoSessionPropertiesFeed {
                 }
             }
         }
-        sink.replaceMetadata(byLogicalPath: retained)
+        let previousPublished = previous?.publishedFieldsByLogicalPath ?? [:]
+        if retained != previousPublished {
+            sink.replaceMetadata(byLogicalPath: retained)
+        }
 
         registrations[id] = Registration(
             bindings: bindings,
@@ -148,6 +185,12 @@ final class MosaicoSessionPropertiesFeed {
             publishedFieldsByLogicalPath: retained
         )
         generation &+= 1
+        if let activePush = pushTask {
+            activePush.cancel()
+            cancellingPushTask = activePush
+            pushTask = nil
+            pushTaskToken = nil
+        }
         startSnapshotIfNeeded()
     }
 
@@ -155,8 +198,16 @@ final class MosaicoSessionPropertiesFeed {
         guard registrations.removeValue(forKey: id) != nil else { return }
         querySource.remove(id: id)
         generation &+= 1
+        if let activePush = pushTask {
+            activePush.cancel()
+            cancellingPushTask = activePush
+            pushTask = nil
+            pushTaskToken = nil
+        }
         if unionHandles().isEmpty {
-            snapshotState = nil
+            streamState = nil
+            snapshotTask?.cancel()
+            snapshotTask = nil
         } else {
             startSnapshotIfNeeded()
         }
@@ -171,22 +222,27 @@ final class MosaicoSessionPropertiesFeed {
         snapshotTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                guard let params = Self.encodeJSON(["handles": handles]) else { return }
+                guard let params = Self.encodeJSON([
+                    "handles": handles,
+                    "since_revision": 0,
+                ]) else { return }
                 let data = try await self.querySource.query(
-                    queryID: "session_properties",
+                    queryID: "session_properties_delta",
                     paramsJSON: params
                 )
-                let snapshot = try JSONDecoder().decode(
-                    MosaicoSessionPropertiesSnapshot.self,
+                let delta = try JSONDecoder().decode(
+                    MosaicoSessionPropertiesDelta.self,
                     from: data
                 )
                 if activeGeneration == self.generation {
-                    self.snapshotState = SnapshotState(
+                    let state = StreamState(
                         generation: activeGeneration,
                         handles: handles,
-                        revision: snapshot.revision
+                        revision: delta.revision,
+                        sessions: delta.changed
                     )
-                    self.publish(snapshot: snapshot)
+                    self.streamState = state
+                    self.publish(sessions: state.sessions)
                 }
             } catch {
                 if Task.isCancelled { return }
@@ -198,49 +254,70 @@ final class MosaicoSessionPropertiesFeed {
             if activeGeneration != self.generation {
                 self.startSnapshotIfNeeded()
             }
-            self.startPollIfReady()
+            self.startPushIfReady()
         }
     }
 
-    private func startPollIfReady() {
-        guard pollTask == nil,
-              let snapshotState,
-              snapshotState.generation == generation,
-              snapshotState.handles == unionHandles() else {
+    private func startPushIfReady() {
+        guard pushTask == nil,
+              let streamState,
+              streamState.generation == generation,
+              streamState.handles == unionHandles() else {
             return
         }
 
-        pollTask = Task { @MainActor [weak self] in
+        let token = UUID()
+        pushTaskToken = token
+        pushTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.runPollLoop(from: snapshotState)
-            self.pollTask = nil
-            self.startPollIfReady()
+            await self.runPushLoop(from: streamState)
+            guard self.pushTaskToken == token else { return }
+            self.pushTask = nil
+            self.pushTaskToken = nil
+            self.startPushIfReady()
         }
     }
 
-    private func runPollLoop(from initialState: SnapshotState) async {
+    private func runPushLoop(from initialState: StreamState) async {
+        if let previousPush = cancellingPushTask {
+            cancellingPushTask = nil
+            await previousPush.value
+        }
         var state = initialState
         while !Task.isCancelled, state.generation == generation {
-            let waitPayload: [String: Any] = [
-                "handles": state.handles,
-                "since_revision": state.revision,
-                "timeout_ms": 20_000,
-            ]
-            guard let waitParams = Self.encodeJSON(waitPayload) else { return }
             do {
-                let waitData = try await querySource.query(
-                    queryID: "wait_session_properties",
-                    paramsJSON: waitParams
+                let nextRev = try await querySource.waitStreamChange(
+                    streamID: Self.streamID,
+                    afterRev: state.revision
                 )
-                guard state.generation == generation else { return }
-                let response = try JSONDecoder().decode(
-                    MosaicoWaitSessionPropertiesResponse.self,
-                    from: waitData
+                guard !Task.isCancelled, state.generation == generation else { return }
+
+                let deltaPayload: [String: Any] = [
+                    "handles": state.handles,
+                    "since_revision": state.revision,
+                ]
+                guard let deltaParams = Self.encodeJSON(deltaPayload) else { return }
+                let deltaData = try await querySource.query(
+                    queryID: "session_properties_delta",
+                    paramsJSON: deltaParams
                 )
-                state.revision = response.snapshot.revision
-                snapshotState = state
-                if response.changed {
-                    publish(snapshot: response.snapshot)
+                guard !Task.isCancelled, state.generation == generation else { return }
+
+                let delta = try JSONDecoder().decode(
+                    MosaicoSessionPropertiesDelta.self,
+                    from: deltaData
+                )
+                if delta.fullSnapshot {
+                    state.sessions = delta.changed
+                } else {
+                    for (handle, propState) in delta.changed {
+                        state.sessions[handle] = propState
+                    }
+                }
+                state.revision = max(delta.revision, nextRev)
+                streamState = state
+                if delta.fullSnapshot || !delta.changed.isEmpty {
+                    publish(sessions: state.sessions)
                 }
             } catch {
                 if Task.isCancelled || state.generation != generation { return }
@@ -254,12 +331,12 @@ final class MosaicoSessionPropertiesFeed {
         Array(Set(registrations.values.flatMap { $0.bindings.map(\.handle) })).sorted()
     }
 
-    private func publish(snapshot: MosaicoSessionPropertiesSnapshot) {
+    private func publish(sessions: [String: MosaicoSessionPropertyState]) {
         for id in Array(registrations.keys) {
             guard var registration = registrations[id] else { continue }
             let fields = MosaicoUIPlugin.metadataFieldsByLogicalPath(
                 bindings: registration.bindings.map { ($0.logicalPath, $0.handle) },
-                snapshot: snapshot
+                sessions: sessions
             )
             registration.publishedFieldsByLogicalPath = fields
             registrations[id] = registration

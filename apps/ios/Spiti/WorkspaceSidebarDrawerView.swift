@@ -133,6 +133,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     groupTitle: groupTitle,
                     tree: projection.nodes,
                     pinnedViewSummariesByPath: store.sidebarPinnedViewSummariesByPath,
+                    pinnedViewSummariesPublisher: store.pinnedViewSummariesSubject.eraseToAnyPublisher(),
                     pinnedItems: store.pinnedEntries(for: activeLayoutID),
                     assetRevisionTick: store.assetRevisionTick,
                     pinnedCommandsRevisionTick: store.pinnedCommandsRevisionTick,

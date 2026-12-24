@@ -112,12 +112,12 @@ public final class MosaicoUIPlugin:
 
     public static func metadataFieldsByLogicalPath(
         bindings: [(logicalPath: String, handle: String)],
-        snapshot: MosaicoSessionPropertiesSnapshot
+        sessions: [String: MosaicoSessionPropertyState]
     ) -> [String: [PluginNoteMetadataField]] {
         var result: [String: [PluginNoteMetadataField]] = [:]
         for binding in bindings {
             let handle = normalizeAgentHandle(binding.handle)
-            guard let state = snapshot.sessions[handle],
+            guard let state = sessions[handle],
                   state.complete,
                   let hasUnanswered = state.unansweredQuestions else {
                 continue

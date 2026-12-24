@@ -8,10 +8,12 @@ pub mod actions;
 pub mod client;
 mod mount_filters;
 pub mod provider;
+pub mod roster;
 pub mod signer;
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 
 use spiti_plugin_api::{
     CommandExecutionMode, CommandOutputField, CommandScope, PATCH_MOUNT_OPTIONS_QUERY,
@@ -180,20 +182,22 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 serde_json::to_vec(&catalog)
                     .map_err(|e| PluginError::ProviderFailure(e.to_string()))
             }
-            "session_properties" => {
+            "session_properties_delta" => {
                 #[derive(serde::Deserialize, Default)]
-                struct SessionPropertiesParams {
+                struct SessionPropertiesDeltaParams {
                     #[serde(default)]
                     handles: Vec<String>,
                     #[serde(default)]
+                    since_revision: u64,
+                    #[serde(default)]
                     relay: Option<String>,
                 }
-                let params: SessionPropertiesParams = if params_json.trim().is_empty() {
-                    SessionPropertiesParams::default()
+                let params: SessionPropertiesDeltaParams = if params_json.trim().is_empty() {
+                    SessionPropertiesDeltaParams::default()
                 } else {
                     serde_json::from_str(params_json).map_err(|e| {
                         PluginError::InvalidAction(format!(
-                            "invalid session_properties params JSON: {e}"
+                            "invalid session_properties_delta params JSON: {e}"
                         ))
                     })?
                 };
@@ -202,47 +206,12 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
-                let snapshot = self
-                    .provider
-                    .load_session_properties(&params.handles, relay);
-                serde_json::to_vec(&snapshot)
-                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))
-            }
-            "wait_session_properties" => {
-                #[derive(serde::Deserialize, Default)]
-                struct WaitSessionPropertiesParams {
-                    #[serde(default)]
-                    handles: Vec<String>,
-                    #[serde(default)]
-                    since_revision: String,
-                    #[serde(default)]
-                    timeout_ms: Option<u64>,
-                    #[serde(default)]
-                    relay: Option<String>,
-                }
-                let params: WaitSessionPropertiesParams = if params_json.trim().is_empty() {
-                    WaitSessionPropertiesParams::default()
-                } else {
-                    serde_json::from_str(params_json).map_err(|e| {
-                        PluginError::InvalidAction(format!(
-                            "invalid wait_session_properties params JSON: {e}"
-                        ))
-                    })?
-                };
-                let relay = params
-                    .relay
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let timeout =
-                    Duration::from_millis(params.timeout_ms.unwrap_or(20_000).clamp(50, 60_000));
-                let result = self.provider.wait_session_properties(
+                let delta = self.provider.session_properties_delta(
                     &params.handles,
-                    &params.since_revision,
-                    timeout,
+                    params.since_revision,
                     relay,
-                )?;
-                serde_json::to_vec(&result).map_err(|e| PluginError::ProviderFailure(e.to_string()))
+                );
+                serde_json::to_vec(&delta).map_err(|e| PluginError::ProviderFailure(e.to_string()))
             }
             "inspect_action" => {
                 let action: crate::actions::MosaicoAction = serde_json::from_str(params_json)
@@ -333,6 +302,23 @@ impl SpitiRustPlugin for MosaicoPlugin {
             other => Err(PluginError::NotFound(format!(
                 "unsupported Mosaico query: {other}"
             ))),
+        }
+    }
+
+    fn wait_stream_change<'a>(
+        &'a self,
+        stream_id: &'a str,
+        after_rev: u64,
+    ) -> Pin<Box<dyn Future<Output = Result<u64, PluginError>> + Send + 'a>> {
+        match stream_id {
+            "session_roster" => {
+                let provider = Arc::clone(&self.provider);
+                Box::pin(async move { Ok(provider.wait_roster_change(after_rev).await) })
+            }
+            other => {
+                let msg = format!("unsupported Mosaico stream: {other}");
+                Box::pin(async move { Err(PluginError::NotFound(msg)) })
+            }
         }
     }
 

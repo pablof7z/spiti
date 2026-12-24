@@ -5,6 +5,8 @@
 //! strictly in mount-relative `rel_path` strings on both inputs and outputs.
 
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -471,6 +473,18 @@ pub trait SpitiRustPlugin: Send + Sync {
         Err(PluginError::NotFound(format!(
             "unsupported plugin query: {query_id}"
         )))
+    }
+
+    /// Asynchronously waits for a plugin-defined live stream (for example
+    /// `"session_roster"`) to advance past `after_rev`, returning the new
+    /// monotonic revision.
+    fn wait_stream_change<'a>(
+        &'a self,
+        stream_id: &'a str,
+        _after_rev: u64,
+    ) -> Pin<Box<dyn Future<Output = Result<u64, PluginError>> + Send + 'a>> {
+        let msg = format!("unsupported plugin stream: {stream_id}");
+        Box::pin(async move { Err(PluginError::NotFound(msg)) })
     }
 
     /// Executes a mount-independent write/mutation action against a compiled plugin

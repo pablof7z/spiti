@@ -138,6 +138,17 @@ enum HistoryMetadataField: String, CaseIterable {
     }
 }
 
+/// Exact per-path changed-key diff returned by `PathMetadataStore` mutations.
+struct PathMetadataDiff: Equatable, Sendable {
+    /// Map of lowercased storage path -> set of normalized property keys whose value changed
+    /// (added, modified, or removed).
+    var changedKeysByPath: [String: Set<String>]
+
+    static let empty = PathMetadataDiff(changedKeysByPath: [:])
+
+    var isEmpty: Bool { changedKeysByPath.isEmpty }
+}
+
 /// Push-based per-path metadata store. Each subsystem (Loro, Presence, Plugins, Frontmatter)
 /// pushes only its own slice for changed paths without triggering re-reads of other sources.
 struct PathMetadataStore: Equatable {
@@ -147,8 +158,29 @@ struct PathMetadataStore: Equatable {
         path.lowercased()
     }
 
-    mutating func update(path: String, source: PathMetadataSource, fields: [PathMetadataField]) {
+    private static func normalizedFieldMap(_ fields: [PathMetadataField]?) -> [String: PathMetadataValue] {
+        guard let fields, !fields.isEmpty else { return [:] }
+        var map: [String: PathMetadataValue] = [:]
+        map.reserveCapacity(fields.count)
+        for field in fields {
+            let key = PropertySchema.normalizeKey(field.key)
+            if !key.isEmpty, map[key] == nil {
+                map[key] = field.value
+            }
+        }
+        return map
+    }
+
+    @discardableResult
+    mutating func update(
+        path: String,
+        source: PathMetadataSource,
+        fields: [PathMetadataField]
+    ) -> Set<String> {
         let key = Self.storageKey(path)
+        let previousMap = Self.normalizedFieldMap(slicesByPath[key]?[source])
+        let nextMap = Self.normalizedFieldMap(fields)
+
         if fields.isEmpty {
             slicesByPath[key]?.removeValue(forKey: source)
             if slicesByPath[key]?.isEmpty == true {
@@ -157,36 +189,44 @@ struct PathMetadataStore: Equatable {
         } else {
             slicesByPath[key, default: [:]][source] = fields
         }
+
+        if previousMap == nextMap {
+            return []
+        }
+        var changedKeys = Set<String>()
+        for (propKey, oldValue) in previousMap where nextMap[propKey] != oldValue {
+            changedKeys.insert(propKey)
+        }
+        for (propKey, newValue) in nextMap where previousMap[propKey] != newValue {
+            changedKeys.insert(propKey)
+        }
+        return changedKeys
     }
 
     @discardableResult
-    mutating func replaceSource(_ source: PathMetadataSource, byPath: [String: [PathMetadataField]]) -> Bool {
+    mutating func replaceSource(
+        _ source: PathMetadataSource,
+        byPath: [String: [PathMetadataField]]
+    ) -> PathMetadataDiff {
         var normalizedByPath: [String: [PathMetadataField]] = [:]
         normalizedByPath.reserveCapacity(byPath.count)
         for (path, fields) in byPath {
             normalizedByPath[Self.storageKey(path)] = fields
         }
-        var changed = false
+        var changedKeysByPath: [String: Set<String>] = [:]
         for pathKey in Array(slicesByPath.keys) where normalizedByPath[pathKey] == nil {
-            if slicesByPath[pathKey]?.removeValue(forKey: source) != nil {
-                changed = true
-            }
-            if slicesByPath[pathKey]?.isEmpty == true {
-                slicesByPath.removeValue(forKey: pathKey)
+            let changed = update(path: pathKey, source: source, fields: [])
+            if !changed.isEmpty {
+                changedKeysByPath[pathKey, default: []].formUnion(changed)
             }
         }
         for (pathKey, fields) in normalizedByPath {
-            let existing = slicesByPath[pathKey]?[source]
-            if fields.isEmpty {
-                if existing != nil {
-                    changed = true
-                }
-            } else if existing != fields {
-                changed = true
+            let changed = update(path: pathKey, source: source, fields: fields)
+            if !changed.isEmpty {
+                changedKeysByPath[pathKey, default: []].formUnion(changed)
             }
-            update(path: pathKey, source: source, fields: fields)
         }
-        return changed
+        return PathMetadataDiff(changedKeysByPath: changedKeysByPath)
     }
 
     func pluginProperties(forStoragePath storagePath: String) -> [String: String] {
@@ -229,8 +269,22 @@ struct PathMetadataStore: Equatable {
         return fields
     }
 
-    mutating func removePath(_ path: String) {
-        slicesByPath.removeValue(forKey: Self.storageKey(path))
+    @discardableResult
+    mutating func removePath(_ path: String) -> Set<String> {
+        let key = Self.storageKey(path)
+        guard let removed = slicesByPath.removeValue(forKey: key) else {
+            return []
+        }
+        var removedKeys = Set<String>()
+        for fields in removed.values {
+            for field in fields {
+                let propKey = PropertySchema.normalizeKey(field.key)
+                if !propKey.isEmpty {
+                    removedKeys.insert(propKey)
+                }
+            }
+        }
+        return removedKeys
     }
 
     mutating func removeAll() {

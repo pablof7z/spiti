@@ -260,6 +260,22 @@ impl PluginRegistry {
         })
     }
 
+    /// Asynchronously waits for a compiled plugin's live stream to advance past `after_rev`.
+    pub async fn wait_stream_change(
+        &self,
+        plugin_id: &str,
+        stream_id: &str,
+        after_rev: u64,
+    ) -> Result<u64, PluginError> {
+        let plugin = self
+            .get(plugin_id)
+            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+        let fut = call_plugin_infallible(plugin_id, "wait_stream_change", || {
+            plugin.wait_stream_change(stream_id, after_rev)
+        })?;
+        fut.await
+    }
+
     /// Executes a mount-independent write action against a compiled plugin with panic containment.
     pub fn invoke_plugin_action(
         &self,

@@ -1268,6 +1268,25 @@ impl LocalNotes {
     }
 }
 
+#[uniffi::export(async_runtime = "tokio")]
+impl LocalNotes {
+    /// Asynchronously waits for a compiled plugin's live stream (such as
+    /// `"session_roster"`) to advance past `after_rev`, returning the new
+    /// monotonic revision.
+    pub async fn wait_plugin_stream_change(
+        &self,
+        plugin_id: String,
+        stream_id: String,
+        after_rev: u64,
+    ) -> Result<u64, FfiPluginError> {
+        let rev = self
+            .plugin_registry()
+            .wait_stream_change(&plugin_id, &stream_id, after_rev)
+            .await?;
+        Ok(rev)
+    }
+}
+
 impl LocalNotes {
     /// Rust-internal variant of `invoke_plugin_note_action` that forwards a typed
     /// `CommandInvocationContext` (for example `HookEvent` from `spiti-host` hooks).

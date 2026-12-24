@@ -37,23 +37,25 @@ public struct MosaicoSessionPropertyState: Hashable, Codable, Sendable {
     }
 }
 
-public struct MosaicoSessionPropertiesSnapshot: Hashable, Codable, Sendable {
-    public let revision: String
-    public let sessions: [String: MosaicoSessionPropertyState]
+public struct MosaicoSessionPropertiesDelta: Hashable, Codable, Sendable {
+    public let revision: UInt64
+    public let fullSnapshot: Bool
+    public let changed: [String: MosaicoSessionPropertyState]
 
-    public init(revision: String, sessions: [String: MosaicoSessionPropertyState]) {
-        self.revision = revision
-        self.sessions = sessions
+    enum CodingKeys: String, CodingKey {
+        case revision
+        case fullSnapshot = "full_snapshot"
+        case changed
     }
-}
 
-public struct MosaicoWaitSessionPropertiesResponse: Hashable, Codable, Sendable {
-    public let changed: Bool
-    public let snapshot: MosaicoSessionPropertiesSnapshot
-
-    public init(changed: Bool, snapshot: MosaicoSessionPropertiesSnapshot) {
+    public init(
+        revision: UInt64,
+        fullSnapshot: Bool,
+        changed: [String: MosaicoSessionPropertyState]
+    ) {
+        self.revision = revision
+        self.fullSnapshot = fullSnapshot
         self.changed = changed
-        self.snapshot = snapshot
     }
 }
 

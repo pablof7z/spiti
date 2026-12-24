@@ -84,6 +84,9 @@ final class WorkspaceStore: ObservableObject {
     let noteIndexDidChange = PassthroughSubject<Void, Never>()
     private(set) var workspaceMetadataRevision = 0
     let workspaceMetadataRevisionSubject = PassthroughSubject<Int, Never>()
+    let livePropertySignalBus = LivePropertySignalBus()
+    let pinnedViewSummariesSubject = PassthroughSubject<[String: ViewSidebarSummary], Never>()
+    private var liveSignalCancellable: AnyCancellable?
     private(set) var sidebarRevisionTick = 0
     private(set) var todosRevisionTick = 0
     private(set) var viewsDefinitionRevisionTick = 0
@@ -109,7 +112,7 @@ final class WorkspaceStore: ObservableObject {
         emitWorkspaceMetadataRevision()
     }
 
-    @Published private(set) var pathMetadataTick: UInt64 = 0 {
+    private(set) var pathMetadataTick: UInt64 = 0 {
         didSet {
             guard oldValue != pathMetadataTick else { return }
             emitWorkspaceMetadataRevision()
@@ -227,7 +230,7 @@ final class WorkspaceStore: ObservableObject {
     private var activePresencePropertiesByPath: [String: [String: PropertyObservation]] = [:]
     private var livePluginPropertiesByProvider: [String: [String: [String: PropertyObservation]]] = [:]
 
-    private var liveQueryPropertiesByPath: [String: [String: PropertyObservation]] {
+    var liveQueryPropertiesByPath: [String: [String: PropertyObservation]] {
         var rows: [String: [String: PropertyObservation]] = [:]
         for provider in livePluginPropertiesByProvider.keys.sorted() {
             for (path, values) in livePluginPropertiesByProvider[provider, default: [:]] {
@@ -245,7 +248,8 @@ final class WorkspaceStore: ObservableObject {
         activeByPath: [String: [PeerPresence]],
         propertiesByPath: [String: [String: PropertyObservation]] = [:]
     ) {
-        let infoChanged = presenceByPath != infoByPath
+        let previousInfoByPath = presenceByPath
+        let infoChanged = previousInfoByPath != infoByPath
         let activeChanged = activePresenceByPath != activeByPath
         let normalizedProperties = Dictionary(
             propertiesByPath.compactMap { path, observation in notePath(path).map { ($0, observation) } },
@@ -253,9 +257,18 @@ final class WorkspaceStore: ObservableObject {
         )
         let propertiesChanged = activePresencePropertiesByPath != normalizedProperties
         guard infoChanged || activeChanged || propertiesChanged else { return }
+
+        var presenceInfoChangedPaths = Set<String>()
         if infoChanged {
-            pinnedViewSummariesTick += 1
+            for (path, info) in infoByPath where previousInfoByPath[path] != info {
+                presenceInfoChangedPaths.insert(path.lowercased())
+            }
+            for path in previousInfoByPath.keys where infoByPath[path] == nil {
+                presenceInfoChangedPaths.insert(path.lowercased())
+            }
         }
+
+        var metadataDiff = PathMetadataDiff.empty
         if propertiesChanged {
             activePresencePropertiesByPath = normalizedProperties
             let fieldsByPath = normalizedProperties.mapValues { properties in
@@ -269,8 +282,7 @@ final class WorkspaceStore: ObservableObject {
                     )
                 }
             }
-            pathMetadata.replaceSource(.presence, byPath: fieldsByPath)
-            pinnedViewSummariesTick += 1
+            metadataDiff = pathMetadata.replaceSource(.presence, byPath: fieldsByPath)
         }
         groupPresence = GroupPresenceSnapshot(
             infoByPath: infoByPath,
@@ -280,8 +292,13 @@ final class WorkspaceStore: ObservableObject {
         if propertiesChanged {
             pathMetadataTick &+= 1
         }
-        if infoChanged || propertiesChanged {
-            scheduleDebouncedPinnedViewSummariesRefresh()
+        if !metadataDiff.isEmpty || !presenceInfoChangedPaths.isEmpty {
+            let delta = LivePropertyDelta(
+                changedKeysByPath: metadataDiff.changedKeysByPath,
+                presenceInfoChangedPaths: Set(presenceInfoChangedPaths.map { $0.lowercased() })
+            )
+            markDirtyPinnedViews(for: delta)
+            livePropertySignalBus.emit(delta)
         }
     }
 
@@ -328,11 +345,15 @@ final class WorkspaceStore: ObservableObject {
             }, uniquingKeysWith: { first, _ in first })
         }.filter { !$0.value.isEmpty }
         let liveChanged = livePluginPropertiesByProvider[pluginID, default: [:]] != liveRows
-        let metadataChanged = pathMetadata.replaceSource(.plugin(pluginID), byPath: byStoragePath)
-        guard liveChanged || metadataChanged else { return }
+        let metadataDiff = pathMetadata.replaceSource(.plugin(pluginID), byPath: byStoragePath)
+        guard liveChanged || !metadataDiff.isEmpty else { return }
         livePluginPropertiesByProvider[pluginID] = liveRows.isEmpty ? nil : liveRows
         pathMetadataTick &+= 1
-        pinnedViewSummariesTick &+= 1
+        if !metadataDiff.isEmpty {
+            let delta = LivePropertyDelta(changedKeysByPath: metadataDiff.changedKeysByPath)
+            markDirtyPinnedViews(for: delta)
+            livePropertySignalBus.emit(delta)
+        }
     }
     private(set) var assetMetasByLowerPath: [String: PeerAssetMeta] = [:]
     enum ResolvedNoteIcon: Equatable {
@@ -405,8 +426,8 @@ final class WorkspaceStore: ObservableObject {
     private var cachedPinnedEntriesTick = -1
     private var cachedPinnedEntriesPathsByLayout: [WorkspaceLayoutID: [String]] = [:]
     private var cachedPinnedEntriesByLayout: [WorkspaceLayoutID: [WorkspaceEntrySummary]] = [:]
-    private var cachedActiveUnseenTick = -1
     private var cachedActiveUnseenSidebarTick = -1
+    private var cachedActiveUnseenShowHidden = false
     private var cachedActiveUnseenSource: Set<String> = []
     private var cachedActiveUnseenPaths: Set<String> = []
     private var sidebarSignatureByPath: [String: WorkspaceSidebarTree.SidebarSignature] = [:]
@@ -424,7 +445,7 @@ final class WorkspaceStore: ObservableObject {
     private var resolvedViewCache: [String: ViewResolution] = [:]
     private var resolvedPropertyRows: [String: [String: PropertyObservation]] = [:]
     private var unavailableCheckpointPropertyKeys: Set<String> = []
-    private var unavailablePropertyKeys: Set<String> {
+    var unavailablePropertyKeys: Set<String> {
         unavailableCheckpointPropertyKeys.subtracting(
             pluginHost.computedPropertyDescriptors.map { PropertySchema.normalizeKey($0.key) }
         )
@@ -525,6 +546,9 @@ final class WorkspaceStore: ObservableObject {
         self.displayName = migratedProfile.displayName
         self.avatarData = migratedProfile.avatarData
         try reload()
+        self.liveSignalCancellable = self.livePropertySignalBus.deltaPublisher.sink { [weak self] delta in
+            self?.refreshPinnedViewSummaries(for: delta)
+        }
         self.pluginHost.attach(store: self)
         let watcher = FolderWatcher(rootURL: markdownFolderURL) { [weak self] in
             self?.scheduleReconcileFolder()
@@ -1525,8 +1549,10 @@ final class WorkspaceStore: ObservableObject {
                 loroFieldsByPath[note.path] = fields
             }
         }
-        if pathMetadata.replaceSource(.loro, byPath: loroFieldsByPath) {
+        let loroDiff = pathMetadata.replaceSource(.loro, byPath: loroFieldsByPath)
+        if !loroDiff.isEmpty {
             pathMetadataTick &+= 1
+            livePropertySignalBus.emit(diff: loroDiff)
         }
         let pending = Set(saved.filter(\.pending).map(\.path))
         let remoteRoster = snapshot.remoteRoster
@@ -3096,7 +3122,10 @@ final class WorkspaceStore: ObservableObject {
             markdown.removeValue(forKey: item.path)
             createdAtByPath.removeValue(forKey: item.path)
             modifiedAtByPath.removeValue(forKey: item.path)
-            pathMetadata.removePath(item.path)
+            let removedMetadataKeys = pathMetadata.removePath(item.path)
+            if !removedMetadataKeys.isEmpty {
+                livePropertySignalBus.emit(path: item.path, changedKeys: removedMetadataKeys)
+            }
             sidebarSignatureByPath.removeValue(forKey: item.path)
             pendingPaths.remove(item.path)
             sessionDraftInitialMarkdownByLowerPath.removeValue(forKey: item.path.lowercased())
@@ -3270,7 +3299,7 @@ final class WorkspaceStore: ObservableObject {
             let createdAt = note.createdAtMs > 0 ? Date(timeIntervalSince1970: Double(note.createdAtMs) / 1_000) : nil
             createdAtByPath[path] = createdAt
             modifiedAtByPath[path] = updatedAt
-            pathMetadata.update(
+            let updatedLoroKeys = pathMetadata.update(
                 path: path,
                 source: .loro,
                 fields: PathMetadataStore.loroFields(
@@ -3282,6 +3311,9 @@ final class WorkspaceStore: ObservableObject {
                     updatedByName: note.updatedByName
                 )
             )
+            if !updatedLoroKeys.isEmpty {
+                livePropertySignalBus.emit(path: path, changedKeys: updatedLoroKeys)
+            }
             failedDrafts.removeValue(forKey: path)
             editorSnapshots[path] = PeerNoteEditSnapshot(base: note.editBase, markdown: note.markdown)
             failedLinkSaves.removeValue(forKey: path)
@@ -3981,7 +4013,7 @@ final class WorkspaceStore: ObservableObject {
         return result
     }
 
-    private var allPinnedPathsAcrossLayouts: [String] {
+    var allPinnedPathsAcrossLayouts: [String] {
         var seen = Set<String>()
         var result: [String] = []
         for layout in layouts {
@@ -4038,16 +4070,16 @@ final class WorkspaceStore: ObservableObject {
 
     var activeUnseenPaths: Set<String> {
         let currentUnseen = unseenPaths
-        if cachedActiveUnseenTick == pinnedViewSummariesTick
-            && cachedActiveUnseenSidebarTick == sidebarRevisionTick
+        if cachedActiveUnseenSidebarTick == sidebarRevisionTick
+            && cachedActiveUnseenShowHidden == showHiddenPaths
             && cachedActiveUnseenSource == currentUnseen {
             return cachedActiveUnseenPaths
         }
         let filtered = currentUnseen.filter {
             !isArchived(path: $0) && (showHiddenPaths || !isHidden(notePath: $0))
         }
-        cachedActiveUnseenTick = pinnedViewSummariesTick
         cachedActiveUnseenSidebarTick = sidebarRevisionTick
+        cachedActiveUnseenShowHidden = showHiddenPaths
         cachedActiveUnseenSource = currentUnseen
         cachedActiveUnseenPaths = filtered
         return filtered
@@ -4312,74 +4344,6 @@ final class WorkspaceStore: ObservableObject {
         return names
     }
 
-    struct ViewEvaluationKey: Equatable {
-        fileprivate let filter: FilterGroup
-        fileprivate let sort: SortSpec
-        fileprivate let presentation: ViewPresentation
-        fileprivate let board: KanbanBoardConfig?
-        fileprivate let indexRevision: Int
-        fileprivate let pathMetadataRevision: UInt64
-        fileprivate let visibility: Bool
-        fileprivate let roster: WorkspaceMentions.RosterSignature
-        fileprivate let memberNames: Set<String>
-        fileprivate let presenceRevision: Int
-        fileprivate let unseen: Set<String>
-        fileprivate let today: Date
-        fileprivate let search: String
-    }
-
-    func viewEvaluationKey(for view: WorkspaceView, extraSearchText: String = "") -> ViewEvaluationKey {
-        let needsBody = view.filter.dependsOnBodyOrUpdatedAt
-            || view.sort.clauses.contains { $0.key == .updatedAt }
-            || !extraSearchText.isEmpty
-        let indexRevision: Int
-        if needsBody {
-            indexRevision = revisionTick
-        } else if view.viewAs == .todos {
-            indexRevision = todosRevisionTick
-        } else {
-            indexRevision = linkMetadataTick
-        }
-        return ViewEvaluationKey(
-            filter: view.filter,
-            sort: view.sort,
-            presentation: view.viewAs,
-            board: view.viewAs == .kanban ? view.effectiveKanbanConfig : nil,
-            indexRevision: indexRevision,
-            pathMetadataRevision: pathMetadataTick,
-            visibility: showHiddenPaths,
-            roster: WorkspaceMentions.RosterSignature(roster: roster),
-            memberNames: currentMemberMatchNames,
-            presenceRevision: groupPresenceTick,
-            unseen: view.showUnreadIndicator ? unseenPaths : [],
-            today: Calendar.current.startOfDay(for: Date()),
-            search: extraSearchText
-        )
-    }
-
-    func evaluateView(
-        _ view: WorkspaceView,
-        extraSearchText: String = "",
-        now: Date = Date()
-    ) -> ViewEvaluationResult {
-        let context = ViewEvaluator.Context(
-            index: index,
-            textForPath: { self.text(for: $0) },
-            currentMemberID: roster?.currentMember?.id,
-            roster: roster,
-            currentMemberNames: currentMemberMatchNames,
-            unseenPaths: unseenPaths,
-            presenceByPath: presenceByPath,
-            propertyRegistry: propertyRegistry,
-            now: now,
-            includeHidden: showHiddenPaths,
-            isScopeHidden: { self.isHidden(scopePath: $0) },
-            livePropertiesByPath: liveQueryPropertiesByPath,
-            unavailablePropertyKeys: unavailablePropertyKeys
-        )
-        return ViewEvaluator.evaluate(view: view, extraSearchText: extraSearchText, context: context)
-    }
-
     enum KanbanMoveOutcome: Equatable {
         case moved
         case movedButMatchedEarlierColumn(actualColumnTitle: String)
@@ -4593,7 +4557,7 @@ final class WorkspaceStore: ObservableObject {
         doc.propertyKey(matching: key)
     }
 
-    private struct PinnedViewSummariesFastKey: Equatable {
+    struct PinnedViewSummariesFastKey: Equatable {
         let pinnedViewSummariesTick: Int
         let pinnedPaths: [String]
         let currentMemberID: UUID?
@@ -4604,10 +4568,11 @@ final class WorkspaceStore: ObservableObject {
         let showHiddenPaths: Bool
     }
 
-    private var cachedPinnedViewSummariesFastKey: PinnedViewSummariesFastKey?
-    private var cachedPinnedViewSummariesDict: [String: ViewSidebarSummary] = [:]
-    private var debouncedPinnedViewSummariesDict: [String: ViewSidebarSummary]?
-    private var debouncedPinnedViewSummariesPaths: [String] = []
+    var cachedPinnedViewSummariesFastKey: PinnedViewSummariesFastKey?
+    var cachedPinnedViewSummariesDict: [String: ViewSidebarSummary] = [:]
+    var dirtyPinnedViewLowerPaths: Set<String> = []
+    var debouncedPinnedViewSummariesDict: [String: ViewSidebarSummary]?
+    var debouncedPinnedViewSummariesPaths: [String] = []
     private var pendingPinnedViewSummariesTask: Task<Void, Never>?
     var pinnedViewSummariesDebounceMilliseconds: Int = 2500
 
@@ -4656,6 +4621,7 @@ final class WorkspaceStore: ObservableObject {
         let delayMs = pinnedViewSummariesDebounceMilliseconds
         guard delayMs > 0 else {
             refreshDebouncedPinnedViewSummariesImmediately()
+            pinnedViewSummariesSubject.send(pinnedViewSummariesByPath)
             return
         }
         pendingPinnedViewSummariesTask?.cancel()
@@ -4667,7 +4633,7 @@ final class WorkspaceStore: ObservableObject {
             if self.debouncedPinnedViewSummariesDict != updated {
                 self.debouncedPinnedViewSummariesDict = updated
                 self.debouncedPinnedViewSummariesPaths = self.allPinnedPathsAcrossLayouts
-                self.objectWillChange.send()
+                self.pinnedViewSummariesSubject.send(updated)
             }
         }
     }
@@ -4700,6 +4666,7 @@ final class WorkspaceStore: ObservableObject {
             showHiddenPaths: showHiddenPaths
         )
         if cachedPinnedViewSummariesFastKey == fastKey {
+            _ = recomputeDirtyPinnedViewsIfNeeded()
             return cachedPinnedViewSummariesDict
         }
         let pinnedViews: [WorkspaceView] = currentPinned.compactMap { path in
@@ -4742,6 +4709,7 @@ final class WorkspaceStore: ObservableObject {
         cachedViewSidebarSummaries = summaries
         cachedPinnedViewSummariesFastKey = fastKey
         cachedPinnedViewSummariesDict = dict
+        dirtyPinnedViewLowerPaths.removeAll()
         return dict
     }
 

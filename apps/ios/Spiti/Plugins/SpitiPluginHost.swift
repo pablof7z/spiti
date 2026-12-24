@@ -517,34 +517,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         bumpEditorDecorationsRevision()
     }
 
-    func compiledHeadlessAction(pluginID: String, actionID: String) -> PluginHeadlessAction? {
-        guard let peer = store?.notes else { return nil }
-        return PluginProviderFFI.compiledHeadlessAction(peer: peer, pluginID: pluginID, actionID: actionID)
-    }
-
-    func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
-        guard let peer = store?.notes else {
-            throw FfiPluginError.NotFound(detail: pluginID)
-        }
-        return try await PluginProviderFFI.call {
-            try peer.queryPlugin(pluginId: pluginID, queryId: queryID, paramsJson: paramsJSON)
-        }
-    }
-
-    func invokePluginAction(
-        pluginID: String,
-        actionID: String,
-        paramsJSON: String
-    ) async throws -> PluginActionResult {
-        guard let peer = store?.notes else {
-            throw FfiPluginError.NotFound(detail: pluginID)
-        }
-        let result = try await PluginProviderFFI.call {
-            try peer.invokePluginAction(pluginId: pluginID, actionId: actionID, paramsJson: paramsJSON)
-        }
-        return Self.mapActionResult(result)
-    }
-
     func appSettingsEntries() -> [PluginAppSettingsEntry] {
         uiPlugins.compactMap { $0.appSettingsEntry(context: self) }
     }
@@ -1014,7 +986,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return Self.mapActionResult(result)
     }
 
-    private static func mapActionResult(_ result: FfiProviderActionResult) -> PluginActionResult {
+    static func mapActionResult(_ result: FfiProviderActionResult) -> PluginActionResult {
         return PluginActionResult(
             ok: result.ok,
             message: result.message,
@@ -1267,7 +1239,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         invalidateActiveEditorToolbars()
     }
 
-    fileprivate var hostStore: WorkspaceStore? { store }
+    var hostStore: WorkspaceStore? { store }
 
     private static func mapBinding(_ b: FfiMountBinding) -> PluginMountBinding {
         PluginMountBinding(

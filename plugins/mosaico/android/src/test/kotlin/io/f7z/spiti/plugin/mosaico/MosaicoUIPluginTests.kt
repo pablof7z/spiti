@@ -59,9 +59,10 @@ class MosaicoUIPluginTests {
 
     @Test
     fun computedMetadataMapsSessionPropertiesToUnansweredQuestions() {
-        val snapshot = MosaicoSessionPropertiesSnapshot(
-            revision = "rev-2",
-            sessions = mapOf(
+        val delta = MosaicoSessionPropertiesDelta(
+            revision = 2L,
+            fullSnapshot = true,
+            changed = mapOf(
                 "atlas-agy" to MosaicoSessionPropertyState(unansweredQuestions = true, unansweredCount = 1, complete = true),
                 "idle-agy" to MosaicoSessionPropertyState(unansweredQuestions = false, unansweredCount = 0, complete = true),
                 "pending-agy" to MosaicoSessionPropertyState(unansweredQuestions = null, unansweredCount = 0, complete = false),
@@ -73,7 +74,7 @@ class MosaicoUIPluginTests {
                 "/projects/spiti/work/b" to "idle-agy",
                 "/projects/spiti/work/c" to "pending-agy",
             ),
-            snapshot = snapshot,
+            sessions = delta.changed,
         )
         assertEquals(2, mapped.size)
         assertEquals("true", mapped["/projects/spiti/work/a"]?.single()?.value)

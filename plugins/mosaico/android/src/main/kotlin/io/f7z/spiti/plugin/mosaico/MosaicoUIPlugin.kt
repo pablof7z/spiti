@@ -67,6 +67,7 @@ import io.f7z.spiti.pluginkit.PluginStatusTone
 import io.f7z.spiti.pluginkit.PluginVirtualNode
 import io.f7z.spiti.pluginkit.SpitiLocalStore
 import io.f7z.spiti.pluginkit.SpitiUIPlugin
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -259,34 +260,53 @@ class MosaicoUIPlugin(
         }
         val handles = bindings.map { it.second }.distinct().sorted()
         metadataJob = scope.launch {
-            var sinceRevision = ""
+            var revision = 0L
+            val sessions = LinkedHashMap<String, MosaicoSessionPropertyState>()
             val initialParams = JsonObject(
-                mapOf("handles" to JsonArray(handles.map { JsonPrimitive(it) })),
+                mapOf(
+                    "handles" to JsonArray(handles.map { JsonPrimitive(it) }),
+                    "since_revision" to JsonPrimitive(0),
+                ),
             ).toString()
             runCatching {
-                val data = context.queryPlugin(pluginId, "session_properties", initialParams)
-                MosaicoWireJson.decodeSessionProperties(data)
-            }.getOrNull()?.let { snap ->
-                sinceRevision = snap.revision
-                sink.replaceMetadata(metadataFieldsByLogicalPath(bindings, snap))
+                val data = context.queryPlugin(pluginId, "session_properties_delta", initialParams)
+                MosaicoWireJson.decodeSessionPropertiesDelta(data)
+            }.getOrNull()?.let { delta ->
+                revision = delta.revision
+                sessions.clear()
+                sessions.putAll(delta.changed)
+                sink.replaceMetadata(metadataFieldsByLogicalPath(bindings, sessions))
             }
             while (isActive) {
-                val waitParams = JsonObject(
+                val nextRev = try {
+                    context.waitPluginStreamChange(pluginId, "session_roster", revision.toULong())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    delay(5_000)
+                    continue
+                }
+                val deltaParams = JsonObject(
                     mapOf(
                         "handles" to JsonArray(handles.map { JsonPrimitive(it) }),
-                        "since_revision" to JsonPrimitive(sinceRevision),
-                        "timeout_ms" to JsonPrimitive(20_000),
+                        "since_revision" to JsonPrimitive(revision),
                     ),
                 ).toString()
-                val resp = runCatching {
-                    val data = context.queryPlugin(pluginId, "wait_session_properties", waitParams)
-                    MosaicoWireJson.decodeWaitSessionProperties(data)
+                val delta = runCatching {
+                    val data = context.queryPlugin(pluginId, "session_properties_delta", deltaParams)
+                    MosaicoWireJson.decodeSessionPropertiesDelta(data)
                 }.getOrNull()
-                if (resp != null && resp.changed) {
-                    sinceRevision = resp.snapshot.revision
-                    sink.replaceMetadata(metadataFieldsByLogicalPath(bindings, resp.snapshot))
+                if (delta != null) {
+                    if (delta.fullSnapshot) {
+                        sessions.clear()
+                    }
+                    sessions.putAll(delta.changed)
+                    revision = maxOf(delta.revision, nextRev.toLong())
+                    if (delta.fullSnapshot || delta.changed.isNotEmpty()) {
+                        sink.replaceMetadata(metadataFieldsByLogicalPath(bindings, sessions))
+                    }
                 } else {
-                    delay(2_000)
+                    delay(5_000)
                 }
             }
         }
@@ -340,12 +360,12 @@ class MosaicoUIPlugin(
 
         fun metadataFieldsByLogicalPath(
             bindings: List<Pair<String, String>>,
-            snapshot: MosaicoSessionPropertiesSnapshot,
+            sessions: Map<String, MosaicoSessionPropertyState>,
         ): Map<String, List<PluginNoteMetadataField>> {
             val result = LinkedHashMap<String, List<PluginNoteMetadataField>>()
             for ((logicalPath, rawHandle) in bindings) {
                 val handle = normalizeAgentHandle(rawHandle)
-                val state = snapshot.sessions[handle] ?: continue
+                val state = sessions[handle] ?: continue
                 if (!state.complete || state.unansweredQuestions == null) continue
                 result[logicalPath] = listOf(
                     PluginNoteMetadataField(

@@ -81,6 +81,7 @@ private final class MockMosaicoHostContext: PluginHostContext {
     var localStore: SpitiLocalStore = SpitiLocalStore(secrets: InMemorySecretStorage())
     var bindingsByPropertyKey: [String: [(logicalPath: String, value: String)]] = [:]
     var queryHandler: ((String, String, String) async throws -> Data)?
+    var waitStreamHandler: ((String, String, UInt64) async throws -> UInt64)?
     var catalog = MosaicoCatalog(
         workspaces: ["household", "mosaico", "tmp"],
         channels: [
@@ -103,6 +104,14 @@ private final class MockMosaicoHostContext: PluginHostContext {
             return try JSONEncoder().encode(catalog)
         }
         return Data()
+    }
+
+    func waitPluginStreamChange(pluginID: String, streamID: String, afterRev: UInt64) async throws -> UInt64 {
+        if let waitStreamHandler {
+            return try await waitStreamHandler(pluginID, streamID, afterRev)
+        }
+        try await Task.sleep(for: .seconds(60))
+        return afterRev + 1
     }
 
     func upsertGroupMember(stableKey: String, name: String, detail: String?) throws -> PluginGroupMember {
@@ -885,38 +894,37 @@ final class MosaicoPluginTests: XCTestCase {
 
         let json = """
         {
-          "changed": true,
-          "snapshot": {
-            "revision": "120:abc:2:00000000000000ff|flint-138-agy=true:1:Some(true)",
-            "sessions": {
-              "flint-138-agy": {
-                "unanswered_questions": true,
-                "unanswered_count": 1,
-                "complete": true
-              },
-              "ember-agy": {
-                "unanswered_questions": false,
-                "unanswered_count": 0,
-                "complete": true
-              },
-              "offline-agent": {
-                "unanswered_questions": null,
-                "unanswered_count": 0,
-                "complete": false
-              }
+          "revision": 7,
+          "full_snapshot": true,
+          "changed": {
+            "flint-138-agy": {
+              "unanswered_questions": true,
+              "unanswered_count": 1,
+              "complete": true
+            },
+            "ember-agy": {
+              "unanswered_questions": false,
+              "unanswered_count": 0,
+              "complete": true
+            },
+            "offline-agent": {
+              "unanswered_questions": null,
+              "unanswered_count": 0,
+              "complete": false
             }
           }
         }
         """
         let decoded = try JSONDecoder().decode(
-            MosaicoWaitSessionPropertiesResponse.self,
+            MosaicoSessionPropertiesDelta.self,
             from: Data(json.utf8)
         )
-        XCTAssertTrue(decoded.changed)
-        XCTAssertEqual(decoded.snapshot.sessions["flint-138-agy"]?.unansweredQuestions, true)
-        XCTAssertEqual(decoded.snapshot.sessions["ember-agy"]?.unansweredQuestions, false)
-        XCTAssertNil(decoded.snapshot.sessions["offline-agent"]?.unansweredQuestions)
-        XCTAssertEqual(decoded.snapshot.sessions["offline-agent"]?.complete, false)
+        XCTAssertEqual(decoded.revision, 7)
+        XCTAssertTrue(decoded.fullSnapshot)
+        XCTAssertEqual(decoded.changed["flint-138-agy"]?.unansweredQuestions, true)
+        XCTAssertEqual(decoded.changed["ember-agy"]?.unansweredQuestions, false)
+        XCTAssertNil(decoded.changed["offline-agent"]?.unansweredQuestions)
+        XCTAssertEqual(decoded.changed["offline-agent"]?.complete, false)
 
         let mapped = MosaicoUIPlugin.metadataFieldsByLogicalPath(
             bindings: [
@@ -924,7 +932,7 @@ final class MosaicoPluginTests: XCTestCase {
                 ("/projects/spiti/work/b", "ember-agy"),
                 ("/projects/spiti/work/c", "offline-agent"),
             ],
-            snapshot: decoded.snapshot
+            sessions: decoded.changed
         )
         XCTAssertEqual(mapped["/projects/spiti/work/a"]?.first?.value, "true")
         XCTAssertEqual(mapped["/projects/spiti/work/b"]?.first?.value, "false")
@@ -932,7 +940,7 @@ final class MosaicoPluginTests: XCTestCase {
     }
 
     @MainActor
-    func testRebindingAgentDoesNotOverlapBlockingMetadataWaits() async throws {
+    func testRebindingAgentCancelsPreviousPushWaitAndRehydratesWithoutIdleWakeups() async throws {
         let feed = MosaicoSessionPropertiesFeed(querySource: MosaicoSessionPropertiesQuerySource())
         let plugin = MosaicoUIPlugin(sessionPropertiesFeed: feed)
         let context = MockMosaicoHostContext()
@@ -940,61 +948,61 @@ final class MosaicoPluginTests: XCTestCase {
             ("/projects/spiti/work/a", "flint-138-agy"),
         ]
 
-        let snapshot = MosaicoSessionPropertiesSnapshot(
-            revision: "rev-1",
-            sessions: [:]
+        let delta = MosaicoSessionPropertiesDelta(
+            revision: 1,
+            fullSnapshot: true,
+            changed: [:]
         )
-        let snapshotData = try JSONEncoder().encode(snapshot)
-        let firstWaitStarted = expectation(description: "first metadata wait started")
-        let secondWaitStarted = expectation(description: "replacement metadata wait started")
+        let deltaData = try JSONEncoder().encode(delta)
+        let firstWaitStarted = expectation(description: "first stream wait started")
+        let secondWaitStarted = expectation(description: "replacement stream wait started")
         var waitCallCount = 0
         var activeWaitCount = 0
         var maximumActiveWaitCount = 0
-        var waitContinuations: [CheckedContinuation<Data, Never>] = []
+        var queryCount = 0
 
         context.queryHandler = { _, queryID, _ in
-            if queryID == "session_properties" {
-                return snapshotData
-            }
-            guard queryID == "wait_session_properties" else { return Data() }
+            XCTAssertEqual(queryID, "session_properties_delta")
+            queryCount += 1
+            return deltaData
+        }
+        context.waitStreamHandler = { _, streamID, _ in
+            XCTAssertEqual(streamID, "session_roster")
             waitCallCount += 1
             activeWaitCount += 1
             maximumActiveWaitCount = max(maximumActiveWaitCount, activeWaitCount)
+            defer { activeWaitCount -= 1 }
             if waitCallCount == 1 {
                 firstWaitStarted.fulfill()
             } else if waitCallCount == 2 {
                 secondWaitStarted.fulfill()
             }
-            let data = await withCheckedContinuation { continuation in
-                waitContinuations.append(continuation)
-            }
-            activeWaitCount -= 1
-            return data
+            try await Task.sleep(for: .seconds(30))
+            return 2
         }
 
         let sink = PluginMetadataSink { _ in }
         plugin.onComputedMetadataLifecycleChanged(enabled: true, context: context, sink: sink)
         await fulfillment(of: [firstWaitStarted], timeout: 2.0)
 
+        // Quiet window: zero additional queries or wakeups while stream is idle.
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(queryCount, 1, "Quiet push stream must perform 0 idle polls")
+        XCTAssertEqual(waitCallCount, 1, "Quiet push stream must stay parked on 1 stream wait")
+
+        // Rebinding cancels the previous wait immediately and starts a fresh hydration + wait.
         context.bindingsByPropertyKey["mosaico-agent"] = [
             ("/projects/spiti/work/b", "ember-agy"),
         ]
         plugin.onComputedMetadataLifecycleChanged(enabled: true, context: context, sink: sink)
-        try await Task.sleep(for: .milliseconds(100))
-
-        XCTAssertEqual(waitCallCount, 1, "A lifecycle refresh must not start a second blocking FFI wait")
-        XCTAssertEqual(maximumActiveWaitCount, 1)
-
-        waitContinuations[0].resume(returning: Data())
         await fulfillment(of: [secondWaitStarted], timeout: 2.0)
         XCTAssertEqual(maximumActiveWaitCount, 1)
 
         plugin.onComputedMetadataLifecycleChanged(enabled: false, context: context, sink: sink)
-        waitContinuations[1].resume(returning: Data())
     }
 
     @MainActor
-    func testProcessStateSharesOneBlockingMetadataWaitAcrossPluginInstances() async throws {
+    func testProcessStateSharesOnePushStreamAcrossPluginInstances() async throws {
         let processState = MosaicoUIPlugin.ProcessState()
         let firstPlugin = MosaicoUIPlugin(processState: processState)
         let secondPlugin = MosaicoUIPlugin(processState: processState)
@@ -1007,53 +1015,53 @@ final class MosaicoPluginTests: XCTestCase {
             ("/projects/spiti/work/b", "ember-agy"),
         ]
 
-        let snapshot = MosaicoSessionPropertiesSnapshot(revision: "rev-1", sessions: [:])
-        let snapshotData = try JSONEncoder().encode(snapshot)
-        let firstWaitStarted = expectation(description: "metadata wait started")
+        let delta = MosaicoSessionPropertiesDelta(revision: 1, fullSnapshot: true, changed: [:])
+        let deltaData = try JSONEncoder().encode(delta)
+        let waitStarted = expectation(description: "shared stream wait started")
         var activeWaitCount = 0
         var maximumActiveWaitCount = 0
-        var waitedHandles: [String] = []
-        var waitContinuations: [CheckedContinuation<Data, Never>] = []
+        var lastQueriedHandles: [String] = []
+        var fulfilled = false
 
         let queryHandler: (String, String, String) async throws -> Data = { _, queryID, paramsJSON in
-            if queryID == "session_properties" {
-                return snapshotData
-            }
-            guard queryID == "wait_session_properties" else { return Data() }
-            activeWaitCount += 1
-            maximumActiveWaitCount = max(maximumActiveWaitCount, activeWaitCount)
+            XCTAssertEqual(queryID, "session_properties_delta")
             if let paramsData = paramsJSON.data(using: .utf8),
                let params = try? JSONSerialization.jsonObject(with: paramsData) as? [String: Any] {
-                waitedHandles = (params["handles"] as? [String]) ?? []
+                lastQueriedHandles = (params["handles"] as? [String]) ?? []
             }
-            firstWaitStarted.fulfill()
-            let data = await withCheckedContinuation { continuation in
-                waitContinuations.append(continuation)
+            return deltaData
+        }
+        let waitHandler: (String, String, UInt64) async throws -> UInt64 = { _, _, _ in
+            activeWaitCount += 1
+            maximumActiveWaitCount = max(maximumActiveWaitCount, activeWaitCount)
+            defer { activeWaitCount -= 1 }
+            if !fulfilled, lastQueriedHandles == ["ember-agy", "flint-138-agy"] {
+                fulfilled = true
+                waitStarted.fulfill()
             }
-            activeWaitCount -= 1
-            return data
+            try await Task.sleep(for: .seconds(30))
+            return 2
         }
         firstContext.queryHandler = queryHandler
         secondContext.queryHandler = queryHandler
+        firstContext.waitStreamHandler = waitHandler
+        secondContext.waitStreamHandler = waitHandler
 
         let sink = PluginMetadataSink { _ in }
         firstPlugin.onComputedMetadataLifecycleChanged(enabled: true, context: firstContext, sink: sink)
         secondPlugin.onComputedMetadataLifecycleChanged(enabled: true, context: secondContext, sink: sink)
-        await fulfillment(of: [firstWaitStarted], timeout: 2.0)
+        await fulfillment(of: [waitStarted], timeout: 2.0)
         try await Task.sleep(for: .milliseconds(100))
 
         XCTAssertEqual(
             maximumActiveWaitCount,
             1,
-            "Metadata polling must be single-flight across workspace-owned plugin instances"
+            "Metadata push stream must be single-flight across workspace-owned plugin instances"
         )
-        XCTAssertEqual(waitedHandles, ["ember-agy", "flint-138-agy"])
+        XCTAssertEqual(lastQueriedHandles, ["ember-agy", "flint-138-agy"])
 
         firstPlugin.onComputedMetadataLifecycleChanged(enabled: false, context: firstContext, sink: sink)
         secondPlugin.onComputedMetadataLifecycleChanged(enabled: false, context: secondContext, sink: sink)
-        for continuation in waitContinuations {
-            continuation.resume(returning: Data())
-        }
     }
 
     @MainActor
@@ -1066,9 +1074,10 @@ final class MosaicoPluginTests: XCTestCase {
             ("/projects/spiti/work/b", "ember-agy"),
         ]
 
-        let initialSnapshot = MosaicoSessionPropertiesSnapshot(
-            revision: "rev-1",
-            sessions: [
+        let initialDelta = MosaicoSessionPropertiesDelta(
+            revision: 1,
+            fullSnapshot: true,
+            changed: [
                 "flint-138-agy": MosaicoSessionPropertyState(
                     unansweredQuestions: true,
                     unansweredCount: 1,
@@ -1081,19 +1090,16 @@ final class MosaicoPluginTests: XCTestCase {
                 ),
             ]
         )
-        let initialData = try JSONEncoder().encode(initialSnapshot)
+        let initialData = try JSONEncoder().encode(initialDelta)
         var failSubsequentQueries = false
-        let initialApplied = expectation(description: "initial snapshot applied")
+        let initialApplied = expectation(description: "initial delta applied")
 
         context.queryHandler = { _, queryID, _ in
             if failSubsequentQueries {
                 throw NSError(domain: "test", code: 1)
             }
-            if queryID == "session_properties" {
-                return initialData
-            }
-            try await Task.sleep(for: .seconds(10))
-            return Data()
+            XCTAssertEqual(queryID, "session_properties_delta")
+            return initialData
         }
 
         var publishedHistory: [[String: [PluginNoteMetadataField]]] = []
@@ -1107,9 +1113,6 @@ final class MosaicoPluginTests: XCTestCase {
         plugin.onComputedMetadataLifecycleChanged(enabled: true, context: context, sink: sink)
         await fulfillment(of: [initialApplied], timeout: 2.0)
 
-        // Now rebind note A to a new handle while subsequent queries fail:
-        // note A's stale `true` MUST be cleared synchronously before any async query completes,
-        // while unchanged note B retains its cached value.
         failSubsequentQueries = true
         context.bindingsByPropertyKey["mosaico-agent"] = [
             ("/projects/spiti/work/a", "new-agent-agy"),
@@ -1121,97 +1124,80 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertNil(latest["/projects/spiti/work/a"], "Rebound note must immediately drop stale computed metadata")
         XCTAssertEqual(latest["/projects/spiti/work/b"]?.first?.value, "false")
 
-        // Cleanup background task.
         plugin.onComputedMetadataLifecycleChanged(enabled: false, context: context, sink: sink)
     }
 
     @MainActor
-    func testStaggeredWorkspacePublishesWithoutWaitingForExistingBlockingPoll() async throws {
+    func testIncrementalDeltaMergesChangedHandleWithoutDroppingUnchangedHandles() async throws {
         let feed = MosaicoSessionPropertiesFeed(querySource: MosaicoSessionPropertiesQuerySource())
-        let firstPlugin = MosaicoUIPlugin(sessionPropertiesFeed: feed)
-        let secondPlugin = MosaicoUIPlugin(sessionPropertiesFeed: feed)
-        let firstContext = MockMosaicoHostContext()
-        let secondContext = MockMosaicoHostContext()
-        firstContext.bindingsByPropertyKey["mosaico-agent"] = [
+        let plugin = MosaicoUIPlugin(sessionPropertiesFeed: feed)
+        let context = MockMosaicoHostContext()
+        context.bindingsByPropertyKey["mosaico-agent"] = [
             ("/projects/spiti/work/a", "flint-138-agy"),
-        ]
-        secondContext.bindingsByPropertyKey["mosaico-agent"] = [
             ("/projects/spiti/work/b", "ember-agy"),
         ]
 
-        let firstSnapshot = MosaicoSessionPropertiesSnapshot(
-            revision: "rev-1",
-            sessions: [
-                "flint-138-agy": MosaicoSessionPropertyState(
-                    unansweredQuestions: false,
-                    unansweredCount: 0,
-                    complete: true
-                ),
-            ]
-        )
-        let unionSnapshot = MosaicoSessionPropertiesSnapshot(
-            revision: "rev-2",
-            sessions: [
+        let initialDelta = MosaicoSessionPropertiesDelta(
+            revision: 1,
+            fullSnapshot: true,
+            changed: [
                 "flint-138-agy": MosaicoSessionPropertyState(
                     unansweredQuestions: false,
                     unansweredCount: 0,
                     complete: true
                 ),
                 "ember-agy": MosaicoSessionPropertyState(
+                    unansweredQuestions: false,
+                    unansweredCount: 0,
+                    complete: true
+                ),
+            ]
+        )
+        let incrementalDelta = MosaicoSessionPropertiesDelta(
+            revision: 2,
+            fullSnapshot: false,
+            changed: [
+                "flint-138-agy": MosaicoSessionPropertyState(
                     unansweredQuestions: true,
                     unansweredCount: 1,
                     complete: true
                 ),
             ]
         )
-        let firstWaitStarted = expectation(description: "first workspace blocking poll started")
-        var snapshotQueryCount = 0
-        var waitContinuation: CheckedContinuation<Data, Never>?
 
-        firstContext.queryHandler = { _, queryID, _ in
-            if queryID == "session_properties" {
-                snapshotQueryCount += 1
-                return try JSONEncoder().encode(
-                    snapshotQueryCount == 1 ? firstSnapshot : unionSnapshot
-                )
+        var queryCall = 0
+        var waitCall = 0
+        let updatedApplied = expectation(description: "incremental delta applied")
+        context.queryHandler = { _, queryID, _ in
+            XCTAssertEqual(queryID, "session_properties_delta")
+            queryCall += 1
+            return try JSONEncoder().encode(queryCall == 1 ? initialDelta : incrementalDelta)
+        }
+        context.waitStreamHandler = { _, _, afterRev in
+            waitCall += 1
+            if waitCall == 1 {
+                XCTAssertEqual(afterRev, 1)
+                return 2
             }
-            guard queryID == "wait_session_properties" else { return Data() }
-            firstWaitStarted.fulfill()
-            return await withCheckedContinuation { continuation in
-                waitContinuation = continuation
+            try await Task.sleep(for: .seconds(30))
+            return 3
+        }
+
+        var latestPublished: [String: [PluginNoteMetadataField]] = [:]
+        let sink = PluginMetadataSink { fields in
+            latestPublished = fields
+            if fields["/projects/spiti/work/a"]?.first?.value == "true" {
+                updatedApplied.fulfill()
             }
         }
-        secondContext.queryHandler = firstContext.queryHandler
 
-        let firstSink = PluginMetadataSink { _ in }
-        var secondPublished: [String: [PluginNoteMetadataField]] = [:]
-        let secondSink = PluginMetadataSink { fields in
-            secondPublished = fields
-        }
-        firstPlugin.onComputedMetadataLifecycleChanged(
-            enabled: true,
-            context: firstContext,
-            sink: firstSink
-        )
-        await fulfillment(of: [firstWaitStarted], timeout: 2.0)
+        plugin.onComputedMetadataLifecycleChanged(enabled: true, context: context, sink: sink)
+        await fulfillment(of: [updatedApplied], timeout: 2.0)
 
-        secondPlugin.onComputedMetadataLifecycleChanged(
-            enabled: true,
-            context: secondContext,
-            sink: secondSink
-        )
-        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(latestPublished["/projects/spiti/work/a"]?.first?.value, "true")
+        XCTAssertEqual(latestPublished["/projects/spiti/work/b"]?.first?.value, "false")
 
-        firstPlugin.onComputedMetadataLifecycleChanged(enabled: false, context: firstContext, sink: firstSink)
-        secondPlugin.onComputedMetadataLifecycleChanged(enabled: false, context: secondContext, sink: secondSink)
-        waitContinuation?.resume(returning: Data())
-
-        XCTAssertEqual(
-            snapshotQueryCount,
-            2,
-            "A newly registered workspace must get a union snapshot while the old wait remains in flight"
-        )
-        XCTAssertEqual(secondPublished["/projects/spiti/work/b"]?.first?.value, "true")
+        plugin.onComputedMetadataLifecycleChanged(enabled: false, context: context, sink: sink)
     }
 
     @MainActor
@@ -1231,9 +1217,10 @@ final class MosaicoPluginTests: XCTestCase {
         failingContext.queryHandler = { _, _, _ in
             throw NSError(domain: "detached-workspace", code: 1)
         }
-        let healthySnapshot = MosaicoSessionPropertiesSnapshot(
-            revision: "rev-healthy",
-            sessions: [
+        let healthyDelta = MosaicoSessionPropertiesDelta(
+            revision: 3,
+            fullSnapshot: true,
+            changed: [
                 "ember-agy": MosaicoSessionPropertyState(
                     unansweredQuestions: true,
                     unansweredCount: 1,
@@ -1242,15 +1229,10 @@ final class MosaicoPluginTests: XCTestCase {
             ]
         )
         var healthyQueryCount = 0
-        var healthyWaitContinuation: CheckedContinuation<Data, Never>?
         healthyContext.queryHandler = { _, queryID, _ in
-            if queryID == "session_properties" {
-                healthyQueryCount += 1
-                return try JSONEncoder().encode(healthySnapshot)
-            }
-            return await withCheckedContinuation { continuation in
-                healthyWaitContinuation = continuation
-            }
+            XCTAssertEqual(queryID, "session_properties_delta")
+            healthyQueryCount += 1
+            return try JSONEncoder().encode(healthyDelta)
         }
 
         let failingSink = PluginMetadataSink { _ in }
@@ -1272,7 +1254,6 @@ final class MosaicoPluginTests: XCTestCase {
 
         failingPlugin.onComputedMetadataLifecycleChanged(enabled: false, context: failingContext, sink: failingSink)
         healthyPlugin.onComputedMetadataLifecycleChanged(enabled: false, context: healthyContext, sink: healthySink)
-        healthyWaitContinuation?.resume(returning: Data())
 
         XCTAssertGreaterThanOrEqual(
             healthyQueryCount,
@@ -1293,13 +1274,14 @@ final class MosaicoPluginTests: XCTestCase {
 
         var initialQueryCount = 0
         context.queryHandler = { _, queryID, _ in
-            guard queryID == "session_properties" else {
-                XCTFail("Malformed initial data must not fall through to a wait path")
-                return Data()
-            }
+            XCTAssertEqual(queryID, "session_properties_delta")
             initialQueryCount += 1
             await Task.yield()
             return Data("not-json".utf8)
+        }
+        context.waitStreamHandler = { _, _, _ in
+            XCTFail("Malformed initial data must not fall through to a stream wait")
+            return 1
         }
 
         let sink = PluginMetadataSink { _ in }

@@ -214,6 +214,7 @@ struct SegmentedKanbanColumnSection: View {
 
     @State private var expandedCardChildrenIDs: Set<String> = []
     @State private var showsPickerSheet = false
+    @State private var liveSignalRevision: UInt64 = 0
 
     private func resolveBlock() -> KanbanColumnBlockResolution {
         switch KanbanColumnBlockParser.parse(rawCode) {
@@ -244,8 +245,14 @@ struct SegmentedKanbanColumnSection: View {
     var body: some View {
         let _ = store.revisionTick
         let _ = store.viewsDefinitionRevisionTick
-        let _ = store.pathMetadataTick
+        let _ = liveSignalRevision
         let resolution = resolveBlock()
+        let liveDependency: ViewLiveDependency = {
+            if case .resolved(let view, _, _, _, _, _) = resolution {
+                return ViewLiveDependency.extract(from: view)
+            }
+            return .none
+        }()
 
         VStack(alignment: .leading, spacing: 0) {
             switch resolution {
@@ -313,6 +320,9 @@ struct SegmentedKanbanColumnSection: View {
         .padding(.vertical, 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("segmented-kanban-column")
+        .onReceive(store.livePropertySignalBus.publisher(for: liveDependency)) {
+            liveSignalRevision &+= 1
+        }
         .sheet(isPresented: $showsPickerSheet) {
             let initialSpec: KanbanColumnBlockSpec? = {
                 if case .valid(let spec) = KanbanColumnBlockParser.parse(rawCode) {

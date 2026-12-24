@@ -160,15 +160,10 @@ data class MosaicoSessionPropertyState(
 )
 
 @Serializable
-data class MosaicoSessionPropertiesSnapshot(
-    val revision: String = "",
-    val sessions: Map<String, MosaicoSessionPropertyState> = emptyMap(),
-)
-
-@Serializable
-data class MosaicoWaitSessionPropertiesResponse(
-    val changed: Boolean = false,
-    val snapshot: MosaicoSessionPropertiesSnapshot = MosaicoSessionPropertiesSnapshot(),
+data class MosaicoSessionPropertiesDelta(
+    val revision: Long = 0L,
+    @SerialName("full_snapshot") val fullSnapshot: Boolean = false,
+    val changed: Map<String, MosaicoSessionPropertyState> = emptyMap(),
 )
 
 object MosaicoWireJson {
@@ -186,9 +181,6 @@ object MosaicoWireJson {
     fun decodeRoster(bytes: ByteArray): MosaicoRosterPayload? =
         runCatching { codec.decodeFromString<MosaicoRosterPayload>(bytes.toString(Charsets.UTF_8)) }.getOrNull()
 
-    fun decodeSessionProperties(bytes: ByteArray): MosaicoSessionPropertiesSnapshot? =
-        runCatching { codec.decodeFromString<MosaicoSessionPropertiesSnapshot>(bytes.toString(Charsets.UTF_8)) }.getOrNull()
-
-    fun decodeWaitSessionProperties(bytes: ByteArray): MosaicoWaitSessionPropertiesResponse? =
-        runCatching { codec.decodeFromString<MosaicoWaitSessionPropertiesResponse>(bytes.toString(Charsets.UTF_8)) }.getOrNull()
+    fun decodeSessionPropertiesDelta(bytes: ByteArray): MosaicoSessionPropertiesDelta? =
+        runCatching { codec.decodeFromString<MosaicoSessionPropertiesDelta>(bytes.toString(Charsets.UTF_8)) }.getOrNull()
 }

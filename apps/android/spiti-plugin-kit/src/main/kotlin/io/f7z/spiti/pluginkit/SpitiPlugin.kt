@@ -389,6 +389,8 @@ interface PluginHostContext {
 
     fun setPluginLocalConfig(pluginId: String, configJson: String) {}
     suspend fun queryPlugin(pluginId: String, queryId: String, paramsJson: String): ByteArray = ByteArray(0)
+    suspend fun waitPluginStreamChange(pluginId: String, streamId: String, afterRev: ULong): ULong =
+        throw UnsupportedOperationException("waitPluginStreamChange unavailable")
     fun pathExists(logicalPath: String): Boolean = false
     fun mountPoints(pluginId: String): List<PluginMountPoint> = emptyList()
     fun mountBindings(pluginId: String): List<PluginMountBinding> = emptyList()

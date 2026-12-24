@@ -3842,51 +3842,6 @@ enum NoteArchiveMenuAction: Equatable {
     }
 }
 
-struct ArchivedNoteStatusBar: View {
-    let isDirectlyArchived: Bool
-    let ancestorTitle: String?
-    let canUnarchive: Bool
-    let onUnarchive: () -> Void
-    let onOpenAncestor: (() -> Void)?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Label(
-                    isDirectlyArchived
-                        ? "This item is archived."
-                        : "Archived via \(ancestorTitle ?? "parent folder").",
-                    systemImage: "archivebox"
-                )
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-
-                Spacer(minLength: 8)
-
-                if isDirectlyArchived && canUnarchive {
-                    Button("Unarchive", action: onUnarchive)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .accessibilityLabel("Unarchive")
-                        .accessibilityIdentifier("archived-note-unarchive-button")
-                } else if !isDirectlyArchived, let onOpenAncestor {
-                    Button("Open \(ancestorTitle ?? "Parent")", action: onOpenAncestor)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .accessibilityLabel("Open \(ancestorTitle ?? "Parent")")
-                        .accessibilityIdentifier("archived-note-open-ancestor-button")
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(Color(.secondarySystemGroupedBackground))
-            Divider()
-        }
-        .accessibilityIdentifier("archived-note-status-bar")
-    }
-}
-
 struct WorkspaceDocumentScreen: View {
     let initialPath: String?
     let draft: NewNoteDraft?
@@ -3920,6 +3875,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var documentIsVisible = false
     @State private var moveObserverID: UUID?
     @State private var movedDocumentFrom: String?
+    @State private var titleMetadataSignalRevision: UInt64 = 0
     @Environment(\.documentBlockRequests) private var blockRequests
 
     private struct BlockInsertionPresentation: Identifiable {
@@ -4797,6 +4753,7 @@ struct WorkspaceDocumentScreen: View {
             )
         }()
 
+        let _ = titleMetadataSignalRevision
         Group {
             if showsContactRenderer {
                 ContactDetailView(
@@ -4823,6 +4780,9 @@ struct WorkspaceDocumentScreen: View {
                 )
                 .ignoresSafeArea(.container, edges: .bottom)
             }
+        }
+        .onReceive(store.livePropertySignalBus.publisher(forPath: effectivePath)) {
+            titleMetadataSignalRevision &+= 1
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .top, spacing: 0) {
