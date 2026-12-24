@@ -2486,10 +2486,6 @@ struct WorkspaceRootView: View {
 
     func dispatchNewNoteCommand(_ input: CommandInvocationInput) -> CommandDispatchResult {
         let contextScope = input.logicalPath.map { CanonicalLogicalPath($0) }
-        let activeNotePath = input.allowsAmbientEditorContext ? activeNotePathForCommands : nil
-        let anchorScope = contextScope
-            ?? activeNotePath.map { store.pathCatalog.scope(forStorageDirectory: store.pathCatalog.companionDirectory(forStorage: $0)) }
-            ?? .root
         let fallbackDirectory: String
         if let execution = input.pipelineExecution {
             guard let directory = execution.snapshot.creationDirectory else {
@@ -2500,6 +2496,7 @@ struct WorkspaceRootView: View {
             fallbackDirectory = contextScope.flatMap { store.pathCatalog.storageDirectory(for: $0) }
                 ?? (input.allowsAmbientEditorContext ? activeNewNoteDirectory : defaultScopedNewNoteDirectory)
         }
+        let anchorScope = contextScope ?? store.pathCatalog.scope(forStorageDirectory: fallbackDirectory)
         let resolution = store.commandCatalog.resolveNewNote(
             boundArguments: input.arguments, anchorScope: anchorScope, fallbackDirectory: fallbackDirectory
         )

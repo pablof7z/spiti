@@ -68,6 +68,20 @@ final class WorkspaceNavigatorTests: XCTestCase {
         XCTAssertEqual(dispatched, [url])
     }
 
+    func testLauncherModifierDispositionOnlyOverridesAnExplicitChoice() {
+        let support = OpenURIArguments.descriptor.dispositionSupport ?? .none
+        XCTAssertNil(WorkspaceNavigationPolicy.modifierDisposition(for: support, surface: .launcher, modifiers: []))
+        #if targetEnvironment(macCatalyst)
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.modifierDisposition(for: support, surface: .launcher, modifiers: .shift),
+            .split(.right)
+        )
+        #endif
+        XCTAssertNil(
+            WorkspaceNavigationPolicy.modifierDisposition(for: .windowOnly, surface: .launcher, modifiers: .shift)
+        )
+    }
+
     func testDeclinedSystemURLReportsFailure() async throws {
         let target = try XCTUnwrap(WorkspaceNavigator.resolveURL("unclaimed-test://sample"))
         let accepted: Bool = await withCheckedContinuation { continuation in

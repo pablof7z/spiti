@@ -204,23 +204,28 @@ enum WorkspaceNavigationPolicy {
         modifierMap: NavigationModifierMap = .defaults,
         explicitDisposition: OpenDisposition? = nil
     ) -> OpenDisposition {
-        switch support {
-        case .none:
-            return explicitDisposition ?? .currentPane
-        case .navigable(let defaultDisposition, let supported):
-            if let explicitDisposition {
-                return explicitDisposition
-            }
-            if let mapped = modifierMap.disposition(for: modifiers), supported.contains(mapped) {
-                return mapped
-            }
-            if supported.contains(.externalApp),
-               modifiers == .option,
-               modifierMap.action(for: .option) == nil {
-                return surface == .webPane ? .externalApp : .currentPane
-            }
-            return defaultDisposition
+        if let explicitDisposition { return explicitDisposition }
+        if let override = modifierDisposition(for: support, surface: surface, modifiers: modifiers, modifierMap: modifierMap) {
+            return override
         }
+        guard case .navigable(let defaultDisposition, _) = support else { return .currentPane }
+        return defaultDisposition
+    }
+
+    static func modifierDisposition(
+        for support: DispositionSupport,
+        surface: NavigationSurface,
+        modifiers: NavigationModifiers,
+        modifierMap: NavigationModifierMap = .defaults
+    ) -> OpenDisposition? {
+        guard case .navigable(_, let supported) = support, !modifiers.isEmpty else { return nil }
+        if let mapped = modifierMap.disposition(for: modifiers) {
+            return supported.contains(mapped) ? mapped : nil
+        }
+        if modifiers == .option, supported.contains(.externalApp) {
+            return surface == .webPane ? .externalApp : .currentPane
+        }
+        return nil
     }
 
     static func resolve(
@@ -249,19 +254,8 @@ enum WorkspaceNavigationPolicy {
         modifiers: NavigationModifiers,
         modifierMap: NavigationModifierMap = .defaults
     ) -> String? {
-        guard !modifiers.isEmpty else { return nil }
-        guard case .navigable(_, let supported) = support else { return nil }
-        if let action = modifierMap.action(for: modifiers) {
-            guard supported.contains(action.disposition) else { return nil }
-            return action.disposition.presentation(surface: surface, support: support).feedforwardSuffix
-        }
-        if supported.contains(.externalApp),
-           modifiers == .option,
-           modifierMap.action(for: .option) == nil {
-            let flipped: OpenDisposition = surface == .webPane ? .externalApp : .currentPane
-            return flipped.presentation(surface: surface, support: support).feedforwardSuffix
-        }
-        return nil
+        modifierDisposition(for: support, surface: surface, modifiers: modifiers, modifierMap: modifierMap)?
+            .presentation(surface: surface, support: support).feedforwardSuffix
     }
 
     @MainActor

@@ -1048,13 +1048,9 @@ struct LauncherView: View {
         #else
         modifiers = []
         #endif
-        if modifiers.isEmpty { return comp.snapshot.disposition }
-        return WorkspaceNavigationPolicy.resolve(
-            support: support,
-            surface: .launcher,
-            modifiers: modifiers,
-            modifierMap: keymap.navigationModifiers
-        )
+        return WorkspaceNavigationPolicy.modifierDisposition(
+            for: support, surface: .launcher, modifiers: modifiers, modifierMap: keymap.navigationModifiers
+        ) ?? comp.snapshot.disposition
     }
 
     private func selectCompositionCompletion(_ completion: PluginCommandCompletion) {
@@ -1800,7 +1796,11 @@ struct LauncherView: View {
                 } else {
                     isSearchFocused = false
                 }
-                onRunCommand(cmd, typedTitle, resolvedDisposition)
+                let commandOverride = WorkspaceNavigationPolicy.modifierDisposition(
+                    for: item.dispositionSupport, surface: .launcher,
+                    modifiers: modifiers, modifierMap: keymap.navigationModifiers
+                )
+                onRunCommand(cmd, typedTitle, commandOverride)
             }
         }
     }
