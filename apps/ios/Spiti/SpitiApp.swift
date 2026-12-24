@@ -1577,24 +1577,18 @@ private struct SpitiRoot: View {
                             message: "That note is no longer in this workspace."
                         )
                     },
-                    onOpenOwnedURI: { route, disposition in
-                        switch route {
-                        case .note(let link): handleNoteDeepLink(link.withDisposition(disposition ?? link.disposition))
-                        case .invitation(let url): handleExternalInviteURL(url)
-                        case .folder: break
-                        }
-                    }
+                    onOpenOwnedURI: handleOwnedURI
                 )
             }
         }
         .onChange(of: incomingURL, initial: true) { _, url in
             guard let url else { return }
             incomingURL = nil
-            if let deepLink = SpitiNoteDeepLink(url: url) {
-                handleNoteDeepLink(deepLink)
-                return
+            if let route = WorkspaceOwnedURI(url: url) {
+                handleOwnedURI(route, disposition: nil)
+            } else {
+                handleExternalInviteURL(url)
             }
-            handleExternalInviteURL(url)
         }
         .alert(alertState?.title ?? "Spiti+", isPresented: Binding(
             get: { alertState != nil }, set: { if !$0 { alertState = nil } }
@@ -1659,6 +1653,14 @@ private struct SpitiRoot: View {
                     ?? NotesFolderError.unavailable.errorDescription
                     ?? "Notes folder unavailable."
             )
+        }
+    }
+
+    private func handleOwnedURI(_ route: WorkspaceOwnedURI, disposition: OpenDisposition?) {
+        switch route {
+        case .note(let link): handleNoteDeepLink(link.withDisposition(disposition ?? link.disposition))
+        case .invitation(let url): handleExternalInviteURL(url)
+        case .folder: break
         }
     }
 

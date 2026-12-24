@@ -227,6 +227,22 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(controller.activePane.selection, .web(url: "https://example.com"))
     }
 
+    func testNestedTargetWidthUsesTheRenderedAncestorWidth() throws {
+        let target = WorkspacePaneState(selection: .empty)
+        let sibling = WorkspacePaneState(selection: .empty)
+        let nested = SplitNode.split(id: UUID(), axis: .vertical, ratio: 0.5, first: .leaf(target), second: .leaf(sibling))
+        let root = SplitNode.split(
+            id: UUID(), axis: .vertical, ratio: 0.2, first: nested,
+            second: .leaf(WorkspacePaneState(selection: .empty))
+        )
+        let frames = root.layoutFrames(in: CGRect(x: 0, y: 0, width: 1000, height: 600))
+        let measuredWidth = try XCTUnwrap(frames[target.id]).width
+            + (try XCTUnwrap(frames[sibling.id])).width + SplitNode.dividerThickness
+        let ancestor = try XCTUnwrap(root.nearestVerticalSplitAncestor(forPaneID: target.id, rootContainerWidth: 1000))
+        XCTAssertEqual(ancestor.splitID, nested.id)
+        XCTAssertEqual(ancestor.ancestorPixelWidth, measuredWidth)
+    }
+
     func testAnonymousPipelineTargetDoesNotExposePaneIdentity() throws {
         let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
         let paneID = controller.activePaneID

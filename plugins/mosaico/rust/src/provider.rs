@@ -12,6 +12,7 @@ use fava_primitives::{Event, PublicKey};
 use fava_signer::Signer;
 use fava_signer_local::LocalSigner;
 use fava_simple_groups::SimpleGroupMetadata;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use spiti_plugin_api::{
@@ -199,16 +200,12 @@ pub struct DispatchActionPromptResult {
 }
 
 fn percent_encode_uri_component(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
-        if unreserved {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
+    const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'~');
+    utf8_percent_encode(input, URI_COMPONENT).to_string()
 }
 
 fn format_mosaico_channel_uri(

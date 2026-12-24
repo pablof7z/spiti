@@ -27,7 +27,7 @@ enum PaneWidthSpec: Equatable, Sendable {
 extension SplitNode {
     /// Returns the split ID and whether `paneID` sits in `.first` or `.second` for the
     /// nearest enclosing `.vertical` split ancestor, along with that ancestor's effective
-    /// pixel width derived by multiplying all enclosing `.vertical` split ratios from root.
+    /// width as laid out by the enclosing vertical splits.
     func nearestVerticalSplitAncestor(
         forPaneID targetPaneID: UUID,
         rootContainerWidth: CGFloat
@@ -41,8 +41,9 @@ extension SplitNode {
             case .leaf(let pane):
                 return pane.id == targetPaneID ? best : nil
             case .split(let id, let axis, let ratio, let first, let second):
-                let firstWidth = axis == .vertical ? currentWidth * ratio : currentWidth
-                let secondWidth = axis == .vertical ? currentWidth * (1 - ratio) : currentWidth
+                let (firstWidth, secondWidth) = axis == .vertical
+                    ? Self.resolvedChildLengths(totalLength: currentWidth, ratio: ratio, minChildLength: Self.minPaneWidth)
+                    : (currentWidth, currentWidth)
                 let nextBestFirst: (UUID, Bool, CGFloat)? = axis == .vertical ? (id, false, currentWidth) : best
                 if let found = walk(first, currentWidth: firstWidth, best: nextBestFirst) {
                     return found
@@ -66,8 +67,9 @@ extension SplitNode {
         case .fraction(let f):
             desiredFraction = f
         case .pixels(let px):
-            if ancestorPixelWidth > 0 {
-                desiredFraction = px / ancestorPixelWidth
+            let usableWidth = ancestorPixelWidth - Self.dividerThickness
+            if usableWidth > 0 {
+                desiredFraction = px / usableWidth
             } else {
                 desiredFraction = 0.4
             }
