@@ -119,11 +119,31 @@ enum BuiltInExecutableCommands {
         source: "mac_app"
     )
 
+    static let newNote = ExecutableCommandDescriptor(
+        id: CommandID.newNote,
+        title: "New Note",
+        subtitle: "Create a blank note or use a template",
+        systemImage: "square.and.pencil",
+        parameterSummary: "New {template} in {directory}",
+        parameters: [
+            PluginCommandParameter(id: NewNoteCommandArgs.template, placeholder: "template", kind: .path, isOptional: true),
+            PluginCommandParameter(id: NewNoteCommandArgs.directory, placeholder: "folder", kind: .path, isOptional: true),
+            PluginCommandParameter(id: NewNoteCommandArgs.title, placeholder: "title", kind: .text, isOptional: true),
+        ],
+        outputFields: [],
+        dispositionSupport: .allPaneTargets(default: .currentPane),
+        scope: "window",
+        executionMode: "ui",
+        source: "mac_app"
+    )
+
     struct Definition: Sendable {
         let descriptor: ExecutableCommandDescriptor
         let launcherCategory: LauncherCommandCategory
         let launcherKeywords: [String]
         let launcherFooterVerb: String
+        let showsCreationLocation: Bool
+        let composesInLauncher: Bool
         let complete: @Sendable (String, String) -> [PluginCommandCompletion]
         let display: @Sendable (String, CommandValue) -> String?
         let dispatch: @MainActor @Sendable (WorkspaceRootView, CommandInvocationInput, Bool) async -> CommandDispatchResult
@@ -135,11 +155,24 @@ enum BuiltInExecutableCommands {
             launcherCategory: .navigation,
             launcherKeywords: ["url", "link", "open"],
             launcherFooterVerb: "open",
+            showsCreationLocation: false,
+            composesInLauncher: true,
             complete: { parameter, query in completeOpenURIArgument(parameterID: parameter, query: query) },
             display: { parameter, value in displayOpenURIArgument(parameterID: parameter, value: value) },
             dispatch: { workspace, input, canPrompt in
                 await workspace.dispatchOpenURICommand(input, canPrompt: canPrompt)
             }
+        ),
+        Definition(
+            descriptor: newNote,
+            launcherCategory: .note,
+            launcherKeywords: ["create", "draft", "document", "add"],
+            launcherFooterVerb: "create",
+            showsCreationLocation: true,
+            composesInLauncher: false,
+            complete: { _, _ in [] },
+            display: { _, _ in nil },
+            dispatch: { workspace, input, _ in workspace.dispatchNewNoteCommand(input) }
         ),
     ]
 
@@ -151,7 +184,7 @@ enum BuiltInExecutableCommands {
     }
 
     static func descriptor(for id: String) -> ExecutableCommandDescriptor? {
-        definition(for: id)?.descriptor
+        all.first { $0.id == CommandID.normalize(id) }
     }
 
     static func completeArgument(commandID: String, parameterID: String, query: String) -> [PluginCommandCompletion] {

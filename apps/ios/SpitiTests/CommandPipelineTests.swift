@@ -370,7 +370,7 @@ final class CommandPipelineTests: XCTestCase {
                 initialPipeline: pipeline,
                 isNew: false,
                 commands: [command],
-                pluginHost: store.pluginHost,
+                commandCatalog: store.commandCatalog,
                 onSave: { _ in },
                 onDelete: {},
                 onCancel: {}

@@ -417,12 +417,6 @@ enum CommandRegistry {
             macDefault: nil, iPadDefault: nil
         ),
         BuiltInCommandDefinition(
-            id: CommandID.newNoteRoot, title: "New Note at Root", subtitle: nil,
-            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
-            macDefault: nil, iPadDefault: nil,
-            discovery: .init(scope: .window, description: "Create a new note at the workspace root", capability: \CommandMenuCapabilities.hasActiveWorkspace)
-        ),
-        BuiltInCommandDefinition(
             id: CommandID.newContact, title: "New Contact", subtitle: nil,
             scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
             macDefault: nil, iPadDefault: nil,

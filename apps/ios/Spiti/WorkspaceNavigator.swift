@@ -617,23 +617,6 @@ extension KanbanNoteOpenTarget {
     }
 }
 
-extension QuickActionOpenMode {
-    var openDisposition: OpenDisposition {
-        switch self {
-        case .splitRight:
-            return .split(.right)
-        case .splitBelow:
-            return .split(.down)
-        case .currentPane:
-            return .currentPane
-        case .newTab:
-            return .newTab
-        case .newWindow:
-            return .newWindow
-        }
-    }
-}
-
 struct WorkspaceResolvedNoteTarget {
     let path: String
 
@@ -652,7 +635,7 @@ enum NavigationSurface: Equatable, Hashable, Sendable {
     case search
     case launcher
     case breadcrumb
-    case quickAction
+    case pinnedCommand
 }
 
 extension PluginOpenDisposition {

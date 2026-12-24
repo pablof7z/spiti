@@ -82,8 +82,7 @@ import io.f7z.spiti.domain.views.FolderCollapseWindow
 import io.f7z.spiti.domain.views.ItemSortContext
 import io.f7z.spiti.domain.views.ItemSorter
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
-import io.f7z.spiti.domain.views.QuickActionSurface
-import io.f7z.spiti.domain.views.ResolvedQuickAction
+import io.f7z.spiti.domain.views.ResolvedPinnedCommand
 import io.f7z.spiti.domain.views.SettingsPathTarget
 import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.workspace.SidebarUnseenKind
@@ -129,8 +128,8 @@ fun SidebarTreeContent(
     onCreateNote: (inDirectory: String) -> Unit,
     onOpenSettings: () -> Unit,
     onManageGroups: () -> Unit,
-    onRunQuickAction: ((ResolvedQuickAction) -> Unit)? = null,
-    onConfigureQuickActions: ((SettingsPathTarget) -> Unit)? = null,
+    onRunPinnedCommand: ((ResolvedPinnedCommand, String) -> Unit)? = null,
+    onConfigurePinnedCommands: ((SettingsPathTarget) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var expandedIds by remember(state.activeGroupId) { mutableStateOf(setOf<String>()) }
@@ -488,11 +487,11 @@ fun SidebarTreeContent(
                                     ) {
                                 val actionTarget = LayeredSettingsResolver.target(node.notePath, node.title)
                                 val groupId = state.activeGroupId
-                                if (groupId != null && state.canMutateGroupSettings && onRunQuickAction != null) {
-                                    for (action in store.resolveWorkspaceQuickActions(actionTarget.scopePath, QuickActionSurface.SIDEBAR).launchableInWorkspace()) {
-                                        DropdownMenuItem(text = { Text(action.action.name) }, onClick = {
+                                if (groupId != null && state.canMutateGroupSettings && onRunPinnedCommand != null) {
+                                    for (resolved in store.resolveWorkspacePinnedCommands(actionTarget.scopePath).launchableInWorkspace()) {
+                                        DropdownMenuItem(text = { Text(resolved.pin.displayLabel) }, onClick = {
                                             contextNode = null
-                                            onRunQuickAction(action)
+                                            onRunPinnedCommand(resolved, actionTarget.scopePath)
                                         })
                                     }
                                 }
@@ -502,10 +501,10 @@ fun SidebarTreeContent(
                                         folderSortTarget = actionTarget
                                     })
                                 }
-                                if (onConfigureQuickActions != null) {
-                                    DropdownMenuItem(text = { Text("Quick Action Settings") }, onClick = {
+                                if (onConfigurePinnedCommands != null) {
+                                    DropdownMenuItem(text = { Text("Pinned Commands") }, onClick = {
                                         contextNode = null
-                                        onConfigureQuickActions(actionTarget)
+                                        onConfigurePinnedCommands(actionTarget)
                                     })
                                 }
                                 DropdownMenuItem(

@@ -27,7 +27,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
     let onCreateNote: (String) -> Void
     var onCreateContact: ((String) -> Void)? = nil
     var onCreateView: ((String) -> Void)? = nil
-    var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)? = nil
+    var onRunPinnedCommand: ((ResolvedPinnedCommand, String) -> Void)? = nil
     var onOpenAppearance: ((String, String) -> Void)? = nil
     var onOpenLauncher: (() -> Void)? = nil
     let onOpenSettings: () -> Void
@@ -117,7 +117,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     pinnedViewSummariesByPath: store.sidebarPinnedViewSummariesByPath,
                     pinnedItems: store.pinnedEntries(for: activeLayoutID),
                     assetRevisionTick: store.assetRevisionTick,
-                    quickActionsRevisionTick: store.quickActionsRevisionTick,
+                    pinnedCommandsRevisionTick: store.pinnedCommandsRevisionTick,
                     unseenPaths: store.activeUnseenPaths,
                     recentlyOpenedAtByPath: store.recentlyOpenedNoteDates(),
                     collapseWindowForDirectory: { dir in
@@ -127,8 +127,14 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     liveUpdatedAtForPath: { store.modifiedAt(for: $0) },
                     folderIconImage: { store.folderIconImage(forDirectory: $0) },
                     noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
-                    quickActionsForPath: { path in
-                        store.resolvedQuickActions(forNotePath: path, surface: .sidebarRow)
+                    pinnedCommandsForPath: { path in
+                        store.resolvedPinnedCommands(forNotePath: path).map { resolved in
+                            SidebarPinnedCommandItem(
+                                resolved: resolved,
+                                title: store.commandCatalog.displayTitle(for: resolved.pin),
+                                systemImage: store.commandCatalog.displayIcon(for: resolved.pin)
+                            )
+                        }
                     },
                     selection: drawerSelection,
                     expandedNodeIDs: $expandedNodeIDs,
@@ -211,10 +217,10 @@ struct WorkspaceSidebarDrawerOverlay: View {
                             handler(path, title)
                         }
                     },
-                    onRunQuickAction: onRunQuickAction.map { handler in
-                        { resolved in
+                    onRunPinnedCommand: onRunPinnedCommand.map { handler in
+                        { resolved, notePath in
                             dismissDrawer()
-                            handler(resolved)
+                            handler(resolved, notePath)
                         }
                     },
                     extraContentInsets: UIEdgeInsets(top: topBarHeight, left: 0, bottom: bottomBarHeight, right: 0)

@@ -21,7 +21,7 @@ struct WorkspaceSplitView: View {
     let onCreateNote: (String) -> Void
     var onCreateContact: ((String) -> Void)? = nil
     var onCreateView: ((String) -> Void)? = nil
-    var onRunQuickAction: ((ResolvedPathQuickAction, UUID?) -> Void)? = nil
+    var onRunPinnedCommand: ((ResolvedPinnedCommand, String?, UUID?) -> Void)? = nil
     let onSelectHistoryTarget: (WorkspaceSidebarSelection) -> Void
     let canGoBack: Bool
     let canGoForward: Bool
@@ -410,7 +410,7 @@ struct WorkspaceSplitView: View {
             pinnedViewSummariesByPath: store.sidebarPinnedViewSummariesByPath,
             pinnedItems: store.pinnedEntries(for: resolvedActiveLayoutID),
             assetRevisionTick: store.assetRevisionTick,
-            quickActionsRevisionTick: store.quickActionsRevisionTick,
+            pinnedCommandsRevisionTick: store.pinnedCommandsRevisionTick,
             unseenPaths: store.activeUnseenPaths,
             recentlyOpenedAtByPath: store.recentlyOpenedNoteDates(),
             collapseWindowForDirectory: { dir in
@@ -420,8 +420,14 @@ struct WorkspaceSplitView: View {
             liveUpdatedAtForPath: { store.modifiedAt(for: $0) },
             folderIconImage: { store.folderIconImage(forDirectory: $0) },
             noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
-            quickActionsForPath: { path in
-                store.resolvedQuickActions(forNotePath: path, surface: .sidebarRow)
+            pinnedCommandsForPath: { path in
+                store.resolvedPinnedCommands(forNotePath: path).map { resolved in
+                    SidebarPinnedCommandItem(
+                        resolved: resolved,
+                        title: store.commandCatalog.displayTitle(for: resolved.pin),
+                        systemImage: store.commandCatalog.displayIcon(for: resolved.pin)
+                    )
+                }
             },
             selection: $selection,
             expandedNodeIDs: sidebarExpandedBinding,
@@ -490,9 +496,9 @@ struct WorkspaceSplitView: View {
                     in: store.pathCatalog
                 )
             },
-            onRunQuickAction: onRunQuickAction.map { handler in
-                { resolved in
-                    handler(resolved, nil)
+            onRunPinnedCommand: onRunPinnedCommand.map { handler in
+                { resolved, notePath in
+                    handler(resolved, notePath, nil)
                 }
             },
             onOpenWithDisposition: {
@@ -1163,8 +1169,8 @@ struct WorkspaceSplitView: View {
             }
         }
         .environment(\.pluginNavigation, paneNavBox)
-        .environment(\.workspaceRunQuickAction, onRunQuickAction.map { handler in
-            { resolved in handler(resolved, nil) }
+        .environment(\.workspaceRunPinnedCommand, onRunPinnedCommand.map { handler in
+            { resolved, notePath in handler(resolved, notePath, nil) }
         })
         .environment(\.workspaceConsumeAutoFocus, { path in
             if pendingAutoFocusPath?.caseInsensitiveCompare(path) == .orderedSame {
@@ -1275,8 +1281,8 @@ struct WorkspaceSplitView: View {
                     }
                 }
             )
-            .environment(\.workspaceRunQuickAction, onRunQuickAction.map { handler in
-                { resolved in handler(resolved, nil) }
+            .environment(\.workspaceRunPinnedCommand, onRunPinnedCommand.map { handler in
+                { resolved, notePath in handler(resolved, notePath, nil) }
             })
 
         case .search:
@@ -2178,8 +2184,8 @@ struct WorkspaceSplitView: View {
                     )
                 }
             )
-            .environment(\.workspaceRunQuickAction, onRunQuickAction.map { handler in
-                { resolved in handler(resolved, pane.id) }
+            .environment(\.workspaceRunPinnedCommand, onRunPinnedCommand.map { handler in
+                { resolved, notePath in handler(resolved, notePath, pane.id) }
             })
             .environment(\.workspaceConsumeAutoFocus, { path in
                 if pendingAutoFocusPath?.caseInsensitiveCompare(path) == .orderedSame {

@@ -381,22 +381,12 @@ struct HotkeyBinding: Codable, Equatable, Hashable, Sendable {
 // MARK: - Keymap Override, Categories, Scope & Host Ownership
 
 enum KeymapOverride: Codable, Equatable, Sendable {
-    case custom(binding: HotkeyBinding, lastKnownTitle: String?)
+    case custom(binding: HotkeyBinding, lastKnownTitle: String?, disposition: PinnedOpenDisposition? = nil)
     case unbound
 
-    var binding: HotkeyBinding? {
-        switch self {
-        case .custom(let binding, _): return binding
-        case .unbound: return nil
-        }
-    }
-
-    var lastKnownTitle: String? {
-        switch self {
-        case .custom(_, let title): return title
-        case .unbound: return nil
-        }
-    }
+    var binding: HotkeyBinding? { if case .custom(let b, _, _) = self { return b }; return nil }
+    var lastKnownTitle: String? { if case .custom(_, let t, _) = self { return t }; return nil }
+    var disposition: PinnedOpenDisposition? { if case .custom(_, _, let d) = self { return d }; return nil }
 }
 
 enum KeymapScope: String, Codable, Equatable, Hashable, Sendable {
@@ -718,10 +708,6 @@ final class KeymapStore: ObservableObject {
             return path.rawValue
         case .scopedCommand(let commandID, let scopePath):
             return "\(commandID) on \(scopePath.rawValue)"
-        case .quickAction(_, let actionID, let anchor):
-            return "\(actionID) on \(anchor.rawValue)"
-        case .template:
-            return "New from Template"
         case .launcherPreset:
             return "Deleted Launcher Command"
         case .pipeline:
@@ -732,19 +718,20 @@ final class KeymapStore: ObservableObject {
     // MARK: - Binding Mutations
 
     func setBinding(_ binding: HotkeyBinding?, for target: CommandTarget, title: String? = nil) {
+        let existingDisposition = overrides[target]?.disposition
         let defaultValue = CommandRegistry.definition(for: target)?.defaultBinding(isMac: isMac)
         if let def = CommandRegistry.definition(for: target) {
-            if binding == defaultValue {
+            if binding == defaultValue && existingDisposition == nil {
                 overrides.removeValue(forKey: target)
             } else if let binding {
-                overrides[target] = .custom(binding: binding, lastKnownTitle: title ?? def.title)
+                overrides[target] = .custom(binding: binding, lastKnownTitle: title ?? def.title, disposition: existingDisposition)
             } else {
                 overrides[target] = .unbound
             }
         } else {
             if let binding {
                 let resolvedTitle = title ?? overrides[target]?.lastKnownTitle
-                overrides[target] = .custom(binding: binding, lastKnownTitle: resolvedTitle)
+                overrides[target] = .custom(binding: binding, lastKnownTitle: resolvedTitle, disposition: existingDisposition)
             } else {
                 overrides.removeValue(forKey: target)
             }
@@ -769,7 +756,10 @@ final class KeymapStore: ObservableObject {
         persistAndNotify()
     }
 
-    func prunePathOverrides(for paths: [CanonicalLogicalPath]) {
+    func prunePathOverrides(
+        for paths: [CanonicalLogicalPath],
+        pathParameterIDs: (String) -> Set<String> = { _ in [] }
+    ) {
         let prunedPaths = Set(paths.filter { !$0.isRoot })
         guard !prunedPaths.isEmpty else { return }
 
@@ -779,11 +769,13 @@ final class KeymapStore: ObservableObject {
                 return prunedPaths.contains(path)
             case .scopedCommand(_, let scopePath):
                 return prunedPaths.contains(scopePath)
-            case .quickAction(let definedAt, _, let anchor):
-                return prunedPaths.contains(definedAt) || prunedPaths.contains(anchor)
-            case .template(let path, let scope):
-                return prunedPaths.contains(path) || (scope.map { prunedPaths.contains($0) } ?? false)
-            case .command, .parameterizedCommand, .launcherPreset, .pipeline:
+            case .parameterizedCommand(let id, let boundArguments):
+                let pathKeys = pathParameterIDs(id)
+                return boundArguments.contains { key, argument in
+                    guard pathKeys.contains(key), let value = argument.stringValue, value.hasPrefix("/") else { return false }
+                    return prunedPaths.contains(CanonicalLogicalPath(value))
+                }
+            case .command, .launcherPreset, .pipeline:
                 return false
             }
         }
@@ -794,7 +786,10 @@ final class KeymapStore: ObservableObject {
         persistAndNotify()
     }
 
-    func rekeyPathOverrides(mapping: [CanonicalLogicalPath: CanonicalLogicalPath]) {
+    func rekeyPathOverrides(
+        mapping: [CanonicalLogicalPath: CanonicalLogicalPath],
+        pathParameterIDs: (String) -> Set<String> = { _ in [] }
+    ) {
         guard !mapping.isEmpty else { return }
 
         // Longest-ancestor-first ordering so nested folders rewrite before outer ancestors.
@@ -828,27 +823,25 @@ final class KeymapStore: ObservableObject {
             case .scopedCommand(let commandID, let scopePath):
                 let next = mappedPath(for: scopePath)
                 updatedTarget = next == scopePath ? target : .scopedCommand(commandID: commandID, scopePath: next)
-            case .quickAction(let definedAt, let actionID, let anchor):
-                let nextDefinedAt = mappedPath(for: definedAt)
-                let nextAnchor = mappedPath(for: anchor)
-                if nextDefinedAt != definedAt || nextAnchor != anchor {
-                    updatedTarget = .quickAction(
-                        definedAtScopePath: nextDefinedAt,
-                        actionID: actionID,
-                        anchorScopePath: nextAnchor
-                    )
-                } else {
+            case .parameterizedCommand(let id, let boundArguments):
+                let pathKeys = pathParameterIDs(id)
+                if pathKeys.isEmpty {
                     updatedTarget = target
-                }
-            case .template(let path, let scope):
-                let nextPath = mappedPath(for: path)
-                let nextScope = scope.map(mappedPath(for:))
-                if nextPath != path || nextScope != scope {
-                    updatedTarget = .template(path: nextPath, scope: nextScope)
                 } else {
-                    updatedTarget = target
+                    var remapped = boundArguments
+                    var argChanged = false
+                    for (key, argument) in boundArguments where pathKeys.contains(key) {
+                        guard let value = argument.stringValue, value.hasPrefix("/") else { continue }
+                        let current = CanonicalLogicalPath(value)
+                        let next = mappedPath(for: current)
+                        if next != current {
+                            remapped[key] = .string(next.rawValue)
+                            argChanged = true
+                        }
+                    }
+                    updatedTarget = argChanged ? .command(id: id, boundArguments: remapped) : target
                 }
-            case .command, .parameterizedCommand, .launcherPreset, .pipeline:
+            case .command, .launcherPreset, .pipeline:
                 updatedTarget = target
             }
 
@@ -901,9 +894,9 @@ final class KeymapStore: ObservableObject {
         }
         var didUpdateOverride = false
         for cmd in next {
-            if case .custom(let binding, let oldTitle) = overrides[cmd.target],
+            if case .custom(let binding, let oldTitle, let disposition) = overrides[cmd.target],
                oldTitle != cmd.title {
-                overrides[cmd.target] = .custom(binding: binding, lastKnownTitle: cmd.title)
+                overrides[cmd.target] = .custom(binding: binding, lastKnownTitle: cmd.title, disposition: disposition)
                 didUpdateOverride = true
             }
         }

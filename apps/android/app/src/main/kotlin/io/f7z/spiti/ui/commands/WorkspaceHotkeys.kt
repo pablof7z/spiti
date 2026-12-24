@@ -30,7 +30,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import io.f7z.spiti.domain.views.QuickActionReference
 import io.f7z.spiti.pluginkit.SpitiLocalStore
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -62,7 +61,6 @@ data class WorkspaceShortcut(val keyCode: Int, val modifiers: Int) {
 /** Command identifiers shared with the Apple launcher. Plugin commands use the host's canonical ID. */
 internal object WorkspaceCommandID {
     const val NEW_NOTE = "workspace.new-note"
-    const val NEW_NOTE_ROOT = "workspace.new-note-root"
     const val SAVE_NOTE = "note.save"
     const val TOGGLE_PIN = "toggle-pin-note"
     const val DELETE_NOTE = "delete-note"
@@ -85,9 +83,8 @@ sealed interface LauncherTarget {
     val historyId: String
         get() = when (this) {
             Open -> WorkspaceCommandID.LAUNCHER
-            is Command -> id
+            is Command -> if (arguments.isEmpty()) id else "$id?${arguments.entries.sortedBy { it.key }.joinToString("&") { "${it.key}=${it.value}" }}"
             is Path -> "path:$logicalPath"
-            is QuickAction -> "qa:${reference.id}"
             is Preset -> "preset:$id"
         }
 
@@ -95,13 +92,10 @@ sealed interface LauncherTarget {
     data object Open : LauncherTarget
 
     @Serializable
-    data class Command(val id: String) : LauncherTarget
+    data class Command(val id: String, val arguments: Map<String, String> = emptyMap()) : LauncherTarget
 
     @Serializable
     data class Path(val logicalPath: String) : LauncherTarget
-
-    @Serializable
-    data class QuickAction(val reference: QuickActionReference) : LauncherTarget
 
     @Serializable
     data class Preset(val id: String) : LauncherTarget

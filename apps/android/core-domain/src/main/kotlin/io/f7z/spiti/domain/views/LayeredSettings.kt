@@ -779,6 +779,42 @@ object LayeredSettingsResolver {
         return dirPath to (if (updatedParent.isEmpty) null else updatedParent)
     }
 
+    fun updatedSharedDirectoryNodes(
+        target: SettingsPathTarget,
+        shared: Map<String, SettingsNode>,
+        mutate: (SettingsNode) -> SettingsNode,
+        clearChild: (SettingsNode) -> SettingsNode,
+        isSetInNode: (SettingsNode) -> Boolean,
+    ): Map<String, SettingsNode?> {
+        val normalized = normalizePath(target.scopePath)
+        fun storedKey(path: String) = shared.keys.firstOrNull {
+            normalizePath(it).equals(path, ignoreCase = true)
+        }
+        val directKey = storedKey(normalized)
+        val parentAndStem = parentAndStem(normalized)
+        val updates = linkedMapOf<String, SettingsNode?>()
+        if (target.isDirectory || normalized == "/" || directKey != null) {
+            val key = directKey ?: normalized
+            updates[key] = mutate(shared[key] ?: SettingsNode()).takeUnless { it.isEmpty }
+            parentAndStem?.let { (parent, stem) ->
+                val parentKey = storedKey(parent) ?: return@let
+                val node = shared.getValue(parentKey)
+                val child = node.child(stem) ?: return@let
+                if (isSetInNode(child)) {
+                    updates[parentKey] = node.withChild(clearChild(child).takeUnless { it.isEmpty }, stem)
+                        .takeUnless { it.isEmpty }
+                }
+            }
+        } else if (parentAndStem != null) {
+            val (parent, stem) = parentAndStem
+            val parentKey = storedKey(parent) ?: parent
+            val node = shared[parentKey] ?: SettingsNode()
+            val child = mutate(node.child(stem) ?: SettingsNode()).takeUnless { it.isEmpty }
+            updates[parentKey] = node.withChild(child, stem).takeUnless { it.isEmpty }
+        }
+        return updates
+    }
+
     fun updatedSharedDirectoryNodeForFont(
         font: FontSetting,
         target: SettingsPathTarget,

@@ -16,6 +16,7 @@ struct CommandInvocationInput: Equatable, Sendable {
     var arguments: [String: CommandValue]
     var invocationContext: CommandValue?
     var disposition: OpenDisposition?
+    var sourcePaneID: UUID?
     var pipelineExecution: CommandPipelineExecution?
     var resolvedURI: ResolvedWorkspaceURL?
 
@@ -463,6 +464,7 @@ final class WorkspaceCommandRouter: ObservableObject {
         }
         var effectiveInput = input
         effectiveInput.arguments = mergedArgs
+        effectiveInput.disposition = input.disposition ?? KeymapStore.shared.overrides[target]?.disposition?.openDisposition
 
         #if targetEnvironment(macCatalyst)
         if sceneID == nil,
@@ -517,6 +519,7 @@ final class WorkspaceCommandRouter: ObservableObject {
         }
         let window = CommandRegistry.builtIns.compactMap { command -> ExecutableCommandDescriptor? in
             guard let discovery = command.discovery, appCommands[command.id] == nil,
+                  BuiltInExecutableCommands.descriptor(for: command.id) == nil,
                   DevicePlatform.isMac || !command.isMacOnly else { return nil }
             return .unparameterized(
                 id: command.id, title: command.title, subtitle: discovery.description,
@@ -536,13 +539,13 @@ final class WorkspaceCommandRouter: ObservableObject {
     func isParameterizedCommand(_ target: CommandTarget, pluginHost: SpitiPluginHost) -> Bool {
         switch target {
         case .command(let id), .parameterizedCommand(let id, _):
-            if let descriptor = BuiltInExecutableCommands.descriptor(for: id) {
-                return !descriptor.parameters.isEmpty
+            if let definition = BuiltInExecutableCommands.definition(for: id) {
+                return definition.composesInLauncher
             }
+            return parameterizedDescriptor(id: id, pluginHost: pluginHost)?.parameters.isEmpty == false
         default:
-            break
+            return false
         }
-        return pluginHost.isParameterizedLauncherCommand(target)
     }
 
     func completeArgument(

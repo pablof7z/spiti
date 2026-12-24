@@ -255,36 +255,42 @@ final class KeymapStoreTests: XCTestCase {
 
         let pathTarget = CommandTarget.path(note)
         let scopedTarget = CommandTarget.boundCommand(id: CommandID.newNote, scope: project)
-        let qaTarget = CommandTarget.quickAction(
-            definedAtScopePath: project,
-            actionID: "capture",
-            anchorScopePath: note
+        let paramTarget = CommandTarget.command(
+            id: CommandID.newNote,
+            boundArguments: [NewNoteCommandArgs.template: .string("/templates/daily"), NewNoteCommandArgs.directory: .string(note.rawValue)]
         )
-        let templateTarget = CommandTarget.template(path: CanonicalLogicalPath("/templates/daily"), scope: note)
+        let relativeTarget = CommandTarget.command(
+            id: CommandID.newNote,
+            boundArguments: [NewNoteCommandArgs.directory: .string("spiti")]
+        )
         let unrelatedTarget = CommandTarget.path(sibling)
+        let pathParamKeys: (String) -> Set<String> = { id in
+            id == CommandID.newNote ? [NewNoteCommandArgs.template, NewNoteCommandArgs.directory] : []
+        }
 
         store.setBinding(b1, for: pathTarget, title: "Inbox")
         store.setBinding(b2, for: scopedTarget, title: "New Note")
-        store.setBinding(b3, for: qaTarget, title: "Capture")
-        store.setBinding(b4, for: templateTarget, title: "Daily")
+        store.setBinding(b3, for: paramTarget, title: "Daily")
+        store.setBinding(b4, for: relativeTarget, title: "Relative")
         store.setBinding(b5, for: unrelatedTarget, title: "Other")
 
         // Root is ignored to prevent accidental global wipes.
-        store.prunePathOverrides(for: [.root])
+        store.prunePathOverrides(for: [.root], pathParameterIDs: pathParamKeys)
         XCTAssertEqual(store.binding(for: pathTarget), b1)
 
-        // Pruning only `/projects/spiti` removes targets referencing `/projects/spiti` without wiping live children.
-        store.prunePathOverrides(for: [project])
+        // Pruning `/projects/spiti` removes scopedTarget without corrupting relative `directory: "spiti"`.
+        store.prunePathOverrides(for: [project], pathParameterIDs: pathParamKeys)
         XCTAssertEqual(store.binding(for: pathTarget), b1)
         XCTAssertNil(store.binding(for: scopedTarget))
-        XCTAssertNil(store.binding(for: qaTarget))
-        XCTAssertEqual(store.binding(for: templateTarget), b4)
+        XCTAssertEqual(store.binding(for: paramTarget), b3)
+        XCTAssertEqual(store.binding(for: relativeTarget), b4)
         XCTAssertEqual(store.binding(for: unrelatedTarget), b5)
 
-        // Pruning the child note itself releases its own and template-scoped overrides while preserving unrelated targets.
-        store.prunePathOverrides(for: [note])
+        // Pruning the child note itself releases its own and parameterized-path overrides while preserving unrelated targets.
+        store.prunePathOverrides(for: [note], pathParameterIDs: pathParamKeys)
         XCTAssertNil(store.binding(for: pathTarget))
-        XCTAssertNil(store.binding(for: templateTarget))
+        XCTAssertNil(store.binding(for: paramTarget))
+        XCTAssertEqual(store.binding(for: relativeTarget), b4)
         XCTAssertEqual(store.binding(for: unrelatedTarget), b5)
     }
 

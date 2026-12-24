@@ -791,11 +791,11 @@ struct WorkspaceRootView: View {
                         launcherSession.open()
                     },
                     onOpenEntry: { openEntry($0) },
-                    onCreateNote: createNewNote(inDirectory:),
+                    onCreateNote: { createNewNote(inDirectory: $0) },
                     onCreateContact: presentNewContact(inDirectory:),
                     onCreateView: presentNewView(inDirectory:),
-                    onRunQuickAction: { resolved, paneID in
-                        executeAndOpenQuickAction(resolved, sourcePaneID: paneID)
+                    onRunPinnedCommand: { resolved, notePath, paneID in
+                        executePinnedCommand(resolved, contextNotePath: notePath, sourcePaneID: paneID)
                     },
                     onSelectHistoryTarget: navigateSidebar(to:),
                     canGoBack: canGoBack,
@@ -834,8 +834,8 @@ struct WorkspaceRootView: View {
                         .environment(\.documentBlockRequests, documentBlockRequests)
                         .environment(\.activeEditorTarget, activeEditorTarget)
                         .environment(\.activeWorkspaceLayoutID, layoutController.activeLayoutID)
-                        .environment(\.workspaceRunQuickAction, { resolved in
-                            executeAndOpenQuickAction(resolved)
+                        .environment(\.workspaceRunPinnedCommand, { resolved, notePath in
+                            executePinnedCommand(resolved, contextNotePath: notePath)
                         })
                         .environment(\.workspacePullDownQuickOpen, {
                             guard !showingTreeSheet,
@@ -885,8 +885,8 @@ struct WorkspaceRootView: View {
                         onCreateView: { directory in
                             presentNewView(inDirectory: directory)
                         },
-                        onRunQuickAction: { resolved in
-                            executeAndOpenQuickAction(resolved)
+                        onRunPinnedCommand: { resolved, notePath in
+                            executePinnedCommand(resolved, contextNotePath: notePath)
                         },
                         onOpenAppearance: { path, title in
                             drawerPathSettingsTarget = LayeredSettingsResolver.target(
@@ -1917,7 +1917,10 @@ struct WorkspaceRootView: View {
         sidebarSelection = layoutController.activeSelection
     }
 
-    private func openEntry(_ selectedPath: String, autoFocus: Bool = false, disposition: OpenDisposition? = nil) {
+    private func openEntry(
+        _ selectedPath: String, autoFocus: Bool = false,
+        disposition: OpenDisposition? = nil, sourcePaneID: UUID? = nil
+    ) {
         let target: WorkspaceSidebarSelection = .note(path: selectedPath)
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {
@@ -1933,12 +1936,12 @@ struct WorkspaceRootView: View {
                     modifierMap: KeymapStore.shared.navigationModifiers
                 )
             }
-            if resolvedDisposition != .currentPane {
+            if resolvedDisposition != .currentPane || sourcePaneID != nil {
                 WorkspaceNavigator.execute(
                     selection: target,
                     autoFocus: autoFocus,
                     disposition: resolvedDisposition,
-                    sourcePaneID: nil,
+                    sourcePaneID: sourcePaneID,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
                     openExternalURL: { openURL($0) },
@@ -1968,8 +1971,12 @@ struct WorkspaceRootView: View {
         }
     }
 
-    private func createNewNote(inDirectory directory: String) {
-        openNewDraft(.blank(inDirectory: directory))
+    private func createNewNote(
+        inDirectory directory: String,
+        disposition: OpenDisposition? = nil,
+        sourcePaneID: UUID? = nil
+    ) {
+        openNewDraft(.blank(inDirectory: directory), disposition: disposition, sourcePaneID: sourcePaneID)
     }
 
     @discardableResult
@@ -2436,19 +2443,56 @@ struct WorkspaceRootView: View {
         openNewDraft(draft, disposition: launch.disposition, sourcePaneID: launch.sourcePaneID)
     }
 
-    private func executeAndOpenQuickAction(
-        _ resolved: ResolvedPathQuickAction,
-        initialTitle: String? = nil,
-        sourcePaneID: UUID? = nil
+    private func executePinnedCommand(
+        _ resolved: ResolvedPinnedCommand,
+        contextNotePath: String? = nil,
+        sourcePaneID: UUID? = nil,
+        explicitDisposition: OpenDisposition? = nil
     ) {
-        guard let request = store.resolveQuickActionLaunch(
-            resolved,
-            initialTitle: initialTitle
-        ) else {
-            showCommandPaletteToast("Template unavailable. Choose a template in Quick Action settings.")
-            return
+        let path = contextNotePath.map { store.pathCatalog.canonicalLogicalPath(forStorage: $0).authoredPath }
+        let disposition = explicitDisposition ?? resolved.pin.disposition?.openDisposition
+        Task { @MainActor in
+            var input = CommandInvocationInput.interactive(logicalPath: path, disposition: disposition)
+            input.sourcePaneID = sourcePaneID
+            _ = await routeWorkspaceCommand(resolved.target, input: input)
         }
-        startTemplateLaunch(request, disposition: resolved.action.openMode.openDisposition, sourcePaneID: sourcePaneID)
+    }
+
+    func dispatchNewNoteCommand(_ input: CommandInvocationInput) -> CommandDispatchResult {
+        let contextScope = input.logicalPath.map { CanonicalLogicalPath($0) }
+        let anchorScope = contextScope
+            ?? activeNotePathForCommands.map { store.pathCatalog.scope(forStorageDirectory: store.pathCatalog.companionDirectory(forStorage: $0)) }
+            ?? .root
+        let fallbackDirectory: String
+        if let execution = input.pipelineExecution {
+            guard let directory = execution.creationDirectory else {
+                return .unavailable(reason: "The original note location is unavailable.")
+            }
+            fallbackDirectory = directory
+        } else {
+            fallbackDirectory = contextScope.flatMap { store.pathCatalog.storageDirectory(for: $0) } ?? activeNewNoteDirectory
+        }
+        let resolution = store.commandCatalog.resolveNewNote(
+            boundArguments: input.arguments, anchorScope: anchorScope, fallbackDirectory: fallbackDirectory
+        )
+        switch resolution {
+        case .unavailable(let reason):
+            if input.mode == .interactive { showCommandPaletteToast(reason) }
+            return .unavailable(reason: reason)
+        case .template(let request):
+            launcherSession.dismiss()
+            startTemplateLaunch(request, disposition: input.disposition ?? .currentPane, sourcePaneID: input.sourcePaneID)
+        case .blank(let targetDirectory, let effectiveTitle):
+            launcherSession.dismiss()
+            if let effectiveTitle {
+                let markdown = setLeadingMarkdownH1(markdown: "", title: effectiveTitle, replaceExisting: true)
+                let draft = NewNoteDraft(directory: targetDirectory, explicitPath: nil, fallbackSlug: WorkspacePath.slugify(effectiveTitle), initialMarkdown: markdown, displayTitle: effectiveTitle)
+                openNewDraft(draft, disposition: input.disposition, sourcePaneID: input.sourcePaneID)
+            } else {
+                createNewNote(inDirectory: targetDirectory, disposition: input.disposition, sourcePaneID: input.sourcePaneID)
+            }
+        }
+        return .executed(nil)
     }
 
     private func makeTemplateCommand(
@@ -2456,7 +2500,11 @@ struct WorkspaceRootView: View {
         scope: CanonicalLogicalPath?,
         destination: LauncherBoundTarget?
     ) -> LauncherCommand {
-        let target = CommandTarget.template(path: template.logicalPath, scope: scope)
+        var args: [String: CommandValue] = [NewNoteCommandArgs.template: .string(template.logicalPath.rawValue)]
+        if let scope, !scope.isRoot {
+            args[NewNoteCommandArgs.directory] = .string(scope.rawValue)
+        }
+        let target = CommandTarget.command(id: CommandID.newNote, boundArguments: args)
         return LauncherCommand(
             descriptor: LauncherCommandDescriptor(
                 target: target,
@@ -2466,47 +2514,41 @@ struct WorkspaceRootView: View {
                 keywords: ["template", "new", "create", template.title, template.displayPath],
                 acceptsTypedTitle: scope != nil,
                 boundTarget: destination,
-                footerVerb: "create"
+                footerVerb: "create",
+                dispositionSupport: .allPaneTargets(default: .currentPane)
             )
         ) { typedTitle, disposition in
             Task { @MainActor in
                 var args: [String: CommandValue] = [:]
-                if let typedTitle, !typedTitle.isEmpty { args["title"] = .string(typedTitle) }
+                if let typedTitle, !typedTitle.isEmpty { args[NewNoteCommandArgs.title] = .string(typedTitle) }
                 _ = await routeWorkspaceCommand(target, input: .interactive(arguments: args, disposition: disposition))
             }
         }
     }
 
-    private func makeQuickActionCommand(_ resolved: ResolvedPathQuickAction) -> LauncherCommand {
-        let propKeywords = resolved.action.properties.flatMap { spec -> [String] in
-            var tokens = [spec.key]
-            if let val = spec.defaultValue { tokens.append(val) }
-            return tokens
-        }
-        let target = LauncherRanker.resolveTarget(
-            forScope: resolved.anchorScopePath,
-            entries: store.index.entries,
-            pathCatalog: store.pathCatalog
-        )
-        let commandTarget = resolved.id
+    private func makePinnedCommand(_ resolved: ResolvedPinnedCommand, contextNotePath: String?) -> LauncherCommand {
+        let title = store.commandCatalog.displayTitle(for: resolved.pin)
+        let icon = store.commandCatalog.displayIcon(for: resolved.pin)
         return LauncherCommand(
             descriptor: LauncherCommandDescriptor(
-                target: commandTarget,
-                title: resolved.action.name,
+                target: resolved.target,
+                title: title,
                 subtitle: nil,
-                category: .quickActions,
-                systemImage: resolved.action.icon,
-                keywords: ["quick action", "new", "create"] + [target?.title].compactMap { $0 } + propKeywords,
-                acceptsTypedTitle: true,
-                boundTarget: target,
-                footerVerb: "run"
+                category: .pinned,
+                systemImage: icon,
+                keywords: ["pinned", title],
+                footerVerb: "run",
+                dispositionSupport: store.commandCatalog.dispositionSupport(
+                    for: resolved.target,
+                    defaultOverride: resolved.pin.disposition?.openDisposition
+                )
             )
-        ) { typedTitle, _ in
-            executeAndOpenQuickAction(resolved, initialTitle: typedTitle)
+        ) { _, disposition in
+            executePinnedCommand(resolved, contextNotePath: contextNotePath, explicitDisposition: disposition)
         }
     }
 
-    /// Single source of truth for all path-targeted commands & quick actions (used both
+    /// Single source of truth for all path-targeted commands and pins (used both
     /// for active-note context at root and for drilled-in path scopes via Tab).
     private func buildPathTargetCommands(
         scope canonicalScope: CanonicalLogicalPath,
@@ -2570,20 +2612,25 @@ struct WorkspaceRootView: View {
             }
         }
 
-        // 1. Path Quick Actions resolved for this scope (preserving surface: .commandPalette)
-        let quickActions = store.resolvedQuickActions(
-            in: canonicalScope,
-            surface: .commandPalette
-        )
-        for resolved in quickActions {
-            commands.append(makeQuickActionCommand(resolved))
+        // 1. Path Pinned Commands resolved for this scope
+        let pinnedCommands = store.resolvedPinnedCommands(in: canonicalScope)
+        for resolved in pinnedCommands {
+            commands.append(makePinnedCommand(resolved, contextNotePath: activeNotePath))
         }
 
         // 2. Scoped creation actions (when drilled into a path scope)
         if includeScopedCreation {
-            add("create-note", title: "New Note", category: .create, systemImage: "square.and.pencil",
-                keywords: ["new", "create", "note", "page"], footerVerb: "create") { _, _ in
-                createNewNote(inDirectory: target.directoryPath)
+            let scopedNewNote = CommandTarget.command(
+                id: CommandID.newNote,
+                boundArguments: [NewNoteCommandArgs.directory: .string(canonicalScope.rawValue)]
+            )
+            add(CommandID.newNote, target: scopedNewNote, title: "New Note", category: .create, systemImage: "square.and.pencil",
+                keywords: ["new", "create", "note", "page"], footerVerb: "create",
+                dispositionSupport: .allPaneTargets(default: .currentPane)) { typedTitle, disposition in
+                Task { @MainActor in
+                    let arguments = typedTitle.map { [NewNoteCommandArgs.title: CommandValue.string($0)] } ?? [:]
+                    _ = await routeWorkspaceCommand(scopedNewNote, input: .interactive(arguments: arguments, disposition: disposition))
+                }
             }
             add("create-view", title: "New View", category: .create, systemImage: "rectangle.grid.1x2",
                 keywords: ["new", "create", "view", "kanban", "table", "list", "calendar"],
@@ -2709,10 +2756,6 @@ struct WorkspaceRootView: View {
         return commands
     }
 
-    static func shouldIncludeNewNoteInRoot(activeDirectory: String) -> Bool {
-        !activeDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/")).isEmpty
-    }
-
     private func buildGlobalLauncherCommands() -> [LauncherCommand] {
         var commands: [LauncherCommand] = []
 
@@ -2744,7 +2787,7 @@ struct WorkspaceRootView: View {
             ) { _, disposition in perform(disposition) })
         }
 
-        // Contextual active-note commands & quick actions
+        // Contextual active-note commands & pinned commands
         if let activePath = activeNotePathForCommands {
             let activeDir = store.pathCatalog.companionDirectory(forStorage: activePath)
             commands.append(contentsOf: buildPathTargetCommands(
@@ -2753,12 +2796,9 @@ struct WorkspaceRootView: View {
                 includeScopedCreation: false
             ))
         } else {
-            let rootQuickActions = store.resolvedQuickActions(
-                forNotePath: nil,
-                surface: .commandPalette
-            )
-            for resolved in rootQuickActions {
-                commands.append(makeQuickActionCommand(resolved))
+            let rootPinnedCommands = store.resolvedPinnedCommands(forNotePath: nil)
+            for resolved in rootPinnedCommands {
+                commands.append(makePinnedCommand(resolved, contextNotePath: nil))
             }
         }
 
@@ -2816,21 +2856,15 @@ struct WorkspaceRootView: View {
 
         for definition in BuiltInExecutableCommands.definitions {
             let command = definition.descriptor
-            addDispatched(command.id, title: command.title, subtitle: command.subtitle,
-                category: definition.launcherCategory, systemImage: command.systemImage,
-                keywords: definition.launcherKeywords, footerVerb: definition.launcherFooterVerb)
-        }
-
-        addDispatched(CommandID.newNote, title: "New Note",
-            subtitle: activeCreateTarget == nil ? "Create in workspace root" : nil,
-            category: .note, systemImage: "square.and.pencil",
-            keywords: ["create", "draft", "document", "add"],
-            boundTarget: activeCreateTarget, footerVerb: "create")
-
-        if Self.shouldIncludeNewNoteInRoot(activeDirectory: activeNewNoteDirectory) {
-            addDispatched(CommandID.newNoteRoot, title: "New Note in Root", subtitle: "Create at top level",
-                category: .note, systemImage: "doc.badge.plus",
-                keywords: ["create", "root", "top level", "draft"], footerVerb: "create")
+            let destination = definition.showsCreationLocation ? activeCreateTarget : nil
+            let subtitle = definition.showsCreationLocation && destination == nil
+                ? "Create in workspace root" : command.subtitle
+            addDispatched(
+                command.id, title: command.title, subtitle: subtitle, category: definition.launcherCategory,
+                systemImage: command.systemImage, keywords: definition.launcherKeywords,
+                boundTarget: destination, footerVerb: definition.launcherFooterVerb,
+                dispositionSupport: command.dispositionSupport?.dispositionSupport ?? .none
+            )
         }
 
         addDispatched(CommandID.newContact, title: "New Contact",
@@ -3208,31 +3242,25 @@ struct WorkspaceRootView: View {
         case .parameterizedCommand(let id, let boundArguments):
             let router = WorkspaceCommandRouter.shared
             guard let descriptor = router.parameterizedDescriptor(id: id, pluginHost: store.pluginHost) else { return nil }
-            let title = router.formattedParameterizedTitle(
-                pluginHost: store.pluginHost,
-                canonicalCommandID: descriptor.id,
-                fallbackTitle: descriptor.title,
-                parameterSummary: descriptor.parameterSummary,
-                parameters: descriptor.parameters,
-                boundArguments: boundArguments,
-                includePluginPrefix: true
-            )
+            let title = store.commandCatalog.formattedTitle(canonicalCommandID: id, boundArguments: boundArguments)
+            let isNewNote = id == CommandID.newNote
             return LauncherCommand(
                 descriptor: LauncherCommandDescriptor(
                     target: target,
                     title: title,
                     subtitle: descriptor.subtitle,
-                    category: .navigation,
+                    category: isNewNote ? .create : .navigation,
                     systemImage: descriptor.systemImage,
                     keywords: [title] + boundArguments.values.map(\.displayText),
-                    footerVerb: "run",
+                    footerVerb: isNewNote ? "create" : "run",
                     dispositionSupport: descriptor.dispositionSupport?.dispositionSupport ?? .none
                 )
-            ) { _, disposition in
+            ) { typedTitle, disposition in
                 Task { @MainActor in
+                    let arguments = typedTitle.map { [NewNoteCommandArgs.title: CommandValue.string($0)] } ?? [:]
                     _ = await routeWorkspaceCommand(
                         target,
-                        input: .interactive(disposition: disposition)
+                        input: .interactive(arguments: arguments, disposition: disposition)
                     )
                 }
             }
@@ -3242,26 +3270,6 @@ struct WorkspaceRootView: View {
                 activeNotePath: nil,
                 includeScopedCreation: true
             ).first(where: { $0.target == target })
-        case .quickAction(_, _, let anchor):
-            let resolvedList = store.resolvedQuickActions(
-                in: anchor,
-                surface: .commandPalette
-            )
-            guard let resolved = resolvedList.first(where: { $0.id == target }) else {
-                return nil
-            }
-            return makeQuickActionCommand(resolved)
-        case .template(let path, let scope):
-            guard scope.map({ store.pathCatalog.hasExistingScope($0) }) != false,
-                  let template = TemplateChoice.options(from: store.allTemplates).first(where: { $0.logicalPath == path }) else { return nil }
-            let destination = scope.flatMap {
-                LauncherRanker.resolveTarget(
-                    forScope: $0,
-                    entries: store.index.entries,
-                    pathCatalog: store.pathCatalog
-                )
-            }
-            return makeTemplateCommand(template, scope: scope, destination: destination)
         case .launcherPreset(let id):
             guard let preset = KeymapStore.shared.preset(id: id) else { return nil }
             return makeLauncherPresetCommand(preset)
@@ -3297,8 +3305,10 @@ struct WorkspaceRootView: View {
         _ target: CommandTarget,
         input: String?,
         disposition: OpenDisposition? = nil,
+        sourcePaneID: UUID? = nil,
         pipelineExecution: CommandPipelineExecution? = nil
     ) -> CommandDispatchResult {
+        let disposition = disposition ?? KeymapStore.shared.overrides[target]?.disposition?.openDisposition
         switch target {
         case .command(let id):
             if id == CommandID.launcher {
@@ -3328,13 +3338,6 @@ struct WorkspaceRootView: View {
                 pipelineExecution == nil ? activeNewNoteDirectory : pipelineExecution?.creationDirectory
             }
             switch id {
-            case CommandID.newNote:
-                guard let creationDirectory = creationDirectory() else { return .unavailable(reason: "The original note location is unavailable.") }
-                createNewNote(inDirectory: creationDirectory)
-                return .executed(nil)
-            case CommandID.newNoteRoot:
-                createNewNote(inDirectory: "")
-                return .executed(nil)
             case CommandID.newContact:
                 guard let creationDirectory = creationDirectory() else { return .unavailable(reason: "The original note location is unavailable.") }
                 presentNewContact(inDirectory: creationDirectory)
@@ -3359,7 +3362,7 @@ struct WorkspaceRootView: View {
                 return .executed(nil)
             case CommandID.goHome:
                 if let startPath = store.resolvedStartPageStoragePath {
-                    openEntry(startPath, disposition: disposition)
+                    openEntry(startPath, disposition: disposition, sourcePaneID: sourcePaneID)
                 }
                 return .executed(nil)
             #if !targetEnvironment(macCatalyst)
@@ -3516,12 +3519,12 @@ struct WorkspaceRootView: View {
             switch store.resolveTarget(forLogicalPath: canonicalPath.rawValue) {
             case .note(let storagePath, let isArchived) where !isArchived:
                 launcherSession.dismiss()
-                openEntry(storagePath, disposition: disposition)
+                openEntry(storagePath, disposition: disposition, sourcePaneID: sourcePaneID)
                 return .executed(nil)
             case .root:
                 launcherSession.dismiss()
                 if let startPath = store.resolvedStartPageStoragePath {
-                    openEntry(startPath, disposition: disposition)
+                    openEntry(startPath, disposition: disposition, sourcePaneID: sourcePaneID)
                 }
                 return .executed(nil)
             case .virtualPlugin(let logicalPath):
@@ -3541,20 +3544,7 @@ struct WorkspaceRootView: View {
                 return .staleTarget(label: canonicalPath.rawValue)
             }
 
-        case .template(let path, let scope):
-            guard let request = store.resolveTemplateLaunch(
-                templateLogicalPath: path,
-                scope: scope,
-                targetDirectory: activeNewNoteDirectory,
-                titleOverride: input
-            ) else {
-                showCommandPaletteToast("Template unavailable.")
-                return .unavailable(reason: "Template unavailable")
-            }
-            launcherSession.dismiss()
-            startTemplateLaunch(request, disposition: disposition ?? .currentPane)
-            return .executed(nil)
-        case .scopedCommand, .quickAction:
+        case .scopedCommand:
             if let cmd = resolveLauncherCommand(for: target) {
                 launcherSession.dismiss()
                 cmd.perform(input, disposition)
@@ -3598,7 +3588,7 @@ struct WorkspaceRootView: View {
             }
             return ResolvedCommandTargetInfo(
                 title: KeymapStore.shared.title(for: target),
-                subtitle: "Plugin unavailable",
+                subtitle: "Command unavailable",
                 systemImage: "command",
                 isStale: true
             )
@@ -3671,16 +3661,7 @@ struct WorkspaceRootView: View {
                 )
             }
 
-        case .template(_, let scope):
-            let command = resolveLauncherCommand(for: target)
-            return ResolvedCommandTargetInfo(
-                title: command?.descriptor.title ?? KeymapStore.shared.title(for: target),
-                subtitle: scope.map { store.pathCatalog.displayLogicalPath(for: $0) },
-                systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
-                isStale: command == nil
-            )
-
-        case .scopedCommand(_, let scopePath), .quickAction(_, _, let scopePath):
+        case .scopedCommand(_, let scopePath):
             if let cmd = resolveLauncherCommand(for: target) {
                 return ResolvedCommandTargetInfo(
                     title: cmd.descriptor.title,
@@ -3692,7 +3673,7 @@ struct WorkspaceRootView: View {
             return ResolvedCommandTargetInfo(
                 title: KeymapStore.shared.title(for: target),
                 subtitle: store.pathCatalog.displayLogicalPath(for: scopePath),
-                systemImage: "bolt",
+                systemImage: "command",
                 isStale: true
             )
 
@@ -4013,7 +3994,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var pendingLightboxDismissAction: (() -> Void)?
     @State private var quickLookItem: QuickLookPreviewItem?
 
-    @Environment(\.workspaceRunQuickAction) private var runQuickAction
+    @Environment(\.workspaceRunPinnedCommand) private var runPinnedCommand
     @Environment(\.workspaceConsumeAutoFocus) private var consumeAutoFocus
 
     @Environment(\.openURL) private var openURL
@@ -4623,9 +4604,9 @@ struct WorkspaceDocumentScreen: View {
 
     @ViewBuilder
     private func regularDocumentBody(document: NoteDocument, assetTick: Int) -> some View {
-        let pageQuickActions: [ResolvedPathQuickAction] = {
+        let pagePinnedCommands: [ResolvedPinnedCommand] = {
             guard let activePath, !isDraft else { return [] }
-            return store.resolvedQuickActions(forNotePath: activePath, surface: .pageHeader)
+            return store.resolvedPinnedCommands(forNotePath: activePath)
         }()
         let documentIsContact = activePath != nil && document.isContact
         let summary = NoteSummary(text: document.body, pending: false, blocked: false, showsApproval: false)
@@ -4752,7 +4733,7 @@ struct WorkspaceDocumentScreen: View {
                 showsTreeSheetButton: !showsBackButton && onOpenTreeSheet != nil,
                 showsBackButton: showsBackButton,
                 hierarchy: hierarchy,
-                pageQuickActions: runQuickAction != nil ? pageQuickActions : [],
+                pagePinnedCommands: runPinnedCommand != nil ? pagePinnedCommands : [],
                 collaborators: collaborators,
                 colorScheme: colorScheme,
                 showsDoneButton: !isDraft && (isEditorFocused || (documentIsContact && isEditing)),
@@ -4783,7 +4764,9 @@ struct WorkspaceDocumentScreen: View {
                 onJumpToHierarchy(target)
             }
             toolbarActions.onOpenTreeSheet = onOpenTreeSheet
-            toolbarActions.onRunQuickAction = runQuickAction
+            toolbarActions.onRunPinnedCommand = runPinnedCommand.map { handler in { resolved in handler(resolved, activePath) } }
+            toolbarActions.labelForPinnedCommand = { store.commandCatalog.displayTitle(for: $0.pin) }
+            toolbarActions.iconForPinnedCommand = { store.commandCatalog.displayIcon(for: $0.pin) }
             toolbarActions.avatarForCollaborator = { endpoint, name in
                 let data = store.roster?.avatarData(forPeerEndpoint: endpoint, fallbackName: name)
                 return WorkspaceMedia.avatarImage(for: data)
@@ -5573,7 +5556,7 @@ private struct DocumentToolbarState: Equatable {
     let showsTreeSheetButton: Bool
     let showsBackButton: Bool
     let hierarchy: WorkspaceNavigationHierarchy?
-    let pageQuickActions: [ResolvedPathQuickAction]
+    let pagePinnedCommands: [ResolvedPinnedCommand]
     let collaborators: [DocumentToolbarCollaborator]
     let colorScheme: ColorScheme
     let showsDoneButton: Bool
@@ -5592,7 +5575,7 @@ private struct DocumentToolbarState: Equatable {
         showsTreeSheetButton: false,
         showsBackButton: false,
         hierarchy: nil,
-        pageQuickActions: [],
+        pagePinnedCommands: [],
         collaborators: [],
         colorScheme: .light,
         showsDoneButton: false,
@@ -5615,7 +5598,9 @@ private final class DocumentToolbarActionsBox {
     var onBack: () -> Void = {}
     var onSelectHierarchy: (WorkspaceHierarchyTarget) -> Void = { _ in }
     var onOpenTreeSheet: (() -> Void)?
-    var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)?
+    var onRunPinnedCommand: ((ResolvedPinnedCommand) -> Void)?
+    var labelForPinnedCommand: (ResolvedPinnedCommand) -> String = { $0.pin.label ?? $0.pin.id }
+    var iconForPinnedCommand: (ResolvedPinnedCommand) -> String = { $0.pin.icon ?? "pin.fill" }
     var avatarForCollaborator: (String, String) -> UIImage? = { _, _ in nil }
     var onDone: () -> Void = {}
     var onToggleProperties: () -> Void = {}
@@ -5648,12 +5633,14 @@ private struct DocumentToolbarModifier: ViewModifier {
                         WorkspaceSidebarDrawerButton(action: { actions.onOpenTreeSheet?() })
                     }
                 }
-                if !state.pageQuickActions.isEmpty {
+                if !state.pagePinnedCommands.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
-                        QuickActionsToolbarControl(
-                            actions: state.pageQuickActions,
+                        PinnedCommandsToolbarControl(
+                            pins: state.pagePinnedCommands,
+                            labelForPin: actions.labelForPinnedCommand,
+                            iconForPin: actions.iconForPinnedCommand,
                             compactStyle: false,
-                            onRun: { actions.onRunQuickAction?($0) }
+                            onRun: { actions.onRunPinnedCommand?($0) }
                         )
                     }
                 }

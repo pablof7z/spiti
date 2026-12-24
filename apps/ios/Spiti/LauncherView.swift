@@ -392,7 +392,7 @@ struct LauncherView: View {
             let allTrackedTargets = Set(pinnedTargetsSnapshot).union(historySnapshot.keys)
             for target in allTrackedTargets where commandsByTarget[target] == nil {
                 switch target {
-                case .scopedCommand, .quickAction, .template, .launcherPreset, .parameterizedCommand, .pipeline:
+                case .scopedCommand, .launcherPreset, .parameterizedCommand, .pipeline:
                     if let resolved = resolveCommandForTarget(target) {
                         commandsByTarget[target] = resolved
                     }
@@ -691,12 +691,8 @@ struct LauncherView: View {
         if comp.steps.count > 1 {
             return comp.steps.map(\.title).joined(separator: " | ")
         }
-        return WorkspaceCommandRouter.shared.formattedParameterizedTitle(
-            pluginHost: store.pluginHost,
+        return store.commandCatalog.formattedTitle(
             canonicalCommandID: comp.canonicalCommandID,
-            fallbackTitle: comp.title,
-            parameterSummary: comp.parameterSummary,
-            parameters: comp.allParameters,
             boundArguments: comp.boundArguments,
             includePluginPrefix: false
         )
@@ -970,8 +966,7 @@ struct LauncherView: View {
         let bound = comp.boundArguments
         isLoadingCompletions = true
         Task { @MainActor in
-            let items = await WorkspaceCommandRouter.shared.completeArgument(
-                pluginHost: store.pluginHost,
+            let items = await store.commandCatalog.completeArgument(
                 canonicalCommandID: cmdID,
                 parameterID: paramID,
                 query: q,
@@ -992,11 +987,7 @@ struct LauncherView: View {
         for comp: LauncherPipelineComposition,
         explicitModifiers: NavigationModifiers?
     ) -> OpenDisposition? {
-        guard let hostCmd = store.pluginHost.launcherCommands().first(where: {
-            $0.canonicalCommandID == comp.canonicalCommandID
-        }),
-              let support = hostCmd.command.dispositionSupport?.dispositionSupport,
-              support != .none else {
+        guard let support = store.commandCatalog.command(id: comp.canonicalCommandID)?.dispositionSupport else {
             return nil
         }
         let modifiers: NavigationModifiers
@@ -1011,7 +1002,7 @@ struct LauncherView: View {
         modifiers = []
         #endif
         return WorkspaceNavigationPolicy.resolve(
-            support: support,
+            support: support.dispositionSupport,
             surface: .launcher,
             modifiers: modifiers,
             modifierMap: keymap.navigationModifiers
@@ -1035,7 +1026,7 @@ struct LauncherView: View {
         let cmdID = comp.canonicalCommandID
         let bound = comp.boundArguments
         Task { @MainActor in
-            let nextDynamic = await store.pluginHost.dynamicParameters(
+            let nextDynamic = await store.commandCatalog.dynamicParameters(
                 for: cmdID,
                 boundArguments: bound
             )
@@ -1101,7 +1092,7 @@ struct LauncherView: View {
             let cmdID = comp.canonicalCommandID
             let bound = comp.boundArguments
             Task { @MainActor in
-                let nextDynamic = await store.pluginHost.dynamicParameters(
+                let nextDynamic = await store.commandCatalog.dynamicParameters(
                     for: cmdID,
                     boundArguments: bound
                 )
@@ -1635,7 +1626,7 @@ struct LauncherView: View {
                 presentation.composition = comp
                 presentation.spec.query = ""
                 Task { @MainActor in
-                    let nextDynamic = await store.pluginHost.dynamicParameters(
+                    let nextDynamic = await store.commandCatalog.dynamicParameters(
                         for: cmdID,
                         boundArguments: bound
                     )

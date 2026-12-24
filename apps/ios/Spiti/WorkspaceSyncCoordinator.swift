@@ -298,12 +298,12 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         }
     }
 
-    func setSharedPathQuickActions(_ actions: [PathQuickAction], for target: SettingsPathTarget) throws {
+    func setSharedPathPinnedCommands(_ pins: [PathPinnedCommand], for target: SettingsPathTarget) throws {
         if isLinked && !canRenameGroup {
             throw WorkspaceError.ApprovalRequired
         }
-        let updates = LayeredSettingsResolver.updatedSharedDirectoryNodesForQuickActions(
-            actions,
+        let updates = LayeredSettingsResolver.updatedSharedDirectoryNodesForPinnedCommands(
+            pins,
             target: target,
             shared: store.sharedPathSettings
         )

@@ -442,6 +442,7 @@ extension WorkspaceRootView {
                 normalizedTarget,
                 input: effectiveInput.stringArgument("title") ?? effectiveInput.logicalPath,
                 disposition: effectiveInput.disposition,
+                sourcePaneID: effectiveInput.sourcePaneID,
                 pipelineExecution: effectiveInput.pipelineExecution
             )
 
@@ -516,7 +517,8 @@ extension WorkspaceRootView {
             return dispatchCommandTargetSync(
                 normalizedTarget,
                 input: effectiveInput.stringArgument("title") ?? effectiveInput.logicalPath,
-                disposition: effectiveInput.disposition
+                disposition: effectiveInput.disposition,
+                sourcePaneID: effectiveInput.sourcePaneID
             )
         }
     }

@@ -84,7 +84,7 @@ struct CommandPipelineSettingsView: View {
                     initialPipeline: draft,
                     isNew: isCreatingNew,
                     commands: availableCommands,
-                    pluginHost: store.pluginHost,
+                    commandCatalog: store.commandCatalog,
                     onSave: { saved in
                         keymap.savePipeline(saved)
                         editingPipeline = nil
@@ -109,7 +109,7 @@ struct CommandPipelineEditorSheet: View {
     @State private var pipeline: CommandPipeline
     let isNew: Bool
     let commands: [ExecutableCommandDescriptor]
-    let pluginHost: SpitiPluginHost
+    let commandCatalog: ParameterizedCommandCatalog
     let onSave: (CommandPipeline) -> Void
     let onDelete: (() -> Void)?
     let onCancel: () -> Void
@@ -118,7 +118,7 @@ struct CommandPipelineEditorSheet: View {
         initialPipeline: CommandPipeline,
         isNew: Bool,
         commands: [ExecutableCommandDescriptor],
-        pluginHost: SpitiPluginHost,
+        commandCatalog: ParameterizedCommandCatalog,
         onSave: @escaping (CommandPipeline) -> Void,
         onDelete: (() -> Void)?,
         onCancel: @escaping () -> Void
@@ -126,7 +126,7 @@ struct CommandPipelineEditorSheet: View {
         _pipeline = State(initialValue: initialPipeline)
         self.isNew = isNew
         self.commands = commands
-        self.pluginHost = pluginHost
+        self.commandCatalog = commandCatalog
         self.onSave = onSave
         self.onDelete = onDelete
         self.onCancel = onCancel
@@ -169,8 +169,7 @@ struct CommandPipelineEditorSheet: View {
                             }
                         },
                         completeArgument: { cmdID, paramID, query, bound in
-                            await WorkspaceCommandRouter.shared.completeArgument(
-                                pluginHost: pluginHost,
+                            await commandCatalog.completeArgument(
                                 canonicalCommandID: cmdID,
                                 parameterID: paramID,
                                 query: query,
@@ -178,7 +177,7 @@ struct CommandPipelineEditorSheet: View {
                             )
                         },
                         dynamicParameters: { cmdID, bound in
-                            await pluginHost.dynamicParameters(
+                            await commandCatalog.dynamicParameters(
                                 for: cmdID,
                                 boundArguments: bound
                             )

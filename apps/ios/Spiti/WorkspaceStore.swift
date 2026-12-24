@@ -68,7 +68,6 @@ struct TemplateLaunchRequest: Equatable, Sendable {
     fileprivate let targetDirectory: String
     fileprivate let anchorScopePath: CanonicalLogicalPath
     fileprivate var titleOverride: String? = nil
-    fileprivate var overrides: TemplateOverrides? = nil
 
     var variables: [TemplateVariable] { template?.variables ?? [] }
 }
@@ -143,11 +142,12 @@ final class WorkspaceStore: ObservableObject {
     private static let logger = Logger(subsystem: "app.pfer.spiti", category: "WorkspaceStore")
 
     private var templateWorkspaceSession = UUID()
+    lazy var commandCatalog = ParameterizedCommandCatalog(store: self)
 
     @Published private(set) var groupID: UUID? {
         didSet {
             if groupID != oldValue { templateWorkspaceSession = UUID() }
-            cachedResolvedQuickActions.removeAll()
+            cachedResolvedPinnedCommands.removeAll()
             cachedHiddenSettingsSignature = nil
         }
     }
@@ -156,7 +156,7 @@ final class WorkspaceStore: ObservableObject {
     private(set) var folderTitleRules: [String: [String]] = [:]
     @Published private(set) var sharedPathSettings: [String: SettingsNode] = [:] {
         didSet {
-            cachedResolvedQuickActions.removeAll()
+            cachedResolvedPinnedCommands.removeAll()
             cachedHiddenSettingsSignature = nil
         }
     }
@@ -165,12 +165,12 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var resolvedStartPageStoragePath: String?
     @Published private(set) var localSettings: LocalSettingsDocument = LocalSettingsDocument() {
         didSet {
-            cachedResolvedQuickActions.removeAll()
+            cachedResolvedPinnedCommands.removeAll()
             cachedHiddenSettingsSignature = nil
         }
     }
-    @Published private(set) var quickActionsRevisionTick = 0 {
-        didSet { cachedResolvedQuickActions.removeAll() }
+    @Published private(set) var pinnedCommandsRevisionTick = 0 {
+        didSet { cachedResolvedPinnedCommands.removeAll() }
     }
     @Published var showHiddenPaths: Bool = false {
         didSet {
@@ -876,7 +876,7 @@ final class WorkspaceStore: ObservableObject {
         )
         try localSettingsStore.save(next)
         localSettings = next
-        quickActionsRevisionTick += 1
+        pinnedCommandsRevisionTick += 1
         sidebarRevisionTick += 1
         directoryTopologyRevision += 1
         linkMetadataTick += 1
@@ -908,7 +908,7 @@ final class WorkspaceStore: ObservableObject {
         )
         try localSettingsStore.save(next)
         localSettings = next
-        quickActionsRevisionTick += 1
+        pinnedCommandsRevisionTick += 1
         sidebarRevisionTick += 1
         directoryTopologyRevision += 1
         linkMetadataTick += 1
@@ -951,99 +951,44 @@ final class WorkspaceStore: ObservableObject {
         return false
     }
 
-    // MARK: - Path Quick Actions
+    // MARK: - Path Pinned Commands
 
-    func resolvedQuickActions(
-        forNotePath notePath: String?,
-        surface: QuickActionSurface
-    ) -> [ResolvedPathQuickAction] {
+    func resolvedPinnedCommands(forNotePath notePath: String?) -> [ResolvedPinnedCommand] {
         let scope = notePath.map { pathCatalog.canonicalLogicalPath(forStorage: $0) } ?? .root
-        return resolvedQuickActions(in: scope, surface: surface)
+        return resolvedPinnedCommands(in: scope)
     }
 
-    private struct QuickActionsCacheKey: Hashable {
-        let scope: CanonicalLogicalPath
-        let surface: QuickActionSurface
-    }
-    private var cachedQuickActionTopology = -1
-    private var cachedResolvedQuickActions: [QuickActionsCacheKey: [ResolvedPathQuickAction]] = [:]
+    private var cachedPinnedCommandsTopology = -1
+    private var cachedResolvedPinnedCommands: [CanonicalLogicalPath: [ResolvedPinnedCommand]] = [:]
 
-    func resolvedQuickActions(
-        in scope: CanonicalLogicalPath,
-        surface: QuickActionSurface
-    ) -> [ResolvedPathQuickAction] {
-        if cachedQuickActionTopology != directoryTopologyRevision {
-            cachedResolvedQuickActions.removeAll()
-            cachedQuickActionTopology = directoryTopologyRevision
+    func resolvedPinnedCommands(in scope: CanonicalLogicalPath) -> [ResolvedPinnedCommand] {
+        if cachedPinnedCommandsTopology != directoryTopologyRevision {
+            cachedResolvedPinnedCommands.removeAll()
+            cachedPinnedCommandsTopology = directoryTopologyRevision
         }
-        let key = QuickActionsCacheKey(scope: scope, surface: surface)
-        if let cached = cachedResolvedQuickActions[key] {
+        if let cached = cachedResolvedPinnedCommands[scope] {
             return cached
         }
-        let resolved = PathQuickActionResolver.resolveActions(
+        let resolved = PathPinnedCommandResolver.resolve(
             in: scope,
-            surface: surface,
-            groupKey: settingsGroupKey,
-            local: localSettings,
-            shared: sharedPathSettings,
-            catalog: pathCatalog
+            shared: sharedPathSettings
         )
-        cachedResolvedQuickActions[key] = resolved
+        cachedResolvedPinnedCommands[scope] = resolved
         return resolved
     }
 
-    func definedQuickActions(
-        forScopePath scopePath: String,
-        scope: SettingsWriteScope
-    ) -> [PathQuickAction] {
-        switch scope {
-        case .everyoneInGroup:
-            return LayeredSettingsResolver.explicitSharedQuickActions(
-                at: scopePath,
-                in: sharedPathSettings
-            )
-        case .onlyForMe:
-            return LayeredSettingsResolver.explicitPersonalQuickActions(
-                groupKey: settingsGroupKey,
-                at: scopePath,
-                in: localSettings
-            )
-        }
+    func definedPinnedCommands(forScopePath scopePath: String) -> [PathPinnedCommand] {
+        LayeredSettingsResolver.explicitSharedPinnedCommands(
+            at: scopePath,
+            in: sharedPathSettings
+        )
     }
 
-    func combinedDefinedQuickActionsCount(forScopePath scopePath: String) -> Int {
-        PathQuickActionResolver.combinedActionsDefined(
-            at: CanonicalLogicalPath(scopePath),
-            groupKey: settingsGroupKey,
-            local: localSettings,
-            shared: sharedPathSettings
-        ).count
-    }
-
-    func inheritedQuickActions(forScopePath scopePath: String) -> [ResolvedPathQuickAction] {
-        PathQuickActionResolver.resolveInheritedActions(
+    func inheritedPinnedCommands(forScopePath scopePath: String) -> [ResolvedPinnedCommand] {
+        PathPinnedCommandResolver.resolveInherited(
             in: CanonicalLogicalPath(scopePath),
-            groupKey: settingsGroupKey,
-            local: localSettings,
-            shared: sharedPathSettings,
-            catalog: pathCatalog
+            shared: sharedPathSettings
         )
-    }
-
-    func setPersonalPathQuickActions(
-        _ actions: [PathQuickAction],
-        forScopePath scopePath: String
-    ) throws {
-        var next = localSettings
-        LayeredSettingsResolver.setPersonalPathQuickActions(
-            actions,
-            groupKey: settingsGroupKey,
-            path: scopePath,
-            local: &next
-        )
-        try localSettingsStore.save(next)
-        localSettings = next
-        quickActionsRevisionTick += 1
     }
 
     /// Template notes available for discovery in the active workspace.
@@ -1107,10 +1052,11 @@ final class WorkspaceStore: ObservableObject {
         templateLogicalPath: CanonicalLogicalPath,
         scope: CanonicalLogicalPath? = nil,
         targetDirectory: String,
-        titleOverride: String? = nil
+        titleOverride: String? = nil,
+        explicitReference: Bool = false
     ) -> TemplateLaunchRequest? {
         guard scope.map({ pathCatalog.hasExistingScope($0) }) != false,
-              let template = loadTemplate(at: templateLogicalPath),
+              let template = loadTemplate(at: templateLogicalPath, explicitReference: explicitReference),
               let destination = scope.map({ pathCatalog.storageDirectory(for: $0) }) ?? targetDirectory else { return nil }
         return TemplateLaunchRequest(
             displayName: template.entry.title,
@@ -1119,29 +1065,6 @@ final class WorkspaceStore: ObservableObject {
             targetDirectory: destination,
             anchorScopePath: scope ?? pathCatalog.scope(forStorageDirectory: targetDirectory),
             titleOverride: titleOverride
-        )
-    }
-
-    /// Resolves a Path Quick Action launch (with optional backing `type: template` note).
-    func resolveQuickActionLaunch(
-        _ resolved: ResolvedPathQuickAction,
-        initialTitle: String? = nil
-    ) -> TemplateLaunchRequest? {
-        let snapshot: TemplateSnapshot?
-        if let path = resolved.action.templatePath {
-            guard let template = loadTemplate(at: path, explicitReference: true) else { return nil }
-            snapshot = template.snapshot
-        } else {
-            snapshot = nil
-        }
-        return TemplateLaunchRequest(
-            displayName: resolved.action.name,
-            workspaceSession: templateWorkspaceSession,
-            template: snapshot,
-            targetDirectory: resolved.targetDirectory,
-            anchorScopePath: resolved.anchorScopePath,
-            titleOverride: initialTitle,
-            overrides: resolved.action.templateOverrides
         )
     }
 
@@ -1199,7 +1122,6 @@ final class WorkspaceStore: ObservableObject {
         )
         let rendered = TemplateRenderer.render(
             template: request.template,
-            overrides: request.overrides,
             fallbackName: request.displayName,
             context: context,
             titleOverride: request.titleOverride
@@ -1636,7 +1558,7 @@ final class WorkspaceStore: ObservableObject {
         if sharedPathSettings != snapshot.decodedPathSettings {
             folderTitleRules = snapshot.folderTitleRules
             sharedPathSettings = snapshot.decodedPathSettings
-            quickActionsRevisionTick += 1
+            pinnedCommandsRevisionTick += 1
             pathSettingsChanged = true
         }
         if layouts != snapshot.personLayouts {
@@ -1652,7 +1574,7 @@ final class WorkspaceStore: ObservableObject {
         let latestLocal = localSettingsStore.load()
         if localSettings != latestLocal {
             localSettings = latestLocal
-            quickActionsRevisionTick += 1
+            pinnedCommandsRevisionTick += 1
             pathSettingsChanged = true
         }
         let hiddenSettingsChanged = (hiddenSettingsSignature != previousHiddenSig)

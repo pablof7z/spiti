@@ -91,13 +91,6 @@ struct RenderedTemplateNote: Equatable, Sendable {
     let suggestedSlug: String
 }
 
-struct TemplateOverrides: Equatable, Sendable {
-    var title: String? = nil
-    var body: String? = nil
-    var fallbackName: String? = nil
-    var properties: [TemplateDraftProperty] = []
-}
-
 /// The authored content and prompt metadata captured together when a template is selected.
 typealias TemplateSnapshot = NoteTemplateSource
 
@@ -108,7 +101,7 @@ extension NoteTemplateSource {
     }
 }
 
-/// Single rendering engine shared by standalone `type: template` notes and Path Quick Actions.
+/// Single rendering engine for `type: template` notes.
 enum TemplateRenderer {
     private static func bindings(for context: TemplateRenderContext) -> TemplateBindings {
         TemplateBindings(
@@ -132,17 +125,16 @@ enum TemplateRenderer {
 
     static func render(
         template: TemplateSnapshot?,
-        overrides: TemplateOverrides?,
         fallbackName: String,
         context: TemplateRenderContext,
         titleOverride: String? = nil
     ) -> RenderedTemplateNote {
         let rendered = renderTemplateDraft(
             request: TemplateDraftRequest(
-                template: template, inlineBody: overrides?.body,
-                titleOverride: titleOverride, actionTitle: overrides?.title,
-                fallbackName: overrides?.fallbackName ?? fallbackName,
-                properties: overrides?.properties ?? []
+                template: template, inlineBody: nil,
+                titleOverride: titleOverride, actionTitle: nil,
+                fallbackName: fallbackName,
+                properties: []
             ),
             bindings: bindings(for: context),
             propertyContext: TemplatePropertyContext(
@@ -154,6 +146,4 @@ enum TemplateRenderer {
             markdown: rendered.markdown, title: rendered.title, suggestedSlug: rendered.slug
         )
     }
-
-
 }

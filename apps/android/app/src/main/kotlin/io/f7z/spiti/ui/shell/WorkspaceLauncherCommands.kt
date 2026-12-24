@@ -2,8 +2,6 @@ package io.f7z.spiti.ui.shell
 
 import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
-import io.f7z.spiti.domain.views.QuickActionSurface
-import io.f7z.spiti.domain.views.ResolvedQuickAction
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.pluginkit.PluginCommandOutcome
 import io.f7z.spiti.state.WorkspaceDestination
@@ -30,7 +28,7 @@ internal fun workspaceLauncherCommands(
     val currentNote = activeNotePath?.let { state.notesMap[it] }
     val catalog = state.index.notePaths
     val logicalPath = activeNotePath?.let(catalog::logicalPath)
-    return buildList {
+    val baseCommands = buildList {
         fun addCommand(id: String, title: String, category: String, subtitle: String? = null, perform: () -> Unit) {
             add(WorkspaceCommand(LauncherTarget.Command(id), title, category, subtitle) {
                 perform()
@@ -38,20 +36,8 @@ internal fun workspaceLauncherCommands(
             })
         }
         if (state.canMutateGroupSettings) {
-            val scope = LayeredSettingsResolver.scopePath(activeNotePath.orEmpty())
-            for (action in store.resolveWorkspaceQuickActions(scope, QuickActionSurface.PALETTE).launchableInWorkspace()) {
-                add(WorkspaceCommand(
-                    LauncherTarget.QuickAction(action.reference),
-                    action.action.name,
-                    "Quick Actions",
-                    WorkspacePath.logicalDirectoryPath(action.targetDirectory),
-                ))
-            }
             addCommand(WorkspaceCommandID.NEW_NOTE, "Create note", "Note") {
                 store.createNote(inDirectory = activeNotePath?.let(WorkspacePath::parentDirectory).orEmpty())
-            }
-            addCommand(WorkspaceCommandID.NEW_NOTE_ROOT, "Create note at workspace root", "Note") {
-                store.createNote()
             }
         }
         if (activeNotePath != null && currentNote != null && logicalPath != null) {
@@ -92,10 +78,42 @@ internal fun workspaceLauncherCommands(
         }
         addCommand(WorkspaceCommandID.SETTINGS, "Settings", "Settings", perform = onOpenSettings)
     }
-}
 
-internal fun resolveLauncherQuickAction(store: WorkspaceStore, target: LauncherTarget.QuickAction, state: WorkspaceUiState): ResolvedQuickAction? {
-    if (!state.canMutateGroupSettings || !store.canResolveQuickActionAnchor(target.reference.anchor)) return null
-    return store.resolveWorkspaceQuickActions(target.reference.anchor, QuickActionSurface.PALETTE)
-        .launchableInWorkspace().firstOrNull { it.id == target.reference.id }
+    val baseByTarget = baseCommands.associateBy { it.target }
+    val scope = LayeredSettingsResolver.scopePath(activeNotePath.orEmpty())
+    val pinnedCommands = buildList {
+        for (resolved in store.resolveWorkspacePinnedCommands(scope).launchableInWorkspace()) {
+            val pin = resolved.pin
+            val cmdId = pin.commandId?.takeIf { it.isNotBlank() }
+            val pinPath = pin.path?.takeIf { it.isNotBlank() }
+            if (cmdId != null) {
+                if (cmdId == WorkspaceCommandID.NEW_NOTE) {
+                    if (!state.canMutateGroupSettings) continue
+                    val target = LauncherTarget.Command(cmdId, pin.arguments)
+                    add(WorkspaceCommand(target, pin.displayLabel, "Pinned", resolved.definedAt.authoredPath) {
+                        val dirArg = pin.arguments["directory"].orEmpty()
+                        val dir = store.resolvePinnedCommandDirectory(scope, dirArg)
+                            ?: return@WorkspaceCommand PluginCommandOutcome.Handled
+                        store.createNote(inDirectory = dir)
+                        PluginCommandOutcome.Handled
+                    })
+                } else {
+                    val base = baseByTarget[LauncherTarget.Command(cmdId)] ?: continue
+                    val target = LauncherTarget.Command(cmdId, pin.arguments)
+                    if (target !in baseByTarget) {
+                        add(WorkspaceCommand(target, pin.displayLabel, "Pinned", resolved.definedAt.authoredPath, base.perform))
+                    }
+                }
+            } else if (pinPath != null) {
+                val target = LauncherTarget.Path(pinPath)
+                if (target !in baseByTarget) {
+                    add(WorkspaceCommand(target, pin.displayLabel, "Pinned", resolved.definedAt.authoredPath) {
+                        store.openLogicalPath(pinPath) {}
+                        PluginCommandOutcome.Handled
+                    })
+                }
+            }
+        }
+    }
+    return pinnedCommands + baseCommands
 }
