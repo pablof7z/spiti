@@ -19,6 +19,7 @@ struct PendingCommandPane: View {
     private struct CommandActivityIndicator: UIViewRepresentable {
         func makeUIView(context: Context) -> UIActivityIndicatorView {
             let indicator = UIActivityIndicatorView(style: .medium)
+            indicator.accessibilityIdentifier = "pending-command-activity-indicator"
             indicator.startAnimating()
             return indicator
         }

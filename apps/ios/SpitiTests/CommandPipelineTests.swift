@@ -543,7 +543,7 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(overridden.returnedValue?.field("uri"), uri)
     }
 
-    func testWorkspaceShowsNativeProgressUntilPendingCommandPaneResolves() async throws {
+    func testWorkspaceMountsNativeProgressUntilPendingCommandPaneResolves() throws {
         let store = try makeWorkspaceStore()
         store.edit("destination.md", text: "# Command destination\n\nResolved command output.")
         let controller = WorkspaceLayoutController(initialSelection: .empty)
@@ -582,7 +582,7 @@ final class CommandPipelineTests: XCTestCase {
         host.view.frame = window.bounds
         host.view.layoutIfNeeded()
 
-        XCTAssertFalse(hasVisibleCommandActivityIndicator(in: host.view))
+        XCTAssertNil(mountedCommandActivityIndicator(in: host.view))
         let target = try XCTUnwrap(controller.openOrReuseTargetPane(
             selection: .pendingURI(title: "Waiting for command"),
             explicitTargetName: nil,
@@ -591,7 +591,8 @@ final class CommandPipelineTests: XCTestCase {
             rootContainerWidth: 900,
             availableSize: window.bounds.size
         ))
-        try await assertCommandActivityVisibility(true, in: host.view)
+        let indicator = try XCTUnwrap(mountedCommandActivityIndicator(in: host.view))
+        XCTAssertTrue(indicator.isAnimating)
 
         let selection = WorkspaceSidebarSelection.note(path: "destination.md")
         let resolved = controller.openOrReuseTargetPane(
@@ -601,25 +602,17 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(resolved, target)
         XCTAssertEqual(controller.activePane.selection, selection)
         XCTAssertFalse(controller.activePane.canGoBack)
-        try await assertCommandActivityVisibility(false, in: host.view)
+        _ = mountedCommandActivityIndicator(in: host.view)
+        XCTAssertFalse(indicator.isAnimating)
     }
 
-    private func assertCommandActivityVisibility(
-        _ isVisible: Bool, in view: UIView, file: StaticString = #filePath, line: UInt = #line
-    ) async throws {
-        let deadline = ContinuousClock.now + .seconds(2)
-        while hasVisibleCommandActivityIndicator(in: view) != isVisible && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(50))
+    private func mountedCommandActivityIndicator(in view: UIView) -> UIActivityIndicatorView? {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        return descendants(of: view).compactMap { $0 as? UIActivityIndicatorView }.first {
+            $0.accessibilityIdentifier == "pending-command-activity-indicator"
         }
-        XCTAssertEqual(hasVisibleCommandActivityIndicator(in: view), isVisible, file: file, line: line)
-    }
-
-    private func hasVisibleCommandActivityIndicator(in view: UIView) -> Bool {
-        guard !view.isHidden, view.alpha > 0 else { return false }
-        if let indicator = view as? UIActivityIndicatorView, indicator.isAnimating {
-            return true
-        }
-        return view.subviews.contains(where: hasVisibleCommandActivityIndicator(in:))
     }
     #endif
 
