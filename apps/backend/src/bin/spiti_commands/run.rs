@@ -19,8 +19,11 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
-use super::mac_app::{resolve_app_socket_path, send_once};
-use super::{mac_app::send_app_command, resolve_group, rpc};
+use super::mac_app::{exchange_connect_only, resolve_app_socket_path};
+use super::{
+    mac_app::{ResponseWait, send_app_command},
+    resolve_group, rpc,
+};
 use crate::spiti_cli::RunArgs;
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -155,7 +158,14 @@ pub(crate) async fn run_app_command(
             arguments: parsed_arguments,
         }),
     };
-    let response = send_app_command(&request, args.background, "run").await?;
+    // A submitted run may still be mutating the workspace after the normal IPC deadline.
+    let response = send_app_command(
+        &request,
+        args.background,
+        "run",
+        ResponseWait::UntilComplete,
+    )
+    .await?;
     render_command_result(&command_id, response.result.as_ref(), args.json)
 }
 
@@ -390,22 +400,7 @@ async fn query_mac_app_commands_connect_only(
         command: "list-commands".to_owned(),
         params: None,
     };
-    let mut payload = match serde_json::to_vec(&req) {
-        Ok(p) => p,
-        Err(err) => {
-            return (
-                Vec::new(),
-                EndpointDiscoveryStatus {
-                    status: "error".to_string(),
-                    detail: Some(err.to_string()),
-                    command_count: 0,
-                },
-            );
-        }
-    };
-    payload.push(b'\n');
-
-    match timeout(io_timeout, send_once(&sock_path, &payload)).await {
+    match timeout(io_timeout, exchange_connect_only(&sock_path, &req)).await {
         Ok(Ok(resp)) if resp.ok => {
             let mut cmds = resp.commands.unwrap_or_default();
             for c in &mut cmds {

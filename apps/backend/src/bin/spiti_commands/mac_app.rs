@@ -17,6 +17,11 @@ use tokio::{
     time::timeout,
 };
 
+pub(super) enum ResponseWait {
+    Deadline,
+    UntilComplete,
+}
+
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
 const MAC_APP_BUNDLE_ID: &str = "app.pfer.spiti";
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
@@ -49,19 +54,21 @@ pub(super) fn resolve_app_socket_path() -> Result<PathBuf> {
 }
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
-pub(super) async fn send_once(
+pub(super) async fn exchange_connect_only<P: Serialize>(
     sock_path: &Path,
-    payload: &[u8],
+    request: &MacUiCommandRequest<P>,
 ) -> std::io::Result<MacUiCommandResponse> {
-    exchange_app_command(UnixStream::connect(sock_path).await?, payload).await
+    exchange_app_command(UnixStream::connect(sock_path).await?, request).await
 }
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
-async fn exchange_app_command(
+async fn exchange_app_command<P: Serialize>(
     mut stream: UnixStream,
-    payload: &[u8],
+    request: &MacUiCommandRequest<P>,
 ) -> std::io::Result<MacUiCommandResponse> {
-    stream.write_all(payload).await?;
+    let mut payload = serde_json::to_vec(request)?;
+    payload.push(b'\n');
+    stream.write_all(&payload).await?;
     stream.flush().await?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -85,11 +92,9 @@ pub(super) async fn send_app_command<P: Serialize>(
     request: &MacUiCommandRequest<P>,
     background: bool,
     verb: &str,
+    wait: ResponseWait,
 ) -> Result<MacUiCommandResponse> {
     let sock_path = resolve_app_socket_path()?;
-    let mut payload = serde_json::to_vec(request)?;
-    payload.push(b'\n');
-
     let connect = || async {
         timeout(IPC_IO_TIMEOUT, UnixStream::connect(&sock_path))
             .await
@@ -121,18 +126,15 @@ pub(super) async fn send_app_command<P: Serialize>(
         ),
     };
 
-    let exchange = exchange_app_command(stream, &payload);
-    let response = if request.command == "run" {
-        // Once submitted, a composite may still be mutating the workspace.
-        // Wait for its actual result and never replay a submitted request.
-        exchange.await.with_context(|| {
+    let exchange = exchange_app_command(stream, request);
+    let response = match wait {
+        ResponseWait::UntilComplete => exchange.await.with_context(|| {
             format!(
                 "lost the response to {verb} on {}; execution outcome is unknown",
                 sock_path.display()
             )
-        })?
-    } else {
-        timeout(IPC_IO_TIMEOUT, exchange)
+        })?,
+        ResponseWait::Deadline => timeout(IPC_IO_TIMEOUT, exchange)
             .await
             .with_context(|| {
                 format!(
@@ -145,7 +147,7 @@ pub(super) async fn send_app_command<P: Serialize>(
                     "failed to talk to Spiti+ app IPC socket {}",
                     sock_path.display()
                 )
-            })?
+            })?,
     };
 
     if !response.ok {
@@ -164,6 +166,7 @@ pub(super) async fn send_app_command<P: Serialize>(
     _request: &MacUiCommandRequest<P>,
     _background: bool,
     verb: &str,
+    _wait: ResponseWait,
 ) -> Result<MacUiCommandResponse> {
     bail!("`spiti {verb}` requires macOS");
 }

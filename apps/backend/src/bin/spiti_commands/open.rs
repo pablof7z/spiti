@@ -20,7 +20,10 @@ use spiti_host::{
 };
 use uuid::Uuid;
 
-use super::{mac_app::send_app_command, resolve_group, rpc};
+use super::{
+    mac_app::{ResponseWait, send_app_command},
+    resolve_group, rpc,
+};
 use crate::spiti_cli::OpenArgs;
 
 #[derive(Debug, Serialize)]
@@ -135,7 +138,8 @@ pub(crate) async fn open(
                     activate: !args.background,
                 }),
             };
-            let _ = send_app_command(&request, args.background, "open").await?;
+            let _ =
+                send_app_command(&request, args.background, "open", ResponseWait::Deadline).await?;
             Ok(())
         }
         ResolvedOpenTarget::LocalDirectory {
@@ -165,7 +169,8 @@ pub(crate) async fn open(
                     activate: !args.background,
                 }),
             };
-            let _ = send_app_command(&request, args.background, "open").await?;
+            let _ =
+                send_app_command(&request, args.background, "open", ResponseWait::Deadline).await?;
             Ok(())
         }
         ResolvedOpenTarget::Uri { uri } => {
@@ -183,7 +188,8 @@ pub(crate) async fn open(
                     activate: !args.background,
                 }),
             };
-            let _ = send_app_command(&request, args.background, "open").await?;
+            let _ =
+                send_app_command(&request, args.background, "open", ResponseWait::Deadline).await?;
             Ok(())
         }
     }
