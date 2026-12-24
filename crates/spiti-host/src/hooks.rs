@@ -897,6 +897,8 @@ pub struct HookPayload {
     pub hook_id: String,
     pub event: HookEvent,
     pub group: String,
+    #[serde(skip)]
+    workspace_group_id: Option<Uuid>,
     pub group_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note_id: Option<String>,
@@ -926,6 +928,7 @@ impl HookPayload {
             hook_id: hook.id.clone(),
             event: ctx.event,
             group,
+            workspace_group_id: Some(ctx.group_id).filter(|id| !id.is_nil()),
             group_name: ctx.group_name.clone(),
             note_id: ctx.note_id.clone(),
             path: ctx.effective_logical_path(),
@@ -1649,7 +1652,8 @@ pub async fn execute_hook(
             }
         } else {
             let start = Instant::now();
-            let Some(bridge) = ui_bridge else {
+            let (Some(bridge), Some(workspace_group_id)) = (&ui_bridge, payload.workspace_group_id)
+            else {
                 let entry = HookLogEntry {
                     timestamp_ms: started_ms,
                     hook_id,
@@ -1659,9 +1663,13 @@ pub async fn execute_hook(
                     status: "unavailable".to_owned(),
                     exit_code: None,
                     duration_ms: start.elapsed().as_millis() as u64,
-                    error: Some(format!(
-                        "UI command '{normalized_command_id}' requires an active Spiti+.app UI host"
-                    )),
+                    error: Some(if ui_bridge.is_none() {
+                        format!(
+                            "UI command '{normalized_command_id}' requires an active Spiti+.app UI host"
+                        )
+                    } else {
+                        "The hook's workspace could not be identified.".to_owned()
+                    }),
                 };
                 if let Some(ref path) = log_path
                     && let Err(err) = append_hook_log(path, &entry)
@@ -1674,16 +1682,11 @@ pub async fn execute_hook(
                 .into_iter()
                 .map(|(k, v)| (k, serde_json::Value::String(v)))
                 .collect();
-            let workspace_group_id = peer
-                .as_ref()
-                .and_then(|peer| peer.group_id().ok().flatten())
-                .and_then(|group| Uuid::parse_str(&group).ok())
-                .or_else(|| Uuid::parse_str(&payload.group).ok());
             let params = MacUiRunParams {
                 id: normalized_command_id.clone(),
                 activate: app_cmd.activate,
                 path: Some(note_path.clone()),
-                workspace_group_id: Some(workspace_group_id.unwrap_or(Uuid::nil())),
+                workspace_group_id: Some(workspace_group_id),
                 invocation_context: Some(invocation_ctx),
                 arguments: rendered_arg_values,
             };
@@ -5554,6 +5557,7 @@ esac
             Value::String("literal {event.path} stay literal".into()),
         );
         let payload = HookPayload {
+            workspace_group_id: None,
             hook_id: "h1".into(),
             event: HookEvent::NoteUpdated,
             group: "personal".into(),
@@ -5625,6 +5629,7 @@ esac
             include_diff: false,
         };
         let created_payload = HookPayload {
+            workspace_group_id: None,
             hook_id: "ctx-test".into(),
             event: HookEvent::NoteCreated,
             group: "personal".into(),
@@ -5739,10 +5744,12 @@ esac
             include_body: false,
             include_diff: false,
         };
+        let workspace_group_id = Uuid::new_v4();
         let payload = HookPayload {
             hook_id: "ui-cmd".into(),
             event: HookEvent::NoteUpdated,
             group: "personal".into(),
+            workspace_group_id: Some(workspace_group_id),
             group_name: None,
             note_id: None,
             path: "/notes/trigger".into(),
@@ -5800,9 +5807,31 @@ esac
         assert_eq!(captured_json["params"]["activate"], false);
         assert_eq!(captured_json["params"]["path"], "/notes/trigger");
         assert_eq!(
+            captured_json["params"]["workspace_group_id"],
+            workspace_group_id.to_string()
+        );
+        assert_eq!(
             captured_json["params"]["arguments"]["note"],
             "/notes/trigger"
         );
+
+        let unresolved_bridge = Arc::new(MockUiBridge {
+            response_json: r#"{"ok":true}"#.into(),
+            captured: Mutex::new(None),
+        });
+        let unresolved = execute_hook(
+            hook.clone(),
+            HookPayload {
+                workspace_group_id: None,
+                ..payload.clone()
+            },
+            None,
+            None,
+            Some(unresolved_bridge.clone()),
+        )
+        .await;
+        assert_eq!(unresolved.entry.status, "unavailable");
+        assert!(unresolved_bridge.captured.lock().unwrap().is_none());
 
         // 4. UI-only plugin command (not in compiled headless Rust registry) routes through UI bridge.
         let mut ui_plugin_hook = hook;
