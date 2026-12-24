@@ -208,15 +208,18 @@ extension WorkspaceRootView {
         let resolvedSelection: WorkspaceSidebarSelection
         let resolvedURIValue: CommandValue
         #if !targetEnvironment(macCatalyst)
-        guard arguments.target == nil, arguments.width == nil else {
+        guard !arguments.hasPaneOptions else {
             return .unavailable(reason: "Named panes and pane sizing are available on Mac.")
+        }
+        if let requestedDisposition, requestedDisposition != .currentPane, requestedDisposition != .externalApp {
+            return .unavailable(reason: "This device opens links in the current workspace.")
         }
         var resolvedPluginTarget: PluginNavigationTarget?
         #endif
 
         if let rawURI {
             if let url = URL(string: rawURI), let route = WorkspaceOwnedURI(url: url) {
-                guard explicitTarget == nil else {
+                guard !arguments.hasPaneOptions else {
                     return .unavailable(reason: "Workspace links select their own workspace.")
                 }
                 #if targetEnvironment(macCatalyst)
@@ -253,6 +256,10 @@ extension WorkspaceRootView {
             }
             if let resolved = input.resolvedURI ?? WorkspaceNavigator.resolveURL(rawURI, pluginHost: store.pluginHost) {
                 if resolved.destination == .system || disposition == .externalApp {
+                    guard !arguments.hasPaneOptions,
+                          requestedDisposition == nil || requestedDisposition == .externalApp else {
+                        return .unavailable(reason: "This link opens in an external app and cannot be placed in a pane.")
+                    }
                     return await WorkspaceNavigator.executeSystemURICommand(resolved) { url in
                         await withCheckedContinuation { continuation in
                             openURL(url) { continuation.resume(returning: $0) }
@@ -269,7 +276,9 @@ extension WorkspaceRootView {
                     resolvedPluginTarget = target
                     #endif
                     resolvedSelection = .pluginPane(target.descriptor)
+                    #if targetEnvironment(macCatalyst)
                     disposition = WorkspaceNavigator.pluginDisposition(for: target, requested: requestedDisposition, surface: .launcher)
+                    #endif
                     resolvedURIValue = .string(resolved.url.absoluteString)
                 case .system:
                     return .unavailable(reason: "The URI could not be opened.")
@@ -296,6 +305,9 @@ extension WorkspaceRootView {
         let resolvedPaneTarget: CommandValue
         #if targetEnvironment(macCatalyst)
         if disposition == .newWindow {
+            guard !arguments.hasPaneOptions else {
+                return .unavailable(reason: "Opening a new window does not support a named pane or pane width.")
+            }
             guard rawURI != nil, let openInNewWindow = macOpenInNewWindowHandler else {
                 return .failed(reason: "Opening a window requires a URI.")
             }

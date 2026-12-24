@@ -225,7 +225,7 @@ enum BuiltInExecutableCommands {
     private static func completeOpenURIArgument(parameterID: String, query: String) -> [PluginCommandCompletion] {
         guard parameterID == "disposition" else { return [] }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return OpenDisposition.wireDispositions
+        return OpenURIArguments.supportedDispositions
             .compactMap { disposition in
                 guard let id = disposition.wireValue else { return nil }
                 let presentation = disposition.presentation(surface: .launcher, support: .none)

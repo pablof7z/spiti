@@ -42,7 +42,7 @@ indirect enum PersistedSplitNode: Codable, Equatable {
                 id: pane.id,
                 selection: persisted,
                 webTitle: Self.cleanedWebTitle(pane.webTitle, for: persisted),
-                targetName: pane.targetName
+                targetName: pane.selection.isPendingURI ? nil : pane.targetName
             )
         case .split(let id, let axis, let ratio, let first, let second):
             self = .split(

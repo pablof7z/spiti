@@ -112,6 +112,15 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertNil(try OpenURIArguments(["uri": .null]).uri)
     }
 
+    func testPendingPaneDoesNotRestoreItsReservedName() {
+        var pending = WorkspacePaneState(selection: .pendingURI(title: "Waiting"))
+        pending.targetName = "Reference"
+        let snapshot = PersistedSplitNode(from: .leaf(pending))
+        let restored = snapshot.toSplitNode().allLeaves.first
+        XCTAssertEqual(restored?.selection, .empty)
+        XCTAssertNil(restored?.targetName)
+    }
+
     func testClosingOnlyPaneInvalidatesItsCommandTarget() throws {
         let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
         let target = try XCTUnwrap(controller.openOrReuseTargetPane(
@@ -408,7 +417,7 @@ final class CommandPipelineTests: XCTestCase {
             XCTAssertTrue(hasNativeToolbarItem("pipeline-save-button", title: "Save", views: views))
             XCTAssertTrue(hasNativeMenu("pipeline-command-picker", action: "Open URI", views: views))
             XCTAssertTrue(hasNativeMenu("pipeline-source-uri", action: "Ask when run", views: views))
-            XCTAssertTrue(hasNativeMenu("pipeline-value-disposition", action: "Open in New Tab", views: views))
+            XCTAssertTrue(hasNativeMenu("pipeline-value-disposition", action: "Open", views: views))
             XCTAssertTrue(hasNativeControl("pipeline-remove-step-0", views: views))
             guard let form = views.compactMap({ $0 as? UICollectionView }).first,
                   form.numberOfSections > 0 else {
@@ -426,7 +435,12 @@ final class CommandPipelineTests: XCTestCase {
             #endif
             let menuButtons = views.compactMap { $0 as? UIButton }.filter { $0.menu != nil }
             XCTAssertTrue(menuButtons.contains { $0.menu?.children.contains(where: { $0.title == "Open URI" }) == true })
-            XCTAssertTrue(menuButtons.contains { $0.menu?.children.contains(where: { $0.title == "Open in New Tab" }) == true })
+            #if targetEnvironment(macCatalyst)
+            let dispositionAction = "Open in New Tab"
+            #else
+            let dispositionAction = "Open"
+            #endif
+            XCTAssertTrue(menuButtons.contains { $0.menu?.children.contains(where: { $0.title == dispositionAction }) == true })
         }
     }
 

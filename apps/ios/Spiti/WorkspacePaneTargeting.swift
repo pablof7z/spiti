@@ -31,6 +31,16 @@ struct OpenURIArguments {
     let disposition: OpenDisposition?
     let width: PaneWidthSpec?
 
+    var hasPaneOptions: Bool { target != nil || width != nil }
+
+    static var supportedDispositions: [OpenDisposition] {
+        #if targetEnvironment(macCatalyst)
+        OpenDisposition.wireDispositions
+        #else
+        [.currentPane]
+        #endif
+    }
+
     struct InvalidValue: LocalizedError {
         let parameter: String
         let expected: String

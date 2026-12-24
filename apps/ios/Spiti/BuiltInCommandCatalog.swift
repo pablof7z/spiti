@@ -222,8 +222,7 @@ enum CommandRegistry {
             id: CommandID.calendarToday, title: "Jump to Today", subtitle: "Calendar view",
             scope: .global, host: .viewLocal, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .control]),
-            iPadDefault: HotkeyBinding(key: .character("t"), modifiers: .command),
-            discovery: .init(scope: .window, description: "Jump calendar view to today")
+            iPadDefault: HotkeyBinding(key: .character("t"), modifiers: .command)
         ),
         BuiltInCommandDefinition(
             id: CommandID.layoutNew, title: "Layout: New Layout…", subtitle: "Create a live workspace layout",
