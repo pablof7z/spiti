@@ -498,6 +498,22 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     #if !targetEnvironment(macCatalyst)
+    func testEmptyCompactWorkspaceMountsItsNativeSidebarButton() throws {
+        let store = try makeWorkspaceStore()
+        let root = WorkspaceRootView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: .legacyRoot,
+            switchGroup: { _ in },
+            openSettings: {}
+        )
+        withMountedViews(root.environment(\.horizontalSizeClass, .compact)) { views in
+            XCTAssertTrue(views.contains { $0 is UIContentUnavailableView })
+            XCTAssertTrue(hasNativeToolbarItem("scope-title-button", title: "Open sidebar", views: views))
+        }
+    }
+
     func testSettingsMountsTheCompositeCommandsNavigationRow() throws {
         let store = try makeWorkspaceStore()
         let settings = SettingsView(
