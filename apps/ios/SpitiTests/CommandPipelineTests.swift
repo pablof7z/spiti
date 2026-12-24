@@ -708,7 +708,7 @@ final class CommandPipelineTests: XCTestCase {
             return .executed(nil)
         }
 
-        let uri = CommandValue.string("spiti://local/projects/spiti?disposition=split-left")
+        let uri = CommandValue.string("spiti://another-workspace/projects/spiti?disposition=split-left")
         let inherited = await workspace.executeOpenURICommand(input: .programmatic(arguments: ["uri": uri]))
         let overridden = await workspace.executeOpenURICommand(input: .programmatic(arguments: [
             "uri": uri, "disposition": .string("new-tab"),
