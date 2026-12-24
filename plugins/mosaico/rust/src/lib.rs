@@ -327,11 +327,6 @@ impl SpitiRustPlugin for MosaicoPlugin {
         action_id: &str,
         params_json: &str,
     ) -> Result<spiti_plugin_api::PluginGlobalActionResult, PluginError> {
-        if !matches!(action_id, "send_to_session" | "answer_question") {
-            return Err(PluginError::NotFound(format!(
-                "unsupported Mosaico plugin action: {action_id}"
-            )));
-        }
         let parsed: serde_json::Value = serde_json::from_str(params_json).map_err(|e| {
             PluginError::InvalidAction(format!("invalid {action_id} params JSON: {e}"))
         })?;

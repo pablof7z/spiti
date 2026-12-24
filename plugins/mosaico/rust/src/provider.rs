@@ -295,6 +295,20 @@ enum MosaicoReadTarget<'a> {
     },
 }
 
+enum MosaicoActionOrigin<'a> {
+    Mounted,
+    DirectChannel { default_recipient: Option<&'a str> },
+}
+
+impl<'a> MosaicoActionOrigin<'a> {
+    fn default_recipient(&self) -> Option<&'a str> {
+        match self {
+            Self::Mounted => None,
+            Self::DirectChannel { default_recipient } => *default_recipient,
+        }
+    }
+}
+
 impl<'a> MosaicoReadTarget<'a> {
     fn mounted(context: &'a ProviderContext, path: &'a str) -> Self {
         match path.strip_prefix("channels/") {
@@ -387,7 +401,9 @@ impl MosaicoPathProvider {
         self.invoke_target(
             &Self::direct_channel_options(relay),
             coordinates.channel_target(channel)?,
-            coordinates.agent_key.as_deref(),
+            MosaicoActionOrigin::DirectChannel {
+                default_recipient: coordinates.agent_key.as_deref(),
+            },
             action,
         )
     }
@@ -1627,7 +1643,12 @@ impl PathProvider for MosaicoPathProvider {
         action: ProviderAction,
     ) -> Result<ProviderActionResult, PluginError> {
         let target = MosaicoReadTarget::mounted(ctx, validate_rel_path(rel_path)?);
-        self.invoke_target(&Self::parse_options(ctx), target, None, action)
+        self.invoke_target(
+            &Self::parse_options(ctx),
+            target,
+            MosaicoActionOrigin::Mounted,
+            action,
+        )
     }
 }
 
@@ -1771,7 +1792,7 @@ impl MosaicoPathProvider {
         &self,
         opts: &MosaicoMountOptions,
         destination: MosaicoReadTarget<'_>,
-        default_recipient: Option<&str>,
+        origin: MosaicoActionOrigin<'_>,
         action: ProviderAction,
     ) -> Result<ProviderActionResult, PluginError> {
         let payload: Value = serde_json::from_str(&action.payload_json)
@@ -1784,7 +1805,7 @@ impl MosaicoPathProvider {
                     .and_then(Value::as_str)
                     .map(|s| s.trim().trim_start_matches('@'))
                     .filter(|s| !s.is_empty())
-                    .or(default_recipient)
+                    .or(origin.default_recipient())
                     .ok_or_else(|| {
                         PluginError::InvalidAction("missing target handle".to_string())
                     })?;
@@ -1848,6 +1869,11 @@ impl MosaicoPathProvider {
                 })
             }
             "dispatch_agent" => {
+                if matches!(origin, MosaicoActionOrigin::DirectChannel { .. }) {
+                    return Err(PluginError::InvalidAction(
+                        "Agent dispatch requires a mounted Mosaico view.".into(),
+                    ));
+                }
                 let target = payload
                     .get("target")
                     .and_then(Value::as_str)
