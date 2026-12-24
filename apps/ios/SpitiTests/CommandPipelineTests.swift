@@ -388,6 +388,19 @@ final class CommandPipelineTests: XCTestCase {
             XCTAssertTrue(hasNativeMenu("pipeline-source-uri", action: "Ask when run", views: views))
             XCTAssertTrue(hasNativeMenu("pipeline-value-disposition", action: "Open in New Tab", views: views))
             XCTAssertTrue(hasNativeControl("pipeline-remove-step-0", views: views))
+            guard let form = views.compactMap({ $0 as? UICollectionView }).first,
+                  form.numberOfSections > 0 else {
+                return XCTFail("Expected a native form containing the editor actions")
+            }
+            let finalSection = form.numberOfSections - 1
+            guard form.numberOfItems(inSection: finalSection) > 0 else {
+                return XCTFail("Expected a native Delete row at the end of the editor")
+            }
+            form.scrollToItem(at: IndexPath(item: 0, section: finalSection), at: .bottom, animated: false)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+            let actionViews = descendants(of: form)
+            XCTAssertTrue(hasNativeListRow("pipeline-add-step", views: actionViews))
+            XCTAssertTrue(hasNativeListRow("pipeline-delete", views: actionViews))
             #endif
             XCTAssertTrue(views.compactMap { $0 as? UIButton }.contains { button in
                 button.showsMenuAsPrimaryAction || button.menu != nil
