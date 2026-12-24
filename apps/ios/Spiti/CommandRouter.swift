@@ -151,6 +151,7 @@ struct AppCommandDescriptor: Codable, Equatable, Sendable {
     let executionMode: String
     let inputSchema: [String: CommandValue]
     let producesOutput: Bool
+    let outputFields: [PluginCommandOutputField]
     let available: Bool
     let unavailableReason: String?
     let source: String
@@ -163,6 +164,7 @@ struct AppCommandDescriptor: Codable, Equatable, Sendable {
         case executionMode = "execution_mode"
         case inputSchema = "input_schema"
         case producesOutput = "produces_output"
+        case outputFields = "output_fields"
         case available
         case unavailableReason = "unavailable_reason"
         case source
@@ -176,6 +178,7 @@ struct AppCommandDescriptor: Codable, Equatable, Sendable {
         executionMode: String,
         inputSchema: [String: CommandValue] = [:],
         producesOutput: Bool = false,
+        outputFields: [PluginCommandOutputField] = [],
         available: Bool = true,
         unavailableReason: String? = nil,
         source: String = "mac_app"
@@ -187,6 +190,7 @@ struct AppCommandDescriptor: Codable, Equatable, Sendable {
         self.executionMode = executionMode
         self.inputSchema = inputSchema
         self.producesOutput = producesOutput
+        self.outputFields = outputFields
         self.available = available
         self.unavailableReason = unavailableReason
         self.source = source
@@ -201,6 +205,7 @@ struct AppCommandDescriptor: Codable, Equatable, Sendable {
         executionMode = try c.decodeIfPresent(String.self, forKey: .executionMode) ?? "headless"
         inputSchema = try c.decodeIfPresent([String: CommandValue].self, forKey: .inputSchema) ?? [:]
         producesOutput = try c.decodeIfPresent(Bool.self, forKey: .producesOutput) ?? false
+        outputFields = try c.decodeIfPresent([PluginCommandOutputField].self, forKey: .outputFields) ?? []
         available = try c.decodeIfPresent(Bool.self, forKey: .available) ?? true
         unavailableReason = try c.decodeIfPresent(String.self, forKey: .unavailableReason)
         source = try c.decodeIfPresent(String.self, forKey: .source) ?? "daemon"
@@ -210,11 +215,11 @@ struct AppCommandDescriptor: Codable, Equatable, Sendable {
 @MainActor
 protocol CommandTargetCatalog: AnyObject {
     func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo
-    func activePluginCommandDescriptors() -> [ExecutableCommandDescriptor]
+    var commandPluginHost: SpitiPluginHost? { get }
 }
 
 extension CommandTargetCatalog {
-    func activePluginCommandDescriptors() -> [ExecutableCommandDescriptor] { [] }
+    var commandPluginHost: SpitiPluginHost? { nil }
 }
 
 @MainActor
@@ -507,33 +512,30 @@ final class WorkspaceCommandRouter: ObservableObject {
         CommandDiscovery.composable(appCommands: appCommands, plugins: pluginHost.pluginExecutableCommandDescriptors())
     }
 
-    func listCommandDescriptors(
-        excluding daemonCommandIDs: Set<String> = [],
-        pipelineSchemas: [UUID: [PluginCommandParameter]] = [:]
-    ) -> [AppCommandDescriptor] {
+    func listCommandDescriptors(excluding daemonCommandIDs: Set<String> = []) async -> [AppCommandDescriptor] {
         let scene = activeSceneEntry
+        let host = scene?.catalog?.commandPluginHost
+        let registeredCommands = appCommands
+        let hasWindow = scene?.dispatcher != nil
+        let capabilities = scene?.capabilities ?? CommandMenuCapabilities()
+        let plugins = host?.pluginExecutableCommandDescriptors() ?? []
+        let pipelines = CompositeCommandRegistry.shared.all
+        let schemas: [UUID: [PluginCommandParameter]]
+        if let host, hasWindow {
+            let commands = CommandDiscovery.composable(appCommands: registeredCommands, plugins: plugins)
+            let byID = Dictionary(commands.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let steps = pipelines.filter { !CommandPipeline.askSlots(in: $0.steps).isEmpty }.flatMap(\.steps)
+            schemas = await ParameterizedCommandCatalog.resolvedPipelineStepSchemas(
+                for: steps, pluginHost: host, descriptor: { byID[$0] }
+            )
+        } else {
+            schemas = [:]
+        }
         return CommandDiscovery.live(
-            appCommands: appCommands,
-            windowAvailable: scene?.dispatcher != nil,
-            capabilities: scene?.capabilities ?? CommandMenuCapabilities(),
-            plugins: scene?.catalog?.activePluginCommandDescriptors() ?? [],
-            pipelines: CompositeCommandRegistry.shared.all,
-            pipelineSchemas: pipelineSchemas,
+            appCommands: registeredCommands, windowAvailable: hasWindow, capabilities: capabilities,
+            plugins: plugins, pipelines: pipelines, pipelineSchemas: schemas,
             excluding: daemonCommandIDs
         )
-    }
-
-    func listCommandDescriptors(
-        excluding daemonCommandIDs: Set<String>, pluginHost: SpitiPluginHost?
-    ) async -> [AppCommandDescriptor] {
-        guard let pluginHost, hasActiveDispatcher else { return listCommandDescriptors(excluding: daemonCommandIDs) }
-        let commands = commandPipelineCatalog(pluginHost: pluginHost)
-        let byID = Dictionary(commands.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let steps = CompositeCommandRegistry.shared.all.flatMap(\.steps)
-        let schemas = await ParameterizedCommandCatalog.resolvedPipelineStepSchemas(
-            for: steps, pluginHost: pluginHost, descriptor: { byID[$0] }
-        )
-        return listCommandDescriptors(excluding: daemonCommandIDs, pipelineSchemas: schemas)
     }
 
     private var activeSceneEntry: SceneEntry? {

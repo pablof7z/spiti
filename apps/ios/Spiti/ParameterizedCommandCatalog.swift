@@ -150,8 +150,11 @@ final class ParameterizedCommandCatalog {
             descriptor(id: commandID, pluginHost: pluginHost)
         }
         guard let pipeline = CompositeCommandRegistry.shared.pipeline(commandID: id) else {
-            let dynamic = await pluginHost.dynamicParameters(for: id, boundArguments: boundArguments)
-            return (lookup(id)?.parameters ?? []) + dynamic
+            let base = lookup(id)?.parameters ?? []
+            let dynamic = await resolveCommandSchema(
+                id: id, parameters: base, arguments: boundArguments, pluginHost: pluginHost
+            )
+            return base + (dynamic.parameters ?? [])
         }
         let schemas = await resolvedPipelineStepSchemas(
             for: CommandPipelineRunner.bindRuntimeInputs(boundArguments, to: pipeline.steps),
@@ -191,16 +194,24 @@ final class ParameterizedCommandCatalog {
     ) async -> PipelineSchemaSnapshot {
         var schemas: [CommandPipelineStep.SchemaInput: PipelineSchemaSnapshot.Schema] = [:]
         for input in inputs {
-            if input.isDeferred {
-                schemas[input] = .deferred
-            } else if input.arguments.isEmpty {
-                schemas[input] = .resolved([])
-            } else {
-                schemas[input] = .resolved(await pluginHost?.dynamicParameters(for: input.commandID, boundArguments: input.arguments) ?? [])
-            }
+            schemas[input] = await resolveStepSchema(input, pluginHost: pluginHost)
             guard !Task.isCancelled else { return PipelineSchemaSnapshot(parameters: [:]) }
         }
         return PipelineSchemaSnapshot(parameters: schemas)
+    }
+
+    private static func resolveStepSchema(
+        _ input: CommandPipelineStep.SchemaInput, pluginHost: SpitiPluginHost?
+    ) async -> PipelineSchemaSnapshot.Schema {
+        guard !input.isDeferred else { return .deferred }
+        return .resolved(await pluginHost?.dynamicParameters(for: input.commandID, boundArguments: input.arguments) ?? [])
+    }
+
+    private static func resolveCommandSchema(
+        id: String, parameters: [PluginCommandParameter], arguments: [String: CommandValue], pluginHost: SpitiPluginHost?
+    ) async -> PipelineSchemaSnapshot.Schema {
+        let step = CommandPipelineStep(commandID: id, arguments: arguments.mapValues(CommandStepArgument.literal))
+        return await resolveStepSchema(step.schemaInput(for: parameters), pluginHost: pluginHost)
     }
 
     func dispositionSupport(for target: CommandTarget, defaultOverride: OpenDisposition? = nil) -> DispositionSupport {
@@ -250,11 +261,11 @@ final class ParameterizedCommandCatalog {
         boundArguments: [String: CommandValue]
     ) async -> [PluginCommandParameter] {
         let normalized = CommandID.normalize(canonicalCommandID)
-        guard let pluginHost = store?.pluginHost else { return [] }
-        return await pluginHost.dynamicParameters(
-            for: normalized,
-            boundArguments: boundArguments
+        let schema = await Self.resolveCommandSchema(
+            id: normalized, parameters: command(id: normalized)?.parameters ?? [],
+            arguments: boundArguments, pluginHost: store?.pluginHost
         )
+        return schema.parameters ?? []
     }
 
     func formattedTitle(

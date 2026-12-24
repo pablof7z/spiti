@@ -73,8 +73,7 @@ enum CommandDiscovery {
                 ? CommandPipeline.unavailableStepReason(in: pipeline.steps, descriptor: { composableByID[$0] })
                 : noWindowReason
             let inputSchema = pipeline.promptInputSchema(descriptor: { composableByID[$0] }, dynamicParameters: pipelineSchemas)
-            let lastID = pipeline.steps.last?.commandID
-            let producesOutput = lastID.flatMap { composableByID[$0]?.producesOutput } ?? false
+            let output = pipeline.steps.last.flatMap { composableByID[$0.commandID] }
             byID[pipeline.commandID] = AppCommandDescriptor(
                 id: pipeline.commandID,
                 title: pipeline.title,
@@ -82,7 +81,8 @@ enum CommandDiscovery {
                 scope: "window",
                 executionMode: "ui",
                 inputSchema: inputSchema,
-                producesOutput: producesOutput,
+                producesOutput: output?.producesOutput ?? false,
+                outputFields: output?.outputFields ?? [],
                 available: reason == nil,
                 unavailableReason: reason,
                 source: "mac_app"

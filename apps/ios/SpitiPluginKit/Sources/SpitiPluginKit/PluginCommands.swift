@@ -67,6 +67,28 @@ public struct PluginCommandOutputField: Identifiable, Equatable, Hashable, Codab
         self.semanticType = semanticType
         self.mayBeMissing = mayBeMissing
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, label
+        case semanticType = "semantic_type"
+        case mayBeMissing = "may_be_missing"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        label = try container.decode(String.self, forKey: .label)
+        semanticType = CommandSemanticType(rawValue: try container.decode(String.self, forKey: .semanticType))
+        mayBeMissing = try container.decodeIfPresent(Bool.self, forKey: .mayBeMissing)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(label, forKey: .label)
+        try container.encode(semanticType.rawValue, forKey: .semanticType)
+        try container.encode(mayBeMissing ?? false, forKey: .mayBeMissing)
+    }
 }
 
 /// One live completion candidate returned for an `.entity` parameter slot in the omnibar.

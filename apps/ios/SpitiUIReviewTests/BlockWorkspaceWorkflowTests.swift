@@ -1745,11 +1745,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(scrollToFind(commands, in: app), app.debugDescription)
         commands.tap()
 
-        let create = app.buttons["New Composite Command"].firstMatch
+        let create = app.buttons["pipeline-new-button"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 5), app.debugDescription)
         create.tap()
-        let editor = app.navigationBars["New Composite Command"]
-        XCTAssertTrue(editor.waitForExistence(timeout: 5), app.debugDescription)
+        let saveEditor = app.buttons["pipeline-save-button"].firstMatch
+        XCTAssertTrue(saveEditor.waitForExistence(timeout: 5), app.debugDescription)
         let name = app.textFields["pipeline-name-field"].firstMatch
         XCTAssertTrue(name.waitForExistence(timeout: 5), app.debugDescription)
         name.tap()
@@ -1774,14 +1774,17 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         removeAddedStep.tap()
         XCTAssertTrue(removeAddedStep.waitForNonExistence(timeout: 5))
         capture("Composite command editor", in: app)
-        editor.buttons["Save"].tap()
+        saveEditor.tap()
 
         XCTAssertTrue(app.staticTexts["Open reference"].firstMatch.waitForExistence(timeout: 5))
-        app.buttons["Edit"].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Edit Composite Command"].waitForExistence(timeout: 5))
+        let edit = app.buttons["pipeline-edit-row"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), app.debugDescription)
+        edit.tap()
+        let cancel = app.buttons["pipeline-cancel-button"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(app.textFields["pipeline-name-field"].firstMatch.value as? String, "Open reference")
         capture("Saved composite command", in: app)
-        app.navigationBars["Edit Composite Command"].buttons["Cancel"].tap()
+        cancel.tap()
 
         // Launch a new scene so this runs through normal discovery of the saved command.
         app.terminate()
@@ -1804,7 +1807,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         openSettings(app)
         XCTAssertTrue(scrollToFind(commands, in: app), app.debugDescription)
         commands.tap()
-        app.buttons["Edit"].firstMatch.tap()
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), app.debugDescription)
+        edit.tap()
         let delete = app.buttons["pipeline-delete"].firstMatch
         XCTAssertTrue(scrollToFind(delete, in: app), app.debugDescription)
         delete.tap()
@@ -1839,6 +1843,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let priorURI = app.buttons["Step 1 → URI"].firstMatch
         XCTAssertTrue(priorURI.waitForExistence(timeout: 5), app.debugDescription)
         priorURI.tap()
+        let boundURI = app.buttons["launcher-composition-pill-uri"].firstMatch
+        XCTAssertTrue(boundURI.waitForExistence(timeout: 5), app.debugDescription)
         let save = app.buttons["launcher-composition-save-pipeline-row"].firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 5), app.debugDescription)
         capture("Composite command in Omnibar", in: app)

@@ -62,6 +62,7 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
             executionMode: executionMode,
             inputSchema: inputSchema,
             producesOutput: producesOutput,
+            outputFields: outputFields,
             available: available,
             unavailableReason: unavailableReason,
             source: source

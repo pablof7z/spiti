@@ -8,7 +8,7 @@ final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTarg
     var dispatchHandler: ((CommandTarget, CommandInvocationInput) async -> CommandDispatchResult)?
     var dismissLauncherHandler: (() -> Void)?
     var catalogHandler: ((CommandTarget) -> ResolvedCommandTargetInfo)?
-    var pluginDescriptorsHandler: (() -> [ExecutableCommandDescriptor])?
+    weak var commandPluginHost: SpitiPluginHost?
     var registeredSceneID: String?
     var commandToken: UUID = UUID()
     var pluginToken: UUID = UUID()
@@ -71,7 +71,4 @@ final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTarg
         )
     }
 
-    func activePluginCommandDescriptors() -> [ExecutableCommandDescriptor] {
-        pluginDescriptorsHandler?() ?? []
-    }
 }

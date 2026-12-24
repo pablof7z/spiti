@@ -1254,7 +1254,7 @@ final class PluginHostTests: XCTestCase {
         ))
 
         // At zero windows: app-scoped commands available; window-scoped commands unavailable with reason.
-        let zeroDescs = router.listCommandDescriptors()
+        let zeroDescs = await router.listCommandDescriptors()
         let settingsDesc = zeroDescs.first { $0.id == CommandID.settings }
         let newNoteDesc = zeroDescs.first { $0.id == CommandID.newNote }
         XCTAssertEqual(settingsDesc?.available, true)
@@ -1278,7 +1278,7 @@ final class PluginHostTests: XCTestCase {
         let registered = await router.waitForActiveDispatcher(timeout: .seconds(1))
         XCTAssertTrue(registered)
 
-        let activeDescs = router.listCommandDescriptors()
+        let activeDescs = await router.listCommandDescriptors()
         let activeNewNote = activeDescs.first { $0.id == CommandID.newNote }
         XCTAssertEqual(activeNewNote?.available, true)
         XCTAssertNil(activeNewNote?.unavailableReason)

@@ -163,6 +163,10 @@ final class CommandPipelineTests: XCTestCase {
         let byID = Dictionary(uniqueKeysWithValues: descriptors.map { ($0.id, $0) })
         XCTAssertEqual(byID[eligible.commandID]?.available, true)
         XCTAssertEqual(byID[eligible.commandID]?.producesOutput, true)
+        XCTAssertEqual(byID[eligible.commandID]?.outputFields, BuiltInExecutableCommands.openURI.outputFields)
+        let wire = try JSONSerialization.jsonObject(with: JSONEncoder().encode(try XCTUnwrap(byID[eligible.commandID])))
+        let fields = (wire as? [String: Any])?["output_fields"] as? [[String: Any]]
+        XCTAssertEqual(fields?.first { $0["id"] as? String == "uri" }?["semantic_type"] as? String, "uri")
         XCTAssertEqual(byID[CommandID.saveNote]?.available, true)
         XCTAssertEqual(byID[standalone.commandID]?.available, false)
         XCTAssertEqual(byID[stale.commandID]?.available, false)

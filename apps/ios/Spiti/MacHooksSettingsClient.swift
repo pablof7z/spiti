@@ -565,7 +565,7 @@ final class MacHooksSettingsViewModel: ObservableObject {
         var mergedByID: [String: AppCommandDescriptor] = [:]
         // Start with UI/router descriptors, then overlay daemon headless descriptors so
         // compiled headless plugin actions keep `executionMode == "headless"`.
-        for cmd in WorkspaceCommandRouter.shared.listCommandDescriptors() {
+        for cmd in await WorkspaceCommandRouter.shared.listCommandDescriptors() {
             mergedByID[cmd.id.lowercased()] = cmd
         }
         if let raw = try? await service.listCommandsJSON(),
