@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use spiti_plugin_api::{
-    CommandExecutionMode, CommandScope, PATCH_MOUNT_OPTIONS_QUERY, PathProvider,
+    CommandExecutionMode, CommandOutputField, CommandScope, PATCH_MOUNT_OPTIONS_QUERY, PathProvider,
     PluginActionDescriptor, PluginCapabilities, PluginDescriptor, PluginError,
     PluginNoteActionContext, PluginNoteActionResult, PluginNoteEntry, PluginNoteStore,
     PluginPropertyDescriptor, PluginPropertyKind, SpitiRustPlugin,
@@ -27,6 +27,25 @@ pub const MOSAICO_AGENT_PROP: &str = "mosaico-agent";
 /// Internal sidecar entry keys stored under `plugin:mosaico` in `plugin/<note_uuid>`.
 pub const MOSAICO_ENABLED_ENTRY_KEY: &str = "enabled";
 pub const MOSAICO_AGENT_ENTRY_KEY: &str = "agent";
+
+const ACTION_URI_FIELD: &str = "uri";
+const ACTION_AGENT_FIELD: &str = "agent";
+const ACTION_CHANNEL_FIELD: &str = "channel";
+
+fn send_action_output_fields() -> Vec<CommandOutputField> {
+    [
+        (ACTION_URI_FIELD, "Channel URI", "uri"),
+        (ACTION_AGENT_FIELD, "Agent", "string"),
+        (ACTION_CHANNEL_FIELD, "Channel", "string"),
+    ]
+    .map(|(id, label, semantic_type)| CommandOutputField {
+        id: id.into(),
+        label: label.into(),
+        semantic_type: semantic_type.into(),
+        may_be_missing: true,
+    })
+    .into()
+}
 
 fn normalize_agent_handle(raw: &str) -> Result<Option<String>, PluginError> {
     let mut trimmed = raw.trim();
@@ -387,6 +406,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     "properties": { "enabled": { "type": "boolean" } }
                 }),
                 produces_output: true,
+                output_fields: Vec::new(),
             },
             PluginActionDescriptor {
                 action_id: "set_agent".into(),
@@ -399,6 +419,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     "properties": { "agent": { "type": ["string", "null"] } }
                 }),
                 produces_output: true,
+                output_fields: Vec::new(),
             },
             PluginActionDescriptor {
                 action_id: "set_property".into(),
@@ -417,6 +438,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     }
                 }),
                 produces_output: true,
+                output_fields: Vec::new(),
             },
             PluginActionDescriptor {
                 action_id: "send-action".into(),
@@ -438,6 +460,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     "additionalProperties": { "type": "string" }
                 }),
                 produces_output: true,
+                output_fields: send_action_output_fields(),
             },
         ]
     }
@@ -638,9 +661,9 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     ok: true,
                     payload_json: serde_json::json!({
                         "action_id": action.id,
-                        "agent": dispatched.agent,
-                        "channel": dispatched.channel,
-                        "uri": dispatched.uri,
+                        (ACTION_AGENT_FIELD): dispatched.agent,
+                        (ACTION_CHANNEL_FIELD): dispatched.channel,
+                        (ACTION_URI_FIELD): dispatched.uri,
                         "event_id": dispatched.event_id,
                         "dispatched_new_session": dispatched.dispatched_new_session,
                     })

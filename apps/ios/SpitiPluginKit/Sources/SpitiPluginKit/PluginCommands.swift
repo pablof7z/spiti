@@ -28,6 +28,8 @@ public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable
     public let isOptional: Bool
     public let implicitInput: ImplicitInput?
     public let reuse: Reuse?
+    /// Marks an argument the provider reads when declaring additional parameters.
+    public let definesDynamicParameters: Bool?
 
     public init(
         id: String,
@@ -36,7 +38,8 @@ public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable
         semanticType: CommandSemanticType = .string,
         isOptional: Bool = false,
         implicitInput: ImplicitInput? = nil,
-        reuse: Reuse? = nil
+        reuse: Reuse? = nil,
+        definesDynamicParameters: Bool? = nil
     ) {
         self.id = id
         self.placeholder = placeholder
@@ -45,6 +48,7 @@ public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable
         self.isOptional = isOptional
         self.implicitInput = implicitInput
         self.reuse = reuse
+        self.definesDynamicParameters = definesDynamicParameters
     }
 }
 

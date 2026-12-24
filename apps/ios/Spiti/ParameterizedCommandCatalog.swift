@@ -2,14 +2,26 @@ import Foundation
 import SpitiPluginKit
 
 struct PipelineSchemaSnapshot {
-    fileprivate let parameters: [CommandPipelineStep.SchemaInput: [PluginCommandParameter]]
+    enum Schema {
+        case deferred
+        case resolved([PluginCommandParameter])
 
-    subscript(_ input: CommandPipelineStep.SchemaInput) -> [PluginCommandParameter]? {
+        var parameters: [PluginCommandParameter]? {
+            guard case .resolved(let parameters) = self else { return nil }
+            return parameters
+        }
+    }
+
+    fileprivate let parameters: [CommandPipelineStep.SchemaInput: Schema]
+
+    subscript(_ input: CommandPipelineStep.SchemaInput) -> Schema? {
         parameters[input]
     }
 
     var byStepID: [UUID: [PluginCommandParameter]] {
-        Dictionary(uniqueKeysWithValues: parameters.map { ($0.key.stepID, $0.value) })
+        Dictionary(uniqueKeysWithValues: parameters.compactMap { input, schema in
+            schema.parameters.map { (input.stepID, $0) }
+        })
     }
 }
 
@@ -155,23 +167,37 @@ final class ParameterizedCommandCatalog {
         implicitArguments: (ExecutableCommandDescriptor) -> [String: CommandValue] = { _ in [:] }
     ) async -> [UUID: [PluginCommandParameter]] {
         let inputs = steps.compactMap { step -> CommandPipelineStep.SchemaInput? in
-            guard let command = descriptor(step.commandID), !step.hasUnresolvedBinding(for: command.parameters) else { return nil }
+            guard let command = descriptor(step.commandID) else { return nil }
             return step.schemaInput(for: command.parameters, implicitArguments: implicitArguments(command))
         }
         let snapshot = await resolveStepSchemas(inputs, pluginHost: pluginHost)
         return snapshot.byStepID
     }
 
-    func resolveStepSchemas(_ inputs: [CommandPipelineStep.SchemaInput]) async -> PipelineSchemaSnapshot {
-        await Self.resolveStepSchemas(inputs, pluginHost: store?.pluginHost)
+    func resolveStepSchemas(
+        _ inputs: [CommandPipelineStep.SchemaInput], snapshot: CommandPipelineRunner.SnapshotContext? = nil
+    ) async -> PipelineSchemaSnapshot {
+        let host = store?.pluginHost
+        if let snapshot, let host {
+            return await host.withCommandContext(path: snapshot.logicalPath, selection: snapshot.selection) {
+                await Self.resolveStepSchemas(inputs, pluginHost: host)
+            }
+        }
+        return await Self.resolveStepSchemas(inputs, pluginHost: host)
     }
 
     private static func resolveStepSchemas(
         _ inputs: [CommandPipelineStep.SchemaInput], pluginHost: SpitiPluginHost?
     ) async -> PipelineSchemaSnapshot {
-        var schemas: [CommandPipelineStep.SchemaInput: [PluginCommandParameter]] = [:]
+        var schemas: [CommandPipelineStep.SchemaInput: PipelineSchemaSnapshot.Schema] = [:]
         for input in inputs {
-            schemas[input] = await pluginHost?.dynamicParameters(for: input.commandID, boundArguments: input.arguments) ?? []
+            if input.isDeferred {
+                schemas[input] = .deferred
+            } else if input.arguments.isEmpty {
+                schemas[input] = .resolved([])
+            } else {
+                schemas[input] = .resolved(await pluginHost?.dynamicParameters(for: input.commandID, boundArguments: input.arguments) ?? [])
+            }
             guard !Task.isCancelled else { return PipelineSchemaSnapshot(parameters: [:]) }
         }
         return PipelineSchemaSnapshot(parameters: schemas)

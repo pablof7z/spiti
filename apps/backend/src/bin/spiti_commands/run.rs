@@ -109,24 +109,33 @@ pub(crate) async fn run_app_command(
 
     // Connect-only discovery to check ownership and reject cross-endpoint collisions
     // without launching the Mac app.
-    let discovery = discover_commands(daemon_socket, DISCOVERY_TIMEOUT).await;
+    let mut discovery = discover_commands(daemon_socket, DISCOVERY_TIMEOUT).await;
+    let plugin_command =
+        notes_peer::spiti_plugin_api::parse_canonical_plugin_command_id(&command_id).is_some();
+    if plugin_command
+        && !daemon_catalog_available(&discovery)
+        && !discovery.commands.iter().any(|cmd| cmd.id == command_id)
+    {
+        rpc(daemon_socket, &ControlRequest::ListCommands)
+            .await
+            .with_context(|| format!("could not discover the owner of '{command_id}'"))?;
+        discovery = discover_commands(daemon_socket, DISCOVERY_TIMEOUT).await;
+        if !daemon_catalog_available(&discovery)
+            && !discovery.commands.iter().any(|cmd| cmd.id == command_id)
+        {
+            bail!("command ownership is unavailable for '{command_id}'");
+        }
+    }
     if discovery.collisions.contains(&command_id) {
         bail!(
             "command ID '{command_id}' is registered by both the daemon and the Mac app; resolve the duplicate registration before executing"
         );
     }
 
-    let daemon_catalog_unavailable = discovery
-        .endpoints
-        .get("daemon")
-        .is_none_or(|endpoint| endpoint.status != "ok");
     let daemon_owns_command = discovery
         .commands
         .iter()
-        .any(|command| command.id == command_id && command.source.as_deref() == Some("daemon"))
-        || (daemon_catalog_unavailable
-            && notes_peer::plugins::PluginRegistry::from_compiled()
-                .owns_headless_command(&command_id));
+        .any(|command| command.id == command_id && command.source.as_deref() == Some("daemon"));
 
     if daemon_owns_command {
         return execute_daemon_plugin_command(
@@ -166,6 +175,13 @@ pub(crate) async fn run_app_command(
     )
     .await?;
     render_command_result(&command_id, response.result.as_ref(), args.json)
+}
+
+fn daemon_catalog_available(discovery: &DiscoveryReport) -> bool {
+    discovery
+        .endpoints
+        .get("daemon")
+        .is_some_and(|endpoint| endpoint.status == "ok")
 }
 
 fn parse_run_arguments(raw_args: &[String]) -> Result<serde_json::Map<String, serde_json::Value>> {

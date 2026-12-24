@@ -517,6 +517,16 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         bumpEditorDecorationsRevision()
     }
 
+    func pluginCommandOutputFields(pluginID: String, actionID: String) -> [PluginCommandOutputField] {
+        guard let fields = try? store?.notes.compiledCommandOutputFields(pluginId: pluginID, actionId: actionID) else { return [] }
+        return fields.map { field in
+            PluginCommandOutputField(
+                id: field.id, label: field.label, semanticType: CommandSemanticType(rawValue: field.semanticType),
+                mayBeMissing: field.mayBeMissing
+            )
+        }
+    }
+
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
         guard let peer = store?.notes else {
             throw FfiPluginError.NotFound(detail: pluginID)

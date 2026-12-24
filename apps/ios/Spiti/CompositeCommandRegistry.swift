@@ -37,8 +37,8 @@ final class CompositeCommandRegistry: ObservableObject {
         var dynamicParameters: [UUID: [PluginCommandParameter]] = [:]
         for step in pipeline.steps {
             guard let command = descriptor(step.commandID),
-                  let parameters = schemas[step.schemaInput(for: command.parameters)] else { return false }
-            dynamicParameters[step.id] = parameters
+                  let schema = schemas[step.schemaInput(for: command.parameters)] else { return false }
+            dynamicParameters[step.id] = schema.parameters
         }
         guard !pipeline.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               pipeline.authoringError(descriptor: descriptor, dynamicParameters: dynamicParameters) == nil else {

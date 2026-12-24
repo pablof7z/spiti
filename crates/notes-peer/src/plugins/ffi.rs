@@ -44,6 +44,14 @@ pub enum FfiPluginError {
     ProviderFailure { detail: String },
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiCommandOutputField {
+    pub id: String,
+    pub label: String,
+    pub semantic_type: String,
+    pub may_be_missing: bool,
+}
+
 impl From<PluginError> for FfiPluginError {
     fn from(value: PluginError) -> Self {
         match value {
@@ -593,6 +601,30 @@ impl LocalNotes {
             .into_iter()
             .map(Into::into)
             .collect()
+    }
+
+    pub fn compiled_command_output_fields(
+        &self,
+        plugin_id: String,
+        action_id: String,
+    ) -> Result<Vec<FfiCommandOutputField>, FfiPluginError> {
+        let command_id = spiti_plugin_api::canonical_plugin_command_id(&plugin_id, &action_id)?;
+        let fields = self
+            .plugin_registry()
+            .command_descriptors()?
+            .into_iter()
+            .find(|command| command.id == command_id)
+            .map(|command| command.output_fields)
+            .unwrap_or_default();
+        Ok(fields
+            .into_iter()
+            .map(|field| FfiCommandOutputField {
+                id: field.id,
+                label: field.label,
+                semantic_type: field.semantic_type,
+                may_be_missing: field.may_be_missing,
+            })
+            .collect())
     }
 
     /// Returns synced plugin mounts visible within this peer's `PathScope`.

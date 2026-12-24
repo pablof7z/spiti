@@ -36,23 +36,26 @@ struct CommandPipelineStep: Codable, Hashable, Identifiable, Sendable {
         let stepID: UUID
         let commandID: String
         let arguments: [String: CommandValue]
+        let isDeferred: Bool
     }
 
     func schemaInput(
         for parameters: [PluginCommandParameter], implicitArguments: [String: CommandValue] = [:]
     ) -> SchemaInput {
-        let keys = Set(parameters.map(\.id))
-        let arguments = implicitArguments.merging(literalArguments.filter { keys.contains($0.key) }) { _, literal in literal }
-        return SchemaInput(stepID: id, commandID: commandID, arguments: arguments)
-    }
-
-    func hasUnresolvedBinding(for parameters: [PluginCommandParameter]) -> Bool {
-        parameters.contains { parameter in
-            switch arguments[parameter.id] {
-            case .ask, .output: return true
-            case .literal, nil: return false
+        let selectors = parameters.filter { $0.definesDynamicParameters == true }
+        let available = implicitArguments.merging(literalArguments) { _, literal in literal }
+        let values = Dictionary(uniqueKeysWithValues: selectors.compactMap { parameter in
+            available[parameter.id].map { (parameter.id, $0) }
+        })
+        let isDeferred = selectors.contains { selector in
+            switch arguments[selector.id] {
+            case .ask, .output:
+                return true
+            case .literal, nil:
+                return !selector.isOptional && values[selector.id] == nil
             }
         }
+        return SchemaInput(stepID: id, commandID: commandID, arguments: values, isDeferred: isDeferred)
     }
 
     static func literalArguments(in arguments: [String: CommandStepArgument]) -> [String: CommandValue] {
@@ -68,7 +71,8 @@ struct CommandPipelineStep: Codable, Hashable, Identifiable, Sendable {
         baseParameters: [PluginCommandParameter], keeping savedBindings: Set<String> = []
     ) {
         let baseIDs = Set(baseParameters.map(\.id))
-        if baseIDs.contains(parameterID), arguments[parameterID] != binding {
+        let changesSchema = baseParameters.contains { $0.id == parameterID && $0.definesDynamicParameters == true }
+        if changesSchema, arguments[parameterID] != binding {
             arguments = arguments.filter { id, argument in
                 if case .literal = argument { return baseIDs.contains(id) || savedBindings.contains(id) }
                 return true
@@ -182,8 +186,11 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         }
     }
 
-    func promptInputSchema(descriptor: (String) -> ExecutableCommandDescriptor?) -> [String: CommandValue] {
-        Dictionary(uniqueKeysWithValues: promptSlots(descriptor: descriptor, dynamicParameters: [:]).map { slot in
+    func promptInputSchema(
+        descriptor: (String) -> ExecutableCommandDescriptor?,
+        dynamicParameters: [UUID: [PluginCommandParameter]] = [:]
+    ) -> [String: CommandValue] {
+        Dictionary(uniqueKeysWithValues: promptSlots(descriptor: descriptor, dynamicParameters: dynamicParameters).map { slot in
             (slot.key, .string(slot.parameter?.semanticType.rawValue ?? "value"))
         })
     }

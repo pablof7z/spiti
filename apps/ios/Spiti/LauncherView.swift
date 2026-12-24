@@ -1086,7 +1086,7 @@ struct LauncherView: View {
         let inputs = zip(saved.steps, comp.steps).map { step, draft in step.schemaInput(for: draft.baseParameters) }
         Task { @MainActor in
             defer { if compositionMutationToken == token { isRefreshingComposition = false } }
-            let schemas = await store.commandCatalog.resolveStepSchemas(inputs)
+            let schemas = await store.commandCatalog.resolveStepSchemas(inputs, snapshot: comp.snapshot)
             guard compositionMutationToken == token, presentation.composition == comp, !Task.isCancelled else { return }
             if composites.save(saved, descriptor: { id in commands.first { $0.id == id } }, schemas: schemas) {
                 onDismiss()
@@ -1108,9 +1108,9 @@ struct LauncherView: View {
         presentation.spec.query = ""
         Task { @MainActor in
             defer { if compositionMutationToken == token { isRefreshingComposition = false } }
-            let updated = await draft.refreshingActiveParameters(advance: advance) { id, arguments in
-                await store.commandCatalog.dynamicParameters(for: id, boundArguments: arguments)
-            }
+            let input = draft.activeStep.toPipelineStep().schemaInput(for: draft.activeStep.baseParameters)
+            let schemas = await store.commandCatalog.resolveStepSchemas([input], snapshot: draft.snapshot)
+            let updated = draft.updatingActiveParameters(schemas[input]?.parameters ?? [], advance: advance)
             guard !Task.isCancelled, compositionMutationToken == token,
                   presentation.selectionToken == originSession,
                   presentation.composition == draft else { return }

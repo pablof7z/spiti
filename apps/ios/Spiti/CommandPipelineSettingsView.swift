@@ -148,7 +148,9 @@ struct CommandPipelineEditorSheet: View {
     private var currentSchemas: [UUID: [PluginCommandParameter]] {
         var schemas: [UUID: [PluginCommandParameter]] = [:]
         for step in pipeline.steps {
-            schemas[step.id] = resolvedSchemas?[schemaInput(for: step)]
+            if let schema = resolvedSchemas?[schemaInput(for: step)] {
+                schemas[step.id] = schema.parameters ?? []
+            }
         }
         return schemas
     }
@@ -198,7 +200,7 @@ struct CommandPipelineEditorSheet: View {
                                 boundArguments: bound
                             )
                         },
-                        dynamicParameters: resolvedSchemas?[schemaInput(for: step)] ?? []
+                        dynamicParameters: resolvedSchemas?[schemaInput(for: step)]?.parameters ?? []
                     )
                 } header: {
                     HStack {

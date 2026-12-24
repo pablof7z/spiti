@@ -460,7 +460,7 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     func testChangingAnActionKeepsSavedBindingsAndPromptsSelectable() {
-        let action = PluginCommandParameter(id: "action", placeholder: "Action", kind: .entity)
+        let action = PluginCommandParameter(id: "action", placeholder: "Action", kind: .entity, definesDynamicParameters: true)
         let prompt = PluginCommandParameter(id: "ask_0", placeholder: "Question", kind: .text)
         var step = LauncherCompositionStep(
             canonicalCommandID: "test.action",
@@ -487,7 +487,10 @@ final class CommandPipelineTests: XCTestCase {
             arguments: ["uri": .literal(.string("/first")), prompt.id: .literal(.string("Old answer"))]
         )
         CommandPipelineStep.setBinding(
-            .literal(.string("/second")), for: "uri", in: &step.arguments, baseParameters: command.parameters
+            .literal(.string("/second")), for: "uri", in: &step.arguments,
+            baseParameters: [
+                PluginCommandParameter(id: "uri", placeholder: "URI", kind: .text, definesDynamicParameters: true)
+            ]
         )
         XCTAssertNil(step.arguments[prompt.id])
         XCTAssertEqual(

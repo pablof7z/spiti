@@ -87,6 +87,15 @@ pub enum CommandExecutionMode {
     Ui,
 }
 
+/// Named result field that a command can expose to a later step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandOutputField {
+    pub id: String,
+    pub label: String,
+    pub semantic_type: String,
+    pub may_be_missing: bool,
+}
+
 /// Declarative metadata for a single local action exposed by a compiled plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginActionDescriptor {
@@ -97,6 +106,8 @@ pub struct PluginActionDescriptor {
     pub execution_mode: CommandExecutionMode,
     pub input_schema: serde_json::Value,
     pub produces_output: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_fields: Vec<CommandOutputField>,
 }
 
 /// Unified command descriptor returned by live `list-commands` introspection.
@@ -109,6 +120,8 @@ pub struct CommandDescriptor {
     pub execution_mode: CommandExecutionMode,
     pub input_schema: serde_json::Value,
     pub produces_output: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_fields: Vec<CommandOutputField>,
     pub available: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<String>,

@@ -31,6 +31,7 @@ enum CommandDiscovery {
         capabilities caps: CommandMenuCapabilities,
         plugins: [ExecutableCommandDescriptor],
         pipelines: [CommandPipeline],
+        pipelineSchemas: [UUID: [PluginCommandParameter]] = [:],
         excluding daemonCommandIDs: Set<String>
     ) -> [AppCommandDescriptor] {
         let noWindowReason = "No active workspace window"
@@ -71,7 +72,7 @@ enum CommandDiscovery {
             let reason = hasWindow
                 ? CommandPipeline.unavailableStepReason(in: pipeline.steps, descriptor: { composableByID[$0] })
                 : noWindowReason
-            let inputSchema = pipeline.promptInputSchema { composableByID[$0] }
+            let inputSchema = pipeline.promptInputSchema(descriptor: { composableByID[$0] }, dynamicParameters: pipelineSchemas)
             let lastID = pipeline.steps.last?.commandID
             let producesOutput = lastID.flatMap { composableByID[$0]?.producesOutput } ?? false
             byID[pipeline.commandID] = AppCommandDescriptor(

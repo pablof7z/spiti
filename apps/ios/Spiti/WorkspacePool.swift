@@ -558,7 +558,10 @@ final class WorkspacePool: ObservableObject {
         case .listCommands:
             do {
                 let daemonCommands = try MacControlHostBridge.decodeCommandList(MacControlHostBridge.shared.listCommandsJSON())
-                return .success(commands: commandRouter.listCommandDescriptors(excluding: Set(daemonCommands.map(\.id))))
+                let commands = await commandRouter.listCommandDescriptors(
+                    excluding: Set(daemonCommands.map(\.id)), pluginHost: focusedSession?.store.pluginHost
+                )
+                return .success(commands: commands)
             } catch {
                 return .failure(error.localizedDescription)
             }

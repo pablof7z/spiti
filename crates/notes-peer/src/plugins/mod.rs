@@ -332,6 +332,7 @@ impl PluginRegistry {
                     execution_mode: action.execution_mode,
                     input_schema: action.input_schema,
                     produces_output: action.produces_output,
+                    output_fields: action.output_fields,
                     available: true,
                     unavailable_reason: None,
                     source: Some("daemon".to_string()),
@@ -370,6 +371,7 @@ mod tests {
                 execution_mode: CommandExecutionMode::Headless,
                 input_schema: serde_json::json!({}),
                 produces_output: false,
+                output_fields: Vec::new(),
             }]
         }
     }

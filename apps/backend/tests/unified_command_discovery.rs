@@ -170,6 +170,30 @@ fn run_spiti(daemon_sock: &Path, app_sock: &Path, args: &[&str]) -> std::process
         .expect("spawn spiti")
 }
 
+#[cfg(any(target_os = "macos", target_abi = "macabi"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_mac_owner_is_used_when_daemon_discovery_is_unavailable() {
+    let dir = TempDir::new().unwrap();
+    let daemon_sock = dir.path().join("unavailable.sock");
+    let app_sock = dir.path().join("app.sock");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let app = start_mock_mac_app(&app_sock, "collision", Arc::clone(&hits)).await;
+    let result = run_spiti(
+        &daemon_sock,
+        &app_sock,
+        &["run", "plugin.pad.list", "--background", "--json"],
+    );
+    app.abort();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let value: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(value["result"], "ran:plugin.pad.list");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
     let dir = TempDir::new().unwrap();

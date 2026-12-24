@@ -507,7 +507,10 @@ final class WorkspaceCommandRouter: ObservableObject {
         CommandDiscovery.composable(appCommands: appCommands, plugins: pluginHost.pluginExecutableCommandDescriptors())
     }
 
-    func listCommandDescriptors(excluding daemonCommandIDs: Set<String> = []) -> [AppCommandDescriptor] {
+    func listCommandDescriptors(
+        excluding daemonCommandIDs: Set<String> = [],
+        pipelineSchemas: [UUID: [PluginCommandParameter]] = [:]
+    ) -> [AppCommandDescriptor] {
         let scene = activeSceneEntry
         return CommandDiscovery.live(
             appCommands: appCommands,
@@ -515,8 +518,22 @@ final class WorkspaceCommandRouter: ObservableObject {
             capabilities: scene?.capabilities ?? CommandMenuCapabilities(),
             plugins: scene?.catalog?.activePluginCommandDescriptors() ?? [],
             pipelines: CompositeCommandRegistry.shared.all,
+            pipelineSchemas: pipelineSchemas,
             excluding: daemonCommandIDs
         )
+    }
+
+    func listCommandDescriptors(
+        excluding daemonCommandIDs: Set<String>, pluginHost: SpitiPluginHost?
+    ) async -> [AppCommandDescriptor] {
+        guard let pluginHost, hasActiveDispatcher else { return listCommandDescriptors(excluding: daemonCommandIDs) }
+        let commands = commandPipelineCatalog(pluginHost: pluginHost)
+        let byID = Dictionary(commands.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let steps = CompositeCommandRegistry.shared.all.flatMap(\.steps)
+        let schemas = await ParameterizedCommandCatalog.resolvedPipelineStepSchemas(
+            for: steps, pluginHost: pluginHost, descriptor: { byID[$0] }
+        )
+        return listCommandDescriptors(excluding: daemonCommandIDs, pipelineSchemas: schemas)
     }
 
     private var activeSceneEntry: SceneEntry? {
