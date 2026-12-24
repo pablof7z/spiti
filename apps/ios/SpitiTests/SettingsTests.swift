@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 import XCTest
@@ -332,6 +333,120 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(SettingsSidebarMetrics.iconBadgeSize, 24)
         XCTAssertEqual(SettingsSidebarMetrics.rowSpacing, 10)
         #endif
+    }
+
+    func testSettingsCatalogPlatformSharingPluginsAndScopes() {
+        let plugin = PluginAppSettingsEntry(
+            id: "mosaico",
+            title: "Mosaico",
+            systemImage: "sparkles",
+            badgeTint: .indigo,
+            content: AnyView(EmptyView())
+        )
+
+        let macShared = SettingsCatalog.sections(
+            sharingEnabled: true,
+            isMac: true,
+            displayName: "Pablo",
+            avatarData: nil,
+            activeGroupName: "Personal",
+            pluginEntries: [plugin]
+        )
+        XCTAssertEqual(macShared.count, 2)
+        XCTAssertEqual(macShared[0].rows.map(\.destination), [.profile])
+        XCTAssertEqual(macShared[0].rows.map(\.accessibilityIdentifier), ["settings-profile-row"])
+        XCTAssertEqual(
+            macShared[1].rows.map(\.destination),
+            [.groups, .editor, .compositeCommands, .storage, .hooks, .nostr, .plugin("mosaico"), .advanced]
+        )
+        XCTAssertEqual(
+            macShared[1].rows.map(\.accessibilityIdentifier),
+            [
+                "settings-groups-row",
+                "settings-editor-row",
+                "settings-composite-commands-row",
+                "settings-storage-row",
+                "settings-hooks-row",
+                "settings-nostr-row",
+                "settings-plugin-mosaico-row",
+                "settings-advanced-row",
+            ]
+        )
+        if case .icon(_, _, let title, let detail, let stacks) = macShared[1].rows[0].presentation {
+            XCTAssertEqual(title, "Workspaces")
+            XCTAssertEqual(detail, "Personal")
+            XCTAssertTrue(stacks)
+        } else {
+            XCTFail("Expected Workspaces row to use icon presentation")
+        }
+
+        let iosLocal = SettingsCatalog.sections(
+            sharingEnabled: false,
+            isMac: false,
+            displayName: "Pablo",
+            avatarData: nil,
+            activeGroupName: "Local",
+            pluginEntries: []
+        )
+        XCTAssertEqual(
+            iosLocal[1].rows.map(\.destination),
+            [.editor, .quickCapture, .compositeCommands, .nostr, .advanced]
+        )
+        if case .profile(_, let subtitle, _) = iosLocal[0].rows[0].presentation {
+            XCTAssertEqual(subtitle, "Name & Avatar")
+        } else {
+            XCTFail("Expected Profile row to use profile presentation")
+        }
+
+        XCTAssertEqual(SettingsCatalog.defaultSelection(sharingEnabled: true), .groups)
+        XCTAssertEqual(SettingsCatalog.defaultSelection(sharingEnabled: false), .editor)
+        XCTAssertEqual(SettingsDestination.groups.scope, .workspace)
+        XCTAssertEqual(SettingsDestination.plugin("mosaico").scope, .workspacePlugin("mosaico"))
+        XCTAssertEqual(SettingsDestination.editor.scope, .app)
+        XCTAssertEqual(SettingsDestination.nostr.scope, .app)
+    }
+
+    func testAppearanceFontPickerFiltersBodyAndHeadingCatalogs() {
+        let families = ["Avenir Next", "Georgia", "Helvetica Neue", "Menlo"]
+
+        let bodyPicker = AppearanceFontPickerView.bodyFont(
+            selectedFont: .default,
+            installedFamilies: families,
+            onSelect: { _ in }
+        )
+        let bodyAll = bodyPicker.filteredCatalog(query: "", installedFamilies: families)
+        XCTAssertNil(bodyAll.pinned)
+        XCTAssertEqual(bodyAll.presets, FontSetting.presets)
+        XCTAssertEqual(bodyAll.families, families)
+        XCTAssertEqual(bodyPicker.accessibilityID(.serif), "app-font-option-serif")
+
+        let bodyFiltered = bodyPicker.filteredCatalog(query: "  menlo ", installedFamilies: families)
+        XCTAssertNil(bodyFiltered.pinned)
+        XCTAssertTrue(bodyFiltered.presets.isEmpty)
+        XCTAssertEqual(bodyFiltered.families, ["Menlo"])
+
+        let headingPicker = AppearanceFontPickerView.headingFont(
+            selectedFont: .sameAsBody,
+            bodyFont: .serif,
+            installedFamilies: families,
+            onSelect: { _ in }
+        )
+        let headingAll = headingPicker.filteredCatalog(query: "", installedFamilies: families)
+        XCTAssertEqual(headingAll.pinned?.option, .sameAsBody)
+        XCTAssertEqual(headingAll.pinned?.previewFont, .serif)
+        XCTAssertEqual(headingAll.presets, FontSetting.presets)
+        XCTAssertEqual(headingAll.families, families)
+        XCTAssertEqual(headingPicker.accessibilityID(.sameAsBody), "heading-font-option-body")
+        XCTAssertEqual(headingPicker.accessibilityID(.font(.mono)), "heading-font-option-mono")
+
+        let headingSameQuery = headingPicker.filteredCatalog(query: "same", installedFamilies: families)
+        XCTAssertEqual(headingSameQuery.pinned?.option, .sameAsBody)
+        XCTAssertTrue(headingSameQuery.families.isEmpty)
+
+        let headingCustomQuery = headingPicker.filteredCatalog(query: "georgia", installedFamilies: families)
+        XCTAssertNil(headingCustomQuery.pinned)
+        XCTAssertTrue(headingCustomQuery.presets.isEmpty)
+        XCTAssertEqual(headingCustomQuery.families, ["Georgia"])
     }
 
     private func makeRectImage(size: CGSize, color: UIColor) -> UIImage {

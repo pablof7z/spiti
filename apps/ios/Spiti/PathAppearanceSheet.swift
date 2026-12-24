@@ -521,7 +521,10 @@ struct PathAppearanceContentView: View {
         List {
             Section {
                 NavigationLink {
-                    FontPickerView(title: "Body Font", selectedFont: selectedBodyFont) { font in
+                    AppearanceFontPickerView.bodyFont(
+                        title: "Body Font",
+                        selectedFont: selectedBodyFont
+                    ) { font in
                         applyFont(font)
                     }
                 } label: {
@@ -531,7 +534,7 @@ struct PathAppearanceContentView: View {
                 .accessibilityIdentifier("appearance-font-picker")
 
                 NavigationLink {
-                    HeadingFontPickerView(
+                    AppearanceFontPickerView.headingFont(
                         selectedFont: selectedHeadingFont,
                         bodyFont: selectedBodyFont
                     ) { headingFont in

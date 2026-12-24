@@ -25,3 +25,41 @@ struct SettingsIconBadge: View {
         .accessibilityHidden(true)
     }
 }
+
+enum SettingsSidebarMetrics {
+    static var iconBadgeSize: CGFloat {
+        DevicePlatform.isMac ? 20 : 24
+    }
+
+    static var rowSpacing: CGFloat {
+        DevicePlatform.isMac ? 8 : 10
+    }
+
+    static var minRowHeight: CGFloat? {
+        DevicePlatform.isMac ? 32 : nil
+    }
+
+    static var rowInsets: EdgeInsets? {
+        DevicePlatform.isMac ? EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8) : nil
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func settingsSidebarRowInsets() -> some View {
+        if let insets = SettingsSidebarMetrics.rowInsets {
+            listRowInsets(insets)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func settingsSidebarRowHeight() -> some View {
+        if let minHeight = SettingsSidebarMetrics.minRowHeight {
+            environment(\.defaultMinListRowHeight, minHeight)
+        } else {
+            self
+        }
+    }
+}

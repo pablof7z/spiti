@@ -40,7 +40,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   36. no-dynamic-properties-menu-label: keep the `PathOverflowMenu` Properties item labeled simply `"Properties"` (never `"Hide Properties"` / `"Show Properties"` and never thread `isPropertiesPresented` into `PathOverflowMenu` in `apps/ios/Spiti/PathShell.swift`).
   37. no-unconditional-note-sort-section: scope the Path Settings sidebar Sort section to folders via `PathSettingsSectionItem.folderSidebarSortSection(store:sync:target:)` (never resurrect `noteSortSection(` or instantiate `PathSortContentView(` outside `PathAppearanceSheet.swift`).
   38. no-per-group-plugin-enablement: compiled plugins are active app-wide (55eab5cd); never re-introduce per-group "Enable ... in this Group" toggles, `enabledInGroup`, `enabledPluginIDs`, `enabledUIPlugins`, `PluginGroupConfig`, `FfiUnavailableReason`, `PluginDefaultSettingsView`, or `PadSettingsView`.
-  39. no-duplicate-nostr-plugin-settings: Nostr relay and signing key settings live exclusively in Settings → Nostr (`apps/ios/Spiti/SettingsView.swift`); never duplicate Nostr fields or read-only Nostr summaries inside plugin Settings views.
+  39. no-duplicate-nostr-plugin-settings: Nostr relay and signing key settings live exclusively in Settings → Nostr (`apps/ios/Spiti/AppSettingsSubpages.swift`); never duplicate Nostr fields or read-only Nostr summaries inside plugin Settings views.
   40. no-hardcoded-plugin-ids-in-core: core path, link, and shell files must not hardcode specific plugin IDs or URL schemes; route through SpitiPluginKit protocols and generic `is_external_url`.
   41. no-published-high-freq-plugin-host: do not mark sidebar accessories or link presentations `@Published` on `SpitiPluginHost`.
   42. no-plugin-env-isolation-leak: do not read test/benchmark environment flags inside `SpitiPluginHost` or `plugins/`.
@@ -238,7 +238,7 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
             re.compile(
                 r"SpitiLocalStore\.Keys\.(?:nostrRelay|nostrNsec)|Manage your Nostr relay"
             ),
-            "Nostr relay and signing key configuration belongs exclusively in Settings → Nostr (apps/ios/Spiti/SettingsView.swift); do not duplicate Nostr fields or read-only Nostr summaries inside plugin Settings views.",
+            "Nostr relay and signing key configuration belongs exclusively in Settings → Nostr (apps/ios/Spiti/AppSettingsSubpages.swift); do not duplicate Nostr fields or read-only Nostr summaries inside plugin Settings views.",
             lambda p: "plugins" in p.parts and "SettingsView" in p.name,
         ),
     ]
@@ -1615,7 +1615,6 @@ SWIFT_FILE_LINE_CEILINGS: dict[str, int] = {
     "apps/ios/Spiti/SegmentedEditorSession.swift": 3444,
     "apps/ios/Spiti/SegmentedNoteEditor.swift": 3065,
     "apps/ios/Spiti/WorkspaceSplitView.swift": 2796,
-    "apps/ios/Spiti/SettingsView.swift": 2637,
     "apps/ios/Spiti/LauncherView.swift": 2614,
     "apps/ios/Spiti/SegmentedLinkListSection.swift": 1993,
     "apps/ios/Spiti/LauncherModel.swift": 1980,
@@ -2083,7 +2082,6 @@ BIG_O_NESTED_SCAN_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/SegmentedLinkListSection.swift": 3,
     "apps/ios/Spiti/SegmentedNoteEditor.swift": 1,
     "apps/ios/Spiti/SegmentedProseTextView.swift": 2,
-    "apps/ios/Spiti/SettingsView.swift": 1,
     "apps/ios/Spiti/SpitiApp.swift": 1,
     "apps/ios/Spiti/TodosView.swift": 1,
     "apps/ios/Spiti/ViewEvaluator.swift": 4,
