@@ -26,7 +26,7 @@ use crate::signer::MosaicoLocalConfig;
 mod conversation;
 mod delivery;
 
-use conversation::MosaicoReadTarget;
+use conversation::MosaicoResourcePath;
 pub use delivery::DispatchActionPromptResult;
 use delivery::MosaicoActionOrigin;
 
@@ -517,7 +517,7 @@ impl MosaicoPathProvider {
                     .copied()
                     .filter(|&n| n > 0);
                 VirtualNode {
-                    rel_path: format!("channels/{slug}"),
+                    rel_path: MosaicoResourcePath::Channel(&slug).rel_path().into_owned(),
                     title: c.display_path,
                     resource_kind: "mosaico.channel".to_string(),
                     // Channels are listed flat under `channels`, so do not mark parent
@@ -538,7 +538,9 @@ impl MosaicoPathProvider {
         Ok(sessions
             .into_iter()
             .map(|s| VirtualNode {
-                rel_path: format!("sessions/{}", s.dto.handle),
+                rel_path: MosaicoResourcePath::Session(&s.dto.handle)
+                    .rel_path()
+                    .into_owned(),
                 title: format!("@{}", s.dto.handle),
                 resource_kind: "mosaico.session".to_string(),
                 is_container: false,
@@ -937,25 +939,28 @@ fn fold_channel_messages(
     (out, raw_cursor)
 }
 
-impl PathProvider for MosaicoPathProvider {
-    fn provider_id(&self) -> &'static str {
-        "mosaico"
+impl MosaicoMountOptions {
+    fn including_stopped_sessions(&self) -> Self {
+        Self {
+            include_stopped_sessions: true,
+            ..self.clone()
+        }
     }
+}
 
-    fn list_children(
+impl MosaicoPathProvider {
+    fn list_target(
         &self,
-        ctx: &ProviderContext,
-        rel_path: &str,
+        opts: &MosaicoMountOptions,
+        target: MosaicoResourcePath<'_>,
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<VirtualPage, PluginError> {
-        let rel = validate_rel_path(rel_path)?;
-        let opts = Self::parse_options(ctx);
-        let all: Vec<VirtualNode> = match rel {
-            "" => match opts.view {
+        let all: Vec<VirtualNode> = match target {
+            MosaicoResourcePath::Root => match opts.view {
                 MosaicoViewMode::All => vec![
                     VirtualNode {
-                        rel_path: "channels".to_string(),
+                        rel_path: MosaicoResourcePath::ChannelIndex.rel_path().into_owned(),
                         title: "Channels".to_string(),
                         resource_kind: "mosaico.channels_index".to_string(),
                         is_container: true,
@@ -964,7 +969,7 @@ impl PathProvider for MosaicoPathProvider {
                         status_tone: None,
                     },
                     VirtualNode {
-                        rel_path: "sessions".to_string(),
+                        rel_path: MosaicoResourcePath::SessionIndex.rel_path().into_owned(),
                         title: "Sessions".to_string(),
                         resource_kind: "mosaico.sessions_index".to_string(),
                         is_container: true,
@@ -973,11 +978,11 @@ impl PathProvider for MosaicoPathProvider {
                         status_tone: None,
                     },
                 ],
-                MosaicoViewMode::Channels => self.channel_nodes(&opts)?,
-                MosaicoViewMode::Sessions => self.session_nodes(&opts)?,
+                MosaicoViewMode::Channels => self.channel_nodes(opts)?,
+                MosaicoViewMode::Sessions => self.session_nodes(opts)?,
             },
-            "channels" => self.channel_nodes(&opts)?,
-            "sessions" => self.session_nodes(&opts)?,
+            MosaicoResourcePath::ChannelIndex => self.channel_nodes(opts)?,
+            MosaicoResourcePath::SessionIndex => self.session_nodes(opts)?,
             _ => Vec::new(),
         };
 
@@ -994,100 +999,22 @@ impl PathProvider for MosaicoPathProvider {
         })
     }
 
-    fn stat(&self, ctx: &ProviderContext, rel_path: &str) -> Result<VirtualNode, PluginError> {
-        let rel = validate_rel_path(rel_path)?;
-        let opts = Self::parse_options(ctx);
-        match rel {
-            "" => match opts.view {
-                MosaicoViewMode::All => Ok(VirtualNode {
-                    rel_path: String::new(),
-                    title: "Mosaico".to_string(),
-                    resource_kind: "mosaico.roster".to_string(),
-                    is_container: true,
-                    icon: Some("bubble.left.and.text.bubble.right".to_string()),
-                    badge_text: None,
-                    status_tone: None,
-                }),
-                MosaicoViewMode::Channels => Ok(VirtualNode {
-                    rel_path: String::new(),
-                    title: "Channels".to_string(),
-                    resource_kind: "mosaico.channels_index".to_string(),
-                    is_container: true,
-                    icon: Some("number".to_string()),
-                    badge_text: None,
-                    status_tone: None,
-                }),
-                MosaicoViewMode::Sessions => Ok(VirtualNode {
-                    rel_path: String::new(),
-                    title: "Sessions".to_string(),
-                    resource_kind: "mosaico.sessions_index".to_string(),
-                    is_container: true,
-                    icon: Some("person.2".to_string()),
-                    badge_text: None,
-                    status_tone: None,
-                }),
-            },
-            "channels" => Ok(VirtualNode {
-                rel_path: "channels".to_string(),
-                title: "Channels".to_string(),
-                resource_kind: "mosaico.channels_index".to_string(),
-                is_container: true,
-                icon: Some("number".to_string()),
-                badge_text: None,
-                status_tone: None,
-            }),
-            "sessions" => Ok(VirtualNode {
-                rel_path: "sessions".to_string(),
-                title: "Sessions".to_string(),
-                resource_kind: "mosaico.sessions_index".to_string(),
-                is_container: true,
-                icon: Some("person.2".to_string()),
-                badge_text: None,
-                status_tone: None,
-            }),
-            r if r.starts_with("channels/") => {
-                let slug = &r["channels/".len()..];
-                Ok(VirtualNode {
-                    rel_path: r.to_string(),
-                    title: ensure_hash_prefix(slug),
-                    resource_kind: "mosaico.channel".to_string(),
-                    is_container: false,
-                    icon: Some("number".to_string()),
-                    badge_text: None,
-                    status_tone: None,
-                })
-            }
-            r if r.starts_with("sessions/") => {
-                let handle = r["sessions/".len()..].trim_start_matches('@');
-                Ok(VirtualNode {
-                    rel_path: format!("sessions/{handle}"),
-                    title: format!("@{handle}"),
-                    resource_kind: "mosaico.session".to_string(),
-                    is_container: false,
-                    icon: Some("terminal".to_string()),
-                    badge_text: None,
-                    status_tone: None,
-                })
-            }
-            _ => Err(PluginError::NotFound(rel.to_string())),
-        }
-    }
-
-    fn read(&self, ctx: &ProviderContext, rel_path: &str) -> Result<ArtifactPayload, PluginError> {
-        let rel = validate_rel_path(rel_path)?;
-        let opts = Self::parse_options(ctx);
-
-        if rel.is_empty() {
-            let channels = self.load_channels(&opts).unwrap_or_default();
-            let profiles = self.load_profiles(&opts)?;
+    fn read_target(
+        &self,
+        opts: &MosaicoMountOptions,
+        target: MosaicoResourcePath<'_>,
+    ) -> Result<ArtifactPayload, PluginError> {
+        if matches!(target, MosaicoResourcePath::Root) {
+            let channels = self.load_channels(opts).unwrap_or_default();
+            let profiles = self.load_profiles(opts)?;
             let sessions: Vec<MosaicoSessionSummaryDto> = self
-                .load_sessions(&opts, &profiles, &channels)?
+                .load_sessions(opts, &profiles, &channels)?
                 .into_iter()
                 .map(|s| s.dto)
                 .collect();
-            let permanent_agents = self.load_permanent_agents(&opts, &profiles);
+            let permanent_agents = self.load_permanent_agents(opts, &profiles);
             let dto = MosaicoRosterPayloadDto {
-                workspace: opts.filters.workspace,
+                workspace: opts.filters.workspace.clone(),
                 sessions,
                 permanent_agents,
             };
@@ -1106,21 +1033,16 @@ impl PathProvider for MosaicoPathProvider {
             });
         }
 
-        if let Some(channel) = rel.strip_prefix("channels/") {
-            return self.read_channel(&opts, channel);
+        if let Some(channel) = target.channel() {
+            return self.read_channel(opts, channel);
         }
 
-        if let Some(raw_handle) = rel.strip_prefix("sessions/") {
-            let handle = raw_handle.trim_start_matches('@');
-            let mut session_opts = opts.clone();
-            session_opts.include_stopped_sessions = true;
+        if let Some(handle) = target.session() {
+            let session_opts = opts.including_stopped_sessions();
             let channels = self.load_channels(&session_opts)?;
             let profiles = self.load_profiles(&session_opts)?;
-            let sessions = self.load_sessions(&session_opts, &profiles, &channels)?;
-            let found = sessions
-                .into_iter()
-                .find(|s| s.dto.handle.eq_ignore_ascii_case(handle))
-                .ok_or_else(|| PluginError::NotFound(format!("session @{handle}")))?;
+            let found =
+                self.find_session_conversation(handle, &session_opts, &profiles, &channels)?;
             let mut seen_ids = HashSet::new();
             let mut messages = Vec::new();
             let mut combined_raw_cursor = RawFeedCursor::default();
@@ -1178,12 +1100,15 @@ impl PathProvider for MosaicoPathProvider {
             });
         }
 
-        if rel == "channels" || rel == "sessions" {
-            let page = self.list_children(ctx, rel, None, 200)?;
+        if matches!(
+            target,
+            MosaicoResourcePath::ChannelIndex | MosaicoResourcePath::SessionIndex
+        ) {
+            let page = self.list_target(opts, target, None, 200)?;
             let bytes = serde_json::to_vec(&page)
                 .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
             return Ok(ArtifactPayload {
-                resource_kind: if rel == "channels" {
+                resource_kind: if matches!(target, MosaicoResourcePath::ChannelIndex) {
                     "mosaico.channels_index".to_string()
                 } else {
                     "mosaico.sessions_index".to_string()
@@ -1199,7 +1124,108 @@ impl PathProvider for MosaicoPathProvider {
             });
         }
 
-        Err(PluginError::NotFound(rel.to_string()))
+        Err(PluginError::NotFound(target.rel_path().into_owned()))
+    }
+}
+
+impl PathProvider for MosaicoPathProvider {
+    fn provider_id(&self) -> &'static str {
+        "mosaico"
+    }
+
+    fn list_children(
+        &self,
+        ctx: &ProviderContext,
+        rel_path: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<VirtualPage, PluginError> {
+        self.list_target(
+            &Self::parse_options(ctx),
+            MosaicoResourcePath::mounted(validate_rel_path(rel_path)?),
+            cursor,
+            limit,
+        )
+    }
+
+    fn stat(&self, ctx: &ProviderContext, rel_path: &str) -> Result<VirtualNode, PluginError> {
+        let target = MosaicoResourcePath::mounted(validate_rel_path(rel_path)?);
+        let opts = Self::parse_options(ctx);
+        match target {
+            MosaicoResourcePath::Root => match opts.view {
+                MosaicoViewMode::All => Ok(VirtualNode {
+                    rel_path: String::new(),
+                    title: "Mosaico".to_string(),
+                    resource_kind: "mosaico.roster".to_string(),
+                    is_container: true,
+                    icon: Some("bubble.left.and.text.bubble.right".to_string()),
+                    badge_text: None,
+                    status_tone: None,
+                }),
+                MosaicoViewMode::Channels => Ok(VirtualNode {
+                    rel_path: String::new(),
+                    title: "Channels".to_string(),
+                    resource_kind: "mosaico.channels_index".to_string(),
+                    is_container: true,
+                    icon: Some("number".to_string()),
+                    badge_text: None,
+                    status_tone: None,
+                }),
+                MosaicoViewMode::Sessions => Ok(VirtualNode {
+                    rel_path: String::new(),
+                    title: "Sessions".to_string(),
+                    resource_kind: "mosaico.sessions_index".to_string(),
+                    is_container: true,
+                    icon: Some("person.2".to_string()),
+                    badge_text: None,
+                    status_tone: None,
+                }),
+            },
+            MosaicoResourcePath::ChannelIndex => Ok(VirtualNode {
+                rel_path: target.rel_path().into_owned(),
+                title: "Channels".to_string(),
+                resource_kind: "mosaico.channels_index".to_string(),
+                is_container: true,
+                icon: Some("number".to_string()),
+                badge_text: None,
+                status_tone: None,
+            }),
+            MosaicoResourcePath::SessionIndex => Ok(VirtualNode {
+                rel_path: target.rel_path().into_owned(),
+                title: "Sessions".to_string(),
+                resource_kind: "mosaico.sessions_index".to_string(),
+                is_container: true,
+                icon: Some("person.2".to_string()),
+                badge_text: None,
+                status_tone: None,
+            }),
+            MosaicoResourcePath::Channel(slug) => Ok(VirtualNode {
+                rel_path: target.rel_path().into_owned(),
+                title: ensure_hash_prefix(slug),
+                resource_kind: "mosaico.channel".to_string(),
+                is_container: false,
+                icon: Some("number".to_string()),
+                badge_text: None,
+                status_tone: None,
+            }),
+            MosaicoResourcePath::Session(handle) => Ok(VirtualNode {
+                rel_path: target.rel_path().into_owned(),
+                title: format!("@{handle}"),
+                resource_kind: "mosaico.session".to_string(),
+                is_container: false,
+                icon: Some("terminal".to_string()),
+                badge_text: None,
+                status_tone: None,
+            }),
+            MosaicoResourcePath::Unknown(path) => Err(PluginError::NotFound(path.to_string())),
+        }
+    }
+
+    fn read(&self, ctx: &ProviderContext, rel_path: &str) -> Result<ArtifactPayload, PluginError> {
+        self.read_target(
+            &Self::parse_options(ctx),
+            MosaicoResourcePath::mounted(validate_rel_path(rel_path)?),
+        )
     }
 
     fn poll_delta(
@@ -1209,7 +1235,7 @@ impl PathProvider for MosaicoPathProvider {
         since_cursor: Option<&str>,
         timeout: Duration,
     ) -> Result<Option<ProviderDelta>, PluginError> {
-        let target = MosaicoReadTarget::mounted(ctx, validate_rel_path(rel_path)?);
+        let target = MosaicoResourcePath::mounted(validate_rel_path(rel_path)?);
         self.poll_target(&Self::parse_options(ctx), target, since_cursor, timeout)
     }
 
@@ -1219,7 +1245,7 @@ impl PathProvider for MosaicoPathProvider {
         rel_path: &str,
         action: ProviderAction,
     ) -> Result<ProviderActionResult, PluginError> {
-        let target = MosaicoReadTarget::mounted(ctx, validate_rel_path(rel_path)?);
+        let target = MosaicoResourcePath::mounted(validate_rel_path(rel_path)?);
         self.invoke_target(
             &Self::parse_options(ctx),
             target,

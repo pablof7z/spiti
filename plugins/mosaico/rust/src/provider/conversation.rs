@@ -1,32 +1,50 @@
 //! Channel destinations and the shared read and poll path for mounted and direct views.
 
-use std::time::Duration;
+use std::{borrow::Cow, collections::HashMap, time::Duration};
 
-use spiti_plugin_api::{
-    ArtifactPayload, DeltaKind, NodeCapabilities, PathProvider, PluginError, ProviderContext,
-    ProviderDelta,
-};
+use fava_primitives::PublicKey;
+
+use spiti_plugin_api::{ArtifactPayload, DeltaKind, NodeCapabilities, PluginError, ProviderDelta};
 
 use super::{
-    MosaicoChannelPayloadDto, MosaicoMountOptions, MosaicoPathProvider, MosaicoSessionSummaryDto,
-    ResolvedChannel,
+    DecodedProfile, LiveSessionRecord, MosaicoChannelPayloadDto, MosaicoMountOptions,
+    MosaicoPathProvider, MosaicoSessionSummaryDto, ResolvedChannel,
 };
 use crate::client::{CHAT_BACKFILL_LIMIT, ensure_hash_prefix};
 
 #[derive(Clone, Copy)]
-pub(super) enum MosaicoReadTarget<'a> {
+pub(super) enum MosaicoResourcePath<'a> {
+    Root,
+    ChannelIndex,
+    SessionIndex,
     Channel(&'a str),
-    Mounted {
-        context: &'a ProviderContext,
-        path: &'a str,
-    },
+    Session(&'a str),
+    Unknown(&'a str),
 }
 
-impl<'a> MosaicoReadTarget<'a> {
-    pub(super) fn mounted(context: &'a ProviderContext, path: &'a str) -> Self {
-        match path.strip_prefix("channels/") {
-            Some(channel) => Self::Channel(channel),
-            None => Self::Mounted { context, path },
+impl<'a> MosaicoResourcePath<'a> {
+    const CHANNELS: &'static str = "channels";
+    const SESSIONS: &'static str = "sessions";
+
+    pub(super) fn mounted(path: &'a str) -> Self {
+        match (path, path.split_once('/')) {
+            ("", _) => Self::Root,
+            (Self::CHANNELS, _) => Self::ChannelIndex,
+            (Self::SESSIONS, _) => Self::SessionIndex,
+            (_, Some((Self::CHANNELS, channel))) => Self::Channel(channel),
+            (_, Some((Self::SESSIONS, handle))) => Self::Session(handle.trim_start_matches('@')),
+            _ => Self::Unknown(path),
+        }
+    }
+
+    pub(super) fn rel_path(self) -> Cow<'a, str> {
+        match self {
+            Self::Root => "".into(),
+            Self::ChannelIndex => Self::CHANNELS.into(),
+            Self::SessionIndex => Self::SESSIONS.into(),
+            Self::Unknown(path) => path.into(),
+            Self::Channel(channel) => format!("{}/{channel}", Self::CHANNELS).into(),
+            Self::Session(handle) => format!("{}/{handle}", Self::SESSIONS).into(),
         }
     }
 
@@ -43,14 +61,14 @@ impl<'a> MosaicoReadTarget<'a> {
     pub(super) fn channel(self) -> Option<&'a str> {
         match self {
             Self::Channel(channel) => Some(channel),
-            Self::Mounted { .. } => None,
+            _ => None,
         }
     }
 
     pub(super) fn session(self) -> Option<&'a str> {
         match self {
-            Self::Mounted { path, .. } => path.strip_prefix("sessions/"),
-            Self::Channel(_) => None,
+            Self::Session(handle) => Some(handle),
+            _ => None,
         }
     }
 }
@@ -70,7 +88,7 @@ impl MosaicoPathProvider {
     ) -> Result<ArtifactPayload, PluginError> {
         self.read_target(
             &Self::direct_channel_options(relay),
-            MosaicoReadTarget::direct_channel(channel)?,
+            MosaicoResourcePath::direct_channel(channel)?,
         )
     }
 
@@ -83,21 +101,23 @@ impl MosaicoPathProvider {
     ) -> Result<Option<ProviderDelta>, PluginError> {
         self.poll_target(
             &Self::direct_channel_options(relay),
-            MosaicoReadTarget::direct_channel(channel)?,
+            MosaicoResourcePath::direct_channel(channel)?,
             since_cursor,
             timeout,
         )
     }
 
-    pub(super) fn read_target(
+    pub(super) fn find_session_conversation(
         &self,
+        handle: &str,
         opts: &MosaicoMountOptions,
-        target: MosaicoReadTarget<'_>,
-    ) -> Result<ArtifactPayload, PluginError> {
-        match target {
-            MosaicoReadTarget::Channel(slug) => self.read_channel(opts, slug),
-            MosaicoReadTarget::Mounted { context, path } => self.read(context, path),
-        }
+        profiles: &HashMap<PublicKey, DecodedProfile>,
+        channels: &[ResolvedChannel],
+    ) -> Result<LiveSessionRecord, PluginError> {
+        self.load_sessions(opts, profiles, channels)?
+            .into_iter()
+            .find(|session| session.dto.handle.eq_ignore_ascii_case(handle))
+            .ok_or_else(|| PluginError::NotFound(format!("session @{handle}")))
     }
 
     pub(super) fn channel_group_id(
@@ -159,7 +179,7 @@ impl MosaicoPathProvider {
     pub(super) fn poll_target(
         &self,
         opts: &MosaicoMountOptions,
-        destination: MosaicoReadTarget<'_>,
+        destination: MosaicoResourcePath<'_>,
         since_cursor: Option<&str>,
         timeout: Duration,
     ) -> Result<Option<ProviderDelta>, PluginError> {
@@ -183,16 +203,11 @@ impl MosaicoPathProvider {
         let channels = self.load_channels(&opts)?;
         let (group_ids, include_statuses) = if let Some(channel) = destination.channel() {
             (vec![self.channel_group_id(channel, &channels)?], false)
-        } else if let Some(raw_handle) = destination.session() {
-            let handle = raw_handle.trim_start_matches('@');
-            let mut session_opts = opts.clone();
-            session_opts.include_stopped_sessions = true;
+        } else if let Some(handle) = destination.session() {
+            let session_opts = opts.including_stopped_sessions();
             let profiles = self.load_profiles(&session_opts)?;
-            let sessions = self.load_sessions(&session_opts, &profiles, &channels)?;
-            let found = sessions
-                .into_iter()
-                .find(|s| s.dto.handle.eq_ignore_ascii_case(handle))
-                .ok_or_else(|| PluginError::NotFound(format!("session @{handle}")))?;
+            let found =
+                self.find_session_conversation(handle, &session_opts, &profiles, &channels)?;
             (found.group_ids, true)
         } else {
             return Ok(None);

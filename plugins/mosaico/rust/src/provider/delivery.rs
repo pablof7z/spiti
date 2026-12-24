@@ -11,7 +11,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 use spiti_plugin_api::{PluginError, ProviderAction, ProviderActionResult};
 
-use super::conversation::MosaicoReadTarget;
+use super::conversation::MosaicoResourcePath;
 use super::{
     DecodedProfile, MosaicoMountOptions, MosaicoPathProvider, event_tag_rows, truncate_chars,
 };
@@ -84,7 +84,7 @@ impl MosaicoPathProvider {
     ) -> Result<ProviderActionResult, PluginError> {
         self.invoke_target(
             &Self::direct_channel_options(relay),
-            MosaicoReadTarget::direct_channel(channel)?,
+            MosaicoResourcePath::direct_channel(channel)?,
             MosaicoActionOrigin::DirectChannel,
             action,
         )
@@ -295,7 +295,7 @@ impl MosaicoPathProvider {
     pub(super) fn invoke_target(
         &self,
         opts: &MosaicoMountOptions,
-        destination: MosaicoReadTarget<'_>,
+        destination: MosaicoResourcePath<'_>,
         origin: MosaicoActionOrigin,
         action: ProviderAction,
     ) -> Result<ProviderActionResult, PluginError> {
@@ -319,8 +319,7 @@ impl MosaicoPathProvider {
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| PluginError::InvalidAction("missing message".to_string()))?;
 
-                let mut session_opts = opts.clone();
-                session_opts.include_stopped_sessions = true;
+                let session_opts = opts.including_stopped_sessions();
                 let channels = self.load_channels(&session_opts)?;
                 let profiles = self.load_profiles(&session_opts)?;
                 let sessions = self.load_sessions(&session_opts, &profiles, &channels)?;
@@ -463,22 +462,16 @@ impl MosaicoPathProvider {
                         PluginError::InvalidAction(format!("invalid answers payload: {e}"))
                     })?;
 
-                let mut session_opts = opts.clone();
-                session_opts.include_stopped_sessions = true;
+                let session_opts = opts.including_stopped_sessions();
                 let channels = self.load_channels(&session_opts)?;
                 let profiles = self.load_profiles(&session_opts)?;
 
                 let candidate_group_ids: Vec<String> = if let Some(channel) = destination.channel()
                 {
                     vec![self.channel_group_id(channel, &channels)?]
-                } else if let Some(raw_handle) = destination.session() {
-                    let handle = raw_handle.trim_start_matches('@');
-                    let sessions = self.load_sessions(&session_opts, &profiles, &channels)?;
-                    let found = sessions
-                        .into_iter()
-                        .find(|s| s.dto.handle.eq_ignore_ascii_case(handle))
-                        .ok_or_else(|| PluginError::NotFound(format!("session @{handle}")))?;
-                    found.group_ids
+                } else if let Some(handle) = destination.session() {
+                    self.find_session_conversation(handle, &session_opts, &profiles, &channels)?
+                        .group_ids
                 } else {
                     return Err(PluginError::InvalidAction(
                         "answer_question requires a channel or session path".to_string(),
