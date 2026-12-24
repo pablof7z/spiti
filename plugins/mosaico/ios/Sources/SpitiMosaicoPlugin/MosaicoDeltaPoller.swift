@@ -13,11 +13,22 @@ enum MosaicoDeltaPoller {
         onUpdate: @MainActor (Payload, String) -> Void
     ) async {
         await pollLoop(currentCursor: currentCursor, idleRetryNanoseconds: idleRetryNanoseconds, next: { cursor in
-            guard let delta = try await context.pollVirtualDelta(at: logicalPath, sinceCursor: cursor, timeoutMs: timeoutMs),
-                  let updated = delta.payload else { return nil }
-            let payload = try JSONDecoder().decode(Payload.self, from: updated.bytes)
-            return (payload, delta.cursor)
+            try await readMounted(
+                Payload.self, context: context, logicalPath: logicalPath,
+                sinceCursor: cursor, timeoutMs: timeoutMs
+            )
         }, onUpdate: onUpdate)
+    }
+
+    static func readMounted<Payload: Decodable>(
+        _ type: Payload.Type, context: any PluginHostContext, logicalPath: String,
+        sinceCursor: String?, timeoutMs: UInt32
+    ) async throws -> (payload: Payload, cursor: String)? {
+        guard let delta = try await context.pollVirtualDelta(
+            at: logicalPath, sinceCursor: sinceCursor, timeoutMs: timeoutMs
+        ), let bytes = delta.payload?.bytes,
+           let payload = try? JSONDecoder().decode(type, from: bytes) else { return nil }
+        return (payload, delta.cursor)
     }
 
     static func pollLoop<Payload>(

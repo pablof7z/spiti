@@ -157,8 +157,9 @@ enum BuiltInExecutableCommands {
         let launcherFooterVerb: String
         let showsCreationLocation: Bool
         let composesInLauncher: Bool
-        let complete: @Sendable (String, String) -> [PluginCommandCompletion]
-        let display: @Sendable (String, CommandValue) -> String?
+        let complete: @MainActor @Sendable (String, String, WorkspaceStore?) -> [PluginCommandCompletion]
+        let display: @MainActor @Sendable (String, CommandValue, WorkspaceStore?) -> String?
+        var formatTitle: (@MainActor @Sendable ([String: CommandValue], WorkspaceStore?) -> String)? = nil
         var launcherTextParameterID: String? = nil
         let dispatch: @MainActor @Sendable (WorkspaceRootView, CommandInvocationInput, Bool) async -> CommandDispatchResult
     }
@@ -170,8 +171,8 @@ enum BuiltInExecutableCommands {
         launcherFooterVerb: "open",
         showsCreationLocation: false,
         composesInLauncher: true,
-        complete: { parameter, query in completeOpenURIArgument(parameterID: parameter, query: query) },
-        display: { parameter, value in displayOpenURIArgument(parameterID: parameter, value: value) },
+        complete: { parameter, query, _ in completeOpenURIArgument(parameterID: parameter, query: query) },
+        display: { parameter, value, _ in displayOpenURIArgument(parameterID: parameter, value: value) },
         dispatch: { workspace, input, canPrompt in
             await workspace.dispatchOpenURICommand(input, canPrompt: canPrompt)
         }
@@ -184,8 +185,16 @@ enum BuiltInExecutableCommands {
         launcherFooterVerb: "create",
         showsCreationLocation: true,
         composesInLauncher: false,
-        complete: { _, _ in [] },
-        display: { _, _ in nil },
+        complete: { parameter, query, store in
+            NewNoteCommandArgs.completions(parameterID: parameter, query: query, store: store)
+        },
+        display: { parameter, value, store in
+            guard let path = value.stringValue else { return nil }
+            return NewNoteCommandArgs.displayTitle(parameterID: parameter, value: path, store: store) ?? path
+        },
+        formatTitle: { arguments, store in
+            NewNoteCommandArgs.formattedTitle(boundArguments: arguments, store: store)
+        },
         launcherTextParameterID: NewNoteCommandArgs.title,
         dispatch: { workspace, input, _ in workspace.dispatchNewNoteCommand(input) }
     )
@@ -194,7 +203,7 @@ enum BuiltInExecutableCommands {
         descriptor: newContact, launcherCategory: .note,
         launcherKeywords: ["create", "person", "contact", "add"], launcherFooterVerb: "create",
         showsCreationLocation: true, composesInLauncher: false,
-        complete: { _, _ in [] }, display: { _, _ in nil },
+        complete: { _, _, _ in [] }, display: { _, _, _ in nil },
         dispatch: { workspace, input, _ in workspace.dispatchNewContactCommand(input) }
     )
 
@@ -202,7 +211,7 @@ enum BuiltInExecutableCommands {
         descriptor: newView, launcherCategory: .views,
         launcherKeywords: ["create", "view", "kanban", "calendar", "todos", "contacts", "add"], launcherFooterVerb: "create",
         showsCreationLocation: true, composesInLauncher: false,
-        complete: { _, _ in [] }, display: { _, _ in nil },
+        complete: { _, _, _ in [] }, display: { _, _, _ in nil },
         dispatch: { workspace, input, _ in workspace.dispatchNewViewCommand(input) }
     )
 
@@ -215,14 +224,6 @@ enum BuiltInExecutableCommands {
 
     static func descriptor(for id: String) -> ExecutableCommandDescriptor? {
         definition(for: id)?.descriptor
-    }
-
-    static func completeArgument(commandID: String, parameterID: String, query: String) -> [PluginCommandCompletion] {
-        definition(for: commandID)?.complete(parameterID, query) ?? []
-    }
-
-    static func displayTitle(commandID: String, parameterID: String, value: CommandValue) -> String? {
-        definition(for: commandID)?.display(parameterID, value)
     }
 
     private static func completeOpenURIArgument(parameterID: String, query: String) -> [PluginCommandCompletion] {
@@ -249,5 +250,93 @@ enum BuiltInExecutableCommands {
             return nil
         }
         return OpenDisposition(wireValue: raw)?.presentation(surface: .launcher, support: .none).actionTitle ?? raw
+    }
+}
+
+@MainActor
+private extension NewNoteCommandArgs {
+    static func completions(
+        parameterID: String, query: String, store: WorkspaceStore?
+    ) -> [PluginCommandCompletion] {
+        guard let store else { return [] }
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        switch parameterID {
+        case NewNoteCommandArgs.template:
+            let templates = TemplateChoice.options(from: store.allTemplates)
+            return templates.compactMap { choice in
+                if !trimmedQuery.isEmpty,
+                   !choice.label.lowercased().contains(trimmedQuery),
+                   !choice.logicalPath.rawValue.lowercased().contains(trimmedQuery) {
+                    return nil
+                }
+                return PluginCommandCompletion(
+                    id: choice.logicalPath.rawValue,
+                    title: choice.label,
+                    subtitle: choice.displayPath,
+                    systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon
+                )
+            }
+        case NewNoteCommandArgs.directory:
+            var dirs: [String] = ["/"]
+            var seen: Set<String> = ["/"]
+            for entry in store.index.entries {
+                let logical = store.pathCatalog.canonicalLogicalPath(forStorage: entry.path)
+                for ancestor in logical.ancestors {
+                    let key = ancestor.rawValue.lowercased()
+                    if seen.insert(key).inserted {
+                        dirs.append(ancestor.authoredPath)
+                    }
+                }
+            }
+            return dirs.sorted().compactMap { dir in
+                if !trimmedQuery.isEmpty, !dir.lowercased().contains(trimmedQuery) {
+                    return nil
+                }
+                return PluginCommandCompletion(
+                    id: dir,
+                    title: dir == "/" ? "Workspace Root (/)" : dir,
+                    subtitle: nil,
+                    systemImage: "folder"
+                )
+            }
+        default:
+            return []
+        }
+    }
+
+    static func displayTitle(parameterID: String, value: String, store: WorkspaceStore?) -> String? {
+        guard let store else { return nil }
+        switch parameterID {
+        case NewNoteCommandArgs.template:
+            let canonical = CanonicalLogicalPath(value)
+            if let match = TemplateChoice.options(from: store.allTemplates).first(where: { $0.logicalPath == canonical }) {
+                return match.label
+            }
+            return canonical.leaf ?? value
+        case NewNoteCommandArgs.directory:
+            return value == "/" ? "Root" : value
+        default:
+            return value
+        }
+    }
+
+    static func formattedTitle(boundArguments: [String: CommandValue], store: WorkspaceStore?) -> String {
+        let templateVal = boundArguments[NewNoteCommandArgs.template]?.nonEmptyTrimmedString
+        let dirVal = boundArguments[NewNoteCommandArgs.directory]?.nonEmptyTrimmedString
+
+        let base: String
+        if let templateVal, !templateVal.isEmpty {
+            let label = displayTitle(parameterID: template, value: templateVal, store: store) ?? templateVal
+            base = "New \(label)"
+        } else {
+            base = "New Note"
+        }
+
+        if let dirVal, !dirVal.isEmpty {
+            let dirLabel = displayTitle(parameterID: directory, value: dirVal, store: store) ?? dirVal
+            return "\(base) in \(dirLabel)"
+        }
+        return base
     }
 }

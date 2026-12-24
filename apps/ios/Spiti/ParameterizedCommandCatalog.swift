@@ -49,12 +49,11 @@ final class ParameterizedCommandCatalog {
         canonicalCommandID: String,
         parameterID: String,
         query: String,
-        boundArguments: [String: CommandValue]
+        boundArguments: [String: CommandValue],
+        store: WorkspaceStore? = nil
     ) async -> [PluginCommandCompletion] {
-        if BuiltInExecutableCommands.descriptor(for: canonicalCommandID) != nil {
-            return BuiltInExecutableCommands.completeArgument(
-                commandID: canonicalCommandID, parameterID: parameterID, query: query
-            )
+        if let definition = BuiltInExecutableCommands.definition(for: canonicalCommandID) {
+            return definition.complete(parameterID, query, store)
         }
         return await pluginHost.completeLauncherArgument(
             canonicalCommandID: canonicalCommandID, parameterID: parameterID, query: query,
@@ -67,10 +66,7 @@ final class ParameterizedCommandCatalog {
         parameterID: String,
         value: CommandValue
     ) -> String {
-        if commandID == CommandID.newNote, let path = value.stringValue {
-            return displayTitleForNewNote(parameterID: parameterID, value: path) ?? path
-        }
-        return BuiltInExecutableCommands.displayTitle(commandID: commandID, parameterID: parameterID, value: value)
+        return BuiltInExecutableCommands.definition(for: commandID)?.display(parameterID, value, store)
             ?? store?.pluginHost.displayTitle(for: commandID, parameterID: parameterID, value: value)
             ?? value.displayText
     }
@@ -151,16 +147,14 @@ final class ParameterizedCommandCatalog {
         boundArguments: [String: CommandValue]
     ) async -> [PluginCommandCompletion] {
         let normalized = CommandID.normalize(canonicalCommandID)
-        if normalized == CommandID.newNote {
-            return completeNewNoteArgument(parameterID: parameterID, query: query)
-        }
         guard let pluginHost = store?.pluginHost else { return [] }
         return await Self.completeCommandArgument(
             pluginHost: pluginHost,
             canonicalCommandID: normalized,
             parameterID: parameterID,
             query: query,
-            boundArguments: boundArguments
+            boundArguments: boundArguments,
+            store: store
         )
     }
 
@@ -182,8 +176,8 @@ final class ParameterizedCommandCatalog {
         includePluginPrefix: Bool = true
     ) -> String {
         let normalized = CommandID.normalize(canonicalCommandID)
-        if normalized == CommandID.newNote {
-            return formattedNewNoteTitle(boundArguments: boundArguments)
+        if let format = BuiltInExecutableCommands.definition(for: normalized)?.formatTitle {
+            return format(boundArguments, store)
         }
         guard let host = store?.pluginHost, let descriptor = command(id: normalized) else {
             return canonicalCommandID
@@ -223,94 +217,6 @@ final class ParameterizedCommandCatalog {
         case .path:
             return "doc.text"
         }
-    }
-
-    // MARK: - Built-in `workspace.new-note` Completions & Formatting
-
-    private func completeNewNoteArgument(
-        parameterID: String,
-        query: String
-    ) -> [PluginCommandCompletion] {
-        guard let store else { return [] }
-        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
-        switch parameterID {
-        case NewNoteCommandArgs.template:
-            let templates = TemplateChoice.options(from: store.allTemplates)
-            return templates.compactMap { choice in
-                if !trimmedQuery.isEmpty,
-                   !choice.label.lowercased().contains(trimmedQuery),
-                   !choice.logicalPath.rawValue.lowercased().contains(trimmedQuery) {
-                    return nil
-                }
-                return PluginCommandCompletion(
-                    id: choice.logicalPath.rawValue,
-                    title: choice.label,
-                    subtitle: choice.displayPath,
-                    systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon
-                )
-            }
-        case NewNoteCommandArgs.directory:
-            var dirs: [String] = ["/"]
-            var seen: Set<String> = ["/"]
-            for entry in store.index.entries {
-                let logical = store.pathCatalog.canonicalLogicalPath(forStorage: entry.path)
-                for ancestor in logical.ancestors {
-                    let key = ancestor.rawValue.lowercased()
-                    if seen.insert(key).inserted {
-                        dirs.append(ancestor.authoredPath)
-                    }
-                }
-            }
-            return dirs.sorted().compactMap { dir in
-                if !trimmedQuery.isEmpty, !dir.lowercased().contains(trimmedQuery) {
-                    return nil
-                }
-                return PluginCommandCompletion(
-                    id: dir,
-                    title: dir == "/" ? "Workspace Root (/)" : dir,
-                    subtitle: nil,
-                    systemImage: "folder"
-                )
-            }
-        default:
-            return []
-        }
-    }
-
-    private func displayTitleForNewNote(parameterID: String, value: String) -> String? {
-        guard let store else { return nil }
-        switch parameterID {
-        case NewNoteCommandArgs.template:
-            let canonical = CanonicalLogicalPath(value)
-            if let match = TemplateChoice.options(from: store.allTemplates).first(where: { $0.logicalPath == canonical }) {
-                return match.label
-            }
-            return canonical.leaf ?? value
-        case NewNoteCommandArgs.directory:
-            return value == "/" ? "Root" : value
-        default:
-            return value
-        }
-    }
-
-    private func formattedNewNoteTitle(boundArguments: [String: CommandValue]) -> String {
-        let templateVal = boundArguments[NewNoteCommandArgs.template]?.nonEmptyTrimmedString
-        let dirVal = boundArguments[NewNoteCommandArgs.directory]?.nonEmptyTrimmedString
-
-        let base: String
-        if let templateVal, !templateVal.isEmpty {
-            let label = displayTitleForNewNote(parameterID: NewNoteCommandArgs.template, value: templateVal) ?? templateVal
-            base = "New \(label)"
-        } else {
-            base = "New Note"
-        }
-
-        if let dirVal, !dirVal.isEmpty {
-            let dirLabel = displayTitleForNewNote(parameterID: NewNoteCommandArgs.directory, value: dirVal) ?? dirVal
-            return "\(base) in \(dirLabel)"
-        }
-        return base
     }
 
     enum NewNoteResolution: Equatable {

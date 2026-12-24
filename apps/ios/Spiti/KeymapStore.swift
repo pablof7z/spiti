@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SpitiPluginKit
 import SwiftUI
@@ -508,19 +509,27 @@ enum KeymapConflict: Equatable, Sendable {
     }
 }
 
-/// Single atomic owner for all keyboard shortcut overrides and saved `LauncherPreset`s.
+/// Resolves active shortcut bindings, conflicts, and keyboard navigation preferences.
 @MainActor
 final class KeymapStore: ObservableObject {
-    static let shared = KeymapStore(defaults: SpitiAppPreferences.resolve())
+    static let shared = KeymapStore(defaults: SpitiAppPreferences.resolve(), commandPreferences: .shared)
     static let storageKey = CommandPreferencesFile.storageKey
     static let navigationModifiersStorageKey = "spiti.navigationModifierMap.v1"
 
     private let defaults: UserDefaults
+    private let commandPreferences: CommandPreferencesFile
+    private var commandPreferencesObservation: AnyCancellable?
     let isMac: Bool
 
-    @Published private(set) var overrides: [CommandTarget: KeymapOverride] = [:]
-    @Published private(set) var presets: [LauncherPreset] = []
-    let compositeCommands: CompositeCommandRegistry
+    private(set) var overrides: [CommandTarget: KeymapOverride] {
+        get { commandPreferences.overrides }
+        set { commandPreferences.overrides = newValue }
+    }
+    private(set) var presets: [LauncherPreset] {
+        get { commandPreferences.presets }
+        set { commandPreferences.presets = newValue }
+    }
+    var compositeCommands: CompositeCommandRegistry { commandPreferences.compositeCommands }
     @Published private(set) var dynamicLayoutCommands: [DynamicLayoutCommand] = []
     @Published private(set) var navigationModifiers: NavigationModifierMap = .defaults
 
@@ -535,15 +544,19 @@ final class KeymapStore: ObservableObject {
         }
     }
 
-    init(defaults: UserDefaults = .standard, isMac: Bool = DevicePlatform.isMac) {
+    init(
+        defaults: UserDefaults = .standard, isMac: Bool = DevicePlatform.isMac,
+        commandPreferences: CommandPreferencesFile? = nil
+    ) {
         self.defaults = defaults
         self.isMac = isMac
-        let loaded = CommandPreferencesFile.load(from: defaults)
-        self.overrides = loaded.overrides
-        self.presets = loaded.presets
-        self.compositeCommands = CompositeCommandRegistry(pipelines: loaded.pipelines)
+        let preferences = commandPreferences ?? CommandPreferencesFile(defaults: defaults)
+        self.commandPreferences = preferences
         self.navigationModifiers = Self.loadNavigationModifiers(from: defaults)
-        compositeCommands.didChange = { [weak self] change in self?.commitCompositeChange(change) }
+        commandPreferencesObservation = preferences.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        preferences.didPersistComposite = { [weak self] in self?.notifyMenuSystemChanged() }
     }
 
     // MARK: - Binding Lookup & Suppression
@@ -933,9 +946,7 @@ final class KeymapStore: ObservableObject {
     }
 
     private func persistAndNotify() {
-        CommandPreferencesFile.save(
-            overrides: overrides, presets: presets, pipelines: compositeCommands.all, to: defaults
-        )
+        commandPreferences.persist()
         notifyMenuSystemChanged()
     }
 
@@ -999,18 +1010,6 @@ extension KeymapStore {
         deleteSavedCommand(id: id, target: .launcherPreset(id: id), from: \.presets)
     }
 
-    private func commitCompositeChange(_ change: CompositeCommandRegistry.Change) {
-        switch change {
-        case .saved(let pipeline):
-            persistSavedCommand(.pipeline(id: pipeline.id), title: pipeline.title)
-        case .deleted(let id, let removedDefinition):
-            let removedOverride = overrides.removeValue(forKey: .pipeline(id: id)) != nil
-            if removedDefinition || removedOverride { persistAndNotify() }
-        case .relocated:
-            persistAndNotify()
-        }
-    }
-
     private static func upsert<Record: Identifiable>(
         _ record: Record, in records: inout [Record]
     ) {
@@ -1022,9 +1021,7 @@ extension KeymapStore {
     }
 
     private func persistSavedCommand(_ target: CommandTarget, title: String) {
-        if case .custom(let binding, _, let disposition) = overrides[target] {
-            overrides[target] = .custom(binding: binding, lastKnownTitle: title, disposition: disposition)
-        }
+        commandPreferences.updateShortcutTitle(for: target, title: title)
         persistAndNotify()
     }
 

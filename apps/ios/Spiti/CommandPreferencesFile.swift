@@ -1,8 +1,26 @@
+import Combine
 import Foundation
 
 /// Stores command definitions and their shortcut overrides in a single durable snapshot.
-enum CommandPreferencesFile {
+@MainActor
+final class CommandPreferencesFile: ObservableObject {
+    static let shared = CommandPreferencesFile(defaults: SpitiAppPreferences.resolve())
+    private let defaults: UserDefaults
     static let storageKey = "spiti.keymap.v2"
+
+    @Published var overrides: [CommandTarget: KeymapOverride]
+    @Published var presets: [LauncherPreset]
+    let compositeCommands: CompositeCommandRegistry
+    var didPersistComposite: (() -> Void)?
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        let loaded = Self.load(from: defaults)
+        overrides = loaded.overrides
+        presets = loaded.presets
+        compositeCommands = CompositeCommandRegistry(pipelines: loaded.pipelines)
+        compositeCommands.didChange = { [weak self] change in self?.commitCompositeChange(change) }
+    }
 
     private struct PersistedPayload: Codable {
         struct OverrideRecord: Codable {
@@ -14,7 +32,7 @@ enum CommandPreferencesFile {
         var pipelines: [CommandPipeline]?
     }
 
-    static func load(from defaults: UserDefaults) -> (overrides: [CommandTarget: KeymapOverride], presets: [LauncherPreset], pipelines: [CommandPipeline]) {
+    private static func load(from defaults: UserDefaults) -> (overrides: [CommandTarget: KeymapOverride], presets: [LauncherPreset], pipelines: [CommandPipeline]) {
         guard let data = defaults.data(forKey: storageKey),
               let payload = try? JSONDecoder().decode(PersistedPayload.self, from: data)
         else {
@@ -28,14 +46,10 @@ enum CommandPreferencesFile {
         return (map, payload.presets, payload.pipelines ?? [])
     }
 
-    static func save(
-        overrides: [CommandTarget: KeymapOverride],
-        presets: [LauncherPreset],
-        pipelines: [CommandPipeline],
-        to defaults: UserDefaults
-    ) {
+    func persist() {
+        let pipelines = compositeCommands.all
         if overrides.isEmpty && presets.isEmpty && pipelines.isEmpty {
-            defaults.removeObject(forKey: storageKey)
+            defaults.removeObject(forKey: Self.storageKey)
             return
         }
         let records = overrides
@@ -45,7 +59,27 @@ enum CommandPreferencesFile {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         if let data = try? encoder.encode(payload) {
-            defaults.set(data, forKey: storageKey)
+            defaults.set(data, forKey: Self.storageKey)
         }
+    }
+
+    func updateShortcutTitle(for target: CommandTarget, title: String) {
+        if case .custom(let binding, _, let disposition) = overrides[target] {
+            overrides[target] = .custom(binding: binding, lastKnownTitle: title, disposition: disposition)
+        }
+    }
+
+    private func commitCompositeChange(_ change: CompositeCommandRegistry.Change) {
+        switch change {
+        case .saved(let pipeline):
+            updateShortcutTitle(for: .pipeline(id: pipeline.id), title: pipeline.title)
+        case .deleted(let id, let removedDefinition):
+            let removedOverride = overrides.removeValue(forKey: .pipeline(id: id)) != nil
+            guard removedDefinition || removedOverride else { return }
+        case .relocated:
+            break
+        }
+        persist()
+        didPersistComposite?()
     }
 }

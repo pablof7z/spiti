@@ -65,18 +65,15 @@ struct CommandPipelineSettingsView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
+                    guard let command = availableCommands.first else { return }
                     isCreatingNew = true
                     editingPipeline = CommandPipeline(
-                        title: "",
-                        steps: [
-                            CommandPipelineStep(
-                                commandID: availableCommands.first?.id ?? CommandID.openURI
-                            )
-                        ]
+                        title: "", steps: [CommandPipelineStep(commandID: command.id)]
                     )
                 } label: {
                     Label("New Composite Command", systemImage: "plus")
                 }
+                .disabled(availableCommands.isEmpty)
                 .accessibilityIdentifier("pipeline-new-button")
             }
         }
@@ -215,12 +212,12 @@ struct CommandPipelineEditorSheet: View {
             Section {
                 Button {
                     let upstream = upstreamFields(before: pipeline.steps.count)
-                    let ranked = LauncherPipelineComposition.rankPipeCandidates(
+                    let ranked = CommandPipeline.rankPipeCandidates(
                         commands,
                         upstreamFields: upstream,
                         query: ""
                     )
-                    let nextCmd = ranked.first?.descriptor ?? BuiltInExecutableCommands.openURI
+                    guard let nextCmd = ranked.first?.descriptor else { return }
                     let autoBindings = nextCmd.matchingAutoBindings(from: upstream)
                     pipeline.steps.append(
                         CommandPipelineStep(commandID: nextCmd.id, arguments: autoBindings)
@@ -228,6 +225,7 @@ struct CommandPipelineEditorSheet: View {
                 } label: {
                     Label("Add Step", systemImage: "plus.circle")
                 }
+                .disabled(commands.isEmpty)
                 .accessibilityIdentifier("pipeline-add-step")
             }
 

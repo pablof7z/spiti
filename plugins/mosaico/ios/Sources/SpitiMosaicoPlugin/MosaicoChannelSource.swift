@@ -67,16 +67,10 @@ public enum MosaicoChannelSource: Equatable, Hashable, Sendable {
     ) async throws -> (payload: MosaicoChannelPayload, cursor: String)? {
         switch self {
         case .mounted(let logicalPath):
-            guard let delta = try await context.pollVirtualDelta(
-                at: logicalPath,
-                sinceCursor: sinceCursor,
-                timeoutMs: 25_000
-            ),
-            let bytes = delta.payload?.bytes,
-            let decoded = try? JSONDecoder().decode(MosaicoChannelPayload.self, from: bytes) else {
-                return nil
-            }
-            return (decoded, delta.cursor)
+            return try await MosaicoDeltaPoller.readMounted(
+                MosaicoChannelPayload.self, context: context, logicalPath: logicalPath,
+                sinceCursor: sinceCursor, timeoutMs: 25_000
+            )
         case .direct(let channel, let relay):
             var body = directParameters(channel: channel, relay: relay)
             if let sinceCursor {

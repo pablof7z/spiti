@@ -5,7 +5,7 @@ import SpitiPluginKit
 /// Owns saved composite definitions, their stable identifiers, and path references.
 @MainActor
 final class CompositeCommandRegistry: ObservableObject {
-    static var shared: CompositeCommandRegistry { KeymapStore.shared.compositeCommands }
+    static var shared: CompositeCommandRegistry { CommandPreferencesFile.shared.compositeCommands }
 
     enum Change {
         case saved(CommandPipeline)

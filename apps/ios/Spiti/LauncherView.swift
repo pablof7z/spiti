@@ -772,7 +772,7 @@ struct LauncherView: View {
     }
 
     private func rankedPipeCommands(for draft: LauncherPipelineComposition) -> [(descriptor: ExecutableCommandDescriptor, autoMatchCount: Int)] {
-        LauncherPipelineComposition.rankPipeCandidates(
+        CommandPipeline.rankPipeCandidates(
             WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost),
             upstreamFields: draft.upstreamFields(before: draft.steps.count), query: query
         )

@@ -104,6 +104,34 @@ final class CommandPipelineTests: XCTestCase {
         )
     }
 
+    func testCompositeRenameAndDeletionPersistWithItsShortcut() throws {
+        let suite = "CommandPipelineTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let preferences = CommandPreferencesFile(defaults: defaults)
+        let keymap = KeymapStore(defaults: defaults, commandPreferences: preferences)
+        let initial = CommandPipeline(title: "Open reference", steps: [
+            CommandPipelineStep(commandID: CommandID.openURI)
+        ])
+        preferences.compositeCommands.save(initial)
+        let target = CommandTarget.pipeline(id: initial.id)
+        let shortcut = HotkeyBinding(key: .character("8"), modifiers: [.command, .shift])
+        keymap.setBinding(shortcut, for: target, title: initial.title)
+
+        let renamed = CommandPipeline(id: initial.id, title: "Open guide", steps: initial.steps)
+        preferences.compositeCommands.save(renamed)
+        let reloaded = KeymapStore(defaults: defaults)
+        XCTAssertEqual(reloaded.compositeCommands.pipeline(id: initial.id)?.commandID, initial.commandID)
+        XCTAssertEqual(reloaded.overrides[target]?.lastKnownTitle, renamed.title)
+        XCTAssertEqual(reloaded.binding(for: target), shortcut)
+
+        reloaded.compositeCommands.delete(id: initial.id)
+        let afterDeletion = KeymapStore(defaults: defaults)
+        XCTAssertNil(afterDeletion.compositeCommands.pipeline(id: initial.id))
+        XCTAssertNil(afterDeletion.overrides[target])
+    }
+
     func testNewViewDiscoveryUsesTheRegisteredWorkspaceCapability() throws {
         func discoverNewView(canCreate: Bool) throws -> AppCommandDescriptor {
             try XCTUnwrap(CommandDiscovery.live(
@@ -271,7 +299,7 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertNil(openURIBindings["disposition"], "Untyped .string parameters must never auto-bind")
         XCTAssertNil(openURIBindings["width"], "Untyped .string parameters must never auto-bind")
 
-        let ranked = LauncherPipelineComposition.rankPipeCandidates(
+        let ranked = CommandPipeline.rankPipeCandidates(
             [mosaicoDesc, BuiltInExecutableCommands.openURI],
             upstreamFields: upstream,
             query: ""

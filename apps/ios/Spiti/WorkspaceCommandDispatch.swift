@@ -176,7 +176,7 @@ extension WorkspaceRootView {
             ))
             return .executed(nil)
         }
-        if input.mode == .interactive || input.defaultBrowserDisposition != nil {
+        if input.mode == .interactive || input.uriWindowOptions != nil {
             await prepareURICommandNavigation()
         }
         return await executeOpenURICommand(input: input)
@@ -270,7 +270,7 @@ extension WorkspaceRootView {
                 }
                 switch resolved.destination {
                 case .browser:
-                    disposition = requestedDisposition ?? input.defaultBrowserDisposition ?? .currentPane
+                    disposition = requestedDisposition ?? input.uriWindowOptions?.defaultBrowserDisposition ?? .currentPane
                     resolvedSelection = .web(url: resolved.url.absoluteString)
                     resolvedURIValue = .string(resolved.url.absoluteString)
                 case .plugin(let pane):
@@ -334,6 +334,7 @@ extension WorkspaceRootView {
                 }
             }
         ) else { return .staleTarget(label: explicitTarget ?? "Pane") }
+        if input.uriWindowOptions?.activate == true { MacMenuBarBridge.shared.activateApp() }
         resolvedPaneTarget = .string(target)
         #else
         guard openURISelection(resolvedSelection, pluginTarget: resolvedPluginTarget, disposition: disposition) else {

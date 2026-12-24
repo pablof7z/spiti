@@ -329,7 +329,7 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         )))
         XCTAssertTrue(webDefault.ok)
         XCTAssertNil(recorder.dispatched.last?.1.disposition)
-        XCTAssertEqual(recorder.dispatched.last?.1.defaultBrowserDisposition, .newTab)
+        XCTAssertEqual(recorder.dispatched.last?.1.uriWindowOptions?.defaultBrowserDisposition, .newTab)
 
         // 6. The receiving workspace owns resolution of the original plugin URI.
         let pluginResp = await pool.handleCommand(.openURI(MacAppOpenURICommand(

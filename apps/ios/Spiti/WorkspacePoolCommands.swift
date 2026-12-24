@@ -8,10 +8,7 @@ extension WorkspacePool {
     func registerPoolAppCommands() {
         WorkspaceCommandRouter.shared.openOwnedURI = { [weak self] route, disposition, activate in
             guard let self else { return .unavailable(reason: "Workspace unavailable") }
-            let response = await self.openOwnedURI(route, disposition: disposition, activate: activate)
-            if response.ok { return .executed(response.result) }
-            let reason = response.error ?? "Could not open the workspace link"
-            return response.unavailable ? .unavailable(reason: reason) : .failed(reason: reason)
+            return await self.openOwnedURI(route, disposition: disposition, activate: activate)
         }
         WorkspaceCommandRouter.shared.registerAppCommand(
             AppCommandRegistration(
@@ -84,7 +81,7 @@ extension WorkspacePool {
         return finishCommand(result, activate: command.activate)
     }
 
-    private func finishCommand(_ result: CommandDispatchResult, activate: Bool = false) -> MacAppCommandResponse {
+    func finishCommand(_ result: CommandDispatchResult, activate: Bool = false) -> MacAppCommandResponse {
         switch result {
         case .executed(let value):
             if activate {
@@ -102,16 +99,16 @@ extension WorkspacePool {
 
     func openOwnedURI(
         _ route: WorkspaceOwnedURI, disposition: OpenDisposition?, activate: Bool
-    ) async -> MacAppCommandResponse {
+    ) async -> CommandDispatchResult {
         switch route {
         case .folder(let folderLink):
-            return await handleOpenFolderCommand(MacAppOpenFolderCommand(
-                folder: folderLink.folderPath,
-                path: folderLink.relativePath,
-                createIfMissing: folderLink.createIfMissing,
+            return await openLocalFolderWindow(
+                folderURL: URL(fileURLWithPath: folderLink.folderPath, isDirectory: true),
+                relativePath: folderLink.relativePath,
                 disposition: disposition ?? folderLink.disposition,
-                activate: activate
-            ))
+                activate: activate,
+                createIfMissing: folderLink.createIfMissing
+            )
         case .note(let noteLink):
             return await routeNoteDeepLink(
                 noteLink.withDisposition(disposition ?? noteLink.disposition),
@@ -122,18 +119,18 @@ extension WorkspacePool {
             case .ready(let id):
                 pendingIncomingURL = PendingIncomingURL(windowID: id, url: url, activate: activate)
                 if activate {
-                    MacAppCommandServer.activateApplication()
+                    MacMenuBarBridge.shared.activateApp()
                 }
-                return .success
+                return .executed(nil)
             case .failed(let reason):
-                return .failure(reason)
+                return .failed(reason: reason)
             }
         }
     }
 
     func handleOpenURICommand(_ command: MacAppOpenURICommand) async -> MacAppCommandResponse {
         if let url = URL(string: command.uri), let route = WorkspaceOwnedURI(url: url) {
-            return await openOwnedURI(route, disposition: command.disposition, activate: command.activate)
+            return finishCommand(await openOwnedURI(route, disposition: command.disposition, activate: command.activate))
         }
 
         if primaryFallbackWindowID() == nil {
@@ -172,10 +169,12 @@ extension WorkspacePool {
             arguments: ["uri": .string(command.uri)],
             disposition: command.disposition
         )
-        input.defaultBrowserDisposition = WorkspaceNavigator.browserDefaultDisposition
+        input.uriWindowOptions = .init(
+            defaultBrowserDisposition: WorkspaceNavigator.browserDefaultDisposition,
+            activate: command.activate
+        )
         let result = await commandRouter.dispatch(.command(id: CommandID.openURI), input: input, sceneID: sceneID)
-        let openedPane = result.returnedValue?.field("pane")?.stringValue != nil
-        return finishCommand(result, activate: command.activate && openedPane)
+        return finishCommand(result)
     }
 }
 #endif
