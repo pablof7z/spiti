@@ -109,12 +109,31 @@ struct CommandPipelineSettingsView: View {
 
 struct CommandPipelineEditorSheet: View {
     @State private var pipeline: CommandPipeline
+    @State private var resolvedSchemas: [SchemaInput: [PluginCommandParameter]] = [:]
     let isNew: Bool
     let commands: [ExecutableCommandDescriptor]
     let commandCatalog: ParameterizedCommandCatalog
     let onSave: (CommandPipeline) -> Void
     let onDelete: (() -> Void)?
     let onCancel: () -> Void
+
+    private struct SchemaInput: Hashable {
+        let stepID: UUID
+        let commandID: String
+        let baseArguments: [String: CommandValue]
+    }
+
+    private func descriptor(for id: String) -> ExecutableCommandDescriptor? {
+        commands.first { $0.id == id }
+    }
+
+    private func schemaInput(for step: CommandPipelineStep) -> SchemaInput {
+        let baseIDs = Set((descriptor(for: step.commandID)?.parameters ?? []).map(\.id))
+        return SchemaInput(
+            stepID: step.id, commandID: step.commandID,
+            baseArguments: step.literalArguments.filter { baseIDs.contains($0.key) }
+        )
+    }
 
     init(
         initialPipeline: CommandPipeline,
@@ -135,16 +154,15 @@ struct CommandPipelineEditorSheet: View {
     }
 
     private var bindingError: String? {
-        let descriptor: (String) -> ExecutableCommandDescriptor? = { id in
-            commands.first(where: { $0.id == id })
-        }
-        return CommandPipeline.unavailableStepReason(in: pipeline.steps, descriptor: descriptor)
-            ?? CommandPipeline.validateBindings(in: pipeline.steps, descriptor: descriptor)
+        let schemas = Dictionary(uniqueKeysWithValues: resolvedSchemas.map { ($0.key.stepID, $0.value) })
+        return CommandPipeline.unavailableStepReason(in: pipeline.steps, descriptor: descriptor(for:))
+            ?? CommandPipeline.validateBindings(in: pipeline.steps, descriptor: descriptor(for:), dynamicParameters: schemas)
     }
 
     private var canSave: Bool {
         !pipeline.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !pipeline.steps.isEmpty && bindingError == nil
+            && !pipeline.steps.isEmpty && pipeline.steps.allSatisfy { resolvedSchemas[schemaInput(for: $0)] != nil }
+            && bindingError == nil
     }
 
     var body: some View {
@@ -169,11 +187,10 @@ struct CommandPipelineEditorSheet: View {
                             pipeline.steps[index].arguments[paramID]
                         },
                         onChangeArgument: { paramID, newBinding in
-                            if let newBinding {
-                                pipeline.steps[index].arguments[paramID] = newBinding
-                            } else {
-                                pipeline.steps[index].arguments.removeValue(forKey: paramID)
-                            }
+                            let parameters = descriptor(for: step.commandID)?.parameters ?? []
+                            CommandPipelineStep.setBinding(
+                                newBinding, for: paramID, in: &pipeline.steps[index].arguments, baseParameters: parameters
+                            )
                         },
                         completeArgument: { cmdID, paramID, query, bound in
                             await commandCatalog.completeArgument(
@@ -183,12 +200,7 @@ struct CommandPipelineEditorSheet: View {
                                 boundArguments: bound
                             )
                         },
-                        dynamicParameters: { cmdID, bound in
-                            await commandCatalog.dynamicParameters(
-                                for: cmdID,
-                                boundArguments: bound
-                            )
-                        }
+                        dynamicParameters: resolvedSchemas[schemaInput(for: step)] ?? []
                     )
                 } header: {
                     HStack {
@@ -242,6 +254,17 @@ struct CommandPipelineEditorSheet: View {
             }
         }
         .formStyle(.grouped)
+        .task(id: pipeline.steps.map(schemaInput(for:))) {
+            let inputs = pipeline.steps.map(schemaInput(for:))
+            var schemas: [SchemaInput: [PluginCommandParameter]] = [:]
+            for input in inputs {
+                schemas[input] = await commandCatalog.dynamicParameters(
+                    for: input.commandID, boundArguments: input.baseArguments
+                )
+                guard !Task.isCancelled else { return }
+            }
+            resolvedSchemas = schemas
+        }
         .navigationTitle(isNew ? "New Composite Command" : "Edit Composite Command")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {

@@ -445,6 +445,8 @@ configure_drive_command-palette() {
   only_testing=(
     "-only-testing:SpitiTests/LauncherTests"
     "-only-testing:SpitiTests/CommandPipelineTests"
+    "-only-testing:SpitiTests/CommandPipelinePaneTests"
+    "-only-testing:SpitiTests/CommandPipelineNativeUITests"
     "-only-testing:SpitiTests/KeymapStoreTests"
     "-only-testing:SpitiTests/WorkspaceNavigatorTests/testAbsoluteNoteURLUsesSystemHandlerEvenWithoutAValidSource"
     "-only-testing:SpitiTests/WorkspaceNavigatorTests/testOpenResolvedURLUsesThePluginPaneAndOriginalURLForExternalOpen"
@@ -463,6 +465,8 @@ configure_drive_composite-commands() {
   else
     only_testing=(
       "-only-testing:SpitiTests/CommandPipelineTests"
+      "-only-testing:SpitiTests/CommandPipelinePaneTests"
+      "-only-testing:SpitiTests/CommandPipelineNativeUITests"
       "-only-testing:SpitiTests/PinnedCommandsTests"
       "-only-testing:SpitiTests/MacHooksSettingsTests"
       "-only-testing:SpitiTests/MacHookFailureBannerTests"

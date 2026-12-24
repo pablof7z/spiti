@@ -941,6 +941,18 @@ struct LauncherView: View {
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                #if !targetEnvironment(macCatalyst)
+                .safeAreaInset(edge: .bottom, alignment: .leading) {
+                    Button("Continue") {
+                        advanceCompositionSlot(executeIfReady: true)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.spitiAccent)
+                    .disabled(isRefreshingComposition || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .padding(12)
+                    .accessibilityIdentifier("launcher-composition-submit")
+                }
+                #endif
                 .onAppear {
                     isSearchFocused = false
                 }
@@ -1309,8 +1321,7 @@ struct LauncherView: View {
     private var showsFooterBar: Bool {
         pendingConflict != nil
             || recordingTarget != nil
-            || isEditingCompositionText
-            || (showsKeyboardHints && horizontalSizeClass != .compact)
+            || (showsKeyboardHints && (isEditingCompositionText || horizontalSizeClass != .compact))
     }
 
     @ViewBuilder
@@ -1364,14 +1375,6 @@ struct LauncherView: View {
                     }
                     .font(.caption)
                     .accessibilityIdentifier("launcher-footer-composition-text")
-                    #else
-                    Button("Continue") {
-                        advanceCompositionSlot(executeIfReady: true)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.spitiAccent)
-                    .disabled(isRefreshingComposition || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("launcher-composition-submit")
                     #endif
                 } else if let activeItem,
                           let suffix = WorkspaceNavigationPolicy.feedforwardSuffix(

@@ -125,17 +125,17 @@ struct LauncherPipelineHeaderView: View {
             }
         }
         let upstream = composition.upstreamFields(before: stepIndex)
-        func outputs(for parameter: PluginCommandParameter) -> [PipelineUpstreamField] {
+        let outputs = { (parameter: PluginCommandParameter) in
             upstream.filter { $0.field.semanticType == parameter.semanticType }
         }
         let menuSlots = Array(step.allParameters.enumerated()).filter { index, parameter in
-            !outputs(for: parameter).isEmpty || (parameter.isOptional && step.boundArguments[parameter.id] == nil
+            !outputs(parameter).isEmpty || (parameter.isOptional && step.boundArguments[parameter.id] == nil
                 && !(isActiveStep && index == step.activeParameterIndex))
         }
         if !menuSlots.isEmpty {
             Menu {
                 ForEach(menuSlots, id: \.element.id) { index, parameter in
-                    let fields = outputs(for: parameter)
+                    let fields = outputs(parameter)
                     if fields.isEmpty {
                         Button(parameter.placeholder) { onFocusSlot(stepIndex, index) }
                     } else {

@@ -37,6 +37,11 @@ extension WorkspaceRootView {
         snapshot: CommandPipelineRunner.SnapshotContext,
         isComposite: Bool = true
     ) async -> CommandDispatchResult {
+        let execution = CommandPipelineExecution(
+            snapshot: snapshot, workspaceToken: commandBridge.commandToken,
+            workspaceGroupID: store.groupID, isComposite: isComposite
+        )
+        let sceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
         let definitions = store.pluginHost.withCommandContext(path: snapshot.logicalPath, selection: snapshot.selection) {
             WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
         }
@@ -46,22 +51,34 @@ extension WorkspaceRootView {
             return .unavailable(reason: reason)
         }
         let invocation = CommandInvocationInput(mode: snapshot.mode, logicalPath: snapshot.logicalPath)
+        let schemas = await store.pluginHost.withCommandContext(path: snapshot.logicalPath, selection: snapshot.selection) {
+            var result: [UUID: [PluginCommandParameter]] = [:]
+            for step in steps where isComposite {
+                guard let command = byID[step.commandID],
+                      !step.arguments.values.contains(where: {
+                          if case .literal = $0 { return false }
+                          return true
+                      }) else { continue }
+                let arguments = invocation.implicitArguments(for: command.parameters)
+                    .merging(step.literalArguments) { _, literal in literal }
+                result[step.id] = await store.commandCatalog.dynamicParameters(for: step.commandID, boundArguments: arguments)
+                guard !Task.isCancelled else { break }
+            }
+            return result
+        }
+        guard !Task.isCancelled else { return .failed(reason: "Pipeline cancelled.") }
         if let reason = CommandPipeline.validateBindings(
             in: steps, descriptor: { byID[$0] },
+            dynamicParameters: schemas,
             implicitInputs: { Set(invocation.implicitArguments(for: $0.parameters).keys) }
         ) {
             if snapshot.mode == .interactive { showCommandPaletteToast(reason) }
             return .failed(reason: reason)
         }
-        let execution = CommandPipelineExecution(
-            snapshot: snapshot, workspaceToken: commandBridge.commandToken,
-            workspaceGroupID: store.groupID, isComposite: isComposite
-        )
-        let sceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
         let result = await CommandPipelineRunner.run(
             steps: steps,
             snapshot: snapshot,
-            executeStep: { _, commandID, arguments, snap in
+            executeStep: { index, commandID, arguments, snap in
                 var stepInput = CommandInvocationInput(
                     mode: snap.mode,
                     logicalPath: snap.logicalPath,
@@ -71,6 +88,7 @@ extension WorkspaceRootView {
                 )
                 stepInput.sourcePaneID = snap.sourcePaneID
                 stepInput.pipelineExecution = execution
+                stepInput.resolvedDynamicParameters = schemas[steps[index].id]
                 return await WorkspaceCommandRouter.shared.dispatch(
                     .command(id: commandID),
                     input: stepInput,

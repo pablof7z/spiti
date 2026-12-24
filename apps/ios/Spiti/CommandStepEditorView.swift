@@ -9,14 +9,14 @@ struct CommandStepEditorView: View {
     let argumentBinding: (String) -> CommandStepArgument?
     let onChangeArgument: (String, CommandStepArgument?) -> Void
     let completeArgument: (String, String, String, [String: CommandValue]) async -> [PluginCommandCompletion]
-    let dynamicParameters: (String, [String: CommandValue]) async -> [PluginCommandParameter]
+    let dynamicParameters: [PluginCommandParameter]
 
     private struct StepInputs: Equatable {
         let commandID: String
         let arguments: [String: CommandValue]
+        let parameters: [PluginCommandParameter]
     }
 
-    @State private var dynamicParams: [PluginCommandParameter] = []
     @State private var completionsByParam: [String: [PluginCommandCompletion]] = [:]
 
     private var selectedCommand: ExecutableCommandDescriptor? {
@@ -25,7 +25,7 @@ struct CommandStepEditorView: View {
     }
 
     private var allParameters: [PluginCommandParameter] {
-        (selectedCommand?.parameters ?? []) + dynamicParams
+        (selectedCommand?.parameters ?? []) + dynamicParameters
     }
 
     private var literalArguments: [String: CommandValue] {
@@ -45,7 +45,7 @@ struct CommandStepEditorView: View {
                 set: { onSelectCommand($0) }
             )) {
                 if selectedCommand == nil {
-                    Text(selectedCommandID.isEmpty ? "Choose Command…" : selectedCommandID)
+                    Text(selectedCommandID.isEmpty ? "Choose Command…" : "Unavailable Command")
                         .tag(CommandID.normalize(selectedCommandID))
                 }
                 ForEach(commands) { cmd in
@@ -74,15 +74,11 @@ struct CommandStepEditorView: View {
                 parameterRow(param)
             }
         }
-        .task(id: StepInputs(commandID: selectedCommandID, arguments: literalArguments)) {
-            dynamicParams = []
+        .task(id: StepInputs(commandID: selectedCommandID, arguments: literalArguments, parameters: dynamicParameters)) {
             completionsByParam = [:]
             guard let cmd = selectedCommand else { return }
             let literal = literalArguments
-            let dynamic = await dynamicParameters(cmd.id, literal)
-            guard !Task.isCancelled else { return }
-            dynamicParams = dynamic
-            for param in (cmd.parameters + dynamic) where param.kind == .entity {
+            for param in allParameters where param.kind == .entity {
                 let items = await completeArgument(cmd.id, param.id, "", literal)
                 guard !Task.isCancelled else { return }
                 completionsByParam[param.id] = items

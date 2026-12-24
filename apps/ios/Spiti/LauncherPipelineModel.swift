@@ -41,13 +41,7 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
 
     /// Flat `[String: CommandValue]` projection of literal bindings for completion/dynamic-param queries.
     var literalArgumentValues: [String: CommandValue] {
-        var result: [String: CommandValue] = [:]
-        for (k, binding) in boundArguments {
-            if case .literal(let v) = binding, v.isBoundValue {
-                result[k] = v
-            }
-        }
-        return result
+        CommandPipelineStep.literalArguments(in: boundArguments)
     }
 
     init(
@@ -81,13 +75,9 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
     }
 
     mutating func setBinding(_ binding: CommandStepArgument?, for parameterID: String) {
-        if baseParameters.contains(where: { $0.id == parameterID }), boundArguments[parameterID] != binding {
-            for parameter in dynamicParameters where !savedBindingIDs.contains(parameter.id) {
-                guard case .literal = boundArguments[parameter.id] else { continue }
-                boundArguments.removeValue(forKey: parameter.id)
-            }
-        }
-        boundArguments[parameterID] = binding
+        CommandPipelineStep.setBinding(
+            binding, for: parameterID, in: &boundArguments, baseParameters: baseParameters, keeping: savedBindingIDs
+        )
     }
 
     mutating func updateDynamicParameters(_ parameters: [PluginCommandParameter]) {
@@ -95,7 +85,7 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
         let missingPrompts = boundArguments.keys.sorted().compactMap { id -> PluginCommandParameter? in
             guard !known.contains(id), case .ask = boundArguments[id] else { return nil }
             return dynamicParameters.first(where: { $0.id == id })
-                ?? PluginCommandParameter(id: id, placeholder: id, kind: .text)
+                ?? PluginCommandParameter(id: id, placeholder: "Input", kind: .text)
         }
         dynamicParameters = parameters + missingPrompts
     }

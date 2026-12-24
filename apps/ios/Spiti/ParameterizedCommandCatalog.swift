@@ -113,7 +113,7 @@ final class ParameterizedCommandCatalog {
     static func commandParameters(id: String, pluginHost: SpitiPluginHost?) -> [PluginCommandParameter] {
         let id = CommandID.normalize(id)
         if let pipeline = CompositeCommandRegistry.shared.pipeline(commandID: id) {
-            return pipeline.promptParameters
+            return pipeline.promptParameters { descriptor(id: $0, pluginHost: pluginHost) }
         }
         return descriptor(id: id, pluginHost: pluginHost)?.parameters ?? []
     }

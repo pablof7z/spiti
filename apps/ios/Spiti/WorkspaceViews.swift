@@ -1118,7 +1118,9 @@ struct WorkspaceRootView: View {
                 newViewTarget: $newViewTarget,
                 newViewErrorMessage: $newViewErrorMessage,
                 pendingTemplateLaunch: $pendingTemplateLaunch,
-                onFinishTemplateLaunch: finishTemplateLaunch,
+                onFinishTemplateLaunch: { launch, values in
+                    _ = finishTemplateLaunch(launch, variableValues: values)
+                },
                 onOpenEntry: { openEntry($0) }
             )
         )
@@ -3321,7 +3323,7 @@ struct WorkspaceRootView: View {
     @discardableResult
     func dispatchCommandTargetSync(
         _ target: CommandTarget,
-        input: String?,
+        invocation: CommandInvocationInput,
         disposition: OpenDisposition? = nil,
         sourcePaneID: UUID? = nil,
         capturedContext: CommandPipelineRunner.SnapshotContext? = nil
@@ -3515,7 +3517,7 @@ struct WorkspaceRootView: View {
                 }
                 if capturedContext == nil,
                    let cmd = buildGlobalLauncherCommands().first(where: { $0.target == target }) {
-                    cmd.perform(input, disposition)
+                    cmd.perform(nil, disposition)
                     return .executed(nil)
                 }
                 let label = KeymapStore.shared.title(for: target)
@@ -3558,7 +3560,7 @@ struct WorkspaceRootView: View {
         case .scopedCommand:
             if let cmd = resolveLauncherCommand(for: target) {
                 launcherSession.dismiss()
-                cmd.perform(input, disposition)
+                cmd.perform(invocation.stringArgument(NewNoteCommandArgs.title), disposition)
                 return .executed(nil)
             }
             let label = KeymapStore.shared.title(for: target)

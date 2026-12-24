@@ -71,8 +71,9 @@ enum CommandDiscovery {
             let reason = hasWindow
                 ? CommandPipeline.unavailableStepReason(in: pipeline.steps, descriptor: { composableByID[$0] })
                 : noWindowReason
-            let inputSchema = Dictionary(uniqueKeysWithValues: pipeline.promptParameters.map {
-                ($0.id, CommandValue.string("value"))
+            let prompts = pipeline.promptParameters { composableByID[$0] }
+            let inputSchema = Dictionary(uniqueKeysWithValues: prompts.map {
+                ($0.id, CommandValue.string($0.semanticType.rawValue))
             })
             let lastID = pipeline.steps.last?.commandID
             let producesOutput = lastID.flatMap { composableByID[$0]?.producesOutput } ?? false

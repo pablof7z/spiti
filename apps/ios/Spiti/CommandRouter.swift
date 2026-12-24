@@ -20,6 +20,7 @@ struct CommandInvocationInput: Equatable, Sendable {
     var sourcePaneID: UUID?
     var workspaceGroupID: UUID?
     var pipelineExecution: CommandPipelineExecution?
+    var resolvedDynamicParameters: [PluginCommandParameter]?
 
     init(
         mode: CommandInvocationMode = .interactive,

@@ -27,6 +27,32 @@ struct CommandPipelineStep: Codable, Hashable, Identifiable, Sendable {
         self.commandID = CommandID.normalize(commandID)
         self.arguments = arguments
     }
+
+    var literalArguments: [String: CommandValue] {
+        Self.literalArguments(in: arguments)
+    }
+
+    static func literalArguments(in arguments: [String: CommandStepArgument]) -> [String: CommandValue] {
+        arguments.compactMapValues { argument in
+            guard case .literal(let value) = argument, value.isBoundValue else { return nil }
+            return value
+        }
+    }
+
+    static func setBinding(
+        _ binding: CommandStepArgument?, for parameterID: String,
+        in arguments: inout [String: CommandStepArgument],
+        baseParameters: [PluginCommandParameter], keeping savedBindings: Set<String> = []
+    ) {
+        let baseIDs = Set(baseParameters.map(\.id))
+        if baseIDs.contains(parameterID), arguments[parameterID] != binding {
+            arguments = arguments.filter { id, argument in
+                if case .literal = argument { return baseIDs.contains(id) || savedBindings.contains(id) }
+                return true
+            }
+        }
+        arguments[parameterID] = binding
+    }
 }
 
 /// Saved multi-step composite command (first-class `CommandTarget.pipeline(id:)`).
@@ -76,18 +102,20 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         descriptor: (String) -> ExecutableCommandDescriptor?
     ) -> String? {
         guard let index = steps.firstIndex(where: { descriptor($0.commandID) == nil }) else { return nil }
-        return "Step \(index + 1) uses a command that is unavailable for composition: \(steps[index].commandID)."
+        return "Step \(index + 1) uses a command that is unavailable for composition."
     }
 
     static func validateBindings(
         in steps: [CommandPipelineStep],
         descriptor: (String) -> ExecutableCommandDescriptor? = { _ in nil },
+        dynamicParameters: [UUID: [PluginCommandParameter]] = [:],
         implicitInputs: (ExecutableCommandDescriptor) -> Set<String> = { _ in [] }
     ) -> String? {
         for (index, step) in steps.enumerated() {
             if let command = descriptor(step.commandID) {
                 let implicit = implicitInputs(command)
-                for parameter in command.parameters where !parameter.isOptional && !implicit.contains(parameter.id) {
+                let parameters = command.parameters + (dynamicParameters[step.id] ?? [])
+                for parameter in parameters where !parameter.isOptional && !implicit.contains(parameter.id) {
                     if let binding = step.arguments[parameter.id] {
                         if case .literal(let value) = binding, !value.isBoundValue {
                             return "Step \(index + 1) requires a value for '\(parameter.placeholder)'."
@@ -100,31 +128,32 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
             for argument in step.arguments.values {
                 guard case .output(let source, let field) = argument else { continue }
                 guard steps.indices.contains(source), source < index else {
-                    return "Step \(index + 1) must bind '\(field)' to an earlier step."
+                    return "Step \(index + 1) must bind outputs from an earlier step."
                 }
                 if let upstream = descriptor(steps[source].commandID), !upstream.outputFields.contains(where: { $0.id == field }) {
-                    return "Step \(source + 1) does not return '\(field)'."
+                    return "Step \(source + 1) does not return the selected output."
                 }
             }
         }
         return nil
     }
 
-    var promptParameters: [PluginCommandParameter] {
-        askSlots().map { slot in
-            PluginCommandParameter(
+    func promptParameters(
+        descriptor: (String) -> ExecutableCommandDescriptor?
+    ) -> [PluginCommandParameter] {
+        Self.askSlots(in: steps).map { slot in
+            let command = descriptor(steps[slot.stepIndex].commandID)
+            let parameter = command?.parameters.first { $0.id == slot.parameterID }
+            return PluginCommandParameter(
                 id: CommandPipelineRunner.runtimeInputKey(stepIndex: slot.stepIndex, parameterID: slot.parameterID),
-                placeholder: "Step \(slot.stepIndex + 1): \(slot.parameterID)",
-                kind: .text
+                placeholder: "Step \(slot.stepIndex + 1): \(parameter?.placeholder ?? "Input")",
+                kind: .text,
+                semanticType: parameter?.semanticType ?? .string
             )
         }
     }
 
     /// Returns runtime prompts in execution order.
-    func askSlots() -> [(stepIndex: Int, parameterID: String)] {
-        Self.askSlots(in: steps)
-    }
-
     static func askSlots(in steps: [CommandPipelineStep]) -> [(stepIndex: Int, parameterID: String)] {
         var result: [(Int, String)] = []
         for (idx, step) in steps.enumerated() {

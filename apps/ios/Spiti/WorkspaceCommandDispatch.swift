@@ -29,10 +29,12 @@ extension WorkspaceRootView {
         let resolvedArgs = input.implicitArguments(for: hostCmd.command.parameters)
             .merging(input.arguments) { implicit, supplied in supplied.isBoundValue ? supplied : implicit }
 
-        let dynamic = await store.pluginHost.dynamicParameters(
-            for: hostCmd.canonicalCommandID,
-            boundArguments: resolvedArgs
-        )
+        let dynamic: [PluginCommandParameter]
+        if let resolved = input.resolvedDynamicParameters {
+            dynamic = resolved
+        } else {
+            dynamic = await store.commandCatalog.dynamicParameters(for: hostCmd.canonicalCommandID, boundArguments: resolvedArgs)
+        }
         guard !Task.isCancelled, canProceed() else { return .cancelled }
         guard store.pluginHost.isCommandSceneAvailable else {
             return .unavailable("The invoking workspace window closed.")
@@ -127,7 +129,7 @@ extension WorkspaceRootView {
             let useAmbientContext = input.pipelineExecution == nil && input.allowsAmbientEditorContext
             return dispatchCommandTargetSync(
                 target,
-                input: input.stringArgument("title") ?? input.logicalPath,
+                invocation: input,
                 disposition: input.disposition,
                 sourcePaneID: input.sourcePaneID,
                 capturedContext: useAmbientContext ? nil : snapshot
@@ -178,8 +180,8 @@ extension WorkspaceRootView {
                         ))
                         return .executed(nil)
                     }
-                    let missingID = (hostCmd.command.parameters + dynamic)[firstUnbound].id
-                    return .failed(reason: "Missing required parameter '\(missingID)' for \(hostCmd.canonicalCommandID)")
+                    let missing = (hostCmd.command.parameters + dynamic)[firstUnbound].placeholder
+                    return .failed(reason: "Enter '\(missing)' to run \(hostCmd.command.title).")
                 case .cancelled:
                     return .unavailable(reason: "Command cancelled")
                 case .unavailable(let reason):
@@ -210,15 +212,13 @@ extension WorkspaceRootView {
                 var compSteps: [LauncherCompositionStep] = []
                 for (index, step) in steps.enumerated() {
                     let desc = descriptors.first { $0.id == step.commandID }
-                    let literalArgs = step.arguments.compactMapValues { argument -> CommandValue? in
-                        guard case .literal(let value) = argument else { return nil }
-                        return value
-                    }
-                    let dynamic = await store.pluginHost.dynamicParameters(for: step.commandID, boundArguments: literalArgs)
+                    let dynamic = await store.commandCatalog.dynamicParameters(
+                        for: step.commandID, boundArguments: step.literalArguments
+                    )
                     var draftStep = LauncherCompositionStep(
                         id: step.id,
                         canonicalCommandID: step.commandID,
-                        title: desc?.title ?? step.commandID,
+                        title: desc?.title ?? "Unavailable Command",
                         parameterSummary: desc?.parameterSummary,
                         baseParameters: desc?.parameters ?? [],
                         outputFields: desc?.outputFields ?? [],

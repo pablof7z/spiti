@@ -72,7 +72,7 @@ enum CommandPipelineRunner {
         }
     }
 
-    /// Keyed by `"\(stepIndex).\(parameterID)"` or bare `parameterID` for single-step runtime prompts.
+    /// Key shown in command discovery for a saved prompt.
     static func runtimeInputKey(stepIndex: Int, parameterID: String) -> String {
         "\(stepIndex).\(parameterID)"
     }
@@ -82,12 +82,10 @@ enum CommandPipelineRunner {
         to steps: [CommandPipelineStep]
     ) -> [CommandPipelineStep] {
         let prompts = CommandPipeline.askSlots(in: steps)
-        let counts = Dictionary(grouping: prompts, by: \.parameterID).mapValues(\.count)
         var bound = steps
         for (index, parameterID) in prompts {
             let key = runtimeInputKey(stepIndex: index, parameterID: parameterID)
-            let fallback = counts[parameterID] == 1 ? runtimeInputs[parameterID] : nil
-            if let value = runtimeInputs[key] ?? fallback, value.isBoundValue {
+            if let value = runtimeInputs[key], value.isBoundValue {
                 bound[index].arguments[parameterID] = .literal(value)
             }
         }
@@ -116,9 +114,8 @@ enum CommandPipelineRunner {
         }
 
         let boundSteps = bindRuntimeInputs(runtimeInputs, to: steps)
-        if let (index, parameterID) = CommandPipeline.askSlots(in: boundSteps).first {
-            let key = runtimeInputKey(stepIndex: index, parameterID: parameterID)
-            return .failed(reason: "Missing required runtime input '\(key)' for step \(index + 1).")
+        if let prompt = CommandPipeline.askSlots(in: boundSteps).first {
+            return .failed(reason: "Step \(prompt.stepIndex + 1) requires a value.")
         }
 
         var outputs: [CommandValue?] = []
@@ -138,13 +135,13 @@ enum CommandPipelineRunner {
                     resolvedArgs[paramID] = value
                 case .ask:
                     rollback()
-                    return .failed(reason: "Missing required runtime input '\(paramID)' for step \(stepIndex + 1).")
+                    return .failed(reason: "Step \(stepIndex + 1) requires a value.")
                 case .output(let sourceIndex, let field):
                     guard sourceIndex >= 0, sourceIndex < outputs.count,
                           let extracted = outputs[sourceIndex]?.field(field),
                           extracted.isBoundValue else {
                         rollback()
-                        return .failed(reason: "Step \(stepIndex + 1) could not read '\(field)' from Step \(sourceIndex + 1).")
+                        return .failed(reason: "Step \(stepIndex + 1) could not read the selected output from Step \(sourceIndex + 1).")
                     }
                     resolvedArgs[paramID] = extracted
                 }

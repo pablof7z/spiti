@@ -211,30 +211,8 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(composition.reusableTarget, .command(id: command.id, boundArguments: arguments))
     }
 
-    func testPendingPaneDoesNotRestoreItsReservedName() {
-        var pending = WorkspacePaneState(selection: .pendingURI(title: "Waiting"))
-        pending.targetName = "Reference"
-        let snapshot = PersistedSplitNode(from: .leaf(pending))
-        let restored = snapshot.toSplitNode().allLeaves.first
-        XCTAssertEqual(restored?.selection, .empty)
-        XCTAssertNil(restored?.targetName)
-    }
-
-    func testClosingOnlyPaneInvalidatesItsCommandTarget() throws {
-        let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
-        let target = try XCTUnwrap(controller.openOrReuseTargetPane(
-            selection: .web(url: "https://example.com"), explicitTargetName: "Example",
-            disposition: .currentPane, widthSpec: nil, rootContainerWidth: 1200
-        ))
-        XCTAssertNotNil(controller.findPane(matchingTarget: target))
-        XCTAssertTrue(controller.closeActivePaneOrTab())
-        XCTAssertNil(controller.findPane(matchingTarget: target))
-        XCTAssertTrue(controller.reopenClosedTab())
-        XCTAssertNil(controller.findPane(matchingTarget: target))
-    }
-
     func testCompositeRejectsCommandsThatCannotUseItsCapturedContext() async throws {
-        let store = try makeWorkspaceStore()
+        let store = try makeCommandPipelineTestStore()
         let workspace = WorkspaceRootView(
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
@@ -256,12 +234,12 @@ final class CommandPipelineTests: XCTestCase {
             ],
             snapshot: .init(mode: .programmatic)
         )
-        XCTAssertEqual(result, .unavailable(reason: "Step 2 uses a command that is unavailable for composition: \(CommandID.saveNote)."))
+        XCTAssertEqual(result, .unavailable(reason: "Step 2 uses a command that is unavailable for composition."))
     }
 
     func testCommandPathOverridesBelongToTheirWorkspaceHosts() async throws {
-        let first = try makeWorkspaceStore()
-        let second = try makeWorkspaceStore()
+        let first = try makeCommandPipelineTestStore()
+        let second = try makeCommandPipelineTestStore()
         let originalSecondPath = second.pluginHost.selectedLogicalPath
         await first.pluginHost.withCommandContext(path: "/notes/first", selection: nil) {
             XCTAssertEqual(first.pluginHost.selectedLogicalPath, "/notes/first")
@@ -408,375 +386,6 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(ranked.count, 2, "Pipe ranking must not filter out non-matching commands")
     }
 
-    func testNestedVerticalSplitWidthAndNamedPaneReuse() {
-        let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
-        let paneTarget = controller.openOrReuseTargetPane(
-            selection: .pendingURI(title: "Waiting…"),
-            explicitTargetName: "mosaico-side",
-            disposition: .split(.right),
-            widthSpec: .pixels(360),
-            rootContainerWidth: 1200
-        )
-        XCTAssertEqual(paneTarget, "mosaico-side")
-        XCTAssertEqual(controller.activeTab.paneCount, 2)
-
-        // Running again with the same explicit target name reuses the pane instead of splitting again.
-        let reusedTarget = controller.openOrReuseTargetPane(
-            selection: .web(url: "https://example.com"),
-            explicitTargetName: "mosaico-side",
-            disposition: .split(.right),
-            widthSpec: nil,
-            rootContainerWidth: 1200
-        )
-        XCTAssertEqual(reusedTarget, "mosaico-side")
-        XCTAssertEqual(controller.activeTab.paneCount, 2)
-        XCTAssertEqual(controller.activePane.selection, .web(url: "https://example.com"))
-    }
-
-    func testSplitUsesTheCapturedPaneAfterSwitchingTabs() {
-        let controller = WorkspaceLayoutController(initialSelection: .note(path: "source.md"))
-        let sourceTab = controller.activeTabID
-        let sourcePane = controller.activePaneID
-        let otherTab = controller.createTab(opening: .note(path: "other.md"))
-        let target = WorkspaceSidebarSelection.note(path: "target.md")
-
-        XCTAssertNotNil(controller.openOrReuseTargetPane(
-            selection: target, explicitTargetName: nil, disposition: .split(.right),
-            widthSpec: nil, rootContainerWidth: 1200, sourcePaneID: sourcePane
-        ))
-        XCTAssertEqual(controller.activeTabID, sourceTab)
-        XCTAssertEqual(controller.activePane.selection, target)
-        XCTAssertEqual(controller.tabs.first { $0.id == sourceTab }?.paneCount, 2)
-        XCTAssertEqual(controller.tabs.first { $0.id == otherTab }?.paneCount, 1)
-    }
-
-    func testNamedBackgroundPaneWidthUpdatesItsOwnTab() throws {
-        let controller = WorkspaceLayoutController(initialSelection: .note(path: "left.md"))
-        let owner = controller.activeTabID
-        let target = try XCTUnwrap(controller.openOrReuseTargetPane(
-            selection: .note(path: "right.md"), explicitTargetName: "reference",
-            disposition: .split(.right), widthSpec: nil, rootContainerWidth: 1200
-        ))
-        let foreground = controller.createTab(opening: .note(path: "foreground.md"))
-        let selection = WorkspaceSidebarSelection.web(url: "https://example.com")
-        XCTAssertEqual(controller.openOrReuseTargetPane(
-            selection: selection, explicitTargetName: target, disposition: .backgroundTab,
-            widthSpec: .fraction(0.35), rootContainerWidth: 1200
-        ), target)
-
-        XCTAssertEqual(controller.activeTabID, foreground)
-        let tab = try XCTUnwrap(controller.tabs.first { $0.id == owner })
-        guard case .split(_, _, let ratio, _, let right) = tab.root else {
-            return XCTFail("Expected the target's split in its owning tab")
-        }
-        XCTAssertEqual(ratio, 0.65, accuracy: 0.0001)
-        XCTAssertEqual(right.allLeaves.first?.selection, selection)
-    }
-
-    func testNestedTargetWidthUsesTheRenderedAncestorWidth() throws {
-        let target = WorkspacePaneState(selection: .empty)
-        let sibling = WorkspacePaneState(selection: .empty)
-        let nested = SplitNode.split(id: UUID(), axis: .vertical, ratio: 0.5, first: .leaf(target), second: .leaf(sibling))
-        let root = SplitNode.split(
-            id: UUID(), axis: .vertical, ratio: 0.2, first: nested,
-            second: .leaf(WorkspacePaneState(selection: .empty))
-        )
-        let frames = root.layoutFrames(in: CGRect(x: 0, y: 0, width: 1000, height: 600))
-        let measuredWidth = try XCTUnwrap(frames[target.id]).width
-            + (try XCTUnwrap(frames[sibling.id])).width + SplitNode.dividerThickness
-        let ancestor = try XCTUnwrap(root.nearestVerticalSplitAncestor(forPaneID: target.id, rootContainerWidth: 1000))
-        XCTAssertEqual(ancestor.splitID, nested.id)
-        XCTAssertEqual(ancestor.ancestorPixelWidth, measuredWidth)
-    }
-
-    func testAnonymousPipelineTargetDoesNotExposePaneIdentity() throws {
-        let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
-        let paneID = controller.activePaneID
-        let target = try XCTUnwrap(controller.openOrReuseTargetPane(
-            selection: .pendingURI(title: "Working"),
-            explicitTargetName: nil, disposition: .currentPane, widthSpec: nil, rootContainerWidth: 1200
-        ))
-        XCTAssertNotEqual(target, paneID.uuidString)
-        XCTAssertNil(controller.findPane(matchingTarget: paneID.uuidString))
-        XCTAssertEqual(controller.findPane(matchingTarget: target)?.paneID, paneID)
-        XCTAssertEqual(controller.activePane.selection, .note(path: "a.md"))
-    }
-
-    func testClosedCommandPaneHandleCannotBecomeATargetName() throws {
-        let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
-        let handle = try XCTUnwrap(controller.openOrReuseTargetPane(
-            selection: .pendingURI(title: "Working"), explicitTargetName: nil,
-            disposition: .split(.right), widthSpec: nil, rootContainerWidth: 1200
-        ))
-        controller.closePendingPane(id: controller.activePaneID)
-        let stale = controller.openOrReuseTargetPane(
-            selection: .web(url: "https://example.com"), explicitTargetName: handle,
-            disposition: .currentPane, widthSpec: nil, rootContainerWidth: 1200
-        )
-        XCTAssertNil(stale)
-        XCTAssertEqual(controller.activePane.selection, .note(path: "a.md"))
-        XCTAssertNil(controller.activePane.targetName)
-    }
-
-    func testCommandPipelineSettingsViewMountsNativeUIKitList() throws {
-        let store = try makeWorkspaceStore()
-        let suite = "CommandPipelineTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let keymap = KeymapStore(defaults: defaults)
-        keymap.compositeCommands.save(CommandPipeline(title: "Open reference", steps: [
-            CommandPipelineStep(commandID: CommandID.openURI)
-        ]))
-
-        withMountedViews(NavigationStack {
-            CommandPipelineSettingsView(store: store, keymap: keymap)
-        }) { views in
-            XCTAssertTrue(views.contains { $0 is UICollectionView })
-            XCTAssertFalse(views.compactMap { $0 as? UICollectionViewListCell }.isEmpty)
-            #if !targetEnvironment(macCatalyst)
-            XCTAssertTrue(views.contains { $0 is UINavigationBar })
-            #endif
-        }
-    }
-
-    #if !targetEnvironment(macCatalyst)
-    func testEmptyCompactWorkspaceMountsItsNativeSidebarToolbar() {
-        withMountedViews(NavigationStack {
-            EmptyCompactWorkspaceView(openSidebar: {})
-        }) { views in
-            XCTAssertTrue(views.contains { $0 is UIContentUnavailableView })
-            XCTAssertTrue(views.contains { $0 is UINavigationBar })
-        }
-    }
-    #endif
-
-    func testSettingsMountsNativeNavigationLists() throws {
-        let store = try makeWorkspaceStore()
-        let settings = SettingsView(
-            store: store,
-            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
-            joinedGroups: [],
-            activeGroupLocation: nil,
-            changeFolder: { _ in },
-            switchGroup: { _ in },
-            createGroup: { _, _ in },
-            joinGroup: { _ in },
-            leaveGroup: { _ in },
-            pairingCoordinator: DevicePairingCoordinator(storageDirectory: store.markdownFolderURL),
-            acceptPairingLink: { _ in 0 }
-        )
-        #if targetEnvironment(macCatalyst)
-        let sizes: [UserInterfaceSizeClass] = [.regular]
-        #else
-        let sizes: [UserInterfaceSizeClass] = [.compact, .regular]
-        #endif
-        for size in sizes {
-            withMountedViews(settings.environment(\.horizontalSizeClass, size), height: 900) { views in
-                XCTAssertTrue(views.compactMap { $0 as? UICollectionView }.contains { list in
-                    list.visibleCells.contains { $0 is UICollectionViewListCell }
-                })
-            }
-        }
-    }
-
-    func testOpeningCompositeCommandPresentsNativeEditorSheet() throws {
-        let store = try makeWorkspaceStore()
-        let pipeline = CommandPipeline(title: "Open reference", steps: [
-            CommandPipelineStep(commandID: CommandID.openURI)
-        ])
-        let host = UIHostingController(rootView: NavigationStack {
-            CommandPipelineSettingsView(store: store, editing: pipeline)
-        })
-        let frame = CGRect(x: 0, y: 0, width: 680, height: 900)
-        let window: UIWindow
-        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
-            window = UIWindow(windowScene: scene)
-            window.frame = frame
-        } else {
-            window = UIWindow(frame: frame)
-        }
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true }
-        host.view.frame = window.bounds
-        host.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-
-        let editor = try XCTUnwrap(host.presentedViewController)
-        XCTAssertTrue(editor.presentationController?.presentedViewController === editor)
-        #if targetEnvironment(macCatalyst)
-        if editor.view.bounds.isEmpty { editor.view.frame = window.bounds }
-        #endif
-        editor.view.setNeedsLayout()
-        editor.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-        let views = descendants(of: editor.view)
-        XCTAssertTrue(views.contains { $0 is UICollectionView })
-        #if !targetEnvironment(macCatalyst)
-        XCTAssertNotNil(editor.sheetPresentationController)
-        XCTAssertTrue(views.contains { $0 is UINavigationBar })
-        #endif
-    }
-
-    func testEmptyCompositeCommandsUsesNativeUnavailableView() throws {
-        let store = try makeWorkspaceStore()
-        let suite = "CommandPipelineTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        withMountedViews(NavigationStack {
-            CommandPipelineSettingsView(store: store, keymap: KeymapStore(defaults: defaults))
-        }) { views in
-            XCTAssertTrue(views.contains { $0 is UIContentUnavailableView })
-        }
-    }
-
-    func testPipelineEditorMountsNativeFormWithSeparateParameterRows() throws {
-        let store = try makeWorkspaceStore()
-        let command = BuiltInExecutableCommands.openURI
-        let pipeline = CommandPipeline(title: "Open reference", steps: [
-            CommandPipelineStep(commandID: command.id),
-            CommandPipelineStep(commandID: command.id)
-        ])
-        withMountedViews(NavigationStack {
-            CommandPipelineEditorSheet(
-                initialPipeline: pipeline,
-                isNew: false,
-                commands: [command],
-                commandCatalog: store.commandCatalog,
-                onSave: { _ in },
-                onDelete: {},
-                onCancel: {}
-            )
-        }, height: 900) { views in
-            XCTAssertTrue(views.contains { $0 is UICollectionView })
-            XCTAssertGreaterThanOrEqual(views.filter { $0 is UICollectionViewListCell }.count, 4)
-            let fields = views.compactMap { $0 as? UITextField }
-            XCTAssertTrue(fields.contains { containsAccessibilityIdentifier("pipeline-value-uri", in: $0) || $0.placeholder == "uri" })
-            XCTAssertTrue(fields.contains { containsAccessibilityIdentifier("pipeline-name-field", in: $0) || $0.placeholder == "Name" })
-            guard let form = views.compactMap({ $0 as? UICollectionView }).first,
-                  form.numberOfSections >= 2 else {
-                return XCTFail("Expected a native form containing the editor actions")
-            }
-            for section in (form.numberOfSections - 2)..<form.numberOfSections {
-                XCTAssertEqual(form.numberOfItems(inSection: section), 1)
-                guard form.numberOfItems(inSection: section) > 0 else { continue }
-                let index = IndexPath(item: 0, section: section)
-                form.scrollToItem(at: index, at: .bottom, animated: false)
-                RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-                XCTAssertTrue(form.cellForItem(at: index) is UICollectionViewListCell)
-            }
-            XCTAssertTrue(hasNativeMenuAction("Open URI", views: views))
-            #if targetEnvironment(macCatalyst)
-            let dispositionAction = "Open in New Tab"
-            #else
-            let dispositionAction = "Open"
-            #endif
-            XCTAssertTrue(hasNativeMenuAction(dispositionAction, views: views))
-        }
-    }
-
-    func testPipelineOmnibarMountsNativePickerListAndScrollableHeader() throws {
-        let store = try makeWorkspaceStore()
-        let command = BuiltInExecutableCommands.openURI
-        let composition = LauncherPipelineComposition(
-            canonicalCommandID: command.id,
-            title: command.title,
-            parameterSummary: command.parameterSummary,
-            baseParameters: command.parameters,
-            outputFields: command.outputFields,
-            boundArguments: ["uri": .string("https://example.com")],
-            activeParameterIndex: command.parameters.count
-        )
-        withMountedViews(VStack {
-            LauncherPipelineHeaderView(
-                composition: composition,
-                commandCatalog: store.commandCatalog,
-                canPipeNextStep: composition.canPipeNextStep(eligibleCommandIDs: [command.id]),
-                onFocusSlot: { _, _ in },
-                onBindOutput: { _, _, _ in },
-                onTapPipe: {}
-            )
-            PipeSelectionExample(command: command)
-        }) { views in
-            XCTAssertTrue(views.contains { $0 is UICollectionView })
-            XCTAssertFalse(views.compactMap { $0 as? UICollectionViewListCell }.isEmpty)
-            XCTAssertTrue(views.contains { $0 is UIScrollView && !($0 is UICollectionView) })
-            XCTAssertTrue(hasSingleSelectedNativeListRow(views))
-        }
-    }
-
-    func testEntityCompletionUsesNativeListSelection() throws {
-        let store = try makeWorkspaceStore()
-        let command = BuiltInExecutableCommands.openURI
-        let composition = LauncherPipelineComposition(
-            canonicalCommandID: command.id,
-            title: command.title,
-            parameterSummary: command.parameterSummary,
-            baseParameters: command.parameters,
-            outputFields: command.outputFields,
-            boundArguments: ["uri": .string("https://example.com")],
-            activeParameterIndex: 1
-        )
-        let presentation = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: "current"),
-            composition: composition
-        )
-        withMountedViews(LauncherView(
-            store: store,
-            pinStore: store.launcherPins,
-            historyStore: store.launcherHistory,
-            activeFolder: nil,
-            presentation: .constant(presentation),
-            onOpenNote: { _, _ in },
-            onCreateNote: { _ in },
-            onOpenURLAction: { _, _, _ in },
-            globalCommandsProvider: { [] },
-            scopedCommandsProvider: { _ in [] },
-            resolveCommandForTarget: { _ in nil },
-            onRunCommand: { _, _, _ in },
-            onRunComposedCommand: { _, _ in },
-            onDismiss: {}
-        )) { views in
-            XCTAssertTrue(hasSingleSelectedNativeListRow(views))
-        }
-    }
-
-    func testReadyPipelineMountsNativeListRows() throws {
-        let store = try makeWorkspaceStore()
-        let command = BuiltInExecutableCommands.openURI
-        let steps = (0..<2).map { _ in
-            LauncherCompositionStep(
-                canonicalCommandID: command.id,
-                title: command.title,
-                baseParameters: command.parameters,
-                boundArguments: ["uri": .literal(.string("https://example.com"))],
-                activeParameterIndex: command.parameters.count
-            )
-        }
-        let presentation = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
-            composition: LauncherPipelineComposition(steps: steps)
-        )
-        withMountedViews(LauncherView(
-            store: store,
-            pinStore: store.launcherPins,
-            historyStore: store.launcherHistory,
-            activeFolder: nil,
-            presentation: .constant(presentation),
-            onOpenNote: { _, _ in },
-            onCreateNote: { _ in },
-            onOpenURLAction: { _, _, _ in },
-            globalCommandsProvider: { [] },
-            scopedCommandsProvider: { _ in [] },
-            resolveCommandForTarget: { _ in nil },
-            onRunCommand: { _, _, _ in },
-            onRunComposedCommand: { _, _ in },
-            onDismiss: {}
-        )) { views in
-            XCTAssertGreaterThanOrEqual(views.filter { $0 is UICollectionViewListCell }.count, 2)
-        }
-    }
-
     func testOnlySavedCompositesHaveAReusableTarget() {
         let steps = [
             LauncherCompositionStep(canonicalCommandID: CommandID.openURI, title: "Open URI", baseParameters: []),
@@ -805,7 +414,7 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     func testPipelineCreationDirectoryResolvesTheInvokingPath() throws {
-        let store = try makeWorkspaceStore()
+        let store = try makeCommandPipelineTestStore()
         store.edit("projects/spiti/README.md", text: "# Spiti")
         store.edit("projects/spiti/plan.md", text: "# Plan")
         let workspace = WorkspaceRootView(
@@ -822,7 +431,7 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     func testExistingOnlyURIPathResolutionDoesNotCreateDrafts() throws {
-        let store = try makeWorkspaceStore()
+        let store = try makeCommandPipelineTestStore()
         store.edit("projects/notes.md", text: "# Notes")
         XCTAssertEqual(store.resolveSelection(forDeepLinkPath: "/projects/notes", existingOnly: true), .note(path: "projects/notes.md"))
         XCTAssertNil(store.resolveSelection(forDeepLinkPath: "/projects/missing", existingOnly: true))
@@ -837,7 +446,7 @@ final class CommandPipelineTests: XCTestCase {
             CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .ask, "width": .ask]),
         ]
         let prepared = CommandPipelineRunner.bindRuntimeInputs(
-            ["0.uri": .string("/first"), "width": .int(320)],
+            ["0.uri": .string("/first"), "1.width": .int(320)],
             to: steps
         )
         XCTAssertEqual(prepared[0].arguments["uri"], .literal(.string("/first")))
@@ -863,6 +472,29 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(step.boundArguments["ask_0"], .ask)
         XCTAssertEqual(step.boundArguments["prior"], .output(stepIndex: 0, field: "context"))
         XCTAssertEqual(step.allParameters[step.firstUnboundParameterIndex ?? 0], prompt)
+    }
+
+    func testChangingAStepInputDropsItsStaleAnswerAndValidatesTheNewPrompt() {
+        let command = BuiltInExecutableCommands.openURI
+        let prompt = PluginCommandParameter(id: "ask_0", placeholder: "What should open?", kind: .text)
+        var step = CommandPipelineStep(
+            commandID: command.id,
+            arguments: ["uri": .literal(.string("/first")), prompt.id: .literal(.string("Old answer"))]
+        )
+        CommandPipelineStep.setBinding(
+            .literal(.string("/second")), for: "uri", in: &step.arguments, baseParameters: command.parameters
+        )
+        XCTAssertNil(step.arguments[prompt.id])
+        XCTAssertEqual(
+            CommandPipeline.validateBindings(
+                in: [step], descriptor: { _ in command }, dynamicParameters: [step.id: [prompt]]
+            ),
+            "Step 1 requires a value for 'What should open?'."
+        )
+        step.arguments[prompt.id] = .ask
+        XCTAssertNil(CommandPipeline.validateBindings(
+            in: [step], descriptor: { _ in command }, dynamicParameters: [step.id: [prompt]]
+        ))
     }
 
     func testMissingLaterPromptStopsPipelineBeforeSideEffects() async {
@@ -903,15 +535,9 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertNil(composition.activeParameter)
     }
 
-    func testPendingCommandViewMountsANativeActivityIndicator() {
-        withMountedViews(PendingCommandPane(title: "Running command")) { views in
-            XCTAssertTrue(views.contains { ($0 as? UIActivityIndicatorView)?.isAnimating == true })
-        }
-    }
-
     #if targetEnvironment(macCatalyst)
     func testHookAndCLICommandsDoNotInheritAnEditorSelection() async throws {
-        let store = try makeWorkspaceStore()
+        let store = try makeCommandPipelineTestStore()
         let workspace = WorkspaceRootView(
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
@@ -962,7 +588,7 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     func testOpenURIKeepsEmbeddedDispositionUnlessAnOverrideWasSupplied() async throws {
-        let store = try makeWorkspaceStore()
+        let store = try makeCommandPipelineTestStore()
         var overrides: [OpenDisposition?] = []
         let workspace = WorkspaceRootView(
             store: store,
@@ -991,171 +617,16 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(overridden.returnedValue?.field("uri"), uri)
     }
 
-    func testWorkspaceMountsNativeProgressUntilPendingCommandPaneResolves() throws {
-        let store = try makeWorkspaceStore()
-        store.edit("destination.md", text: "# Command destination\n\nResolved command output.")
-        let controller = WorkspaceLayoutController(initialSelection: .empty)
-        func workspace() -> WorkspaceSplitView {
-            WorkspaceSplitView(
-                store: store,
-                sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
-                joinedGroups: [],
-                activeGroupLocation: .legacyRoot,
-                onSwitchGroup: { _ in },
-                selection: Binding(
-                    get: { controller.activeSelection },
-                    set: { if let selection = $0 { controller.navigateActivePane(to: selection) } }
-                ),
-                detailNavPath: .constant([]),
-                pendingAutoFocusPath: .constant(nil),
-                searchQuery: .constant(""),
-                searchSelectedTags: .constant([]),
-                pendingSearchFocus: .constant(false),
-                onShowSettings: {},
-                onShowSearch: { _, _ in },
-                onOpenEntry: { _ in },
-                onCreateNote: { _ in },
-                onSelectHistoryTarget: { _ in },
-                canGoBack: false,
-                canGoForward: false,
-                onGoBack: {},
-                onGoForward: {},
-                layoutController: controller,
-                showsSidebar: false
-            )
-        }
-        let host = UIHostingController(rootView: workspace())
-        let frame = CGRect(x: 0, y: 0, width: 900, height: 640)
-        let window: UIWindow
-        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
-            window = UIWindow(windowScene: scene)
-            window.frame = frame
-        } else {
-            window = UIWindow(frame: frame)
-        }
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true }
-        host.view.frame = window.bounds
-
-        func renderIndicator() -> UIActivityIndicatorView? {
-            host.rootView = workspace()
-            host.view.setNeedsLayout()
-            host.view.layoutIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-            return descendants(of: window).compactMap { $0 as? UIActivityIndicatorView }.first {
-                $0.accessibilityIdentifier == "pending-command-activity-indicator"
-            }
-        }
-
-        XCTAssertNil(renderIndicator())
-        let target = try XCTUnwrap(controller.openOrReuseTargetPane(
-            selection: .pendingURI(title: "Waiting for command"),
-            explicitTargetName: nil,
-            disposition: .split(.right),
-            widthSpec: nil,
-            rootContainerWidth: 900,
-            availableSize: window.bounds.size
-        ))
-        let indicator = try XCTUnwrap(renderIndicator())
-        XCTAssertTrue(indicator.isAnimating)
-
-        let selection = WorkspaceSidebarSelection.note(path: "destination.md")
-        let resolved = controller.openOrReuseTargetPane(
-            selection: selection, explicitTargetName: target, disposition: .currentPane,
-            widthSpec: nil, rootContainerWidth: 900
-        )
-        XCTAssertEqual(resolved, target)
-        XCTAssertEqual(controller.activePane.selection, selection)
-        XCTAssertFalse(controller.activePane.canGoBack)
-        XCTAssertNil(renderIndicator())
-        XCTAssertFalse(indicator.isAnimating)
-    }
     #endif
+}
 
-    private func makeWorkspaceStore() throws -> WorkspaceStore {
+@MainActor
+extension XCTestCase {
+    func makeCommandPipelineTestStore() throws -> WorkspaceStore {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-command-pipeline-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
         return try WorkspaceStore(rootDirectory: directory)
-    }
-
-    private func withMountedViews<Content: View>(_ content: Content, height: CGFloat = 640, inspect: ([UIView]) -> Void) {
-        let host = UIHostingController(rootView: content)
-        let frame = CGRect(x: 0, y: 0, width: 760, height: height)
-        let window: UIWindow
-        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
-            window = UIWindow(windowScene: scene)
-            window.frame = frame
-        } else {
-            window = UIWindow(frame: frame)
-        }
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true }
-        host.view.frame = window.bounds
-        host.view.setNeedsLayout()
-        host.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-
-        inspect(descendants(of: window))
-    }
-
-    private func descendants(of view: UIView) -> [UIView] {
-        [view] + view.subviews.flatMap(descendants)
-    }
-
-    private func containsAccessibilityIdentifier(_ identifier: String, in root: NSObject) -> Bool {
-        var visited = Set<ObjectIdentifier>()
-        func contains(_ object: NSObject) -> Bool {
-            guard visited.insert(ObjectIdentifier(object)).inserted else { return false }
-            if (object as? UIAccessibilityIdentification)?.accessibilityIdentifier == identifier {
-                return true
-            }
-            let count = object.accessibilityElementCount()
-            if count != NSNotFound, count > 0 {
-                for index in 0..<count {
-                    if let element = object.accessibilityElement(at: index) as? NSObject, contains(element) {
-                        return true
-                    }
-                }
-            }
-            return (object.accessibilityElements ?? []).compactMap { $0 as? NSObject }.contains(where: contains)
-                || ((object as? UIView)?.subviews.contains(where: contains) ?? false)
-        }
-        return contains(root)
-    }
-
-    private func hasSingleSelectedNativeListRow(_ views: [UIView]) -> Bool {
-        let first = IndexPath(item: 0, section: 0)
-        return views.compactMap { $0 as? UICollectionView }.contains { collection in
-            collection.numberOfSections == 1 && collection.numberOfItems(inSection: 0) == 1
-                && collection.indexPathsForSelectedItems == [first]
-                && collection.cellForItem(at: first) is UICollectionViewListCell
-        }
-    }
-
-    private struct PipeSelectionExample: View {
-        let command: ExecutableCommandDescriptor
-        @State private var selection: String?
-
-        var body: some View {
-            LauncherPipePickerListView(
-                ranked: [(command, 0)],
-                selection: $selection,
-                onSelectCommand: { _ in }
-            )
-            .task { selection = command.id }
-        }
-    }
-
-    private func hasNativeMenuAction(_ title: String, views: [UIView]) -> Bool {
-        func containsAction(_ menu: UIMenu) -> Bool {
-            menu.children.contains { element in
-                element.title == title || (element as? UIMenu).map(containsAction) == true
-            }
-        }
-        return views.compactMap { ($0 as? UIButton)?.menu }.contains(where: containsAction)
     }
 }
