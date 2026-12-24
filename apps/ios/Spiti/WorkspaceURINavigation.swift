@@ -29,6 +29,11 @@ struct WorkspaceURIAddress {
     let rawValue: String
     let destination: Destination
 
+    @MainActor var defaultExternalDisposition: OpenDisposition? {
+        if case .url(.web) = destination { return WorkspaceNavigator.browserDefaultDisposition }
+        return nil
+    }
+
     init(_ rawValue: String) {
         self.rawValue = rawValue
         if let uri = URL(string: rawValue).flatMap(WorkspaceOwnedURI.init(url:)) {

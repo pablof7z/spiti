@@ -91,7 +91,7 @@ extension WorkspaceRootView {
             ))
             return .executed(nil)
         }
-        if input.mode == .interactive {
+        if input.mode == .interactive || input.dismissNavigationOverlays {
             await prepareURICommandNavigation()
         }
         return await executeOpenURICommand(input: input)

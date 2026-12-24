@@ -289,14 +289,14 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
 
         // 5. A web URI is placed by the receiving scene.
         final class RecordingDispatcher: WorkspaceCommandDispatcher, CommandTargetCatalog {
-            var opened: [(uri: String, disposition: OpenDisposition?, activate: Bool)] = []
+            var opened: [(uri: String, disposition: OpenDisposition?, dismissOverlays: Bool)] = []
             func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
-                XCTFail("An external URL open must reach the scene navigation handler.")
-                return .unavailable(reason: "Unexpected command dispatch")
-            }
-            func openURIFromMacApp(_ address: WorkspaceURIAddress, disposition: OpenDisposition?, activate: Bool) async -> CommandDispatchResult {
-                opened.append((address.rawValue, disposition, activate))
-                return OpenURIArguments.opened(uri: .string(address.rawValue), pane: .string("pane-1"))
+                XCTAssertEqual(target, .command(id: CommandID.openURI))
+                guard let uri = input.stringArgument("uri") else {
+                    return .failed(reason: "Missing URI.")
+                }
+                opened.append((uri, input.disposition, input.dismissNavigationOverlays))
+                return OpenURIArguments.opened(uri: .string(uri), pane: .string("pane-1"))
             }
             func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
                 ResolvedCommandTargetInfo(title: "Rec", subtitle: nil, systemImage: "command", isStale: false)
@@ -336,8 +336,8 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             uri: "https://example.com/default", activate: false
         )))
         XCTAssertTrue(webDefault.ok)
-        XCTAssertNil(recorder.opened.last?.disposition)
-        XCTAssertEqual(recorder.opened.last?.activate, false)
+        XCTAssertEqual(recorder.opened.last?.disposition, .newTab)
+        XCTAssertEqual(recorder.opened.last?.dismissOverlays, true)
 
         // 6. The receiving workspace owns resolution of the original plugin URI.
         let pluginResp = await pool.handleCommand(.openURI(MacAppOpenURICommand(

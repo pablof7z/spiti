@@ -883,13 +883,13 @@ private struct WorkspaceWindowHost: View {
     #if targetEnvironment(macCatalyst)
     private func handleIncomingURL(_ url: URL) {
         Task {
-            let response = await pool.handleOpenURICommand(MacAppOpenURICommand(
-                uri: url.absoluteString,
-                disposition: nil,
-                activate: true
-            ))
-            if !response.ok {
-                uriErrorAlert = response.error ?? "Could not open \(url.absoluteString)."
+            let result = await pool.openExternalURI(
+                WorkspaceURIAddress(url.absoluteString), disposition: nil, activate: true
+            )
+            switch result {
+            case .executed: break
+            case .failed(let reason), .unavailable(let reason): uriErrorAlert = reason
+            case .staleTarget: uriErrorAlert = "Could not open \(url.absoluteString)."
             }
         }
     }

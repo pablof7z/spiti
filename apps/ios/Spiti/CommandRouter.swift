@@ -16,6 +16,7 @@ struct CommandInvocationInput: Equatable, Sendable {
     var arguments: [String: CommandValue]
     var invocationContext: CommandValue?
     var disposition: OpenDisposition?
+    var dismissNavigationOverlays = false
     var sourcePaneID: UUID?
     var workspaceGroupID: UUID?
     var pipelineExecution: CommandPipelineExecution?
@@ -219,18 +220,10 @@ extension CommandTargetCatalog {
 protocol WorkspaceCommandDispatcher: AnyObject {
     func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult
     func dismissLauncherIfOpen()
-    #if targetEnvironment(macCatalyst)
-    func openURIFromMacApp(_ address: WorkspaceURIAddress, disposition: OpenDisposition?, activate: Bool) async -> CommandDispatchResult
-    #endif
 }
 
 extension WorkspaceCommandDispatcher {
     func dismissLauncherIfOpen() {}
-    #if targetEnvironment(macCatalyst)
-    func openURIFromMacApp(_ address: WorkspaceURIAddress, disposition: OpenDisposition?, activate: Bool) async -> CommandDispatchResult {
-        .unavailable(reason: "Workspace navigation unavailable")
-    }
-    #endif
 }
 
 /// Imperative SwiftUI window/picker plumbing kept separate from app-command registrations.
@@ -439,16 +432,6 @@ final class WorkspaceCommandRouter: ObservableObject {
         }
     }
 
-    #if targetEnvironment(macCatalyst)
-    func openURIFromMacApp(
-        _ address: WorkspaceURIAddress, disposition: OpenDisposition?, activate: Bool, sceneID: String
-    ) async -> CommandDispatchResult {
-        guard let dispatcher = sceneRegistry.entry(for: sceneID)?.dispatcher else {
-            return .unavailable(reason: "Requested workspace window is unavailable")
-        }
-        return await dispatcher.openURIFromMacApp(address, disposition: disposition, activate: activate)
-    }
-    #endif
 
     @discardableResult
     func dispatch(

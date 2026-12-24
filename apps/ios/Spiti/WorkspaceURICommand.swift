@@ -62,6 +62,10 @@ struct OpenURIArguments {
         .executed(.object([Output.pane.rawValue: pane, Output.uri.rawValue: uri]))
     }
 
+    static func placedPane(_ result: CommandDispatchResult) -> Bool {
+        result.returnedValue?.field(Output.pane.rawValue)?.stringValue != nil
+    }
+
     static func workspaceResult(uri: String, outcome: CommandDispatchResult) -> CommandDispatchResult {
         outcome.isExecuted ? opened(uri: .string(uri)) : outcome
     }
@@ -94,13 +98,6 @@ struct OpenURIArguments {
         let expected: String
 
         var errorDescription: String? { "Invalid \(parameter): expected \(expected)." }
-    }
-
-    init() {
-        uri = nil
-        target = nil
-        disposition = nil
-        width = nil
     }
 
     init(_ arguments: [String: CommandValue]) throws {
@@ -162,25 +159,11 @@ extension WorkspaceRootView {
         )
     }
 
-    #if targetEnvironment(macCatalyst)
-    func openURIFromMacApp(_ address: WorkspaceURIAddress, disposition: OpenDisposition?, activate: Bool) async -> CommandDispatchResult {
-        await prepareURICommandNavigation()
-        return await executeOpenURI(
-            address: address,
-            arguments: OpenURIArguments(),
-            input: .programmatic(disposition: disposition),
-            defaultBrowserDisposition: WorkspaceNavigator.browserDefaultDisposition,
-            activate: activate
-        )
-    }
-    #endif
 
     private func executeOpenURI(
         address: WorkspaceURIAddress?,
         arguments: OpenURIArguments,
-        input: CommandInvocationInput,
-        defaultBrowserDisposition: OpenDisposition = .currentPane,
-        activate: Bool = false
+        input: CommandInvocationInput
     ) async -> CommandDispatchResult {
         let explicitTarget = arguments.target
         let requestedDisposition = arguments.disposition ?? input.disposition
@@ -245,7 +228,7 @@ extension WorkspaceRootView {
                 }
                 switch resolved.destination {
                 case .browser:
-                    disposition = requestedDisposition ?? defaultBrowserDisposition
+                    disposition = requestedDisposition ?? .currentPane
                     resolvedSelection = .web(url: resolved.url.absoluteString)
                     resolvedURIValue = .string(resolved.url.absoluteString)
                 case .plugin(let pane):
@@ -317,7 +300,6 @@ extension WorkspaceRootView {
                 }
             }
         ) else { return .staleTarget(label: explicitTarget ?? "Pane") }
-        if activate { MacMenuBarBridge.shared.activateApp() }
         resolvedPaneTarget = .string(target)
         #else
         guard openURISelection(resolvedSelection, pluginTarget: resolvedPluginTarget, disposition: disposition) else {

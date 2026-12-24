@@ -693,12 +693,7 @@ struct WorkspaceRootView: View {
             commandBridge.dispatchHandler = { target, input in
                 await dispatchCommandTargetAsync(target, input: input)
             }
-            #if targetEnvironment(macCatalyst)
-            commandBridge.openURIFromMacAppHandler = { address, disposition, activate in
-                await openURIFromMacApp(address, disposition: disposition, activate: activate)
-            }
-            #endif
-            commandBridge.dismissLauncherHandler = {
+                    commandBridge.dismissLauncherHandler = {
                 launcherSession.dismiss()
             }
             commandBridge.catalogHandler = { target in
