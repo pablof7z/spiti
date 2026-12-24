@@ -140,7 +140,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
             XCTAssertTrue(views.contains { $0 is UICollectionView })
             XCTAssertGreaterThanOrEqual(views.filter { $0 is UICollectionViewListCell }.count, 4)
             let fields = views.compactMap { $0 as? UITextField }
-            XCTAssertTrue(fields.contains { containsAccessibilityIdentifier("pipeline-value-uri", in: $0) || $0.placeholder == "uri" })
+            XCTAssertTrue(fields.contains { containsAccessibilityIdentifier("pipeline-step-0-value-uri", in: $0) || $0.placeholder == "uri" })
             XCTAssertTrue(fields.contains { containsAccessibilityIdentifier("pipeline-name-field", in: $0) || $0.placeholder == "Name" })
             guard let form = views.compactMap({ $0 as? UICollectionView }).first,
                   form.numberOfSections >= 2 else {
@@ -162,7 +162,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
             #endif
             XCTAssertTrue(hasNativeMenuAction(dispositionAction, views: views))
             let source = views.compactMap { $0 as? UIButton }.first {
-                $0.accessibilityIdentifier == "pipeline-source-uri" && $0.menu != nil
+                $0.accessibilityIdentifier == "pipeline-step-0-source-uri" && $0.menu != nil
             }
             if let source {
                 XCTAssertTrue(hasNativeMenuAction("Fixed value", views: [source]))

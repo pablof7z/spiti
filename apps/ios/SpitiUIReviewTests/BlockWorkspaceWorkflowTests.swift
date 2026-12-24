@@ -1769,20 +1769,20 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 5), app.debugDescription)
         name.tap()
         name.typeText("Open reference")
-        let command = app.buttons["pipeline-command-picker"].firstMatch
+        let command = app.buttons["pipeline-step-0-command-picker"].firstMatch
         XCTAssertTrue(scrollToFind(command, in: app), app.debugDescription)
         command.tap()
         let openURI = app.buttons["Open URI"].firstMatch
         XCTAssertTrue(openURI.waitForExistence(timeout: 5), app.debugDescription)
         openURI.tap()
-        let source = app.buttons["pipeline-source-uri"].firstMatch
+        let source = app.buttons["pipeline-step-0-source-uri"].firstMatch
         XCTAssertTrue(scrollToFind(source, in: app), app.debugDescription)
         source.tap()
         let fixed = app.buttons["Fixed value"].firstMatch
         XCTAssertTrue(fixed.waitForExistence(timeout: 5), app.debugDescription)
         fixed.tap()
         XCTAssertTrue(fixed.waitForNonExistence(timeout: 5), app.debugDescription)
-        let literal = app.textFields["pipeline-value-uri"].firstMatch
+        let literal = app.textFields["pipeline-step-0-value-uri"].firstMatch
         XCTAssertTrue(literal.waitForExistence(timeout: 5), app.debugDescription)
         app.typeText("/old")
         XCTAssertEqual(literal.value as? String, "/old")
@@ -1797,24 +1797,24 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let ask = app.buttons["Ask when run"].firstMatch
         XCTAssertTrue(ask.waitForExistence(timeout: 5), app.debugDescription)
         ask.tap()
-        let disposition = app.buttons["pipeline-value-disposition"].firstMatch
+        let disposition = app.buttons["pipeline-step-0-value-disposition"].firstMatch
         XCTAssertTrue(scrollToFind(disposition, in: app), app.debugDescription)
         disposition.tap()
         let openInCurrentPane = app.buttons["Open"].firstMatch
         XCTAssertTrue(openInCurrentPane.waitForExistence(timeout: 5), app.debugDescription)
         openInCurrentPane.tap()
-        let dispositionSource = app.buttons["pipeline-source-disposition"].firstMatch
+        let dispositionSource = app.buttons["pipeline-step-0-source-disposition"].firstMatch
         XCTAssertTrue(dispositionSource.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(dispositionSource.label, "Fixed")
         let addStep = app.buttons["pipeline-add-step"].firstMatch
         XCTAssertTrue(scrollToFind(addStep, in: app), app.debugDescription)
         addStep.tap()
-        let secondCommand = app.buttons.matching(identifier: "pipeline-command-picker").element(boundBy: 1)
+        let secondCommand = app.buttons["pipeline-step-1-command-picker"].firstMatch
         XCTAssertTrue(scrollToFind(secondCommand, in: app), app.debugDescription)
         secondCommand.tap()
         XCTAssertTrue(openURI.waitForExistence(timeout: 5), app.debugDescription)
         openURI.tap()
-        let downstreamSource = app.buttons.matching(identifier: "pipeline-source-uri").element(boundBy: 1)
+        let downstreamSource = app.buttons["pipeline-step-1-source-uri"].firstMatch
         XCTAssertTrue(scrollToFind(downstreamSource, in: app), app.debugDescription)
         downstreamSource.tap()
         let upstreamURI = app.buttons["Step 1 → URI"].firstMatch

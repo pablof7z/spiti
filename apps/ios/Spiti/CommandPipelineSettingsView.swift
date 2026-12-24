@@ -157,7 +157,7 @@ struct CommandPipelineEditorSheet: View {
                 Section {
                     CommandStepEditorView(
                         commands: commands,
-                        step: step,
+                        step: step, stepIndex: index,
                         upstreamFields: upstreamFields(before: index),
                         onSelectCommand: { newID in
                             guard let command = commands.first(where: { $0.id == newID }) else { return }

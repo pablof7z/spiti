@@ -4,6 +4,7 @@ import SwiftUI
 struct CommandStepEditorView: View {
     let commands: [ExecutableCommandDescriptor]
     let step: CommandPipelineStep
+    let stepIndex: Int
     let upstreamFields: [PipelineUpstreamField]
     let onSelectCommand: (String) -> Void
     let onChangeArgument: (String, CommandStepArgument?) -> Void
@@ -43,7 +44,7 @@ struct CommandStepEditorView: View {
                 }
             }
             .pickerStyle(.menu)
-            .accessibilityIdentifier("pipeline-command-picker")
+            .accessibilityIdentifier("pipeline-step-\(stepIndex)-command-picker")
 
             if let cmd = selectedCommand, !cmd.outputFields.isEmpty {
                 HStack(spacing: 6) {
@@ -133,7 +134,7 @@ struct CommandStepEditorView: View {
             Text(sourceLabel(current))
                 .font(.caption.weight(.medium))
         }
-        .accessibilityIdentifier("pipeline-source-\(param.id)")
+        .accessibilityIdentifier("pipeline-step-\(stepIndex)-source-\(param.id)")
     }
 
     private func sourceLabel(_ arg: CommandStepArgument?) -> String {
@@ -163,7 +164,7 @@ struct CommandStepEditorView: View {
             }
             .pickerStyle(.menu)
             .labelsHidden()
-            .accessibilityIdentifier("pipeline-value-\(param.id)")
+            .accessibilityIdentifier("pipeline-step-\(stepIndex)-value-\(param.id)")
         } else {
             TextField(param.placeholder, text: Binding(
                 get: { value },
@@ -173,7 +174,7 @@ struct CommandStepEditorView: View {
             ))
             .textFieldStyle(.roundedBorder)
             .focused($fixedInput, equals: param.id)
-            .accessibilityIdentifier("pipeline-value-\(param.id)")
+            .accessibilityIdentifier("pipeline-step-\(stepIndex)-value-\(param.id)")
         }
     }
 }
