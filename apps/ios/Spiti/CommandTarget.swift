@@ -175,6 +175,19 @@ enum CommandID {
         return "plugin.\(p).\(a)"
     }
 
+    @MainActor
+    static func registeredPluginCommandID(
+        _ command: PluginLauncherCommand, pluginID: String, context: any PluginHostContext
+    ) throws -> String {
+        if let action = command.headlessAction {
+            guard context.compiledHeadlessAction(pluginID: pluginID, actionID: action.actionID) == action else {
+                throw PluginCommandValidationError.mismatchedActionOwner(action.canonicalID, pluginID)
+            }
+            return action.canonicalID
+        }
+        return try validatedPluginCommandID(pluginID: pluginID, localActionID: command.id)
+    }
+
     static func plugin(pluginID: String, commandID: String) -> String {
         let p = pluginID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let c = commandID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

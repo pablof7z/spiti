@@ -780,16 +780,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return cmd.replacingTitle(prefixedTitle)
     }
 
-    private static func launcherCommandID(_ command: PluginLauncherCommand, pluginID: String) throws -> String {
-        if let action = command.headlessAction {
-            guard action.pluginID == pluginID else {
-                throw CommandID.PluginCommandValidationError.mismatchedActionOwner(action.canonicalID, pluginID)
-            }
-            return action.canonicalID
-        }
-        return try CommandID.validatedPluginCommandID(pluginID: pluginID, localActionID: command.id)
-    }
-
     static func validatedLauncherCommands(
         for plugins: [any SpitiUIPlugin],
         context: any PluginHostContext
@@ -799,7 +789,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         for plugin in plugins {
             guard let provider = plugin as? any PluginLauncherCommandProviding else { continue }
             for cmd in provider.launcherCommands(context: context) {
-                let canonical = try Self.launcherCommandID(cmd, pluginID: plugin.pluginID)
+                let canonical = try CommandID.registeredPluginCommandID(cmd, pluginID: plugin.pluginID, context: context)
                 guard seen.insert(canonical).inserted else {
                     throw CommandID.PluginCommandValidationError.duplicateCanonicalID(canonical)
                 }
@@ -822,7 +812,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         for plugin in uiPlugins {
             guard let provider = plugin as? any PluginLauncherCommandProviding else { continue }
             for cmd in provider.launcherCommands(context: self) {
-                guard let canonical = try? Self.launcherCommandID(cmd, pluginID: plugin.pluginID), seen.insert(canonical).inserted else {
+                guard let canonical = try? CommandID.registeredPluginCommandID(cmd, pluginID: plugin.pluginID, context: self), seen.insert(canonical).inserted else {
                     assertionFailure("Invalid or duplicate plugin launcher command '\(cmd.id)' on plugin '\(plugin.pluginID)'")
                     continue
                 }
@@ -843,11 +833,12 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         canonicalCommandID: String
     ) -> (provider: any PluginLauncherCommandProviding, localID: String)? {
         for plugin in uiPlugins {
-            guard let provider = plugin as? any PluginLauncherCommandProviding else { continue }
-            let prefix = "plugin.\(plugin.pluginID)."
-            if canonicalCommandID.hasPrefix(prefix) {
-                let localID = String(canonicalCommandID.dropFirst(prefix.count))
-                return (provider, localID)
+            guard canonicalCommandID.hasPrefix("plugin.\(plugin.pluginID)."),
+                  let provider = plugin as? any PluginLauncherCommandProviding else { continue }
+            for command in provider.launcherCommands(context: self) {
+                if (try? CommandID.registeredPluginCommandID(command, pluginID: plugin.pluginID, context: self)) == canonicalCommandID {
+                    return (provider, command.id)
+                }
             }
         }
         return nil

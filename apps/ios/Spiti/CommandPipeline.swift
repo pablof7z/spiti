@@ -108,7 +108,6 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
     }
 
     mutating func removeStep(at index: Int) {
-        assignInputNumbers()
         steps.remove(at: index)
         for stepIndex in steps.indices {
             steps[stepIndex].arguments = steps[stepIndex].arguments.compactMapValues { argument in
@@ -120,9 +119,8 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
     }
 
     mutating func appendStep(_ step: CommandPipelineStep) {
-        assignInputNumbers()
         var appended = step
-        appended.inputNumber = allocateInputNumber()
+        appended.inputNumber = nil
         steps.append(appended)
     }
 
@@ -148,9 +146,7 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
 
     mutating func replaceCommand(at index: Int, with command: ExecutableCommandDescriptor, autoBindings: [String: CommandStepArgument]) {
         if steps[index].commandID != command.id {
-            assignInputNumbers()
-            let next = allocateInputNumber()
-            steps[index].inputNumber = next
+            steps[index].inputNumber = nil
         }
         steps[index].commandID = command.id
         steps[index].arguments = autoBindings
@@ -167,7 +163,6 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         var saved = self
         saved.commandID = previous?.commandID ?? commandID
         saved.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        saved.assignInputNumbers()
         if var previous {
             previous.assignInputNumbers()
             saved.nextInputNumber = previous.nextInputNumber
@@ -181,6 +176,8 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
                     saved.steps[index].inputNumber = number
                 }
             }
+        } else {
+            saved.assignInputNumbers()
         }
         return saved
     }
