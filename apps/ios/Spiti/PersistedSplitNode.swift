@@ -76,16 +76,20 @@ indirect enum PersistedSplitNode: Codable, Equatable {
         }
     }
 
-    func mappingLeaves(
-        _ transform: (UUID, WorkspaceSidebarSelection, String?, String?) -> PersistedSplitNode
+    func mappingSelections(
+        _ replacement: (WorkspaceSidebarSelection) -> WorkspaceSidebarSelection?
     ) -> PersistedSplitNode {
         switch self {
         case .leaf(let id, let selection, let webTitle, let targetName):
-            return transform(id, selection, webTitle, targetName)
+            guard let next = replacement(selection) else { return self }
+            return .leaf(
+                id: id, selection: next, webTitle: Self.cleanedWebTitle(webTitle, for: next),
+                targetName: targetName
+            )
         case .split(let id, let axis, let ratio, let first, let second):
             return .split(
                 id: id, axis: axis, ratio: ratio,
-                first: first.mappingLeaves(transform), second: second.mappingLeaves(transform)
+                first: first.mappingSelections(replacement), second: second.mappingSelections(replacement)
             )
         }
     }

@@ -959,12 +959,7 @@ private struct WorkspaceWindowHost: View {
 
     private var sceneOwnedURIOpener: ((WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult)? {
         #if targetEnvironment(macCatalyst)
-        return { route, disposition, activate in
-            await pool.openOwnedURI(
-                route, disposition: disposition, activate: activate,
-                receivingWindowID: windowID, existingNoteOnly: true
-            )
-        }
+        return pool.sceneCommandURIOpener(receivingWindowID: windowID)
         #else
         return nil
         #endif
@@ -1397,12 +1392,7 @@ private struct DetachedWorkspaceWindowHost: View {
                     openGroupInNewWindow: nil,
                     windowSceneID: windowSceneID,
                     pendingDeepLink: $pendingDeepLink,
-                    onOpenOwnedURI: { route, disposition, activate in
-                        await pool.openOwnedURI(
-                            route, disposition: disposition, activate: activate,
-                            receivingWindowID: windowID, existingNoteOnly: true
-                        )
-                    },
+                    onOpenOwnedURI: pool.sceneCommandURIOpener(receivingWindowID: windowID),
                     showsSidebar: false,
                     initialDetachedTarget: target,
                     onDetachedTitleChange: { nextTitle in

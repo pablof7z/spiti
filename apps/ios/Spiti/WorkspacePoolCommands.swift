@@ -97,7 +97,18 @@ extension WorkspacePool {
         }
     }
 
-    func openOwnedURI(
+    func sceneCommandURIOpener(
+        receivingWindowID: UUID
+    ) -> (WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult {
+        { route, disposition, activate in
+            await self.openOwnedURI(
+                route, disposition: disposition, activate: activate,
+                receivingWindowID: receivingWindowID, existingNoteOnly: true
+            )
+        }
+    }
+
+    private func openOwnedURI(
         _ route: WorkspaceOwnedURI, disposition: OpenDisposition?, activate: Bool,
         receivingWindowID: UUID? = nil, existingNoteOnly: Bool = false
     ) async -> CommandDispatchResult {
