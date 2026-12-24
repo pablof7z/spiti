@@ -301,6 +301,15 @@ impl PluginRegistry {
     }
 
     /// Returns validated canonical command descriptors for all compiled Rust plugins.
+    pub fn owns_headless_command(&self, command_id: &str) -> bool {
+        self.command_descriptors().ok().is_some_and(|commands| {
+            commands.into_iter().any(|command| {
+                command.id == command_id
+                    && command.execution_mode == spiti_plugin_api::CommandExecutionMode::Headless
+            })
+        })
+    }
+
     pub fn command_descriptors(&self) -> Result<Vec<CommandDescriptor>, PluginError> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();

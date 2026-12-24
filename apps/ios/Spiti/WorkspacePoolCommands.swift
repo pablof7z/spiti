@@ -52,6 +52,19 @@ extension WorkspacePool {
             invocationContext: command.invocationContext
         )
 
+        if let groupID = command.workspaceGroupID, !router.isAppScopedCommand(command.id) {
+            if router.sceneID(forWorkspaceGroup: groupID) == nil,
+               command.activate, let location = groupRegistry.entry(forGroupID: groupID)?.location,
+               router.openWorkspaceWindowIfAvailable(location) {
+                _ = await router.waitForWorkspaceGroup(groupID)
+            }
+            guard let sceneID = router.sceneID(forWorkspaceGroup: groupID) else {
+                return .unavailable("No command window for the requested workspace.")
+            }
+            let result = await router.dispatch(target, input: input, sceneID: sceneID)
+            return finishCommand(result, activate: command.activate)
+        }
+
         // Foreground window-scoped commands open one workspace window if none is open and wait for readiness.
         if !router.hasActiveDispatcher && !router.isAppScopedCommand(command.id) {
             if !command.activate {

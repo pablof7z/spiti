@@ -4,10 +4,12 @@ import SpitiPluginKit
 @MainActor
 final class CommandPipelineExecution: Equatable {
     let snapshot: CommandPipelineRunner.SnapshotContext
+    let workspaceToken: UUID?
     private var rollbackActions: [@MainActor () -> Void] = []
 
-    init(snapshot: CommandPipelineRunner.SnapshotContext) {
+    init(snapshot: CommandPipelineRunner.SnapshotContext, workspaceToken: UUID? = nil) {
         self.snapshot = snapshot
+        self.workspaceToken = workspaceToken
     }
 
     nonisolated static func == (lhs: CommandPipelineExecution, rhs: CommandPipelineExecution) -> Bool {

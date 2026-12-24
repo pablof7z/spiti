@@ -389,11 +389,18 @@ pub(crate) async fn run_app_command(
 
     let parsed_arguments = parse_run_arguments(&args.args)?;
 
-    if discovery
+    let daemon_catalog_unavailable = discovery
+        .endpoints
+        .get("daemon")
+        .is_none_or(|endpoint| endpoint.status != "ok");
+    let daemon_owns_command = discovery
         .commands
         .iter()
         .any(|command| command.id == command_id && command.source.as_deref() == Some("daemon"))
-    {
+        || (daemon_catalog_unavailable
+            && notes_peer::plugins::PluginRegistry::from_compiled().owns_headless_command(&command_id));
+
+    if daemon_owns_command {
         return execute_daemon_plugin_command(
             daemon_socket,
             selector,
@@ -404,12 +411,20 @@ pub(crate) async fn run_app_command(
         .await;
     }
 
+    let workspace_group_id = match selector {
+        Some(group) => match Uuid::parse_str(group) {
+            Ok(id) => Some(id),
+            Err(_) => Some(resolve_group(daemon_socket, Some(group)).await?.0),
+        },
+        None => None,
+    };
     let request = spiti_host::mac_ipc::MacUiCommandRequest {
         command: "run".to_owned(),
         params: Some(spiti_host::mac_ipc::MacUiRunParams {
             id: command_id.clone(),
             activate: !args.background,
             path: args.path.clone(),
+            workspace_group_id,
             invocation_context: None,
             arguments: parsed_arguments,
         }),

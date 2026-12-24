@@ -65,6 +65,7 @@ struct MacAppRunCommand: Equatable, Sendable {
     let id: String
     let activate: Bool
     let path: String?
+    let workspaceGroupID: UUID?
     let invocationContext: CommandValue?
     let arguments: [String: CommandValue]
 
@@ -72,12 +73,14 @@ struct MacAppRunCommand: Equatable, Sendable {
         id: String,
         activate: Bool = true,
         path: String? = nil,
+        workspaceGroupID: UUID? = nil,
         invocationContext: CommandValue? = nil,
         arguments: [String: CommandValue] = [:]
     ) {
         self.id = id
         self.activate = activate
         self.path = path
+        self.workspaceGroupID = workspaceGroupID
         self.invocationContext = invocationContext
         self.arguments = arguments
     }
@@ -135,6 +138,7 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
         let id: String?
         let activate: Bool?
         let path: String?
+        let workspaceGroupID: UUID?
         let invocationContext: CommandValue?
         let arguments: [String: CommandValue]?
 
@@ -142,6 +146,7 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
             case id
             case activate
             case path
+            case workspaceGroupID = "workspace_group_id"
             case invocationContext = "invocation_context"
             case arguments
         }
@@ -240,6 +245,7 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
                 id: normalizedID,
                 activate: rawParams?.activate ?? true,
                 path: rawParams?.path,
+                workspaceGroupID: rawParams?.workspaceGroupID,
                 invocationContext: rawParams?.invocationContext,
                 arguments: rawParams?.arguments ?? [:]
             ))

@@ -1477,6 +1477,7 @@ struct WorkspaceRootView: View {
             dispatcher: commandBridge,
             capabilities: capabilities,
             catalog: commandBridge,
+            workspaceGroupID: store.groupID,
             token: commandBridge.commandToken
         )
         store.pluginHost.registerScene(

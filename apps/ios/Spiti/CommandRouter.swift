@@ -249,12 +249,13 @@ final class WorkspaceCommandRouter: ObservableObject {
         weak var dispatcher: (any WorkspaceCommandDispatcher)?
         weak var catalog: (any CommandTargetCatalog)?
         var capabilities: CommandMenuCapabilities
+        let workspaceGroupID: UUID?
     }
 
     private let sceneRegistry = SceneRegistry<SceneEntry>(tracker: .shared)
     private var windowOpener: AppWindowOpener?
     private var appCommands: [String: AppCommandRegistration] = [:]
-    private var dispatcherWaiters: [UUID: (sceneID: String?, continuation: CheckedContinuation<Bool, Never>)] = [:]
+    private var dispatcherWaiters: [UUID: (ready: () -> Bool, continuation: CheckedContinuation<Bool, Never>)] = [:]
     var openOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult)?
     private var activeSceneObserverID: Int?
 
@@ -358,42 +359,48 @@ final class WorkspaceCommandRouter: ObservableObject {
         return true
     }
 
-    @discardableResult
-    private func dispatcherReady(in sceneID: String?) -> Bool {
-        if let sceneID { return sceneRegistry.entry(for: sceneID)?.dispatcher != nil }
-        return hasActiveDispatcher
+    func sceneID(forWorkspaceGroup groupID: UUID) -> String? {
+        sceneRegistry.sceneID { $0.workspaceGroupID == groupID && $0.dispatcher != nil }
     }
 
     func waitForActiveDispatcher(sceneID: String? = nil, timeout: Duration = .seconds(5)) async -> Bool {
-        if dispatcherReady(in: sceneID) { return true }
+        await waitForDispatcher(timeout: timeout) { [weak self] in
+            guard let self else { return false }
+            if let sceneID { return self.sceneRegistry.entry(for: sceneID)?.dispatcher != nil }
+            return self.hasActiveDispatcher
+        }
+    }
+
+    func waitForWorkspaceGroup(_ id: UUID, timeout: Duration = .seconds(5)) async -> Bool {
+        await waitForDispatcher(timeout: timeout) { [weak self] in self?.sceneID(forWorkspaceGroup: id) != nil }
+    }
+
+    private func waitForDispatcher(timeout: Duration, ready: @escaping () -> Bool) async -> Bool {
+        if ready() { return true }
         let token = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                if self.dispatcherReady(in: sceneID) {
+                if ready() {
                     continuation.resume(returning: true)
                     return
                 }
-                self.dispatcherWaiters[token] = (sceneID, continuation)
+                dispatcherWaiters[token] = (ready, continuation)
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(for: timeout)
-                    guard let self, let pending = self.dispatcherWaiters.removeValue(forKey: token) else {
-                        return
-                    }
-                    pending.continuation.resume(returning: self.dispatcherReady(in: pending.sceneID))
+                    guard let pending = self?.dispatcherWaiters.removeValue(forKey: token) else { return }
+                    pending.continuation.resume(returning: pending.ready())
                 }
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                guard let self, let pending = self.dispatcherWaiters.removeValue(forKey: token) else {
-                    return
-                }
+                guard let pending = self?.dispatcherWaiters.removeValue(forKey: token) else { return }
                 pending.continuation.resume(returning: false)
             }
         }
     }
 
     private func notifyDispatcherWaiters() {
-        let ready = dispatcherWaiters.filter { dispatcherReady(in: $0.value.sceneID) }
+        let ready = dispatcherWaiters.filter { $0.value.ready() }
         for (token, waiter) in ready {
             dispatcherWaiters.removeValue(forKey: token)
             waiter.continuation.resume(returning: true)
@@ -406,6 +413,7 @@ final class WorkspaceCommandRouter: ObservableObject {
         dispatcher: any WorkspaceCommandDispatcher,
         capabilities: CommandMenuCapabilities,
         catalog: any CommandTargetCatalog,
+        workspaceGroupID: UUID? = nil,
         token: UUID = UUID()
     ) -> UUID {
         let assigned = sceneRegistry.register(
@@ -413,7 +421,8 @@ final class WorkspaceCommandRouter: ObservableObject {
             entry: SceneEntry(
                 dispatcher: dispatcher,
                 catalog: catalog,
-                capabilities: capabilities
+                capabilities: capabilities,
+                workspaceGroupID: workspaceGroupID
             ),
             token: token
         )
@@ -458,6 +467,11 @@ final class WorkspaceCommandRouter: ObservableObject {
         input: CommandInvocationInput = .interactive(),
         sceneID: String? = nil
     ) async -> CommandDispatchResult {
+        if let token = input.pipelineExecution?.workspaceToken {
+            guard let sceneID, sceneRegistry.token(for: sceneID) == token else {
+                return .unavailable(reason: "The workspace changed while the composite command was running.")
+            }
+        }
         var (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)
         if case .command(let id) = normalizedTarget,
            let pipeline = KeymapStore.shared.pipelines.first(where: { $0.commandID == id }) {

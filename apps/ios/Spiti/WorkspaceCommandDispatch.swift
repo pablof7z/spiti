@@ -370,7 +370,7 @@ extension WorkspaceRootView {
             if snapshot.mode == .interactive { showCommandPaletteToast(reason) }
             return .failed(reason: reason)
         }
-        let execution = CommandPipelineExecution(snapshot: snapshot)
+        let execution = CommandPipelineExecution(snapshot: snapshot, workspaceToken: commandBridge.commandToken)
         let sceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
         let result = await CommandPipelineRunner.run(
             steps: steps,

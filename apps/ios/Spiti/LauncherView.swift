@@ -203,6 +203,7 @@ struct LauncherView: View {
 
     private var searchPlaceholder: String {
         if let comp = presentation.composition {
+            if comp.isPickingNextPipeCommand { return "Choose next command…" }
             if let param = comp.activeParameter {
                 switch param.kind {
                 case .entity:
@@ -608,6 +609,10 @@ struct LauncherView: View {
                     accessibilityLabel: "Search notes, commands, or actions",
                     onMoveUp: { moveSelection(by: -1) },
                     onMoveDown: { moveSelection(by: 1) },
+                    onPipe: {
+                        guard presentation.composition?.activeParameter == nil else { return false }
+                        return beginPipeSelection()
+                    },
                     onTab: { completeSelectedItem() },
                     onBackspaceWhenEmpty: { popScopeLevel() },
                     onSubmit: { submitSelectedItem() },
@@ -745,16 +750,19 @@ struct LauncherView: View {
                 presentation.spec.query = ""
                 isSearchFocused = true
             },
-            onTapPipe: {
-                compositionMutationToken &+= 1
-                var updated = comp
-                updated.isPickingNextPipeCommand = true
-                selectedPipeCommandID = nil
-                presentation.composition = updated
-                presentation.spec.query = ""
-                isSearchFocused = true
-            }
+            onTapPipe: { _ = beginPipeSelection() }
         )
+    }
+
+    private func beginPipeSelection() -> Bool {
+        guard var draft = presentation.composition, draft.canPipeNextStep else { return false }
+        compositionMutationToken &+= 1
+        draft.isPickingNextPipeCommand = true
+        selectedPipeCommandID = nil
+        presentation.composition = draft
+        presentation.spec.query = ""
+        isSearchFocused = true
+        return true
     }
 
     private func rankedPipeCommands(for draft: LauncherPipelineComposition) -> [(descriptor: ExecutableCommandDescriptor, autoMatchCount: Int)] {
@@ -2322,6 +2330,7 @@ struct QuickOpenTextField: UIViewRepresentable {
     var accessibilityLabel: String = "Search notes, commands, or actions"
     let onMoveUp: () -> Void
     let onMoveDown: () -> Void
+    var onPipe: (() -> Bool)? = nil
     var onTab: (() -> Void)? = nil
     var onBackspaceWhenEmpty: (() -> Void)? = nil
     let onSubmit: () -> Void
@@ -2418,6 +2427,12 @@ struct QuickOpenTextField: UIViewRepresentable {
             if parent.text != updated {
                 parent.text = updated
             }
+        }
+
+        func textField(
+            _ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String
+        ) -> Bool {
+            string != "|" || parent.onPipe?() != true
         }
 
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {

@@ -52,7 +52,7 @@ use crate::{
 };
 use notes_peer::frontmatter::normalized_key;
 use notes_peer::spiti_plugin_api::{
-    CommandExecutionMode, CommandInvocationContext, parse_canonical_plugin_command_id,
+    CommandInvocationContext, parse_canonical_plugin_command_id,
 };
 
 pub const MAX_CONCURRENT_HOOKS: usize = 4;
@@ -1509,12 +1509,7 @@ pub fn build_hook_invocation_context(
 fn resolve_compiled_headless_plugin_action(command_id: &str) -> Option<(String, String)> {
     let (plugin_id, action_id) = parse_canonical_plugin_command_id(command_id)?;
     let registry = notes_peer::plugins::PluginRegistry::from_compiled();
-    let is_compiled_headless = registry
-        .command_descriptors()
-        .ok()?
-        .iter()
-        .any(|d| d.id == command_id && d.execution_mode == CommandExecutionMode::Headless);
-    if is_compiled_headless {
+    if registry.owns_headless_command(command_id) {
         Some((plugin_id.to_owned(), action_id.to_owned()))
     } else {
         None
@@ -1681,10 +1676,16 @@ pub async fn execute_hook(
                 .into_iter()
                 .map(|(k, v)| (k, serde_json::Value::String(v)))
                 .collect();
+            let workspace_group_id = peer
+                .as_ref()
+                .and_then(|peer| peer.group_id().ok().flatten())
+                .and_then(|group| Uuid::parse_str(&group).ok())
+                .or_else(|| Uuid::parse_str(&payload.group).ok());
             let params = MacUiRunParams {
                 id: normalized_command_id.clone(),
                 activate: app_cmd.activate,
                 path: Some(note_path.clone()),
+                workspace_group_id: Some(workspace_group_id.unwrap_or(Uuid::nil())),
                 invocation_context: Some(invocation_ctx),
                 arguments: rendered_arg_values,
             };

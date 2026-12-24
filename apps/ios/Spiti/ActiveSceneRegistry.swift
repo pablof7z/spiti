@@ -134,6 +134,15 @@ final class SceneRegistry<Entry> {
         entriesByScene[sceneID]?.entry
     }
 
+    func token(for sceneID: String) -> UUID? {
+        entriesByScene[sceneID]?.token
+    }
+
+    func sceneID(where matches: (Entry) -> Bool) -> String? {
+        if let activeSceneID, let active = entry(for: activeSceneID), matches(active) { return activeSceneID }
+        return insertionOrder.first { id in entry(for: id).map(matches) == true }
+    }
+
     var allEntries: [Entry] {
         insertionOrder.compactMap { entriesByScene[$0]?.entry }
     }
