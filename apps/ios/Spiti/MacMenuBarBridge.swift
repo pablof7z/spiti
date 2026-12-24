@@ -130,19 +130,6 @@ final class MacMenuBarBridge {
         isLoaded = true
     }
 
-    func closeWindow(sceneID: String? = nil) {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let target: UIWindowScene?
-        if let sceneID {
-            target = scenes.first { $0.session.persistentIdentifier == sceneID }
-        } else {
-            let foreground = scenes.filter { $0.activationState == .foregroundActive }
-            target = foreground.first { $0.windows.contains(where: \.isKeyWindow) } ?? foreground.first
-        }
-        guard let target else { return }
-        UIApplication.shared.requestSceneSessionDestruction(target.session, options: nil, errorHandler: nil)
-    }
-
     func setWindowVisible(_ visible: Bool) {
         guard isLoaded, let instance = SpitiMacBridgeLoader.shared.instance else { return }
         let selector = NSSelectorFromString("setWindowVisible:")

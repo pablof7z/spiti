@@ -87,7 +87,9 @@ struct LauncherPipelineHeaderView: View {
                             value: v
                         )
                     case .output(let srcIdx, let field):
-                        return "$\(srcIdx + 1).\(field)"
+                        return PipelineUpstreamField.bindingLabel(
+                            stepIndex: srcIdx, fieldID: field, in: composition.upstreamFields(before: stepIndex)
+                        )
                     case .ask:
                         return "Ask"
                     }

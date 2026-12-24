@@ -70,6 +70,17 @@ final class ActiveSceneTracker {
         return nil
     }
 
+    #if targetEnvironment(macCatalyst)
+    func closeWindow(sceneID: String? = nil) -> Bool {
+        guard let id = sceneID ?? currentKeySceneID(),
+              let scene = UIApplication.shared.connectedScenes.first(where: { $0.session.persistentIdentifier == id }) else {
+            return false
+        }
+        UIApplication.shared.requestSceneSessionDestruction(scene.session, options: nil, errorHandler: nil)
+        return true
+    }
+    #endif
+
     private func notifyObservers() {
         for observer in observers.values {
             observer()

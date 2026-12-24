@@ -3420,8 +3420,8 @@ struct WorkspaceRootView: View {
                     return .executed(nil)
                 }
                 #if targetEnvironment(macCatalyst)
-                if !showsSidebar {
-                    MacMenuBarBridge.shared.closeWindow(sceneID: commandBridge.registeredSceneID ?? windowSceneID)
+                if !showsSidebar,
+                   ActiveSceneTracker.shared.closeWindow(sceneID: commandBridge.registeredSceneID ?? windowSceneID) {
                     return .executed(nil)
                 }
                 return .unavailable(reason: "Nothing open to close")

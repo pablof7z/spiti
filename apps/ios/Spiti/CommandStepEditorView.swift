@@ -61,7 +61,7 @@ struct CommandStepEditorView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     ForEach(cmd.outputFields) { field in
-                        Text(field.id)
+                        Text(field.label)
                             .font(.caption.monospaced())
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
@@ -146,7 +146,8 @@ struct CommandStepEditorView: View {
     private func sourceLabel(_ arg: CommandStepArgument?) -> String {
         switch arg {
         case .ask: return "Ask"
-        case .output(let idx, let field): return "Step \(idx + 1) → \(field)"
+        case .output(let index, let field):
+            return PipelineUpstreamField.bindingLabel(stepIndex: index, fieldID: field, in: upstreamFields)
         case .literal(let v) where v.isBoundValue: return "Fixed"
         default: return "Unset"
         }

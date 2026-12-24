@@ -469,8 +469,8 @@ final class WorkspaceCommandRouter: ObservableObject {
            case .command(let id) = normalizedTarget,
            id == CommandID.close,
            let keySceneID = ActiveSceneTracker.shared.currentKeySceneID(),
-           sceneRegistry.entry(for: keySceneID) == nil {
-            MacMenuBarBridge.shared.closeWindow()
+           sceneRegistry.entry(for: keySceneID) == nil,
+           ActiveSceneTracker.shared.closeWindow(sceneID: keySceneID) {
             return .executed(nil)
         }
         #endif
@@ -498,8 +498,8 @@ final class WorkspaceCommandRouter: ObservableObject {
         }
 
         #if targetEnvironment(macCatalyst)
-        if case .command(let id) = normalizedTarget, id == CommandID.close {
-            MacMenuBarBridge.shared.closeWindow()
+        if case .command(let id) = normalizedTarget, id == CommandID.close,
+           ActiveSceneTracker.shared.closeWindow() {
             return .executed(nil)
         }
         #endif

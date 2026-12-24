@@ -10,16 +10,6 @@ enum CommandStepArgument: Codable, Hashable, Sendable {
     /// Bind dynamically to a named output field from an earlier step (`0 <= stepIndex < currentStepIndex`).
     case output(stepIndex: Int, field: String)
 
-    var displaySummary: String {
-        switch self {
-        case .literal(let value):
-            return value.displayText
-        case .ask:
-            return "Ask when run"
-        case .output(let stepIndex, let field):
-            return "Step \(stepIndex + 1) → \(field)"
-        }
-    }
 }
 
 /// One step in a saved or ad-hoc `CommandPipeline`.
@@ -118,5 +108,9 @@ struct PipelineUpstreamField: Identifiable, Hashable, Sendable {
 
     var displayLabel: String {
         "Step \(stepIndex + 1) → \(field.label)"
+    }
+
+    static func bindingLabel(stepIndex: Int, fieldID: String, in fields: [PipelineUpstreamField]) -> String {
+        fields.first { $0.stepIndex == stepIndex && $0.field.id == fieldID }?.displayLabel ?? "Unavailable output"
     }
 }
