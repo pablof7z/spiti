@@ -121,14 +121,20 @@ enum BuiltInExecutableCommands {
 
     struct Definition: Sendable {
         let descriptor: ExecutableCommandDescriptor
+        let launcherCategory: LauncherCommandCategory
+        let launcherKeywords: [String]
+        let launcherFooterVerb: String
         let complete: @Sendable (String, String) -> [PluginCommandCompletion]
         let display: @Sendable (String, CommandValue) -> String?
         let dispatch: @MainActor @Sendable (WorkspaceRootView, CommandInvocationInput, Bool) async -> CommandDispatchResult
     }
 
-    private static let definitions = [
+    static let definitions = [
         Definition(
             descriptor: openURI,
+            launcherCategory: .navigation,
+            launcherKeywords: ["url", "link", "open"],
+            launcherFooterVerb: "open",
             complete: { parameter, query in completeOpenURIArgument(parameterID: parameter, query: query) },
             display: { parameter, value in displayOpenURIArgument(parameterID: parameter, value: value) },
             dispatch: { workspace, input, canPrompt in

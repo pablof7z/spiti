@@ -2814,10 +2814,12 @@ struct WorkspaceRootView: View {
             }
         }
 
-        let openURI = BuiltInExecutableCommands.openURI
-        addDispatched(openURI.id, title: openURI.title, subtitle: openURI.subtitle,
-            category: .navigation, systemImage: openURI.systemImage,
-            keywords: ["url", "link", "open"], footerVerb: "open")
+        for definition in BuiltInExecutableCommands.definitions {
+            let command = definition.descriptor
+            addDispatched(command.id, title: command.title, subtitle: command.subtitle,
+                category: definition.launcherCategory, systemImage: command.systemImage,
+                keywords: definition.launcherKeywords, footerVerb: definition.launcherFooterVerb)
+        }
 
         addDispatched(CommandID.newNote, title: "New Note",
             subtitle: activeCreateTarget == nil ? "Create in workspace root" : nil,

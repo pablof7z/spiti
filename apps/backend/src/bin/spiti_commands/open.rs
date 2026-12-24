@@ -389,19 +389,11 @@ pub(crate) async fn run_app_command(
 
     let parsed_arguments = parse_run_arguments(&args.args)?;
 
-    let daemon_owned = match discovery.commands.iter().find(|c| c.id == command_id) {
-        Some(descriptor) => descriptor.source.as_deref() == Some("daemon"),
-        None => {
-            // Older daemons may execute compiled commands before supporting discovery.
-            discovery
-                .endpoints
-                .get("daemon")
-                .is_some_and(|endpoint| endpoint.status != "ok")
-                && compiled_daemon_command_exists(&command_id)
-        }
-    };
-
-    if daemon_owned {
+    if discovery
+        .commands
+        .iter()
+        .any(|command| command.id == command_id && command.source.as_deref() == Some("daemon"))
+    {
         return execute_daemon_plugin_command(
             daemon_socket,
             selector,
@@ -476,12 +468,6 @@ fn render_command_result(
         }
     }
     Ok(())
-}
-
-fn compiled_daemon_command_exists(command_id: &str) -> bool {
-    notes_peer::plugins::PluginRegistry::from_compiled()
-        .command_descriptors()
-        .is_ok_and(|commands| commands.iter().any(|command| command.id == command_id))
 }
 
 async fn execute_daemon_plugin_command(
