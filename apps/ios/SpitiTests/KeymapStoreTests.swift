@@ -331,7 +331,7 @@ final class KeymapStoreTests: XCTestCase {
                 NewNoteCommandArgs.template: .ask,
             ])
         ])
-        store.savePipeline(pipeline)
+        store.compositeCommands.save(pipeline)
 
         store.rekeyPathOverrides(mapping: [
             oldNote: newNote,
@@ -341,7 +341,7 @@ final class KeymapStoreTests: XCTestCase {
             commandID == CommandID.newNote ? [NewNoteCommandArgs.directory, NewNoteCommandArgs.template] : []
         })
 
-        let relocated = KeymapStore(defaults: defaults).pipeline(id: pipeline.id)?.steps.first?.arguments
+        let relocated = KeymapStore(defaults: defaults).compositeCommands.pipeline(id: pipeline.id)?.steps.first?.arguments
         XCTAssertEqual(relocated?[NewNoteCommandArgs.directory], .literal(.string(newImplicitSubdir.rawValue)))
         XCTAssertEqual(relocated?[NewNoteCommandArgs.title], .literal(.string(oldImplicitSubdir.rawValue)))
         XCTAssertEqual(relocated?[NewNoteCommandArgs.template], .ask)

@@ -116,7 +116,7 @@ final class ParameterizedCommandCatalog {
 
     static func commandParameters(id: String, pluginHost: SpitiPluginHost?) -> [PluginCommandParameter] {
         let id = CommandID.normalize(id)
-        if let pipeline = KeymapStore.shared.pipelines.first(where: { $0.commandID == id }) {
+        if let pipeline = CompositeCommandRegistry.shared.pipeline(commandID: id) {
             return pipeline.promptParameters
         }
         return descriptor(id: id, pluginHost: pluginHost)?.parameters ?? []

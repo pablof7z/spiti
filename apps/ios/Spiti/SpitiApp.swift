@@ -508,7 +508,7 @@ struct SpitiApp: App {
         .commands {
             let _ = {
                 #if targetEnvironment(macCatalyst)
-                WorkspaceCommandRouter.shared.configureAppCommands(
+                SpitiAppCommandRegistration.register(
                     opener: AppWindowOpener(
                         openNewWindow: { openWindow(id: "workspace") },
                         openWorkspaceWindow: { location in openWindow(id: "workspace", value: location) },
@@ -518,7 +518,7 @@ struct SpitiApp: App {
                     openSettings: { openSettingsWindow() }
                 )
                 #else
-                WorkspaceCommandRouter.shared.configureAppCommands(
+                SpitiAppCommandRegistration.register(
                     opener: AppWindowOpener(openNewWindow: { openWindow(id: "workspace") }),
                     canOpenSettings: { false },
                     openSettings: {}

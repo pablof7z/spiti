@@ -5,12 +5,14 @@ import SwiftUI
 struct CommandPipelineSettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var keymap: KeymapStore = .shared
+    @ObservedObject private var composites: CompositeCommandRegistry
     @State private var editingPipeline: CommandPipeline?
     @State private var isCreatingNew = false
 
     init(store: WorkspaceStore, keymap: KeymapStore = .shared, editing pipeline: CommandPipeline? = nil) {
         self.store = store
         self.keymap = keymap
+        self.composites = keymap.compositeCommands
         _editingPipeline = State(initialValue: pipeline)
     }
 
@@ -20,7 +22,7 @@ struct CommandPipelineSettingsView: View {
 
     var body: some View {
         List {
-            if keymap.pipelines.isEmpty {
+            if composites.all.isEmpty {
                 Section {
                     NativeUnavailableMessage(
                         title: "No Composite Commands",
@@ -30,7 +32,7 @@ struct CommandPipelineSettingsView: View {
                 }
             } else {
                 Section("Saved Composite Commands") {
-                    ForEach(keymap.pipelines) { pipeline in
+                    ForEach(composites.all) { pipeline in
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(pipeline.title)
@@ -86,11 +88,11 @@ struct CommandPipelineSettingsView: View {
                     commands: availableCommands,
                     commandCatalog: store.commandCatalog,
                     onSave: { saved in
-                        keymap.savePipeline(saved)
+                        composites.save(saved)
                         editingPipeline = nil
                     },
                     onDelete: isCreatingNew ? nil : {
-                        keymap.deletePipeline(id: draft.id)
+                        composites.delete(id: draft.id)
                         editingPipeline = nil
                     },
                     onCancel: {

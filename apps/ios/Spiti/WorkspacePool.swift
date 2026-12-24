@@ -118,7 +118,7 @@ final class WorkspacePool: ObservableObject {
     private var inFlightLoads: [WorkspaceLocation: Task<WorkspaceSession, Error>] = [:]
     private var windowLocations: [UUID: WorkspaceLocation] = [:]
     private var windowActiveStates: [UUID: Bool] = [:]
-    var windowSceneIDs: [UUID: String] = [:]
+    private var windowSceneIDs: [UUID: String] = [:]
     private var activeLayoutByWindow: [UUID: WorkspaceLayoutID] = [:]
     private var detachedWindowIDs: Set<UUID> = []
     private var prewarmTask: Task<Void, Never>?
@@ -361,8 +361,9 @@ final class WorkspacePool: ObservableObject {
     ) {
         windowLocations[windowID] = location
         windowActiveStates[windowID] = isActive
-        if let windowSceneID, !windowSceneID.isEmpty {
-            windowSceneIDs[windowID] = windowSceneID
+        if let windowSceneID, !windowSceneID.isEmpty,
+           windowSceneIDs.updateValue(windowSceneID, forKey: windowID) != windowSceneID {
+            commandRouter.notifyDispatcherWaiters()
         }
         if isDetached {
             detachedWindowIDs.insert(windowID)
@@ -375,6 +376,12 @@ final class WorkspacePool: ObservableObject {
             focusedLocation = location
         }
         reconcileSyncActivity()
+    }
+
+    func waitForCommandScene(windowID: UUID) async -> String? {
+        await commandRouter.waitForWindowDispatcher(sceneID: { [weak self] in
+            self?.windowSceneIDs[windowID]
+        })
     }
 
     func setWindowActiveLayout(_ layoutID: WorkspaceLayoutID, for windowID: UUID) {

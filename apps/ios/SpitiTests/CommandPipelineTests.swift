@@ -340,7 +340,7 @@ final class CommandPipelineTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let keymap = KeymapStore(defaults: defaults)
-        keymap.savePipeline(CommandPipeline(title: "Open reference", steps: [
+        keymap.compositeCommands.save(CommandPipeline(title: "Open reference", steps: [
             CommandPipelineStep(commandID: CommandID.openURI)
         ]))
 

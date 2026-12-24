@@ -11,24 +11,31 @@ public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable
         case text
     }
 
+    public enum ImplicitInput: String, Codable, Hashable, Sendable {
+        case invocationPath
+    }
+
     public let id: String
     public let placeholder: String
     public let kind: Kind
     public let semanticType: CommandSemanticType
     public let isOptional: Bool
+    public let implicitInput: ImplicitInput?
 
     public init(
         id: String,
         placeholder: String,
         kind: Kind,
         semanticType: CommandSemanticType = .string,
-        isOptional: Bool = false
+        isOptional: Bool = false,
+        implicitInput: ImplicitInput? = nil
     ) {
         self.id = id
         self.placeholder = placeholder
         self.kind = kind
         self.semanticType = semanticType
         self.isOptional = isOptional
+        self.implicitInput = implicitInput
     }
 }
 

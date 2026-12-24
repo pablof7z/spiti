@@ -3205,7 +3205,7 @@ struct WorkspaceRootView: View {
             )
         }
 
-        commands += KeymapStore.shared.pipelines.map(makePipelineCommand)
+        commands += CompositeCommandRegistry.shared.all.map(makePipelineCommand)
         return commands
     }
 
@@ -3275,21 +3275,25 @@ struct WorkspaceRootView: View {
         case .parameterizedCommand(let id, let boundArguments):
             guard let descriptor = store.commandCatalog.command(id: id) else { return nil }
             let title = store.commandCatalog.formattedTitle(canonicalCommandID: id, boundArguments: boundArguments)
-            let isNewNote = id == CommandID.newNote
+            let definition = BuiltInExecutableCommands.definition(for: id)
             return LauncherCommand(
                 descriptor: LauncherCommandDescriptor(
                     target: target,
                     title: title,
                     subtitle: descriptor.subtitle,
-                    category: isNewNote ? .create : .navigation,
+                    category: definition?.launcherCategory ?? .navigation,
                     systemImage: descriptor.systemImage,
                     keywords: [title] + boundArguments.values.map(\.displayText),
-                    footerVerb: isNewNote ? "create" : "run",
+                    acceptsTypedTitle: definition?.launcherTextParameterID != nil,
+                    footerVerb: definition?.launcherFooterVerb ?? "run",
                     dispositionSupport: descriptor.dispositionSupport?.dispositionSupport ?? .none
                 )
             ) { typedTitle, disposition in
                 Task { @MainActor in
-                    let arguments = typedTitle.map { [NewNoteCommandArgs.title: CommandValue.string($0)] } ?? [:]
+                    var arguments: [String: CommandValue] = [:]
+                    if let typedTitle, let key = definition?.launcherTextParameterID {
+                        arguments[key] = .string(typedTitle)
+                    }
                     _ = await routeWorkspaceCommand(
                         target,
                         input: .interactive(arguments: arguments, disposition: disposition)
@@ -3306,7 +3310,7 @@ struct WorkspaceRootView: View {
             guard let preset = KeymapStore.shared.preset(id: id) else { return nil }
             return makeLauncherPresetCommand(preset)
         case .pipeline(let id):
-            return KeymapStore.shared.pipeline(id: id).map(makePipelineCommand)
+            return CompositeCommandRegistry.shared.pipeline(id: id).map(makePipelineCommand)
         case .command:
             return buildGlobalLauncherCommands().first(where: { $0.target == target })
         case .path:
@@ -3686,7 +3690,7 @@ struct WorkspaceRootView: View {
             }
             return ResolvedCommandTargetInfo(title: KeymapStore.shared.title(for: target), subtitle: "Deleted preset", systemImage: "bookmark.circle", isStale: true)
         case .pipeline(let id):
-            if let pipeline = KeymapStore.shared.pipeline(id: id) {
+            if let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) {
                 return ResolvedCommandTargetInfo(title: pipeline.title, subtitle: "\(pipeline.steps.count) steps", systemImage: "arrow.triangle.branch", isStale: false)
             }
             return ResolvedCommandTargetInfo(title: KeymapStore.shared.title(for: target), subtitle: "Deleted pipeline", systemImage: "arrow.triangle.branch", isStale: true)

@@ -41,6 +41,20 @@ struct BuiltInCommandDefinition: Identifiable, Equatable, Sendable {
 
     var discovery: BuiltInCommandDiscovery? = nil
     var requiresNoteContext = false
+    var unmanagedWindowAction: UnmanagedWindowAction? = nil
+
+    enum UnmanagedWindowAction: Equatable, Sendable {
+        case close
+
+        #if targetEnvironment(macCatalyst)
+        @MainActor
+        func perform(sceneID: String) -> Bool {
+            switch self {
+            case .close: return ActiveSceneTracker.shared.closeWindow(sceneID: sceneID)
+            }
+        }
+        #endif
+    }
 
     enum PipelineContext {
         case none, note, editorSelection
@@ -132,7 +146,8 @@ enum CommandRegistry {
             scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .character("w"), modifiers: .command),
             iPadDefault: nil,
-            discovery: .init(scope: .window, description: "Close the active pane, tab, or window", requiresWindow: false)
+            discovery: .init(scope: .window, description: "Close the active pane, tab, or window", requiresWindow: false),
+            unmanagedWindowAction: .close
         ),
 
         // Search & Launcher

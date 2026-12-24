@@ -305,7 +305,10 @@ public final class MosaicoUIPlugin:
                 systemImage: "plus.rectangle.on.folder",
                 parameterSummary: "Mount Mosaico View at {path}",
                 parameters: [
-                    PluginCommandParameter(id: "path", placeholder: "mosaico", kind: .path, semanticType: .path),
+                    PluginCommandParameter(
+                        id: "path", placeholder: "mosaico", kind: .path, semanticType: .path,
+                        implicitInput: .invocationPath
+                    ),
                 ],
                 perform: { invocation, _ in
                     guard let path = invocation.stringArgument("path") else {

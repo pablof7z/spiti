@@ -22,6 +22,7 @@ struct LauncherView: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ObservedObject private var keymap = KeymapStore.shared
+    @ObservedObject private var composites = CompositeCommandRegistry.shared
     @State private var selectedItemID: LauncherItem.ID?
     @State private var keyboardScrollToken: Int = 0
     @State private var completionResult: (request: CompletionRequest, items: [PluginCommandCompletion])?
@@ -345,7 +346,7 @@ struct LauncherView: View {
         .onChange(of: keymap.presets) { _, _ in
             refreshTabs(resetSelection: false)
         }
-        .onChange(of: keymap.pipelines) { _, _ in
+        .onChange(of: composites.all) { _, _ in
             refreshTabs(resetSelection: false)
         }
         .task(id: completionRequest) {
@@ -378,7 +379,7 @@ struct LauncherView: View {
         let commandsVersion = CommandsVersion(
             revision: store.revisionTick,
             presets: keymap.presets,
-            pipelines: keymap.pipelines,
+            pipelines: composites.all,
             scope: scope?.logicalPath,
             showHiddenPaths: store.showHiddenPaths
         )
@@ -970,7 +971,7 @@ struct LauncherView: View {
                     Button {
                         guard !isRefreshingComposition else { return }
                         let saved = comp.makeSavedPipeline()
-                        keymap.savePipeline(saved)
+                        composites.save(saved)
                         onDismiss()
                     } label: {
                         HStack(spacing: 10) {

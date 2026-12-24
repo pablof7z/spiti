@@ -512,25 +512,15 @@ enum KeymapConflict: Equatable, Sendable {
 @MainActor
 final class KeymapStore: ObservableObject {
     static let shared = KeymapStore(defaults: SpitiAppPreferences.resolve())
-    static let storageKey = "spiti.keymap.v2"
+    static let storageKey = CommandPreferencesFile.storageKey
     static let navigationModifiersStorageKey = "spiti.navigationModifierMap.v1"
-
-    private struct PersistedPayload: Codable {
-        struct OverrideRecord: Codable {
-            let target: CommandTarget
-            let override: KeymapOverride
-        }
-        var overrides: [OverrideRecord]
-        var presets: [LauncherPreset]
-        var pipelines: [CommandPipeline]?
-    }
 
     private let defaults: UserDefaults
     let isMac: Bool
 
     @Published private(set) var overrides: [CommandTarget: KeymapOverride] = [:]
     @Published private(set) var presets: [LauncherPreset] = []
-    @Published private(set) var pipelines: [CommandPipeline] = []
+    let compositeCommands: CompositeCommandRegistry
     @Published private(set) var dynamicLayoutCommands: [DynamicLayoutCommand] = []
     @Published private(set) var navigationModifiers: NavigationModifierMap = .defaults
 
@@ -548,11 +538,12 @@ final class KeymapStore: ObservableObject {
     init(defaults: UserDefaults = .standard, isMac: Bool = DevicePlatform.isMac) {
         self.defaults = defaults
         self.isMac = isMac
-        let loaded = Self.load(from: defaults)
+        let loaded = CommandPreferencesFile.load(from: defaults)
         self.overrides = loaded.overrides
         self.presets = loaded.presets
-        self.pipelines = loaded.pipelines
+        self.compositeCommands = CompositeCommandRegistry(pipelines: loaded.pipelines)
         self.navigationModifiers = Self.loadNavigationModifiers(from: defaults)
+        compositeCommands.didChange = { [weak self] change in self?.commitCompositeChange(change) }
     }
 
     // MARK: - Binding Lookup & Suppression
@@ -693,7 +684,7 @@ final class KeymapStore: ObservableObject {
             return preset.title
         }
         if case .pipeline(let id) = target,
-           let pipeline = pipeline(id: id) {
+           let pipeline = compositeCommands.pipeline(id: id) {
             return pipeline.title
         }
         if let cached = overrides[target]?.lastKnownTitle, !cached.isEmpty {
@@ -872,27 +863,14 @@ final class KeymapStore: ObservableObject {
             }
         }
 
-        var nextPipelines = pipelines
-        for pipelineIndex in nextPipelines.indices {
-            for stepIndex in nextPipelines[pipelineIndex].steps.indices {
-                var step = nextPipelines[pipelineIndex].steps[stepIndex]
-                for key in pathParameterIDs(step.commandID) {
-                    guard case .literal(let argument) = step.arguments[key] else { continue }
-                    let mapped = rewritePathArgument(argument)
-                    if mapped != argument {
-                        step.arguments[key] = .literal(mapped)
-                        changed = true
-                    }
-                }
-                nextPipelines[pipelineIndex].steps[stepIndex] = step
-            }
+        if changed {
+            overrides = nextOverrides
+            presets = nextPresets
         }
-
-        guard changed else { return }
-        overrides = nextOverrides
-        presets = nextPresets
-        pipelines = nextPipelines
-        persistAndNotify()
+        let compositesChanged = compositeCommands.relocatePaths(
+            parameterIDs: pathParameterIDs, rewrite: rewritePathArgument
+        )
+        if changed && !compositesChanged { persistAndNotify() }
     }
 
     func syncDynamicLayoutCommands(_ layouts: [WorkspaceLayoutDefinition]) {
@@ -955,43 +933,10 @@ final class KeymapStore: ObservableObject {
     }
 
     private func persistAndNotify() {
-        Self.save(overrides: overrides, presets: presets, pipelines: pipelines, to: defaults)
+        CommandPreferencesFile.save(
+            overrides: overrides, presets: presets, pipelines: compositeCommands.all, to: defaults
+        )
         notifyMenuSystemChanged()
-    }
-
-    private static func load(from defaults: UserDefaults) -> (overrides: [CommandTarget: KeymapOverride], presets: [LauncherPreset], pipelines: [CommandPipeline]) {
-        guard let data = defaults.data(forKey: storageKey),
-              let payload = try? JSONDecoder().decode(PersistedPayload.self, from: data)
-        else {
-            return ([:], [], [])
-        }
-        var map: [CommandTarget: KeymapOverride] = [:]
-        map.reserveCapacity(payload.overrides.count)
-        for record in payload.overrides {
-            map[record.target] = record.override
-        }
-        return (map, payload.presets, payload.pipelines ?? [])
-    }
-
-    private static func save(
-        overrides: [CommandTarget: KeymapOverride],
-        presets: [LauncherPreset],
-        pipelines: [CommandPipeline],
-        to defaults: UserDefaults
-    ) {
-        if overrides.isEmpty && presets.isEmpty && pipelines.isEmpty {
-            defaults.removeObject(forKey: storageKey)
-            return
-        }
-        let records = overrides
-            .map { PersistedPayload.OverrideRecord(target: $0.key, override: $0.value) }
-            .sorted { $0.target.storageID < $1.target.storageID }
-        let payload = PersistedPayload(overrides: records, presets: presets, pipelines: pipelines)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        if let data = try? encoder.encode(payload) {
-            defaults.set(data, forKey: storageKey)
-        }
     }
 
     private static func loadNavigationModifiers(from defaults: UserDefaults) -> NavigationModifierMap {
@@ -1035,8 +980,7 @@ extension View {
     }
 }
 
-/// Atomic ownership of `LauncherPreset`s and `CommandPipeline`s inside `KeymapStore`
-/// so renaming or deleting either atomically updates/removes any bound hotkey override.
+/// Coordinates saved command changes with their bound hotkey overrides.
 extension KeymapStore {
     // MARK: - Launcher Presets
 
@@ -1055,33 +999,23 @@ extension KeymapStore {
         deleteSavedCommand(id: id, target: .launcherPreset(id: id), from: \.presets)
     }
 
-    // MARK: - Composite Command Pipelines
-
-    func pipeline(id: UUID) -> CommandPipeline? {
-        pipelines.first(where: { $0.id == id })
-    }
-
-    func savePipeline(_ pipeline: CommandPipeline) {
-        guard !pipeline.title.isEmpty, !pipeline.steps.isEmpty else { return }
-        Self.upsert(pipeline, in: &pipelines) { existing, update in
-            CommandPipeline(
-                id: existing.id, title: update.title, steps: update.steps, commandID: existing.commandID
-            )
+    private func commitCompositeChange(_ change: CompositeCommandRegistry.Change) {
+        switch change {
+        case .saved(let pipeline):
+            persistSavedCommand(.pipeline(id: pipeline.id), title: pipeline.title)
+        case .deleted(let id, let removedDefinition):
+            let removedOverride = overrides.removeValue(forKey: .pipeline(id: id)) != nil
+            if removedDefinition || removedOverride { persistAndNotify() }
+        case .relocated:
+            persistAndNotify()
         }
-        persistSavedCommand(.pipeline(id: pipeline.id), title: pipeline.title)
-    }
-
-    /// Atomically removes the composite pipeline and any shortcut override bound to it.
-    func deletePipeline(id: UUID) {
-        deleteSavedCommand(id: id, target: .pipeline(id: id), from: \.pipelines)
     }
 
     private static func upsert<Record: Identifiable>(
-        _ record: Record, in records: inout [Record],
-        replacing: (Record, Record) -> Record = { _, replacement in replacement }
+        _ record: Record, in records: inout [Record]
     ) {
         if let index = records.firstIndex(where: { $0.id == record.id }) {
-            records[index] = replacing(records[index], record)
+            records[index] = record
         } else {
             records.insert(record, at: 0)
         }

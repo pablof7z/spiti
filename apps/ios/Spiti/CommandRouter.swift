@@ -67,6 +67,17 @@ struct CommandInvocationInput: Equatable, Sendable {
     func stringArgument(_ key: String) -> String? {
         arguments[key]?.nonEmptyTrimmedString
     }
+
+    func implicitArguments(for parameters: [PluginCommandParameter]) -> [String: CommandValue] {
+        guard mode == .programmatic,
+              let path = logicalPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !path.isEmpty else { return [:] }
+        return parameters.reduce(into: [:]) { arguments, parameter in
+            if parameter.implicitInput == .invocationPath {
+                arguments[parameter.id] = .string(path)
+            }
+        }
+    }
 }
 
 /// Result of dispatching a `CommandTarget` through `WorkspaceCommandRouter`.
@@ -280,64 +291,6 @@ final class WorkspaceCommandRouter: ObservableObject {
         self.windowOpener = opener
     }
 
-    func configureAppCommands(
-        opener: AppWindowOpener,
-        canOpenSettings: @escaping @MainActor () -> Bool,
-        openSettings: @escaping @MainActor () -> Void
-    ) {
-        setWindowOpener(opener)
-        registerAppCommand(AppCommandRegistration(
-            id: CommandID.newWindow,
-            executionMode: "ui",
-            producesOutput: false,
-            isAvailable: { true },
-            unavailableReason: { nil },
-            perform: { _ in
-                opener.openNewWindow()
-                return .executed(nil)
-            }
-        ))
-        #if targetEnvironment(macCatalyst)
-        registerAppCommand(AppCommandRegistration(
-            id: CommandID.settings,
-            executionMode: "ui",
-            producesOutput: false,
-            isAvailable: canOpenSettings,
-            unavailableReason: { "Settings unavailable" },
-            perform: { _ in
-                openSettings()
-                return .executed(nil)
-            }
-        ))
-        if let command = CommandRegistry.builtInsByID[CommandID.editorToggleToolbar] {
-            registerAppCommand(AppCommandRegistration(
-                id: command.id,
-                executionMode: "ui",
-                producesOutput: false,
-                isAvailable: { true },
-                unavailableReason: { nil },
-                perform: { _ in
-                    EditorPreferencesStore.shared.toggleToolbar()
-                    return .executed(nil)
-                }
-            ))
-        }
-        if let openFolder = opener.openFolderPicker {
-            registerAppCommand(AppCommandRegistration(
-                id: CommandID.openFolder,
-                executionMode: "ui",
-                producesOutput: false,
-                isAvailable: { true },
-                unavailableReason: { nil },
-                perform: { _ in
-                    openFolder()
-                    return .executed(nil)
-                }
-            ))
-        }
-        #endif
-    }
-
     func registerAppCommand(_ registration: AppCommandRegistration) {
         appCommands[CommandID.normalize(registration.id)] = registration
     }
@@ -376,6 +329,17 @@ final class WorkspaceCommandRouter: ObservableObject {
         await waitForDispatcher(timeout: timeout) { [weak self] in self?.sceneID(forWorkspaceGroup: id) != nil }
     }
 
+    func waitForWindowDispatcher(
+        sceneID: @escaping () -> String?, timeout: Duration = .seconds(5)
+    ) async -> String? {
+        let ready = await waitForDispatcher(timeout: timeout) { [weak self] in
+            guard let self, let id = sceneID() else { return false }
+            return self.sceneRegistry.entry(for: id)?.dispatcher != nil
+        }
+        guard ready, let id = sceneID(), sceneRegistry.entry(for: id)?.dispatcher != nil else { return nil }
+        return id
+    }
+
     private func waitForDispatcher(timeout: Duration, ready: @escaping () -> Bool) async -> Bool {
         if ready() { return true }
         let token = UUID()
@@ -400,7 +364,7 @@ final class WorkspaceCommandRouter: ObservableObject {
         }
     }
 
-    private func notifyDispatcherWaiters() {
+    func notifyDispatcherWaiters() {
         let ready = dispatcherWaiters.filter { $0.value.ready() }
         for (token, waiter) in ready {
             dispatcherWaiters.removeValue(forKey: token)
@@ -482,7 +446,7 @@ final class WorkspaceCommandRouter: ObservableObject {
         }
         var (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)
         if case .command(let id) = normalizedTarget,
-           let pipeline = KeymapStore.shared.pipelines.first(where: { $0.commandID == id }) {
+           let pipeline = CompositeCommandRegistry.shared.pipeline(commandID: id) {
             normalizedTarget = .pipeline(id: pipeline.id)
         }
         var effectiveInput = input
@@ -490,12 +454,11 @@ final class WorkspaceCommandRouter: ObservableObject {
         effectiveInput.disposition = input.disposition ?? KeymapStore.shared.overrides[target]?.disposition?.openDisposition
 
         #if targetEnvironment(macCatalyst)
-        if sceneID == nil,
-           case .command(let id) = normalizedTarget,
-           id == CommandID.close,
+        if sceneID == nil, case .command(let id) = normalizedTarget,
+           let action = CommandRegistry.builtInsByID[id]?.unmanagedWindowAction,
            let keySceneID = ActiveSceneTracker.shared.currentKeySceneID(),
            sceneRegistry.entry(for: keySceneID) == nil,
-           ActiveSceneTracker.shared.closeWindow(sceneID: keySceneID) {
+           action.perform(sceneID: keySceneID) {
             return .executed(nil)
         }
         #endif
@@ -522,95 +485,23 @@ final class WorkspaceCommandRouter: ObservableObject {
             return await dispatcher.dispatch(normalizedTarget, input: effectiveInput)
         }
 
-        #if targetEnvironment(macCatalyst)
-        if case .command(let id) = normalizedTarget, id == CommandID.close,
-           ActiveSceneTracker.shared.closeWindow() {
-            return .executed(nil)
-        }
-        #endif
-
         return .unavailable(reason: "No active workspace window")
     }
 
-    /// Daemon-only commands stay in CLI and hook discovery unless a UI plugin supplies a composer.
     func commandPipelineCatalog(pluginHost: SpitiPluginHost) -> [ExecutableCommandDescriptor] {
-        let app = appCommands.values.map(\.descriptor)
-        let window = CommandRegistry.builtIns.compactMap { command -> ExecutableCommandDescriptor? in
-            guard let discovery = command.discovery, appCommands[command.id] == nil,
-                  BuiltInExecutableCommands.descriptor(for: command.id) == nil,
-                  DevicePlatform.isMac || !command.isMacOnly else { return nil }
-            return .unparameterized(
-                id: command.id, title: command.title, subtitle: discovery.description,
-                scope: discovery.scope.rawValue, executionMode: "ui"
-            )
-        }
-        return BuiltInExecutableCommands.all + pluginHost.pluginExecutableCommandDescriptors()
-            + (app + window).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        CommandDiscovery.composable(appCommands: appCommands, pluginHost: pluginHost)
     }
 
-    /// Returns live command descriptors for all Mac app commands (app commands, built-in parameterized
-    /// commands, window built-ins, and active Swift UI plugins).
     func listCommandDescriptors(excluding daemonCommandIDs: Set<String> = []) -> [AppCommandDescriptor] {
-        let hasWindow = activeSceneEntry?.dispatcher != nil
-        let caps = activeSceneEntry?.capabilities ?? CommandMenuCapabilities()
-        let noWindowReason = "No active workspace window"
-
-        var byID: [String: AppCommandDescriptor] = [:]
-
-        // 1. Registered app-scoped commands (single owner: SpitiApp / WorkspacePool)
-        for reg in appCommands.values {
-            let avail = reg.isAvailable()
-            byID[reg.id] = reg.descriptor.appCommandDescriptor(
-                available: avail,
-                unavailableReason: avail ? nil : reg.unavailableReason()
-            )
-        }
-
-        // 2. Built-in parameterized commands (single source of truth: BuiltInExecutableCommands)
-        for exec in BuiltInExecutableCommands.all {
-            byID[exec.id] = exec.appCommandDescriptor(
-                available: hasWindow,
-                unavailableReason: hasWindow ? nil : noWindowReason
-            )
-        }
-
-        // 3. Window/path built-in commands from `CommandRegistry`
-        for command in CommandRegistry.builtIns where byID[command.id] == nil {
-            if let discovery = command.discovery {
-                byID[command.id] = discovery.descriptor(
-                    id: command.id, title: command.title, hasWindow: hasWindow, caps: caps
-                )
-            }
-        }
-
-        let plugins = activeSceneEntry?.catalog?.activePluginCommandDescriptors() ?? []
-        for descriptor in plugins where !daemonCommandIDs.contains(descriptor.id) && byID[descriptor.id] == nil {
-            byID[descriptor.id] = descriptor.appCommandDescriptor(available: true)
-        }
-
-        for pipeline in KeymapStore.shared.pipelines {
-            let inputSchema = Dictionary(uniqueKeysWithValues: pipeline.promptParameters.map {
-                ($0.id, CommandValue.string("value"))
-            })
-            let lastID = pipeline.steps.last?.commandID
-            let producesOutput = lastID.flatMap { byID[$0]?.producesOutput }
-                ?? plugins.first(where: { $0.id == lastID })?.producesOutput
-                ?? false
-            byID[pipeline.commandID] = AppCommandDescriptor(
-                id: pipeline.commandID,
-                title: pipeline.title,
-                description: "Run the saved command steps",
-                scope: "window",
-                executionMode: "ui",
-                inputSchema: inputSchema,
-                producesOutput: producesOutput,
-                available: hasWindow,
-                unavailableReason: hasWindow ? nil : noWindowReason,
-                source: "mac_app"
-            )
-        }
-
-        return byID.values.sorted { $0.id < $1.id }
+        let scene = activeSceneEntry
+        return CommandDiscovery.live(
+            appCommands: appCommands,
+            windowAvailable: scene?.dispatcher != nil,
+            capabilities: scene?.capabilities ?? CommandMenuCapabilities(),
+            plugins: scene?.catalog?.activePluginCommandDescriptors() ?? [],
+            pipelines: CompositeCommandRegistry.shared.all,
+            excluding: daemonCommandIDs
+        )
     }
 
     private var activeSceneEntry: SceneEntry? {

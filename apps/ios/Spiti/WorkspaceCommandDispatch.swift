@@ -119,14 +119,8 @@ extension WorkspaceRootView {
         canProceed: () -> Bool,
         beforePerform: () async -> Void
     ) async -> PluginCommandExecutionOutcome {
-        var resolvedArgs = input.arguments
-        if input.mode == .programmatic,
-           let rawPath = input.logicalPath?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawPath.isEmpty,
-           let pathParam = hostCmd.command.parameters.first(where: { $0.kind == .path }),
-           resolvedArgs[pathParam.id]?.isBoundValue != true {
-            resolvedArgs[pathParam.id] = .string(rawPath)
-        }
+        let resolvedArgs = input.implicitArguments(for: hostCmd.command.parameters)
+            .merging(input.arguments) { implicit, supplied in supplied.isBoundValue ? supplied : implicit }
 
         let dynamic = await store.pluginHost.dynamicParameters(
             for: hostCmd.canonicalCommandID,
@@ -363,14 +357,10 @@ extension WorkspaceRootView {
         let definitions = await store.pluginHost.withCommandPath(snapshot.logicalPath) {
             WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
         }
+        let invocation = CommandInvocationInput(mode: snapshot.mode, logicalPath: snapshot.logicalPath)
         if let reason = CommandPipeline.validateBindings(
             in: steps, descriptor: { id in definitions.first(where: { $0.id == id }) },
-            implicitInputs: { command in
-                guard snapshot.mode == .programmatic, snapshot.logicalPath != nil,
-                      CommandID.isPluginCommand(command.id),
-                      let pathParameter = command.parameters.first(where: { $0.kind == .path }) else { return [] }
-                return [pathParameter.id]
-            }
+            implicitInputs: { Set(invocation.implicitArguments(for: $0.parameters).keys) }
         ) {
             if snapshot.mode == .interactive { showCommandPaletteToast(reason) }
             return .failed(reason: reason)
@@ -515,7 +505,7 @@ extension WorkspaceRootView {
             guard effectiveInput.pipelineExecution == nil else {
                 return .failed(reason: "A composite command cannot contain another composite command.")
             }
-            guard let pipeline = KeymapStore.shared.pipeline(id: pipelineID) else {
+            guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: pipelineID) else {
                 let label = KeymapStore.shared.title(for: normalizedTarget)
                 if effectiveInput.mode == .interactive {
                     showCommandPaletteToast("Composite command not found: \(label)")

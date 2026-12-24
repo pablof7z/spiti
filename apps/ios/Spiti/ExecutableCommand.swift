@@ -159,6 +159,7 @@ enum BuiltInExecutableCommands {
         let composesInLauncher: Bool
         let complete: @Sendable (String, String) -> [PluginCommandCompletion]
         let display: @Sendable (String, CommandValue) -> String?
+        var launcherTextParameterID: String? = nil
         let dispatch: @MainActor @Sendable (WorkspaceRootView, CommandInvocationInput, Bool) async -> CommandDispatchResult
     }
 
@@ -185,6 +186,7 @@ enum BuiltInExecutableCommands {
             composesInLauncher: false,
             complete: { _, _ in [] },
             display: { _, _ in nil },
+            launcherTextParameterID: NewNoteCommandArgs.title,
             dispatch: { workspace, input, _ in workspace.dispatchNewNoteCommand(input) }
         ),
         Definition(

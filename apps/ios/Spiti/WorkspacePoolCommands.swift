@@ -172,13 +172,7 @@ extension WorkspacePool {
                 disposition: disposition
             )
             runInput.resolvedURI = resolved
-            let clock = ContinuousClock()
-            let deadline = clock.now.advanced(by: .seconds(5))
-            while windowSceneIDs[windowID] == nil, clock.now < deadline, !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-            guard let sceneID = windowSceneIDs[windowID],
-                  await router.waitForActiveDispatcher(sceneID: sceneID, timeout: .seconds(5)) else {
+            guard let sceneID = await waitForCommandScene(windowID: windowID) else {
                 return .unavailable("Requested workspace window is unavailable")
             }
             let dispatchResult = await router.dispatch(target, input: runInput, sceneID: sceneID)
