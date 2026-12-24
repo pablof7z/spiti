@@ -134,6 +134,36 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertNil(controller.findPane(matchingTarget: target))
     }
 
+    func testPipelineCannotContinueAfterItsSceneSwitchesWorkspace() async {
+        let router = WorkspaceCommandRouter()
+        let original = WorkspaceSceneCommandBridge()
+        let replacement = WorkspaceSceneCommandBridge()
+        let groupA = UUID()
+        let groupB = UUID()
+        let token = router.register(
+            sceneID: "scene", dispatcher: original, capabilities: CommandMenuCapabilities(),
+            catalog: original, workspaceGroupID: groupA
+        )
+        XCTAssertEqual(router.sceneID(forWorkspaceGroup: groupA), "scene")
+        router.register(
+            sceneID: "scene", dispatcher: replacement, capabilities: CommandMenuCapabilities(),
+            catalog: replacement, workspaceGroupID: groupB
+        )
+        XCTAssertNil(router.sceneID(forWorkspaceGroup: groupA))
+        XCTAssertEqual(router.sceneID(forWorkspaceGroup: groupB), "scene")
+
+        var didRun = false
+        replacement.dispatchHandler = { _, _ in
+            didRun = true
+            return .executed(nil)
+        }
+        var input = CommandInvocationInput.programmatic()
+        input.pipelineExecution = CommandPipelineExecution(snapshot: .init(mode: .programmatic), workspaceToken: token)
+        let result = await router.dispatch(.command(id: CommandID.saveNote), input: input, sceneID: "scene")
+        XCTAssertEqual(result, .unavailable(reason: "The workspace changed while the composite command was running."))
+        XCTAssertFalse(didRun)
+    }
+
     func testPipelineFailureRollsBackPendingPane() async {
         let snapshot = CommandPipelineRunner.SnapshotContext(
             mode: .interactive, logicalPath: "/note", selection: nil, invocationContext: nil, disposition: nil

@@ -398,7 +398,8 @@ pub(crate) async fn run_app_command(
         .iter()
         .any(|command| command.id == command_id && command.source.as_deref() == Some("daemon"))
         || (daemon_catalog_unavailable
-            && notes_peer::plugins::PluginRegistry::from_compiled().owns_headless_command(&command_id));
+            && notes_peer::plugins::PluginRegistry::from_compiled()
+                .owns_headless_command(&command_id));
 
     if daemon_owns_command {
         return execute_daemon_plugin_command(
