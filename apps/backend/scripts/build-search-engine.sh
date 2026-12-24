@@ -35,8 +35,8 @@ module notes_peerFFI {
 MAP
 
 rm -f "$sources/spiti-search-engine/MarkdownProseParser.swift" "$sources/spiti-search-engine/WorkspaceFilterModel.swift"
-for file in CalendarModel CanonicalLogicalPath HouseholdRoster LayeredSettings MarkdownBlocks MarkdownEditingProjection NoteDocument NoteMarkdown \
-    NoteSummary PropertyRegistry SortSpec ViewEvaluator ViewModels SegmentedDocumentCodec TodosModel \
+for file in CalendarModel CanonicalLogicalPath HouseholdRoster KanbanModels LayeredSettings MarkdownBlocks MarkdownEditingProjection NoteDocument NoteMarkdown \
+    NoteSummary PropertyRegistry SortSpec ViewDocument ViewEvaluator ViewFilterAST ViewModels SegmentedDocumentCodec TodosModel \
     WorkspaceIndex WorkspaceMentions WorkspacePath WorkspaceScope WorkspaceSearchIndex; do
     ln -sf "$root/apps/ios/Spiti/$file.swift" "$sources/spiti-search-engine/$file.swift"
 done

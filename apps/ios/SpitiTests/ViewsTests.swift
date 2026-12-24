@@ -1935,4 +1935,45 @@ final class ViewsTests: XCTestCase {
         XCTAssertEqual(dimmedCell.contentView.alpha, ViewStickyRetention.nonMatchingOpacity, accuracy: 0.001)
         XCTAssertEqual(dimmedCell.accessibilityValue, "No longer matches filter")
     }
+
+    func testSingleValueTypeStatusNormalizationAndBuilderEntries() throws {
+        // 1-value .type -> .equals/.notEquals + .string(v); 2+ values -> .inList/.notInList + .stringList(vs)
+        var typeState = FilterCriterionEditorState(existingRuleID: nil, field: .type, initialRule: nil)
+        typeState.selectedValues = ["template"]
+        let singleType = try XCTUnwrap(typeState.builtRule)
+        XCTAssertEqual(singleType.op, .equals)
+        XCTAssertEqual(singleType.value, .string("template"))
+        XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: singleType, roster: nil), "Templates")
+
+        typeState.isNegated = true
+        let singleNegatedType = try XCTUnwrap(typeState.builtRule)
+        XCTAssertEqual(singleNegatedType.op, .notEquals)
+        XCTAssertEqual(singleNegatedType.value, .string("template"))
+        XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: singleNegatedType, roster: nil), "Not templates")
+
+        typeState.isNegated = false
+        typeState.selectedValues = ["note", "todo"]
+        let multiType = try XCTUnwrap(typeState.builtRule)
+        XCTAssertEqual(multiType.op, .inList)
+        XCTAssertEqual(multiType.value, .stringList(["note", "todo"]))
+
+        // 1-value .status -> .equals/.notEquals + .string(v)
+        var statusState = FilterCriterionEditorState(existingRuleID: nil, field: .status, initialRule: nil)
+        statusState.selectedValues = ["done"]
+        statusState.isNegated = true
+        let openStatus = try XCTUnwrap(statusState.builtRule)
+        XCTAssertEqual(openStatus.op, .notEquals)
+        XCTAssertEqual(openStatus.value, .string("done"))
+        XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: openStatus, roster: nil), "Open")
+
+        let reloadedStatus = FilterCriterionEditorState(existingRuleID: openStatus.id, field: .status, initialRule: openStatus)
+        XCTAssertEqual(reloadedStatus.selectedValues, ["done"])
+        XCTAssertTrue(reloadedStatus.isNegated)
+
+        // FilterBuilderEntry preserves exact category order and camelCase accessibility slugs.
+        XCTAssertEqual(
+            FilterBuilderEntry.allCases.map(\.accessibilitySlug),
+            ["tags", "properties", "mentions", "status", "type", "path", "createdAt", "updatedAt", "presence", "lastPresence", "text"]
+        )
+    }
 }

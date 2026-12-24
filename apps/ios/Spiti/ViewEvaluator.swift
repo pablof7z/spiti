@@ -244,10 +244,7 @@ enum ViewEvaluator {
                 }
                 guard let type = registry.registeredType(forKey: key) else { continue }
                 let allowed = rule.field.allowedOperators(for: type)
-                let scalarMembership = (type == .number || type == .boolean)
-                    && (rule.op == .inList || rule.op == .notInList)
-                let negatedDate = type.isTemporal && rule.op == .notEquals
-                guard allowed.contains(rule.op) || scalarMembership || negatedDate else {
+                guard allowed.contains(rule.op) else {
                     throw ViewQueryError.invalid("Operator '\(rule.op.label)' cannot be used with '\(key)'.")
                 }
                 guard type == .number, rule.op.requiresValue else { continue }
@@ -1322,18 +1319,17 @@ enum ViewEvaluator {
         case .window(let window):
             return matchesWindow(window)
         case .preset(let preset):
-            let matched: Bool
-            switch preset {
-            case .hasDate:
-                matched = true
-            case .overdue:
-                matched = candidateDay < today
-            case .today:
-                matched = candidateDay == today
-            case .next7Days, .past7Days:
-                return preset.dateWindow.map(matchesWindow) ?? false
+            switch preset.canonicalSpec(negated: op == .notEquals) {
+            case .presence(let presenceOp):
+                return presenceOp == .exists
+            case .relativeDayComparison(let compOp, let offsetDays, _):
+                guard let candidateOffset = candidateDayOffset() else { return false }
+                return compareDays(candidateOffset, op: compOp, threshold: offsetDays)
+            case .window(let window, let negated):
+                guard let offset = candidateDayOffset() else { return false }
+                let matches = window.bounds.contains(offset)
+                return negated ? !matches : matches
             }
-            return op == .notEquals ? !matched : matched
         case .relativeDays(let offset):
             guard let candidateOffset = candidateDayOffset() else { return false }
             return compareDays(candidateOffset, op: op, threshold: offset)

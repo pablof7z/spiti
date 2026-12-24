@@ -990,18 +990,18 @@ extension WorkspaceSearchIndex {
                   let hi = utcDay(offsetDays: window.bounds.upperBound) else { return .unindexed }
             return .bounded(index.docIDs(from: lo - 1, to: hi + 1))
         case .preset(let preset):
-            switch preset {
-            case .hasDate:
+            switch preset.canonicalSpec(negated: false) {
+            case .presence(.exists):
                 return .bounded(index.presentDocIDs)
-            case .overdue:
-                guard let todayDay = utcDay(offsetDays: 0) else { return .unindexed }
-                return .bounded(index.docIDs(from: nil, to: todayDay + 1))
-            case .today:
-                guard let todayDay = utcDay(offsetDays: 0) else { return .unindexed }
-                return .bounded(index.docIDs(from: todayDay - 1, to: todayDay + 1))
-            case .next7Days, .past7Days:
-                guard let window = preset.dateWindow,
-                      let lo = utcDay(offsetDays: window.bounds.lowerBound),
+            case .presence(.isEmpty):
+                return .exclude(index.presentDocIDs)
+            case .presence:
+                return .unindexed
+            case .relativeDayComparison(let compOp, let offsetDays, _):
+                guard let threshold = utcDay(offsetDays: offsetDays) else { return .unindexed }
+                return planDateComparison(op: compOp, thresholdDay: threshold, index: index)
+            case .window(let window, _):
+                guard let lo = utcDay(offsetDays: window.bounds.lowerBound),
                       let hi = utcDay(offsetDays: window.bounds.upperBound) else { return .unindexed }
                 return .bounded(index.docIDs(from: lo - 1, to: hi + 1))
             }
