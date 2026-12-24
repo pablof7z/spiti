@@ -2890,7 +2890,7 @@ struct WorkspaceRootView: View {
                 command.id, title: command.title, subtitle: subtitle, category: definition.launcherCategory,
                 systemImage: command.systemImage, keywords: definition.launcherKeywords,
                 boundTarget: destination, footerVerb: definition.launcherFooterVerb,
-                dispositionSupport: command.dispositionSupport?.dispositionSupport ?? .none
+                dispositionSupport: command.dispositionSupport ?? .none
             )
         }
 
@@ -3283,7 +3283,7 @@ struct WorkspaceRootView: View {
                     keywords: [title] + boundArguments.values.map(\.displayText),
                     acceptsTypedTitle: definition?.launcherTextParameterID != nil,
                     footerVerb: definition?.launcherFooterVerb ?? "run",
-                    dispositionSupport: descriptor.dispositionSupport?.dispositionSupport ?? .none
+                    dispositionSupport: descriptor.dispositionSupport ?? .none
                 )
             ) { typedTitle, disposition in
                 Task { @MainActor in

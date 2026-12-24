@@ -52,7 +52,7 @@ struct OpenURIArguments {
             PluginCommandOutputField(id: Output.pane.rawValue, label: "Pane Target", semanticType: .pane),
             PluginCommandOutputField(id: Output.uri.rawValue, label: "URI", semanticType: .uri),
         ],
-        dispositionSupport: .allPaneTargets(default: .currentPane),
+        dispositionSupport: .navigable(default: .currentPane, supported: Set(supportedDispositions)),
         scope: "window",
         executionMode: "ui",
         source: "mac_app"
@@ -175,11 +175,12 @@ extension WorkspaceRootView {
         guard !arguments.hasPaneOptions else {
             return .unavailable(reason: "Named panes and pane sizing are available on Mac.")
         }
-        if let requestedDisposition, requestedDisposition != .currentPane, requestedDisposition != .externalApp {
-            return .unavailable(reason: "This device opens links in the current workspace.")
-        }
         var resolvedPluginTarget: PluginNavigationTarget?
         #endif
+        if let requestedDisposition, requestedDisposition != .externalApp,
+           !OpenURIArguments.supportedDispositions.contains(requestedDisposition) {
+            return .unavailable(reason: "This device opens links in the current workspace.")
+        }
 
         if let address {
             let rawURI = address.rawValue

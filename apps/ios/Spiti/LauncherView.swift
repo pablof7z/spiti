@@ -1050,7 +1050,7 @@ struct LauncherView: View {
         #endif
         if modifiers.isEmpty { return comp.snapshot.disposition }
         return WorkspaceNavigationPolicy.resolve(
-            support: support.dispositionSupport,
+            support: support,
             surface: .launcher,
             modifiers: modifiers,
             modifierMap: keymap.navigationModifiers

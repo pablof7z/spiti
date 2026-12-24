@@ -14,7 +14,7 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
     let parameterSummary: String?
     let parameters: [PluginCommandParameter]
     let outputFields: [PluginCommandOutputField]
-    let dispositionSupport: PluginDispositionSupport?
+    let dispositionSupport: DispositionSupport?
     let scope: String
     let executionMode: String
     let source: String

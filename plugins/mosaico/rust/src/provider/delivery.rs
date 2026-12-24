@@ -9,7 +9,7 @@ use fava_signer::Signer;
 use fava_signer_local::LocalSigner;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
-use spiti_plugin_api::{PluginError, ProviderAction, ProviderActionResult};
+use spiti_plugin_api::{PluginError, ProviderActionResult};
 
 use super::conversation::MosaicoResourcePath;
 use super::{
@@ -78,15 +78,27 @@ pub(super) enum MosaicoActionOrigin {
 impl MosaicoPathProvider {
     pub fn invoke_direct_channel(
         &self,
-        channel: &str,
-        relay: Option<&str>,
-        action: ProviderAction,
+        action_id: &str,
+        params_json: &str,
     ) -> Result<ProviderActionResult, PluginError> {
+        let payload: Value = serde_json::from_str(params_json).map_err(|error| {
+            PluginError::InvalidAction(format!("invalid {action_id} params JSON: {error}"))
+        })?;
+        let channel = payload
+            .get("channel")
+            .and_then(Value::as_str)
+            .ok_or_else(|| PluginError::InvalidAction("A channel name is required.".into()))?;
+        let relay = payload
+            .get("relay")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
         self.invoke_target(
             &Self::direct_channel_options(relay),
             MosaicoResourcePath::direct_channel(channel)?,
             MosaicoActionOrigin::DirectChannel,
-            action,
+            action_id,
+            &payload,
         )
     }
 
@@ -297,12 +309,10 @@ impl MosaicoPathProvider {
         opts: &MosaicoMountOptions,
         destination: MosaicoResourcePath<'_>,
         origin: MosaicoActionOrigin,
-        action: ProviderAction,
+        action_id: &str,
+        payload: &Value,
     ) -> Result<ProviderActionResult, PluginError> {
-        let payload: Value = serde_json::from_str(&action.payload_json)
-            .map_err(|e| PluginError::InvalidAction(format!("invalid payload_json: {e}")))?;
-
-        match action.action_id.as_str() {
+        match action_id {
             "send_to_session" => {
                 let target = payload
                     .get("target")

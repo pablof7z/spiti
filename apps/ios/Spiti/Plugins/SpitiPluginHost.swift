@@ -874,7 +874,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 parameterSummary: hostCmd.command.parameterSummary,
                 parameters: hostCmd.command.parameters,
                 outputFields: hostCmd.command.outputFields,
-                dispositionSupport: hostCmd.command.dispositionSupport,
+                dispositionSupport: hostCmd.command.dispositionSupport?.dispositionSupport,
                 scope: hostCmd.command.acceptsPathParameter ? "path" : "window",
                 executionMode: "ui",
                 source: "mac_app",

@@ -322,26 +322,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
         action_id: &str,
         params_json: &str,
     ) -> Result<spiti_plugin_api::ProviderActionResult, PluginError> {
-        let parsed: serde_json::Value = serde_json::from_str(params_json).map_err(|e| {
-            PluginError::InvalidAction(format!("invalid {action_id} params JSON: {e}"))
-        })?;
-        let channel = parsed
-            .get("channel")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| PluginError::InvalidAction("A channel name is required.".into()))?;
-        let relay = parsed
-            .get("relay")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        self.provider.invoke_direct_channel(
-            channel,
-            relay,
-            spiti_plugin_api::ProviderAction {
-                action_id: action_id.to_string(),
-                payload_json: params_json.to_string(),
-            },
-        )
+        self.provider.invoke_direct_channel(action_id, params_json)
     }
 
     fn owned_property_descriptors(&self) -> Vec<PluginPropertyDescriptor> {
