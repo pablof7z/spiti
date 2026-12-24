@@ -979,10 +979,16 @@ async fn send_app_command<P: Serialize>(
             )
             .await?;
             connect().await.with_context(|| {
-                format!("Spiti+ app IPC socket {} did not become ready", sock_path.display())
+                format!(
+                    "Spiti+ app IPC socket {} did not become ready",
+                    sock_path.display()
+                )
             })?
         }
-        Err(err) => bail!("failed to connect to Spiti+ app IPC socket {}: {err}", sock_path.display()),
+        Err(err) => bail!(
+            "failed to connect to Spiti+ app IPC socket {}: {err}",
+            sock_path.display()
+        ),
     };
 
     let exchange = exchange_app_command(stream, &payload);
@@ -990,13 +996,26 @@ async fn send_app_command<P: Serialize>(
         // Once submitted, a composite may still be mutating the workspace.
         // Wait for its actual result and never replay a submitted request.
         exchange.await.with_context(|| {
-            format!("lost the response to {verb} on {}; execution outcome is unknown", sock_path.display())
+            format!(
+                "lost the response to {verb} on {}; execution outcome is unknown",
+                sock_path.display()
+            )
         })?
     } else {
         timeout(IPC_IO_TIMEOUT, exchange)
             .await
-            .with_context(|| format!("timed out waiting for Spiti+ app IPC response on {}", sock_path.display()))?
-            .with_context(|| format!("failed to talk to Spiti+ app IPC socket {}", sock_path.display()))?
+            .with_context(|| {
+                format!(
+                    "timed out waiting for Spiti+ app IPC response on {}",
+                    sock_path.display()
+                )
+            })?
+            .with_context(|| {
+                format!(
+                    "failed to talk to Spiti+ app IPC socket {}",
+                    sock_path.display()
+                )
+            })?
     };
 
     if !response.ok {
