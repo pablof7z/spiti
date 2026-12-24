@@ -19,7 +19,7 @@ extension WorkspaceRootView {
     /// Pure execution path for plugin launcher commands (used by interactive Omnibar,
     /// `CommandPipelineRunner`, `spiti run`, and hooks). Never touches `launcherSession`.
     func executePluginLauncherCommand(
-        _ hostCmd: SpitiPluginHost.HostPluginLauncherCommand,
+        _ hostCmd: PluginLauncherRegistration,
         input: CommandInvocationInput,
         invocationPath: String?,
         contextSelection: PluginEditorSelection?,

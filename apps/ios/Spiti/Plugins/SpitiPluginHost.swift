@@ -758,90 +758,25 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
     }
 
-    struct HostPluginLauncherCommand: Sendable {
-        let pluginID: String
-        let pluginDisplayName: String
-        let canonicalCommandID: String
-        let command: PluginLauncherCommand
-    }
-
-    /// Validates all compiled UI plugin launcher command declarations for unqualified local action IDs
-    /// and unique canonical `plugin.<pluginID>.<action>` IDs.
-    func validatedLauncherCommands() throws -> [HostPluginLauncherCommand] {
+    func validatedLauncherCommands() throws -> [PluginLauncherRegistration] {
         try Self.validatedLauncherCommands(for: uiPlugins, context: self)
-    }
-
-    private static func wrapLauncherCommand(
-        _ cmd: PluginLauncherCommand,
-        pluginDisplayName: String
-    ) -> PluginLauncherCommand {
-        let prefix = "\(pluginDisplayName): "
-        let prefixedTitle = cmd.title.hasPrefix(prefix) ? cmd.title : "\(prefix)\(cmd.title)"
-        return cmd.replacingTitle(prefixedTitle)
     }
 
     static func validatedLauncherCommands(
         for plugins: [any SpitiUIPlugin],
         context: any PluginHostContext
-    ) throws -> [HostPluginLauncherCommand] {
-        var seen = Set<String>()
-        var results: [HostPluginLauncherCommand] = []
-        for plugin in plugins {
-            guard let provider = plugin as? any PluginLauncherCommandProviding else { continue }
-            for cmd in provider.launcherCommands(context: context) {
-                let canonical = try CommandID.registeredPluginCommandID(cmd, pluginID: plugin.pluginID, context: context)
-                guard seen.insert(canonical).inserted else {
-                    throw CommandID.PluginCommandValidationError.duplicateCanonicalID(canonical)
-                }
-                results.append(
-                    HostPluginLauncherCommand(
-                        pluginID: plugin.pluginID,
-                        pluginDisplayName: plugin.displayName,
-                        canonicalCommandID: canonical,
-                        command: wrapLauncherCommand(cmd, pluginDisplayName: plugin.displayName)
-                    )
-                )
-            }
-        }
-        return results
+    ) throws -> [PluginLauncherRegistration] {
+        try PluginLauncherRegistration.collect(from: plugins, context: context) { throw $0 }
     }
 
-    func launcherCommands() -> [HostPluginLauncherCommand] {
-        var seen = Set<String>()
-        var results: [HostPluginLauncherCommand] = []
-        for plugin in uiPlugins {
-            guard let provider = plugin as? any PluginLauncherCommandProviding else { continue }
-            for cmd in provider.launcherCommands(context: self) {
-                guard let canonical = try? CommandID.registeredPluginCommandID(cmd, pluginID: plugin.pluginID, context: self), seen.insert(canonical).inserted else {
-                    assertionFailure("Invalid or duplicate plugin launcher command '\(cmd.id)' on plugin '\(plugin.pluginID)'")
-                    continue
-                }
-                results.append(
-                    HostPluginLauncherCommand(
-                        pluginID: plugin.pluginID,
-                        pluginDisplayName: plugin.displayName,
-                        canonicalCommandID: canonical,
-                        command: Self.wrapLauncherCommand(cmd, pluginDisplayName: plugin.displayName)
-                    )
-                )
-            }
+    func launcherCommands() -> [PluginLauncherRegistration] {
+        PluginLauncherRegistration.collect(from: uiPlugins, context: self) { error in
+            assertionFailure(error.localizedDescription)
         }
-        return results
     }
 
-    private func resolveLauncherProvider(
-        canonicalCommandID: String
-    ) -> (provider: any PluginLauncherCommandProviding, localID: String)? {
-        for plugin in uiPlugins {
-            guard canonicalCommandID.hasPrefix("plugin.\(plugin.pluginID)."),
-                  let provider = plugin as? any PluginLauncherCommandProviding else { continue }
-            for command in provider.launcherCommands(context: self) {
-                if (try? CommandID.registeredPluginCommandID(command, pluginID: plugin.pluginID, context: self)) == canonicalCommandID {
-                    return (provider, command.id)
-                }
-            }
-        }
-        return nil
+    private func resolveLauncherProvider(canonicalCommandID: String) -> PluginLauncherRegistration? {
+        launcherCommands().first { $0.canonicalCommandID == canonicalCommandID }
     }
 
     func pluginExecutableCommandDescriptors() -> [ExecutableCommandDescriptor] {
@@ -874,7 +809,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             return []
         }
         return await resolved.provider.completeLauncherArgument(
-            commandID: resolved.localID,
+            commandID: resolved.localActionID,
             parameterID: parameterID,
             query: query,
             boundArguments: boundArguments,
@@ -890,7 +825,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             return []
         }
         return await resolved.provider.dynamicParameters(
-            for: resolved.localID,
+            for: resolved.localActionID,
             boundArguments: boundArguments,
             context: self
         )
@@ -905,7 +840,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             return nil
         }
         return resolved.provider.displayTitle(
-            for: resolved.localID,
+            for: resolved.localActionID,
             parameterID: parameterID,
             value: value,
             context: self
