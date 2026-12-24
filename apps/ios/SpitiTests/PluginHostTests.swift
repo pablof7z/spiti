@@ -345,6 +345,11 @@ final class PluginHostTests: XCTestCase {
         })
         XCTAssertEqual(dispatch.title, "Mosaico: Send Action to Agent")
         XCTAssertTrue(dispatch.outputFields.contains { $0.id == "uri" && $0.semanticType == .uri })
+        let mount = try XCTUnwrap(store.pluginHost.pluginExecutableCommandDescriptors().first {
+            $0.id == "plugin.mosaico.mount-view"
+        })
+        XCTAssertFalse(mount.supportsPipelineExecution)
+        XCTAssertTrue(dispatch.supportsPipelineExecution)
         XCTAssertEqual(dispatch.source, "mac_app")
         XCTAssertTrue(store.pluginHost.workspace.pathExists("/projects/spiti/mosaico"))
         XCTAssertFalse(store.pluginHost.workspace.pathExists("/projects/spiti/brand-new-mount"))
@@ -1167,6 +1172,17 @@ final class PluginHostTests: XCTestCase {
 
         XCTAssertTrue(sceneAOpened.isEmpty, "Non-invoking scene must not receive openPluginPane")
         XCTAssertEqual(sceneBOpened, [descriptor], "Invoking scene must receive openPluginPane")
+
+        host.withActiveScene("scene-b") {
+            host.unregisterScene(sceneID: "scene-b", token: tokenB)
+            XCTAssertFalse(host.isCommandSceneAvailable)
+            host.navigation.openPluginTarget(
+                PluginNavigationTarget(descriptor: descriptor, dispositionSupport: .allPaneTargets(default: .newTab)),
+                disposition: .newTab,
+                revealIfOpen: false
+            )
+        }
+        XCTAssertTrue(sceneAOpened.isEmpty, "A removed invocation must not fall through to another scene")
     }
 
     func testRegistryContractRejectsAlreadyQualifiedLocalActionID() throws {

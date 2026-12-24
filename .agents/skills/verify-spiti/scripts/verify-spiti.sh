@@ -527,6 +527,8 @@ cmd_drive() {
           "-only-testing:SpitiTests/MacHookFailureBannerTests"
           "-only-testing:SpitiTests/KeymapStoreTests/testKeymapRekeyPathOverridesUpdatesTargetsNestedSubfoldersAndHandlesCollisionsDeterministically"
           "-only-testing:SpitiTests/LocalDirectoryWorkspaceTests/testWorkspacePoolHandleOpenURICommandRouting"
+          "-only-testing:SpitiTests/PluginHostTests/testPluginHostPrefixesLauncherCommandsWithPluginDisplayNameAndChecksPathExistence"
+          "-only-testing:SpitiTests/PluginHostTests/testWithActiveSceneRoutesOpenPluginPaneToInvokingScene"
         )
       fi
       ;;

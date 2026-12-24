@@ -77,14 +77,19 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     private let sidebarAccessoriesEnabled: Bool
     private weak var store: WorkspaceStore?
     private let sceneRegistry = SceneRegistry<ScenePluginRouter>()
-    @TaskLocal private static var activeSceneIDs: [ObjectIdentifier: String] = [:]
+    private struct SceneBinding: Sendable {
+        let id: String
+        let token: UUID?
+    }
+
+    @TaskLocal private static var commandSceneBindings: [ObjectIdentifier: SceneBinding] = [:]
 
     private struct CommandPath: Sendable {
         let logicalPath: String?
     }
 
     @TaskLocal private static var commandPaths: [ObjectIdentifier: CommandPath] = [:]
-    private var presentedSheetSceneID: String?
+    private var presentedSheetScene: SceneBinding?
     private var noteIndexCancellable: AnyCancellable?
     private var lastSyncedPeerID: ObjectIdentifier?
     private var localConfigObserver: NSObjectProtocol?
@@ -247,16 +252,18 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         sceneRegistry.unregister(sceneID: sceneID, token: token)
     }
 
+    private func bindingCommandScene(_ sceneID: String) -> [ObjectIdentifier: SceneBinding] {
+        var bindings = Self.commandSceneBindings
+        bindings[ObjectIdentifier(self)] = SceneBinding(id: sceneID, token: sceneRegistry.token(for: sceneID))
+        return bindings
+    }
+
     func withActiveScene<T>(_ sceneID: String, perform body: () throws -> T) rethrows -> T {
-        var scenes = Self.activeSceneIDs
-        scenes[ObjectIdentifier(self)] = sceneID
-        return try Self.$activeSceneIDs.withValue(scenes, operation: body)
+        try Self.$commandSceneBindings.withValue(bindingCommandScene(sceneID), operation: body)
     }
 
     func withActiveScene<T>(_ sceneID: String, perform body: () async throws -> T) async rethrows -> T {
-        var scenes = Self.activeSceneIDs
-        scenes[ObjectIdentifier(self)] = sceneID
-        return try await Self.$activeSceneIDs.withValue(scenes, operation: body)
+        try await Self.$commandSceneBindings.withValue(bindingCommandScene(sceneID), operation: body)
     }
 
     func withCommandPath<T>(_ logicalPath: String?, perform body: () -> T) -> T {
@@ -273,16 +280,25 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         await Self.$commandPaths.withValue(overridingCommandPath(logicalPath), operation: body)
     }
 
-    private var commandSceneID: String? {
-        if let overrideID = Self.activeSceneIDs[ObjectIdentifier(self)],
-           sceneRegistry.entry(for: overrideID) != nil {
-            return overrideID
-        }
-        return sceneRegistry.activeSceneID
+    private var commandSceneBinding: SceneBinding? {
+        Self.commandSceneBindings[ObjectIdentifier(self)]
+    }
+
+    private func registeredRouter(for binding: SceneBinding) -> ScenePluginRouter? {
+        guard let token = binding.token, sceneRegistry.token(for: binding.id) == token else { return nil }
+        return sceneRegistry.entry(for: binding.id)
+    }
+
+    var isCommandSceneAvailable: Bool {
+        guard let binding = commandSceneBinding else { return true }
+        return registeredRouter(for: binding) != nil
     }
 
     fileprivate var activeSceneRouter: ScenePluginRouter? {
-        commandSceneID.flatMap { sceneRegistry.entry(for: $0) }
+        if let binding = commandSceneBinding {
+            return registeredRouter(for: binding)
+        }
+        return sceneRegistry.activeEntry
     }
 
     private struct CachedEditorDecorationsEntry {
@@ -770,17 +786,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     ) -> PluginLauncherCommand {
         let prefix = "\(pluginDisplayName): "
         let prefixedTitle = cmd.title.hasPrefix(prefix) ? cmd.title : "\(prefix)\(cmd.title)"
-        return PluginLauncherCommand(
-            id: cmd.id,
-            title: prefixedTitle,
-            subtitle: cmd.subtitle,
-            systemImage: cmd.systemImage,
-            parameterSummary: cmd.parameterSummary,
-            parameters: cmd.parameters,
-            outputFields: cmd.outputFields,
-            dispositionSupport: cmd.dispositionSupport,
-            perform: cmd.perform
-        )
+        return cmd.replacingTitle(prefixedTitle)
     }
 
     static func validatedLauncherCommands(
@@ -1014,18 +1020,20 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func presentSheet(_ view: AnyView) {
-        let targetSceneID = commandSceneID
-        presentedSheetSceneID = targetSceneID
-        activeSceneRouter?.presentSheet(IdentifiedPluginSheet(view: view))
+        let binding = commandSceneBinding ?? sceneRegistry.activeSceneID.map { id in
+            SceneBinding(id: id, token: sceneRegistry.token(for: id))
+        }
+        guard let binding, let router = registeredRouter(for: binding) else { return }
+        presentedSheetScene = binding
+        router.presentSheet(IdentifiedPluginSheet(view: view))
     }
 
     func dismissSheet() {
-        if let sceneID = presentedSheetSceneID, let router = sceneRegistry.entry(for: sceneID) {
-            presentedSheetSceneID = nil
-            router.dismissSheet()
+        if let binding = presentedSheetScene ?? commandSceneBinding {
+            presentedSheetScene = nil
+            registeredRouter(for: binding)?.dismissSheet()
             return
         }
-        presentedSheetSceneID = nil
         for router in sceneRegistry.allEntries {
             router.dismissSheet()
         }

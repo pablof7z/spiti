@@ -133,7 +133,7 @@ public struct PluginDispositionSupport: Equatable, Hashable, Sendable {
 /// Command contributed by an enabled plugin to the unified `⌘P` launcher and command router.
 public struct PluginLauncherCommand: Identifiable {
     public let id: String
-    public let title: String
+    public private(set) var title: String
     public let subtitle: String?
     public let systemImage: String
     /// Natural-language summary template with `{param_id}` slots (e.g. `"Send {action} to {agent}"`).
@@ -143,6 +143,12 @@ public struct PluginLauncherCommand: Identifiable {
     public let dispositionSupport: PluginDispositionSupport?
     public let supportsPipelineExecution: Bool
     public let perform: @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
+
+    public func replacingTitle(_ title: String) -> Self {
+        var command = self
+        command.title = title
+        return command
+    }
 
     public var producesOutput: Bool {
         !outputFields.isEmpty

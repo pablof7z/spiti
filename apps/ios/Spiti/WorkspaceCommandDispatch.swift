@@ -11,6 +11,7 @@ enum PluginCommandExecutionOutcome {
         resolvedArguments: [String: CommandValue]
     )
     case failed(String)
+    case unavailable(String)
     case cancelled
 }
 
@@ -33,6 +34,9 @@ extension WorkspaceRootView {
             boundArguments: resolvedArgs
         )
         guard !Task.isCancelled, canProceed() else { return .cancelled }
+        guard store.pluginHost.isCommandSceneAvailable else {
+            return .unavailable("The invoking workspace window closed.")
+        }
         let allParams = hostCmd.command.parameters + dynamic
         if let firstUnbound = allParams.firstIndex(where: { param in
             !param.isOptional && (resolvedArgs[param.id]?.isBoundValue != true)
@@ -44,7 +48,6 @@ extension WorkspaceRootView {
             )
         }
 
-        let invokingSceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
         let invocation = PluginCommandInvocation(
             logicalPath: invocationPath,
             selection: contextSelection,
@@ -53,9 +56,13 @@ extension WorkspaceRootView {
         )
         await beforePerform()
         guard !Task.isCancelled else { return .cancelled }
+        guard store.pluginHost.isCommandSceneAvailable else {
+            return .unavailable("The invoking workspace window closed.")
+        }
         do {
-            let value = try await store.pluginHost.withActiveScene(invokingSceneID) {
-                try await hostCmd.command.perform(invocation, input.disposition?.pluginOpenDisposition)
+            let value = try await hostCmd.command.perform(invocation, input.disposition?.pluginOpenDisposition)
+            guard store.pluginHost.isCommandSceneAvailable else {
+                return .unavailable("The invoking workspace window closed.")
             }
             return .executed(value)
         } catch {
@@ -140,6 +147,8 @@ extension WorkspaceRootView {
                     return .failed(reason: "Missing required parameter '\(missingID)' for \(hostCmd.canonicalCommandID)")
                 case .cancelled:
                     return .unavailable(reason: "Command cancelled")
+                case .unavailable(let reason):
+                    return .unavailable(reason: reason)
                 case .failed(let reason):
                     if input.mode == .interactive && input.pipelineExecution == nil {
                         showCommandPaletteToast(reason)
