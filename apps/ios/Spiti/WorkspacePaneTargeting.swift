@@ -172,7 +172,7 @@ extension WorkspaceLayoutController {
             ancestorPixelWidth: ancestor.ancestorPixelWidth,
             isSecondChild: ancestor.isSecondChild
         )
-        updateSplitRatio(splitID: ancestor.splitID, ratio: Double(ratio))
+        updateSplitRatio(splitID: ancestor.splitID, ratio: Double(ratio), tabID: tabs[tabIndex].id)
     }
 
     /// Returns the pane actually selected or created by the common in-workspace placement policy.

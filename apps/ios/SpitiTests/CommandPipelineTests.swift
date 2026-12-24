@@ -433,6 +433,29 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(controller.activePane.selection, .web(url: "https://example.com"))
     }
 
+    func testNamedBackgroundPaneWidthUpdatesItsOwnTab() throws {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "left.md"))
+        let owner = controller.activeTabID
+        let target = try XCTUnwrap(controller.openOrReuseTargetPane(
+            selection: .note(path: "right.md"), explicitTargetName: "reference",
+            disposition: .split(.right), widthSpec: nil, rootContainerWidth: 1200
+        ))
+        let foreground = controller.createTab(opening: .note(path: "foreground.md"))
+        let selection = WorkspaceSidebarSelection.web(url: "https://example.com")
+        XCTAssertEqual(controller.openOrReuseTargetPane(
+            selection: selection, explicitTargetName: target, disposition: .backgroundTab,
+            widthSpec: .fraction(0.35), rootContainerWidth: 1200
+        ), target)
+
+        XCTAssertEqual(controller.activeTabID, foreground)
+        let tab = try XCTUnwrap(controller.tabs.first { $0.id == owner })
+        guard case .split(_, _, let ratio, _, let right) = tab.root else {
+            return XCTFail("Expected the target's split in its owning tab")
+        }
+        XCTAssertEqual(ratio, 0.65, accuracy: 0.0001)
+        XCTAssertEqual(right.allLeaves.first?.selection, selection)
+    }
+
     func testNestedTargetWidthUsesTheRenderedAncestorWidth() throws {
         let target = WorkspacePaneState(selection: .empty)
         let sibling = WorkspacePaneState(selection: .empty)

@@ -301,8 +301,9 @@ final class WorkspaceLayoutController: ObservableObject {
         return bestID
     }
 
-    func updateSplitRatio(splitID: UUID, ratio: Double) {
-        let tabIdx = activeTabIndex
+    func updateSplitRatio(splitID: UUID, ratio: Double, tabID: UUID? = nil) {
+        let owningTabID = tabID ?? activeTabID
+        guard let tabIdx = tabs.firstIndex(where: { $0.id == owningTabID }) else { return }
         let updated = tabs[tabIdx].root.updatingRatio(splitID: splitID, ratio: ratio)
         guard updated != tabs[tabIdx].root else { return }
         tabs[tabIdx].root = updated
