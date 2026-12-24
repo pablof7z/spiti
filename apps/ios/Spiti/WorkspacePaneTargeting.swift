@@ -72,9 +72,8 @@ extension SplitNode {
                 desiredFraction = 0.4
             }
         }
-        let clampedDesired = min(max(desiredFraction, 0.15), 0.85)
-        let firstChildRatio = isSecondChild ? (1.0 - clampedDesired) : clampedDesired
-        return min(max(firstChildRatio, 0.15), 0.85)
+        let firstChildRatio = isSecondChild ? (1.0 - desiredFraction) : desiredFraction
+        return CGFloat(SplitNode.clampedRatio(Double(firstChildRatio)))
     }
 }
 

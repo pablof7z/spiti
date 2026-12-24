@@ -103,7 +103,7 @@ enum BuiltInExecutableCommands {
             ),
             PluginCommandParameter(
                 id: "width",
-                placeholder: "width (px or 0.15-0.85)",
+                placeholder: "width (px or fraction)",
                 kind: .text,
                 semanticType: .string,
                 isOptional: true
