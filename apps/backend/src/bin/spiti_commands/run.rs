@@ -105,6 +105,7 @@ pub(crate) async fn run_app_command(
         bail!("command ID cannot be empty");
     }
     let command_id = raw_command.to_ascii_lowercase();
+    let parsed_arguments = parse_run_arguments(&args.args)?;
 
     // Connect-only discovery to check ownership and reject cross-endpoint collisions
     // without launching the Mac app.
@@ -114,8 +115,6 @@ pub(crate) async fn run_app_command(
             "command ID '{command_id}' is registered by both the daemon and the Mac app; resolve the duplicate registration before executing"
         );
     }
-
-    let parsed_arguments = parse_run_arguments(&args.args)?;
 
     let daemon_catalog_unavailable = discovery
         .endpoints
