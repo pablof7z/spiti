@@ -433,6 +433,23 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(controller.activePane.selection, .web(url: "https://example.com"))
     }
 
+    func testSplitUsesTheCapturedPaneAfterSwitchingTabs() {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "source.md"))
+        let sourceTab = controller.activeTabID
+        let sourcePane = controller.activePaneID
+        let otherTab = controller.createTab(opening: .note(path: "other.md"))
+        let target = WorkspaceSidebarSelection.note(path: "target.md")
+
+        XCTAssertNotNil(controller.openOrReuseTargetPane(
+            selection: target, explicitTargetName: nil, disposition: .split(.right),
+            widthSpec: nil, rootContainerWidth: 1200, sourcePaneID: sourcePane
+        ))
+        XCTAssertEqual(controller.activeTabID, sourceTab)
+        XCTAssertEqual(controller.activePane.selection, target)
+        XCTAssertEqual(controller.tabs.first { $0.id == sourceTab }?.paneCount, 2)
+        XCTAssertEqual(controller.tabs.first { $0.id == otherTab }?.paneCount, 1)
+    }
+
     func testNamedBackgroundPaneWidthUpdatesItsOwnTab() throws {
         let controller = WorkspaceLayoutController(initialSelection: .note(path: "left.md"))
         let owner = controller.activeTabID

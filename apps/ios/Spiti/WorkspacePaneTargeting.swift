@@ -184,7 +184,7 @@ extension WorkspaceLayoutController {
         availableSize: CGSize?
     ) -> UUID? {
         let paneID = sourcePaneID ?? activePaneID
-        guard tabs.contains(where: { $0.root.containsPane(id: paneID) }) else { return nil }
+        guard let sourceTab = tabs.first(where: { $0.root.containsPane(id: paneID) }) else { return nil }
         let size = availableSize.flatMap { $0.width > 0 ? $0 : nil }
         switch disposition {
         case .currentPane:
@@ -196,6 +196,7 @@ extension WorkspaceLayoutController {
             }
             return paneID
         case .split(let direction):
+            if sourceTab.id != activeTabID { selectTab(id: sourceTab.id) }
             if !splitPane(
                 id: paneID, direction: direction, opening: selection,
                 autoFocus: autoFocus, availableSize: size
