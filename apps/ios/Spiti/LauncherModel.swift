@@ -665,7 +665,7 @@ struct LauncherScope: Equatable, Hashable {
     }
 }
 
-/// Human-readable target for a bound command or quick action (e.g. `[pod0-icon] Pod0`).
+/// Human-readable target for a bound or pinned command (e.g. `[pod0-icon] Pod0`).
 /// Rendered inline as `[action-icon] Action Title on [target-icon] Target` at root,
 /// and omitted inside a scope where the scope chip already displays the target.
 struct LauncherBoundTarget: Equatable, Hashable {
@@ -1952,7 +1952,7 @@ enum LauncherRanker {
             ))
         }
 
-        // 3. Score matching commands / PathQuickActions
+        // 3. Score matching commands / pinned commands
         var matchedCommandTargets = Set<CommandTarget>()
         if !commands.isEmpty {
             let tokens = query.split(whereSeparator: { $0.isWhitespace }).map(String.init)

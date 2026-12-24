@@ -230,7 +230,7 @@ final class LauncherTests: XCTestCase {
             "archive/old.md",
         ])
 
-        // Record mixed MRU: note (t1), global command (t2), bound quick action (t3)
+        // Record mixed MRU: note (t1), global command (t2), pinned command (t3)
         let historyStore = LauncherHistoryStore(namespace: "test-workspace", defaults: defaults)
         let noteKey = CommandTarget.logicalPath("/archive/old")
         let cmdKey = CommandTarget.globalCommand("open-settings")
@@ -339,7 +339,7 @@ final class LauncherTests: XCTestCase {
 
     // MARK: - Tab 4: Paths Only at Root & Scoped Drill-Down (`Projects > Pod0 > Ideas > Agent > open`)
 
-    func testPathsTabIsPathsOnlyAtRootAndShowsChildrenCommandsQuickActionsAndNewNoteInScope() {
+    func testPathsTabIsPathsOnlyAtRootAndShowsChildrenCommandsPinnedCommandsAndNewNoteInScope() {
         let entries = [
             makeEntry(path: "projects/README.md", title: "Projects", icon: "🛠️"),
             makeEntry(path: "projects/pod0/README.md", title: "Pod0", icon: "🎙️"),
@@ -429,7 +429,7 @@ final class LauncherTests: XCTestCase {
         // Typing "open" inside Projects > Pod0 > Ideas > Agent > returns:
         // 1. Matching child path ("Open Questions")
         // 2. Matching path commands ("Page Settings", "Copy URI")
-        // 3. Matching PathQuickAction ("Open Issue")
+        // 3. Matching pinned command ("Open Issue")
         // 4. New Note named "open"
         let scopedOpen = LauncherRanker.rank(
             tab: .paths,

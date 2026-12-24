@@ -471,7 +471,7 @@ cmd_drive() {
     templates)
       only_testing=(
         "-only-testing:SpitiTests/TemplateTests"
-        "-only-testing:SpitiTests/PathQuickActionsTests"
+        "-only-testing:SpitiTests/PinnedCommandsTests"
       )
       ;;
     inlined-views)
