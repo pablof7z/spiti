@@ -1188,7 +1188,7 @@ fun PageSettingsSheet(
     canViewChanges: Boolean,
     onOpenProperties: () -> Unit,
     onOpenChanges: () -> Unit,
-    onOpenQuickActions: (() -> Unit)? = null,
+    onOpenPinnedCommands: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(
@@ -1230,14 +1230,14 @@ fun PageSettingsSheet(
                     .testTag("page-settings-properties"),
             )
 
-            if (onOpenQuickActions != null) {
+            if (onOpenPinnedCommands != null) {
                 ListItem(
-                    headlineContent = { Text("Quick Actions") },
+                    headlineContent = { Text("Pinned Commands") },
                     trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
                     modifier = Modifier.clickable {
                         onDismiss()
-                        onOpenQuickActions()
-                    }.testTag("page-settings-quick-actions"),
+                        onOpenPinnedCommands()
+                    }.testTag("page-settings-pinned-commands"),
                 )
             }
 

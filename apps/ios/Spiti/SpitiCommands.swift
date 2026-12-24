@@ -367,16 +367,6 @@ final class WorkspaceCommandRouter: ObservableObject {
                 reason: hasWindow ? (caps.hasActiveWorkspace ? nil : "No active workspace") : noWindowReason
             ),
             Spec(
-                id: CommandID.newNoteRoot,
-                title: "New Note at Root",
-                description: "Create a new note at the group root",
-                scope: "window",
-                mode: "ui",
-                producesOutput: false,
-                available: hasWindow && caps.hasActiveWorkspace,
-                reason: hasWindow ? (caps.hasActiveWorkspace ? nil : "No active workspace") : noWindowReason
-            ),
-            Spec(
                 id: CommandID.newView,
                 title: "New View",
                 description: "Create a new View in the active workspace",

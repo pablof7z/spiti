@@ -130,12 +130,16 @@ final class WorkspaceNavigatorTests: XCTestCase {
         }
     }
 
-    func testQuickActionOpenModeMapsToOpenDisposition() {
-        XCTAssertEqual(QuickActionOpenMode.splitRight.openDisposition, .split(.right))
-        XCTAssertEqual(QuickActionOpenMode.splitBelow.openDisposition, .split(.down))
-        XCTAssertEqual(QuickActionOpenMode.currentPane.openDisposition, .currentPane)
-        XCTAssertEqual(QuickActionOpenMode.newTab.openDisposition, .newTab)
-        XCTAssertEqual(QuickActionOpenMode.newWindow.openDisposition, .newWindow)
+    func testPinnedOpenDispositionMapsToOpenDisposition() {
+        XCTAssertEqual(PinnedOpenDisposition.splitRight.openDisposition, .split(.right))
+        XCTAssertEqual(PinnedOpenDisposition.splitBelow.openDisposition, .split(.down))
+        XCTAssertEqual(PinnedOpenDisposition.currentPane.openDisposition, .currentPane)
+        XCTAssertEqual(PinnedOpenDisposition.newTab.openDisposition, .newTab)
+        XCTAssertEqual(PinnedOpenDisposition.backgroundTab.openDisposition, .backgroundTab)
+        XCTAssertEqual(PinnedOpenDisposition.newWindow.openDisposition, .newWindow)
+        XCTAssertNil(PinnedOpenDisposition(openDisposition: .externalApp))
+        XCTAssertNil(PinnedOpenDisposition(openDisposition: .split(.left)))
+        XCTAssertNil(PinnedOpenDisposition(openDisposition: .split(.up)))
     }
 
     // MARK: - NavigationModifierMap, DispositionSupport & Feedforward (Cross-Platform)

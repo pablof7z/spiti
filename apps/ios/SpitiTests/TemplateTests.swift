@@ -97,7 +97,6 @@ final class TemplateTests: XCTestCase {
     func testLeadingHeadingInPromptTextRemainsInBody() {
         let result = TemplateRenderer.render(
             template: TemplateSnapshot(NoteDocument("---\ntype: template\n---\n{{body}}\n")),
-            overrides: nil,
             fallbackName: "Example",
             context: TemplateRenderContext(
                 anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex",
@@ -154,17 +153,6 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(template.templateVariables.first?.defaultValue, "don't forget")
     }
 
-    func testQuickActionSuppliesBodyWhenTemplateOnlyHasATitle() {
-        let result = TemplateRenderer.render(
-            template: TemplateSnapshot(NoteDocument("---\ntype: template\n---\n# Planning\n")),
-            overrides: TemplateOverrides(body: "List next steps."),
-            fallbackName: "Plan",
-            context: TemplateRenderContext(anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex")
-        )
-        XCTAssertEqual(result.title, "Planning")
-        XCTAssertEqual(result.markdown, "# Planning\n\nList next steps.\n")
-    }
-
     func testOutputTypeWithYAMLPunctuationRemainsAString() throws {
         let updated = try NoteDocument("# Example\n").settingType("topic: planning")
         let document = NoteDocument(updated)
@@ -183,7 +171,6 @@ final class TemplateTests: XCTestCase {
         )
         let result = TemplateRenderer.render(
             template: TemplateSnapshot(NoteDocument("---\ntype: template\n---\n#\t{{topic}} ###\nDetails\n")),
-            overrides: nil,
             fallbackName: "Example",
             context: TemplateRenderContext(
                 anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex",
@@ -197,7 +184,6 @@ final class TemplateTests: XCTestCase {
     func testCRLFTemplatePreservesBodyWhenTheTitleIsOverridden() {
         let result = TemplateRenderer.render(
             template: TemplateSnapshot(NoteDocument("---\r\ntype: template\r\n---\r\n# Planning\r\n\r\nKeep this text.\r\n")),
-            overrides: nil,
             fallbackName: "Plan",
             context: TemplateRenderContext(anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex"),
             titleOverride: "Next Week"
@@ -210,7 +196,6 @@ final class TemplateTests: XCTestCase {
         let templateMarkdown = "---\ntype: template\nnote-type: tracking\nnote_type: meeting\n---\n# Planning\n"
         let result = TemplateRenderer.render(
             template: TemplateSnapshot(NoteDocument(templateMarkdown)),
-            overrides: nil,
             fallbackName: "Plan",
             context: TemplateRenderContext(anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex")
         )
@@ -259,7 +244,6 @@ final class TemplateTests: XCTestCase {
 
         let rendered = TemplateRenderer.render(
             template: TemplateSnapshot(NoteDocument(templateMarkdown)),
-            overrides: nil,
             fallbackName: "Bug Template",
             context: context
         )
@@ -280,59 +264,6 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(rendered.title, "Crash on {{details}} (Spiti+)")
         XCTAssertTrue(doc.body.contains("Reported by Pablo on 2026-12-16."))
         XCTAssertTrue(doc.body.contains("Details: Clicking cancel"))
-    }
-
-    func testQuickActionTemplatePathCodableAndPropertyOverridePrecedence() throws {
-        let action = PathQuickAction(
-            id: "log-bug",
-            name: "Log Bug",
-            scope: .directChildren,
-            targetPath: "bugs",
-            templatePath: CanonicalLogicalPath("Templates/Bug/"),
-            openMode: .splitRight,
-            properties: [
-                QuickActionPropertySpec(key: "status", defaultValue: "triage"),
-                QuickActionPropertySpec(key: "severity", defaultValue: "high"),
-            ]
-        )
-        XCTAssertEqual(action.templatePath?.rawValue, "/templates/bug")
-
-        let encoded = try JSONEncoder().encode(action)
-        let decoded = try JSONDecoder().decode(PathQuickAction.self, from: encoded)
-        XCTAssertEqual(decoded.templatePath, CanonicalLogicalPath("/templates/bug"))
-        XCTAssertTrue(QuickActionPropertySpec.isSupportedKey("vars"))
-        XCTAssertFalse(QuickActionPropertySpec.isSupportedKey("vars", source: .template))
-        XCTAssertTrue(QuickActionPropertySpec.isSupportedKey("icon"))
-
-        let templateMarkdown = """
-        ---
-        type: template
-        note_type: bug
-        status: open
-        vars:
-          - summary
-        ---
-        # {{summary}}
-
-        Steps to reproduce
-        """
-        let context = TemplateRenderContext(
-            anchorDisplayName: "Spiti+",
-            anchorSlug: "spiti",
-            currentUserDisplayName: "Pablo",
-            variables: ["summary": "Fix crash"]
-        )
-        let rendered = TemplateRenderer.render(
-            template: TemplateSnapshot(NoteDocument(templateMarkdown)),
-            overrides: decoded.templateOverrides,
-            fallbackName: decoded.name,
-            context: context
-        )
-        let doc = NoteDocument(rendered.markdown)
-        XCTAssertEqual(doc.noteType, "bug")
-        XCTAssertEqual(doc.propertyValue(forKey: "status"), "triage", "Quick Action overrides template default")
-        XCTAssertEqual(doc.propertyValue(forKey: "severity"), "high")
-        XCTAssertEqual(rendered.title, "Fix crash")
     }
 
     // MARK: - Default Exclusion from Views, Todos, Calendar, and Property Suggestions
@@ -454,23 +385,14 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(standaloneDraft.directory, "Projects/New")
         let pathsBefore = Set(store.paths)
 
-        let resolvedAction = ResolvedPathQuickAction(
-            action: PathQuickAction(
-                id: "new-brief",
-                name: "New Brief",
-                scope: .directChildren,
-                targetPath: "briefs",
-                templatePath: CanonicalLogicalPath("/templates/brief")
-            ),
-            definedAtScopePath: CanonicalLogicalPath("/projects"),
-            anchorScopePath: CanonicalLogicalPath("/projects/spiti"),
+        let request = try XCTUnwrap(store.resolveTemplateLaunch(
+            templateLogicalPath: CanonicalLogicalPath("/templates/brief"),
+            scope: nil,
             targetDirectory: "projects/spiti/briefs",
-            isPersonal: false
-        )
-
-        let request = try XCTUnwrap(store.resolveQuickActionLaunch(resolvedAction))
+            explicitReference: true
+        ))
         XCTAssertEqual(request.variables.map(\.name), ["project"])
-        XCTAssertEqual(store.defaultVariableValues(for: request), ["project": "Spiti+"])
+        XCTAssertEqual(store.defaultVariableValues(for: request), ["project": "briefs"])
         let otherRoot = root.appendingPathComponent("another-workspace", isDirectory: true)
         try FileManager.default.createDirectory(at: otherRoot, withIntermediateDirectories: true)
         let otherStore = try WorkspaceStore(rootDirectory: otherRoot)
@@ -480,7 +402,7 @@ final class TemplateTests: XCTestCase {
         // Aborting before prepareDraft/commit writes zero notes.
         XCTAssertEqual(Set(store.paths), pathsBefore)
 
-        // Submitting prepares and commits the rendered note in the Quick Action's target directory.
+        // Submitting prepares and commits the rendered note in the target directory.
         XCTAssertNil(store.prepareDraft(for: request))
         let draft = try XCTUnwrap(store.prepareDraft(for: request, variableValues: ["project": "Templates"]))
         XCTAssertEqual(draft.directory, "projects/spiti/briefs")
@@ -491,12 +413,19 @@ final class TemplateTests: XCTestCase {
         store.edit("templates/README.md", text: "---\narchived: |-\n  true\n---\n# Templates\n")
         XCTAssertTrue(NoteDocument(store.text(for: "templates/README.md")).isArchived)
         XCTAssertNil(store.referencedTemplate(at: CanonicalLogicalPath("/templates/brief")))
-        XCTAssertNil(store.resolveQuickActionLaunch(resolvedAction))
+        XCTAssertNil(store.resolveTemplateLaunch(
+            templateLogicalPath: CanonicalLogicalPath("/templates/brief"),
+            targetDirectory: "projects/spiti/briefs",
+            explicitReference: true
+        ))
         store.edit("templates/README.md", text: "# Templates\n")
         XCTAssertNotNil(store.referencedTemplate(at: CanonicalLogicalPath("/templates/brief")))
-        XCTAssertNotNil(store.resolveQuickActionLaunch(resolvedAction))
+        XCTAssertNotNil(store.resolveTemplateLaunch(
+            templateLogicalPath: CanonicalLogicalPath("/templates/brief"),
+            targetDirectory: "projects/spiti/briefs",
+            explicitReference: true
+        ))
         store.edit("templates/brief.md", text: "# Changed into an ordinary note\n")
-        XCTAssertNil(store.resolveQuickActionLaunch(resolvedAction))
         XCTAssertNil(store.resolveTemplateLaunch(
             templateLogicalPath: CanonicalLogicalPath("/templates/brief"),
             targetDirectory: "projects/spiti/briefs"
@@ -586,9 +515,9 @@ final class TemplateTests: XCTestCase {
     }
 
     @MainActor
-    func testPathQuickActionEditorViewMountsNativeFormAndTemplateMenuPicker() throws {
+    func testPathPinnedCommandsSettingsViewMountsNativeList() throws {
         let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("spiti-qa-picker-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("spiti-pinned-settings-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
@@ -597,23 +526,16 @@ final class TemplateTests: XCTestCase {
 
         let (window, host) = mountInWindow(
             NavigationStack {
-                PathQuickActionEditorView(
+                PathPinnedCommandsSettingsView(
                     store: store,
-                    scopePath: "/projects",
-                    existing: nil,
-                    existingIDs: [],
-                    onSave: { _ in },
-                    onDelete: {}
+                    sync: nil,
+                    target: SettingsPathTarget(scopePath: "/projects", isDirectory: true, displayTitle: "Projects")
                 )
             }
         )
         defer { window.isHidden = true }
 
         XCTAssertFalse(collectViews(of: UICollectionView.self, in: host.view).isEmpty)
-        let menuButtons = collectViews(of: UIButton.self, in: host.view).filter {
-            $0.showsMenuAsPrimaryAction || $0.menu != nil
-        }
-        XCTAssertFalse(menuButtons.isEmpty, "Expected native menu-backed UIButton for Picker(.menu)")
     }
 
     @MainActor

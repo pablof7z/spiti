@@ -116,16 +116,15 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(pod0Target?.title, "Pod0")
         XCTAssertEqual(pod0Target?.icon, "🎙️")
 
-        let qaKey = CommandTarget.quickAction(
-            definedAtScopePath: CanonicalLogicalPath("/projects"),
-            actionID: "new-item",
-            anchorScopePath: CanonicalLogicalPath("/projects/pod0")
+        let qaKey = CommandTarget.command(
+            id: CommandID.newNote,
+            boundArguments: [NewNoteCommandArgs.directory: "/projects/pod0"]
         )
         let qaDescriptor = LauncherCommandDescriptor(
             target: qaKey,
             title: "New Item",
             subtitle: nil,
-            category: .quickActions,
+            category: .pinned,
             systemImage: "plus.circle",
             keywords: ["new", "item", "pod0"],
             acceptsTypedTitle: true,
@@ -235,10 +234,9 @@ final class LauncherTests: XCTestCase {
         let historyStore = LauncherHistoryStore(namespace: "test-workspace", defaults: defaults)
         let noteKey = CommandTarget.logicalPath("/archive/old")
         let cmdKey = CommandTarget.globalCommand("open-settings")
-        let qaKey = CommandTarget.quickAction(
-            definedAtScopePath: CanonicalLogicalPath("/projects"),
-            actionID: "new-item",
-            anchorScopePath: CanonicalLogicalPath("/projects/pod0")
+        let qaKey = CommandTarget.command(
+            id: CommandID.newNote,
+            boundArguments: [NewNoteCommandArgs.directory: "/projects/pod0"]
         )
         historyStore.recordUse(target: noteKey, at: now.addingTimeInterval(-300))
         historyStore.recordUse(target: cmdKey, at: now.addingTimeInterval(-100))
@@ -248,7 +246,7 @@ final class LauncherTests: XCTestCase {
         let qaDescriptor = LauncherCommandDescriptor(
             target: qaKey,
             title: "New Item",
-            category: .quickActions,
+            category: .pinned,
             systemImage: "plus.circle",
             boundTarget: pod0Target
         )
@@ -384,16 +382,15 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(scope.breadcrumbs.map(\.icon), ["🛠️", "🎙️", "💡", "🤖"])
 
         let agentTarget = LauncherRanker.resolveTarget(forScope: CanonicalLogicalPath(scope.directoryPath), entries: entries)
-        let actionTarget = CommandTarget.quickAction(
-            definedAtScopePath: CanonicalLogicalPath("/projects"),
-            actionID: "open-issue",
-            anchorScopePath: CanonicalLogicalPath("/projects/pod0/ideas/agent")
+        let actionTarget = CommandTarget.command(
+            id: CommandID.newNote,
+            boundArguments: [NewNoteCommandArgs.directory: "/projects/pod0/ideas/agent"]
         )
         let scopedCommands: [LauncherCommandDescriptor] = [
             LauncherCommandDescriptor(
                 target: actionTarget,
                 title: "Open Issue",
-                category: .quickActions,
+                category: .pinned,
                 systemImage: "ant",
                 keywords: ["issue", "open", "bug"],
                 acceptsTypedTitle: true,
@@ -996,12 +993,6 @@ final class LauncherTests: XCTestCase {
         XCTAssertTrue(globalWithViews.contains(where: { $0.target == viewCommand.target }))
     }
 
-    func testNewNoteInRootSuppressedAtRootAndShownInSubdirectory() {
-        XCTAssertFalse(WorkspaceRootView.shouldIncludeNewNoteInRoot(activeDirectory: ""))
-        XCTAssertFalse(WorkspaceRootView.shouldIncludeNewNoteInRoot(activeDirectory: "/"))
-        XCTAssertTrue(WorkspaceRootView.shouldIncludeNewNoteInRoot(activeDirectory: "projects/spiti"))
-    }
-
     @MainActor
     func testShowHiddenPathsReactivityControlsLauncherVisibility() throws {
         let tempDir = FileManager.default.temporaryDirectory
@@ -1050,8 +1041,14 @@ final class LauncherTests: XCTestCase {
     }
 
     func testCanonicallyEquivalentTemplatePathsHaveOneLauncherIdentity() {
-        let composed = CommandTarget.template(path: CanonicalLogicalPath("/caf\u{e9}"), scope: nil)
-        let decomposed = CommandTarget.template(path: CanonicalLogicalPath("/cafe\u{301}"), scope: nil)
+        let composed = CommandTarget.command(
+            id: CommandID.newNote,
+            boundArguments: [NewNoteCommandArgs.template: CanonicalLogicalPath("/caf\u{e9}").rawValue]
+        )
+        let decomposed = CommandTarget.command(
+            id: CommandID.newNote,
+            boundArguments: [NewNoteCommandArgs.template: CanonicalLogicalPath("/cafe\u{301}").rawValue]
+        )
         XCTAssertEqual(composed, decomposed)
         XCTAssertEqual(composed.storageID, decomposed.storageID)
     }
@@ -1547,7 +1544,7 @@ final class LauncherTests: XCTestCase {
 
     private func makeBenchmarkGlobalCommands() -> [LauncherCommandDescriptor] {
         var cmds = makeSampleGlobalCommands()
-        let categories: [LauncherCommandCategory] = [.navigation, .note, .window, .clipboard, .settings, .quickActions]
+        let categories: [LauncherCommandCategory] = [.navigation, .note, .window, .clipboard, .settings, .pinned]
         for i in 0..<35 {
             cmds.append(
                 LauncherCommandDescriptor(

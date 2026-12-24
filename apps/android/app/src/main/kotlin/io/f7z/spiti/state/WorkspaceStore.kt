@@ -18,10 +18,9 @@ import io.f7z.spiti.domain.invites.ParsedSpitiLink
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.NoteDocument
-import io.f7z.spiti.domain.views.PathQuickActions
-import io.f7z.spiti.domain.views.QuickActionSurface
-import io.f7z.spiti.domain.views.QuickActionPathIdentity
-import io.f7z.spiti.domain.views.ResolvedQuickAction
+import io.f7z.spiti.domain.views.PathPinnedCommands
+import io.f7z.spiti.domain.views.PinnedCommandPathIdentity
+import io.f7z.spiti.domain.views.ResolvedPinnedCommand
 import io.f7z.spiti.domain.views.AppearanceSettings
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
 import io.f7z.spiti.domain.views.LocalSettingsDocument
@@ -2939,31 +2938,24 @@ class WorkspaceStore(
         return assetMetasByLowerPath[normalized.lowercase(Locale.ROOT)]
     }
 
-    fun resolveWorkspaceQuickActions(
+    fun resolveWorkspacePinnedCommands(
         scopePath: String,
-        surface: QuickActionSurface,
         inheritedOnly: Boolean = false,
-    ): List<ResolvedQuickAction> {
+    ): List<ResolvedPinnedCommand> {
         val state = _uiState.value
-        val groupId = state.activeGroupId ?: return emptyList()
-        val ancestors = logicalPathAncestors(scopePath).map { QuickActionPathIdentity(it.authoredPath, it.comparisonKey) }
-        val resolver = currentPathResolver()
-        val actions = PathQuickActions.resolve(ancestors, surface, groupId, state.localSettings, state.sharedPathSettings) { target, anchor ->
-            resolver.resolveActionDirectory(anchor.authoredPath, target)
-        }
-        if (!inheritedOnly) return actions
+        if (state.activeGroupId == null) return emptyList()
+        val ancestors = logicalPathAncestors(scopePath).map { PinnedCommandPathIdentity(it.authoredPath, it.comparisonKey) }
+        val pins = PathPinnedCommands.resolve(ancestors, state.sharedPathSettings)
+        if (!inheritedOnly) return pins
         val current = ancestors.lastOrNull() ?: return emptyList()
-        return actions.filter { it.definedAt.comparisonKey != current.comparisonKey }
+        return pins.filter { it.definedAt.comparisonKey != current.comparisonKey }
     }
 
-    fun canResolveQuickActionAnchor(anchor: String): Boolean =
-        currentPathResolver().hasExistingScope(anchor)
-
-    fun isQuickActionDestinationValid(anchor: String, target: String): Boolean =
+    fun isPinnedCommandDirectoryValid(anchor: String, target: String): Boolean =
         currentPathResolver().resolveActionDirectory(anchor, target) != null
 
-    fun draftForQuickAction(action: ResolvedQuickAction): NewNoteDraft? =
-        prepareQuickActionDraft(_uiState.value, action) { anchor -> currentPathResolver().resolveScope(anchor) }
+    fun resolvePinnedCommandDirectory(anchor: String, target: String): String? =
+        currentPathResolver().resolveActionDirectory(anchor, target)
 
     private fun currentPathResolver(): LogicalPathResolver {
         val state = _uiState.value

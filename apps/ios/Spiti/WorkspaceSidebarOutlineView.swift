@@ -7,6 +7,12 @@ enum WorkspaceSidebarMode: Equatable {
     case pathMultiPicker
 }
 
+struct SidebarPinnedCommandItem: Equatable, Hashable, Sendable {
+    let resolved: ResolvedPinnedCommand
+    let title: String
+    let systemImage: String
+}
+
 struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var mode: WorkspaceSidebarMode = .fullSidebar
     var groupTitle: String = "Notes"
@@ -14,7 +20,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var pinnedViewSummariesByPath: [String: ViewSidebarSummary] = [:]
     let pinnedItems: [WorkspaceEntrySummary]
     var assetRevisionTick: Int = 0
-    var quickActionsRevisionTick: Int = 0
+    var pinnedCommandsRevisionTick: Int = 0
     var unseenPaths: Set<String> = []
     var recentlyOpenedAtByPath: [String: Date] = [:]
     var collapseWindowForDirectory: ((String) -> FolderCollapseWindow)? = nil
@@ -22,7 +28,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var hasUnseenContacts: Bool = false
     var folderIconImage: ((String) -> UIImage?)? = nil
     var noteIconImage: ((String, String?) -> UIImage?)? = nil
-    var quickActionsForPath: ((String) -> [ResolvedPathQuickAction])? = nil
+    var pinnedCommandsForPath: ((String) -> [SidebarPinnedCommandItem])? = nil
     @Binding var selection: WorkspaceSidebarSelection?
     @Binding var expandedNodeIDs: Set<String>
     var scrollToSelectionToken: Int = 0
@@ -47,7 +53,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     let onMoveNode: (WorkspaceSidebarNode, String, String?) -> Void
     var onMarkSeen: (([String]) -> Void)? = nil
     var onOpenAppearance: ((String, String) -> Void)? = nil
-    var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)? = nil
+    var onRunPinnedCommand: ((ResolvedPinnedCommand, String) -> Void)? = nil
     var onOpenWithDisposition: ((WorkspaceSidebarSelection, OpenDisposition) -> Void)? = nil
     var pathCatalog: LogicalPathCatalog? = nil
     var extraContentInsets: UIEdgeInsets = .zero
@@ -69,7 +75,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onMoveNode = onMoveNode
         controller.onMarkSeen = onMarkSeen
         controller.onOpenAppearance = onOpenAppearance
-        controller.onRunQuickAction = onRunQuickAction
+        controller.onRunPinnedCommand = onRunPinnedCommand
         controller.onOpenWithDisposition = onOpenWithDisposition
         controller.pathCatalog = pathCatalog
         #if targetEnvironment(macCatalyst)
@@ -87,7 +93,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         }
         controller.folderIconImage = folderIconImage
         controller.noteIconImage = noteIconImage
-        controller.quickActionsForPath = quickActionsForPath
+        controller.pinnedCommandsForPath = pinnedCommandsForPath
         controller.collapseWindowForDirectory = collapseWindowForDirectory
         controller.liveUpdatedAtForPath = liveUpdatedAtForPath
         controller.update(
@@ -97,7 +103,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             pinnedViewSummariesByPath: pinnedViewSummariesByPath,
             pinnedItems: pinnedItems,
             assetRevisionTick: assetRevisionTick,
-            quickActionsRevisionTick: quickActionsRevisionTick,
+            pinnedCommandsRevisionTick: pinnedCommandsRevisionTick,
             unseenPaths: unseenPaths,
             recentlyOpenedAtByPath: recentlyOpenedAtByPath,
             selection: selection,
@@ -125,7 +131,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onMoveNode = onMoveNode
         controller.onMarkSeen = onMarkSeen
         controller.onOpenAppearance = onOpenAppearance
-        controller.onRunQuickAction = onRunQuickAction
+        controller.onRunPinnedCommand = onRunPinnedCommand
         controller.onOpenWithDisposition = onOpenWithDisposition
         controller.pathCatalog = pathCatalog
         #if targetEnvironment(macCatalyst)
@@ -138,7 +144,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.customLayoutsForMenu = customLayoutsForMenu
         controller.folderIconImage = folderIconImage
         controller.noteIconImage = noteIconImage
-        controller.quickActionsForPath = quickActionsForPath
+        controller.pinnedCommandsForPath = pinnedCommandsForPath
         controller.collapseWindowForDirectory = collapseWindowForDirectory
         controller.liveUpdatedAtForPath = liveUpdatedAtForPath
         controller.onExpandedChange = { updated in
@@ -153,7 +159,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             pinnedViewSummariesByPath: pinnedViewSummariesByPath,
             pinnedItems: pinnedItems,
             assetRevisionTick: assetRevisionTick,
-            quickActionsRevisionTick: quickActionsRevisionTick,
+            pinnedCommandsRevisionTick: pinnedCommandsRevisionTick,
             unseenPaths: unseenPaths,
             recentlyOpenedAtByPath: recentlyOpenedAtByPath,
             selection: selection,
@@ -1268,7 +1274,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     var onExpandedChange: ((Set<String>) -> Void)?
     var onMarkSeen: (([String]) -> Void)?
     var onOpenAppearance: ((String, String) -> Void)?
-    var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)?
+    var onRunPinnedCommand: ((ResolvedPinnedCommand, String) -> Void)?
     var onOpenWithDisposition: ((WorkspaceSidebarSelection, OpenDisposition) -> Void)?
     var pathCatalog: LogicalPathCatalog?
     #if targetEnvironment(macCatalyst)
@@ -1357,11 +1363,11 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var pinnedByPath: [String: WorkspaceEntrySummary] = [:]
     private var pinnedPathsLower: Set<String> = []
     private var currentAssetRevisionTick: Int = 0
-    private var currentQuickActionsRevisionTick: Int = 0
+    private var currentPinnedCommandsRevisionTick: Int = 0
     private var currentScrollToSelectionToken: Int = 0
     var folderIconImage: ((String) -> UIImage?)?
     var noteIconImage: ((String, String?) -> UIImage?)?
-    var quickActionsForPath: ((String) -> [ResolvedPathQuickAction])?
+    var pinnedCommandsForPath: ((String) -> [SidebarPinnedCommandItem])?
     private var nodeByID: [String: WorkspaceSidebarNode] = [:]
     var nodeIDByLowerPath: [String: String] = [:]
     private var parentIDByNodeID: [String: String] = [:]
@@ -1587,7 +1593,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         pinnedViewSummariesByPath: [String: ViewSidebarSummary] = [:],
         pinnedItems: [WorkspaceEntrySummary],
         assetRevisionTick: Int = 0,
-        quickActionsRevisionTick: Int = 0,
+        pinnedCommandsRevisionTick: Int = 0,
         unseenPaths: Set<String> = [],
         recentlyOpenedAtByPath: [String: Date] = [:],
         selection: WorkspaceSidebarSelection?,
@@ -1611,8 +1617,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         self.mode = mode
         let assetsChanged = (assetRevisionTick != currentAssetRevisionTick)
         currentAssetRevisionTick = assetRevisionTick
-        let quickActionsChanged = (quickActionsRevisionTick != currentQuickActionsRevisionTick)
-        currentQuickActionsRevisionTick = quickActionsRevisionTick
+        let pinnedCommandsChanged = (pinnedCommandsRevisionTick != currentPinnedCommandsRevisionTick)
+        currentPinnedCommandsRevisionTick = pinnedCommandsRevisionTick
         let nextUnseenLower = Set(unseenPaths.map { $0.lowercased() })
         let unseenChanged = (nextUnseenLower != self.unseenPathsLower)
         let nextRecentlyOpenedLower = Dictionary(
@@ -1627,7 +1633,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             WorkspaceSidebarTree.hoistContext(forRootNotePath: $0, in: tree, groupTitle: groupTitle)
         }
         let hoistChanged = (nextHoistContext != activeHoistContext || nextHoistRootPath != currentHoistRootPath)
-        let treeChanged = (tree != currentTree || assetsChanged || quickActionsChanged)
+        let treeChanged = (tree != currentTree || assetsChanged || pinnedCommandsChanged)
         let viewSummariesChanged = (pinnedViewSummariesByPath != self.pinnedViewSummariesByPath)
         let pinnedChanged = (pinnedItems != currentPinnedItems || assetsChanged || viewSummariesChanged)
         let expandedChanged = (expandedNodeIDs != self.expandedNodeIDs)
@@ -1727,7 +1733,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         if modeChanged || displayedTreeChanged || projectionKindChanged || emptyRootsChanged || pinnedChanged || expandedChanged || leafCollapseInputsChanged {
             var changedNodeIDs: [String] = []
             if displayedTreeChanged || projectionKindChanged {
-                if assetsChanged || quickActionsChanged || modeChanged || hoistChanged || projectionKindChanged {
+                if assetsChanged || pinnedCommandsChanged || modeChanged || hoistChanged || projectionKindChanged {
                     changedNodeIDs = Array(nodeByID.keys)
                 } else {
                     for (nodeID, node) in nodeByID {
@@ -2682,7 +2688,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         listCell.accessibilityCustomActions = nil
                     }
                 } else {
-                    let rowQuickActions = self.quickActionsForPath?(notePath) ?? []
+                    let rowPinnedCommands = self.pinnedCommandsForPath?(notePath) ?? []
                     let showsDisclosure = hasChildren && !self.isFlatForestMode
                     listCell.configureDisclosureCaret(
                         isVisible: showsDisclosure,
@@ -2715,11 +2721,11 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     listCell.accessibilityValue = valueParts.isEmpty ? nil : valueParts.joined(separator: ", ")
 
                     var customActions: [UIAccessibilityCustomAction] = []
-                    if let onRunQuickAction = self.onRunQuickAction {
-                        for resolved in rowQuickActions {
+                    if let onRunPinnedCommand = self.onRunPinnedCommand {
+                        for item in rowPinnedCommands {
                             customActions.append(
-                                UIAccessibilityCustomAction(name: resolved.action.name) { _ in
-                                    onRunQuickAction(resolved)
+                                UIAccessibilityCustomAction(name: item.title) { _ in
+                                    onRunPinnedCommand(item.resolved, notePath)
                                     return true
                                 }
                             )
@@ -3460,18 +3466,18 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         self?.onSetPinned?(node.notePath, !isPinned)
                     }
                 )
-                if let rowQuickActions = self?.quickActionsForPath?(node.notePath),
-                   !rowQuickActions.isEmpty,
-                   self?.onRunQuickAction != nil {
-                    let quickMenuItems = rowQuickActions.map { resolved in
+                if let rowPinnedCommands = self?.pinnedCommandsForPath?(node.notePath),
+                   !rowPinnedCommands.isEmpty,
+                   self?.onRunPinnedCommand != nil {
+                    let pinnedMenuItems = rowPinnedCommands.map { item in
                         UIAction(
-                            title: resolved.action.name,
-                            image: UIImage(systemName: resolved.action.icon)
+                            title: item.title,
+                            image: UIImage(systemName: item.systemImage)
                         ) { _ in
-                            self?.onRunQuickAction?(resolved)
+                            self?.onRunPinnedCommand?(item.resolved, node.notePath)
                         }
                     }
-                    actions.append(UIMenu(options: .displayInline, children: quickMenuItems))
+                    actions.append(UIMenu(options: .displayInline, children: pinnedMenuItems))
                 }
                 if (node.isDirectory || !(node.children?.isEmpty ?? true)),
                    let scope = WorkspaceLayoutScope.rootScopePath(from: node.logicalPath) {

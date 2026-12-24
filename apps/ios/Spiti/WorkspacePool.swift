@@ -1082,7 +1082,7 @@ final class WorkspacePool: ObservableObject {
             case .contentChanged:
                 break
             case .pathsMoved(_, let logicalMapping):
-                KeymapStore.shared.rekeyPathOverrides(mapping: logicalMapping)
+                KeymapStore.shared.rekeyPathOverrides(mapping: logicalMapping, pathParameterIDs: { store?.commandCatalog.pathParameterIDs(for: $0) ?? [] })
             case .logicalPathsRemoved(let paths):
                 let pruned: [CanonicalLogicalPath]
                 if let self {
@@ -1094,7 +1094,7 @@ final class WorkspacePool: ObservableObject {
                 } else {
                     pruned = paths
                 }
-                KeymapStore.shared.prunePathOverrides(for: pruned)
+                KeymapStore.shared.prunePathOverrides(for: pruned, pathParameterIDs: { store?.commandCatalog.pathParameterIDs(for: $0) ?? [] })
             case .layoutDeleted(let layoutID):
                 KeymapStore.shared.pruneOverride(for: .command(id: CommandID.switchLayout(id: layoutID)))
             }

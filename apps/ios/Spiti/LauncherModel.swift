@@ -48,26 +48,34 @@ final class LauncherPinStore {
     private let defaults: UserDefaults
     private let storageKey: String
     private var cachedData: Data?
-    private var cachedTargets: [CommandTarget] = []
+    private var cachedEntries: [PinnedLauncherEntry] = []
 
     init(namespace: String, defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        self.storageKey = "spiti.launcherPins.v2.\(namespace)"
+        self.storageKey = "spiti.launcherPins.v3.\(namespace)"
     }
 
-    func pinnedTargets() -> [CommandTarget] {
+    func pinnedEntries() -> [PinnedLauncherEntry] {
         let data = defaults.data(forKey: storageKey)
         if data != cachedData {
             cachedData = data
-            cachedTargets = data.flatMap {
-                try? JSONDecoder().decode([CommandTarget].self, from: $0)
+            cachedEntries = data.flatMap {
+                try? JSONDecoder().decode([PinnedLauncherEntry].self, from: $0)
             } ?? []
         }
-        return cachedTargets
+        return cachedEntries
+    }
+
+    func pinnedTargets() -> [CommandTarget] {
+        pinnedEntries().map(\.target)
     }
 
     func pinnedTargetSet() -> Set<CommandTarget> {
         Set(pinnedTargets())
+    }
+
+    func disposition(for target: CommandTarget) -> PinnedOpenDisposition? {
+        pinnedEntries().first(where: { $0.target == target })?.disposition
     }
 
     func isPinned(_ target: CommandTarget) -> Bool {
@@ -75,24 +83,24 @@ final class LauncherPinStore {
     }
 
     @discardableResult
-    func togglePin(_ target: CommandTarget) -> Bool {
-        var targets = pinnedTargets()
-        if targets.contains(target) {
-            targets.removeAll(where: { $0 == target })
-            save(targets)
+    func togglePin(_ target: CommandTarget, disposition: PinnedOpenDisposition? = nil) -> Bool {
+        var entries = pinnedEntries()
+        if entries.contains(where: { $0.target == target }) {
+            entries.removeAll(where: { $0.target == target })
+            save(entries)
             return false
         } else {
-            targets.insert(target, at: 0)
-            save(targets)
+            entries.insert(PinnedLauncherEntry(target: target, disposition: disposition), at: 0)
+            save(entries)
             return true
         }
     }
 
-    private func save(_ targets: [CommandTarget]) {
-        guard let data = try? JSONEncoder().encode(targets) else { return }
+    private func save(_ entries: [PinnedLauncherEntry]) {
+        guard let data = try? JSONEncoder().encode(entries) else { return }
         defaults.set(data, forKey: storageKey)
         cachedData = data
-        cachedTargets = targets
+        cachedEntries = entries
     }
 }
 
@@ -670,7 +678,7 @@ struct LauncherBoundTarget: Equatable, Hashable {
 // MARK: - Unified Commands & Launcher Items
 
 enum LauncherCommandCategory: String, CaseIterable, Hashable, Sendable {
-    case quickActions
+    case pinned
     case create
     case editor
     case note
@@ -683,7 +691,7 @@ enum LauncherCommandCategory: String, CaseIterable, Hashable, Sendable {
 
     var title: String {
         switch self {
-        case .quickActions: return "Quick Action"
+        case .pinned: return "Pinned"
         case .create: return "Create"
         case .editor: return "Editor"
         case .note: return "Note"
@@ -1445,7 +1453,7 @@ enum LauncherRanker {
                 isHidden: folderHidden
             )
 
-        case .command, .parameterizedCommand, .scopedCommand, .quickAction, .template, .launcherPreset:
+        case .command, .parameterizedCommand, .scopedCommand, .launcherPreset:
             guard let descriptor = commandLookup[target] else { return nil }
             return LauncherItem(
                 kind: .command(descriptor: descriptor, typedTitle: nil),

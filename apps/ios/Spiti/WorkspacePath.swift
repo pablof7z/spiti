@@ -169,7 +169,7 @@ struct LogicalPathCatalog {
         resolver.hasExistingScope(logicalPath: scope.authoredPath)
     }
 
-    func quickActionDirectory(target: String, anchor: CanonicalLogicalPath) -> String? {
+    func resolveActionDirectory(target: String, relativeTo anchor: CanonicalLogicalPath) -> String? {
         resolver.resolveActionDirectory(anchor: anchor.authoredPath, target: target)
     }
 

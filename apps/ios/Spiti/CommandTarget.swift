@@ -8,7 +8,6 @@ import Observation
 enum CommandID {
     // General
     static let newNote = "workspace.new-note"
-    static let newNoteRoot = "workspace.new-note-root"
     static let newContact = "workspace.new-contact"
     static let newView = "workspace.new-view"
     static let newTemplate = "workspace.new-template"
@@ -187,6 +186,13 @@ enum CommandID {
     }
 }
 
+/// Canonical parameter IDs for the built-in `workspace.new-note` parameterized command.
+enum NewNoteCommandArgs {
+    static let template = "template"
+    static let directory = "directory"
+    static let title = "title"
+}
+
 /// Single canonical identity for every bindable, pinnable, MRU-tracked, and runnable target in Spiti+.
 enum CommandTarget: Codable, Hashable, Sendable {
     /// Any global, built-in, contextual active-note, group-switch, or plugin command.
@@ -197,14 +203,6 @@ enum CommandTarget: Codable, Hashable, Sendable {
     case path(CanonicalLogicalPath)
     /// A command bound to a specific canonical logical path scope.
     case scopedCommand(commandID: String, scopePath: CanonicalLogicalPath)
-    /// A path-scoped quick action anchored to a specific canonical logical path.
-    case quickAction(
-        definedAtScopePath: CanonicalLogicalPath,
-        actionID: String,
-        anchorScopePath: CanonicalLogicalPath
-    )
-    /// Instantiate a template in a fixed scope or in the active directory.
-    case template(path: CanonicalLogicalPath, scope: CanonicalLogicalPath?)
     /// A saved pre-filled launcher invocation ("meta-command").
     case launcherPreset(id: UUID)
 
@@ -246,7 +244,7 @@ enum CommandTarget: Codable, Hashable, Sendable {
         switch self {
         case .command(let id), .scopedCommand(let id, _), .parameterizedCommand(let id, _):
             return CommandID.isPluginCommand(id) ? id : nil
-        case .path, .quickAction, .template, .launcherPreset:
+        case .path, .launcherPreset:
             return nil
         }
     }
@@ -269,10 +267,6 @@ enum CommandTarget: Codable, Hashable, Sendable {
             return "path:\(path.rawValue)"
         case .scopedCommand(let commandID, let scopePath):
             return "scoped-cmd:\(commandID)@\(scopePath.rawValue)"
-        case .quickAction(let definedAt, let actionID, let anchor):
-            return "qa:\(definedAt.rawValue)::\(actionID)@\(anchor.rawValue)"
-        case .template(let path, let scope):
-            return "template:\(path.rawValue.utf8.count):\(path.rawValue)\(scope?.rawValue ?? "")"
         case .launcherPreset(let id):
             return "preset:\(id.uuidString.lowercased())"
         }

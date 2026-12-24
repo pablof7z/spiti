@@ -60,8 +60,8 @@ struct PathSettingsSheet: View {
         DevicePlatform.isMac || horizontalSizeClass == .regular
     }
 
-    private var quickActionsCount: Int {
-        store.definedQuickActions(forScopePath: target.scopePath, scope: .everyoneInGroup).count
+    private var pinnedCommandsCount: Int {
+        store.definedPinnedCommands(forScopePath: target.scopePath).count
     }
 
     private var showsTitleProperties: Bool {
@@ -125,13 +125,13 @@ struct PathSettingsSheet: View {
         sections.append(
             PathSettingsSectionItem(
                 id: "quick-actions",
-                title: "Quick Actions",
-                systemImage: "bolt.fill",
+                title: "Pinned Commands",
+                systemImage: "pin.fill",
                 iconColor: .orange,
-                badgeText: quickActionsCount > 0 ? "\(quickActionsCount)" : nil,
-                accessibilityIdentifier: "path-settings-quick-actions-row"
+                badgeText: pinnedCommandsCount > 0 ? "\(pinnedCommandsCount)" : nil,
+                accessibilityIdentifier: "path-settings-pinned-commands-row"
             ) {
-                PathQuickActionsManagerView(store: store, sync: sync, target: target)
+                PathPinnedCommandsSettingsView(store: store, sync: sync, target: target)
             }
         )
         if showsAdvancedSection {

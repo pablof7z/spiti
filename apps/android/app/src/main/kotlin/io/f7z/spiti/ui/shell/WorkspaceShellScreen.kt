@@ -66,9 +66,8 @@ import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.ItemSortContext
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
-import io.f7z.spiti.domain.views.PathQuickActions
-import io.f7z.spiti.domain.views.QuickActionSurface
-import io.f7z.spiti.domain.views.ResolvedQuickAction
+import io.f7z.spiti.domain.views.PathPinnedCommands
+import io.f7z.spiti.domain.views.ResolvedPinnedCommand
 import io.f7z.spiti.domain.views.SettingsPathTarget
 import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.views.ViewResolution
@@ -83,7 +82,8 @@ import io.f7z.spiti.state.SyncStatus
 import io.f7z.spiti.state.WorkspaceDestination
 import io.f7z.spiti.state.WorkspaceStore
 import io.f7z.spiti.state.WorkspaceUiState
-import io.f7z.spiti.ui.commands.QuickActionsSettings
+import io.f7z.spiti.ui.commands.PinnedCommandsSettings
+import io.f7z.spiti.ui.commands.WorkspaceCommandID
 import io.f7z.spiti.ui.commands.CommandHistory
 import io.f7z.spiti.ui.commands.LauncherMode
 import io.f7z.spiti.ui.commands.LauncherShortcutRequest
@@ -124,11 +124,31 @@ fun WorkspaceShellScreen(
     var launcherError by remember(groupId) { mutableStateOf<String?>(null) }
     var pageAction by remember(groupId) { mutableStateOf<LauncherPageAction?>(null) }
 
-    var configuredActions by remember(state.activeGroupId) { mutableStateOf<SettingsPathTarget?>(null) }
-    val runAction: (ResolvedQuickAction) -> Unit = { action ->
+    var configuredPinnedCommands by remember(state.activeGroupId) { mutableStateOf<SettingsPathTarget?>(null) }
+    val runPinnedCommand: (ResolvedPinnedCommand, String) -> Unit = { resolved, scopePath ->
         val current = store.uiState.value
-        if (current.activeGroupId == state.activeGroupId && current.canMutateGroupSettings) {
-            store.draftForQuickAction(action)?.let(store::openNoteDraft)
+        if (current.activeGroupId == state.activeGroupId) {
+            val pin = resolved.pin
+            val cmdId = pin.commandId?.takeIf { it.isNotBlank() }
+            val pinPath = pin.path?.takeIf { it.isNotBlank() }
+            if (cmdId != null) {
+                if (cmdId == WorkspaceCommandID.NEW_NOTE) {
+                    if (current.canMutateGroupSettings) {
+                        val dirArg = pin.arguments["directory"].orEmpty()
+                        val dir = store.resolvePinnedCommandDirectory(scopePath, dirArg)
+                        if (dir != null) store.createNote(inDirectory = dir)
+                    }
+                } else {
+                    val perform = commands(current).firstOrNull {
+                        it.target == LauncherTarget.Command(cmdId, pin.arguments) || it.target == LauncherTarget.Command(cmdId)
+                    }?.perform
+                    if (perform != null) {
+                        runCatching { perform(null) }
+                    }
+                }
+            } else if (pinPath != null) {
+                store.openLogicalPath(pinPath) {}
+            }
         }
     }
 
@@ -166,16 +186,6 @@ fun WorkspaceShellScreen(
                         launcherError = "This preset’s scope is unavailable in the active workspace."
                     else -> launcher.open(preset.mode, preset.query, preset.scopePath)
                 }
-            }
-            is LauncherTarget.QuickAction -> {
-                val action = resolveLauncherQuickAction(store, target, current)
-                if (action == null) {
-                    launcherError = "This Quick Action is unavailable in the active workspace."
-                    return
-                }
-                runAction(action)
-                commandHistory?.record(target.historyId)
-                launcher.close()
             }
             is LauncherTarget.Command -> {
                 val perform = commands(current).firstOrNull { it.target == target }?.perform
@@ -225,8 +235,8 @@ fun WorkspaceShellScreen(
                             onCreateNote = { dir -> store.createNote(inDirectory = dir) },
                             onOpenSettings = onOpenSettings,
                             onManageGroups = onOpenSettings,
-                            onRunQuickAction = runAction,
-                            onConfigureQuickActions = { configuredActions = it },
+                            onRunPinnedCommand = runPinnedCommand,
+                            onConfigurePinnedCommands = { configuredPinnedCommands = it },
                         )
                     }
                 },
@@ -243,8 +253,8 @@ fun WorkspaceShellScreen(
                     shortcutLabel = hotkeys.keymap.openerLabel,
                     launcherPageAction = pageAction,
                     onLauncherPageActionHandled = { pageAction = null },
-                    onRunQuickAction = runAction,
-                    onConfigureQuickActions = { configuredActions = it },
+                    onRunPinnedCommand = runPinnedCommand,
+                    onConfigurePinnedCommands = { configuredPinnedCommands = it },
                 )
             }
         } else {
@@ -274,13 +284,13 @@ fun WorkspaceShellScreen(
                                 scope.launch { drawerState.close() }
                                 onOpenSettings()
                             },
-                            onRunQuickAction = {
+                            onRunPinnedCommand = { resolved, scopePath ->
                                 scope.launch { drawerState.close() }
-                                runAction(it)
+                                runPinnedCommand(resolved, scopePath)
                             },
-                            onConfigureQuickActions = {
+                            onConfigurePinnedCommands = {
                                 scope.launch { drawerState.close() }
-                                configuredActions = it
+                                configuredPinnedCommands = it
                             },
                         )
                     }
@@ -299,30 +309,30 @@ fun WorkspaceShellScreen(
                     shortcutLabel = hotkeys.keymap.openerLabel,
                     launcherPageAction = pageAction,
                     onLauncherPageActionHandled = { pageAction = null },
-                    onRunQuickAction = runAction,
-                    onConfigureQuickActions = { configuredActions = it },
+                    onRunPinnedCommand = runPinnedCommand,
+                    onConfigurePinnedCommands = { configuredPinnedCommands = it },
                 )
             }
         }
     }
 
-    val target = configuredActions
+    val target = configuredPinnedCommands
     if (target != null && groupId != null) {
-        QuickActionsSettings(
+        PinnedCommandsSettings(
             path = target.scopePath,
-            isValidDestination = { store.isQuickActionDestinationValid(target.scopePath, it) },
-            sharedActions = PathQuickActions.definedShared(target.scopePath, state.sharedPathSettings),
-            inheritedActions = store.resolveWorkspaceQuickActions(target.scopePath, QuickActionSurface.PAGE, inheritedOnly = true),
+            isValidDestination = { store.isPinnedCommandDirectoryValid(target.scopePath, it) },
+            sharedPins = PathPinnedCommands.definedShared(target.scopePath, state.sharedPathSettings),
+            inheritedPins = store.resolveWorkspacePinnedCommands(target.scopePath, inheritedOnly = true),
             canEditShared = state.canMutateGroupSettings,
-            onSaveShared = { actions ->
+            onSaveShared = { pins ->
                 val current = store.uiState.value
                 if (groupId == current.activeGroupId && current.canMutateGroupSettings) {
-                    PathQuickActions.updatedShared(actions, target, current.sharedPathSettings).forEach { (path, node) ->
+                    PathPinnedCommands.updatedShared(pins, target, current.sharedPathSettings).forEach { (path, node) ->
                         store.updateSharedPathSettings(path, node, expectedGroupId = groupId)
                     }
                 }
             },
-            onDismiss = { configuredActions = null },
+            onDismiss = { configuredPinnedCommands = null },
         )
     }
 
@@ -404,8 +414,8 @@ private fun ShellMainContent(
     shortcutLabel: String,
     launcherPageAction: LauncherPageAction?,
     onLauncherPageActionHandled: () -> Unit,
-    onRunQuickAction: (ResolvedQuickAction) -> Unit,
-    onConfigureQuickActions: (SettingsPathTarget) -> Unit,
+    onRunPinnedCommand: (ResolvedPinnedCommand, String) -> Unit,
+    onConfigurePinnedCommands: (SettingsPathTarget) -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
     val isWide = LocalConfiguration.current.smallestScreenWidthDp >= 600
@@ -417,10 +427,12 @@ private fun ShellMainContent(
 
     val groupId = state.activeGroupId
     val scopePath = LayeredSettingsResolver.scopePath(activeNotePath.orEmpty())
-    val pageActions = remember(scopePath, groupId, state.localSettings, state.sharedPathSettings, state.notesMap.keys, state.canMutateGroupSettings) {
-        if (groupId == null || !state.canMutateGroupSettings) emptyList() else store.resolveWorkspaceQuickActions(scopePath, QuickActionSurface.PAGE).launchableInWorkspace()
+    val pagePins = remember(scopePath, groupId, state.sharedPathSettings, state.notesMap.keys, state.canMutateGroupSettings) {
+        if (groupId == null) emptyList() else store.resolveWorkspacePinnedCommands(scopePath).launchableInWorkspace().filter {
+            state.canMutateGroupSettings || it.pin.commandId != WorkspaceCommandID.NEW_NOTE
+        }
     }
-    var actionsExpanded by remember(groupId, activeNotePath) { mutableStateOf(false) }
+    var pinsExpanded by remember(groupId, activeNotePath) { mutableStateOf(false) }
     val activeView = remember(draftDestination, activeNotePath, persistedMarkdown, state.fileViews) {
         if (draftDestination != null || activeNotePath == null || !parsedDoc.isView) {
             null
@@ -567,16 +579,16 @@ private fun ShellMainContent(
                         Icon(Icons.Default.EditNote, contentDescription = "Create note")
                     }
 
-                    if (pageActions.isNotEmpty()) {
+                    if (pagePins.isNotEmpty()) {
                         Box {
-                            IconButton(onClick = { actionsExpanded = true }) {
-                                Icon(Icons.Default.Bolt, contentDescription = "Quick Actions")
+                            IconButton(onClick = { pinsExpanded = true }) {
+                                Icon(Icons.Default.Bolt, contentDescription = "Pinned Commands")
                             }
-                            DropdownMenu(expanded = actionsExpanded, onDismissRequest = { actionsExpanded = false }) {
-                                for (action in pageActions) {
-                                    DropdownMenuItem(text = { Text(action.action.name) }, onClick = {
-                                        actionsExpanded = false
-                                        onRunQuickAction(action)
+                            DropdownMenu(expanded = pinsExpanded, onDismissRequest = { pinsExpanded = false }) {
+                                for (resolved in pagePins) {
+                                    DropdownMenuItem(text = { Text(resolved.pin.displayLabel) }, onClick = {
+                                        pinsExpanded = false
+                                        onRunPinnedCommand(resolved, scopePath)
                                     })
                                 }
                             }
@@ -954,8 +966,8 @@ private fun ShellMainContent(
             canViewChanges = true,
             onOpenProperties = { showPropertiesSheet = true },
             onOpenChanges = { showChangesScreen = true },
-            onOpenQuickActions = {
-                onConfigureQuickActions(LayeredSettingsResolver.target(activeNotePath, noteTitle))
+            onOpenPinnedCommands = {
+                onConfigurePinnedCommands(LayeredSettingsResolver.target(activeNotePath, noteTitle))
             },
             onDismiss = { showPageSettings = false },
         )

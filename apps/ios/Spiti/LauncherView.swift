@@ -392,7 +392,7 @@ struct LauncherView: View {
             let allTrackedTargets = Set(pinnedTargetsSnapshot).union(historySnapshot.keys)
             for target in allTrackedTargets where commandsByTarget[target] == nil {
                 switch target {
-                case .scopedCommand, .quickAction, .template, .launcherPreset, .parameterizedCommand:
+                case .scopedCommand, .launcherPreset, .parameterizedCommand:
                     if let resolved = resolveCommandForTarget(target) {
                         commandsByTarget[target] = resolved
                     }
@@ -688,11 +688,8 @@ struct LauncherView: View {
     // MARK: - Composable Plugin Command Pills & Scoped Completion
 
     private func compositionDisplayLabel(_ comp: LauncherCommandComposition) -> String {
-        store.pluginHost.formattedParameterizedTitle(
+        store.commandCatalog.formattedTitle(
             canonicalCommandID: comp.canonicalCommandID,
-            fallbackTitle: comp.title,
-            parameterSummary: comp.parameterSummary,
-            parameters: comp.allParameters,
             boundArguments: comp.boundArguments,
             includePluginPrefix: false
         )
@@ -721,8 +718,13 @@ struct LauncherView: View {
                     .accessibilityIdentifier("launcher-composition-context-badge")
                 }
 
-                if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == comp.canonicalCommandID }) {
-                    Text("\(hostCmd.pluginDisplayName):")
+                if let spec = store.commandCatalog.command(id: comp.canonicalCommandID),
+                   let pluginDisplayName = spec.pluginDisplayName {
+                    Text("\(pluginDisplayName):")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("\(comp.title):")
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
@@ -732,7 +734,7 @@ struct LauncherView: View {
                     if param.kind == .text && isActive {
                         EmptyView()
                     } else if let boundValue = comp.boundArguments[param.id], !boundValue.isEmpty {
-                        let label = store.pluginHost.displayTitle(
+                        let label = store.commandCatalog.displayTitle(
                             for: comp.canonicalCommandID,
                             parameterID: param.id,
                             value: boundValue
@@ -997,7 +999,7 @@ struct LauncherView: View {
         let bound = comp.boundArguments
         isLoadingCompletions = true
         Task { @MainActor in
-            let items = await store.pluginHost.completeLauncherArgument(
+            let items = await store.commandCatalog.completeArgument(
                 canonicalCommandID: cmdID,
                 parameterID: paramID,
                 query: q,
@@ -1018,13 +1020,11 @@ struct LauncherView: View {
         for comp: LauncherCommandComposition,
         explicitModifiers: NavigationModifiers?
     ) -> OpenDisposition? {
-        guard let hostCmd = store.pluginHost.launcherCommands().first(where: {
-            $0.canonicalCommandID == comp.canonicalCommandID
-        }),
-              let support = hostCmd.command.dispositionSupport?.dispositionSupport,
-              support != .none else {
+        guard let spec = store.commandCatalog.command(id: comp.canonicalCommandID),
+              spec.dispositionSupport != .none else {
             return nil
         }
+        let support = spec.dispositionSupport
         let modifiers: NavigationModifiers
         #if targetEnvironment(macCatalyst)
         if let explicitModifiers {
@@ -1061,7 +1061,7 @@ struct LauncherView: View {
         let cmdID = comp.canonicalCommandID
         let bound = comp.boundArguments
         Task { @MainActor in
-            let nextDynamic = await store.pluginHost.dynamicParameters(
+            let nextDynamic = await store.commandCatalog.dynamicParameters(
                 for: cmdID,
                 boundArguments: bound
             )
@@ -1118,7 +1118,7 @@ struct LauncherView: View {
             let cmdID = comp.canonicalCommandID
             let bound = comp.boundArguments
             Task { @MainActor in
-                let nextDynamic = await store.pluginHost.dynamicParameters(
+                let nextDynamic = await store.commandCatalog.dynamicParameters(
                     for: cmdID,
                     boundArguments: bound
                 )
@@ -1617,7 +1617,7 @@ struct LauncherView: View {
         }
         guard let item = selectedItem else { return }
         let isParameterized = item.target.map {
-            store.pluginHost.isParameterizedLauncherCommand($0)
+            store.commandCatalog.isParameterized($0)
         } ?? false
         switch LauncherRanker.tabTransition(
             for: item,
@@ -1660,7 +1660,7 @@ struct LauncherView: View {
                 presentation.composition = comp
                 presentation.spec.query = ""
                 Task { @MainActor in
-                    let nextDynamic = await store.pluginHost.dynamicParameters(
+                    let nextDynamic = await store.commandCatalog.dynamicParameters(
                         for: cmdID,
                         boundArguments: bound
                     )

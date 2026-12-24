@@ -779,15 +779,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return results
     }
 
-    func isParameterizedLauncherCommand(_ target: CommandTarget) -> Bool {
-        guard let id = target.pluginCommandID else { return false }
-        let hostCmd = launcherCommands().first(where: { $0.canonicalCommandID == id })
-        if case .parameterizedCommand = target {
-            return hostCmd != nil
-        }
-        return hostCmd?.command.parameters.isEmpty == false
-    }
-
     private func resolveLauncherProvider(
         canonicalCommandID: String
     ) -> (provider: any PluginLauncherCommandProviding, localID: String)? {
@@ -832,36 +823,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             boundArguments: boundArguments,
             context: self
         )
-    }
-
-    /// Single shared formatter for parameterized command labels across Launcher pills, pins, recents, and keymaps.
-    func formattedParameterizedTitle(
-        canonicalCommandID: String,
-        fallbackTitle: String,
-        parameterSummary: String?,
-        parameters: [PluginCommandParameter],
-        boundArguments: [String: String],
-        includePluginPrefix: Bool
-    ) -> String {
-        guard let summary = parameterSummary, !summary.isEmpty else { return fallbackTitle }
-        var rendered = summary
-        for param in parameters {
-            let token = "{\(param.id)}"
-            if let value = boundArguments[param.id], !value.isEmpty {
-                let label = displayTitle(
-                    for: canonicalCommandID,
-                    parameterID: param.id,
-                    value: value
-                ) ?? value
-                rendered = rendered.replacingOccurrences(of: token, with: label)
-            }
-        }
-        if includePluginPrefix,
-           let hostCmd = launcherCommands().first(where: { $0.canonicalCommandID == canonicalCommandID }) {
-            let prefix = "\(hostCmd.pluginDisplayName): "
-            return rendered.hasPrefix(prefix) ? rendered : "\(prefix)\(rendered)"
-        }
-        return rendered
     }
 
     func displayTitle(
