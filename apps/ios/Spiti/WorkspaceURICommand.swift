@@ -62,6 +62,10 @@ struct OpenURIArguments {
         .executed(.object([Output.pane.rawValue: pane, Output.uri.rawValue: uri]))
     }
 
+    static func workspaceResult(uri: String, outcome: CommandDispatchResult) -> CommandDispatchResult {
+        outcome.isExecuted ? opened(uri: .string(uri)) : outcome
+    }
+
     static func workspaceDestination(_ uri: String) -> WorkspaceOwnedURI? {
         URL(string: uri).flatMap(WorkspaceOwnedURI.init(url:))
     }
@@ -231,12 +235,9 @@ extension WorkspaceRootView {
                 guard let open = WorkspaceCommandRouter.shared.openOwnedURI else {
                     return .unavailable(reason: "Workspace navigation unavailable.")
                 }
-                switch await open(route, requestedDisposition, input.mode == .interactive) {
-                case .executed:
-                    return OpenURIArguments.opened(uri: .string(rawURI))
-                case let failure:
-                    return failure
-                }
+                return OpenURIArguments.workspaceResult(
+                    uri: rawURI, outcome: await open(route, requestedDisposition, input.mode == .interactive)
+                )
                 #else
                 if case .folder = route {
                     return .unavailable(reason: "Opening a local folder is available on Mac.")
@@ -244,7 +245,9 @@ extension WorkspaceRootView {
                 guard input.mode == .interactive, let onOpenOwnedURI else {
                     return .unavailable(reason: "This link requires opening another workspace interactively.")
                 }
-                return await onOpenOwnedURI(route, requestedDisposition)
+                return OpenURIArguments.workspaceResult(
+                    uri: rawURI, outcome: await onOpenOwnedURI(route, requestedDisposition)
+                )
                 #endif
             }
             if let resolved = WorkspaceNavigator.resolveURL(rawURI, pluginHost: store.pluginHost) {

@@ -47,13 +47,12 @@ enum CommandDiscovery {
         }
 
         for command in CommandRegistry.builtIns where byID[command.id] == nil {
-            guard let discovery = command.discovery else { continue }
             if let executable = command.executable?.descriptor {
-                let reason = discovery.unavailableReason(hasWindow: hasWindow, capabilities: caps)
+                let reason = command.availability?.unavailableReason(hasWindow: hasWindow, capabilities: caps)
                 byID[command.id] = executable.appCommandDescriptor(
                     available: reason == nil, unavailableReason: reason
                 )
-            } else {
+            } else if let discovery = command.discovery {
                 byID[command.id] = discovery.descriptor(
                     id: command.id, title: command.title, hasWindow: hasWindow, caps: caps
                 )

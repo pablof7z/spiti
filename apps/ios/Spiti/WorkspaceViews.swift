@@ -3365,7 +3365,7 @@ struct WorkspaceRootView: View {
                 guard let creationDirectory = creationDirectory() else { return .unavailable(reason: "The original note location is unavailable.") }
                 return createNewTemplate(directory: creationDirectory)
             case CommandID.saveNote:
-                if let reason = CommandRegistry.builtInsByID[id]?.discovery?.unavailableReason(
+                if let reason = CommandRegistry.builtInsByID[id]?.availability?.unavailableReason(
                     hasWindow: true, capabilities: commandMenuCapabilities
                 ) { return .unavailable(reason: reason) }
                 saveActiveNote()

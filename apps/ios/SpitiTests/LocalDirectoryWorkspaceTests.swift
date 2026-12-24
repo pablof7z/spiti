@@ -277,6 +277,11 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             activate: false
         )))
         XCTAssertTrue(noteResp.ok)
+        XCTAssertEqual(
+            noteResp.result?.field("uri"),
+            .string("spiti://local/projects/spiti?item=todo-42&disposition=split-left")
+        )
+        XCTAssertEqual(noteResp.result?.field("pane"), .null)
         XCTAssertEqual(pool.pendingDeepLinkDelivery?.windowID, primaryID)
         XCTAssertEqual(pool.pendingDeepLinkDelivery?.deepLink.path, "/projects/spiti")
         XCTAssertEqual(pool.pendingDeepLinkDelivery?.deepLink.itemID, "todo-42")

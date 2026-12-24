@@ -154,8 +154,8 @@ struct SpitiCommands: Commands {
     }
 
     private func canRunBuiltIn(_ id: String) -> Bool {
-        guard let discovery = CommandRegistry.builtInsByID[id]?.discovery else { return false }
-        return discovery.unavailableReason(
+        guard let availability = CommandRegistry.builtInsByID[id]?.availability else { return false }
+        return availability.unavailableReason(
             hasWindow: router.hasActiveDispatcher, capabilities: capabilities
         ) == nil
     }

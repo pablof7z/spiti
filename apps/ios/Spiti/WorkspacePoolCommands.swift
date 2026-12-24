@@ -130,7 +130,8 @@ extension WorkspacePool {
 
     func handleOpenURICommand(_ command: MacAppOpenURICommand) async -> MacAppCommandResponse {
         if let route = OpenURIArguments.workspaceDestination(command.uri) {
-            return finishCommand(await openOwnedURI(route, disposition: command.disposition, activate: command.activate))
+            let outcome = await openOwnedURI(route, disposition: command.disposition, activate: command.activate)
+            return finishCommand(OpenURIArguments.workspaceResult(uri: command.uri, outcome: outcome))
         }
 
         if primaryFallbackWindowID() == nil {

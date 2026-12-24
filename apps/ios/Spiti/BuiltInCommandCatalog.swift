@@ -1,5 +1,19 @@
 import Foundation
 
+struct BuiltInCommandAvailability: Equatable, Sendable {
+    var capability: (KeyPath<CommandMenuCapabilities, Bool> & Sendable)? = nil
+    var explanation: String? = nil
+    var requiresWindow = true
+
+    func unavailableReason(hasWindow: Bool, capabilities: CommandMenuCapabilities) -> String? {
+        if requiresWindow && !hasWindow { return "No active workspace window" }
+        if let capability, !capabilities[keyPath: capability] {
+            return explanation ?? "Command unavailable in the active workspace"
+        }
+        return nil
+    }
+}
+
 struct BuiltInCommandDiscovery: Equatable, Sendable {
     enum Scope: String, Sendable {
         case window
@@ -12,16 +26,12 @@ struct BuiltInCommandDiscovery: Equatable, Sendable {
     var unavailableReason: String? = nil
     var requiresWindow = true
 
-    func unavailableReason(hasWindow: Bool, capabilities: CommandMenuCapabilities) -> String? {
-        if requiresWindow && !hasWindow { return "No active workspace window" }
-        if let capability, !capabilities[keyPath: capability] {
-            return unavailableReason ?? "Command unavailable in the active workspace"
-        }
-        return nil
+    var availability: BuiltInCommandAvailability {
+        .init(capability: capability, explanation: unavailableReason, requiresWindow: requiresWindow)
     }
 
     func descriptor(id: String, title: String, hasWindow: Bool, caps: CommandMenuCapabilities) -> AppCommandDescriptor {
-        let reason = unavailableReason(hasWindow: hasWindow, capabilities: caps)
+        let reason = availability.unavailableReason(hasWindow: hasWindow, capabilities: caps)
         return AppCommandDescriptor(
             id: id, title: title, description: description, scope: scope.rawValue,
             executionMode: "ui", inputSchema: [:], producesOutput: false,
@@ -42,9 +52,15 @@ struct BuiltInCommandDefinition: Identifiable, Sendable {
 
     var discovery: BuiltInCommandDiscovery? = nil
     var requiresNoteContext = false
-    var supportsPipelineExecution = true
+    var requiresStandaloneInvocation = false
     var unmanagedWindowAction: UnmanagedWindowAction? = nil
     var executable: BuiltInExecutableCommands.Definition? = nil
+    var executableAvailability: BuiltInCommandAvailability? = nil
+
+    var availability: BuiltInCommandAvailability? { executableAvailability ?? discovery?.availability }
+    var supportsPipelineExecution: Bool {
+        executable?.descriptor.supportsPipelineExecution ?? !requiresStandaloneInvocation
+    }
 
     enum UnmanagedWindowAction: Equatable, Sendable {
         case close
@@ -82,15 +98,13 @@ enum CommandRegistry {
     static let builtIns: [BuiltInCommandDefinition] = [
         // General
         executable(
-            BuiltInExecutableCommands.openURIDefinition, host: .dynamicShortcutsMenu,
-            discovery: .init(scope: .window, description: "Open a URI in the active workspace")
+            BuiltInExecutableCommands.openURIDefinition, host: .dynamicShortcutsMenu
         ),
         executable(
             BuiltInExecutableCommands.newNoteDefinition, host: .menuBar,
             binding: HotkeyBinding(key: .character("n"), modifiers: .command),
-            discovery: .init(
-                scope: .window, description: "Create a new note in the current scope",
-                capability: \CommandMenuCapabilities.hasActiveWorkspace, unavailableReason: "No active workspace"
+            availability: .init(
+                capability: \CommandMenuCapabilities.hasActiveWorkspace, explanation: "No active workspace"
             )
         ),
         BuiltInCommandDefinition(
@@ -117,7 +131,7 @@ enum CommandRegistry {
             macDefault: HotkeyBinding(key: .character("s"), modifiers: .command),
             iPadDefault: HotkeyBinding(key: .character("s"), modifiers: .command),
             discovery: .init(scope: .path, description: "Flush and save the active note", capability: \CommandMenuCapabilities.canEditActiveNote, unavailableReason: "No editable note active"),
-            requiresNoteContext: true, supportsPipelineExecution: false
+            requiresNoteContext: true, requiresStandaloneInvocation: true
         ),
         BuiltInCommandDefinition(
             id: CommandID.insertInlineView, title: "Insert Inline View", subtitle: "Embed a live View in the current note",
@@ -440,28 +454,27 @@ enum CommandRegistry {
         ),
         executable(
             BuiltInExecutableCommands.newContactDefinition, host: .dynamicShortcutsMenu,
-            discovery: .init(
-                scope: .window, description: "Create a new contact in the active workspace",
-                capability: \CommandMenuCapabilities.hasNewContact, unavailableReason: "Contacts unavailable in current workspace"
+            availability: .init(
+                capability: \CommandMenuCapabilities.hasNewContact, explanation: "Contacts unavailable in current workspace"
             )
         ),
         executable(
             BuiltInExecutableCommands.newViewDefinition, host: .dynamicShortcutsMenu,
-            discovery: .init(
-                scope: .window, description: "Create a new View in the active workspace",
-                capability: \CommandMenuCapabilities.hasNewView, unavailableReason: "Views unavailable in current workspace"
+            availability: .init(
+                capability: \CommandMenuCapabilities.hasNewView, explanation: "Views unavailable in current workspace"
             )
         ),
     ]
 
     private static func executable(
         _ definition: BuiltInExecutableCommands.Definition,
-        host: ShortcutHost, binding: HotkeyBinding? = nil, discovery: BuiltInCommandDiscovery
+        host: ShortcutHost, binding: HotkeyBinding? = nil,
+        availability: BuiltInCommandAvailability = .init()
     ) -> BuiltInCommandDefinition {
         BuiltInCommandDefinition(
             id: definition.descriptor.id, title: definition.descriptor.title, subtitle: nil,
             scope: .global, host: host, isMacOnly: false, macDefault: binding, iPadDefault: binding,
-            discovery: discovery, executable: definition
+            executable: definition, executableAvailability: availability
         )
     }
 
