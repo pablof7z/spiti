@@ -3335,8 +3335,7 @@ struct WorkspaceRootView: View {
         input: String?,
         disposition: OpenDisposition? = nil,
         sourcePaneID: UUID? = nil,
-        mode: CommandInvocationMode = .interactive,
-        pipelineExecution: CommandPipelineExecution? = nil
+        capturedContext: CommandPipelineRunner.SnapshotContext? = nil
     ) -> CommandDispatchResult {
         switch target {
         case .command(let id):
@@ -3352,24 +3351,22 @@ struct WorkspaceRootView: View {
             if isLauncherOpen {
                 launcherSession.dismiss()
             }
-            if let pipelineExecution, let requirement = CommandRegistry.definition(for: target)?.pipelineContext,
+            if let capturedContext, let requirement = CommandRegistry.definition(for: target)?.contextRequirement,
                requirement != .none {
-                guard let originalPath = pipelineExecution.snapshot.logicalPath,
+                guard let originalPath = capturedContext.logicalPath,
                       currentSelectedLogicalPath().map({ CanonicalLogicalPath($0) }) == CanonicalLogicalPath(originalPath) else {
                     return .unavailable(reason: "The note active when this command started is no longer selected.")
                 }
                 if requirement == .editorSelection,
-                   store.pluginHost.liveEditorSelection != pipelineExecution.snapshot.selection {
-                    return .unavailable(reason: "The editor selection changed after this command started.")
+                   capturedContext.selection == nil || store.pluginHost.liveEditorSelection != capturedContext.selection {
+                    return .unavailable(reason: "The command has no matching editor selection.")
                 }
-            }
-            func creationDirectory() -> String? {
-                pipelineExecution == nil ? activeNewNoteDirectory : pipelineExecution?.snapshot.creationDirectory
             }
             switch id {
             case CommandID.newTemplate:
-                guard let creationDirectory = creationDirectory() else { return .unavailable(reason: "The original note location is unavailable.") }
-                return createNewTemplate(directory: creationDirectory)
+                let directory = capturedContext == nil ? activeNewNoteDirectory : capturedContext?.creationDirectory
+                guard let directory else { return .unavailable(reason: "The original note location is unavailable.") }
+                return createNewTemplate(directory: directory)
             case CommandID.saveNote:
                 if let reason = CommandRegistry.builtInsByID[id]?.availability?.unavailableReason(
                     hasWindow: true, capabilities: commandMenuCapabilities
@@ -3527,7 +3524,7 @@ struct WorkspaceRootView: View {
                     action(tabIdx)
                     return .executed(nil)
                 }
-                if mode == .interactive, pipelineExecution == nil,
+                if capturedContext == nil,
                    let cmd = buildGlobalLauncherCommands().first(where: { $0.target == target }) {
                     cmd.perform(input, disposition)
                     return .executed(nil)

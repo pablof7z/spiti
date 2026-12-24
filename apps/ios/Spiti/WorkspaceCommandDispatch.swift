@@ -123,6 +123,17 @@ extension WorkspaceRootView {
             return launcherSession.isOpen && launcherSession.presentation.selectionToken == launcherToken
         }
 
+        func dispatchSynchronousCommand() -> CommandDispatchResult {
+            let useAmbientContext = input.pipelineExecution == nil && input.allowsAmbientEditorContext
+            return dispatchCommandTargetSync(
+                target,
+                input: input.stringArgument("title") ?? input.logicalPath,
+                disposition: input.disposition,
+                sourcePaneID: input.sourcePaneID,
+                capturedContext: useAmbientContext ? nil : snapshot
+            )
+        }
+
         switch target {
         case .command(let id):
             if let definition = BuiltInExecutableCommands.definition(for: id) {
@@ -180,14 +191,7 @@ extension WorkspaceRootView {
                     return .failed(reason: reason)
                 }
             }
-            return dispatchCommandTargetSync(
-                target,
-                input: input.stringArgument("title") ?? input.logicalPath,
-                disposition: input.disposition,
-                sourcePaneID: input.sourcePaneID,
-                mode: input.mode,
-                pipelineExecution: input.pipelineExecution
-            )
+            return dispatchSynchronousCommand()
 
         case .pipeline(let pipelineID):
             guard input.pipelineExecution == nil else {
@@ -246,12 +250,7 @@ extension WorkspaceRootView {
             return await executePipelineSteps(steps, snapshot: snapshot)
 
         default:
-            return dispatchCommandTargetSync(
-                target,
-                input: input.stringArgument("title") ?? input.logicalPath,
-                disposition: input.disposition,
-                sourcePaneID: input.sourcePaneID
-            )
+            return dispatchSynchronousCommand()
         }
     }
 }

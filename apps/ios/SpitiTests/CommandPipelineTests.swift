@@ -883,7 +883,7 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     #if targetEnvironment(macCatalyst)
-    func testHookAndCLICommandsDoNotInheritAnEditorSelection() throws {
+    func testHookAndCLICommandsDoNotInheritAnEditorSelection() async throws {
         let store = try makeWorkspaceStore()
         let workspace = WorkspaceRootView(
             store: store,
@@ -918,6 +918,19 @@ final class CommandPipelineTests: XCTestCase {
         }
         XCTAssertNil(cli.logicalPath)
         XCTAssertNil(cli.selection)
+
+        for id in [CommandID.saveNote, CommandID.editorToggleBold] {
+            let result = await workspace.dispatchCommandTargetAsync(
+                .command(id: id),
+                input: .programmatic(logicalPath: "/notes/another-note", invocationContext: event)
+            )
+            XCTAssertEqual(result, .unavailable(reason: "The note active when this command started is no longer selected."))
+        }
+        let template = await workspace.dispatchCommandTargetAsync(
+            .command(id: CommandID.newTemplate),
+            input: .programmatic(logicalPath: "/missing-directory")
+        )
+        XCTAssertEqual(template, .unavailable(reason: "The original note location is unavailable."))
     }
 
     func testOpenURIKeepsEmbeddedDispositionUnlessAnOverrideWasSupplied() async throws {

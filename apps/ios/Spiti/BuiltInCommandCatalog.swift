@@ -75,11 +75,11 @@ struct BuiltInCommandDefinition: Identifiable, Sendable {
         #endif
     }
 
-    enum PipelineContext {
+    enum ContextRequirement {
         case none, note, editorSelection
     }
 
-    var pipelineContext: PipelineContext {
+    var contextRequirement: ContextRequirement {
         if CommandID.editorAction(for: id) != nil { return .editorSelection }
         return requiresNoteContext ? .note : .none
     }
