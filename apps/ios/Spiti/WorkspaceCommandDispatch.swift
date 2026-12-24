@@ -241,9 +241,9 @@ extension WorkspaceRootView {
                 case .system:
                     return .unavailable(reason: "The URI could not be opened.")
                 }
-            } else if case .note(let storagePath, let isArchived) = store.resolveTarget(forLogicalPath: rawURI), !isArchived {
+            } else if let selection = store.resolveSelection(forDeepLinkPath: rawURI, existingOnly: true) {
                 // Also support workspace-relative logical paths passed to open-uri.
-                resolvedSelection = .note(path: storagePath)
+                resolvedSelection = selection
                 resolvedURIValue = .string(rawURI)
             } else {
                 return .failed(reason: "Unsupported or invalid URI: \(rawURI)")

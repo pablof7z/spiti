@@ -487,6 +487,16 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertNil(workspace.commandCreationDirectory(for: "/projects/missing"))
     }
 
+    func testExistingOnlyURIPathResolutionDoesNotCreateDrafts() throws {
+        let store = try makeWorkspaceStore()
+        store.edit("projects/notes.md", text: "# Notes")
+        XCTAssertEqual(store.resolveSelection(forDeepLinkPath: "/projects/notes", existingOnly: true), .note(path: "projects/notes.md"))
+        XCTAssertNil(store.resolveSelection(forDeepLinkPath: "/projects/missing", existingOnly: true))
+        guard case .newDraft = store.resolveSelection(forDeepLinkPath: "/projects/missing") else {
+            return XCTFail("Expected normal deep-link navigation to allow a draft")
+        }
+    }
+
     func testMissingLaterPromptStopsPipelineBeforeSideEffects() async {
         let steps = [
             CommandPipelineStep(commandID: "first"),
