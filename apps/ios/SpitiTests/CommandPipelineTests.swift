@@ -575,12 +575,7 @@ final class CommandPipelineTests: XCTestCase {
             sceneID: sceneID
         )
         let target = try XCTUnwrap(pending.returnedValue?.field("pane")?.stringValue)
-        let presented = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            MainActor.assumeIsolated {
-                self.hasVisibleCommandActivityIndicator(in: host.view)
-            }
-        }, object: nil)
-        await fulfillment(of: [presented], timeout: 2)
+        try await assertCommandActivityVisibility(true, in: host.view)
 
         let opened = await router.dispatch(
             .command(id: CommandID.openURI),
@@ -591,12 +586,17 @@ final class CommandPipelineTests: XCTestCase {
         )
         XCTAssertEqual(opened.returnedValue?.field("pane")?.stringValue, target)
         XCTAssertEqual(opened.returnedValue?.field("uri")?.stringValue, "/destination")
-        let resolved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            MainActor.assumeIsolated {
-                !self.hasVisibleCommandActivityIndicator(in: host.view)
-            }
-        }, object: nil)
-        await fulfillment(of: [resolved], timeout: 2)
+        try await assertCommandActivityVisibility(false, in: host.view)
+    }
+
+    private func assertCommandActivityVisibility(
+        _ isVisible: Bool, in view: UIView, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while hasVisibleCommandActivityIndicator(in: view) != isVisible && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(hasVisibleCommandActivityIndicator(in: view), isVisible, file: file, line: line)
     }
 
     private func hasVisibleCommandActivityIndicator(in view: UIView) -> Bool {
