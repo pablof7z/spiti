@@ -5,12 +5,17 @@ import SpitiPluginKit
 final class CommandPipelineExecution: Equatable {
     let snapshot: CommandPipelineRunner.SnapshotContext
     let workspaceToken: UUID?
+    let workspaceGroupID: UUID?
     let isComposite: Bool
     private var rollbackActions: [@MainActor () -> Void] = []
 
-    init(snapshot: CommandPipelineRunner.SnapshotContext, workspaceToken: UUID? = nil, isComposite: Bool = true) {
+    init(
+        snapshot: CommandPipelineRunner.SnapshotContext, workspaceToken: UUID? = nil,
+        workspaceGroupID: UUID? = nil, isComposite: Bool = true
+    ) {
         self.snapshot = snapshot
         self.workspaceToken = workspaceToken
+        self.workspaceGroupID = workspaceGroupID
         self.isComposite = isComposite
     }
 

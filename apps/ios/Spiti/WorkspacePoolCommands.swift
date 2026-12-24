@@ -46,7 +46,7 @@ extension WorkspacePool {
     func handleRunCommand(_ command: MacAppRunCommand) async -> MacAppCommandResponse {
         let router = commandRouter
         let target = CommandTarget.command(id: command.id, boundArguments: command.arguments)
-        let input = CommandInvocationInput.programmatic(
+        var input = CommandInvocationInput.programmatic(
             logicalPath: command.path,
             arguments: command.arguments,
             invocationContext: command.invocationContext
@@ -61,6 +61,7 @@ extension WorkspacePool {
             guard let sceneID = router.sceneID(forWorkspaceGroup: groupID) else {
                 return .unavailable("No command window for the requested workspace.")
             }
+            input.workspaceGroupID = groupID
             let result = await router.dispatch(target, input: input, sceneID: sceneID)
             return finishCommand(result, activate: command.activate)
         }

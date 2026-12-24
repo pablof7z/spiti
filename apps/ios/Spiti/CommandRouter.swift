@@ -17,6 +17,7 @@ struct CommandInvocationInput: Equatable, Sendable {
     var invocationContext: CommandValue?
     var disposition: OpenDisposition?
     var sourcePaneID: UUID?
+    var workspaceGroupID: UUID?
     var pipelineExecution: CommandPipelineExecution?
     var resolvedURI: ResolvedWorkspaceURL?
 
@@ -249,7 +250,7 @@ final class WorkspaceCommandRouter: ObservableObject {
         weak var dispatcher: (any WorkspaceCommandDispatcher)?
         weak var catalog: (any CommandTargetCatalog)?
         var capabilities: CommandMenuCapabilities
-        let workspaceGroupID: UUID?
+        let workspaceGroupID: () -> UUID?
     }
 
     private let sceneRegistry = SceneRegistry<SceneEntry>(tracker: .shared)
@@ -360,7 +361,7 @@ final class WorkspaceCommandRouter: ObservableObject {
     }
 
     func sceneID(forWorkspaceGroup groupID: UUID) -> String? {
-        sceneRegistry.sceneID { $0.workspaceGroupID == groupID && $0.dispatcher != nil }
+        sceneRegistry.sceneID { $0.workspaceGroupID() == groupID && $0.dispatcher != nil }
     }
 
     func waitForActiveDispatcher(sceneID: String? = nil, timeout: Duration = .seconds(5)) async -> Bool {
@@ -413,7 +414,7 @@ final class WorkspaceCommandRouter: ObservableObject {
         dispatcher: any WorkspaceCommandDispatcher,
         capabilities: CommandMenuCapabilities,
         catalog: any CommandTargetCatalog,
-        workspaceGroupID: UUID? = nil,
+        workspaceGroupID: @escaping () -> UUID? = { nil },
         token: UUID = UUID()
     ) -> UUID {
         let assigned = sceneRegistry.register(
@@ -467,9 +468,16 @@ final class WorkspaceCommandRouter: ObservableObject {
         input: CommandInvocationInput = .interactive(),
         sceneID: String? = nil
     ) async -> CommandDispatchResult {
-        if let token = input.pipelineExecution?.workspaceToken {
-            guard let sceneID, sceneRegistry.token(for: sceneID) == token else {
+        if let execution = input.pipelineExecution, let token = execution.workspaceToken {
+            guard let sceneID, let entry = sceneRegistry.entry(for: sceneID),
+                  sceneRegistry.token(for: sceneID) == token,
+                  entry.workspaceGroupID() == execution.workspaceGroupID else {
                 return .unavailable(reason: "The workspace changed while the composite command was running.")
+            }
+        }
+        if let groupID = input.workspaceGroupID {
+            guard let sceneID, sceneRegistry.entry(for: sceneID)?.workspaceGroupID() == groupID else {
+                return .unavailable(reason: "The requested workspace changed before dispatch.")
             }
         }
         var (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)

@@ -378,7 +378,8 @@ extension WorkspaceRootView {
             return .failed(reason: reason)
         }
         let execution = CommandPipelineExecution(
-            snapshot: snapshot, workspaceToken: commandBridge.commandToken, isComposite: isComposite
+            snapshot: snapshot, workspaceToken: commandBridge.commandToken,
+            workspaceGroupID: store.groupID, isComposite: isComposite
         )
         let sceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
         let result = await CommandPipelineRunner.run(

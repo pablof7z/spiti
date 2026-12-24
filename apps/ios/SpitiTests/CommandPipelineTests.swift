@@ -142,12 +142,12 @@ final class CommandPipelineTests: XCTestCase {
         let groupB = UUID()
         let token = router.register(
             sceneID: "scene", dispatcher: original, capabilities: CommandMenuCapabilities(),
-            catalog: original, workspaceGroupID: groupA
+            catalog: original, workspaceGroupID: { groupA }
         )
         XCTAssertEqual(router.sceneID(forWorkspaceGroup: groupA), "scene")
         router.register(
             sceneID: "scene", dispatcher: replacement, capabilities: CommandMenuCapabilities(),
-            catalog: replacement, workspaceGroupID: groupB
+            catalog: replacement, workspaceGroupID: { groupB }
         )
         XCTAssertNil(router.sceneID(forWorkspaceGroup: groupA))
         XCTAssertEqual(router.sceneID(forWorkspaceGroup: groupB), "scene")
@@ -158,7 +158,9 @@ final class CommandPipelineTests: XCTestCase {
             return .executed(nil)
         }
         var input = CommandInvocationInput.programmatic()
-        input.pipelineExecution = CommandPipelineExecution(snapshot: .init(mode: .programmatic), workspaceToken: token)
+        input.pipelineExecution = CommandPipelineExecution(
+            snapshot: .init(mode: .programmatic), workspaceToken: token, workspaceGroupID: groupA
+        )
         let result = await router.dispatch(.command(id: CommandID.saveNote), input: input, sceneID: "scene")
         XCTAssertEqual(result, .unavailable(reason: "The workspace changed while the composite command was running."))
         XCTAssertFalse(didRun)

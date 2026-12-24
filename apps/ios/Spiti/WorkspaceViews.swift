@@ -1477,7 +1477,7 @@ struct WorkspaceRootView: View {
             dispatcher: commandBridge,
             capabilities: capabilities,
             catalog: commandBridge,
-            workspaceGroupID: store.groupID,
+            workspaceGroupID: { [weak store] in store?.groupID },
             token: commandBridge.commandToken
         )
         store.pluginHost.registerScene(
