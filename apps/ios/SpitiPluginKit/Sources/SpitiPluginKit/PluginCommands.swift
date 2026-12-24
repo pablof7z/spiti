@@ -181,6 +181,8 @@ public struct PluginLauncherCommand: Identifiable {
     public let outputFields: [PluginCommandOutputField]
     public let dispositionSupport: PluginDispositionSupport?
     public let supportsPipelineExecution: Bool
+    /// The launcher prepares this same command for the registered daemon action.
+    public let composesDaemonAction: Bool
     public let perform: @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
 
     public func replacingTitle(_ title: String) -> Self {
@@ -207,6 +209,7 @@ public struct PluginLauncherCommand: Identifiable {
         outputFields: [PluginCommandOutputField] = [],
         dispositionSupport: PluginDispositionSupport? = nil,
         supportsPipelineExecution: Bool = true,
+        composesDaemonAction: Bool = false,
         perform: @escaping @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
     ) {
         self.id = id
@@ -218,6 +221,7 @@ public struct PluginLauncherCommand: Identifiable {
         self.outputFields = outputFields
         self.dispositionSupport = dispositionSupport
         self.supportsPipelineExecution = supportsPipelineExecution
+        self.composesDaemonAction = composesDaemonAction
         self.perform = perform
     }
 }

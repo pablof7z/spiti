@@ -199,7 +199,7 @@ struct SpitiCommands: Commands {
                 router.dispatchInteractive(.command(id: CommandID.newBrowserTab))
             }
             .hotkeyShortcut(shortcut(for: CommandID.newBrowserTab))
-            .disabled(!capabilities.hasNewBrowserTab)
+            .disabled(!canRunBuiltIn(CommandID.newBrowserTab))
 
             #if targetEnvironment(macCatalyst)
             Button("Open Folder…") {
@@ -218,25 +218,25 @@ struct SpitiCommands: Commands {
                 router.dispatchInteractive(.command(id: CommandID.newTab))
             }
             .hotkeyShortcut(shortcut(for: CommandID.newTab))
-            .disabled(!capabilities.hasNewTab)
+            .disabled(!canRunBuiltIn(CommandID.newTab))
 
             Button("Reopen Closed Tab") {
                 router.dispatchInteractive(.command(id: CommandID.reopenClosedTab))
             }
             .hotkeyShortcut(shortcut(for: CommandID.reopenClosedTab))
-            .disabled(!capabilities.hasReopenClosedTab)
+            .disabled(!canRunBuiltIn(CommandID.reopenClosedTab))
 
             Button("Split Vertically") {
                 router.dispatchInteractive(.command(id: CommandID.splitVertically))
             }
             .hotkeyShortcut(shortcut(for: CommandID.splitVertically))
-            .disabled(!capabilities.hasSplitVertically)
+            .disabled(!canRunBuiltIn(CommandID.splitVertically))
 
             Button("Split Horizontally") {
                 router.dispatchInteractive(.command(id: CommandID.splitHorizontally))
             }
             .hotkeyShortcut(shortcut(for: CommandID.splitHorizontally))
-            .disabled(!capabilities.hasSplitHorizontally)
+            .disabled(!canRunBuiltIn(CommandID.splitHorizontally))
             #endif
         }
 
@@ -369,13 +369,13 @@ struct SpitiCommands: Commands {
                 router.dispatchInteractive(.command(id: CommandID.back))
             }
             .hotkeyShortcut(shortcut(for: CommandID.back))
-            .disabled(!capabilities.canGoBack)
+            .disabled(!canRunBuiltIn(CommandID.back))
 
             Button("Forward") {
                 router.dispatchInteractive(.command(id: CommandID.forward))
             }
             .hotkeyShortcut(shortcut(for: CommandID.forward))
-            .disabled(!capabilities.canGoForward)
+            .disabled(!canRunBuiltIn(CommandID.forward))
 
             Button("Focus Location Bar") {
                 router.dispatchInteractive(.command(id: CommandID.focusLocationBar))
@@ -390,13 +390,13 @@ struct SpitiCommands: Commands {
                 router.dispatchInteractive(.command(id: CommandID.toggleSidebar))
             }
             .hotkeyShortcut(shortcut(for: CommandID.toggleSidebar))
-            .disabled(!capabilities.hasToggleSidebar)
+            .disabled(!canRunBuiltIn(CommandID.toggleSidebar))
 
             Button("Toggle Properties") {
                 router.dispatchInteractive(.command(id: CommandID.toggleProperties))
             }
             .hotkeyShortcut(shortcut(for: CommandID.toggleProperties))
-            .disabled(!capabilities.hasToggleProperties)
+            .disabled(!canRunBuiltIn(CommandID.toggleProperties))
             #endif
 
             Button(capabilities.isShowingHiddenPaths ? "Hide Hidden Paths" : "Show Hidden Paths") {
@@ -438,13 +438,13 @@ struct SpitiCommands: Commands {
                 router.dispatchInteractive(.command(id: CommandID.previousTab))
             }
             .hotkeyShortcut(shortcut(for: CommandID.previousTab))
-            .disabled(!capabilities.hasPreviousTab)
+            .disabled(!canRunBuiltIn(CommandID.previousTab))
 
             Button("Next Tab") {
                 router.dispatchInteractive(.command(id: CommandID.nextTab))
             }
             .hotkeyShortcut(shortcut(for: CommandID.nextTab))
-            .disabled(!capabilities.hasNextTab)
+            .disabled(!canRunBuiltIn(CommandID.nextTab))
 
             Divider()
 

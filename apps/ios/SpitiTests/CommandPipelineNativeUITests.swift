@@ -210,22 +210,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
             spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: "current"),
             composition: composition
         )
-        withMountedViews(LauncherView(
-            store: store,
-            pinStore: store.launcherPins,
-            historyStore: store.launcherHistory,
-            activeFolder: nil,
-            presentation: .constant(presentation),
-            onOpenNote: { _, _ in },
-            onCreateNote: { _ in },
-            onOpenURLAction: { _, _, _ in },
-            globalCommandsProvider: { [] },
-            scopedCommandsProvider: { _ in [] },
-            resolveCommandForTarget: { _ in nil },
-            onRunCommand: { _, _, _ in },
-            onRunComposedCommand: { _, _ in },
-            onDismiss: {}
-        )) { views in
+        withMountedViews(makeLauncher(store: store, presentation: presentation)) { views in
             XCTAssertTrue(hasSingleSelectedNativeListRow(views))
         }
     }
@@ -246,7 +231,29 @@ final class CommandPipelineNativeUITests: XCTestCase {
             spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
             composition: LauncherPipelineComposition(steps: steps)
         )
-        withMountedViews(LauncherView(
+        withMountedViews(makeLauncher(store: store, presentation: presentation)) { views in
+            XCTAssertGreaterThanOrEqual(views.filter { $0 is UICollectionViewListCell }.count, 2)
+        }
+    }
+
+    func testTextPromptMountsNativeTextView() throws {
+        let store = try makeCommandPipelineTestStore()
+        let command = BuiltInExecutableCommands.openURI
+        let presentation = LauncherPresentationState(
+            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: "/reference"),
+            composition: LauncherPipelineComposition(
+                canonicalCommandID: command.id, title: command.title, baseParameters: command.parameters
+            )
+        )
+        withMountedViews(makeLauncher(store: store, presentation: presentation)) { views in
+            XCTAssertTrue(views.compactMap { $0 as? UITextView }.contains {
+                $0.accessibilityIdentifier == "launcher-composition-text-input"
+            })
+        }
+    }
+
+    private func makeLauncher(store: WorkspaceStore, presentation: LauncherPresentationState) -> LauncherView {
+        LauncherView(
             store: store,
             pinStore: store.launcherPins,
             historyStore: store.launcherHistory,
@@ -261,9 +268,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
             onRunCommand: { _, _, _ in },
             onRunComposedCommand: { _, _ in },
             onDismiss: {}
-        )) { views in
-            XCTAssertGreaterThanOrEqual(views.filter { $0 is UICollectionViewListCell }.count, 2)
-        }
+        )
     }
 
     func testPendingCommandViewMountsANativeActivityIndicator() {

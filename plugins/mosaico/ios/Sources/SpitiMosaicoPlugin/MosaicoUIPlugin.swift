@@ -291,6 +291,7 @@ public final class MosaicoUIPlugin:
                     PluginCommandParameter(id: "agent", placeholder: "agent", kind: .entity),
                 ],
                 outputFields: outputs,
+                composesDaemonAction: true,
                 perform: { [weak self] invocation, _ in
                     guard let self else { return nil }
                     return try await self.performSendAction(

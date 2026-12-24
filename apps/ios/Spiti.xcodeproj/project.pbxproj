@@ -15,6 +15,7 @@
 		052C0414C3E4958EFF8C2880 /* WorkspaceLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA2EC7BD6B90B04C833232FD /* WorkspaceLayoutTests.swift */; };
 		06343B899B3BC1FBB9513219 /* CaptureIngestionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 731BE462E730DD612BC72235 /* CaptureIngestionTests.swift */; };
 		064032042D623779668D346C /* WorkspaceMentionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B15C423DDBA1F08BE97545B /* WorkspaceMentionsTests.swift */; };
+		075DE5C9E1987C073A08B8BE /* LauncherCompositionSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 867D3A613A8FF02D7C0DFD09 /* LauncherCompositionSession.swift */; };
 		07FA5B5C599E9543458DA40F /* SpitiTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED91714E6D34989984CBC46D /* SpitiTheme.swift */; };
 		08AC7260C106F5C3A365C57A /* WorkspacePluginContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A69AB57AFEDA53155C280DFA /* WorkspacePluginContentView.swift */; };
 		08B8CB2307EBA579BB2EB50D /* MacHooksSettingsClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B049FE23A8D56EAFA2344658 /* MacHooksSettingsClient.swift */; };
@@ -522,6 +523,7 @@
 		83E94A9DA0120E2015D5D13A /* PersistedSplitNode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersistedSplitNode.swift; sourceTree = "<group>"; };
 		84A8A810B8A17E647C3F3F0D /* SpitiMacBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiMacBridge.swift; sourceTree = "<group>"; };
 		85C0FE301BF7703AEC693A53 /* CodeSyntaxHighlighterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeSyntaxHighlighterTests.swift; sourceTree = "<group>"; };
+		867D3A613A8FF02D7C0DFD09 /* LauncherCompositionSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LauncherCompositionSession.swift; sourceTree = "<group>"; };
 		8868BFAB60D1D0F4015CD329 /* SpitiTerminalPlugin */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SpitiTerminalPlugin; path = ../../plugins/terminal/SpitiTerminalPlugin; sourceTree = SOURCE_ROOT; };
 		88EABF2B9E3D6AB5AA2E1B2D /* PluginHostTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginHostTests.swift; sourceTree = "<group>"; };
 		8953E93F352F79B912676F21 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
@@ -754,6 +756,7 @@
 				4F2CA45E778260B776459D13 /* KanbanCardView.swift */,
 				157F4F0459A6C51D8C43C53C /* KanbanColumnsEditorSheet.swift */,
 				2150134F517170D5194F1351 /* KeymapStore.swift */,
+				867D3A613A8FF02D7C0DFD09 /* LauncherCompositionSession.swift */,
 				59AE836DA222E9A2F9A9EA95 /* LauncherModel.swift */,
 				672D9341527D406A6CD2CC05 /* LauncherPipelineCompositionView.swift */,
 				C7951C52B921794B78557EA3 /* LauncherPipelineModel.swift */,
@@ -1495,6 +1498,7 @@
 				2CE41330D85398EBA0DAB0A6 /* KanbanCardView.swift in Sources */,
 				742365A3E8E6885EED8E5F58 /* KanbanColumnsEditorSheet.swift in Sources */,
 				1F557451B9FBD9B0D324AA1E /* KeymapStore.swift in Sources */,
+				075DE5C9E1987C073A08B8BE /* LauncherCompositionSession.swift in Sources */,
 				9FCB2AE66AA2C48AF9D6B86E /* LauncherModel.swift in Sources */,
 				4142FBE9D05D0E9122C69001 /* LauncherPipelineCompositionView.swift in Sources */,
 				31F685B72DED4DF142858215 /* LauncherPipelineModel.swift in Sources */,

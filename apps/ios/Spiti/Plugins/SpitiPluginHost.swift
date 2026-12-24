@@ -868,7 +868,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 scope: hostCmd.command.acceptsPathParameter ? "path" : "window",
                 executionMode: "ui",
                 source: "mac_app",
-                supportsPipelineExecution: hostCmd.command.supportsPipelineExecution
+                supportsPipelineExecution: hostCmd.command.supportsPipelineExecution,
+                composesDaemonAction: hostCmd.command.composesDaemonAction
             )
         }
     }

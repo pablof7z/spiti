@@ -96,7 +96,6 @@ enum CommandPipelineRunner {
     static func run(
         steps: [CommandPipelineStep],
         snapshot: SnapshotContext,
-        runtimeInputs: [String: CommandValue] = [:],
         readOutput: (_ commandID: String, _ field: String, _ value: CommandValue) -> CommandValue?,
         executeStep: @MainActor (
             _ stepIndex: Int,
@@ -110,12 +109,7 @@ enum CommandPipelineRunner {
             return .failed(reason: "Pipeline has no steps.")
         }
 
-        if let reason = CommandPipeline.validateBindings(in: steps) {
-            return .failed(reason: reason)
-        }
-
-        let boundSteps = bindRuntimeInputs(runtimeInputs, to: steps)
-        if let prompt = CommandPipeline.askSlots(in: boundSteps).first {
+        if let prompt = CommandPipeline.askSlots(in: steps).first {
             return .failed(reason: "Step \(prompt.stepIndex + 1) requires a value.")
         }
 
@@ -123,7 +117,7 @@ enum CommandPipelineRunner {
         outputs.reserveCapacity(steps.count)
         var lastResult: CommandDispatchResult = .executed(nil)
 
-        for (stepIndex, step) in boundSteps.enumerated() {
+        for (stepIndex, step) in steps.enumerated() {
             if Task.isCancelled {
                 rollback()
                 return .failed(reason: "Pipeline cancelled.")
@@ -140,7 +134,7 @@ enum CommandPipelineRunner {
                 case .output(let sourceIndex, let field):
                     guard sourceIndex >= 0, sourceIndex < outputs.count,
                           let value = outputs[sourceIndex],
-                          let extracted = readOutput(boundSteps[sourceIndex].commandID, field, value),
+                          let extracted = readOutput(steps[sourceIndex].commandID, field, value),
                           extracted.isBoundValue else {
                         rollback()
                         return .failed(reason: "Step \(stepIndex + 1) could not read the selected output from Step \(sourceIndex + 1).")

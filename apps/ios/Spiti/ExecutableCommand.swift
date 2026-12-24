@@ -20,6 +20,7 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
     let source: String
     var supportsPipelineExecution = true
     var projectsScalarOutput = false
+    var composesDaemonAction = false
 
     static func unparameterized(
         id: String, title: String, subtitle: String?, scope: String, executionMode: String,

@@ -25,28 +25,19 @@ struct LauncherView: View {
     @ObservedObject private var composites = CompositeCommandRegistry.shared
     @State private var selectedItemID: LauncherItem.ID?
     @State private var keyboardScrollToken: Int = 0
-    @State private var completionResult: (request: CompletionRequest, items: [PluginCommandCompletion])?
-    @State private var selectedCompletionID: String?
+    @State private var compositionSession = LauncherCompositionSession()
     @State private var selectedPipeCommandID: String?
-    @State private var compositionMutationToken: UInt64 = 0
-    @State private var isRefreshingComposition = false
+
+    private var isRefreshingComposition: Bool { compositionSession.isRefreshing }
 
     private var isEditingCompositionText: Bool {
         presentation.composition?.activeParameter?.kind == .text
     }
-    private struct CompletionRequest: Equatable {
-        let sessionID: UUID
-        let stepID: UUID
-        let commandID: String
-        let parameterID: String
-        let query: String
-        let arguments: [String: CommandValue]
-    }
 
-    private var completionRequest: CompletionRequest? {
+    private var completionRequest: LauncherCompositionSession.CompletionRequest? {
         guard let draft = presentation.composition,
               let parameter = draft.activeParameter, parameter.kind == .entity else { return nil }
-        return CompletionRequest(
+        return LauncherCompositionSession.CompletionRequest(
             sessionID: presentation.selectionToken, stepID: draft.activeStep.id,
             commandID: draft.canonicalCommandID, parameterID: parameter.id,
             query: query, arguments: draft.boundArguments
@@ -54,14 +45,10 @@ struct LauncherView: View {
     }
 
     private var compositionCompletions: [PluginCommandCompletion] {
-        guard let completionResult, completionResult.request == completionRequest else { return [] }
-        return completionResult.items
+        compositionSession.completions(for: completionRequest)
     }
 
-    private var isLoadingCompletions: Bool {
-        guard let completionRequest else { return false }
-        return completionResult?.request != completionRequest
-    }
+    private var isLoadingCompletions: Bool { compositionSession.isLoading(completionRequest) }
     @State private var pinnedTargetsSnapshot: [CommandTarget]
     @State private var historySnapshot: [CommandTarget: LauncherHistoryEntry]
     @State private var executableCommands: [CommandTarget: LauncherCommand] = [:]
@@ -316,8 +303,7 @@ struct LauncherView: View {
         }
         .onDisappear {
             pendingURLOpen = nil
-            compositionMutationToken &+= 1
-            isRefreshingComposition = false
+            compositionSession.reset()
             stopRecording(restoreFocus: false)
         }
         .onChange(of: presentation.spec) { previous, current in
@@ -330,8 +316,7 @@ struct LauncherView: View {
             urlFeedback = nil
         }
         .onChange(of: presentation.selectionToken) { _, _ in
-            compositionMutationToken &+= 1
-            isRefreshingComposition = false
+            compositionSession.reset()
             pendingURLOpen = nil
             urlFeedback = nil
             isSearchFocused = true
@@ -350,7 +335,7 @@ struct LauncherView: View {
             refreshTabs(resetSelection: false)
         }
         .task(id: completionRequest) {
-            await loadCompositionCompletions(request: completionRequest)
+            await compositionSession.loadCompletions(completionRequest, catalog: store.commandCatalog) { completionRequest }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("launcher-modal")
@@ -748,7 +733,7 @@ struct LauncherView: View {
             canPipeNextStep: canPipeNextStep(comp),
             onFocusSlot: { stepIndex, paramIdx in
                 guard !isRefreshingComposition else { return }
-                compositionMutationToken &+= 1
+                compositionSession.reset()
                 var updated = comp
                 updated.isPickingNextPipeCommand = false
                 updated.activeStepIndex = stepIndex
@@ -770,7 +755,7 @@ struct LauncherView: View {
 
     private func beginPipeSelection() -> Bool {
         guard !isRefreshingComposition, var draft = presentation.composition, canPipeNextStep(draft) else { return false }
-        compositionMutationToken &+= 1
+        compositionSession.reset()
         draft.isPickingNextPipeCommand = true
         selectedPipeCommandID = nil
         presentation.composition = draft
@@ -823,7 +808,7 @@ struct LauncherView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollViewReader { scrollProxy in
-                        List(selection: $selectedCompletionID) {
+                        List(selection: $compositionSession.selectedCompletionID) {
                             ForEach(compositionCompletions) { option in
                                 Button {
                                     selectCompositionCompletion(option)
@@ -878,7 +863,7 @@ struct LauncherView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .accessibilityIdentifier("launcher-composition-list")
                         .onChange(of: keyboardScrollToken) { _, _ in
-                            if let id = selectedCompletionID {
+                            if let id = compositionSession.selectedCompletionID {
                                 scrollProxy.scrollTo(id, anchor: .center)
                             }
                         }
@@ -1023,23 +1008,6 @@ struct LauncherView: View {
         }
     }
 
-    private func loadCompositionCompletions(request: CompletionRequest?) async {
-        guard let request else {
-            completionResult = nil
-            selectedCompletionID = nil
-            return
-        }
-        let items = await store.commandCatalog.completeArgument(
-            canonicalCommandID: request.commandID, parameterID: request.parameterID,
-            query: request.query, boundArguments: request.arguments
-        )
-        guard !Task.isCancelled, request == completionRequest else { return }
-        completionResult = (request, items)
-        if !items.contains(where: { $0.id == selectedCompletionID }) {
-            selectedCompletionID = items.first?.id
-        }
-    }
-
     private func recordCompositionUse(_ composition: LauncherPipelineComposition) {
         if let target = composition.reusableTarget {
             historyStore.recordUse(target: target)
@@ -1078,20 +1046,10 @@ struct LauncherView: View {
 
     private func saveCompositeCommand(_ comp: LauncherPipelineComposition) {
         guard !isRefreshingComposition else { return }
-        compositionMutationToken &+= 1
-        let token = compositionMutationToken
-        isRefreshingComposition = true
-        let saved = comp.makeSavedPipeline()
-        let commands = composableCommands(for: comp)
-        let inputs = zip(saved.steps, comp.steps).map { step, draft in step.schemaInput(for: draft.baseParameters) }
-        Task { @MainActor in
-            defer { if compositionMutationToken == token { isRefreshingComposition = false } }
-            let schemas = await store.commandCatalog.resolveStepSchemas(inputs, snapshot: comp.snapshot)
-            guard compositionMutationToken == token, presentation.composition == comp, !Task.isCancelled else { return }
-            if composites.save(saved, descriptor: { id in commands.first { $0.id == id } }, schemas: schemas) {
-                onDismiss()
-            }
-        }
+        compositionSession.save(
+            comp, commands: composableCommands(for: comp), catalog: store.commandCatalog, registry: composites,
+            isCurrent: { presentation.composition == comp }, onSaved: onDismiss
+        )
     }
 
     private func updateCompositionParameters(
@@ -1100,22 +1058,14 @@ struct LauncherView: View {
         executeIfReady: Bool,
         modifiers: NavigationModifiers? = nil
     ) {
-        compositionMutationToken &+= 1
-        let token = compositionMutationToken
         let originSession = presentation.selectionToken
-        isRefreshingComposition = true
         presentation.composition = draft
         presentation.spec.query = ""
-        Task { @MainActor in
-            defer { if compositionMutationToken == token { isRefreshingComposition = false } }
-            let input = draft.activeStep.toPipelineStep().schemaInput(for: draft.activeStep.baseParameters)
-            let schemas = await store.commandCatalog.resolveStepSchemas([input], snapshot: draft.snapshot)
-            let updated = draft.updatingActiveParameters(schemas[input]?.parameters ?? [], advance: advance)
-            guard !Task.isCancelled, compositionMutationToken == token,
-                  presentation.selectionToken == originSession,
-                  presentation.composition == draft else { return }
+        compositionSession.refresh(
+            draft, advance: advance, catalog: store.commandCatalog,
+            isCurrent: { presentation.selectionToken == originSession && presentation.composition == draft }
+        ) { updated in
             presentation.composition = updated
-            isRefreshingComposition = false
             if executeIfReady && updated.isFullyBound {
                 runReadyComposition(updated, modifiers: modifiers)
             } else {
@@ -1150,7 +1100,7 @@ struct LauncherView: View {
         if let activeParam = comp.activeParameter {
             switch activeParam.kind {
             case .entity:
-                if let chosen = compositionCompletions.first(where: { $0.id == selectedCompletionID })
+                if let chosen = compositionCompletions.first(where: { $0.id == compositionSession.selectedCompletionID })
                     ?? compositionCompletions.first {
                     selectCompositionCompletion(chosen)
                 }
@@ -1607,7 +1557,7 @@ struct LauncherView: View {
                 selectedPipeCommandID = offsetSelection(selectedPipeCommandID, by: delta, in: ids)
             } else {
                 let ids = compositionCompletions.map(\.id)
-                selectedCompletionID = offsetSelection(selectedCompletionID, by: delta, in: ids)
+                compositionSession.selectedCompletionID = offsetSelection(compositionSession.selectedCompletionID, by: delta, in: ids)
             }
             keyboardScrollToken &+= 1
             return
@@ -1655,7 +1605,7 @@ struct LauncherView: View {
     private func popScopeLevel() {
         guard !isRefreshingComposition else { return }
         if var comp = presentation.composition {
-            compositionMutationToken &+= 1
+            compositionSession.reset()
             if comp.activeParameterIndex > 0 {
                 let prevIndex = comp.activeParameterIndex - 1
                 let prevParam = comp.allParameters[prevIndex]

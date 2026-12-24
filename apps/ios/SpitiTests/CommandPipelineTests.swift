@@ -67,9 +67,8 @@ final class CommandPipelineTests: XCTestCase {
         ]
 
         let result = await CommandPipelineRunner.run(
-            steps: steps,
+            steps: CommandPipelineRunner.bindRuntimeInputs(runtimeInputs, to: steps),
             snapshot: snapshot,
-            runtimeInputs: runtimeInputs,
             readOutput: { _, field, value in value.field(field) },
             executeStep: { idx, cmdID, args, snap in
                 executedSteps.append((idx, cmdID, args, snap.logicalPath))

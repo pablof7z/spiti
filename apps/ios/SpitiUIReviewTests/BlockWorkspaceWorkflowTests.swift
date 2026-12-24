@@ -856,6 +856,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
     @MainActor
     private func runPaletteCommand(_ title: String, in app: XCUIApplication) {
+        #if targetEnvironment(macCatalyst)
+        app.typeKey("p", modifierFlags: [.command])
+        #else
         if UIDevice.current.userInterfaceIdiom == .pad {
             app.typeKey("p", modifierFlags: [.command])
         } else {
@@ -866,6 +869,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             XCTAssertTrue(launcher.waitForExistence(timeout: 5), app.debugDescription)
             launcher.tap()
         }
+        #endif
         let input = app.textFields["launcher-input"].firstMatch
         XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
         input.typeText(title)
@@ -1736,6 +1740,17 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     func testCreatesAndReopensCompositeCommand() {
         continueAfterFailure = false
         let app = XCUIApplication()
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+            app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "empty-workspace"
+            app.launch()
+            XCTAssertTrue(app.staticTexts["No Notes Yet"].waitForExistence(timeout: 10), app.debugDescription)
+            let sidebar = app.buttons["scope-title-button"].firstMatch
+            XCTAssertTrue(sidebar.waitForExistence(timeout: 5), app.debugDescription)
+            sidebar.tap()
+            XCTAssertTrue(app.buttons["tree-sheet-settings-button"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+            app.terminate()
+        }
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
         app.launch()
@@ -1766,6 +1781,13 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let ask = app.buttons["Ask when run"].firstMatch
         XCTAssertTrue(ask.waitForExistence(timeout: 5), app.debugDescription)
         ask.tap()
+        let disposition = app.buttons["pipeline-value-disposition"].firstMatch
+        XCTAssertTrue(scrollToFind(disposition, in: app), app.debugDescription)
+        disposition.tap()
+        let openInCurrentPane = app.buttons["Open"].firstMatch
+        XCTAssertTrue(openInCurrentPane.waitForExistence(timeout: 5), app.debugDescription)
+        openInCurrentPane.tap()
+        XCTAssertTrue(app.buttons["pipeline-source-disposition"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
         let addStep = app.buttons["pipeline-add-step"].firstMatch
         XCTAssertTrue(scrollToFind(addStep, in: app), app.debugDescription)
         addStep.tap()
@@ -1845,6 +1867,17 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         priorURI.tap()
         let boundURI = app.buttons["launcher-composition-pill-uri"].firstMatch
         XCTAssertTrue(boundURI.waitForExistence(timeout: 5), app.debugDescription)
+        boundURI.tap()
+        XCTAssertTrue(app.textViews["launcher-composition-text-input"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(options.waitForExistence(timeout: 5), app.debugDescription)
+        options.tap()
+        let disposition = app.buttons["disposition"].firstMatch
+        XCTAssertTrue(disposition.waitForExistence(timeout: 5), app.debugDescription)
+        disposition.tap()
+        let openInCurrentPane = app.buttons["launcher-completion-current"].firstMatch
+        XCTAssertTrue(openInCurrentPane.waitForExistence(timeout: 5), app.debugDescription)
+        openInCurrentPane.tap()
+        XCTAssertTrue(app.buttons["launcher-composition-pill-disposition"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
         let save = app.buttons["launcher-composition-save-pipeline-row"].firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 5), app.debugDescription)
         capture("Composite command in Omnibar", in: app)
@@ -1855,6 +1888,19 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(scrollToFind(commands, in: app), app.debugDescription)
         commands.tap()
         XCTAssertTrue(app.staticTexts["Open URI → Open URI"].firstMatch.waitForExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        runPaletteCommand("Open URI", in: app)
+        let ready = app.buttons["launcher-composition-ready-row"].firstMatch
+        XCTAssertTrue(ready.waitForExistence(timeout: 5), app.debugDescription)
+        ready.tap()
+        #if targetEnvironment(macCatalyst)
+        let result = app.descendants(matching: .any)["pending-uri-pane-view"].firstMatch
+        #else
+        let result = app.staticTexts["Opening an empty pane is available on Mac."].firstMatch
+        #endif
+        XCTAssertTrue(result.waitForExistence(timeout: 5), app.debugDescription)
     }
 
     @MainActor

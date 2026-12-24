@@ -562,19 +562,15 @@ final class MacHooksSettingsViewModel: ObservableObject {
     }
 
     func refreshAvailableCommands() async {
-        var mergedByID: [String: AppCommandDescriptor] = [:]
-        // Start with UI/router descriptors, then overlay daemon headless descriptors so
-        // compiled headless plugin actions keep `executionMode == "headless"`.
-        for cmd in await WorkspaceCommandRouter.shared.listCommandDescriptors() {
-            mergedByID[cmd.id.lowercased()] = cmd
-        }
+        let daemon: [AppCommandDescriptor]
         if let raw = try? await service.listCommandsJSON(),
            let commands = try? MacControlHostBridge.decodeCommandList(raw) {
-            for descriptor in commands {
-                mergedByID[descriptor.id.lowercased()] = descriptor
-            }
+            daemon = commands
+        } else {
+            daemon = []
         }
-        availableCommands = mergedByID.values.sorted { lhs, rhs in
+        let app = await WorkspaceCommandRouter.shared.listCommandDescriptors(excluding: Set(daemon.map(\.id)))
+        availableCommands = CommandDiscovery.forHooks(daemon: daemon, app: app).sorted { lhs, rhs in
             if lhs.executionMode != rhs.executionMode {
                 return lhs.executionMode == "headless"
             }

@@ -2867,6 +2867,9 @@ struct WorkspaceRootView: View {
             footerVerb: String = "run",
             dispositionSupport: DispositionSupport = .none
         ) {
+            guard CommandRegistry.builtInsByID[id]?.availability?.unavailableReason(
+                hasWindow: true, capabilities: commandMenuCapabilities
+            ) == nil else { return }
             add(
                 id,
                 title: title,
@@ -2959,15 +2962,11 @@ struct WorkspaceRootView: View {
             }
         }
 
-        if canGoBack {
-            addDispatched(CommandID.back, title: "Go Back", category: .navigation, systemImage: "chevron.left",
-                keywords: ["back", "previous", "history"])
-        }
+        addDispatched(CommandID.back, title: "Go Back", category: .navigation, systemImage: "chevron.left",
+            keywords: ["back", "previous", "history"])
 
-        if canGoForward {
-            addDispatched(CommandID.forward, title: "Go Forward", category: .navigation, systemImage: "chevron.right",
-                keywords: ["forward", "next", "history"])
-        }
+        addDispatched(CommandID.forward, title: "Go Forward", category: .navigation, systemImage: "chevron.right",
+            keywords: ["forward", "next", "history"])
 
         addDispatched(CommandID.toggleHiddenPaths,
             title: store.showHiddenPaths ? "Hide Hidden Paths" : "Show Hidden Paths",
@@ -3019,53 +3018,35 @@ struct WorkspaceRootView: View {
             }
         }
 
-        if openBrowserTabAction != nil {
-            addDispatched(CommandID.newBrowserTab, title: "Open Browser", subtitle: "Open the in-app browser",
-                category: .navigation, systemImage: "globe",
-                keywords: ["browser", "web", "url", "tab", "open", "new", "safari", "http"],
-                footerVerb: "open",
-                dispositionSupport: .allPaneTargets(default: .newTab))
-        }
+        addDispatched(CommandID.newBrowserTab, title: "Open Browser", subtitle: "Open the in-app browser",
+            category: .navigation, systemImage: "globe",
+            keywords: ["browser", "web", "url", "tab", "open", "new", "safari", "http"],
+            footerVerb: "open",
+            dispositionSupport: .allPaneTargets(default: .newTab))
 
         #if targetEnvironment(macCatalyst)
-        if macToggleSidebarAction != nil {
-            addDispatched(CommandID.toggleSidebar, title: "Toggle Sidebar", category: .window, systemImage: "sidebar.left",
-                keywords: ["sidebar", "hide", "show", "navigation"])
-        }
-        if macTogglePropertiesAction != nil {
-            addDispatched(CommandID.toggleProperties, title: "Toggle Properties", category: .window, systemImage: "sidebar.right",
-                keywords: ["properties", "inspector", "metadata", "frontmatter", "sidebar", "hide", "show"])
-        }
-        if macNewTabAction != nil {
-            addDispatched(CommandID.newTab, title: "New Tab", category: .window, systemImage: "plus.square.on.square",
-                keywords: ["tab", "open", "new"])
-        }
-        if macReopenClosedTabAction != nil {
-            addDispatched(CommandID.reopenClosedTab, title: "Reopen Closed Tab", category: .window, systemImage: "arrow.uturn.backward.square",
-                keywords: ["reopen", "undo", "closed", "tab", "restore", "pane"])
-        }
-        if macSplitVerticallyAction != nil {
-            addDispatched(CommandID.splitVertically, title: "Split Right", subtitle: "Split vertically",
-                category: .window, systemImage: "rectangle.split.2x1",
-                keywords: ["split", "right", "vertical", "pane"])
-        }
-        if macSplitHorizontallyAction != nil {
-            addDispatched(CommandID.splitHorizontally, title: "Split Down", subtitle: "Split horizontally",
-                category: .window, systemImage: "rectangle.split.1x2",
-                keywords: ["split", "down", "horizontal", "pane"])
-        }
+        addDispatched(CommandID.toggleSidebar, title: "Toggle Sidebar", category: .window, systemImage: "sidebar.left",
+            keywords: ["sidebar", "hide", "show", "navigation"])
+        addDispatched(CommandID.toggleProperties, title: "Toggle Properties", category: .window, systemImage: "sidebar.right",
+            keywords: ["properties", "inspector", "metadata", "frontmatter", "sidebar", "hide", "show"])
+        addDispatched(CommandID.newTab, title: "New Tab", category: .window, systemImage: "plus.square.on.square",
+            keywords: ["tab", "open", "new"])
+        addDispatched(CommandID.reopenClosedTab, title: "Reopen Closed Tab", category: .window, systemImage: "arrow.uturn.backward.square",
+            keywords: ["reopen", "undo", "closed", "tab", "restore", "pane"])
+        addDispatched(CommandID.splitVertically, title: "Split Right", subtitle: "Split vertically",
+            category: .window, systemImage: "rectangle.split.2x1",
+            keywords: ["split", "right", "vertical", "pane"])
+        addDispatched(CommandID.splitHorizontally, title: "Split Down", subtitle: "Split horizontally",
+            category: .window, systemImage: "rectangle.split.1x2",
+            keywords: ["split", "down", "horizontal", "pane"])
         if macClosePaneOrTabAction != nil {
             addDispatched(CommandID.close, title: "Close Pane or Tab", category: .window, systemImage: "xmark.square",
                 keywords: ["close", "pane", "tab"])
         }
-        if macNextTabAction != nil {
-            addDispatched(CommandID.nextTab, title: "Next Tab", category: .window, systemImage: "arrow.right.square",
-                keywords: ["tab", "next", "switch"])
-        }
-        if macPreviousTabAction != nil {
-            addDispatched(CommandID.previousTab, title: "Previous Tab", category: .window, systemImage: "arrow.left.square",
-                keywords: ["tab", "previous", "switch"])
-        }
+        addDispatched(CommandID.nextTab, title: "Next Tab", category: .window, systemImage: "arrow.right.square",
+            keywords: ["tab", "next", "switch"])
+        addDispatched(CommandID.previousTab, title: "Previous Tab", category: .window, systemImage: "arrow.left.square",
+            keywords: ["tab", "previous", "switch"])
 
         addDispatched(CommandID.openInNewWindow, title: "Open in New Window",
             subtitle: "Open current view in a detached window", category: .window,
@@ -3328,6 +3309,9 @@ struct WorkspaceRootView: View {
     ) -> CommandDispatchResult {
         switch target {
         case .command(let id):
+            if let reason = CommandRegistry.builtInsByID[id]?.availability?.unavailableReason(
+                hasWindow: true, capabilities: commandMenuCapabilities
+            ) { return .unavailable(reason: reason) }
             if id == CommandID.launcher {
                 if isLauncherOpen {
                     launcherSession.dismiss()
@@ -3357,9 +3341,6 @@ struct WorkspaceRootView: View {
                 guard let directory else { return .unavailable(reason: "The original note location is unavailable.") }
                 return createNewTemplate(directory: directory)
             case CommandID.saveNote:
-                if let reason = CommandRegistry.builtInsByID[id]?.availability?.unavailableReason(
-                    hasWindow: true, capabilities: commandMenuCapabilities
-                ) { return .unavailable(reason: reason) }
                 saveActiveNote()
                 return .executed(nil)
             case CommandID.insertInlineView, CommandID.insertKanbanColumn:
@@ -3390,11 +3371,9 @@ struct WorkspaceRootView: View {
                 return .executed(nil)
             #endif
             case CommandID.back:
-                guard canGoBack else { return .unavailable(reason: "Cannot go back") }
                 goBackInSidebar()
                 return .executed(nil)
             case CommandID.forward:
-                guard canGoForward else { return .unavailable(reason: "Cannot go forward") }
                 goForwardInSidebar()
                 return .executed(nil)
             case CommandID.toggleHiddenPaths:

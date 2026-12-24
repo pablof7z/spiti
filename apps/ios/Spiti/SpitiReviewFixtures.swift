@@ -7,6 +7,7 @@ enum UIReviewScenario: String {
     case shareInvite = "share-invite"
     case saveFailure = "save-failure"
     case sampleWorkspace = "sample-workspace"
+    case emptyWorkspace = "empty-workspace"
     case checklistQuickAdd = "checklist-quick-add"
     case checklistInlineLinks = "checklist-inline-links"
     case sidebarShowcase = "sidebar-showcase"
@@ -196,6 +197,7 @@ enum SpitiReviewFixtures {
         }
 
         if scenario == .sampleWorkspace
+            || scenario == .emptyWorkspace
             || scenario == .checklistQuickAdd
             || scenario == .checklistInlineLinks
             || scenario == .gfmShowcase
@@ -1265,7 +1267,7 @@ enum SpitiReviewFixtures {
             }
             store.pluginHost.bumpEditorDecorationsRevision()
 
-        case .inviteWelcome, .shareInvite, .saveFailure, .onboarding, .linkedSettings, .multiHouseholdShowcase:
+        case .inviteWelcome, .shareInvite, .saveFailure, .onboarding, .linkedSettings, .multiHouseholdShowcase, .emptyWorkspace:
             break
         }
     }
