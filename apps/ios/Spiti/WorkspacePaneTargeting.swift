@@ -225,6 +225,45 @@ extension WorkspaceLayoutController {
         updateSplitRatio(splitID: ancestor.splitID, ratio: Double(ratio))
     }
 
+    /// Returns the pane actually selected or created by the common in-workspace placement policy.
+    func placeInWorkspace(
+        _ selection: WorkspaceSidebarSelection,
+        autoFocus: Bool = false,
+        disposition: OpenDisposition,
+        sourcePaneID: UUID?,
+        availableSize: CGSize?
+    ) -> UUID? {
+        let paneID = sourcePaneID ?? activePaneID
+        guard tabs.contains(where: { $0.root.containsPane(id: paneID) }) else { return nil }
+        let size = availableSize.flatMap { $0.width > 0 ? $0 : nil }
+        switch disposition {
+        case .currentPane:
+            if !selection.isPendingURI {
+                navigatePane(id: paneID, to: selection)
+                if autoFocus, let path = selection.activeNotePath {
+                    updatePane(id: paneID) { $0.pendingAutoFocusPath = path }
+                }
+            }
+            return paneID
+        case .split(let direction):
+            if !splitPane(
+                id: paneID, direction: direction, opening: selection,
+                autoFocus: autoFocus, availableSize: size
+            ) {
+                createTab(opening: selection, autoFocus: autoFocus)
+            }
+            return activePaneID
+        case .newTab:
+            createTab(opening: selection, autoFocus: autoFocus)
+            return activePaneID
+        case .backgroundTab:
+            let tab = createBackgroundTab(opening: selection)
+            return tabs.first(where: { $0.id == tab })?.activePaneID
+        case .newWindow, .externalApp:
+            return nil
+        }
+    }
+
     /// Opens or reuses a pane for `workspace.open-uri`, returning the stable target handle
     /// (explicit `targetName` if provided, otherwise an opaque session handle).
     @discardableResult
@@ -261,8 +300,8 @@ extension WorkspaceLayoutController {
         if case .handle? = target { return nil }
 
         let originalPaneID = sourcePaneID ?? activePaneID
-        guard let resolvedPaneID = WorkspaceNavigator.placeInWorkspace(
-            selection, disposition: disposition, sourcePaneID: originalPaneID, controller: self,
+        guard let resolvedPaneID = placeInWorkspace(
+            selection, disposition: disposition, sourcePaneID: originalPaneID,
             availableSize: availableSize
         ) else { return nil }
 

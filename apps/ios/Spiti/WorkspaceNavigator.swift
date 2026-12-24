@@ -1079,48 +1079,6 @@ enum WorkspaceNavigator {
     }
 }
 
-extension WorkspaceNavigator {
-    /// Returns the pane actually selected or created by the common in-workspace placement policy.
-    static func placeInWorkspace(
-        _ selection: WorkspaceSidebarSelection,
-        autoFocus: Bool = false,
-        disposition: OpenDisposition,
-        sourcePaneID: UUID?,
-        controller: WorkspaceLayoutController,
-        availableSize: CGSize?
-    ) -> UUID? {
-        let paneID = sourcePaneID ?? controller.activePaneID
-        guard controller.tabs.contains(where: { $0.root.containsPane(id: paneID) }) else { return nil }
-        let size = availableSize.flatMap { $0.width > 0 ? $0 : nil }
-        switch disposition {
-        case .currentPane:
-            if !selection.isPendingURI {
-                controller.navigatePane(id: paneID, to: selection)
-                if autoFocus, let path = selection.activeNotePath {
-                    controller.updatePane(id: paneID) { $0.pendingAutoFocusPath = path }
-                }
-            }
-            return paneID
-        case .split(let direction):
-            if !controller.splitPane(
-                id: paneID, direction: direction, opening: selection,
-                autoFocus: autoFocus, availableSize: size
-            ) {
-                controller.createTab(opening: selection, autoFocus: autoFocus)
-            }
-            return controller.activePaneID
-        case .newTab:
-            controller.createTab(opening: selection, autoFocus: autoFocus)
-            return controller.activePaneID
-        case .backgroundTab:
-            let tab = controller.createBackgroundTab(opening: selection)
-            return controller.tabs.first(where: { $0.id == tab })?.activePaneID
-        case .newWindow, .externalApp:
-            return nil
-        }
-    }
-}
-
 #if targetEnvironment(macCatalyst)
 /// Mac Catalyst pane/tab/external navigation helpers.
 /// Enforces one canonical fallback when a split cannot fit: open in a new tab.
@@ -1149,9 +1107,9 @@ extension WorkspaceNavigator {
             openExternalURL(url)
             return true
         default:
-            return placeInWorkspace(
+            return controller.placeInWorkspace(
                 selection, autoFocus: autoFocus, disposition: disposition,
-                sourcePaneID: sourcePaneID, controller: controller, availableSize: availableSize
+                sourcePaneID: sourcePaneID, availableSize: availableSize
             ) != nil
         }
     }
