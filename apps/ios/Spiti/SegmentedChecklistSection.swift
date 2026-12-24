@@ -325,12 +325,13 @@ private struct SegmentedChecklistRow: View {
         return cal.isDateInToday(dueDate) || dueDate < cal.startOfDay(for: Date())
     }
 
+    private static let trailingMentionRegex = try? NSRegularExpression(pattern: #"(?:^|\s)@([^\s@#]*)$"#)
+
     private var matchingMentionMembers: [HouseholdMember] {
         guard isFocused, let rosterMembers = roster?.choices, !rosterMembers.isEmpty else { return [] }
-        let currentText = editingText
-        let ns = currentText as NSString
-        guard let regex = try? NSRegularExpression(pattern: #"(?:^|\s)@([^\s@#]*)$"#),
-              let match = regex.firstMatch(in: currentText, range: NSRange(location: 0, length: ns.length)),
+        let ns = editingText as NSString
+        guard let regex = Self.trailingMentionRegex,
+              let match = regex.firstMatch(in: editingText, range: NSRange(location: 0, length: ns.length)),
               match.numberOfRanges >= 2 else { return [] }
         let query = ns.substring(with: match.range(at: 1)).lowercased()
         if query.isEmpty { return rosterMembers }

@@ -41,6 +41,20 @@ enum PathMetadataSource: Hashable, Comparable {
 enum WorkspaceDateDisplay {
     static let relativeThreshold: TimeInterval = 7 * 24 * 60 * 60
 
+    private static let formatterLock = NSLock()
+    private static let compactComponentsFormatter: DateComponentsFormatter = {
+        let formatter = DateComponentsFormatter()
+        formatter.unitsStyle = .abbreviated
+        formatter.allowedUnits = [.day, .hour, .minute]
+        formatter.maximumUnitCount = 1
+        return formatter
+    }()
+    private static let abbreviatedRelativeFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter
+    }()
+
     static func formatted(
         _ date: Date,
         now: Date = Date(),
@@ -51,18 +65,18 @@ enum WorkspaceDateDisplay {
             return "Just now"
         }
         if interval >= 60 && interval < relativeThreshold {
-            let formatter = DateComponentsFormatter()
-            formatter.unitsStyle = .abbreviated
-            formatter.allowedUnits = [.day, .hour, .minute]
-            formatter.maximumUnitCount = 1
-            if let compact = formatter.string(from: interval), !compact.isEmpty {
+            formatterLock.lock()
+            let compact = compactComponentsFormatter.string(from: interval)
+            formatterLock.unlock()
+            if let compact, !compact.isEmpty {
                 return compact
             }
         }
         if interval < 0 && abs(interval) < relativeThreshold {
-            let formatter = RelativeDateTimeFormatter()
-            formatter.unitsStyle = .abbreviated
-            return formatter.localizedString(for: date, relativeTo: now)
+            formatterLock.lock()
+            let relative = abbreviatedRelativeFormatter.localizedString(for: date, relativeTo: now)
+            formatterLock.unlock()
+            return relative
         }
         return includeTimeWhenAbsolute
             ? date.formatted(date: .abbreviated, time: .shortened)

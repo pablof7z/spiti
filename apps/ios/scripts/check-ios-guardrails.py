@@ -45,6 +45,11 @@ Enforces architectural and UX invariants learned from repeated corrections:
   41. no-published-high-freq-plugin-host: do not mark sidebar accessories or link presentations `@Published` on `SpitiPluginHost`.
   42. no-plugin-env-isolation-leak: do not read test/benchmark environment flags inside `SpitiPluginHost` or `plugins/`.
   43. swift-file-line-ceiling: Swift files under `apps/ios/Spiti/`, `apps/ios/SpitiPluginKit/`, and `plugins/*/ios/Sources/` are capped at 1,000 non-comment code lines; existing monoliths have a per-file ceiling ratchet that blocks further growth so new work extracts cohesive single-owner files.
+  44. no-nonstatic-heavy-formatter-or-regex: do not allocate `DateFormatter()`, `ISO8601DateFormatter()`, `NumberFormatter()`, `ByteCountFormatter()`, `DateComponentsFormatter()`, `RelativeDateTimeFormatter()`, `DateIntervalFormatter()`, or `NSRegularExpression(...)` outside `static let`/`static var` initializers (per-file ratchet for remaining cold sites).
+  45. no-expensive-work-in-sort-comparator: do not call FFI/path-parsing/date-parsing/formatter/regex work (`parseLogicalPathIdentity`, `logicalPathComparisonKey`, `pathTarget`, `pathCatalog.*`, `WorkspacePath.*`, `parseISODate`, `parseFlexibleDate`, `DateFormatter`, `ISO8601DateFormatter`, `NSRegularExpression`) inside `.sorted {` / `.sort {` comparators; precompute sort keys in O(N) before sorting (Schwartzian transform).
+  46. no-nested-linear-scan-in-loop: do not add `.first(where:)`, `.firstIndex(where:)`, or `.contains(where:)` inside `for`/`while`/`.map`/`.compactMap`/`.flatMap`/`.filter`/`.forEach` loops (per-file ratchet for existing sites); index into a `Dictionary` or `Set` before the loop.
+  47. no-full-workspace-scan-in-swiftui-body: do not run `store.paths`/`store.entries`/`store.notes`/`store.items` `.map`/`.compactMap`/`.filter`/`.sorted` directly inside `var body: some View`; read precomputed/cached projections from the store or model.
+  48. no-linear-shift-or-string-offset-in-loop: do not call `.removeFirst()` or `.index(...startIndex, offsetBy:)` inside `for`/`while`/closure loops (per-file ratchet for existing sites); use index slicing or cursor advancement instead.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -2050,6 +2055,247 @@ def print_diff_hazards(root: pathlib.Path, base_ref: str) -> int:
     return 0
 
 
+BIG_O_HEAVY_ALLOC_RATCHET: dict[str, int] = {
+    "apps/ios/Spiti/AudioPlaybackCoordinator.swift": 1,
+    "apps/ios/Spiti/MainThreadHitchWatchdog.swift": 1,
+    "plugins/terminal/SpitiTerminalPlugin/Sources/SpitiTerminalPlugin/TerminalCwdResolver.swift": 1,
+}
+
+BIG_O_NESTED_SCAN_RATCHET: dict[str, int] = {
+    "apps/ios/Spiti/AppleCalendarMirror.swift": 1,
+    "apps/ios/Spiti/CommandPipeline.swift": 1,
+    "apps/ios/Spiti/KanbanColumnsEditorSheet.swift": 6,
+    "apps/ios/Spiti/KeymapStore.swift": 2,
+    "apps/ios/Spiti/LauncherModel.swift": 1,
+    "apps/ios/Spiti/LauncherPipelineModel.swift": 1,
+    "apps/ios/Spiti/LauncherView.swift": 1,
+    "apps/ios/Spiti/LiveCollaboration.swift": 1,
+    "apps/ios/Spiti/MacTabMountingSupport.swift": 1,
+    "apps/ios/Spiti/MarkdownProseParser.swift": 1,
+    "apps/ios/Spiti/NoteChangesView.swift": 1,
+    "apps/ios/Spiti/NoteDocument.swift": 1,
+    "apps/ios/Spiti/NoteSummary.swift": 1,
+    "apps/ios/Spiti/ParameterizedCommandCatalog.swift": 1,
+    "apps/ios/Spiti/PathAppearanceSheet.swift": 1,
+    "apps/ios/Spiti/PathQuickActionsSettingsView.swift": 1,
+    "apps/ios/Spiti/PerformanceDiagnostics.swift": 2,
+    "apps/ios/Spiti/Plugins/SpitiPluginHost.swift": 4,
+    "apps/ios/Spiti/SegmentedDocumentCodec.swift": 9,
+    "apps/ios/Spiti/SegmentedEditorNavigation.swift": 1,
+    "apps/ios/Spiti/SegmentedEditorSession.swift": 4,
+    "apps/ios/Spiti/SegmentedInlineViewSection.swift": 1,
+    "apps/ios/Spiti/SegmentedLinkListSection.swift": 3,
+    "apps/ios/Spiti/SegmentedNoteEditor.swift": 1,
+    "apps/ios/Spiti/SegmentedProseTextView.swift": 2,
+    "apps/ios/Spiti/SettingsView.swift": 1,
+    "apps/ios/Spiti/SpitiApp.swift": 1,
+    "apps/ios/Spiti/TodosView.swift": 1,
+    "apps/ios/Spiti/ViewEvaluator.swift": 4,
+    "apps/ios/Spiti/ViewFilterEditor.swift": 1,
+    "apps/ios/Spiti/ViewModels.swift": 1,
+    "apps/ios/Spiti/WorkspaceIndex.swift": 4,
+    "apps/ios/Spiti/WorkspaceLayoutController.swift": 2,
+    "apps/ios/Spiti/WorkspacePool.swift": 2,
+    "apps/ios/Spiti/WorkspaceSearchIndex.swift": 1,
+    "apps/ios/Spiti/WorkspaceSidebarOutlineView.swift": 1,
+    "apps/ios/Spiti/WorkspaceSidebarTree.swift": 1,
+    "apps/ios/Spiti/WorkspaceStore.swift": 6,
+    "apps/ios/Spiti/WorkspaceViews.swift": 8,
+    "apps/ios/Spiti/WorkspaceWebPaneView.swift": 1,
+    "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoQuestionCardView.swift": 1,
+}
+
+BIG_O_LOOP_SHIFT_RATCHET: dict[str, int] = {
+    "apps/ios/Spiti/LauncherModel.swift": 2,
+    "apps/ios/Spiti/LauncherView.swift": 1,
+    "apps/ios/Spiti/NoteChangesModel.swift": 1,
+    "apps/ios/Spiti/WebFaviconStore.swift": 1,
+    "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoMarkdownView.swift": 1,
+    "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoUIPlugin.swift": 1,
+    "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoURLRouting.swift": 1,
+}
+
+
+def _mask_swift_strings_and_comments(line: str) -> str:
+    """Strip `//` line comments and replace string literal contents with empty quotes."""
+    in_string = False
+    escaped = False
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+                out.append('"')
+        else:
+            if ch == '"':
+                in_string = True
+                out.append('"')
+            elif ch == "/" and i + 1 < n and line[i + 1] == "/":
+                break
+            else:
+                out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def check_big_o_perf_heuristics(root: pathlib.Path) -> list[str]:
+    """Rules 44-48: static heuristics catching accidental O(N^2) / O(N log N) / hot-path allocations."""
+    today = datetime.date.today()
+    errors: list[str] = []
+
+    heavy_alloc_re = re.compile(
+        r"\b(?:DateFormatter|ISO8601DateFormatter|NumberFormatter|ByteCountFormatter"
+        r"|DateComponentsFormatter|RelativeDateTimeFormatter|DateIntervalFormatter)\s*\(\s*\)"
+        r"|\bNSRegularExpression\s*\("
+    )
+    static_decl_re = re.compile(r"\bstatic\s+(?:let|var)\b")
+    sort_start_re = re.compile(r"\.(?:sorted|sort)\s*(?:\([^)]*\))?\s*\{")
+    sort_expensive_re = re.compile(
+        r"\b(?:parseLogicalPathIdentity|logicalPathComparisonKey|pathTarget|parseISODate|parseFlexibleDate)\s*\("
+        r"|\b(?:pathCatalog|WorkspacePath)\."
+        r"|\b(?:DateFormatter|ISO8601DateFormatter|NSRegularExpression)\s*\("
+    )
+    loop_start_re = re.compile(
+        r"\b(?:for|while)\b.*\{|\.(?:map|compactMap|flatMap|filter|forEach)\s*\{"
+    )
+    linear_scan_re = re.compile(r"\.(?:first|firstIndex|contains)\s*\(\s*where:")
+    body_start_re = re.compile(r"\bvar\s+body\s*:\s*some\s+View\s*\{")
+    body_scan_re = re.compile(
+        r"\bstore\.(?:paths|entries|notes|items)\.(?:map|compactMap|filter|sorted)\b"
+    )
+    loop_shift_re = re.compile(
+        r"\.removeFirst\s*\(\s*\)|\.index\s*\(\s*[^,]*startIndex\s*,\s*offsetBy:"
+    )
+
+    for swift_file in iter_ios_swift_files(root):
+        rel_str = swift_file.relative_to(root).as_posix()
+        raw_lines = swift_file.read_text(encoding="utf-8", errors="replace").splitlines()
+
+        brace_depth = 0
+        static_closure_end_depth: int | None = None
+        sort_depths: list[int] = []
+        loop_depths: list[int] = []
+        body_depth: int | None = None
+
+        heavy_alloc_hits: list[int] = []
+        nested_scan_hits: list[int] = []
+        loop_shift_hits: list[int] = []
+
+        for lineno, raw in enumerate(raw_lines, start=1):
+            code = _mask_swift_strings_and_comments(raw)
+            opens = code.count("{")
+            closes = code.count("}")
+
+            is_static_line = bool(static_decl_re.search(code))
+            if is_static_line and opens > closes and static_closure_end_depth is None:
+                static_closure_end_depth = brace_depth
+
+            # Rule 44: non-static heavy formatter / NSRegularExpression allocation
+            if heavy_alloc_re.search(code) and not is_static_line and static_closure_end_depth is None:
+                allowed, allow_err = is_allowed(raw, "no-nonstatic-heavy-formatter-or-regex", today)
+                if allow_err:
+                    errors.append(f"{rel_str}:{lineno}: [no-nonstatic-heavy-formatter-or-regex] {allow_err}")
+                elif not allowed:
+                    heavy_alloc_hits.append(lineno)
+
+            # Rule 45: expensive work inside .sorted { / .sort { comparators (zero ratchet)
+            in_sort_hit = False
+            if sort_start_re.search(code):
+                if opens > closes:
+                    sort_depths.append(brace_depth)
+                elif sort_expensive_re.search(code):
+                    in_sort_hit = True
+            elif sort_depths and sort_expensive_re.search(code):
+                in_sort_hit = True
+            if in_sort_hit:
+                check_line_rule(
+                    pathlib.Path(rel_str),
+                    lineno,
+                    raw,
+                    "no-expensive-work-in-sort-comparator",
+                    "Do not call path/date parsing, FFI catalog lookups, or formatter/regex construction inside a .sorted/.sort comparator; precompute sort keys in O(N) before sorting (Schwartzian transform).",
+                    today,
+                    errors,
+                )
+
+            # Rule 46: nested linear predicate scan inside loops (per-file ratchet)
+            if loop_depths and linear_scan_re.search(code):
+                allowed, allow_err = is_allowed(raw, "no-nested-linear-scan-in-loop", today)
+                if allow_err:
+                    errors.append(f"{rel_str}:{lineno}: [no-nested-linear-scan-in-loop] {allow_err}")
+                elif not allowed:
+                    nested_scan_hits.append(lineno)
+
+            # Rule 48: Array.removeFirst() or String.index(startIndex, offsetBy:) inside loops (per-file ratchet)
+            if loop_depths and loop_shift_re.search(code):
+                allowed, allow_err = is_allowed(raw, "no-linear-shift-or-string-offset-in-loop", today)
+                if allow_err:
+                    errors.append(f"{rel_str}:{lineno}: [no-linear-shift-or-string-offset-in-loop] {allow_err}")
+                elif not allowed:
+                    loop_shift_hits.append(lineno)
+
+            if loop_start_re.search(code) and opens > closes:
+                loop_depths.append(brace_depth)
+
+            # Rule 47: full-workspace scan inside SwiftUI body (zero ratchet)
+            if body_depth is not None and body_scan_re.search(code):
+                check_line_rule(
+                    pathlib.Path(rel_str),
+                    lineno,
+                    raw,
+                    "no-full-workspace-scan-in-swiftui-body",
+                    "Do not map/filter/sort store.paths or store.entries inside SwiftUI `var body: some View`; read a precomputed projection from the store/model instead.",
+                    today,
+                    errors,
+                )
+            if body_depth is None and body_start_re.search(code) and opens > closes:
+                body_depth = brace_depth
+
+            brace_depth += opens - closes
+            if static_closure_end_depth is not None and brace_depth <= static_closure_end_depth:
+                static_closure_end_depth = None
+            while sort_depths and brace_depth <= sort_depths[-1]:
+                sort_depths.pop()
+            while loop_depths and brace_depth <= loop_depths[-1]:
+                loop_depths.pop()
+            if body_depth is not None and brace_depth <= body_depth:
+                body_depth = None
+
+        heavy_cap = BIG_O_HEAVY_ALLOC_RATCHET.get(rel_str, 0)
+        if len(heavy_alloc_hits) > heavy_cap:
+            errors.append(
+                f"{rel_str}:{heavy_alloc_hits[heavy_cap]}: [no-nonstatic-heavy-formatter-or-regex] "
+                f"Found {len(heavy_alloc_hits)} non-static formatter/NSRegularExpression allocations (ratchet ceiling {heavy_cap}). "
+                "Hoist heavy Foundation formatters and NSRegularExpression instances to `private static let` (with NSLock if used across threads)."
+            )
+
+        nested_cap = BIG_O_NESTED_SCAN_RATCHET.get(rel_str, 0)
+        if len(nested_scan_hits) > nested_cap:
+            errors.append(
+                f"{rel_str}:{nested_scan_hits[nested_cap]}: [no-nested-linear-scan-in-loop] "
+                f"Found {len(nested_scan_hits)} nested .first(where:)/.firstIndex(where:)/.contains(where:) scans inside loops (ratchet ceiling {nested_cap}). "
+                "Pre-index the searched collection into a Dictionary or Set before the loop to avoid accidental O(N*M) scaling."
+            )
+
+        shift_cap = BIG_O_LOOP_SHIFT_RATCHET.get(rel_str, 0)
+        if len(loop_shift_hits) > shift_cap:
+            errors.append(
+                f"{rel_str}:{loop_shift_hits[shift_cap]}: [no-linear-shift-or-string-offset-in-loop] "
+                f"Found {len(loop_shift_hits)} .removeFirst() or .index(...startIndex, offsetBy:) calls inside loops (ratchet ceiling {shift_cap}). "
+                "Use index slicing (`array[start..<end]`) or incremental index advancement to avoid accidental O(N^2) loops."
+            )
+
+    return errors
+
+
+
 def main(argv: list[str]) -> int:
     args = argv[1:]
     inventory_mode = False
@@ -2099,6 +2345,7 @@ def main(argv: list[str]) -> int:
         + check_plugin_host_perf_and_isolation(root)
         + check_workspace_store_published_ratchet(root)
         + check_swift_file_line_ceiling(root)
+        + check_big_o_perf_heuristics(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)

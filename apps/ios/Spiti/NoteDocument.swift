@@ -486,19 +486,20 @@ struct NoteDocument {
                                          propertyType: .boolean, replacingKey: previous, allowsStructuredReplacement: true)
     }
 
+    private static let flexibleDateLock = NSLock()
+    private static let isoWithFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f
+    }()
+    private static let isoFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]; return f
+    }()
+
     /// Parses an ISO-8601 timestamp (with or without fractional seconds) or `YYYY-MM-DD` date string.
     static func parseFlexibleDate(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
         guard !trimmed.isEmpty else { return nil }
-        let isoWithFractional = ISO8601DateFormatter()
-        isoWithFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = isoWithFractional.date(from: trimmed) {
-            return date
-        }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
-        if let date = iso.date(from: trimmed) {
+        if let date = flexibleDateLock.withLock({ isoWithFractionalFormatter.date(from: trimmed) ?? isoFormatter.date(from: trimmed) }) {
             return date
         }
         if let isoDate = Self.extractCalendarISODate(from: trimmed) {

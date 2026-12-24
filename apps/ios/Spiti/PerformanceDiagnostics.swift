@@ -928,15 +928,14 @@ enum PerformanceDiagnosticsAnalyzer {
             )
         }
 
-        let sorted = decoded.sorted { lhs, rhs in
-            if let ld = parseISODate(lhs.timestamp), let rd = parseISODate(rhs.timestamp), ld != rd {
-                return ld > rd
+        let sorted = decoded
+            .map { (summary: $0, date: parseISODate($0.timestamp)) }
+            .sorted { lhs, rhs in
+                if let ld = lhs.date, let rd = rhs.date, ld != rd { return ld > rd }
+                if lhs.summary.timestamp != rhs.summary.timestamp { return lhs.summary.timestamp > rhs.summary.timestamp }
+                return lhs.summary.id > rhs.summary.id
             }
-            if lhs.timestamp != rhs.timestamp {
-                return lhs.timestamp > rhs.timestamp
-            }
-            return lhs.id > rhs.id
-        }
+            .map(\.summary)
         return Array(sorted.prefix(limit))
     }
 
@@ -1183,40 +1182,30 @@ enum PerformanceDiagnosticsAnalyzer {
         return "\(secs)s"
     }
 
+    private static let formatterLock = NSLock()
+    private static let memoryFormatter: ByteCountFormatter = {
+        let f = ByteCountFormatter(); f.countStyle = .memory; f.allowedUnits = [.useMB, .useGB]; return f
+    }()
+    private static let isoDateFormatters: [ISO8601DateFormatter] = {
+        let f1 = ISO8601DateFormatter(); f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let f2 = ISO8601DateFormatter(); f2.formatOptions = [.withInternetDateTime]
+        let f3 = ISO8601DateFormatter(); f3.timeZone = TimeZone(secondsFromGMT: 0); f3.formatOptions = [.withFullDate, .withTime, .withColonSeparatorInTime, .withFractionalSeconds]
+        let f4 = ISO8601DateFormatter(); f4.timeZone = TimeZone(secondsFromGMT: 0); f4.formatOptions = [.withFullDate, .withTime, .withColonSeparatorInTime]
+        return [f1, f2, f3, f4]
+    }()
+
     static func formattedMemory(_ bytes: UInt64?) -> String {
         guard let bytes else { return "Unavailable" }
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .memory
-        formatter.allowedUnits = [.useMB, .useGB]
-        return formatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))))
+        return formatterLock.withLock { memoryFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max)))) }
     }
 
     static func parseISODate(_ iso: String) -> Date? {
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = parser.date(from: iso) {
-            return date
+        formatterLock.withLock {
+            for formatter in isoDateFormatters {
+                if let date = formatter.date(from: iso) { return date }
+            }
+            return nil
         }
-        let fallback = ISO8601DateFormatter()
-        fallback.formatOptions = [.withInternetDateTime]
-        if let date = fallback.date(from: iso) {
-            return date
-        }
-        let utcNoZoneFractional = ISO8601DateFormatter()
-        utcNoZoneFractional.timeZone = TimeZone(secondsFromGMT: 0)
-        utcNoZoneFractional.formatOptions = [
-            .withFullDate,
-            .withTime,
-            .withColonSeparatorInTime,
-            .withFractionalSeconds,
-        ]
-        if let date = utcNoZoneFractional.date(from: iso) {
-            return date
-        }
-        let utcNoZone = ISO8601DateFormatter()
-        utcNoZone.timeZone = TimeZone(secondsFromGMT: 0)
-        utcNoZone.formatOptions = [.withFullDate, .withTime, .withColonSeparatorInTime]
-        return utcNoZone.date(from: iso)
     }
 
     static func shortTimestamp(_ iso: String) -> String {

@@ -809,7 +809,7 @@ struct SegmentedNoteEditor: View {
                                 workspacePropertyKeys: workspacePropertyKeys,
                                 hiddenEditablePropertyKeys: store.pluginHost.pluginOwnedPropertyKeys,
                                 propertyRegistry: store.propertyRegistry,
-                                workspacePaths: store.paths.map { store.pathCatalog.logicalPath(forStorage: $0) },
+                                workspacePaths: store.allLogicalPaths,
                                 onChangePropertyType: { key, type in
                                     try? store.setPropertyType(type, forKey: key)
                                 },

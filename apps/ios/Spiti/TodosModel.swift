@@ -387,19 +387,18 @@ extension WorkspaceIndex {
         // A linked file has one display parent inside the active scope. Prefer the link in its owning companion tree.
         let candidates = items
             .filter { linkedNotes[$0.id] != nil && scope.contains(path: $0.pagePath, in: pathCatalog) }
-            .sorted { lhs, rhs in
-                func companionDepth(_ item: WorkspaceTodoItem) -> Int {
-                    let directory = pathCatalog.companionDirectory(forStorage: item.pagePath)
-                    let target = linkedNotes[item.id]?.path.lowercased() ?? ""
-                    if directory.isEmpty { return 0 }
-                    return target.hasPrefix(directory.lowercased() + "/") ? directory.count : -1
-                }
-                let lhsDepth = companionDepth(lhs)
-                let rhsDepth = companionDepth(rhs)
-                if lhsDepth != rhsDepth { return lhsDepth > rhsDepth }
-                if lhs.pagePath != rhs.pagePath { return lhs.pagePath < rhs.pagePath }
-                return lhs.lineLocation < rhs.lineLocation
+            .map { item -> (item: WorkspaceTodoItem, depth: Int) in
+                let directory = pathCatalog.companionDirectory(forStorage: item.pagePath)
+                let target = linkedNotes[item.id]?.path.lowercased() ?? ""
+                let depth = directory.isEmpty ? 0 : (target.hasPrefix(directory.lowercased() + "/") ? directory.count : -1)
+                return (item, depth)
             }
+            .sorted { lhs, rhs in
+                if lhs.depth != rhs.depth { return lhs.depth > rhs.depth }
+                if lhs.item.pagePath != rhs.item.pagePath { return lhs.item.pagePath < rhs.item.pagePath }
+                return lhs.item.lineLocation < rhs.item.lineLocation
+            }
+            .map(\.item)
         var assignedFiles = Set<String>()
         for item in candidates {
             guard let target = linkedNotes[item.id]?.path,

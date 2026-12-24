@@ -252,17 +252,15 @@ enum SegmentedDocumentCodec {
             var linkListPrecededByNonLinkBullet = false
 
             func flushProse() {
-                while proseBuffer.first?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
-                    proseBuffer.removeFirst()
+                var start = proseBuffer.startIndex, end = proseBuffer.endIndex
+                while start < end && proseBuffer[start].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { start += 1 }
+                while end > start && proseBuffer[end - 1].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { end -= 1 }
+                if start < end {
+                    let trimmed = proseBuffer[start..<end]
+                    blocks.append(.prose(text: trimmed.map(\.text).joined(separator: "\n")))
+                    blockRanges.append(NSUnionRange(trimmed.first!.range, trimmed.last!.range))
                 }
-                while proseBuffer.last?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
-                    proseBuffer.removeLast()
-                }
-                if let first = proseBuffer.first, let last = proseBuffer.last {
-                    blocks.append(.prose(text: proseBuffer.map(\.text).joined(separator: "\n")))
-                    blockRanges.append(NSUnionRange(first.range, last.range))
-                    proseBuffer.removeAll()
-                }
+                proseBuffer.removeAll()
             }
 
             func flushChecklist() {
@@ -1373,6 +1371,8 @@ enum SegmentedDocumentCodec {
         return MarkdownBlocks.toggleAndSortChecklist(in: persistedBody, atLineLocation: source.rawRange.location)?.body
     }
 
+    private static let memberMentionRegex = try? NSRegularExpression(pattern: #"(?:^|\s)@([^\s@#]+)"#)
+
     /// Extracts an `@member` mention matching a household roster member from a todo title,
     /// returning the cleaned title (with the `@mention` removed) and the matched member.
     static func extractingMemberMention(
@@ -1381,8 +1381,7 @@ enum SegmentedDocumentCodec {
     ) -> (cleanedText: String, member: HouseholdMember)? {
         guard let roster, !roster.choices.isEmpty, text.contains("@") else { return nil }
         let ns = text as NSString
-        let pattern = #"(?:^|\s)@([^\s@#]+)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        guard let regex = memberMentionRegex else { return nil }
         let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
         for match in matches.reversed() {
             guard match.numberOfRanges >= 2 else { continue }
