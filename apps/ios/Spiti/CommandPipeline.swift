@@ -32,9 +32,18 @@ struct CommandPipelineStep: Codable, Hashable, Identifiable, Sendable {
         Self.literalArguments(in: arguments)
     }
 
-    func literalArguments(for parameters: [PluginCommandParameter]) -> [String: CommandValue] {
+    struct SchemaInput: Hashable {
+        let stepID: UUID
+        let commandID: String
+        let arguments: [String: CommandValue]
+    }
+
+    func schemaInput(
+        for parameters: [PluginCommandParameter], implicitArguments: [String: CommandValue] = [:]
+    ) -> SchemaInput {
         let keys = Set(parameters.map(\.id))
-        return literalArguments.filter { keys.contains($0.key) }
+        let arguments = implicitArguments.merging(literalArguments.filter { keys.contains($0.key) }) { _, literal in literal }
+        return SchemaInput(stepID: id, commandID: commandID, arguments: arguments)
     }
 
     func hasUnresolvedBinding(for parameters: [PluginCommandParameter]) -> Bool {
@@ -165,16 +174,29 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         descriptor: (String) -> ExecutableCommandDescriptor?,
         dynamicParameters: [UUID: [PluginCommandParameter]] = [:]
     ) -> [PluginCommandParameter] {
+        promptSlots(descriptor: descriptor, dynamicParameters: dynamicParameters).map { slot in
+            PluginCommandParameter(
+                id: slot.key, placeholder: "Step \(slot.stepIndex + 1): \(slot.parameter?.placeholder ?? "Input")",
+                kind: .text, semanticType: slot.parameter?.semanticType ?? .string
+            )
+        }
+    }
+
+    func promptInputSchema(descriptor: (String) -> ExecutableCommandDescriptor?) -> [String: CommandValue] {
+        Dictionary(uniqueKeysWithValues: promptSlots(descriptor: descriptor, dynamicParameters: [:]).map { slot in
+            (slot.key, .string(slot.parameter?.semanticType.rawValue ?? "value"))
+        })
+    }
+
+    private func promptSlots(
+        descriptor: (String) -> ExecutableCommandDescriptor?,
+        dynamicParameters: [UUID: [PluginCommandParameter]]
+    ) -> [(stepIndex: Int, key: String, parameter: PluginCommandParameter?)] {
         Self.askSlots(in: steps).map { slot in
             let step = steps[slot.stepIndex]
             let parameters = (descriptor(step.commandID)?.parameters ?? []) + (dynamicParameters[step.id] ?? [])
-            let parameter = parameters.first { $0.id == slot.parameterID }
-            return PluginCommandParameter(
-                id: CommandPipelineRunner.runtimeInputKey(stepIndex: slot.stepIndex, parameterID: slot.parameterID),
-                placeholder: "Step \(slot.stepIndex + 1): \(parameter?.placeholder ?? "Input")",
-                kind: .text,
-                semanticType: parameter?.semanticType ?? .string
-            )
+            let key = CommandPipelineRunner.runtimeInputKey(stepIndex: slot.stepIndex, parameterID: slot.parameterID)
+            return (slot.stepIndex, key, parameters.first { $0.id == slot.parameterID })
         }
     }
 

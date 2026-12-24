@@ -209,12 +209,13 @@ extension WorkspaceRootView {
             let steps = CommandPipelineRunner.bindRuntimeInputs(input.arguments, to: pipeline.steps)
             if canPrompt, !CommandPipeline.askSlots(in: steps).isEmpty {
                 let descriptors = WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
+                let byID = Dictionary(descriptors.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                let schemas = await ParameterizedCommandCatalog.resolvedPipelineStepSchemas(
+                    for: steps, pluginHost: store.pluginHost, descriptor: { byID[$0] }
+                )
                 var compSteps: [LauncherCompositionStep] = []
                 for (index, step) in steps.enumerated() {
-                    let desc = descriptors.first { $0.id == step.commandID }
-                    let dynamic = await store.commandCatalog.dynamicParameters(
-                        for: step.commandID, boundArguments: step.literalArguments
-                    )
+                    let desc = byID[step.commandID]
                     var draftStep = LauncherCompositionStep(
                         id: step.id,
                         canonicalCommandID: step.commandID,
@@ -225,7 +226,7 @@ extension WorkspaceRootView {
                         boundArguments: step.arguments,
                         savedBindingIDs: Set(pipeline.steps[index].arguments.keys)
                     )
-                    draftStep.updateDynamicParameters(dynamic)
+                    draftStep.updateDynamicParameters(schemas[step.id] ?? [])
                     compSteps.append(draftStep)
                 }
                 var composition = LauncherPipelineComposition(

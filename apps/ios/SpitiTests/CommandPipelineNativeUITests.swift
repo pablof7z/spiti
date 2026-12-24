@@ -6,15 +6,16 @@ import XCTest
 
 @MainActor
 final class CommandPipelineNativeUITests: XCTestCase {
-    func testCommandPipelineSettingsViewMountsNativeUIKitList() throws {
+    func testCommandPipelineSettingsViewMountsNativeUIKitList() async throws {
         let store = try makeCommandPipelineTestStore()
         let suite = "CommandPipelineTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let keymap = KeymapStore(defaults: defaults)
-        keymap.compositeCommands.save(CommandPipeline(title: "Open reference", steps: [
+        let saved = try await saveBuiltInPipelineFixture(CommandPipeline(title: "Open reference", steps: [
             CommandPipelineStep(commandID: CommandID.openURI)
-        ]), descriptor: BuiltInExecutableCommands.descriptor(for:))
+        ]), to: keymap.compositeCommands)
+        XCTAssertTrue(saved)
 
         withMountedViews(NavigationStack {
             CommandPipelineSettingsView(store: store, keymap: keymap)

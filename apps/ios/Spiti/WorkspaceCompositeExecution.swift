@@ -51,17 +51,19 @@ extension WorkspaceRootView {
             return .unavailable(reason: reason)
         }
         let invocation = CommandInvocationInput(mode: snapshot.mode, logicalPath: snapshot.logicalPath)
-        let schemas = await store.pluginHost.withCommandContext(path: snapshot.logicalPath, selection: snapshot.selection) {
-            var result: [UUID: [PluginCommandParameter]] = [:]
-            for step in steps where isComposite {
-                guard let command = byID[step.commandID],
-                      !step.hasUnresolvedBinding(for: command.parameters) else { continue }
-                let arguments = invocation.implicitArguments(for: command.parameters)
-                    .merging(step.literalArguments(for: command.parameters)) { _, literal in literal }
-                result[step.id] = await store.commandCatalog.dynamicParameters(for: step.commandID, boundArguments: arguments)
-                guard !Task.isCancelled else { break }
+        let schemas: [UUID: [PluginCommandParameter]]
+        if isComposite {
+            let host = store.pluginHost
+            schemas = await host.withActiveScene(sceneID) {
+                await host.withCommandContext(path: snapshot.logicalPath, selection: snapshot.selection) {
+                    await ParameterizedCommandCatalog.resolvedPipelineStepSchemas(
+                        for: steps, pluginHost: host, descriptor: { byID[$0] },
+                        implicitArguments: { invocation.implicitArguments(for: $0.parameters) }
+                    )
+                }
             }
-            return result
+        } else {
+            schemas = [:]
         }
         guard !Task.isCancelled else { return .failed(reason: "Pipeline cancelled.") }
         if let reason = CommandPipeline.validateBindings(

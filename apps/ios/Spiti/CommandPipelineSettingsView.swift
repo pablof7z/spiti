@@ -89,7 +89,7 @@ struct CommandPipelineSettingsView: View {
                     commandCatalog: store.commandCatalog,
                     onSave: { saved, schemas in
                         let commands = availableCommands
-                        if composites.save(saved, descriptor: { id in commands.first { $0.id == id } }, dynamicParameters: schemas) {
+                        if composites.save(saved, descriptor: { id in commands.first { $0.id == id } }, schemas: schemas) {
                             editor = nil
                         }
                     },
@@ -111,29 +111,20 @@ struct CommandPipelineSettingsView: View {
 
 struct CommandPipelineEditorSheet: View {
     @State private var pipeline: CommandPipeline
-    @State private var resolvedSchemas: [SchemaInput: [PluginCommandParameter]] = [:]
+    @State private var resolvedSchemas: PipelineSchemaSnapshot?
     let isNew: Bool
     let commands: [ExecutableCommandDescriptor]
     let commandCatalog: ParameterizedCommandCatalog
-    let onSave: (CommandPipeline, [UUID: [PluginCommandParameter]]) -> Void
+    let onSave: (CommandPipeline, PipelineSchemaSnapshot) -> Void
     let onDelete: (() -> Void)?
     let onCancel: () -> Void
-
-    private struct SchemaInput: Hashable {
-        let stepID: UUID
-        let commandID: String
-        let baseArguments: [String: CommandValue]
-    }
 
     private func descriptor(for id: String) -> ExecutableCommandDescriptor? {
         commands.first { $0.id == id }
     }
 
-    private func schemaInput(for step: CommandPipelineStep) -> SchemaInput {
-        return SchemaInput(
-            stepID: step.id, commandID: step.commandID,
-            baseArguments: step.literalArguments(for: descriptor(for: step.commandID)?.parameters ?? [])
-        )
+    private func schemaInput(for step: CommandPipelineStep) -> CommandPipelineStep.SchemaInput {
+        step.schemaInput(for: descriptor(for: step.commandID)?.parameters ?? [])
     }
 
     init(
@@ -141,7 +132,7 @@ struct CommandPipelineEditorSheet: View {
         isNew: Bool,
         commands: [ExecutableCommandDescriptor],
         commandCatalog: ParameterizedCommandCatalog,
-        onSave: @escaping (CommandPipeline, [UUID: [PluginCommandParameter]]) -> Void,
+        onSave: @escaping (CommandPipeline, PipelineSchemaSnapshot) -> Void,
         onDelete: (() -> Void)?,
         onCancel: @escaping () -> Void
     ) {
@@ -157,7 +148,7 @@ struct CommandPipelineEditorSheet: View {
     private var currentSchemas: [UUID: [PluginCommandParameter]] {
         var schemas: [UUID: [PluginCommandParameter]] = [:]
         for step in pipeline.steps {
-            schemas[step.id] = resolvedSchemas[schemaInput(for: step)]
+            schemas[step.id] = resolvedSchemas?[schemaInput(for: step)]
         }
         return schemas
     }
@@ -207,7 +198,7 @@ struct CommandPipelineEditorSheet: View {
                                 boundArguments: bound
                             )
                         },
-                        dynamicParameters: resolvedSchemas[schemaInput(for: step)] ?? []
+                        dynamicParameters: resolvedSchemas?[schemaInput(for: step)] ?? []
                     )
                 } header: {
                     HStack {
@@ -263,13 +254,8 @@ struct CommandPipelineEditorSheet: View {
         .formStyle(.grouped)
         .task(id: pipeline.steps.map(schemaInput(for:))) {
             let inputs = pipeline.steps.map(schemaInput(for:))
-            var schemas: [SchemaInput: [PluginCommandParameter]] = [:]
-            for input in inputs {
-                schemas[input] = await commandCatalog.dynamicParameters(
-                    for: input.commandID, boundArguments: input.baseArguments
-                )
-                guard !Task.isCancelled else { return }
-            }
+            let schemas = await commandCatalog.resolveStepSchemas(inputs)
+            guard !Task.isCancelled else { return }
             resolvedSchemas = schemas
         }
         .navigationTitle(isNew ? "New Composite Command" : "Edit Composite Command")
@@ -280,7 +266,7 @@ struct CommandPipelineEditorSheet: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") {
-                    onSave(pipeline, currentSchemas)
+                    if let resolvedSchemas { onSave(pipeline, resolvedSchemas) }
                 }
                 .disabled(!canSave)
                 .accessibilityIdentifier("pipeline-save-button")

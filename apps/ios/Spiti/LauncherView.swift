@@ -999,13 +999,7 @@ struct LauncherView: View {
 
                 if comp.steps.count > 1, comp.savedPipelineID == nil {
                     Button {
-                        guard !isRefreshingComposition else { return }
-                        let saved = comp.makeSavedPipeline()
-                        let commands = composableCommands(for: comp)
-                        let schemas = Dictionary(uniqueKeysWithValues: comp.steps.map { ($0.id, $0.dynamicParameters) })
-                        if composites.save(saved, descriptor: { id in commands.first { $0.id == id } }, dynamicParameters: schemas) {
-                            onDismiss()
-                        }
+                        saveCompositeCommand(comp)
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: "star")
@@ -1080,6 +1074,24 @@ struct LauncherView: View {
               compositionCompletions.contains(where: { $0.id == completion.id }) else { return }
         comp.activeStep.setArgument(.string(completion.id), for: activeParam.id)
         updateCompositionParameters(comp, advance: true, executeIfReady: false)
+    }
+
+    private func saveCompositeCommand(_ comp: LauncherPipelineComposition) {
+        guard !isRefreshingComposition else { return }
+        compositionMutationToken &+= 1
+        let token = compositionMutationToken
+        isRefreshingComposition = true
+        let saved = comp.makeSavedPipeline()
+        let commands = composableCommands(for: comp)
+        let inputs = zip(saved.steps, comp.steps).map { step, draft in step.schemaInput(for: draft.baseParameters) }
+        Task { @MainActor in
+            defer { if compositionMutationToken == token { isRefreshingComposition = false } }
+            let schemas = await store.commandCatalog.resolveStepSchemas(inputs)
+            guard compositionMutationToken == token, presentation.composition == comp, !Task.isCancelled else { return }
+            if composites.save(saved, descriptor: { id in commands.first { $0.id == id } }, schemas: schemas) {
+                onDismiss()
+            }
+        }
     }
 
     private func updateCompositionParameters(

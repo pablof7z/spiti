@@ -70,6 +70,7 @@ final class CommandPipelineTests: XCTestCase {
             steps: steps,
             snapshot: snapshot,
             runtimeInputs: runtimeInputs,
+            readOutput: { _, field, value in value.field(field) },
             executeStep: { idx, cmdID, args, snap in
                 executedSteps.append((idx, cmdID, args, snap.logicalPath))
                 switch idx {
@@ -104,7 +105,7 @@ final class CommandPipelineTests: XCTestCase {
         )
     }
 
-    func testCompositeRenameAndDeletionPersistWithItsShortcut() throws {
+    func testCompositeRenameAndDeletionPersistWithItsShortcut() async throws {
         let suite = "CommandPipelineTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -114,13 +115,15 @@ final class CommandPipelineTests: XCTestCase {
         let initial = CommandPipeline(title: "Open reference", steps: [
             CommandPipelineStep(commandID: CommandID.openURI)
         ])
-        XCTAssertTrue(preferences.compositeCommands.save(initial, descriptor: BuiltInExecutableCommands.descriptor(for:)))
+        let saved = try await saveBuiltInPipelineFixture(initial, to: preferences.compositeCommands)
+        XCTAssertTrue(saved)
         let target = CommandTarget.pipeline(id: initial.id)
         let shortcut = HotkeyBinding(key: .character("8"), modifiers: [.command, .shift])
         keymap.setBinding(shortcut, for: target, title: initial.title)
 
         let renamed = CommandPipeline(id: initial.id, title: "Open guide", steps: initial.steps)
-        XCTAssertTrue(preferences.compositeCommands.save(renamed, descriptor: BuiltInExecutableCommands.descriptor(for:)))
+        let updated = try await saveBuiltInPipelineFixture(renamed, to: preferences.compositeCommands)
+        XCTAssertTrue(updated)
         let reloaded = KeymapStore(defaults: defaults)
         XCTAssertEqual(reloaded.compositeCommands.pipeline(id: initial.id)?.commandID, initial.commandID)
         XCTAssertEqual(reloaded.overrides[target]?.lastKnownTitle, renamed.title)
@@ -172,6 +175,7 @@ final class CommandPipelineTests: XCTestCase {
                 .init(commandID: "fixture.destination", arguments: ["input": .output(stepIndex: 0, field: "item.uri")]),
             ],
             snapshot: .init(),
+            readOutput: { _, field, value in value.field(field) },
             executeStep: { index, _, arguments, _ in
                 if index == 0 {
                     return .executed(.object([
@@ -306,6 +310,7 @@ final class CommandPipelineTests: XCTestCase {
         let result = await CommandPipelineRunner.run(
             steps: steps,
             snapshot: snapshot,
+            readOutput: { _, _, _ in nil },
             executeStep: { idx, _, _, _ in
                 if idx == 0 {
                     _ = controller.openOrReuseTargetPane(
@@ -505,6 +510,7 @@ final class CommandPipelineTests: XCTestCase {
         let result = await CommandPipelineRunner.run(
             steps: steps,
             snapshot: .init(mode: .programmatic, logicalPath: nil, selection: nil, invocationContext: nil, disposition: nil),
+            readOutput: { _, _, _ in nil },
             executeStep: { _, _, _, _ in
                 XCTFail("No step should execute when a required input is missing")
                 return .executed(nil)
@@ -643,6 +649,15 @@ final class CommandPipelineTests: XCTestCase {
 
 @MainActor
 extension XCTestCase {
+    func saveBuiltInPipelineFixture(_ pipeline: CommandPipeline, to registry: CompositeCommandRegistry) async throws -> Bool {
+        let store = try makeCommandPipelineTestStore()
+        let inputs = pipeline.steps.compactMap { step in
+            BuiltInExecutableCommands.descriptor(for: step.commandID).map { step.schemaInput(for: $0.parameters) }
+        }
+        let schemas = await store.commandCatalog.resolveStepSchemas(inputs)
+        return registry.save(pipeline, descriptor: BuiltInExecutableCommands.descriptor(for:), schemas: schemas)
+    }
+
     func makeCommandPipelineTestStore() throws -> WorkspaceStore {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-command-pipeline-\(UUID())", isDirectory: true)

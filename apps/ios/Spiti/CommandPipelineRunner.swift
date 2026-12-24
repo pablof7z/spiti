@@ -97,9 +97,7 @@ enum CommandPipelineRunner {
         steps: [CommandPipelineStep],
         snapshot: SnapshotContext,
         runtimeInputs: [String: CommandValue] = [:],
-        readOutput: (_ commandID: String, _ field: String, _ value: CommandValue) -> CommandValue? = { _, field, value in
-            value.field(field)
-        },
+        readOutput: (_ commandID: String, _ field: String, _ value: CommandValue) -> CommandValue?,
         executeStep: @MainActor (
             _ stepIndex: Int,
             _ commandID: String,

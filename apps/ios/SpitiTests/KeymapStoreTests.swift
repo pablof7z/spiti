@@ -294,7 +294,7 @@ final class KeymapStoreTests: XCTestCase {
         XCTAssertEqual(store.binding(for: unrelatedTarget), b5)
     }
 
-    func testKeymapRekeyPathOverridesUpdatesTargetsNestedSubfoldersAndHandlesCollisionsDeterministically() {
+    func testKeymapRekeyPathOverridesUpdatesTargetsNestedSubfoldersAndHandlesCollisionsDeterministically() async throws {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -331,7 +331,8 @@ final class KeymapStoreTests: XCTestCase {
                 NewNoteCommandArgs.template: .ask,
             ])
         ])
-        XCTAssertTrue(store.compositeCommands.save(pipeline, descriptor: BuiltInExecutableCommands.descriptor(for:)))
+        let saved = try await saveBuiltInPipelineFixture(pipeline, to: store.compositeCommands)
+        XCTAssertTrue(saved)
 
         store.rekeyPathOverrides(mapping: [
             oldNote: newNote,
