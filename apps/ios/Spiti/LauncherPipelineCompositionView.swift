@@ -6,6 +6,7 @@ import SwiftUI
 struct LauncherPipelineHeaderView: View {
     let composition: LauncherPipelineComposition
     let commandCatalog: ParameterizedCommandCatalog
+    let canPipeNextStep: Bool
     let onFocusSlot: (_ stepIndex: Int, _ parameterIndex: Int) -> Void
     let onTapPipe: () -> Void
 
@@ -51,7 +52,7 @@ struct LauncherPipelineHeaderView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(Color.spitiAccent, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                } else if composition.canPipeNextStep(catalog: commandCatalog) {
+                } else if canPipeNextStep {
                     Button("+ |", action: onTapPipe)
                         .buttonStyle(.bordered)
                         .controlSize(.small)

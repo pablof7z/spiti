@@ -190,6 +190,10 @@ final class CommandPipelineTests: XCTestCase {
         )
         let catalog = WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
         XCTAssertFalse(catalog.contains { $0.id == CommandID.saveNote || $0.id == CommandID.newView })
+        let draft = LauncherPipelineComposition(
+            canonicalCommandID: CommandID.saveNote, title: "Save Note", baseParameters: []
+        )
+        XCTAssertFalse(draft.canPipeNextStep(eligibleCommandIDs: Set(catalog.map(\.id))))
         let result = await workspace.executePipelineSteps(
             [
                 CommandPipelineStep(commandID: CommandID.openURI),
@@ -574,6 +578,7 @@ final class CommandPipelineTests: XCTestCase {
             LauncherPipelineHeaderView(
                 composition: composition,
                 commandCatalog: store.commandCatalog,
+                canPipeNextStep: composition.canPipeNextStep(eligibleCommandIDs: [command.id]),
                 onFocusSlot: { _, _ in },
                 onTapPipe: {}
             )

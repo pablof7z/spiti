@@ -259,10 +259,18 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return try await Self.$activeSceneIDs.withValue(scenes, operation: body)
     }
 
-    func withCommandPath<T>(_ logicalPath: String?, perform body: () async -> T) async -> T {
+    func withCommandPath<T>(_ logicalPath: String?, perform body: () -> T) -> T {
+        Self.$commandPaths.withValue(overridingCommandPath(logicalPath), operation: body)
+    }
+
+    private func overridingCommandPath(_ logicalPath: String?) -> [ObjectIdentifier: CommandPath] {
         var paths = Self.commandPaths
         paths[ObjectIdentifier(self)] = CommandPath(logicalPath: logicalPath)
-        return await Self.$commandPaths.withValue(paths, operation: body)
+        return paths
+    }
+
+    func withCommandPath<T>(_ logicalPath: String?, perform body: () async -> T) async -> T {
+        await Self.$commandPaths.withValue(overridingCommandPath(logicalPath), operation: body)
     }
 
     private var commandSceneID: String? {

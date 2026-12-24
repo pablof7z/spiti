@@ -31,7 +31,7 @@ extension WorkspaceRootView {
         snapshot: CommandPipelineRunner.SnapshotContext,
         isComposite: Bool = true
     ) async -> CommandDispatchResult {
-        let definitions = await store.pluginHost.withCommandPath(snapshot.logicalPath) {
+        let definitions = store.pluginHost.withCommandPath(snapshot.logicalPath) {
             WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
         }
         let byID = Dictionary(definitions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })

@@ -745,6 +745,7 @@ struct LauncherView: View {
         LauncherPipelineHeaderView(
             composition: comp,
             commandCatalog: store.commandCatalog,
+            canPipeNextStep: canPipeNextStep(comp),
             onFocusSlot: { stepIndex, paramIdx in
                 guard !isRefreshingComposition else { return }
                 compositionMutationToken &+= 1
@@ -761,7 +762,7 @@ struct LauncherView: View {
     }
 
     private func beginPipeSelection() -> Bool {
-        guard !isRefreshingComposition, var draft = presentation.composition, draft.canPipeNextStep(catalog: store.commandCatalog) else { return false }
+        guard !isRefreshingComposition, var draft = presentation.composition, canPipeNextStep(draft) else { return false }
         compositionMutationToken &+= 1
         draft.isPickingNextPipeCommand = true
         selectedPipeCommandID = nil
@@ -771,9 +772,19 @@ struct LauncherView: View {
         return true
     }
 
+    private func composableCommands(for draft: LauncherPipelineComposition) -> [ExecutableCommandDescriptor] {
+        store.pluginHost.withCommandPath(draft.snapshot.logicalPath) {
+            WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
+        }
+    }
+
+    private func canPipeNextStep(_ draft: LauncherPipelineComposition) -> Bool {
+        draft.canPipeNextStep(eligibleCommandIDs: Set(composableCommands(for: draft).map(\.id)))
+    }
+
     private func rankedPipeCommands(for draft: LauncherPipelineComposition) -> [(descriptor: ExecutableCommandDescriptor, autoMatchCount: Int)] {
         CommandPipeline.rankPipeCandidates(
-            WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost),
+            composableCommands(for: draft),
             upstreamFields: draft.upstreamFields(before: draft.steps.count), query: query
         )
     }
