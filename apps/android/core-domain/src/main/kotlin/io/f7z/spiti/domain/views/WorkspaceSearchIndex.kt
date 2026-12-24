@@ -818,7 +818,7 @@ class WorkspaceSearchIndex internal constructor(
 
             for (i in entries.indices) {
                 val entry = entries[i]
-                if (!(entry.isArchived)) activeEntries.add(i)
+                if (entry.isDiscoveryAdmitted) activeEntries.add(i)
                 if (entry.isContact) contactEntries.add(i)
                 if (entry.isView) viewEntries.add(i)
                 if (!entry.isContact && !entry.isView) nonContactNonViewEntries.add(i)
@@ -893,7 +893,7 @@ class WorkspaceSearchIndex internal constructor(
             for (i in todos.sourceGroups.indices) {
                 val g = todos.sourceGroups[i]
                 val entry = entriesByLowerPath[g.pagePath.lowercase(Locale.ROOT)]
-                if (!(entry?.isArchived == true)) todoGroupsActive.add(i)
+                if (entry?.isDiscoveryAdmitted == true) todoGroupsActive.add(i)
                 if (g.isContact) todoGroupsContact.add(i)
                 if (g.dueDate != null || entry?.calendarDate != null || entry?.dateRangeStartMs != null) {
                     todoGroupsCalendar.add(i)
@@ -960,7 +960,7 @@ class WorkspaceSearchIndex internal constructor(
             for (i in calendar.items.indices) {
                 val item = calendar.items[i]
                 val entry = entriesByLowerPath[item.pagePath.lowercase(Locale.ROOT)]
-                if (!(entry?.isArchived == true)) calItemsActive.add(i)
+                if (entry?.isDiscoveryAdmitted == true) calItemsActive.add(i)
                 if (item.isContact) calItemsContact.add(i)
                 for (t in item.effectiveTags) calItemsByTag.getOrPut(t) { IntBuf() }.add(i)
                 val fmStatus = item.frontmatterProperties["status"]?.lowercase(Locale.ROOT).orEmpty()

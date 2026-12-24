@@ -53,16 +53,24 @@ extension WorkspaceStore {
             failedLinkSaves.removeValue(forKey: resolved)
             pendingPaths.remove(resolved)
             sidebarSignatureByPath.removeValue(forKey: resolved)
+            paths = markdown.keys.sorted()
         }
         folderWatcher?.recordLocalWrite(relativePath: finalPath, expectedByteCount: published.note.markdown.utf8.count)
         archiveAncestors = published.visibility.archiveAncestors
         activeFilePaths = Set(published.visibility.activePaths)
         didWrite(recordAndMergeBacklinks(primary: [finalPath: published.note.markdown], backlinks: published.updatedBacklinks))
+        sidebarSignatureByPath.removeValue(forKey: finalPath)
+        sidebarRevisionTick &+= 1
+        directoryTopologyRevision &+= 1
+        linkMetadataTick &+= 1
+        pinnedViewSummariesTick &+= 1
+        bumpRevisionTick(notifyUI: true)
+        notifyMetadataIndexChanged()
         return finalPath
     }
 
     /// Finalizes a persisted Loro draft when closing or leaving the note:
-    /// deletes it if left empty, otherwise publishes it with its final slug.
+    /// discards it if left empty, otherwise publishes it with its final slug.
     @discardableResult
     func finalizeDraftOnLeave(at rawPath: String, preferredSlug: String? = nil) -> Bool {
         guard let resolved = notePath(rawPath),
@@ -74,8 +82,21 @@ extension WorkspaceStore {
         let body = NoteDocument(text(for: resolved)).body.trimmingCharacters(in: .whitespacesAndNewlines)
         if body.isEmpty || body == "#" {
             do {
-                try softDelete(resolved)
+                try notes.discardDraft(rawPath: resolved)
                 draftPaths.remove(resolved)
+                markdown.removeValue(forKey: resolved)
+                editorSnapshots.removeValue(forKey: resolved)
+                resolvedPropertyRows.removeValue(forKey: resolved)
+                createdAtByPath.removeValue(forKey: resolved)
+                modifiedAtByPath.removeValue(forKey: resolved)
+                failedDrafts.removeValue(forKey: resolved)
+                failedLinkSaves.removeValue(forKey: resolved)
+                pendingPaths.remove(resolved)
+                sidebarSignatureByPath.removeValue(forKey: resolved)
+                paths = markdown.keys.sorted()
+                bumpRevisionTick(notifyUI: true)
+                didSave?()
+                notifyChangeObservers(.contentChanged)
                 return true
             } catch {
                 return false

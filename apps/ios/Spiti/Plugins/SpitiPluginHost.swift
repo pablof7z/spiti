@@ -1398,7 +1398,7 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
         guard !key.isEmpty else { return [] }
         let observations = store.queryPropertyRows
         return store.linkMetadata.entries.compactMap { entry in
-            guard !entry.isArchived else { return nil }
+            guard entry.isDiscoveryAdmitted else { return nil }
             if let observation = observations.observation(for: key, path: entry.path),
                let value = host.propertyValue(observation), !value.isEmpty {
                 return (store.pathCatalog.logicalPath(forStorage: entry.path), value)

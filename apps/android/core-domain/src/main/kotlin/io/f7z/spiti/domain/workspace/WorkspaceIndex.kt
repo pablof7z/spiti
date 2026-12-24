@@ -145,7 +145,7 @@ class WorkspaceIndex(
     }
 
     val notePaths: WorkspacePath.Catalog by lazy {
-        WorkspacePath.Catalog(entries.asSequence().map { it.path }.asIterable())
+        WorkspacePath.Catalog(entries.asSequence().filterNot { it.isDraft }.map { it.path }.asIterable())
     }
 
     val searchIndex: WorkspaceSearchIndex = sourceSearchIndex ?: WorkspaceSearchIndex.build(
@@ -159,14 +159,14 @@ class WorkspaceIndex(
     fun entry(forPath: String): WorkspaceEntrySummary? =
         entriesByLowerPath[forPath.lowercase(Locale.ROOT)]
 
-    val activeEntries: List<WorkspaceEntrySummary> by lazy { entries.filterNot { it.isArchived } }
+    val activeEntries: List<WorkspaceEntrySummary> by lazy { entries.filter { it.isDiscoveryAdmitted } }
 
     val activeTodoGroups: List<WorkspaceTodoPageGroup> by lazy {
-        todos.sourceGroups.filter { entry(it.pagePath)?.isArchived == false }
+        todos.sourceGroups.filter { entry(it.pagePath)?.isDiscoveryAdmitted == true }
     }
 
     val activeCalendarItems: List<WorkspaceCalendarItem> by lazy {
-        calendar.items.filter { entry(it.pagePath)?.isArchived == false }
+        calendar.items.filter { entry(it.pagePath)?.isDiscoveryAdmitted == true }
     }
 
     fun isContact(path: String): Boolean =
@@ -228,7 +228,7 @@ class WorkspaceIndex(
     fun tags(scope: WorkspaceScope): List<WorkspaceTagSummary> {
         if (scope.isHome) return allTags
         val counts = mutableMapOf<String, Int>()
-        for (entry in entries) {
+        for (entry in activeEntries) {
             if (!scope.contains(entry.path)) continue
             for (tag in entry.tags) {
                 counts[tag] = (counts[tag] ?: 0) + 1
@@ -240,7 +240,7 @@ class WorkspaceIndex(
     fun contactTags(scope: WorkspaceScope): List<WorkspaceTagSummary> {
         if (scope.isHome) return contactTags
         val counts = mutableMapOf<String, Int>()
-        for (entry in entries) {
+        for (entry in activeEntries) {
             if (entry.isContact && scope.contains(entry.path)) {
                 for (tag in entry.tags) {
                     counts[tag] = (counts[tag] ?: 0) + 1
@@ -264,7 +264,7 @@ class WorkspaceIndex(
         } else {
             emptySet()
         }
-        val children = entries.filter { entry ->
+        val children = activeEntries.filter { entry ->
             if (entry.path.equals(documentPath, ignoreCase = true)) return@filter false
             if (entry.isContact) return@filter false
             if (entry.path.lowercase(Locale.ROOT) in linkedLowerPaths) return@filter false
@@ -384,6 +384,7 @@ class WorkspaceIndex(
             resolvedPropertiesByPath: Map<String, Map<String, ObservedProperty>> = emptyMap(),
             archiveAncestors: Map<String, String> = emptyMap(),
             activePaths: Set<String> = paths.toSet(),
+            draftPaths: Set<String> = emptySet(),
             unavailablePropertyKeys: Set<String> = emptySet(),
         ): WorkspaceIndex {
             if (cachedZone != zoneId) {
@@ -412,7 +413,7 @@ class WorkspaceIndex(
             }
             pages.clear()
             pages.putAll(livePages)
-            return assemble(ordered, propertyRegistry, resolvedPropertiesByPath, archiveAncestors, activePaths, unavailablePropertyKeys)
+            return assemble(ordered, propertyRegistry, resolvedPropertiesByPath, archiveAncestors, activePaths, draftPaths, unavailablePropertyKeys)
         }
     }
 
@@ -432,7 +433,7 @@ class WorkspaceIndex(
             val observations = pages.associate { page ->
                 page.summary.path to ObservedProperty.draft(page.summary.frontmatterProperties, propertyRegistry)
             }
-            return assemble(pages, propertyRegistry, observations, emptyMap(), paths.toSet(), emptySet())
+            return assemble(pages, propertyRegistry, observations, emptyMap(), paths.toSet(), emptySet(), emptySet())
         }
 
         private fun buildPage(
@@ -520,6 +521,7 @@ class WorkspaceIndex(
             resolvedPropertiesByPath: Map<String, Map<String, ObservedProperty>>,
             archiveAncestors: Map<String, String>,
             activePaths: Set<String>,
+            draftPaths: Set<String>,
             unavailablePropertyKeys: Set<String>,
         ): WorkspaceIndex {
             val propertyRows = resolvedPropertiesByPath.mapValues { (_, properties) ->
@@ -536,9 +538,13 @@ class WorkspaceIndex(
 
             val entries = pages.map { page ->
                 val summary = page.summary
+                val isDraft = summary.path in draftPaths
+                val archivedAncestor = archiveAncestors[summary.path]
+                val isArchived = summary.isDirectlyArchived || archivedAncestor != null
                 summary.copy(
-                    archivedAncestorPath = archiveAncestors[summary.path],
-                    isDiscoveryAdmitted = summary.path in activePaths,
+                    archivedAncestorPath = archivedAncestor,
+                    isDraft = isDraft,
+                    isDiscoveryAdmitted = !isDraft && !isArchived && summary.path in activePaths,
                 )
             }
 

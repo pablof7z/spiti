@@ -606,7 +606,7 @@ struct SegmentedNoteEditor: View {
     }
 
     private func isInPlacePathTransition(from previousPath: String?, to newPath: String?) -> Bool {
-        (previousPath == nil && newPath != nil)
+        (previousPath == nil && newPath != nil && session.path == newPath)
             || (previousPath != nil && newPath != nil && movedFromPath == previousPath && previousPath != newPath)
     }
 

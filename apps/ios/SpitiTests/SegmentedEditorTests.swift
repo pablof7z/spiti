@@ -2341,8 +2341,8 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual((row0Beta.contentConfiguration as? UIListContentConfiguration)?.secondaryText, "Beta decisions")
         XCTAssertTrue(edits.isEmpty)
 
-        // 2. Navigating from an unrelated note path to projects/beta/README.md (without movedFromPath) must dismiss editing
-        host.rootView = makeEditor(path: "projects/alpha/draft.md", body: sharedBody)
+        // 2. Navigating from an untouched new-note draft (path: nil) to projects/beta/README.md must dismiss editing
+        host.rootView = makeEditor(path: nil, body: sharedBody)
         pump(host)
         let cvDraft = try XCTUnwrap(findCollectionView(in: host.view))
         let idDraft = try XCTUnwrap(cvDraft.cellForItem(at: IndexPath(item: 0, section: 0))?.accessibilityIdentifier)
@@ -2352,8 +2352,8 @@ final class SegmentedEditorTests: XCTestCase {
         pump(host)
         let cvAfterDraft = try XCTUnwrap(findCollectionView(in: host.view))
         let idAfterDraft = try XCTUnwrap(cvAfterDraft.cellForItem(at: IndexPath(item: 0, section: 0))?.accessibilityIdentifier)
-        XCTAssertGreaterThanOrEqual(dismissCount, 1, "Navigating from draft to unrelated note must dismiss editing")
-        XCTAssertNotEqual(idDraft, idAfterDraft, "Navigating from draft to unrelated note must reset item UUIDs")
+        XCTAssertGreaterThanOrEqual(dismissCount, 1, "Navigating from untouched draft to unrelated note must dismiss editing")
+        XCTAssertNotEqual(idDraft, idAfterDraft, "Navigating from untouched draft to unrelated note must reset item UUIDs")
 
         window.isHidden = true
     }

@@ -101,8 +101,6 @@ struct WorkspaceLinkMetadataIndex {
                 }
                 nextCache[path] = meta
 
-                collectContentPropertyKeys(meta.userPropertyKeys, kind: meta.documentKind, into: &propertyKeysByID)
-
                 let dir = WorkspacePath.parentDirectory(of: path)
                 var summary = WorkspaceEntrySummary(
                     path: path,
@@ -120,6 +118,12 @@ struct WorkspaceLinkMetadataIndex {
                 summary.createdAt = createdAtForPath(path)
                 summary.frontmatterProperties = meta.userProperties
                 summary.isDirectlyArchived = meta.isDirectlyArchived
+                summary.archivedAncestorPath = archiveAncestors[path]
+                summary.isDraft = draftPaths.contains(path)
+                summary.isDiscoveryAdmitted = !summary.isDraft && !summary.isArchived && activePaths.contains(path)
+                if summary.isDiscoveryAdmitted {
+                    collectContentPropertyKeys(meta.userPropertyKeys, kind: meta.documentKind, into: &propertyKeysByID)
+                }
                 rawSummaries.append(summary)
             }
 
@@ -128,9 +132,6 @@ struct WorkspaceLinkMetadataIndex {
             var resolvedEntries: [WorkspaceEntrySummary] = []
             resolvedEntries.reserveCapacity(rawSummaries.count)
             for var summary in rawSummaries {
-                summary.isDraft = draftPaths.contains(summary.path)
-                summary.archivedAncestorPath = archiveAncestors[summary.path]
-                summary.isDiscoveryAdmitted = !summary.isDraft && activePaths.contains(summary.path)
                 if let isHiddenScope {
                     let scopePath = LayeredSettingsResolver.scopePath(forNotePath: summary.path, in: pathCatalog)
                     summary.isHidden = isHiddenScope(scopePath)

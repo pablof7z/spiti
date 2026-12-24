@@ -87,12 +87,12 @@ final class WorkspaceStore: ObservableObject {
     let livePropertySignalBus = LivePropertySignalBus()
     let pinnedViewSummariesSubject = PassthroughSubject<[String: ViewSidebarSummary], Never>()
     private var liveSignalCancellable: AnyCancellable?
-    private(set) var sidebarRevisionTick = 0
+    var sidebarRevisionTick = 0
     private(set) var todosRevisionTick = 0
     private(set) var viewsDefinitionRevisionTick = 0
-    private(set) var linkMetadataTick = 0
-    private(set) var directoryTopologyRevision = 0
-    private(set) var pinnedViewSummariesTick = 0
+    var linkMetadataTick = 0
+    var directoryTopologyRevision = 0
+    var pinnedViewSummariesTick = 0
 
     func bumpRevisionTick(notifyUI: Bool = true) {
         if notifyUI {
@@ -106,7 +106,7 @@ final class WorkspaceStore: ObservableObject {
         workspaceMetadataRevisionSubject.send(workspaceMetadataRevision)
     }
 
-    private func notifyMetadataIndexChanged() {
+    func notifyMetadataIndexChanged() {
         onWorkspaceIndexDidChange?()
         noteIndexDidChange.send()
         emitWorkspaceMetadataRevision()
@@ -966,7 +966,7 @@ final class WorkspaceStore: ObservableObject {
         guard !dir.isEmpty else { return false }
         let prefix = "/\(dir.lowercased())/"
         for candidate in linkMetadata.entries {
-            guard !candidate.isArchived, (showHiddenPaths || !candidate.isHidden), !candidate.isContact else { continue }
+            guard candidate.isDiscoveryAdmitted, (showHiddenPaths || !candidate.isHidden), !candidate.isContact else { continue }
             let candidateLogical = pathCatalog.logicalPath(forStorage: candidate.path).lowercased()
             guard candidateLogical.hasPrefix(prefix) else { continue }
             let candidateLower = candidate.path.lowercased()
@@ -1062,7 +1062,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func isTemplateVisible(_ entry: WorkspaceEntrySummary, explicitReference: Bool = false) -> Bool {
-        !entry.isArchived && (explicitReference || showHiddenPaths || !entry.isHidden)
+        entry.isDiscoveryAdmitted && (explicitReference || showHiddenPaths || !entry.isHidden)
     }
 
     private func loadTemplate(
@@ -1212,7 +1212,7 @@ final class WorkspaceStore: ObservableObject {
         let writeResolution = pathCatalog.resolveForWrite(logicalPath: canonicalLogical)
         let prefix = inner.lowercased() + "/"
         let hasActiveChild = linkMetadata.entries.contains {
-            !$0.isArchived && $0.path.lowercased().hasPrefix(prefix)
+            $0.isDiscoveryAdmitted && $0.path.lowercased().hasPrefix(prefix)
         }
 
         switch writeResolution {
@@ -1243,7 +1243,8 @@ final class WorkspaceStore: ObservableObject {
         if reference.isRoot { return startPageSelection() }
         if reference.isStorageRelative,
            let existing = paths.first(where: { $0.caseInsensitiveCompare(reference.path) == .orderedSame }) {
-            return existingOnly && linkMetadataEntry(forPath: existing)?.isArchived == true ? nil : .note(path: existing)
+            let entry = linkMetadataEntry(forPath: existing)
+            return existingOnly && entry?.isDiscoveryAdmitted != true ? nil : .note(path: existing)
         }
 
         let target = resolveTarget(forLogicalPath: reference.path)
@@ -1253,7 +1254,7 @@ final class WorkspaceStore: ObservableObject {
         case .virtualPlugin(let path):
             return .note(path: path)
         case .note(let storagePath, let isArchived):
-            return existingOnly && isArchived ? nil : .note(path: storagePath)
+            return existingOnly && (isArchived || draftPaths.contains(storagePath)) ? nil : .note(path: storagePath)
         case .storageCollision(let occupiedStoragePath, _):
             return existingOnly ? nil : .note(path: occupiedStoragePath)
         case .folder(_, let creatableStoragePath):
@@ -1946,7 +1947,7 @@ final class WorkspaceStore: ObservableObject {
     var allLogicalPaths: [String] {
         if cachedAllLogicalPathsTopologyRevision != directoryTopologyRevision {
             let catalog = pathCatalog
-            cachedAllLogicalPaths = paths.map { catalog.logicalPath(forStorage: $0) }
+            cachedAllLogicalPaths = paths.compactMap { draftPaths.contains($0) ? nil : catalog.logicalPath(forStorage: $0) }
             cachedAllLogicalPathsTopologyRevision = directoryTopologyRevision
         }
         return cachedAllLogicalPaths
@@ -2060,7 +2061,7 @@ final class WorkspaceStore: ObservableObject {
         let candidates = linkMetadata.entries.filter { entry in
             (excludedPath == nil || entry.path != excludedPath)
                 && (includeViews || !entry.isView)
-                && !entry.isArchived
+                && entry.isDiscoveryAdmitted
                 && (showHiddenPaths || !entry.isHidden)
         }
         if query.isEmpty {
@@ -2911,10 +2912,10 @@ final class WorkspaceStore: ObservableObject {
     /// Returns `true` when at least one live, unarchived note exists at or beneath `logicalPath`.
     func hasLiveLogicalPath(_ logicalPath: CanonicalLogicalPath) -> Bool {
         if logicalPath.isRoot {
-            return index.entries.contains { !$0.isArchived }
+            return index.entries.contains { $0.isDiscoveryAdmitted }
         }
         return index.entries.contains { entry in
-            !entry.isArchived
+            entry.isDiscoveryAdmitted
                 && pathCatalog.canonicalLogicalPath(forStorage: entry.path).isEqualOrDescendant(of: logicalPath)
         }
     }
@@ -3334,7 +3335,7 @@ final class WorkspaceStore: ObservableObject {
     func logicalFolderPaths() -> [String] {
         var seen: Set<String> = ["/"]
         var result: [String] = ["/"]
-        for storagePath in paths {
+        for storagePath in paths where !draftPaths.contains(storagePath) {
             let logical = pathCatalog.logicalPath(forStorage: storagePath)
             let canonical = CanonicalLogicalPath(logical)
             for ancestor in canonical.ancestors {
@@ -4004,7 +4005,7 @@ final class WorkspaceStore: ObservableObject {
             return cachedActiveUnseenPaths
         }
         let filtered = currentUnseen.filter {
-            !isArchived(path: $0) && (showHiddenPaths || !isHidden(notePath: $0))
+            !draftPaths.contains($0) && !isArchived(path: $0) && (showHiddenPaths || !isHidden(notePath: $0))
         }
         cachedActiveUnseenSidebarTick = sidebarRevisionTick
         cachedActiveUnseenShowHidden = showHiddenPaths

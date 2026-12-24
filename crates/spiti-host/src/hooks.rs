@@ -2505,6 +2505,7 @@ fn dispatch_newly_published_plugin_subscribers(
     peer: &Arc<LocalNotes>,
     workspace: &Arc<FolderWorkspace>,
     known_published_uuids: &mut HashSet<Uuid>,
+    already_dispatched: &HashSet<Uuid>,
     saw_remote: bool,
     subscribers: &[(
         String,
@@ -2524,7 +2525,7 @@ fn dispatch_newly_published_plugin_subscribers(
     let newly_published: Vec<Uuid> = current_published
         .iter()
         .copied()
-        .filter(|uuid| !known_published_uuids.contains(uuid))
+        .filter(|uuid| !known_published_uuids.contains(uuid) && !already_dispatched.contains(uuid))
         .collect();
     *known_published_uuids = current_published;
     for uuid in newly_published {
@@ -2818,6 +2819,7 @@ fn spawn_group_hook_watcher_with_engine(
                             let mut assets_changed = false;
                             let mut catalog_remote = false;
                             let mut assets_remote = false;
+                            let mut dispatched_plugin_uuids: HashSet<Uuid> = HashSet::new();
                             for room in rooms {
                                 if room == CATALOG_ROOM {
                                     catalog_changed = true;
@@ -2882,6 +2884,7 @@ fn spawn_group_hook_watcher_with_engine(
                                             });
                                     }
                                     if !plugin_subscribers.is_empty() {
+                                        dispatched_plugin_uuids.insert(uuid);
                                         dispatch_plugin_hook_subscribers(
                                             group_id,
                                             &peer,
@@ -2918,6 +2921,7 @@ fn spawn_group_hook_watcher_with_engine(
                                             });
                                     }
                                     if !plugin_subscribers.is_empty() {
+                                        dispatched_plugin_uuids.insert(uuid);
                                         dispatch_plugin_hook_subscribers(
                                             group_id,
                                             &peer,
@@ -2946,6 +2950,7 @@ fn spawn_group_hook_watcher_with_engine(
                                         &peer,
                                         &workspace,
                                         &mut known_published_uuids,
+                                        &dispatched_plugin_uuids,
                                         catalog_remote,
                                         &plugin_subscribers,
                                         &semaphore,
@@ -2980,6 +2985,7 @@ fn spawn_group_hook_watcher_with_engine(
                                     &peer,
                                     &workspace,
                                     &mut known_published_uuids,
+                                    &HashSet::new(),
                                     true,
                                     &plugin_subscribers,
                                     &semaphore,
@@ -6488,6 +6494,360 @@ esac
         let plugin_captured: Value =
             serde_json::from_str(plugin_bridge.captured.lock().unwrap().as_ref().unwrap())?;
         assert_eq!(plugin_captured["params"]["id"], "plugin.ui_only.open");
+        Ok(())
+    }
+
+    #[test]
+    fn adv_repro_1b_capture_linked_query_notes_leaks_unpublished_draft() -> Result<()> {
+        let dir = tempfile::TempDir::new()?;
+        let state_path = dir.path().join("state.loro");
+        let md_dir = dir.path().join("markdown");
+        fs::create_dir_all(&md_dir)?;
+        let ws = Arc::new(FolderWorkspace::open(&state_path, &md_dir)?);
+        let peer = Arc::new(ws.peer()?);
+
+        peer.save_note(
+            "index.md".into(),
+            "# Index\n\nSee [Secret](secret-draft.md)\n".into(),
+        )?;
+        let draft = peer.create_draft(
+            "".into(),
+            Some("secret-draft.md".into()),
+            "secret-draft".into(),
+            "---\nstatus: private\n---\n# Secret Draft Body\n".into(),
+        )?;
+        assert!(draft.is_draft);
+
+        let leaked = ws.with_checkpoint(|store, _| {
+            let files = store.file_catalog()?;
+            let projection = peer.property_read_context(store)?;
+            capture_linked_query_notes(
+                &peer,
+                store,
+                &files,
+                &projection,
+                "index.md",
+                "# Index\n\nSee [Secret](secret-draft.md)\n",
+            )
+        })?;
+        assert!(
+            leaked.is_empty(),
+            "UNPUBLISHED DRAFT LEAKED into hook related_notes via capture_linked_query_notes: {:?}",
+            leaked
+                .iter()
+                .map(|n| (&n.path, &n.markdown))
+                .collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn adv_repro_1c_read_note_by_logical_path_returns_draft_when_published_checkpoint_missing()
+    -> Result<()> {
+        let dir = tempfile::TempDir::new()?;
+        let state_path = dir.path().join("state.loro");
+        let md_dir = dir.path().join("markdown");
+        fs::create_dir_all(&md_dir)?;
+        let ws = Arc::new(FolderWorkspace::open(&state_path, &md_dir)?);
+        let peer = Arc::new(ws.peer()?);
+
+        let draft = peer.create_draft(
+            "inbox".into(),
+            Some("inbox/todo.md".into()),
+            "todo".into(),
+            "# SECRET UNPUBLISHED DRAFT\n".into(),
+        )?;
+
+        // Simulate mid-sync state: published entry in CATALOG_ROOM before its note/* checkpoint arrives.
+        let pub_id = Uuid::new_v4();
+        ws.with_checkpoint(|store, _| {
+            let cat_doc = store.load(CATALOG_ROOM)?;
+            let cat = Catalog::load(&cat_doc.document)?;
+            cat.insert(
+                &cat_doc.document,
+                pub_id,
+                &WorkspacePath::parse("inbox/todo.md")?,
+            )?;
+            store.save(CATALOG_ROOM, &cat_doc)?;
+            Ok(())
+        })?;
+
+        let outcome = ws.read_note_by_logical_path("/inbox/todo", None, None, false, &peer)?;
+        if let crate::workspace_peer::ReadNoteOutcome::Found {
+            note_id,
+            display_path,
+            text,
+            ..
+        } = outcome
+        {
+            panic!(
+                "read_note_by_logical_path LEAKED unpublished draft: note_id={note_id} (draft_id={}, pub_id={pub_id}), display_path={display_path:?}, text={text:?}",
+                draft.note_id
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn adv_repro_4_plugin_subscribers_receive_duplicate_events_on_new_note_and_folder_publish_draft()
+    -> Result<()> {
+        use notes_peer::spiti_plugin_api::{PluginError, PluginHookContext, PluginHookSubscriber};
+        use std::sync::Mutex as StdMutex;
+
+        struct RecordingSub {
+            events: Arc<StdMutex<Vec<(String, String)>>>,
+        }
+        impl PluginHookSubscriber for RecordingSub {
+            fn subscriber_id(&self) -> &'static str {
+                "recorder"
+            }
+            fn on_note_event(&self, ctx: &PluginHookContext) -> Result<(), PluginError> {
+                self.events
+                    .lock()
+                    .unwrap()
+                    .push((ctx.event.clone(), ctx.logical_path.clone()));
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::TempDir::new()?;
+        let state_path = dir.path().join("state.loro");
+        let md_dir = dir.path().join("markdown");
+        fs::create_dir_all(&md_dir)?;
+        let store = Arc::new(std::sync::Mutex::new(
+            notes_peer::checkpoint::CheckpointStore::open(&state_path)?,
+        ));
+        let root = Arc::new(notes_peer::markdown::MarkdownRoot::open(&md_dir)?);
+        let ws = Arc::new(FolderWorkspace::from_shared_store(
+            Arc::clone(&store),
+            &state_path,
+            &md_dir,
+        )?);
+        let peer = Arc::new(LocalNotes::from_store_with_folder(store, Some(root))?);
+        let group_id = Uuid::new_v4();
+
+        let (change_log, mut cursor, mut known_published_uuids) =
+            ws.with_checkpoint(|store, _| {
+                let cl = store.change_log();
+                let seq = cl.current_seq();
+                let known: HashSet<Uuid> = store
+                    .file_catalog()?
+                    .winning_claims()
+                    .map(|e| e.document)
+                    .collect();
+                Ok((cl, seq, known))
+            })?;
+
+        let events = Arc::new(StdMutex::new(Vec::<(String, String)>::new()));
+        let subscribers: Vec<(String, Arc<dyn PluginHookSubscriber>)> = vec![(
+            "recorder".to_string(),
+            Arc::new(RecordingSub {
+                events: Arc::clone(&events),
+            }),
+        )];
+        let sem = Arc::new(Semaphore::new(4));
+
+        // Helper reproducing spawn_group_hook_watcher_with_engine lines 2813-2953 verbatim for plugin subscribers.
+        let pump = |cl: &notes_peer::checkpoint::RoomChangeLog,
+                    cur: &mut u64,
+                    known: &mut HashSet<Uuid>| {
+            let prev = *cur;
+            if let RoomDelta::Rooms { next_seq, rooms } = cl.since(prev, None) {
+                *cur = next_seq;
+                let mut catalog_changed = false;
+                let mut catalog_remote = false;
+                for room in rooms {
+                    if room == CATALOG_ROOM {
+                        catalog_changed = true;
+                        if cl.has_remote_change_since(prev, CATALOG_ROOM) {
+                            catalog_remote = true;
+                        }
+                    } else if let Some(uuid) = parse_note_room_uuid(&room) {
+                        let saw_remote = cl.has_remote_change_since(prev, &room);
+                        dispatch_plugin_hook_subscribers(
+                            group_id,
+                            &peer,
+                            &ws,
+                            uuid,
+                            saw_remote,
+                            &subscribers,
+                            &sem,
+                        );
+                    }
+                }
+                if catalog_changed {
+                    dispatch_newly_published_plugin_subscribers(
+                        group_id,
+                        &peer,
+                        &ws,
+                        known,
+                        catalog_remote,
+                        &subscribers,
+                        &sem,
+                    );
+                }
+            }
+        };
+
+        // Case A: normal new published note via save_note
+        peer.save_note("projects/new-note.md".into(), "# Brand New\n".into())?;
+        pump(&change_log, &mut cursor, &mut known_published_uuids);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let after_new_note = events.lock().unwrap().clone();
+
+        // Case B: create_draft + folder-backed publish_draft
+        events.lock().unwrap().clear();
+        let draft = peer.create_draft(
+            "projects".into(),
+            Some("projects/temp.md".into()),
+            "temp".into(),
+            "# Draft\n".into(),
+        )?;
+        pump(&change_log, &mut cursor, &mut known_published_uuids);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let during_draft = events.lock().unwrap().clone();
+
+        peer.publish_draft(draft.path, Some("published-draft".into()))?;
+        pump(&change_log, &mut cursor, &mut known_published_uuids);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let after_publish = events.lock().unwrap().clone();
+
+        assert!(
+            after_new_note.len() == 1 && during_draft.is_empty() && after_publish.len() == 1,
+            "DUPLICATE PLUGIN SUBSCRIBER DELIVERY: after_new_note={after_new_note:?} (expected 1), during_draft={during_draft:?} (expected 0), after_publish={after_publish:?} (expected 1)"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn adv_repro_6_mark_note_saved_on_draft_causes_publish_draft_to_emit_note_saved_instead_of_note_created()
+    -> Result<()> {
+        let dir = tempfile::TempDir::new()?;
+        let state_path = dir.path().join("state.loro");
+        let md_dir = dir.path().join("markdown");
+        fs::create_dir_all(&md_dir)?;
+        let store = Arc::new(std::sync::Mutex::new(
+            notes_peer::checkpoint::CheckpointStore::open(&state_path)?,
+        ));
+        let root = Arc::new(notes_peer::markdown::MarkdownRoot::open(&md_dir)?);
+        let ws = Arc::new(FolderWorkspace::from_shared_store(
+            Arc::clone(&store),
+            &state_path,
+            &md_dir,
+        )?);
+        let peer = Arc::new(LocalNotes::from_store_with_folder(store, Some(root))?);
+        peer.create_group("Draft Save Hook".into(), "Alex".into(), true)?;
+        let group_id = Uuid::parse_str(&peer.group_id()?.unwrap())?;
+
+        let payloads_file = dir.path().join("draft_publish_payloads.jsonl");
+        let hook_script = dir.path().join("capture.sh");
+        write_executable(
+            &hook_script,
+            &format!(
+                "#!/bin/sh\ntr -d '\\n' >> '{p}'\nprintf '\\n' >> '{p}'\n",
+                p = payloads_file.display()
+            ),
+        )?;
+
+        let mut hook = sample_hook(
+            "create-and-save",
+            vec![hook_script.to_string_lossy().into()],
+        );
+        hook.events = vec![HookEvent::NoteCreated, HookEvent::NoteSaved];
+        hook.paths = vec!["projects/**/*.md".to_owned()];
+        hook.frontmatter.clear();
+        hook.ignore_local = false;
+        hook.debounce_secs = 0;
+
+        let log_file = dir.path().join("hooks.log.jsonl");
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let handle = spawn_group_hook_watcher(
+            group_id,
+            Arc::new(RwLock::new(Some("Personal".into()))),
+            md_dir.clone(),
+            ws.clone(),
+            peer.clone(),
+            vec![hook],
+            log_file.clone(),
+            Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
+            stop_rx,
+        );
+
+        let draft = peer.create_draft(
+            "projects".into(),
+            Some("projects/draft.md".into()),
+            "draft".into(),
+            "# My Draft\n".into(),
+        )?;
+        // User hits Cmd+S while note is still an unpublished draft.
+        peer.mark_note_saved(draft.path.clone())?;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !payloads_file.exists(),
+            "hook must not fire while draft is unpublished"
+        );
+
+        // Now publish the draft on the folder-backed workspace without bumping last_saved_ms.
+        peer.publish_draft(draft.path, Some("published-note".into()))?;
+        let raw = wait_for_test_lines(&payloads_file, 1).await?;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let _ = stop_tx.send(true);
+        let _ = handle.await;
+
+        let all_events: Vec<String> = fs::read_to_string(&payloads_file)?
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| {
+                let v: Value = serde_json::from_str(l).unwrap();
+                v["event"].as_str().unwrap_or("").to_owned()
+            })
+            .collect();
+        let _ = raw;
+        assert_eq!(
+            all_events,
+            vec!["note.created".to_string()],
+            "publish_draft emitted wrong hook event(s) after mark_note_saved on draft: {all_events:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn adv_repro_7b_write_live_note_collides_with_draft_and_hides_it_from_editor_snapshot()
+    -> Result<()> {
+        let dir = tempfile::TempDir::new()?;
+        let state_path = dir.path().join("state.loro");
+        let md_dir = dir.path().join("markdown");
+        fs::create_dir_all(&md_dir)?;
+        let ws = Arc::new(FolderWorkspace::open(&state_path, &md_dir)?);
+        let peer = Arc::new(ws.peer()?);
+
+        let draft = peer.create_draft(
+            "inbox".into(),
+            Some("inbox/plan.md".into()),
+            "plan".into(),
+            "# My Draft\n".into(),
+        )?;
+
+        ws.write_live_note(
+            &WorkspacePath::parse("inbox/plan.md")?,
+            "# CLI Note\n",
+            None,
+        )?;
+
+        let snap = peer.local_editor_snapshot()?;
+        let draft_still_visible = snap
+            .notes
+            .iter()
+            .any(|n| n.note_id == draft.note_id && n.is_draft);
+        assert!(
+            draft_still_visible,
+            "write_live_note collided with draft {} and VANISHED it from local_editor_snapshot()! snapshot notes={:?}",
+            draft.note_id,
+            snap.notes
+                .iter()
+                .map(|n| (&n.path, &n.note_id, n.is_draft))
+                .collect::<Vec<_>>()
+        );
         Ok(())
     }
 }

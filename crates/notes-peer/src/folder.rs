@@ -1423,36 +1423,11 @@ impl<'a> FolderProjection<'a> {
             if let Some(text) = contents {
                 // If an unpublished draft currently holds this path, move the draft aside
                 // so the external published file claims the path cleanly without merging.
-                let key = path.comparison_key();
-                let all_claims = cache.catalog.all_claims();
-                if let Some(draft_entries) = all_claims.get(&key) {
-                    let mut used: std::collections::HashSet<String> =
-                        all_claims.keys().cloned().collect();
-                    for draft_entry in draft_entries {
-                        if cache.catalog.is_draft(draft_entry.document) {
-                            let dir = draft_entry.path.parent_dir();
-                            let stem = draft_entry
-                                .path
-                                .as_str()
-                                .rsplit('/')
-                                .next()
-                                .unwrap_or("note")
-                                .strip_suffix(".md")
-                                .unwrap_or("note");
-                            let moved = WorkspacePath::parse_normalized(
-                                &crate::workspace_path::select_note_storage_path(dir, stem, &used),
-                            )?;
-                            used.insert(moved.comparison_key());
-                            cache.catalog.move_path(
-                                &cache.doc.document,
-                                draft_entry.document,
-                                &moved,
-                                None,
-                            )?;
-                            cache.catalog.record_move(draft_entry.document, moved);
-                        }
-                    }
-                }
+                let claimed = std::collections::HashSet::from([path.comparison_key()]);
+                let _ =
+                    cache
+                        .catalog
+                        .evict_colliding_drafts(&cache.doc.document, &claimed, None)?;
                 let id = Uuid::new_v4();
                 cache.catalog.insert(&cache.doc.document, id, path)?;
                 let room = format!("note/{id}");

@@ -494,6 +494,51 @@ impl Catalog {
         Ok(())
     }
 
+    /// Moves any unpublished drafts whose path collides with `claimed_keys` to non-colliding
+    /// paths in the same directory so published writes/moves never shadow or vanish drafts.
+    pub fn evict_colliding_drafts(
+        &mut self,
+        document: &LoroDoc,
+        claimed_keys: &HashSet<String>,
+        commit_message: Option<&str>,
+    ) -> Result<bool> {
+        if claimed_keys.is_empty() || self.drafts.is_empty() {
+            return Ok(false);
+        }
+        let colliding: Vec<CatalogEntry> = self
+            .all_entries()
+            .filter(|entry| {
+                self.is_draft(entry.document) && claimed_keys.contains(&entry.path.comparison_key())
+            })
+            .collect();
+        if colliding.is_empty() {
+            return Ok(false);
+        }
+        let mut used: HashSet<String> = self
+            .all_entries()
+            .map(|entry| entry.path.comparison_key())
+            .collect();
+        used.extend(claimed_keys.iter().cloned());
+        for draft_entry in colliding {
+            let dir = draft_entry.path.parent_dir();
+            let stem = draft_entry
+                .path
+                .as_str()
+                .rsplit('/')
+                .next()
+                .unwrap_or("note")
+                .strip_suffix(".md")
+                .unwrap_or("note");
+            let moved = WorkspacePath::parse_normalized(
+                &crate::workspace_path::select_note_storage_path(dir, stem, &used),
+            )?;
+            used.insert(moved.comparison_key());
+            self.move_path(document, draft_entry.document, &moved, commit_message)?;
+            self.record_move(draft_entry.document, moved);
+        }
+        Ok(true)
+    }
+
     pub fn delete(&self, document: &LoroDoc, id: Uuid) -> Result<()> {
         self.delete_with_message(document, id, None)
     }

@@ -572,7 +572,12 @@ pub fn move_note_tree(
 
     // Apply note catalog in-place moves/updates (preserving note UUID, history, and `created_by`).
     let catalog_doc = store.load(CATALOG_ROOM)?;
-    let catalog = Catalog::load(&catalog_doc.document)?;
+    let mut catalog = Catalog::load(&catalog_doc.document)?;
+    let claimed_dest_keys: HashSet<String> = note_mapping
+        .values()
+        .filter_map(|p| WorkspacePath::parse(p).ok().map(|wp| wp.comparison_key()))
+        .collect();
+    let _ = catalog.evict_colliding_drafts(&catalog_doc.document, &claimed_dest_keys, None)?;
     let claims = catalog.claims();
     let mut deleted_note_rooms = Vec::new();
     for (old_p, new_p) in &note_mapping {
@@ -858,8 +863,9 @@ pub fn delete_notes_with_assets(
     let catalog = Catalog::load(&catalog_doc.document)?;
     let all_claims = catalog.all_claims();
 
-    let mut delete_note_keys = HashSet::new();
-    let mut deleted = Vec::new();
+    let mut published_delete_keys = HashSet::new();
+    let mut published_deleted = Vec::new();
+    let mut draft_only_delete_keys = HashSet::new();
     for raw in raw_paths {
         let Ok(wp) = WorkspacePath::parse_normalized(raw) else {
             continue;
@@ -874,29 +880,44 @@ pub fn delete_notes_with_assets(
             continue;
         }
         let key = wp.comparison_key();
-        if !all_notes.contains_key(wp.as_str()) && !all_claims.contains_key(&key) {
-            continue;
+        if all_notes.contains_key(wp.as_str()) {
+            published_delete_keys.insert(key);
+            published_deleted.push(wp);
+        } else if all_claims
+            .get(&key)
+            .is_some_and(|entries| entries.iter().any(|entry| catalog.is_draft(entry.document)))
+        {
+            draft_only_delete_keys.insert(key);
         }
-        delete_note_keys.insert(key);
-        deleted.push(wp);
     }
-    if delete_note_keys.is_empty() {
+    if published_delete_keys.is_empty() && draft_only_delete_keys.is_empty() {
         return Ok(());
     }
 
-    let assets = if scope.is_unrestricted() {
-        plan_deleted_note_assets(store, &all_notes, &resolver, &deleted)?
+    let assets = if scope.is_unrestricted() && !published_deleted.is_empty() {
+        plan_deleted_note_assets(store, &all_notes, &resolver, &published_deleted)?
     } else {
         None
     };
 
-    // Tombstone deleted notes (including drafts).
+    // Tombstone deleted published notes (published class only) and draft-only targets (draft class only).
     let mut removed_notes = Vec::new();
-    for key in &delete_note_keys {
+    for key in &published_delete_keys {
         if let Some(entries) = all_claims.get(key) {
             for entry in entries {
-                catalog.delete(&catalog_doc.document, entry.document)?;
-                removed_notes.push((format!("note/{}", entry.document), entry.path.clone()));
+                if !catalog.is_draft(entry.document) {
+                    catalog.delete(&catalog_doc.document, entry.document)?;
+                    removed_notes.push((format!("note/{}", entry.document), entry.path.clone()));
+                }
+            }
+        }
+    }
+    for key in &draft_only_delete_keys {
+        if let Some(entries) = all_claims.get(key) {
+            for entry in entries {
+                if catalog.is_draft(entry.document) {
+                    catalog.delete(&catalog_doc.document, entry.document)?;
+                }
             }
         }
     }
@@ -909,14 +930,18 @@ pub fn delete_notes_with_assets(
         assets.remove_materialized(store, folder);
     }
 
-    if scope.is_unrestricted() {
+    if scope.is_unrestricted() && !published_delete_keys.is_empty() {
         let remaining_note_keys: HashSet<String> = all_notes
             .keys()
             .map(|k| key_fold(k))
-            .filter(|k| !delete_note_keys.contains(k))
+            .filter(|k| !published_delete_keys.contains(k))
             .collect();
         let _ = update_root_settings(store, folder, false, |root| {
-            crate::layouts::reconcile_deleted_paths(root, &delete_note_keys, &remaining_note_keys)
+            crate::layouts::reconcile_deleted_paths(
+                root,
+                &published_delete_keys,
+                &remaining_note_keys,
+            )
         });
     }
 
@@ -1440,7 +1465,12 @@ pub fn apply_checked_sync_updates(
         return Ok(Vec::new());
     }
     let catalog_doc = store.load(CATALOG_ROOM)?;
-    let catalog = Catalog::load(&catalog_doc.document)?;
+    let mut catalog = Catalog::load(&catalog_doc.document)?;
+    let claimed_dest_keys: HashSet<String> = note_mapping
+        .values()
+        .filter_map(|p| WorkspacePath::parse(p).ok().map(|wp| wp.comparison_key()))
+        .collect();
+    let _ = catalog.evict_colliding_drafts(&catalog_doc.document, &claimed_dest_keys, None)?;
     let claims = catalog.claims();
 
     let mut checkpoints: Vec<(

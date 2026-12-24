@@ -265,7 +265,7 @@ data class WorkspaceUiState(
         get() = activeGroupId != null && syncStatus != SyncStatus.APPROVAL_REQUIRED
 
     val allViews: List<WorkspaceView>
-        get() = fileViews.values.filter { index.entry(it.id)?.isArchived != true }
+        get() = fileViews.values.filter { index.entry(it.id)?.isDiscoveryAdmitted == true }
 
     fun isPinned(path: String): Boolean = pinnedPaths.any { it.equals(path, ignoreCase = true) }
 
@@ -1096,15 +1096,18 @@ class WorkspaceStore(
                 updatedByName = n.updatedByName,
             )
             if (n.pending) pending.add(n.path)
-            fingerprints.add(
-                SeenNoteFingerprint(
-                    noteId = n.noteId,
-                    path = n.path,
-                    remoteVersion = n.remoteVersion,
-                    contentHash = n.contentHash,
+            if (!n.isDraft) {
+                fingerprints.add(
+                    SeenNoteFingerprint(
+                        noteId = n.noteId,
+                        path = n.path,
+                        remoteVersion = n.remoteVersion,
+                        contentHash = n.contentHash,
+                    )
                 )
-            )
+            }
         }
+        val draftPaths = snapshotData.savedNotes.asSequence().filter { it.isDraft }.map { it.path }.toSet()
         latestFingerprints = fingerprints.associateBy { it.path.lowercase(Locale.ROOT) }
 
         val assetChanged = withContext(Dispatchers.Default) {
@@ -1158,10 +1161,11 @@ class WorkspaceStore(
                 },
                 archiveAncestors = snapshotData.fileVisibility.archiveAncestors,
                 activePaths = snapshotData.fileVisibility.activePaths.toSet(),
+                draftPaths = draftPaths,
                 unavailablePropertyKeys = snapshotData.unavailablePropertyKeys,
             )
             val nodes = WorkspaceSidebarTree.build(
-                entries = index.entries.filterNot { it.isView || it.isArchived },
+                entries = index.entries.filter { it.isDiscoveryAdmitted && !it.isView },
                 textForPath = { notesMap[it].orEmpty() },
             )
             Triple(settings, index, nodes)
@@ -1205,9 +1209,9 @@ class WorkspaceStore(
         val personalPins = snapshotData.personLayouts
             .firstOrNull { it.id == io.f7z.spiti.domain.views.WorkspaceLayoutDefaults.DEFAULT_ID }
             ?.pinnedPaths
-            ?: builtIndex.entries.filter { it.isPinned && !it.isArchived }.map { it.path }
+            ?: builtIndex.entries.filter { it.isPinned && it.isDiscoveryAdmitted }.map { it.path }
         val pinnedViews = personalPins.mapNotNull { lookupFileView(it) }
-            .filter { builtIndex.entry(it.id)?.isArchived != true }
+            .filter { builtIndex.entry(it.id)?.isDiscoveryAdmitted == true }
             .mapNotNull { view ->
                 ViewDocument.resolveForExecution(
                     view, builtIndex.notePaths,
@@ -1302,7 +1306,7 @@ class WorkspaceStore(
                 sidebarTree = tree,
                 viewSummaries = summaries,
                 pinnedItems = personalPins.mapNotNull(builtIndex::entry)
-                    .filterNot { it.isView || it.isArchived },
+                    .filter { it.isDiscoveryAdmitted && !it.isView },
                 linkedDevices = devices,
                 destination = safeDest,
                 isEditingNote = current.isEditingNote && safeDest == current.destination,

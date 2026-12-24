@@ -277,6 +277,7 @@ impl FileCatalog {
                     },
                 );
                 paths.push(path.clone());
+                seen_note_keys.insert(key);
                 if exists {
                     let directly_archived = match directly_archived {
                         Some(value) => value,
@@ -289,7 +290,6 @@ impl FileCatalog {
                     if directly_archived {
                         direct_archives.push(path.clone());
                     }
-                    seen_note_keys.insert(key);
                     notes.push(CatalogNote {
                         room,
                         path,
@@ -318,6 +318,7 @@ impl FileCatalog {
         let by_path = notes
             .iter()
             .enumerate()
+            .filter(|(_, note)| !note.is_draft)
             .map(|(index, note)| (note.path.comparison_key(), index))
             .collect();
         Ok(Self {

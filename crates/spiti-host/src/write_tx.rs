@@ -509,7 +509,16 @@ pub(crate) fn commit_staged_writes(
     };
     let ts = now_ms();
     let catalog_doc = store.load(CATALOG_ROOM)?;
-    let catalog = Catalog::load(&catalog_doc.document)?;
+    let mut catalog = Catalog::load(&catalog_doc.document)?;
+    let mut claimed_keys: HashSet<String> = writes
+        .iter()
+        .filter(|w| w.current.is_some())
+        .map(|w| w.path.comparison_key())
+        .collect();
+    for (_, new_p) in moved_pairs {
+        claimed_keys.insert(new_p.comparison_key());
+    }
+    let _ = catalog.evict_colliding_drafts(&catalog_doc.document, &claimed_keys, commit_message)?;
     let claims = catalog.claims();
 
     let mut owned_checkpoints: Vec<(String, RoomCheckpoint)> = Vec::new();
