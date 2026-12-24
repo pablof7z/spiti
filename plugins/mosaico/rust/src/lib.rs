@@ -14,8 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use spiti_plugin_api::{
-    CommandExecutionMode, CommandOutputField, CommandScope, PATCH_MOUNT_OPTIONS_QUERY, PathProvider,
-    PluginActionDescriptor, PluginCapabilities, PluginDescriptor, PluginError,
+    CommandExecutionMode, CommandOutputField, CommandScope, PATCH_MOUNT_OPTIONS_QUERY,
+    PathProvider, PluginActionDescriptor, PluginCapabilities, PluginDescriptor, PluginError,
     PluginNoteActionContext, PluginNoteActionResult, PluginNoteEntry, PluginNoteStore,
     PluginPropertyDescriptor, PluginPropertyKind, SpitiRustPlugin,
 };
