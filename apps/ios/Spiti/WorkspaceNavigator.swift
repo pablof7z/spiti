@@ -1085,6 +1085,7 @@ extension WorkspaceNavigator {
         availableSize: CGSize?
     ) -> UUID? {
         let paneID = sourcePaneID ?? controller.activePaneID
+        guard controller.tabs.contains(where: { $0.root.containsPane(id: paneID) }) else { return nil }
         let size = availableSize.flatMap { $0.width > 0 ? $0 : nil }
         switch disposition {
         case .currentPane:

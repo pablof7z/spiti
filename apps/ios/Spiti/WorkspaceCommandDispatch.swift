@@ -222,17 +222,24 @@ extension WorkspaceRootView {
                 guard !arguments.hasPaneOptions else {
                     return .unavailable(reason: "Workspace links select their own workspace.")
                 }
-                if case .note(let link) = route,
-                   link.matches(
-                       groupID: store.groupID, groupName: store.groupName,
-                       matchesLocalWhenUnspecified: true
-                   ), link.groupID != nil || link.groupName != nil || store.groupID == nil,
-                   requestedDisposition != .newWindow && requestedDisposition != .externalApp {
-                    let target = link.withDisposition(requestedDisposition ?? link.disposition)
-                    guard navigateToDeepLink(target, existingOnly: true) else {
-                        return .unavailable(reason: "That note is unavailable.")
+                if case .note(let link) = route {
+                    let effective = requestedDisposition ?? link.disposition
+                    #if !targetEnvironment(macCatalyst)
+                    if let effective, effective != .currentPane {
+                        return .unavailable(reason: "This device opens links in the current workspace.")
                     }
-                    return .executed(.object(["pane": .null, "uri": .string(rawURI)]))
+                    #endif
+                    if link.matches(
+                        groupID: store.groupID, groupName: store.groupName,
+                        matchesLocalWhenUnspecified: true
+                    ), link.groupID != nil || link.groupName != nil || store.groupID == nil,
+                       effective != .newWindow && effective != .externalApp {
+                        let target = link.withDisposition(effective)
+                        guard navigateToDeepLink(target, existingOnly: true, sourcePaneID: input.sourcePaneID) else {
+                            return .unavailable(reason: "That note is unavailable.")
+                        }
+                        return .executed(.object(["pane": .null, "uri": .string(rawURI)]))
+                    }
                 }
                 guard input.pipelineExecution == nil else {
                     return .unavailable(reason: "This link changes workspace or window and must be opened on its own.")

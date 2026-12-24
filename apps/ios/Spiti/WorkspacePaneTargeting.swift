@@ -261,7 +261,6 @@ extension WorkspaceLayoutController {
         if case .handle? = target { return nil }
 
         let originalPaneID = sourcePaneID ?? activePaneID
-        guard tabs.contains(where: { $0.root.containsPane(id: originalPaneID) }) else { return nil }
         guard let resolvedPaneID = WorkspaceNavigator.placeInWorkspace(
             selection, disposition: disposition, sourcePaneID: originalPaneID, controller: self,
             availableSize: availableSize

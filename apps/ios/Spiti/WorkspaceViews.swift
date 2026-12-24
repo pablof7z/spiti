@@ -1802,20 +1802,21 @@ struct WorkspaceRootView: View {
     }
 
     @discardableResult
-    func navigateToDeepLink(_ link: SpitiNoteDeepLink, existingOnly: Bool = false) -> Bool {
+    func navigateToDeepLink(
+        _ link: SpitiNoteDeepLink, existingOnly: Bool = false, sourcePaneID: UUID? = nil
+    ) -> Bool {
         guard let target = store.resolveSelection(forDeepLinkPath: link.path, existingOnly: existingOnly) else {
             return false
         }
         showingTreeSheet = false
         launcherSession.dismiss()
-        openDeepLinkSelection(target, disposition: link.disposition)
-        return true
+        return openDeepLinkSelection(target, disposition: link.disposition, sourcePaneID: sourcePaneID)
     }
 
+    @discardableResult
     private func openDeepLinkSelection(
-        _ target: WorkspaceSidebarSelection,
-        disposition: OpenDisposition?
-    ) {
+        _ target: WorkspaceSidebarSelection, disposition: OpenDisposition?, sourcePaneID: UUID? = nil
+    ) -> Bool {
         let isDraft: Bool
         if case .newDraft = target {
             isDraft = true
@@ -1825,22 +1826,22 @@ struct WorkspaceRootView: View {
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {
             if let disposition {
-                WorkspaceNavigator.execute(
+                let opened = WorkspaceNavigator.execute(
                     selection: target,
                     autoFocus: isDraft,
                     disposition: disposition,
-                    sourcePaneID: nil,
+                    sourcePaneID: sourcePaneID,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
                     openExternalURL: { openURL($0) },
                     openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
                 )
                 sidebarSelection = layoutController.activeSelection
-                return
+                return opened
             }
             if layoutController.revealSelectionIfOpen(target) {
                 sidebarSelection = layoutController.activeSelection
-                return
+                return true
             }
         }
         #endif
@@ -1852,6 +1853,7 @@ struct WorkspaceRootView: View {
         } else {
             navigateSidebar(to: target)
         }
+        return true
     }
 
     private struct LayoutEditorPresentation: Identifiable {
