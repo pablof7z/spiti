@@ -470,6 +470,7 @@ configure_drive_composite-commands() {
       "-only-testing:SpitiTests/LocalDirectoryWorkspaceTests/testWorkspacePoolHandleOpenURICommandRouting"
       "-only-testing:SpitiTests/PluginHostTests/testPluginHostPrefixesLauncherCommandsWithPluginDisplayNameAndChecksPathExistence"
       "-only-testing:SpitiTests/PluginHostTests/testWithActiveSceneRoutesOpenPluginPaneToInvokingScene"
+      "-only-testing:SpitiTests/PluginHostTests/testPluginHostExposesComputedDescriptorsAndClearsMetadataOnDisable"
     )
   fi
 }

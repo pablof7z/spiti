@@ -950,7 +950,7 @@ final class PluginHostTests: XCTestCase {
         XCTAssertTrue(store.pathMetadata.pluginPropertySnapshot().isEmpty)
     }
 
-    func testPluginHostExposesComputedDescriptorsAndClearsMetadataOnDisable() throws {
+    func testPluginHostExposesComputedDescriptorsAndClearsMetadataOnDisable() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-plugin-host-computed-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -970,16 +970,16 @@ final class PluginHostTests: XCTestCase {
         // Raw YAML cannot shadow plugin-owned `mosaico-agent`.
         XCTAssertTrue(store.pluginHost.workspace.noteBindings(propertyKey: "mosaico-agent").isEmpty)
 
-        _ = try store.notes.invokePluginNoteAction(
-            logicalPath: "/projects/spiti/work/alpha",
-            pluginId: "mosaico",
-            actionId: "set_agent",
-            payloadJson: #"{"agent":"flint-138-agy"}"#,
+        let result = try await store.pluginHost.noteData.invokeNoteAction(
+            for: "/projects/spiti/work/alpha",
+            pluginID: "mosaico",
+            actionID: "set_agent",
+            payloadJSON: #"{"agent":"flint-138-agy"}"#,
             author: "pablo",
             role: "human",
-            invocationContextJson: nil
+            invocationContext: nil
         )
-        store.pluginHost.bumpNoteDataRevision()
+        XCTAssertTrue(result.ok)
 
         let bindings = store.pluginHost.workspace.noteBindings(propertyKey: "mosaico-agent")
         XCTAssertEqual(bindings.count, 1)
