@@ -1790,6 +1790,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let unset = app.buttons["Unset"].firstMatch
         XCTAssertTrue(unset.waitForExistence(timeout: 5), app.debugDescription)
         unset.tap()
+        XCTAssertTrue(literal.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(source.label, "Unset")
         XCTAssertNotEqual(literal.value as? String, "/old")
         source.tap()
         let ask = app.buttons["Ask when run"].firstMatch
@@ -1801,7 +1803,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let openInCurrentPane = app.buttons["Open"].firstMatch
         XCTAssertTrue(openInCurrentPane.waitForExistence(timeout: 5), app.debugDescription)
         openInCurrentPane.tap()
-        XCTAssertTrue(app.buttons["pipeline-source-disposition"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        let dispositionSource = app.buttons["pipeline-source-disposition"].firstMatch
+        XCTAssertTrue(dispositionSource.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(dispositionSource.label, "Fixed")
         let addStep = app.buttons["pipeline-add-step"].firstMatch
         XCTAssertTrue(scrollToFind(addStep, in: app), app.debugDescription)
         addStep.tap()
@@ -1864,6 +1868,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let delete = app.buttons["pipeline-delete"].firstMatch
         XCTAssertTrue(scrollToFind(delete, in: app), app.debugDescription)
         delete.tap()
+        XCTAssertTrue(delete.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(create.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Open reference"].firstMatch.waitForNonExistence(timeout: 5))
     }
 

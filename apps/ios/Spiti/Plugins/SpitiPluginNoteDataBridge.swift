@@ -3,6 +3,21 @@ import NotesPeer
 import SpitiPluginKit
 
 enum PluginProviderFFI {
+    static func compiledHeadlessAction(peer: LocalNotes, pluginID: String, actionID: String) -> PluginHeadlessAction? {
+        guard let action = try? peer.compiledHeadlessAction(
+            pluginId: pluginID, actionId: actionID
+        ) else { return nil }
+        let fields = action.outputFields.map { field in
+            PluginCommandOutputField(
+                id: field.id, label: field.label, semanticType: CommandSemanticType(rawValue: field.semanticType),
+                mayBeMissing: field.mayBeMissing
+            )
+        }
+        return PluginHeadlessAction(
+            pluginID: pluginID, actionID: action.actionId, canonicalID: action.canonicalId, outputFields: fields
+        )
+    }
+
     /// Provider FFI can block on remote I/O, so keep it off Swift's cooperative executor.
     nonisolated static func call<Value: Sendable>(
         qos: DispatchQoS.QoSClass = .userInitiated,

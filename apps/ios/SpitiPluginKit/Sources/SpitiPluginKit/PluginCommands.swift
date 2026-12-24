@@ -171,11 +171,13 @@ public struct PluginDispositionSupport: Equatable, Hashable, Sendable {
 
 /// A compiled action resolved by the host for a plugin’s command composer.
 public struct PluginHeadlessAction: Hashable, Sendable {
+    public let pluginID: String
     public let actionID: String
     public let canonicalID: String
     public let outputFields: [PluginCommandOutputField]
 
-    public init(actionID: String, canonicalID: String, outputFields: [PluginCommandOutputField]) {
+    public init(pluginID: String, actionID: String, canonicalID: String, outputFields: [PluginCommandOutputField]) {
+        self.pluginID = pluginID
         self.actionID = actionID
         self.canonicalID = canonicalID
         self.outputFields = outputFields
@@ -184,6 +186,11 @@ public struct PluginHeadlessAction: Hashable, Sendable {
 
 /// Command contributed by an enabled plugin to the unified `⌘P` launcher and command router.
 public struct PluginLauncherCommand: Identifiable {
+    public enum Registration {
+        case local(id: String, outputFields: [PluginCommandOutputField])
+        case headless(PluginHeadlessAction)
+    }
+
     public let id: String
     public private(set) var title: String
     public let subtitle: String?
@@ -222,19 +229,43 @@ public struct PluginLauncherCommand: Identifiable {
         outputFields: [PluginCommandOutputField] = [],
         dispositionSupport: PluginDispositionSupport? = nil,
         supportsPipelineExecution: Bool = true,
-        headlessAction: PluginHeadlessAction? = nil,
         perform: @escaping @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
     ) {
-        self.id = headlessAction?.actionID ?? id
+        self.init(
+            registration: .local(id: id, outputFields: outputFields), title: title, subtitle: subtitle,
+            systemImage: systemImage, parameterSummary: parameterSummary, parameters: parameters,
+            dispositionSupport: dispositionSupport, supportsPipelineExecution: supportsPipelineExecution, perform: perform
+        )
+    }
+
+    public init(
+        registration: Registration,
+        title: String,
+        subtitle: String? = nil,
+        systemImage: String,
+        parameterSummary: String? = nil,
+        parameters: [PluginCommandParameter] = [],
+        dispositionSupport: PluginDispositionSupport? = nil,
+        supportsPipelineExecution: Bool = true,
+        perform: @escaping @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
+    ) {
+        switch registration {
+        case .local(let id, let fields):
+            self.id = id
+            self.outputFields = fields
+            self.headlessAction = nil
+        case .headless(let action):
+            self.id = action.actionID
+            self.outputFields = action.outputFields
+            self.headlessAction = action
+        }
         self.title = title
         self.subtitle = subtitle
         self.systemImage = systemImage
         self.parameterSummary = parameterSummary
         self.parameters = parameters
-        self.outputFields = headlessAction?.outputFields ?? outputFields
         self.dispositionSupport = dispositionSupport
         self.supportsPipelineExecution = supportsPipelineExecution
-        self.headlessAction = headlessAction
         self.perform = perform
     }
 }

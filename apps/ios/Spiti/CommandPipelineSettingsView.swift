@@ -166,8 +166,8 @@ struct CommandPipelineEditorSheet: View {
                         },
                         onChangeArgument: { paramID, newBinding in
                             let parameters = descriptor(for: step.commandID)?.parameters ?? []
-                            CommandPipelineStep.setBinding(
-                                newBinding, for: paramID, in: &pipeline.steps[index].arguments, baseParameters: parameters
+                            pipeline.setArgument(
+                                newBinding, parameterID: paramID, stepIndex: index, parameters: parameters
                             )
                         },
                         completeArgument: { cmdID, paramID, query, bound in

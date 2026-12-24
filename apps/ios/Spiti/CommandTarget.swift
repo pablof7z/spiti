@@ -133,6 +133,7 @@ enum CommandID {
         case invalidPluginID(String)
         case invalidLocalActionID(pluginID: String, actionID: String)
         case duplicateCanonicalID(String)
+        case mismatchedActionOwner(String, String)
 
         var errorDescription: String? {
             switch self {
@@ -142,6 +143,8 @@ enum CommandID {
                 return "Invalid local action ID '\(actionID)' for plugin '\(pluginID)' (expected unqualified lowercase [a-z0-9_-]+ without '.')"
             case .duplicateCanonicalID(let canonicalID):
                 return "Duplicate canonical plugin command ID '\(canonicalID)'"
+            case .mismatchedActionOwner(let canonicalID, let pluginID):
+                return "Plugin '\(pluginID)' cannot register a composer for '\(canonicalID)'."
             }
         }
     }

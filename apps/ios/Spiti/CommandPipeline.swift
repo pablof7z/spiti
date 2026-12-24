@@ -92,7 +92,7 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
     let id: UUID
     private(set) var commandID: String
     var title: String
-    var steps: [CommandPipelineStep]
+    private(set) var steps: [CommandPipelineStep]
     private var nextInputNumber: Int?
 
     init(
@@ -126,6 +126,26 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         steps.append(appended)
     }
 
+    mutating func setArgument(
+        _ binding: CommandStepArgument?, parameterID: String, stepIndex: Int, parameters: [PluginCommandParameter]
+    ) {
+        CommandPipelineStep.setBinding(
+            binding, for: parameterID, in: &steps[stepIndex].arguments, baseParameters: parameters
+        )
+    }
+
+    mutating func rewritePathArguments(
+        parameterIDs: (String) -> Set<String>, rewrite: (CommandValue) -> CommandValue
+    ) {
+        for index in steps.indices {
+            for key in parameterIDs(steps[index].commandID) {
+                if case .literal(let value) = steps[index].arguments[key] {
+                    steps[index].arguments[key] = .literal(rewrite(value))
+                }
+            }
+        }
+    }
+
     mutating func replaceCommand(at index: Int, with command: ExecutableCommandDescriptor, autoBindings: [String: CommandStepArgument]) {
         if steps[index].commandID != command.id {
             assignInputNumbers()
@@ -147,8 +167,21 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         var saved = self
         saved.commandID = previous?.commandID ?? commandID
         saved.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        saved.nextInputNumber = max(nextInputNumber ?? 0, previous?.nextInputNumber ?? 0)
         saved.assignInputNumbers()
+        if var previous {
+            previous.assignInputNumbers()
+            saved.nextInputNumber = previous.nextInputNumber
+            let existingSteps = Dictionary(previous.steps.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for index in saved.steps.indices {
+                let step = saved.steps[index]
+                if let original = existingSteps[step.id], step.commandID == original.commandID {
+                    saved.steps[index].inputNumber = original.inputNumber
+                } else {
+                    let number = saved.allocateInputNumber()
+                    saved.steps[index].inputNumber = number
+                }
+            }
+        }
         return saved
     }
 

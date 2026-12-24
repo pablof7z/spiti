@@ -480,6 +480,14 @@ final class CommandPipelineTests: XCTestCase {
             to: reloaded.steps
         )
         XCTAssertEqual(bound.map { $0.arguments["uri"] }, [.literal(.string("/retained")), .ask])
+
+        var firstDraft = reloaded
+        var secondDraft = reloaded
+        firstDraft.appendStep(makeStep())
+        secondDraft.appendStep(makeStep())
+        let earlierSave = firstDraft.preparedForSaving(previous: reloaded)
+        let laterSave = secondDraft.preparedForSaving(previous: earlierSave)
+        XCTAssertEqual(Set(laterSave.promptInputSchema { _ in command }.keys), ["1.uri", "2.uri", "4.uri"])
     }
 
     func testChangingAnActionKeepsSavedBindingsAndPromptsSelectable() {

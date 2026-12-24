@@ -58,15 +58,7 @@ final class CompositeCommandRegistry: ObservableObject {
     ) -> Bool {
         var next = all
         for pipelineIndex in next.indices {
-            for stepIndex in next[pipelineIndex].steps.indices {
-                var step = next[pipelineIndex].steps[stepIndex]
-                for key in parameterIDs(step.commandID) {
-                    if case .literal(let value) = step.arguments[key] {
-                        step.arguments[key] = .literal(rewrite(value))
-                    }
-                }
-                next[pipelineIndex].steps[stepIndex] = step
-            }
+            next[pipelineIndex].rewritePathArguments(parameterIDs: parameterIDs, rewrite: rewrite)
         }
         guard next != all else { return false }
         all = next

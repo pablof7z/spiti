@@ -326,7 +326,7 @@ public final class MosaicoUIPlugin:
         if let action = context.compiledHeadlessAction(pluginID: pluginID, actionID: "send-action") {
             commands.insert(
                 PluginLauncherCommand(
-                    id: action.actionID,
+                    registration: .headless(action),
                     title: "Send Action to Agent",
                     subtitle: "Run a configured Mosaico action on the current note",
                     systemImage: "paperplane",
@@ -335,7 +335,6 @@ public final class MosaicoUIPlugin:
                         PluginCommandParameter(id: "action", placeholder: "action", kind: .entity, definesDynamicParameters: true),
                         PluginCommandParameter(id: "agent", placeholder: "agent", kind: .entity),
                     ],
-                    headlessAction: action,
                     perform: { [weak self] invocation, _ in
                         guard let self else { return nil }
                         return try await self.performSendAction(invocation: invocation, action: action, context: context)
