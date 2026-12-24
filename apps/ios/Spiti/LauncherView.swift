@@ -757,6 +757,13 @@ struct LauncherView: View {
                 presentation.spec.query = ""
                 isSearchFocused = true
             },
+            onBindOutput: { stepIndex, parameterID, binding in
+                guard !isRefreshingComposition else { return }
+                var updated = comp
+                updated.activeStepIndex = stepIndex
+                updated.activeStep.setBinding(binding, for: parameterID)
+                updateCompositionParameters(updated, advance: true, executeIfReady: false)
+            },
             onTapPipe: { _ = beginPipeSelection() }
         )
     }

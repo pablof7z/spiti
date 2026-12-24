@@ -1830,6 +1830,15 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let candidate = picker.buttons["launcher-pipe-candidate-workspace.open-uri"].firstMatch
         XCTAssertTrue(candidate.waitForExistence(timeout: 5), app.debugDescription)
         candidate.tap()
+        let options = app.buttons["launcher-composition-options-1"].firstMatch
+        XCTAssertTrue(options.waitForExistence(timeout: 5), app.debugDescription)
+        options.tap()
+        let uriBinding = app.buttons["uri"].firstMatch
+        XCTAssertTrue(uriBinding.waitForExistence(timeout: 5), app.debugDescription)
+        uriBinding.tap()
+        let priorURI = app.buttons["Step 1 → URI"].firstMatch
+        XCTAssertTrue(priorURI.waitForExistence(timeout: 5), app.debugDescription)
+        priorURI.tap()
         let save = app.buttons["launcher-composition-save-pipeline-row"].firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 5), app.debugDescription)
         capture("Composite command in Omnibar", in: app)

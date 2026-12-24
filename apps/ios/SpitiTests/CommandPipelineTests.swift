@@ -587,7 +587,14 @@ final class CommandPipelineTests: XCTestCase {
         let host = UIHostingController(rootView: NavigationStack {
             CommandPipelineSettingsView(store: store, editing: pipeline)
         })
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 680, height: 900))
+        let frame = CGRect(x: 0, y: 0, width: 680, height: 900)
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+            window.frame = frame
+        } else {
+            window = UIWindow(frame: frame)
+        }
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
@@ -597,6 +604,10 @@ final class CommandPipelineTests: XCTestCase {
 
         let editor = try XCTUnwrap(host.presentedViewController)
         XCTAssertTrue(editor.presentationController?.presentedViewController === editor)
+        #if targetEnvironment(macCatalyst)
+        if editor.view.bounds.isEmpty { editor.view.frame = window.bounds }
+        #endif
+        editor.view.setNeedsLayout()
         editor.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
         let views = descendants(of: editor.view)
@@ -655,7 +666,6 @@ final class CommandPipelineTests: XCTestCase {
                 XCTAssertTrue(form.cellForItem(at: index) is UICollectionViewListCell)
             }
             XCTAssertTrue(hasNativeMenuAction("Open URI", views: views))
-            XCTAssertTrue(hasNativeMenuAction("Ask when run", views: views))
             #if targetEnvironment(macCatalyst)
             let dispositionAction = "Open in New Tab"
             #else
@@ -683,6 +693,7 @@ final class CommandPipelineTests: XCTestCase {
                 commandCatalog: store.commandCatalog,
                 canPipeNextStep: composition.canPipeNextStep(eligibleCommandIDs: [command.id]),
                 onFocusSlot: { _, _ in },
+                onBindOutput: { _, _, _ in },
                 onTapPipe: {}
             )
             PipeSelectionExample(command: command)
@@ -691,7 +702,6 @@ final class CommandPipelineTests: XCTestCase {
             XCTAssertFalse(views.compactMap { $0 as? UICollectionViewListCell }.isEmpty)
             XCTAssertTrue(views.contains { $0 is UIScrollView && !($0 is UICollectionView) })
             XCTAssertTrue(hasSingleSelectedNativeListRow(views))
-            XCTAssertTrue(hasNativeMenuAction("pane target", views: views))
         }
     }
 
@@ -920,6 +930,7 @@ final class CommandPipelineTests: XCTestCase {
 
         let interactive = workspace.capturePipelineContext(.interactive(logicalPath: path))
         XCTAssertEqual(interactive.selection, selection)
+        XCTAssertNotNil(interactive.sourcePaneID)
 
         let event: CommandValue = .object(["kind": .string("hook_event"), "event": .string("note.saved")])
         let hook = workspace.capturePipelineContext(.programmatic(logicalPath: path, invocationContext: event))

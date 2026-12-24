@@ -94,7 +94,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
     }
 
     func testOpenURIRoutesRegisteredSchemesOnlyWithExplicitHandler() async throws {
-        let uri = "spiti://synthetic-workspace"
+        let uri = "spiti://folder"
         let unhandled = try XCTUnwrap(WorkspaceNavigator.resolveURL(uri))
         let explicit = try XCTUnwrap(WorkspaceNavigator.resolveURL(uri) { _ in .system })
         let declined = await WorkspaceNavigator.openSystemTarget(unhandled) { _ in

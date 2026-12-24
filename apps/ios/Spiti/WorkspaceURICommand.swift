@@ -184,31 +184,32 @@ extension WorkspaceRootView {
         if let address {
             let rawURI = address.rawValue
             if case .workspace(let owned) = address.destination {
-                guard !arguments.hasPaneOptions else {
-                    return .unavailable(reason: "Workspace links select their own workspace.")
-                }
-                let destination = WorkspaceNavigator.ownedURIDestination(
+                switch WorkspaceNavigator.ownedURIDestination(
                     owned,
                     groupID: store.groupID, groupName: store.groupName,
                     disposition: requestedDisposition,
                     allowsWorkspaceChange: input.pipelineExecution?.isComposite != true
-                )
-                let outcome: CommandDispatchResult
-                switch destination {
+                ) {
                 case .existingNote(let target):
-                    outcome = navigateToDeepLink(target, existingOnly: true, sourcePaneID: input.sourcePaneID)
-                        ? .executed() : .unavailable(reason: "That note is unavailable.")
+                    guard let selection = store.resolveSelection(forDeepLinkPath: target.path, existingOnly: true) else {
+                        return .unavailable(reason: "That note is unavailable.")
+                    }
+                    disposition = target.disposition ?? .currentPane
+                    resolvedSelection = selection
+                    resolvedURIValue = .string(rawURI)
                 case .workspace(let route):
+                    guard !arguments.hasPaneOptions else {
+                        return .unavailable(reason: "Workspace links select their own workspace.")
+                    }
                     guard let onOpenOwnedURI else {
                         return .unavailable(reason: "Workspace navigation unavailable.")
                     }
-                    outcome = await onOpenOwnedURI(route, requestedDisposition, input.mode == .interactive)
+                    let outcome = await onOpenOwnedURI(route, requestedDisposition, input.mode == .interactive)
+                    return OpenURIArguments.workspaceResult(uri: rawURI, outcome: outcome)
                 case .unavailable(let reason):
                     return .unavailable(reason: reason)
                 }
-                return OpenURIArguments.workspaceResult(uri: rawURI, outcome: outcome)
-            }
-            if let resolved = WorkspaceNavigator.resolveURIURL(address, pluginHost: store.pluginHost) {
+            } else if let resolved = WorkspaceNavigator.resolveURIURL(address, pluginHost: store.pluginHost) {
                 let selection: WorkspaceSidebarSelection? = WorkspaceNavigator.dispatchResolvedURL(
                     resolved,
                     externally: disposition == .externalApp,

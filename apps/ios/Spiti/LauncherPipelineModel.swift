@@ -77,6 +77,10 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
     mutating func setArgument(_ value: CommandValue?, for parameterID: String) {
         let binding = value.map(CommandStepArgument.literal)
             ?? (savedBindingIDs.contains(parameterID) ? .ask : nil)
+        setBinding(binding, for: parameterID)
+    }
+
+    mutating func setBinding(_ binding: CommandStepArgument?, for parameterID: String) {
         if baseParameters.contains(where: { $0.id == parameterID }), boundArguments[parameterID] != binding {
             for parameter in dynamicParameters where !savedBindingIDs.contains(parameter.id) {
                 guard case .literal = boundArguments[parameter.id] else { continue }

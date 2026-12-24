@@ -124,10 +124,8 @@ struct CommandStepEditorView: View {
             }
             if !upstreamFields.isEmpty {
                 Divider()
-                ForEach(upstreamFields) { upstream in
-                    Button(upstream.displayLabel) {
-                        onChangeArgument(param.id, .output(stepIndex: upstream.stepIndex, field: upstream.field.id))
-                    }
+                PipelineOutputBindingActions(fields: upstreamFields) { binding in
+                    onChangeArgument(param.id, binding)
                 }
             }
             if param.isOptional {
@@ -180,6 +178,19 @@ struct CommandStepEditorView: View {
             ))
             .textFieldStyle(.roundedBorder)
             .accessibilityIdentifier("pipeline-value-\(param.id)")
+        }
+    }
+}
+
+struct PipelineOutputBindingActions: View {
+    let fields: [PipelineUpstreamField]
+    let onSelect: (CommandStepArgument) -> Void
+
+    var body: some View {
+        ForEach(fields) { field in
+            Button(field.displayLabel) {
+                onSelect(.output(stepIndex: field.stepIndex, field: field.field.id))
+            }
         }
     }
 }

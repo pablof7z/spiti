@@ -8,6 +8,7 @@ struct LauncherPipelineHeaderView: View {
     let commandCatalog: ParameterizedCommandCatalog
     let canPipeNextStep: Bool
     let onFocusSlot: (_ stepIndex: Int, _ parameterIndex: Int) -> Void
+    let onBindOutput: (_ stepIndex: Int, _ parameterID: String, _ binding: CommandStepArgument) -> Void
     let onTapPipe: () -> Void
 
     var body: some View {
@@ -123,14 +124,28 @@ struct LauncherPipelineHeaderView: View {
                     )
             }
         }
-        let optionalSlots = Array(step.allParameters.enumerated()).filter { index, parameter in
-            parameter.isOptional && step.boundArguments[parameter.id] == nil
-                && !(isActiveStep && index == step.activeParameterIndex)
+        let upstream = composition.upstreamFields(before: stepIndex)
+        func outputs(for parameter: PluginCommandParameter) -> [PipelineUpstreamField] {
+            upstream.filter { $0.field.semanticType == parameter.semanticType }
         }
-        if !optionalSlots.isEmpty {
+        let menuSlots = Array(step.allParameters.enumerated()).filter { index, parameter in
+            !outputs(for: parameter).isEmpty || (parameter.isOptional && step.boundArguments[parameter.id] == nil
+                && !(isActiveStep && index == step.activeParameterIndex))
+        }
+        if !menuSlots.isEmpty {
             Menu {
-                ForEach(optionalSlots, id: \.element.id) { index, parameter in
-                    Button(parameter.placeholder) { onFocusSlot(stepIndex, index) }
+                ForEach(menuSlots, id: \.element.id) { index, parameter in
+                    let fields = outputs(for: parameter)
+                    if fields.isEmpty {
+                        Button(parameter.placeholder) { onFocusSlot(stepIndex, index) }
+                    } else {
+                        Menu(parameter.placeholder) {
+                            Button("Enter Value") { onFocusSlot(stepIndex, index) }
+                            PipelineOutputBindingActions(fields: fields) { binding in
+                                onBindOutput(stepIndex, parameter.id, binding)
+                            }
+                        }
+                    }
                 }
             } label: {
                 Label("Arguments", systemImage: "slider.horizontal.3")

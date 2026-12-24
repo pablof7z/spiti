@@ -14,13 +14,18 @@ extension WorkspaceRootView {
     func capturePipelineContext(_ input: CommandInvocationInput) -> CommandPipelineRunner.SnapshotContext {
         let useEditor = input.allowsAmbientEditorContext
         let path = input.logicalPath ?? (useEditor ? store.pluginHost.selectedLogicalPath : nil)
+        #if targetEnvironment(macCatalyst)
+        let sourcePane = input.sourcePaneID ?? layoutController.activePaneID
+        #else
+        let sourcePane = input.sourcePaneID
+        #endif
         return CommandPipelineRunner.SnapshotContext(
             mode: input.mode,
             logicalPath: path,
             selection: useEditor ? selection(in: path) : nil,
             invocationContext: input.invocationContext,
             disposition: input.disposition,
-            sourcePaneID: input.sourcePaneID,
+            sourcePaneID: sourcePane,
             creationDirectory: commandCreationDirectory(for: path, useActiveDirectory: useEditor)
         )
     }

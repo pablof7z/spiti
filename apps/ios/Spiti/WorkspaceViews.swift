@@ -2003,34 +2003,35 @@ struct WorkspaceRootView: View {
         newViewTarget = CreationDirectoryTarget(directory: directory)
     }
 
+    @discardableResult
     private func openNewDraft(
         _ draft: NewNoteDraft,
         disposition: OpenDisposition? = nil,
         sourcePaneID: UUID? = nil
-    ) {
+    ) -> Bool {
         let target = WorkspaceSidebarSelection.newDraft(draft)
         if usesSidebarNavigation {
             splitDetailNavPath = []
             compactNavPath = []
             #if targetEnvironment(macCatalyst)
-            if let disposition {
-                WorkspaceNavigator.execute(
+            if disposition != nil || sourcePaneID != nil {
+                return WorkspaceNavigator.execute(
                     selection: target,
                     autoFocus: true,
-                    disposition: disposition,
+                    disposition: disposition ?? .currentPane,
                     sourcePaneID: sourcePaneID,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
                     openExternalURL: { openURL($0) },
                     openInNewWindow: { selection, focus in openTargetInDetachedWindow(selection, autoFocus: focus) }
                 )
-                return
             }
             #endif
             navigateSidebar(to: target)
         } else {
             compactNavPath.append(.newDraft(draft))
         }
+        return true
     }
 
     private var macLayoutController: WorkspaceLayoutController? {
@@ -2434,18 +2435,17 @@ struct WorkspaceRootView: View {
         _ request: TemplateLaunchRequest,
         disposition: OpenDisposition = .currentPane,
         sourcePaneID: UUID? = nil
-    ) {
+    ) -> Bool {
         let launch = PendingTemplateLaunch(request: request, disposition: disposition, sourcePaneID: sourcePaneID)
-        if request.variables.isEmpty {
-            finishTemplateLaunch(launch, variableValues: [:])
-        } else {
-            pendingTemplateLaunch = launch
-        }
+        if request.variables.isEmpty { return finishTemplateLaunch(launch, variableValues: [:]) }
+        pendingTemplateLaunch = launch
+        return true
     }
 
-    private func finishTemplateLaunch(_ launch: PendingTemplateLaunch, variableValues: [String: String]) {
-        guard let draft = store.prepareDraft(for: launch.request, variableValues: variableValues) else { return }
-        openNewDraft(draft, disposition: launch.disposition, sourcePaneID: launch.sourcePaneID)
+    @discardableResult
+    private func finishTemplateLaunch(_ launch: PendingTemplateLaunch, variableValues: [String: String]) -> Bool {
+        guard let draft = store.prepareDraft(for: launch.request, variableValues: variableValues) else { return false }
+        return openNewDraft(draft, disposition: launch.disposition, sourcePaneID: launch.sourcePaneID)
     }
 
     private func executePinnedCommand(
@@ -2500,6 +2500,7 @@ struct WorkspaceRootView: View {
         let resolution = store.commandCatalog.resolveNewNote(
             boundArguments: input.arguments, anchorScope: anchorScope, fallbackDirectory: fallbackDirectory
         )
+        let opened: Bool
         switch resolution {
         case .unavailable(let reason):
             if input.mode == .interactive { showCommandPaletteToast(reason) }
@@ -2509,18 +2510,19 @@ struct WorkspaceRootView: View {
                 return .unavailable(reason: "This template requires values in the New Note dialog.")
             }
             launcherSession.dismiss()
-            startTemplateLaunch(request, disposition: input.disposition ?? .currentPane, sourcePaneID: input.sourcePaneID)
+            opened = startTemplateLaunch(request, disposition: input.disposition ?? .currentPane, sourcePaneID: input.sourcePaneID)
         case .blank(let targetDirectory, let effectiveTitle):
             launcherSession.dismiss()
+            let draft: NewNoteDraft
             if let effectiveTitle {
                 let markdown = setLeadingMarkdownH1(markdown: "", title: effectiveTitle, replaceExisting: true)
-                let draft = NewNoteDraft(directory: targetDirectory, explicitPath: nil, fallbackSlug: WorkspacePath.slugify(effectiveTitle), initialMarkdown: markdown, displayTitle: effectiveTitle)
-                openNewDraft(draft, disposition: input.disposition, sourcePaneID: input.sourcePaneID)
+                draft = NewNoteDraft(directory: targetDirectory, explicitPath: nil, fallbackSlug: WorkspacePath.slugify(effectiveTitle), initialMarkdown: markdown, displayTitle: effectiveTitle)
             } else {
-                createNewNote(inDirectory: targetDirectory, disposition: input.disposition, sourcePaneID: input.sourcePaneID)
+                draft = .blank(inDirectory: targetDirectory)
             }
+            opened = openNewDraft(draft, disposition: input.disposition, sourcePaneID: input.sourcePaneID)
         }
-        return .executed(nil)
+        return opened ? .executed() : .unavailable(reason: "Could not open the note draft in the requested pane.")
     }
 
     private func makeTemplateCommand(
