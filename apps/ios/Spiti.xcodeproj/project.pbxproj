@@ -119,6 +119,7 @@
 		4A421337328FCD6997F38B31 /* MultiHouseholdTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6127DC774F7CDCEAF80E9102 /* MultiHouseholdTests.swift */; };
 		4B4A7E0D6CCCEA347E7C35C4 /* WorkspaceSplitHierarchyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31932E979ED65904A4E71C4B /* WorkspaceSplitHierarchyTests.swift */; };
 		4B605C4FD2A9BD060E5EB316 /* CollaboratorColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 385973C08D55914AA251C8E6 /* CollaboratorColor.swift */; };
+		4E47CF00FDFF8B1132B00EB9 /* LoroDraftsInterrogateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D4E9A6DC75877CD0DEBB18E /* LoroDraftsInterrogateTests.swift */; };
 		4E67595F9E3E771508A20395 /* LayeredSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = D69C2AC195634E2F5EEF9255 /* LayeredSettings.swift */; };
 		4E997974C67D50E8875905B3 /* SeenChangeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61674132C0DF568548615582 /* SeenChangeStore.swift */; };
 		4F2354AAE3884503FA3A1CAD /* CommandPipelineNativeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59C7EC96D950D6150A844BC2 /* CommandPipelineNativeUITests.swift */; };
@@ -612,6 +613,7 @@
 		9C31219D1B6C59D4DADC62BF /* EditorSelectionAndGapCursorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorSelectionAndGapCursorTests.swift; sourceTree = "<group>"; };
 		9C834A08932C0A1D4DC1CAD3 /* PinnedCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PinnedCommand.swift; sourceTree = "<group>"; };
 		9D382C6FF387AAA08081A4A1 /* Spiti.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Spiti.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		9D4E9A6DC75877CD0DEBB18E /* LoroDraftsInterrogateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoroDraftsInterrogateTests.swift; sourceTree = "<group>"; };
 		9DB2715C7709A556F6634584 /* FilterCriterionEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterCriterionEditorView.swift; sourceTree = "<group>"; };
 		9EE4C2EA495605EA0157E9E2 /* NoteMarkdown.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteMarkdown.swift; sourceTree = "<group>"; };
 		9F3B52CF2D7C7A5EA6FA42A1 /* SearchIndexTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchIndexTests.swift; sourceTree = "<group>"; };
@@ -1056,6 +1058,7 @@
 				77A747FE7C04274C8836DE52 /* LayoutNativeUIHierarchyTests.swift */,
 				1730D13548A78227B0DB33D5 /* LivePropertySignalingTests.swift */,
 				8EF0CA38DEF51685CC53297B /* LocalDirectoryWorkspaceTests.swift */,
+				9D4E9A6DC75877CD0DEBB18E /* LoroDraftsInterrogateTests.swift */,
 				4AF14DC41A9376A04C1D4CB1 /* MacHookFailureBannerTests.swift */,
 				75DB2626D56A5C27CE91E41C /* MacHooksSettingsTests.swift */,
 				36367F7EB6C4B685AFC860D2 /* MacRestartCoordinatorTests.swift */,
@@ -1501,6 +1504,7 @@
 				B911A003609BED9508DAACAB /* LayoutNativeUIHierarchyTests.swift in Sources */,
 				52589C80A151F382A8998FF5 /* LivePropertySignalingTests.swift in Sources */,
 				3D5CB122D987354C6AD47F7C /* LocalDirectoryWorkspaceTests.swift in Sources */,
+				4E47CF00FDFF8B1132B00EB9 /* LoroDraftsInterrogateTests.swift in Sources */,
 				161D99136D7E13D2550BD14A /* MacHookFailureBannerTests.swift in Sources */,
 				0015CE4CA95942268F1AFB15 /* MacHooksSettingsTests.swift in Sources */,
 				E13A9FDA3EB2C91BBEEDB2EA /* MacRestartCoordinatorTests.swift in Sources */,

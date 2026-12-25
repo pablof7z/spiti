@@ -2256,9 +2256,9 @@ final class SegmentedEditorTests: XCTestCase {
         store.edit("projects/beta/decisions/README.md", text: "---\nshort-description: Beta decisions\n---\n\n# Decisions\n")
 
         var dismissCount = 0
-        var edits: [(path: String, updated: String)] = []
+        var edits: [(path: String?, updated: String)] = []
 
-        func makeEditor(path: String, body: String) -> some View {
+        func makeEditor(path: String?, body: String) -> some View {
             SegmentedNoteEditor(
                 store: store,
                 path: path,

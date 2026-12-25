@@ -292,14 +292,15 @@ fn adv_repro_1a_draft_leaks_into_search_view_definition() -> Result<()> {
     )?;
     assert!(draft.is_draft);
 
-    let snap = notes.notes_for_search_request(Some("/views/secret"))?;
+    let err = match notes.notes_for_search_request(Some("/views/secret")) {
+        Ok(_) => {
+            panic!("unpublished draft view must not be resolvable by notes_for_search_request")
+        }
+        Err(err) => err,
+    };
     assert!(
-        snap.view_definitions.is_empty(),
-        "UNPUBLISHED DRAFT LEAKED into notes_for_search_request.view_definitions: {:?}",
-        snap.view_definitions
-            .iter()
-            .map(|v| (&v.path, &v.text))
-            .collect::<Vec<_>>()
+        err.to_string().contains("/views/secret"),
+        "unexpected error: {err}"
     );
     Ok(())
 }
@@ -472,7 +473,7 @@ fn adv_repro_3b_deleting_colliding_draft_destroys_published_note() -> Result<()>
         guard.save_all(&[(CATALOG_ROOM, &cat_doc), (pub_room.as_str(), &pub_cp)])?;
     }
 
-    notes.delete_notes_with_assets(vec!["inbox/note.md".into()])?;
+    notes.discard_draft("inbox/note.md".into())?;
     let published_notes = notes.notes()?;
     assert!(
         published_notes

@@ -6656,6 +6656,7 @@ esac
                 *cur = next_seq;
                 let mut catalog_changed = false;
                 let mut catalog_remote = false;
+                let mut dispatched_plugin_uuids = HashSet::new();
                 for room in rooms {
                     if room == CATALOG_ROOM {
                         catalog_changed = true;
@@ -6663,6 +6664,7 @@ esac
                             catalog_remote = true;
                         }
                     } else if let Some(uuid) = parse_note_room_uuid(&room) {
+                        dispatched_plugin_uuids.insert(uuid);
                         let saw_remote = cl.has_remote_change_since(prev, &room);
                         dispatch_plugin_hook_subscribers(
                             group_id,
@@ -6681,6 +6683,7 @@ esac
                         &peer,
                         &ws,
                         known,
+                        &dispatched_plugin_uuids,
                         catalog_remote,
                         &subscribers,
                         &sem,

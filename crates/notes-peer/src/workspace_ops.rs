@@ -1465,12 +1465,7 @@ pub fn apply_checked_sync_updates(
         return Ok(Vec::new());
     }
     let catalog_doc = store.load(CATALOG_ROOM)?;
-    let mut catalog = Catalog::load(&catalog_doc.document)?;
-    let claimed_dest_keys: HashSet<String> = note_mapping
-        .values()
-        .filter_map(|p| WorkspacePath::parse(p).ok().map(|wp| wp.comparison_key()))
-        .collect();
-    let _ = catalog.evict_colliding_drafts(&catalog_doc.document, &claimed_dest_keys, None)?;
+    let catalog = Catalog::load(&catalog_doc.document)?;
     let claims = catalog.claims();
 
     let mut checkpoints: Vec<(

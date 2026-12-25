@@ -79,8 +79,7 @@ struct SegmentedNoteEditor: View {
     }
 
     private final class InitialLoadTracker {
-        var hasLoaded: Bool = false
-        var loadedPath: String?
+        var hasLoaded = false; var loadedPath: String?; var inPlaceTransitionTarget: String?
     }
 
     private var resolvedStoragePath: String {
@@ -615,6 +614,7 @@ struct SegmentedNoteEditor: View {
         let previousPath = initialLoadTracker.loadedPath
         let isPathSwitch = (!isInitialLoad && previousPath != path)
         let inPlaceTransition = isPathSwitch && isInPlacePathTransition(from: previousPath, to: path)
+        if isPathSwitch { initialLoadTracker.inPlaceTransitionTarget = inPlaceTransition ? path : nil }
         if isPathSwitch && !inPlaceTransition {
             // Flush any pending debounced edit on the outgoing note before switching session context.
             session.flushPendingPersist()
@@ -1869,7 +1869,8 @@ struct SegmentedNoteEditor: View {
                         isActivePane: isActiveWorkspacePane,
                         proxy: proxy
                     )
-                    let inPlaceTransition = isInPlacePathTransition(from: oldPath, to: newPath)
+                    let inPlaceTransition = (newPath != nil && initialLoadTracker.inPlaceTransitionTarget == newPath)
+                        || (oldPath != nil && newPath != nil && movedFromPath == oldPath && oldPath != newPath)
                     if !inPlaceTransition {
                         annotationFocus = .none
                         proseBlockFrames.removeAll()
