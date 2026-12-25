@@ -1708,12 +1708,9 @@ impl LocalNotes {
             let rooms = paths
                 .iter()
                 .map(|path| {
-                    let entry = editor_note_entry(&store, path, &own_scope)?;
-                    Ok((
-                        format!("note/{}", entry.document),
-                        path,
-                        catalog.is_draft(entry.document),
-                    ))
+                    let (entry, is_draft) =
+                        editor_note_entry_in_catalog(&store, &catalog, path, &own_scope)?;
+                    Ok((format!("note/{}", entry.document), path, is_draft))
                 })
                 .collect::<Result<Vec<_>>>()?;
             let notes = self.read_notes_from_rooms(
@@ -1768,7 +1765,7 @@ impl LocalNotes {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("store unavailable"))?;
             let own_scope = self.own_scope_locked(&store)?;
-            let entry = editor_note_entry(&store, &path, &own_scope)?;
+            let (entry, _) = editor_note_entry(&store, &path, &own_scope)?;
             let checkpoint = store.load(&format!("note/{}", entry.document))?;
             Ok(editor_note_snapshot(entry.document, &checkpoint.document))
         })()
@@ -3439,9 +3436,8 @@ impl LocalNotes {
             .as_ref()
             .map(|roster| roster.peer_scope(&self.peer.endpoint_id()).clone())
             .unwrap_or_else(PathScope::unrestricted);
-        let entry = editor_note_entry(&store, &path, &own_scope)?;
+        let (entry, is_draft) = editor_note_entry(&store, &path, &own_scope)?;
         ensure!(entry.document == snapshot.base.note_id, "note was replaced");
-        let is_draft = Catalog::load(&store.load(CATALOG_ROOM)?.document)?.is_draft(entry.document);
         let room = format!("note/{}", entry.document);
         if !is_draft
             && own_scope.is_unrestricted()
@@ -3452,7 +3448,7 @@ impl LocalNotes {
             let _ = FolderProjection::new(&mut store, folder)
                 .project_or_reconcile_room_at_path_no_checked_sync(&room, &path, &current)?;
             ensure!(
-                editor_note_entry(&store, &path, &own_scope)?.document == entry.document,
+                editor_note_entry(&store, &path, &own_scope)?.0.document == entry.document,
                 "note was replaced"
             );
         }
@@ -4071,20 +4067,30 @@ fn editor_note_entry(
     store: &CheckpointStore,
     path: &WorkspacePath,
     own_scope: &PathScope,
-) -> Result<CatalogEntry> {
+) -> Result<(CatalogEntry, bool)> {
     let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+    editor_note_entry_in_catalog(store, &catalog, path, own_scope)
+}
+
+fn editor_note_entry_in_catalog(
+    store: &CheckpointStore,
+    catalog: &Catalog,
+    path: &WorkspacePath,
+    own_scope: &PathScope,
+) -> Result<(CatalogEntry, bool)> {
     let all_entries: Vec<CatalogEntry> = catalog.all_entries().collect();
     let matching: Vec<&CatalogEntry> = all_entries
         .iter()
         .filter(|entry| entry.path.comparison_key() == path.comparison_key())
         .collect();
     let entry = (*matching.first().context("note no longer exists")?).clone();
+    let is_draft = catalog.is_draft(entry.document);
     // Allow a published note to win cleanly even if a remote draft temporarily collides on path;
     // reject only when two entries of the same draft/published class collide or casing differs.
     let same_class_collision = matching
         .iter()
         .skip(1)
-        .any(|other| catalog.is_draft(other.document) == catalog.is_draft(entry.document));
+        .any(|other| catalog.is_draft(other.document) == is_draft);
     ensure!(
         entry.path == *path && !same_class_collision,
         "note path changed"
@@ -4101,7 +4107,7 @@ fn editor_note_entry(
         store.contains(&format!("note/{}", entry.document))?,
         "note room is missing"
     );
-    Ok(entry)
+    Ok((entry, is_draft))
 }
 
 fn editor_note_snapshot(note_id: Uuid, doc: &loro::LoroDoc) -> PeerNoteEditSnapshot {
