@@ -41,19 +41,6 @@ struct LauncherScopeBar: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("launcher-scope-crumb-\(index)")
             }
-
-            if isActionsMode {
-                Text("Actions")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(Color(uiColor: .tertiarySystemFill))
-                    )
-                    .accessibilityIdentifier("launcher-scope-actions-badge")
-            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(
