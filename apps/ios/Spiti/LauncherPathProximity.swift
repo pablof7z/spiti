@@ -27,8 +27,11 @@ struct LauncherPathProximity: Equatable, Comparable, Sendable {
         candidateDir: String,
         isFolderCandidate: Bool
     ) -> LauncherPathProximity {
-        guard !anchorSegments.isEmpty else { return .unrelated }
         let candSegments = candidateDir.split(separator: "/")
+        if anchorSegments.isEmpty {
+            let depth = candSegments.count + (isFolderCandidate ? 0 : 1)
+            return LauncherPathProximity(band: 3, treeDistance: depth, lcaDepth: 0)
+        }
         var lca = 0
         let minCount = min(anchorSegments.count, candSegments.count)
         while lca < minCount && anchorSegments[lca].caseInsensitiveCompare(candSegments[lca]) == .orderedSame {
@@ -48,6 +51,6 @@ struct LauncherPathProximity: Equatable, Comparable, Sendable {
         if lca >= projectThreshold {
             return LauncherPathProximity(band: 2, treeDistance: distance, lcaDepth: lca)
         }
-        return LauncherPathProximity(band: 3, treeDistance: distance, lcaDepth: lca)
+        return LauncherPathProximity(band: 3, treeDistance: distance + (isFolderCandidate ? 0 : 1), lcaDepth: lca)
     }
 }

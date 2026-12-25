@@ -1507,9 +1507,9 @@ enum LauncherRanker {
                         || (isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder == foldedStrippedQuery)
                         || (!foldedTitle.isEmpty && foldedTitle == foldedQuery) {
                 tier = 2
-                let filenameExact = foldedFilename == foldedStrippedQuery
-                let folderIndexExact = isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder == foldedStrippedQuery
-                fuzzyScore = filenameExact ? 9_200 : (folderIndexExact ? 9_100 : 9_000)
+                let leafExact = foldedFilename == foldedStrippedQuery
+                    || (isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder == foldedStrippedQuery)
+                fuzzyScore = leafExact ? 9_200 : 9_000
             } else if foldedFilename.hasPrefix(foldedStrippedQuery)
                         || (isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder.hasPrefix(foldedStrippedQuery))
                         || (!foldedTitle.isEmpty && foldedTitle.hasPrefix(foldedQuery)) {
@@ -1517,7 +1517,7 @@ enum LauncherRanker {
                 if foldedFilename.hasPrefix(foldedStrippedQuery) {
                     fuzzyScore = 8_200 - (filename.count - strippedQuery.count)
                 } else if isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder.hasPrefix(foldedStrippedQuery) {
-                    fuzzyScore = 8_100 - (leafFolderSub.count - strippedQuery.count)
+                    fuzzyScore = 8_200 - (leafFolderSub.count - strippedQuery.count)
                 } else {
                     fuzzyScore = 8_000 - (entry.title.count - query.count)
                 }

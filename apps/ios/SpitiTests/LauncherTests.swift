@@ -2447,4 +2447,27 @@ final class LauncherTests: XCTestCase {
         XCTAssertNotNil(QuickOpenFuzzyMatcher.match(query: "bar", candidate: "omnibar"))
         XCTAssertNotNil(QuickOpenFuzzyMatcher.match(query: "pr spi", candidate: "Projects Spiti+"))
     }
+
+    func testRootExactLeafSearchPrefersShallowerProjectOverDeepNestedSameNameNote() {
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let entries = [
+            makeEntry(path: "inbox.md", title: "Inbox", updatedAt: now),
+            makeEntry(path: "projects/mosaico/README.md", title: "Mosaico", updatedAt: now),
+            makeEntry(path: "projects/tts29-29er/work/mosaico.md", title: "Mosaico", updatedAt: now),
+        ]
+        let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
+        let results = LauncherRanker.rank(
+            tab: .recent,
+            input: LauncherRanker.resolveInput("mosaico"),
+            entries: entries,
+            history: [:],
+            activeFolder: "",
+            pathCatalog: catalog
+        )
+        XCTAssertEqual(
+            results.first?.target,
+            .path(CanonicalLogicalPath("/projects/mosaico")),
+            "Top-level /projects/mosaico README must rank above deeply nested /projects/tts29-29er/work/mosaico when searching from root/Inbox"
+        )
+    }
 }
