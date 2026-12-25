@@ -41,8 +41,8 @@ def enter_build_slot(
         service = "build-slot"
         admission = [coordinator, "run", "--label", label, "--"]
     else:
-        coordinator = str(bin_dir / "workload-queue")
-        service = "workload-queue"
+        coordinator = str(bin_dir / "sira")
+        service = "sira"
         task_title = os.environ.get("WORKLOAD_QUEUE_TITLE") or label
         admission = [coordinator, "run", "--task", task_title, "--external-worker"]
         reason = os.environ.get("WORKLOAD_QUEUE_REASON")
@@ -65,7 +65,7 @@ def enter_build_slot(
     except OSError as exc:
         print(
             f"tools/{script.name}: could not start {service} at {coordinator}: {exc.strerror}. "
-            "Install the M3 workload queue before running heavy build commands.",
+            "Install Sira on M3 before running heavy build commands.",
             file=sys.stderr,
         )
         return 2

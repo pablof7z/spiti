@@ -120,7 +120,7 @@ esac
 if "$darwin"; then
     case "$(/usr/sbin/sysctl -n machdep.cpu.brand_string 2>/dev/null || true)" in
         'Apple M3'|'Apple M3 '*)
-            queue="$HOME/.local/bin/workload-queue"
+            queue="$HOME/.local/bin/sira"
             # Queries keep Gradle's normal fast path.
             if [ "$#" -ne 1 ] || { [ "$1" != --version ] && [ "$1" != -v ] &&
                 [ "$1" != --help ] && [ "$1" != -h ] && [ "$1" != --status ] && [ "$1" != --stop ]; }; then
