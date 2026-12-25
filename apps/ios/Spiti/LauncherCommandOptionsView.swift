@@ -4,12 +4,13 @@ import SwiftUI
 /// Lightweight Row 1 breadcrumb slot rendered inside `LauncherContextHeaderBar` while configuring command options.
 struct LauncherCommandOptionsHeaderView: View {
     let session: LauncherCommandOptionsSession
+    let displayTitle: String
     let onTapBack: () -> Void
 
     var body: some View {
         HStack(spacing: 4) {
             Button(action: onTapBack) {
-                Label(session.title, systemImage: session.systemImage)
+                Label(displayTitle, systemImage: session.systemImage)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)

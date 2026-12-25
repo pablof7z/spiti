@@ -327,7 +327,16 @@ private extension NewNoteCommandArgs {
             }
             return canonical.leaf ?? value
         case NewNoteCommandArgs.directory:
-            return value == "/" ? "Root" : value
+            let canonical = CanonicalLogicalPath(value)
+            if canonical.isRoot { return "Root" }
+            if let scope = LauncherRanker.scope(
+                for: LauncherPathScope(path: canonical, mode: .subtree),
+                entries: store.index.entries,
+                pathCatalog: store.pathCatalog
+            ), !scope.breadcrumbs.isEmpty {
+                return scope.breadcrumbs.map(\.title).joined(separator: " › ")
+            }
+            return canonical.leaf.map { WorkspacePath.displayName(forDirectory: $0) } ?? value
         default:
             return value
         }

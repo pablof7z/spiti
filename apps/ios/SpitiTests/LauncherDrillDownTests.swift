@@ -363,4 +363,62 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(targetRows.map(\.title), ["Split Right"])
         XCTAssertEqual(session.createPath, "projects/spiti/hello.md")
     }
+
+    func testClearingFolderParameterUpdatesDisplayTitleAndPromptsOnRun() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        _ = try store.createNote(atLogicalPath: "/projects/pod0/README", content: "# Pod0\n")
+
+        var session = LauncherCommandOptionsSession(
+            commandID: CommandID.newNote,
+            title: "New Bug report in Projects › Pod0",
+            systemImage: "square.and.pencil",
+            footerVerb: "create",
+            baseTarget: .command(id: CommandID.newNote),
+            parameters: BuiltInExecutableCommands.newNote.parameters,
+            boundArguments: [
+                NewNoteCommandArgs.template: .string("Bug report"),
+                NewNoteCommandArgs.directory: .string("/projects/pod0")
+            ],
+            dispositionSupport: .allPaneTargets(default: .currentPane)
+        )
+
+        // 1. Folder badge uses breadcrumb display path instead of raw "/projects/pod0"
+        let initialRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
+        let folderRow = try XCTUnwrap(initialRows.first(where: { $0.id == "option.param.\(NewNoteCommandArgs.directory)" }))
+        XCTAssertEqual(folderRow.valueBadge, "Projects › Pod0")
+        XCTAssertEqual(session.resolvedTitle(catalog: store.commandCatalog), "New Bug report in Projects › Pod0")
+
+        // 2. Clearing Folder marks it Ask on run and immediately updates resolvedTitle
+        XCTAssertEqual(session.drillIn(row: folderRow, allowExecute: false), .drilled)
+        let folderPickerRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
+        let clearRow = try XCTUnwrap(folderPickerRows.first(where: { $0.id == "param.clear.\(NewNoteCommandArgs.directory)" }))
+        XCTAssertEqual(clearRow.title, "Ask on run (Clear)")
+        XCTAssertEqual(session.drillIn(row: clearRow, allowExecute: false), .updatedValue)
+
+        XCTAssertNil(session.boundArguments[NewNoteCommandArgs.directory])
+        XCTAssertEqual(session.firstAskParameterID, NewNoteCommandArgs.directory)
+        XCTAssertEqual(session.resolvedTitle(catalog: store.commandCatalog), "New Bug report")
+        let updatedRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
+        let updatedFolderRow = try XCTUnwrap(updatedRows.first(where: { $0.id == "option.param.\(NewNoteCommandArgs.directory)" }))
+        XCTAssertEqual(updatedFolderRow.valueBadge, "Ask on run")
+
+        // 3. When prompted on run, choosing a folder clears askParameters and auto-executes
+        session.executeAfterNextPick = true
+        session.tierStack = [.root, .parameter(NewNoteCommandArgs.directory)]
+        let pickRow = LauncherOptionRow(
+            id: "param.choice.directory./projects/spiti",
+            title: "Spiti+",
+            subtitle: "/projects/spiti",
+            systemImage: "folder",
+            valueBadge: nil,
+            hasChildren: false,
+            isSelectedValue: false,
+            kind: .parameterCompletion(parameterID: NewNoteCommandArgs.directory, value: "/projects/spiti")
+        )
+        XCTAssertEqual(session.drillIn(row: pickRow, allowExecute: false), .execute)
+        XCTAssertNil(session.firstAskParameterID)
+        XCTAssertEqual(session.boundArguments[NewNoteCommandArgs.directory]?.stringValue, "/projects/spiti")
+    }
 }

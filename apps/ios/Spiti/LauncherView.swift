@@ -614,7 +614,10 @@ struct LauncherView: View {
             onCancel: dismissLauncher
         ) {
             if let options = presentation.commandOptions {
-                LauncherCommandOptionsHeaderView(session: options) {
+                LauncherCommandOptionsHeaderView(
+                    session: options,
+                    displayTitle: options.resolvedTitle(catalog: store.commandCatalog)
+                ) {
                     popScopeLevel()
                 }
             } else if let comp = presentation.composition {
@@ -1734,6 +1737,18 @@ struct LauncherView: View {
         explicitModifiers: NavigationModifiers?,
         resolvedDispositionOverride: OpenDisposition? = nil
     ) {
+        if let missingParamID = options.firstAskParameterID {
+            var prompting = options
+            prompting.executeAfterNextPick = true
+            prompting.tierStack = [.root, .parameter(missingParamID)]
+            prompting.selectionStack = ["option.param.\(missingParamID)"]
+            prompting.selectedRowID = nil
+            compositionSession.reset()
+            presentation.commandOptions = prompting
+            presentation.spec.query = ""
+            isSearchFocused = true
+            return
+        }
         let modifiers: NavigationModifiers
         #if targetEnvironment(macCatalyst)
         if let explicitModifiers {
@@ -1792,9 +1807,17 @@ struct LauncherView: View {
         if let options = presentation.commandOptions {
             if options.isEditingTextParameter {
                 var updated = options
-                if updated.commitTextParameter(value: query) {
+                switch updated.commitTextParameter(value: query) {
+                case .execute:
                     presentation.commandOptions = updated
                     presentation.spec.query = ""
+                    executeCommandOptions(updated, explicitModifiers: explicitModifiers)
+                case .drilled, .updatedValue:
+                    compositionSession.reset()
+                    presentation.commandOptions = updated
+                    presentation.spec.query = ""
+                case .noop:
+                    break
                 }
                 return
             }

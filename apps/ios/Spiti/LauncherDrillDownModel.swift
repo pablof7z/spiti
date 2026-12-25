@@ -141,6 +141,8 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
     let baseTarget: CommandTarget
     let parameters: [PluginCommandParameter]
     var boundArguments: [String: CommandValue]
+    var askParameters: Set<String>
+    var executeAfterNextPick: Bool
     let dispositionSupport: DispositionSupport
     var selectedDisposition: OpenDisposition?
     var tierStack: [LauncherCommandOptionsTier]
@@ -171,6 +173,8 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         self.baseTarget = baseTarget
         self.parameters = parameters
         self.boundArguments = boundArguments
+        self.askParameters = []
+        self.executeAfterNextPick = false
         self.dispositionSupport = dispositionSupport
         self.selectedDisposition = initialDisposition ?? dispositionSupport.defaultDisposition
         self.tierStack = [.root]
@@ -220,6 +224,21 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         return PinnedOpenDisposition(openDisposition: selectedDisposition)
     }
 
+    var firstAskParameterID: String? {
+        parameters.first(where: { askParameters.contains($0.id) })?.id
+    }
+
+    @MainActor
+    func resolvedTitle(catalog: ParameterizedCommandCatalog) -> String {
+        guard !parameters.isEmpty else { return title }
+        let formatted = catalog.formattedTitle(
+            canonicalCommandID: commandID,
+            boundArguments: boundArguments,
+            includePluginPrefix: false
+        )
+        return formatted.isEmpty ? title : formatted
+    }
+
     var typedTitleArgument: String? {
         guard let textParameterID else { return nil }
         return boundArguments[textParameterID]?.nonEmptyTrimmedString
@@ -232,15 +251,16 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         completions: [PluginCommandCompletion]
     ) -> [LauncherOptionRow] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let liveTitle = resolvedTitle(catalog: catalog)
         switch currentTier {
         case .root:
             var list: [LauncherOptionRow] = []
             let summaryParts = configuredSummaryParts(catalog: catalog)
             let execSubtitle = summaryParts.isEmpty ? "Run with current defaults" : summaryParts.joined(separator: " · ")
-            if q.isEmpty || title.lowercased().contains(q) || footerVerb.lowercased().contains(q) || "run".contains(q) {
+            if q.isEmpty || liveTitle.lowercased().contains(q) || footerVerb.lowercased().contains(q) || "run".contains(q) {
                 list.append(LauncherOptionRow(
                     id: Self.executeRowID,
-                    title: title,
+                    title: liveTitle,
                     subtitle: execSubtitle,
                     systemImage: systemImage,
                     valueBadge: "↩",
@@ -268,16 +288,22 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
             for param in parameters {
                 let label = param.placeholder.capitalized
                 let badge: String
+                let subtitle: String
                 if let value = boundArguments[param.id], value.isBoundValue {
                     badge = catalog.displayArgument(for: commandID, parameterID: param.id, value: value)
+                    subtitle = param.isOptional ? "Optional" : "Required"
+                } else if askParameters.contains(param.id) {
+                    badge = "Ask on run"
+                    subtitle = "Will prompt when triggered"
                 } else {
                     badge = param.isOptional ? "Default" : "Required"
+                    subtitle = param.isOptional ? "Optional" : "Required"
                 }
                 if q.isEmpty || label.lowercased().contains(q) || param.id.lowercased().contains(q) || badge.lowercased().contains(q) {
                     list.append(LauncherOptionRow(
                         id: "option.param.\(param.id)",
                         title: label,
-                        subtitle: param.isOptional ? "Optional" : "Required",
+                        subtitle: subtitle,
                         systemImage: parameterIcon(for: param),
                         valueBadge: badge,
                         hasChildren: true,
@@ -301,12 +327,12 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
                 return []
             }
             var list: [LauncherOptionRow] = []
-            if param.isOptional, boundArguments[paramID] != nil, q.isEmpty || "default".contains(q) || "clear".contains(q) {
+            if param.isOptional, boundArguments[paramID] != nil, q.isEmpty || "ask".contains(q) || "default".contains(q) || "clear".contains(q) {
                 list.append(LauncherOptionRow(
                     id: "param.clear.\(paramID)",
-                    title: "Default (Clear)",
-                    subtitle: "Reset \(param.placeholder) to default",
-                    systemImage: "arrow.uturn.backward",
+                    title: "Ask on run (Clear)",
+                    subtitle: "Prompt for \(param.placeholder) when triggered",
+                    systemImage: "questionmark.circle",
                     valueBadge: nil,
                     hasChildren: false,
                     isSelectedValue: false,
@@ -352,12 +378,23 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
             return .updatedValue
         case .parameterCompletion(let parameterID, let value):
             boundArguments[parameterID] = .string(value)
+            askParameters.remove(parameterID)
+            let shouldAutoExec = executeAfterNextPick
+            if shouldAutoExec, let nextAsk = firstAskParameterID {
+                tierStack = [.root, .parameter(nextAsk)]
+                selectionStack = ["option.param.\(nextAsk)"]
+                selectedRowID = nil
+                return .drilled
+            }
+            executeAfterNextPick = false
             tierStack = [.root]
             selectionStack.removeAll()
             selectedRowID = Self.executeRowID
-            return .updatedValue
+            return shouldAutoExec ? .execute : .updatedValue
         case .clearParameter(let parameterID):
             boundArguments.removeValue(forKey: parameterID)
+            askParameters.insert(parameterID)
+            executeAfterNextPick = false
             tierStack = [.root]
             selectionStack.removeAll()
             selectedRowID = Self.executeRowID
@@ -384,21 +421,36 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         }
     }
 
-    mutating func commitTextParameter(value: String) -> Bool {
-        guard case .parameter(let parameterID) = currentTier else { return false }
+    mutating func commitTextParameter(value: String) -> DrillInOutcome {
+        guard case .parameter(let parameterID) = currentTier else { return .noop }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             boundArguments.removeValue(forKey: parameterID)
-        } else {
-            boundArguments[parameterID] = .string(trimmed)
+            askParameters.insert(parameterID)
+            executeAfterNextPick = false
+            tierStack = [.root]
+            selectionStack.removeAll()
+            selectedRowID = Self.executeRowID
+            return .updatedValue
         }
+        boundArguments[parameterID] = .string(trimmed)
+        askParameters.remove(parameterID)
+        let shouldAutoExec = executeAfterNextPick
+        if shouldAutoExec, let nextAsk = firstAskParameterID {
+            tierStack = [.root, .parameter(nextAsk)]
+            selectionStack = ["option.param.\(nextAsk)"]
+            selectedRowID = nil
+            return .drilled
+        }
+        executeAfterNextPick = false
         tierStack = [.root]
         selectionStack.removeAll()
         selectedRowID = Self.executeRowID
-        return true
+        return shouldAutoExec ? .execute : .updatedValue
     }
 
     mutating func drillOut() -> DrillOutOutcome {
+        executeAfterNextPick = false
         guard tierStack.count > 1 else {
             return .exitedSession(parentItemID: parentLauncherItemID)
         }
