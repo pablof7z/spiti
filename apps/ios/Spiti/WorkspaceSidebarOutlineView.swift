@@ -842,22 +842,19 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
 }
 
 private struct SidebarHoistedRootHeader: Hashable {
-    let groupTitle: String
     let title: String
     let notePath: String
     let icon: String?
     let iconImage: UIImage?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.groupTitle == rhs.groupTitle
-            && lhs.title == rhs.title
+        lhs.title == rhs.title
             && lhs.notePath == rhs.notePath
             && lhs.icon == rhs.icon
             && (lhs.iconImage === rhs.iconImage)
     }
 
     func hash(into hasher: inout Hasher) {
-        hasher.combine(groupTitle)
         hasher.combine(title)
         hasher.combine(notePath)
         hasher.combine(icon)
@@ -872,7 +869,6 @@ private struct SidebarBreadcrumbHeaderConfiguration: UIContentConfiguration, Has
     let hoistedRoot: SidebarHoistedRootHeader?
     let leadingInset: CGFloat
     let isAccessibility: Bool
-    let onDeHoist: () -> Void
     let onOpenHoistRoot: (String) -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -915,8 +911,6 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
     private let plainTitleLabel = UILabel()
 
     private let hoistedBreadcrumbStack = UIStackView()
-    private let groupBreadcrumbButton = UIButton(type: .system)
-    private let breadcrumbChevronImageView = UIImageView()
     private let hoistedRootButton = UIButton(type: .custom)
     private let hoistedContentStack = UIStackView()
     private let hoistedIconImageView = UIImageView()
@@ -929,7 +923,6 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
     private var hoistedIconHeightConstraint: NSLayoutConstraint?
     private var lastAppliedConfig: SidebarBreadcrumbHeaderConfiguration?
     private var activeHoistRootPath: String?
-    private var onDeHoist: (() -> Void)?
     private var onOpenHoistRoot: ((String) -> Void)?
 
     init(configuration: SidebarBreadcrumbHeaderConfiguration) {
@@ -962,26 +955,6 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
         hoistedBreadcrumbStack.alignment = .center
         hoistedBreadcrumbStack.spacing = 4
         addSubview(hoistedBreadcrumbStack)
-
-        groupBreadcrumbButton.translatesAutoresizingMaskIntoConstraints = false
-        groupBreadcrumbButton.tintColor = .secondaryLabel
-        groupBreadcrumbButton.titleLabel?.lineBreakMode = .byTruncatingTail
-        groupBreadcrumbButton.titleLabel?.adjustsFontForContentSizeCategory = true
-        groupBreadcrumbButton.contentHorizontalAlignment = .leading
-        groupBreadcrumbButton.setContentHuggingPriority(.required, for: .horizontal)
-        groupBreadcrumbButton.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        groupBreadcrumbButton.addTarget(self, action: #selector(handleDeHoistTap), for: .touchUpInside)
-        groupBreadcrumbButton.accessibilityIdentifier = "sidebar-hoist-breadcrumb-root"
-        #if targetEnvironment(macCatalyst)
-        groupBreadcrumbButton.isPointerInteractionEnabled = true
-        #endif
-
-        breadcrumbChevronImageView.translatesAutoresizingMaskIntoConstraints = false
-        breadcrumbChevronImageView.contentMode = .scaleAspectFit
-        breadcrumbChevronImageView.tintColor = .tertiaryLabel
-        breadcrumbChevronImageView.isAccessibilityElement = false
-        breadcrumbChevronImageView.setContentHuggingPriority(.required, for: .horizontal)
-        breadcrumbChevronImageView.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         hoistedRootButton.translatesAutoresizingMaskIntoConstraints = false
         hoistedRootButton.addTarget(self, action: #selector(handleHoistedRootTap), for: .touchUpInside)
@@ -1021,8 +994,6 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
         hoistedContentStack.addArrangedSubview(hoistedTitleLabel)
         hoistedRootButton.addSubview(hoistedContentStack)
 
-        hoistedBreadcrumbStack.addArrangedSubview(groupBreadcrumbButton)
-        hoistedBreadcrumbStack.addArrangedSubview(breadcrumbChevronImageView)
         hoistedBreadcrumbStack.addArrangedSubview(hoistedRootButton)
 
         #if targetEnvironment(macCatalyst)
@@ -1073,10 +1044,6 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
         ])
     }
 
-    @objc private func handleDeHoistTap() {
-        onDeHoist?()
-    }
-
     @objc private func handleHoistedRootTap() {
         guard let activeHoistRootPath else { return }
         onOpenHoistRoot?(activeHoistRootPath)
@@ -1091,7 +1058,6 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
     }
 
     private func apply(_ config: SidebarBreadcrumbHeaderConfiguration) {
-        onDeHoist = config.onDeHoist
         onOpenHoistRoot = config.onOpenHoistRoot
         activeHoistRootPath = config.hoistedRoot?.notePath
         plainLeadingConstraint?.constant = config.leadingInset
@@ -1141,37 +1107,18 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
 
         guard let hoistedRoot = config.hoistedRoot else { return }
         #if targetEnvironment(macCatalyst)
-        let groupFont: UIFont = config.isAccessibility
-            ? UIFont.preferredFont(forTextStyle: .footnote)
-            : .systemFont(ofSize: 12, weight: .medium)
         let titleFont: UIFont = config.isAccessibility
             ? UIFont.preferredFont(forTextStyle: .subheadline)
             : .systemFont(ofSize: 13, weight: .semibold)
         let emojiFont: UIFont = config.isAccessibility
             ? UIFont.preferredFont(forTextStyle: .subheadline)
             : .systemFont(ofSize: 13)
-        let chevronConfig = UIImage.SymbolConfiguration(pointSize: config.isAccessibility ? 11 : 9, weight: .semibold)
         let iconDimension: CGFloat = config.isAccessibility ? 18 : 15
         #else
-        let groupFont = UIFont.preferredFont(forTextStyle: .footnote)
         let titleFont = UIFont.preferredFont(forTextStyle: .subheadline)
         let emojiFont = UIFont.preferredFont(forTextStyle: .subheadline)
-        let chevronConfig = UIImage.SymbolConfiguration(textStyle: .caption2)
         let iconDimension: CGFloat = config.isAccessibility ? 20 : 16
         #endif
-
-        var groupBtnConfig = UIButton.Configuration.plain()
-        groupBtnConfig.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
-        groupBtnConfig.baseForegroundColor = .secondaryLabel
-        var groupTitleAttr = AttributedString(hoistedRoot.groupTitle)
-        groupTitleAttr.font = groupFont
-        groupBtnConfig.attributedTitle = groupTitleAttr
-        groupBtnConfig.titleLineBreakMode = .byTruncatingTail
-        groupBreadcrumbButton.configuration = groupBtnConfig
-        groupBreadcrumbButton.accessibilityLabel = hoistedRoot.groupTitle
-        groupBreadcrumbButton.accessibilityHint = "Show all top-level notes"
-
-        breadcrumbChevronImageView.image = UIImage(systemName: "chevron.right", withConfiguration: chevronConfig)
 
         hoistedIconWidthConstraint?.constant = iconDimension
         hoistedIconHeightConstraint?.constant = iconDimension
@@ -2289,7 +2236,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 if sectionKind == .notes {
                     let hoistedRoot: SidebarHoistedRootHeader? = (!isUnpinTargeted ? self.activeHoistContext : nil).map { context in
                         SidebarHoistedRootHeader(
-                            groupTitle: context.groupTitle,
                             title: context.rootNode.title,
                             notePath: context.rootNode.notePath,
                             icon: context.rootNode.icon,
@@ -2303,9 +2249,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         hoistedRoot: hoistedRoot,
                         leadingInset: metrics.baseLeading,
                         isAccessibility: isAccessibility,
-                        onDeHoist: { [weak self] in
-                            self?.onSelectHoistRoot?(nil)
-                        },
                         onOpenHoistRoot: { [weak self] rootNotePath in
                             self?.onSelect?(.note(path: rootNotePath))
                         }

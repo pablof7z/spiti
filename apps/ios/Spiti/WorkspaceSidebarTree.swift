@@ -1429,12 +1429,12 @@ enum SidebarNavigationOrigin: Equatable {
     case sidebar
     /// Navigation from links, Search/Launcher, history, or a change in the focused pane or tab.
     case detailNavigation
-    /// Explicit tap on the hoist breadcrumb header (`nil` = `<Group Name>` de-hoist to flat forest, non-nil = container).
+    /// Explicit hoist change (`nil` = leave the hoist and return to the flat forest, non-nil = that container).
     case breadcrumbOverride(String?)
 }
 
 /// Auto-hoists the `Notes` sidebar section to the active top-level container when inside a
-/// container or any of its descendants, and supports manual de-hoist via the `<Group Name>` breadcrumb.
+/// container or any of its descendants. Tapping the workspace name leaves the hoist.
 struct WorkspaceSidebarHoistState: Equatable {
     /// Active hoisted top-level container `notePath` (`nil` = flat depth-1 forest at rest).
     private(set) var hoistRootPath: String?

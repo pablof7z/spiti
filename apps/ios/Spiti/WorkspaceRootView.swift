@@ -258,15 +258,6 @@ struct WorkspaceRootView: View {
                     sync: sync,
                     joinedGroups: joinedGroups,
                     activeGroupLocation: activeGroupLocation,
-                    onSwitchGroup: { entry in
-                        #if targetEnvironment(macCatalyst)
-                        layoutController.flushAllPanes()
-                        layoutController.persistImmediately()
-                        #endif
-                        webViewPool.evictAll()
-                        try await switchGroup(entry)
-                    },
-                    onOpenGroupInNewWindow: openGroupInNewWindow,
                     selection: macSyncedSelectionBinding,
                     detailNavPath: $splitDetailNavPath,
                     pendingAutoFocusPath: $pendingAutoFocusPath,
@@ -351,8 +342,6 @@ struct WorkspaceRootView: View {
                         store: store,
                         download: sync.download,
                         fallbackGroupName: store.groupName,
-                        joinedGroups: joinedGroups,
-                        activeGroupLocation: activeGroupLocation,
                         currentSelection: compactDrawerSelection,
                         onSelectDestination: { destination in
                             let current = compactDrawerSelection
@@ -363,7 +352,6 @@ struct WorkspaceRootView: View {
                             compactNavPath = []
                             navigateSidebar(to: destination)
                         },
-                        onSwitchGroup: switchGroup,
                         onCreateNote: { directory in
                             createNewNote(inDirectory: directory)
                         },
@@ -391,10 +379,6 @@ struct WorkspaceRootView: View {
                             openSettings()
                         },
                         activeLayoutID: layoutController.activeLayoutID,
-                        onSelectLayout: { layoutID in
-                            showingTreeSheet = false
-                            selectLayout(layoutID)
-                        },
                         onCreateLayout: {
                             showingTreeSheet = false
                             presentNewLayoutSheet(initialRootPath: nil)

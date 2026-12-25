@@ -1401,7 +1401,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         state.applyNavigation(selection: .note(path: "books/reading/tools.md"), origin: .detailNavigation, tree: tree)
         XCTAssertEqual(state.hoistRootPath, "books/README.md")
 
-        // Tap <Group Name> in breadcrumb to de-hoist back to flat forest.
+        // Tapping the workspace name de-hoists back to the flat forest.
         state.applyNavigation(selection: .note(path: "books/reading/tools.md"), origin: .breadcrumbOverride(nil), tree: tree)
         XCTAssertNil(state.hoistRootPath)
 
@@ -1499,10 +1499,8 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             uniquingKeysWith: { first, _ in first }
         )
 
-        let groupButton = try XCTUnwrap(buttonByID["sidebar-hoist-breadcrumb-root"])
-        XCTAssertEqual(groupButton.accessibilityLabel, "Personal")
-        groupButton.sendActions(for: .touchUpInside)
-        XCTAssertEqual(selectedHoistRoots, [nil])
+        XCTAssertNil(buttonByID["sidebar-hoist-breadcrumb-root"])
+        XCTAssertTrue(selectedHoistRoots.isEmpty)
 
         let hoistedRootButton = try XCTUnwrap(buttonByID["sidebar-hoist-root-books/README.md"])
         XCTAssertEqual(hoistedRootButton.accessibilityLabel, "Books")

@@ -6,8 +6,6 @@ struct WorkspaceSplitView: View {
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
-    let onSwitchGroup: (JoinedGroupEntry) async throws -> Void
-    var onOpenGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
     @Binding var selection: WorkspaceSidebarSelection?
     @Binding var detailNavPath: [WorkspaceDestination]
     @Binding var pendingAutoFocusPath: String?
@@ -93,10 +91,6 @@ struct WorkspaceSplitView: View {
                         sync: sync,
                         tree: tree,
                         resolvedGroupTitle: resolvedGroupTitle,
-                        joinedGroups: joinedGroups,
-                        activeGroupLocation: activeGroupLocation,
-                        onSwitchGroup: onSwitchGroup,
-                        onOpenGroupInNewWindow: onOpenGroupInNewWindow,
                         resolvedActiveLayoutID: resolvedActiveLayoutID,
                         activeLayoutDefinition: activeLayoutDefinition,
                         selection: $selection,
@@ -105,7 +99,6 @@ struct WorkspaceSplitView: View {
                         pendingSidebarNavigationTarget: $pendingSidebarNavigationTarget,
                         toolbarActions: toolbarActions,
                         layoutController: layoutController,
-                        onShowSettings: onShowSettings,
                         onOpenEntry: onOpenEntry,
                         onCreateNote: onCreateNote,
                         onCreateContact: onCreateContact,

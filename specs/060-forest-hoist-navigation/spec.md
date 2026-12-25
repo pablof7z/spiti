@@ -44,22 +44,22 @@ A household member views the sidebar at rest (when not inside a top-level contai
 
 ---
 
-### User Story 3 - Auto-Hoisted Subtree with Group Breadcrumb Header (Priority: P1)
+### User Story 3 - Auto-Hoisted Subtree (Priority: P1)
 
-When a household member enters a top-level container (such as `Books`)—either by tapping `Books` in the flat `Notes` list, tapping a pinned descendant, or jumping to a descendant via Search or a wikilink—the `Notes` section automatically hoists to that top-level container. The `Notes` header becomes a breadcrumb showing `<Group Name> > Books`, `Pinned` stays visible above it, and directly beneath the header the sidebar renders the normal expandable tree of `Books`'s children without indenting them under a redundant `Books` row. Tapping `<Group Name>` de-hoists back to the flat top-level forest; tapping `Books` opens the `Books` container page itself.
+When a household member enters a top-level container (such as `Books`)—either by tapping `Books` in the flat `Notes` list, tapping a pinned descendant, or jumping to a descendant via Search or a wikilink—the `Notes` section automatically hoists to that top-level container. The `Notes` header shows `Books` (the container only), `Pinned` stays visible above it, and directly beneath the header the sidebar renders the normal expandable tree of `Books`'s children without indenting them under a redundant `Books` row. Tapping the workspace name de-hoists back to the flat top-level forest; tapping `Books` opens the `Books` container page itself.
 
 **Why this priority**: Auto-hoisting is the core navigation mechanic that lets members navigate deep hierarchies cleanly without cluttering the top-level sidebar.
 
-**Independent Test**: Can be fully tested by (a) tapping `Books` from the flat sidebar and verifying auto-hoist to `Personal > Books` with its children at depth 0 (expandable if they have sub-children), (b) jumping from `Home` directly to `Books/Tools for conviviality` via wikilink or Search and verifying auto-hoist + auto-expansion + selection, and (c) tapping `Personal` in the breadcrumb to de-hoist back to the flat top-level forest.
+**Independent Test**: Can be fully tested by (a) tapping `Books` from the flat sidebar and verifying auto-hoist to a `Books` header with its children at depth 0 (expandable if they have sub-children), (b) jumping from `Home` directly to `Books/Tools for conviviality` via wikilink or Search and verifying auto-hoist + auto-expansion + selection, and (c) tapping the workspace name `Personal` to de-hoist back to the flat top-level forest.
 
 **Acceptance Scenarios**:
 
-1. **Given** the sidebar is at rest in group `Personal` and `Books` has child pages (`Journal`, `Tools for conviviality`), **When** the member taps `Books` in `Notes`, **Then** `Books` opens in the detail pane, `Pinned` stays visible above `Notes`, the `Notes` section header displays `Personal > Books`, and directly under it `Journal` and `Tools for conviviality` render as a normal expandable tree starting at depth 0 (without a redundant `Books` row).
-2. **Given** the member is viewing `Home` (unhoisted), **When** the member jumps to `Books/Reading/Tools for conviviality` via Search or a wikilink, **Then** the `Notes` section automatically hoists to `Personal > Books`, expands intermediate folders (`Reading`), and selects `Tools for conviviality`.
-3. **Given** the `Notes` section is hoisted to `Personal > Books`, **When** the member taps `Personal` in the breadcrumb header, **Then** the `Notes` section de-hoists back to the flat depth-1 top-level forest view (`Notes` header, top-level items only, no disclosure triangles) without losing the currently open document.
-4. **Given** the `Notes` section is hoisted to `Personal > Books` while viewing a child page `Tools for conviviality`, **When** the member taps `Books` in the breadcrumb header, **Then** the `Books` container page itself opens in the detail pane while staying hoisted in `Personal > Books`.
-5. **Given** the `Notes` section is hoisted to `Personal > Books`, **When** the member navigates to a different top-level container `Projects` (or one of its descendants) via a pinned item, wikilink, or Search, **Then** the `Notes` section smoothly re-hoists to `Personal > Projects`.
-6. **Given** the `Notes` section is hoisted to `Personal > Books`, **When** the member navigates to a top-level leaf page (e.g., `Home`) via `Pinned`, wikilink, or Search, **Then** the `Notes` section de-hoists back to the flat top-level forest view.
+1. **Given** the sidebar is at rest in group `Personal` and `Books` has child pages (`Journal`, `Tools for conviviality`), **When** the member taps `Books` in `Notes`, **Then** `Books` opens in the detail pane, `Pinned` stays visible above `Notes`, the `Notes` section header displays `Books`, and directly under it `Journal` and `Tools for conviviality` render as a normal expandable tree starting at depth 0 (without a redundant `Books` row).
+2. **Given** the member is viewing `Home` (unhoisted), **When** the member jumps to `Books/Reading/Tools for conviviality` via Search or a wikilink, **Then** the `Notes` section automatically hoists to `Books`, expands intermediate folders (`Reading`), and selects `Tools for conviviality`.
+3. **Given** the `Notes` section is hoisted to `Books`, **When** the member taps the workspace name `Personal`, **Then** the `Notes` section de-hoists back to the flat depth-1 top-level forest view (`Notes` header, top-level items only, no disclosure triangles) without losing the currently open document.
+4. **Given** the `Notes` section is hoisted to `Books` while viewing a child page `Tools for conviviality`, **When** the member taps `Books` in the section header, **Then** the `Books` container page itself opens in the detail pane while staying hoisted under `Books`.
+5. **Given** the `Notes` section is hoisted to `Books`, **When** the member navigates to a different top-level container `Projects` (or one of its descendants) via a pinned item, wikilink, or Search, **Then** the `Notes` section smoothly re-hoists to `Projects`.
+6. **Given** the `Notes` section is hoisted to `Books`, **When** the member navigates to a top-level leaf page (e.g., `Home`) via `Pinned`, wikilink, or Search, **Then** the `Notes` section de-hoists back to the flat top-level forest view.
 
 ---
 
@@ -70,8 +70,8 @@ When a household member enters a top-level container (such as `Books`)—either 
 - **Hoisted container renamed or moved**: If the currently hoisted top-level container is renamed, the hoist follows the renamed path and updates the breadcrumb title. If it is moved inside another top-level container, the hoist re-anchors to the new top-level container.
 - **Custom multi-root layouts**: When a custom multi-root workspace layout is active, it continues to project its configured roots cleanly without crashing; auto-hoisting applies to the default workspace forest.
 - **Unseen change indicators while unhoisted**: In the flat top-level `Notes` list, a top-level container with unseen changes in any of its descendants shows the descendant unseen indicator, since its children are not expanded in the flat view.
-- **Manual de-hoist stability**: When a member taps `<Group Name>` to de-hoist while still viewing a descendant of `Books`, the sidebar stays unhoisted in the flat top-level view until the member navigates to a different container or explicitly enters `Books` again.
-- **Long group or container names & Accessibility Dynamic Type**: Breadcrumb headers (`<Group Name> > <Container>`) truncate cleanly without clipping or overlapping controls at both standard and Accessibility Dynamic Type sizes.
+- **Manual de-hoist stability**: When a member taps the workspace name to de-hoist while still viewing a descendant of `Books`, the sidebar stays unhoisted in the flat top-level view until the member navigates to a different container or explicitly enters `Books` again.
+- **Long workspace or container names & Accessibility Dynamic Type**: The workspace title and the hoisted container header truncate cleanly without clipping or overlapping controls at both standard and Accessibility Dynamic Type sizes.
 - **CLI & Sync compatibility**: Existing workspaces synced across peers migrate `README.md` → `/home` idempotently without duplicate notes or sync conflicts; CLI commands that target the start page or top-level pages work cleanly with the forest model.
 
 ## Requirements *(mandatory)*
@@ -85,8 +85,8 @@ When a household member enters a top-level container (such as `Books`)—either 
 - **FR-005**: The sidebar MUST preserve its `Pinned` and `Notes` sections.
 - **FR-006**: When unhoisted (at rest), the `Notes` section MUST display only a flat depth-1 list of top-level pages with no nested children and no disclosure triangles.
 - **FR-007**: Entering any top-level container (a top-level page that has children)—whether by tapping it in `Notes`, tapping a pinned item, following a wikilink, or jumping via Search/Launcher—MUST automatically hoist the `Notes` section to that top-level container.
-- **FR-008**: When hoisted, the `Notes` section MUST keep `Pinned` visible above it, display a breadcrumb header in the form `<Group Name> > <Container Title>` (with the container's icon when present), and render the container's children as a normal expandable tree starting at depth 0 (without a redundant row for the container itself).
-- **FR-009**: In the hoisted breadcrumb header, tapping `<Group Name>` MUST de-hoist the `Notes` section back to the flat top-level forest view, and tapping `<Container Title>` MUST open the container page itself while remaining hoisted.
+- **FR-008**: When hoisted, the `Notes` section MUST keep `Pinned` visible above it, display the container's title (and icon when present) as the section header, and render the container's children as a normal expandable tree starting at depth 0 (without a redundant row for the container itself). The workspace name is not repeated in that header.
+- **FR-009**: Tapping the workspace name MUST de-hoist the `Notes` section back to the flat top-level forest view. The workspace name is a plain title with no menu. Tapping the container title in the hoisted header MUST open the container page itself while remaining hoisted.
 - **FR-010**: Navigating to a top-level leaf page (no children) MUST de-hoist the `Notes` section back to the flat top-level forest view; navigating to a different top-level container or its descendant MUST re-hoist to that top-level container.
 - **FR-011**: Unseen change indicators on top-level containers in the flat unhoisted `Notes` list MUST reflect unseen descendants so changes inside collapsed containers remain discoverable.
 - **FR-012**: Drag-and-drop and context-menu operations in the sidebar (moving notes into/out of containers, pinning/unpinning, creating child notes) MUST work consistently in both unhoisted flat mode and hoisted subtree mode.
@@ -104,12 +104,12 @@ When a household member enters a top-level container (such as `Books`)—either 
 - **SC-001**: 100% of newly created groups open directly to `/home` with `/home` stored as `start_page` and zero synthetic `README.md` files created.
 - **SC-002**: 100% of migrated workspaces with a legacy `README.md` preserve its exact content under `/home` (or a non-colliding top-level page if `/home` already existed) with zero data loss across repeated loads.
 - **SC-003**: At rest (unhoisted), the sidebar `Notes` section renders strictly depth-1 rows (0 disclosure triangles, 0 indented descendants) regardless of workspace depth.
-- **SC-004**: Entering any top-level container or jumping to any descendant via wikilink or Search hoists the `Notes` section to `<Group Name> > <Container>` in a single navigation step, with children rendered at depth 0 and `Pinned` preserved above.
-- **SC-005**: Tapping `<Group Name>` in the hoist breadcrumb returns to the flat top-level forest in a single tap without losing the active document.
+- **SC-004**: Entering any top-level container or jumping to any descendant via wikilink or Search hoists the `Notes` section to that container's title in a single navigation step, with children rendered at depth 0 and `Pinned` preserved above.
+- **SC-005**: Tapping the workspace name returns to the flat top-level forest in a single tap without losing the active document.
 
 ## Assumptions
 
 - **Scope fence with sibling branch**: A sibling branch (`feat/remove-scope-banner-and-sidebar-search`) is independently removing `OutOfScopeBannerView` and the sidebar `Search` item. This specification and its implementation avoid modifying those surfaces unless strictly required to keep the branch compiling cleanly.
-- **Hoist granularity**: Auto-hoisting always scopes to the **top-level** (depth-1) container containing the active page (e.g., `Personal > Books`), and inside that hoisted container, nested folders expand normally as an indented tree.
+- **Hoist granularity**: Auto-hoisting always scopes to the **top-level** (depth-1) container containing the active page (e.g., `Books`), and inside that hoisted container, nested folders expand normally as an indented tree. The workspace name stays the plain title above `Pinned` and is the control that leaves the hoist.
 - **Folder index files**: Subfolder `README.md` files (e.g., `books/README.md` backing `/books` when `books.md` does not exist) remain supported by the path resolver; only the synthetic workspace-root `/README.md` super-root is retired.
 - **Platform scope**: Primary delivery covers the shared Rust workspace/path/settings layer (`crates/notes-peer`, `crates/spiti-host`) and the Apple (iOS/iPadOS/Mac Catalyst) app (`apps/ios/Spiti`). Android guardrails are checked if any shared Rust/Android boundary is touched.

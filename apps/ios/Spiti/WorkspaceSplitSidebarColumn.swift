@@ -6,10 +6,6 @@ struct WorkspaceSplitSidebarColumn: View {
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let tree: [WorkspaceSidebarNode]
     let resolvedGroupTitle: String
-    let joinedGroups: [JoinedGroupEntry]
-    let activeGroupLocation: WorkspaceLocation
-    let onSwitchGroup: (JoinedGroupEntry) async throws -> Void
-    let onOpenGroupInNewWindow: ((JoinedGroupEntry) -> Void)?
     let resolvedActiveLayoutID: WorkspaceLayoutID
     let activeLayoutDefinition: WorkspaceLayoutDefinition
     @Binding var selection: WorkspaceSidebarSelection?
@@ -18,7 +14,6 @@ struct WorkspaceSplitSidebarColumn: View {
     @Binding var pendingSidebarNavigationTarget: WorkspaceSidebarSelection?
     let toolbarActions: WorkspaceSplitToolbarActionsBox
     let layoutController: WorkspaceLayoutController?
-    let onShowSettings: () -> Void
     let onOpenEntry: (String) -> Void
     let onCreateNote: (String) -> Void
     let onCreateContact: ((String) -> Void)?
@@ -35,8 +30,6 @@ struct WorkspaceSplitSidebarColumn: View {
     @State private var pendingDeletePaths: [String] = []
     @State private var appearanceTarget: SettingsPathTarget?
     @State private var deleteErrorMessage: String?
-    @State private var switchGroupErrorMessage: String?
-    @State private var isSwitchingGroup = false
     #if targetEnvironment(macCatalyst)
     @State private var macTopBarHeight: CGFloat = 0
     @State private var macBottomAccessoryHeight: CGFloat = 0
@@ -52,27 +45,21 @@ struct WorkspaceSplitSidebarColumn: View {
         return $expandedNodeIDs
     }
 
-    private var toolbarGroupSelectionBinding: Binding<WorkspaceLocation?> {
-        Binding(
-            get: { activeGroupLocation },
-            set: { newLocation in
-                guard let newLocation,
-                      newLocation != activeGroupLocation,
-                      !isSwitchingGroup,
-                      let entry = joinedGroups.first(where: { $0.location == newLocation }) else {
-                    return
-                }
-                Task { @MainActor in
-                    isSwitchingGroup = true
-                    defer { isSwitchingGroup = false }
-                    do {
-                        try await onSwitchGroup(entry)
-                    } catch {
-                        switchGroupErrorMessage = error.localizedDescription
-                    }
-                }
-            }
+    private func leaveHoist() {
+        let projection = WorkspaceSidebarTree.project(
+            tree: tree,
+            rootPaths: activeLayoutDefinition.rootPaths,
+            hoistState: hoistState
         )
+        guard !projection.isCustomScoped else { return }
+        var state = hoistState
+        state.applyNavigation(
+            selection: selection,
+            origin: .breadcrumbOverride(nil),
+            tree: tree
+        )
+        hoistState = state
+        onExpandAncestors(selection, tree)
     }
 
     var body: some View {
@@ -252,14 +239,6 @@ struct WorkspaceSplitSidebarColumn: View {
             } message: {
                 Text(deleteErrorMessage ?? "")
             }
-            .alert("Couldn’t switch workspaces", isPresented: Binding(
-                get: { switchGroupErrorMessage != nil },
-                set: { if !$0 { switchGroupErrorMessage = nil } }
-            )) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(switchGroupErrorMessage ?? "")
-            }
     }
 
     @ViewBuilder
@@ -278,19 +257,9 @@ struct WorkspaceSplitSidebarColumn: View {
             .safeAreaBar(edge: .top, spacing: 0) {
                 SidebarGroupSwitcherView(
                     groupTitle: resolvedGroupTitle,
-                    joinedGroups: joinedGroups,
-                    activeGroupLocation: activeGroupLocation,
                     style: .macHeader,
                     accessibilityID: "sidebar-group-switcher",
-                    layouts: store.layouts,
-                    activeLayoutID: resolvedActiveLayoutID,
-                    sidebarTree: tree,
-                    folderIconImage: { store.folderIconImage(forDirectory: $0) },
-                    noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
-                    onSelectLayout: onSelectLayout,
-                    onSwitchGroup: onSwitchGroup,
-                    onOpenSettings: onShowSettings,
-                    onOpenGroupInNewWindow: onOpenGroupInNewWindow
+                    onDeHoist: leaveHoist
                 )
                 .padding(.trailing, 32)
                 .overlay(alignment: .trailing) {
@@ -314,63 +283,14 @@ struct WorkspaceSplitSidebarColumn: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16)
             }
-            .navigationTitle(
-                SidebarSwitcherLayoutPresentation.headerTitle(
-                    groupTitle: resolvedGroupTitle,
-                    layouts: store.layouts,
-                    activeLayoutID: resolvedActiveLayoutID,
-                    hasSelectHandler: onSelectLayout != nil
-                )
-            )
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarTitleMenu {
-                if SidebarSwitcherLayoutPresentation.showsLayoutsSection(
-                    layouts: store.layouts,
-                    hasSelectHandler: onSelectLayout != nil
-                ), let onSelectLayout {
-                    SidebarLayoutsMenuSection(
-                        layouts: store.layouts,
-                        activeLayoutID: resolvedActiveLayoutID,
-                        sidebarTree: tree,
-                        folderIconImage: { store.folderIconImage(forDirectory: $0) },
-                        noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
-                        onSelectLayout: onSelectLayout
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    SidebarGroupSwitcherView(
+                        groupTitle: resolvedGroupTitle,
+                        style: .macHeader,
+                        accessibilityID: "sidebar-group-switcher",
+                        onDeHoist: leaveHoist
                     )
-                }
-                if !joinedGroups.isEmpty {
-                    ForEach(joinedGroups) { entry in
-                        Button {
-                            if entry.location == activeGroupLocation {
-                                if !resolvedActiveLayoutID.isDefault {
-                                    onSelectLayout?(.default)
-                                }
-                            } else {
-                                toolbarGroupSelectionBinding.wrappedValue = entry.location
-                            }
-                        } label: {
-                            if entry.location == activeGroupLocation && resolvedActiveLayoutID.isDefault {
-                                Label {
-                                    Text(entry.name)
-                                    if entry.memberCount > 0 {
-                                        Text(entry.memberCount == 1 ? "1 member" : "\(entry.memberCount) members")
-                                    }
-                                } icon: {
-                                    Image(systemName: "checkmark")
-                                }
-                            } else {
-                                Text(entry.name)
-                                if entry.memberCount > 0 {
-                                    Text(entry.memberCount == 1 ? "1 member" : "\(entry.memberCount) members")
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    Text(resolvedGroupTitle)
-                }
-                Divider()
-                Button(action: onShowSettings) {
-                    Label("Manage Workspaces…", systemImage: "gearshape")
                 }
             }
             .modifier(SidebarSettingsToolbarModifier(actions: toolbarActions))

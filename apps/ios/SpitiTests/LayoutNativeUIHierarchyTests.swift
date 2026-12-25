@@ -28,39 +28,16 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         return result
     }
 
-    func testSwitcherMountsDropdownTriggerWithDirectLayoutTitleAndOmitsDefaultFromCustomLayouts() {
-        let mosaicoID = WorkspaceLayoutID(rawValue: "mosaico")
-        let layouts: [WorkspaceLayoutDefinition] = [
-            .makeDefault(),
-            WorkspaceLayoutDefinition(id: mosaicoID, order: 1, name: "Mosaico", icon: "🧩", rootPaths: ["/projects/mosaico"], pinnedPaths: []),
-        ]
-        XCTAssertEqual(
-            SidebarSwitcherLayoutPresentation.customLayouts(from: layouts).map(\.id),
-            [mosaicoID],
-            "Switcher customLayouts must exclude the implicit Default layout (clicking the group selects Default)"
-        )
-        XCTAssertEqual(
-            SidebarSwitcherLayoutPresentation.headerTitle(
-                groupTitle: "Personal",
-                layouts: layouts,
-                activeLayoutID: mosaicoID
-            ),
-            "Mosaico"
-        )
-        XCTAssertEqual(
-            SidebarSwitcherLayoutPresentation.headerIcon(
-                layouts: layouts,
-                activeLayoutID: mosaicoID
-            ),
-            "🧩"
-        )
-
-        // Single-root layout with nil icon inherits emoji or image icon from its root path.
+    func testWorkspaceTitleIsAPlainDeHoistButtonAndLayoutIconsResolveFromRoots() throws {
         let projectsID = WorkspaceLayoutID(rawValue: "projects")
-        let inheritedLayouts: [WorkspaceLayoutDefinition] = [
-            .makeDefault(),
-            WorkspaceLayoutDefinition(id: projectsID, order: 1, name: "Projects", icon: nil, rootPaths: ["/projects"], pinnedPaths: []),
-        ]
+        let projectsLayout = WorkspaceLayoutDefinition(
+            id: projectsID,
+            order: 1,
+            name: "Projects",
+            icon: nil,
+            rootPaths: ["/projects"],
+            pinnedPaths: []
+        )
         let projectsTree = [
             WorkspaceSidebarNode(
                 id: "projects/README.md",
@@ -75,33 +52,18 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             )
         ]
         XCTAssertEqual(
-            SidebarSwitcherLayoutPresentation.headerIcon(
-                layouts: inheritedLayouts,
-                activeLayoutID: projectsID,
-                sidebarTree: projectsTree
-            ),
-            "🛠️"
-        )
-        XCTAssertEqual(
-            SidebarSwitcherLayoutPresentation.displayLabel(
-                for: inheritedLayouts[1],
-                sidebarTree: projectsTree
-            ),
+            SidebarSwitcherLayoutPresentation.displayLabel(for: projectsLayout, sidebarTree: projectsTree),
             "🛠️ Projects"
         )
-        // Explicit frontmatter emoji takes precedence over companion folder icon.png (matches sidebar tree).
         let sampleImage = UIImage(systemName: "star.fill")!
         XCTAssertEqual(
-            SidebarSwitcherLayoutPresentation.resolvedHeaderIcon(
-                layouts: inheritedLayouts,
-                activeLayoutID: projectsID,
+            SidebarSwitcherLayoutPresentation.resolvedIcon(
+                for: projectsLayout,
                 sidebarTree: projectsTree,
                 folderIconImage: { $0 == "projects" ? sampleImage : nil }
             ),
             .emoji("🛠️")
         )
-
-        // When frontmatter icon is nil, companion folder icon.png is inherited.
         let imageOnlyTree = [
             WorkspaceSidebarNode(
                 id: "projects/README.md",
@@ -116,30 +78,36 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             )
         ]
         XCTAssertEqual(
-            SidebarSwitcherLayoutPresentation.resolvedHeaderIcon(
-                layouts: inheritedLayouts,
-                activeLayoutID: projectsID,
+            SidebarSwitcherLayoutPresentation.resolvedIcon(
+                for: projectsLayout,
                 sidebarTree: imageOnlyTree,
                 folderIconImage: { $0 == "projects" ? sampleImage : nil }
             ),
             .image(sampleImage)
         )
+
+        var deHoistCount = 0
         let view = SidebarGroupSwitcherView(
             groupTitle: "Personal",
-            joinedGroups: [],
-            activeGroupLocation: .localFolder("/tmp/personal"),
             style: .macHeader,
             accessibilityID: "test-switcher",
-            layouts: layouts,
-            activeLayoutID: mosaicoID,
-            onSelectLayout: { _ in },
-            onSwitchGroup: { _ in },
-            onOpenSettings: {}
+            onDeHoist: { deHoistCount += 1 }
         )
         let (window, host) = mountInWindow(view)
         defer { window.isHidden = true }
 
-        XCTAssertGreaterThan(host.view.bounds.width, 0)
+        let root = try XCTUnwrap(host.view)
+        XCTAssertGreaterThan(root.bounds.width, 0)
+        let menuButtons = collectSubviews(ofType: UIButton.self, in: root).filter {
+            $0.menu != nil || $0.showsMenuAsPrimaryAction
+        }
+        XCTAssertTrue(menuButtons.isEmpty, "Workspace title must not present a dropdown menu")
+        if let button = collectSubviews(ofType: UIButton.self, in: root).first(where: {
+            $0.accessibilityIdentifier == "test-switcher"
+        }) {
+            button.sendActions(for: .touchUpInside)
+            XCTAssertEqual(deHoistCount, 1)
+        }
     }
 
     func testLayoutEditorSheetMountsNativeGroupedFormAndTextFields() {
@@ -208,38 +176,6 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             result.append(contentsOf: collectViewControllers(in: child))
         }
         return result
-    }
-
-    private func collectAccessibilityIdentifiers(in element: Any, visited: inout Set<ObjectIdentifier>) -> Set<String> {
-        var ids = Set<String>()
-        if let obj = element as? NSObject {
-            let oid = ObjectIdentifier(obj)
-            guard visited.insert(oid).inserted else { return ids }
-            if let identifiable = obj as? UIAccessibilityIdentification,
-               let identifier = identifiable.accessibilityIdentifier,
-               !identifier.isEmpty {
-                ids.insert(identifier)
-            }
-            let count = obj.accessibilityElementCount()
-            if count != NSNotFound && count > 0 {
-                for idx in 0..<count {
-                    if let el = obj.accessibilityElement(at: idx) {
-                        ids.formUnion(collectAccessibilityIdentifiers(in: el, visited: &visited))
-                    }
-                }
-            }
-            if let children = obj.accessibilityElements {
-                for child in children {
-                    ids.formUnion(collectAccessibilityIdentifiers(in: child, visited: &visited))
-                }
-            }
-        }
-        if let view = element as? UIView {
-            for sub in view.subviews {
-                ids.formUnion(collectAccessibilityIdentifiers(in: sub, visited: &visited))
-            }
-        }
-        return ids
     }
 
     func testAllRootsDeletedShowsNativeContentUnavailableConfiguration() {
@@ -539,11 +475,14 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
 
         let headerCell = try XCTUnwrap(controller.notesSectionHeaderCellForTesting)
         let headerButtons = collectSubviews(ofType: UIButton.self, in: headerCell)
-        let groupButton = try XCTUnwrap(
+        XCTAssertNil(
             headerButtons.first(where: { $0.accessibilityIdentifier == "sidebar-hoist-breadcrumb-root" }),
-            "Hoisted header must contain a native UIButton for the group breadcrumb"
+            "Hoisted header shows only the container, not the workspace name"
         )
-        XCTAssertEqual(groupButton.accessibilityLabel, "Personal")
+        XCTAssertFalse(
+            headerButtons.contains { $0.accessibilityLabel == "Personal" },
+            "Hoisted header must not repeat the workspace name"
+        )
 
         let containerButton = try XCTUnwrap(
             headerButtons.first(where: { $0.accessibilityIdentifier == "sidebar-hoist-root-books.md" }),
@@ -551,11 +490,9 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         )
         XCTAssertEqual(containerButton.accessibilityLabel, "Books")
 
-        groupButton.sendActions(for: .touchUpInside)
-        XCTAssertEqual(deHoistTargets, [nil], "Tapping group breadcrumb must trigger de-hoist")
-
         containerButton.sendActions(for: .touchUpInside)
-        XCTAssertEqual(selectedTargets, [.note(path: "books.md")], "Tapping container breadcrumb must open container note")
+        XCTAssertEqual(selectedTargets, [.note(path: "books.md")], "Tapping the container header must open the container note")
+        XCTAssertTrue(deHoistTargets.isEmpty, "The container header does not leave the hoist")
     }
 
     #if targetEnvironment(macCatalyst)

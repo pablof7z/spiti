@@ -37,11 +37,8 @@ struct WorkspaceSidebarDrawerOverlay: View {
     @ObservedObject var store: WorkspaceStore
     let download: WorkspaceDownload
     let fallbackGroupName: String?
-    let joinedGroups: [JoinedGroupEntry]
-    let activeGroupLocation: WorkspaceLocation
     let currentSelection: WorkspaceSidebarSelection
     let onSelectDestination: (WorkspaceSidebarSelection) -> Void
-    let onSwitchGroup: (JoinedGroupEntry) async throws -> Void
     let onCreateNote: (String) -> Void
     var onCreateContact: ((String) -> Void)? = nil
     var onCreateView: ((String) -> Void)? = nil
@@ -50,7 +47,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
     var onOpenLauncher: (() -> Void)? = nil
     let onOpenSettings: () -> Void
     var activeLayoutID: WorkspaceLayoutID = .default
-    var onSelectLayout: ((WorkspaceLayoutID) -> Void)? = nil
     var onCreateLayout: (() -> Void)? = nil
     var onEditLayout: ((WorkspaceLayoutDefinition) -> Void)? = nil
     var onSwitchToDefaultLayout: (() -> Void)? = nil
@@ -383,20 +379,34 @@ struct WorkspaceSidebarDrawerOverlay: View {
         }
     }
 
+    private func leaveHoist() {
+        let tree = store.sidebarTree
+        let activeLayout = store.layout(id: activeLayoutID)
+        let projection = WorkspaceSidebarTree.project(
+            tree: tree,
+            rootPaths: activeLayout.rootPaths,
+            hoistState: hoistState
+        )
+        guard !projection.isCustomScoped else { return }
+        var state = hoistState
+        state.applyNavigation(
+            selection: currentSelection,
+            origin: .breadcrumbOverride(nil),
+            tree: tree
+        )
+        hoistState = state
+        if let notePath = currentSelection.activeNotePath {
+            expandedNodeIDs.formUnion(
+                WorkspaceSidebarTree.ancestorIDs(forNotePath: notePath, in: tree)
+            )
+        }
+    }
+
     private func drawerHeader() -> some View {
-        return SidebarGroupSwitcherView(
+        SidebarGroupSwitcherView(
             groupTitle: groupTitle,
-            joinedGroups: joinedGroups,
-            activeGroupLocation: activeGroupLocation,
             accessibilityID: "sidebar-drawer-header",
-            layouts: store.layouts,
-            activeLayoutID: activeLayoutID,
-            sidebarTree: store.sidebarTree,
-            folderIconImage: { store.folderIconImage(forDirectory: $0) },
-            noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
-            onSelectLayout: onSelectLayout,
-            onSwitchGroup: onSwitchGroup,
-            onOpenSettings: onOpenSettings
+            onDeHoist: leaveHoist
         )
     }
 
