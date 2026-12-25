@@ -5,27 +5,15 @@ import UIKit
 
 struct MacBreadcrumb {
     let title: String
-    let icon: String?
-    let iconImage: UIImage?
-    let systemImage: String?
-    let hidesTitle: Bool
     let hoverTarget: NavigationHoverTarget?
     let open: ((OpenDisposition) -> Void)?
 
     init(
         title: String,
-        icon: String? = nil,
-        iconImage: UIImage? = nil,
-        systemImage: String? = nil,
-        hidesTitle: Bool = false,
         hoverTarget: NavigationHoverTarget? = nil,
         open: ((OpenDisposition) -> Void)? = nil
     ) {
         self.title = title
-        self.icon = icon
-        self.iconImage = iconImage
-        self.systemImage = systemImage
-        self.hidesTitle = hidesTitle
         self.hoverTarget = hoverTarget
         self.open = open
     }
@@ -39,12 +27,12 @@ enum MacBreadcrumbBar {
         parents: [WorkspaceHierarchyItem],
         currentPath: String?,
         hoistRootPath: String?
-    ) -> (isHoistedMatch: Bool, parents: [WorkspaceHierarchyItem]) {
+    ) -> [WorkspaceHierarchyItem] {
         guard let hoistRootPath, !hoistRootPath.isEmpty else {
-            return (false, parents)
+            return parents
         }
         if let currentPath, currentPath.caseInsensitiveCompare(hoistRootPath) == .orderedSame {
-            return (true, [])
+            return []
         }
         if let matchIndex = parents.firstIndex(where: { parent in
             if case .note(let parentPath) = parent.target {
@@ -52,9 +40,9 @@ enum MacBreadcrumbBar {
             }
             return false
         }) {
-            return (true, Array(parents[matchIndex...]))
+            return Array(parents[matchIndex...])
         }
-        return (false, parents)
+        return parents
     }
 
     static func destination(for selection: WorkspaceSidebarSelection) -> WorkspaceDestination? {
@@ -83,7 +71,6 @@ enum MacBreadcrumbBar {
         hoistState: WorkspaceSidebarHoistState,
         resolvedGroupTitle: String,
         contactsViewPath: String?,
-        onOpenHome: @escaping (OpenDisposition) -> Void,
         onOpenParent: @escaping (WorkspaceHierarchyTarget, OpenDisposition) -> Void,
         onOpenPath: @escaping (String, OpenDisposition) -> Void
     ) -> [MacBreadcrumb]? {
@@ -121,35 +108,12 @@ enum MacBreadcrumbBar {
         let activeHoistRootPath = showsSidebar
             ? hoistState.activeContext(in: store.sidebarTree, groupTitle: resolvedGroupTitle)?.rootNode.notePath
             : nil
-        let adjusted = hoistAdjustedParents(
+        let parents = hoistAdjustedParents(
             parents: hierarchy.parents,
             currentPath: path,
             hoistRootPath: activeHoistRootPath
         )
-        if adjusted.isHoistedMatch {
-            crumbs.append(MacBreadcrumb(
-                title: resolvedGroupTitle,
-                icon: nil,
-                iconImage: nil,
-                systemImage: "house",
-                hidesTitle: true,
-                hoverTarget: .sidebarSelection(
-                    id: "breadcrumb-home",
-                    selection: store.defaultSelection,
-                    catalog: store.pathCatalog,
-                    surface: .breadcrumb,
-                    visibility: .modifiersOnly
-                ),
-                open: onOpenHome
-            ))
-        }
-        crumbs += adjusted.parents.map { parent in
-            let parentImage: UIImage? = {
-                if case .note(let parentPath) = parent.target {
-                    return store.noteIconImage(forPath: parentPath, frontmatterIcon: parent.icon)
-                }
-                return nil
-            }()
+        crumbs += parents.map { parent in
             let parentHoverTarget: NavigationHoverTarget? = {
                 switch parent.target {
                 case .note(let parentPath):
@@ -174,8 +138,6 @@ enum MacBreadcrumbBar {
             }()
             return MacBreadcrumb(
                 title: parent.title,
-                icon: parent.icon,
-                iconImage: parentImage,
                 hoverTarget: parentHoverTarget
             ) { disposition in
                 onOpenParent(parent.target, disposition)
@@ -189,12 +151,8 @@ enum MacBreadcrumbBar {
                 ?? entry?.title
                 ?? WorkspacePath.displayName(for: path)
             let title = WorkspaceArchiveDisplay.titled(rawTitle, isArchived: entry?.isArchived ?? false)
-            let icon = currentSibling?.icon ?? entry?.icon
-            let iconImage = store.noteIconImage(forPath: path, frontmatterIcon: icon)
             crumbs.append(MacBreadcrumb(
                 title: title,
-                icon: icon,
-                iconImage: iconImage,
                 hoverTarget: .note(
                     id: "breadcrumb-current-\(path)",
                     storagePath: path,
@@ -226,53 +184,16 @@ enum MacBreadcrumbBar {
 
     private static func measuredSegmentWidth(_ crumb: MacBreadcrumb, isCurrent: Bool) -> CGFloat {
         let font = UIFont.systemFont(ofSize: isCurrent ? 13 : 11, weight: isCurrent ? .semibold : .regular)
-        let emojiFont = UIFont.systemFont(ofSize: isCurrent ? 13 : 11)
-        let iconSpacing: CGFloat = isCurrent ? 5 : 3
-        let textWidth: CGFloat = crumb.hidesTitle
-            ? 0
-            : ceil((crumb.title as NSString).size(withAttributes: [.font: font]).width)
-        let iconWidth: CGFloat
-        if crumb.iconImage != nil {
-            iconWidth = (isCurrent ? 14 : 11) + (crumb.hidesTitle ? 0 : iconSpacing)
-        } else if let icon = crumb.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
-            let measuredIcon = ceil((icon as NSString).size(withAttributes: [.font: emojiFont]).width)
-            iconWidth = max(isCurrent ? 18 : 15, measuredIcon) + (crumb.hidesTitle ? 0 : iconSpacing)
-        } else if let systemImage = crumb.systemImage, !systemImage.isEmpty {
-            iconWidth = (isCurrent ? 16 : 13) + (crumb.hidesTitle ? 0 : iconSpacing)
-        } else {
-            iconWidth = 0
-        }
-        return textWidth + iconWidth + (isCurrent ? 4 : 2)
+        let textWidth = ceil((crumb.title as NSString).size(withAttributes: [.font: font]).width)
+        return textWidth + (isCurrent ? 4 : 2)
     }
 
-    @ViewBuilder
     private static func breadcrumbLabel(_ crumb: MacBreadcrumb, isCurrent: Bool) -> some View {
-        HStack(spacing: isCurrent ? 5 : 3) {
-            if let iconImage = crumb.iconImage {
-                let size: CGFloat = isCurrent ? 14 : 11
-                Image(uiImage: iconImage)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: size, height: size)
-                    .fixedSize()
-            } else if let icon = crumb.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
-                Text(icon)
-                    .font(.system(size: isCurrent ? 13 : 11))
-                    .fixedSize()
-            } else if let systemImage = crumb.systemImage, !systemImage.isEmpty {
-                Image(systemName: systemImage)
-                    .font(.system(size: isCurrent ? 13 : 10.5, weight: .regular))
-                    .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
-                    .fixedSize()
-            }
-            if !crumb.hidesTitle {
-                Text(crumb.title)
-                    .font(.system(size: isCurrent ? 13 : 11, weight: isCurrent ? .semibold : .regular))
-                    .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-        }
+        Text(crumb.title)
+            .font(.system(size: isCurrent ? 13 : 11, weight: isCurrent ? .semibold : .regular))
+            .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
     }
 
     @ViewBuilder
@@ -352,7 +273,7 @@ enum MacBreadcrumbBar {
         assetRevisionTick: Int
     ) -> EquatableToolbarContent {
         let paneScope = paneID?.uuidString ?? "single"
-        let crumbSummary = crumbs.map { "\($0.title)|\($0.icon ?? "")" }.joined(separator: "/")
+        let crumbSummary = crumbs.map(\.title).joined(separator: "/")
         let identity = "crumb|\(paneScope)|\(targetIdentity)|\(crumbSummary)|w=\(Int(maxWidth))|a=\(assetRevisionTick)"
         return EquatableToolbarContent(
             identity: identity,

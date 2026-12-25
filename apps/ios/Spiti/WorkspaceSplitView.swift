@@ -375,22 +375,6 @@ struct WorkspaceSplitView: View {
                   hoistState: hoistState,
                   resolvedGroupTitle: resolvedGroupTitle,
                   contactsViewPath: contactsViewPath,
-                  onOpenHome: { disposition in
-                      if disposition != .currentPane, let layoutController {
-                          MacSplitPaneNavigation.openSelection(
-                              store.defaultSelection,
-                              disposition: disposition,
-                              sourcePaneID: nil,
-                              controller: layoutController,
-                              containerSize: macSplitContainerSize,
-                              openURL: openURL,
-                              onOpenInNewWindow: onOpenInNewWindow
-                          )
-                          return
-                      }
-                      detailNavPath = []
-                      selection = store.defaultSelection
-                  },
                   onOpenParent: { target, disposition in
                       if disposition != .currentPane, let layoutController {
                           switch target {

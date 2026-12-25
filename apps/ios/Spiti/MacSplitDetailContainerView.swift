@@ -707,31 +707,12 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
     private func macPaneHeaderLeading(pane: WorkspacePaneState) -> some View {
         HStack(spacing: 6) {
             if pane.canGoBack || pane.canGoForward {
-                HStack(spacing: 2) {
-                    Button {
-                        _ = controller.goBack(inPane: pane.id)
-                    } label: {
-                        Image(systemName: "chevron.backward")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 20, height: 22)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!pane.canGoBack)
-                    .foregroundStyle(pane.canGoBack ? .primary : .quaternary)
-                    .help("Back")
-
-                    Button {
-                        _ = controller.goForward(inPane: pane.id)
-                    } label: {
-                        Image(systemName: "chevron.forward")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 20, height: 22)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!pane.canGoForward)
-                    .foregroundStyle(pane.canGoForward ? .primary : .quaternary)
-                    .help("Forward")
-                }
+                MacHistoryNavigationButtons(
+                    canGoBack: pane.canGoBack,
+                    canGoForward: pane.canGoForward,
+                    onBack: { _ = controller.goBack(inPane: pane.id) },
+                    onForward: { _ = controller.goForward(inPane: pane.id) }
+                )
             }
             if let destination = MacBreadcrumbBar.destination(for: pane.selection),
                let crumbs = macBreadcrumbs(for: destination, inPane: pane.id) {
@@ -797,13 +778,6 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
             hoistState: hoistState,
             resolvedGroupTitle: resolvedGroupTitle,
             contactsViewPath: contactsViewPath,
-            onOpenHome: { disposition in
-                if disposition != .currentPane {
-                    openSelection(store.defaultSelection, disposition: disposition, sourcePaneID: paneID)
-                    return
-                }
-                controller.navigatePane(id: paneID, to: store.defaultSelection)
-            },
             onOpenParent: { target, disposition in
                 switch target {
                 case .note(let parentPath):

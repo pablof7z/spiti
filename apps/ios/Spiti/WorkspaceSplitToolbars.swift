@@ -87,6 +87,60 @@ struct SidebarSettingsToolbarModifier: ViewModifier {
 }
 
 #if targetEnvironment(macCatalyst)
+/// Back and forward as one capsule. Both directions stay visible; the one that cannot move is disabled.
+struct MacHistoryNavigationButtons: View {
+    let canGoBack: Bool
+    let canGoForward: Bool
+    let onBack: () -> Void
+    let onForward: () -> Void
+    var backIdentifier: String? = nil
+    var forwardIdentifier: String? = nil
+
+    var body: some View {
+        GlassEffectContainer(spacing: 0) {
+            HStack(spacing: 0) {
+                Self.directionButton(
+                    systemImage: "chevron.backward",
+                    label: "Back",
+                    isEnabled: canGoBack,
+                    identifier: backIdentifier,
+                    action: onBack
+                )
+                Self.directionButton(
+                    systemImage: "chevron.forward",
+                    label: "Forward",
+                    isEnabled: canGoForward,
+                    identifier: forwardIdentifier,
+                    action: onForward
+                )
+            }
+            .buttonStyle(.glass)
+            .controlSize(.small)
+        }
+    }
+
+    @ViewBuilder
+    static func directionButton(
+        systemImage: String,
+        label: String,
+        isEnabled: Bool,
+        identifier: String?,
+        action: @escaping () -> Void
+    ) -> some View {
+        let button = Button(action: action) {
+            Image(systemName: systemImage)
+        }
+        .disabled(!isEnabled)
+        .accessibilityLabel(label)
+        .help(label)
+        if let identifier {
+            button.accessibilityIdentifier(identifier)
+        } else {
+            button
+        }
+    }
+}
+
 struct MacDetailLeadingToolbarModifier: ViewModifier {
     var showsSidebarToggle: Bool = false
     let canGoBack: Bool
@@ -112,19 +166,20 @@ struct MacDetailLeadingToolbarModifier: ViewModifier {
                 }
                 if let actions, canGoBack || canGoForward {
                     ToolbarItemGroup(placement: .topBarLeading) {
-                        if canGoBack {
-                            Button(action: { actions.onGoBack() }) {
-                                Label("Back", systemImage: "chevron.backward")
-                            }
-                            .accessibilityIdentifier("mac-history-back")
-                        }
-
-                        if canGoForward {
-                            Button(action: { actions.onGoForward() }) {
-                                Label("Forward", systemImage: "chevron.forward")
-                            }
-                            .accessibilityIdentifier("mac-history-forward")
-                        }
+                        MacHistoryNavigationButtons.directionButton(
+                            systemImage: "chevron.backward",
+                            label: "Back",
+                            isEnabled: canGoBack,
+                            identifier: "mac-history-back",
+                            action: { actions.onGoBack() }
+                        )
+                        MacHistoryNavigationButtons.directionButton(
+                            systemImage: "chevron.forward",
+                            label: "Forward",
+                            isEnabled: canGoForward,
+                            identifier: "mac-history-forward",
+                            action: { actions.onGoForward() }
+                        )
                     }
                 }
                 if let leadingToolbar {
