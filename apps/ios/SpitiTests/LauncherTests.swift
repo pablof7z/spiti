@@ -2379,4 +2379,47 @@ final class LauncherTests: XCTestCase {
             )
         }
     }
+
+    func testTypedPathSearchRanksCurrentParentFolderFirstByTreeDistanceOverDistantReadmeFolder() {
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let entries = [
+            makeEntry(path: "projects/spiti/work/README.md", title: "Work", updatedAt: now),
+            makeEntry(path: "projects/pod0/work/full-screen-sheet-player.md", title: "Full screen sheet player", updatedAt: now),
+            makeEntry(path: "projects/fava2/work/relay.md", title: "Relay", updatedAt: now),
+            makeEntry(path: "projects/cauce/work/audit.md", title: "Audit", updatedAt: now),
+        ]
+        let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
+        // Even if projects/spiti/work has heavy history and a README.md, projects/pod0/work must rank #1
+        // when the active note is inside projects/pod0/work.
+        let spitiWorkTarget = CommandTarget.path(CanonicalLogicalPath("/projects/spiti/work"))
+        let favaWorkTarget = CommandTarget.path(CanonicalLogicalPath("/projects/fava2/work"))
+        let history: [CommandTarget: LauncherHistoryEntry] = [
+            spitiWorkTarget: LauncherHistoryEntry(target: spitiWorkTarget, useCount: 25, lastUsedAt: now),
+            favaWorkTarget: LauncherHistoryEntry(target: favaWorkTarget, useCount: 5, lastUsedAt: now.addingTimeInterval(-60)),
+        ]
+
+        let results = LauncherRanker.rank(
+            tab: .recent,
+            input: LauncherRanker.resolveInput("work"),
+            entries: entries,
+            history: history,
+            activeFolder: "projects/pod0/work",
+            pathCatalog: catalog
+        )
+
+        XCTAssertEqual(results.first?.target, .path(CanonicalLogicalPath("/projects/pod0/work")),
+                       "Current parent folder must rank #1 over distant note-backed or frequently used folders")
+        // Among equally distant other projects, frecency orders Spiti+ before Fava2 before Cauce.
+        let folderTargets = results.compactMap(\.target)
+        let spitiIdx = folderTargets.firstIndex(of: spitiWorkTarget)
+        let favaIdx = folderTargets.firstIndex(of: favaWorkTarget)
+        let cauceIdx = folderTargets.firstIndex(of: .path(CanonicalLogicalPath("/projects/cauce/work")))
+        XCTAssertNotNil(spitiIdx)
+        XCTAssertNotNil(favaIdx)
+        XCTAssertNotNil(cauceIdx)
+        if let spitiIdx, let favaIdx, let cauceIdx {
+            XCTAssertLessThan(spitiIdx, favaIdx)
+            XCTAssertLessThan(favaIdx, cauceIdx)
+        }
+    }
 }

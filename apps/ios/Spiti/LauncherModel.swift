@@ -1756,6 +1756,7 @@ enum LauncherRanker {
         let strippedQuery = normalizedQuery.isEmpty ? query : normalizedQuery
         let foldedStrippedQuery = strippedQuery.lowercased()
         let scopeDirectory = scope?.directory ?? ""
+        let anchorSegments = (scopeDirectory.isEmpty ? activeFolder : scopeDirectory).split(separator: "/")
 
         enum ScoredPayload {
             case note(entry: WorkspaceEntrySummary, titleMatch: QuickOpenFuzzyMatch?, isPinnedInLauncher: Bool)
@@ -1770,7 +1771,7 @@ enum LauncherRanker {
             let isPinned: Bool
             let openCount: Int
             let lastOpenedAt: Date
-            let isInActiveFolder: Bool
+            let proximity: LauncherPathProximity
             let updatedAt: Date
             let sortPath: String
         }
@@ -1866,7 +1867,7 @@ enum LauncherRanker {
 
             let target = pathTarget(forStoragePath: entry.path, pathCatalog: context.pathCatalog)
             let hist = context.history[target]
-            let inActive = !activeFolder.isEmpty && parentDir.caseInsensitiveCompare(activeFolder) == .orderedSame
+            let proximity = LauncherPathProximity.compute(anchorSegments: anchorSegments, candidateDir: parentDir, isFolderCandidate: isFolderIndex)
             let isPinnedInLauncher = context.pinnedSet.contains(target)
             scored.append(ScoredCandidate(
                 payload: .note(entry: entry, titleMatch: titleMatch, isPinnedInLauncher: isPinnedInLauncher),
@@ -1875,7 +1876,7 @@ enum LauncherRanker {
                 isPinned: isPinnedInLauncher || entry.isPinned,
                 openCount: hist?.useCount ?? 0,
                 lastOpenedAt: hist?.lastUsedAt ?? .distantPast,
-                isInActiveFolder: inActive,
+                proximity: proximity,
                 updatedAt: entry.updatedAt,
                 sortPath: entry.path
             ))
@@ -1920,7 +1921,7 @@ enum LauncherRanker {
             let score: Int
             if foldedFolder == foldedStrippedQuery + "/" || foldedLeaf == foldedStrippedQuery {
                 tier = 2
-                score = 9_050 - min(folder.count, 100)
+                score = 9_100
             } else if foldedLeaf.hasPrefix(foldedStrippedQuery) || foldedFolder.hasPrefix(foldedStrippedQuery) {
                 tier = 3
                 score = (foldedLeaf.hasPrefix(foldedStrippedQuery) ? 8_050 : 7_950) - min(folder.count, 100)
@@ -1933,6 +1934,7 @@ enum LauncherRanker {
             }
             let target = CommandTarget.path(folderScope)
             let hist = context.history[target]
+            let proximity = LauncherPathProximity.compute(anchorSegments: anchorSegments, candidateDir: folderDir, isFolderCandidate: true)
             scored.append(ScoredCandidate(
                 payload: .folder(path: folder, folderDir: folderDir, leafName: leafName, isHidden: folderHidden, target: target),
                 tier: tier,
@@ -1940,7 +1942,7 @@ enum LauncherRanker {
                 isPinned: context.pinnedSet.contains(target),
                 openCount: hist?.useCount ?? 0,
                 lastOpenedAt: hist?.lastUsedAt ?? .distantPast,
-                isInActiveFolder: false,
+                proximity: proximity,
                 updatedAt: .distantPast,
                 sortPath: folder
             ))
@@ -1980,7 +1982,7 @@ enum LauncherRanker {
                     isPinned: context.pinnedSet.contains(cmd.target),
                     openCount: hist?.useCount ?? 0,
                     lastOpenedAt: hist?.lastUsedAt ?? .distantPast,
-                    isInActiveFolder: false,
+                    proximity: .unrelated,
                     updatedAt: .distantPast,
                     sortPath: "cmd:\(cmd.title)"
                 ))
@@ -1989,11 +1991,12 @@ enum LauncherRanker {
 
         scored.sort { lhs, rhs in
             if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
+            if lhs.tier <= 2 && lhs.proximity != rhs.proximity { return lhs.proximity < rhs.proximity }
             if lhs.fuzzyScore != rhs.fuzzyScore { return lhs.fuzzyScore > rhs.fuzzyScore }
+            if lhs.proximity != rhs.proximity { return lhs.proximity < rhs.proximity }
             if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
             if lhs.openCount != rhs.openCount { return lhs.openCount > rhs.openCount }
             if lhs.lastOpenedAt != rhs.lastOpenedAt { return lhs.lastOpenedAt > rhs.lastOpenedAt }
-            if lhs.isInActiveFolder != rhs.isInActiveFolder { return lhs.isInActiveFolder && !rhs.isInActiveFolder }
             if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
             return lhs.sortPath.localizedCaseInsensitiveCompare(rhs.sortPath) == .orderedAscending
         }
