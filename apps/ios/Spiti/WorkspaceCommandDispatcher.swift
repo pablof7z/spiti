@@ -440,11 +440,6 @@ struct WorkspaceSceneCommandDispatcher {
             environment.confirmDeleteCurrentLayout()
             return .executed(nil)
         default:
-            if let targetLayoutID = CommandID.layoutID(forSwitchCommand: id) {
-                launcherSession.dismiss()
-                environment.selectLayout(targetLayoutID)
-                return .executed(nil)
-            }
             if let editorAction = CommandID.editorAction(for: id) {
                 if environment.activeEditorTarget.perform(editorAction) {
                     return .executed(nil)

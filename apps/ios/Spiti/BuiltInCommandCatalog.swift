@@ -275,6 +275,12 @@ enum CommandRegistry {
             scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
             macDefault: nil, iPadDefault: nil
         ),
+        BuiltInCommandDefinition(
+            id: CommandID.layoutSwitch, title: "Layout: Switch to", subtitle: "Switch workspace layout",
+            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil,
+            executable: BuiltInExecutableCommands.layoutSwitchDefinition
+        ),
 
         // Tabs (Mac)
         BuiltInCommandDefinition(

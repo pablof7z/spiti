@@ -479,8 +479,8 @@ struct DynamicLayoutCommand: Identifiable, Equatable, Sendable {
     let layoutID: WorkspaceLayoutID
     let title: String
 
-    var id: String { CommandID.switchLayout(id: layoutID) }
-    var target: CommandTarget { .command(id: id) }
+    var id: String { target.storageID }
+    var target: CommandTarget { .switchLayoutTarget(id: layoutID) }
 }
 
 struct CustomShortcutEntry: Identifiable, Equatable, Sendable {
@@ -754,6 +754,13 @@ final class KeymapStore: ObservableObject {
     func reset(_ target: CommandTarget) {
         guard overrides.removeValue(forKey: target) != nil else { return }
         persistAndNotify()
+    }
+
+    func setDisposition(_ disposition: PinnedOpenDisposition?, for target: CommandTarget) {
+        if case .custom(let binding, let title, _) = overrides[target] {
+            overrides[target] = .custom(binding: binding, lastKnownTitle: title, disposition: disposition)
+            persistAndNotify()
+        }
     }
 
     func pruneOverride(for target: CommandTarget) {

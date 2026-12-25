@@ -962,7 +962,7 @@ final class WorkspacePool: ObservableObject {
                 }
                 KeymapStore.shared.prunePathOverrides(for: pruned, pathParameterIDs: { store?.commandCatalog.pathParameterIDs(for: $0) ?? [] })
             case .layoutDeleted(let layoutID):
-                KeymapStore.shared.pruneOverride(for: .command(id: CommandID.switchLayout(id: layoutID)))
+                KeymapStore.shared.pruneOverride(for: .switchLayoutTarget(id: layoutID))
             }
         }
         let coordinator = makeCoordinator(store: store, location: location)

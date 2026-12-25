@@ -171,7 +171,7 @@ enum DispositionSupport: Equatable, Hashable, Sendable {
     static func allPaneTargets(default defaultDisposition: OpenDisposition = .currentPane) -> DispositionSupport {
         .navigable(
             default: defaultDisposition,
-            supported: [.currentPane, .backgroundTab, .newTab, .split(.right), .split(.down), .newWindow]
+            supported: [.currentPane, .backgroundTab, .newTab, .split(.left), .split(.right), .split(.up), .split(.down), .newWindow]
         )
     }
 

@@ -275,7 +275,7 @@ final class WorkspaceLayoutTests: XCTestCase {
         let suite = UserDefaults(suiteName: "spiti-layout-keymap-\(UUID().uuidString)")!
         let keymap = KeymapStore(defaults: suite, isMac: true)
         let mosaicoID = WorkspaceLayoutID(rawValue: "mosaico")
-        let target = CommandTarget.command(id: CommandID.switchLayout(id: mosaicoID))
+        let target = CommandTarget.switchLayoutTarget(id: mosaicoID)
 
         keymap.syncDynamicLayoutCommands([
             .makeDefault(),

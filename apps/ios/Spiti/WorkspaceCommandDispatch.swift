@@ -108,6 +108,37 @@ extension WorkspaceSceneCommandDispatcher {
         return await environment.executeOpenURICommand(input)
     }
 
+    func dispatchLayoutSwitchCommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
+        if let raw = input.arguments[LayoutSwitchArgs.layout]?.nonEmptyTrimmedString,
+           let layoutID = WorkspaceLayoutID(validated: raw) {
+            guard store.layouts.contains(where: { $0.id == layoutID }) else {
+                return .failed(reason: "Layout not found.")
+            }
+            launcherSession.dismiss()
+            environment.selectLayout(layoutID)
+            return .executed(nil)
+        }
+        if canPrompt {
+            let command = BuiltInExecutableCommands.layoutSwitch
+            let composition = LauncherPipelineComposition(
+                canonicalCommandID: command.id,
+                title: command.title,
+                parameterSummary: command.parameterSummary,
+                baseParameters: command.parameters,
+                outputFields: command.outputFields,
+                snapshot: environment.capturePipelineContext(input)
+            )
+            launcherSession.open(LauncherPresentationState(
+                spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
+                querySelection: .end,
+                selectionToken: UUID(),
+                composition: composition
+            ))
+            return .executed(nil)
+        }
+        return .failed(reason: "Choose a layout to switch to.")
+    }
+
     func dispatchCommandTargetAsync(
         _ target: CommandTarget,
         input: CommandInvocationInput

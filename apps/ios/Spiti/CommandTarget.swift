@@ -82,19 +82,7 @@ enum CommandID {
     static let layoutNew = "layout.new"
     static let layoutEditCurrent = "layout.edit-current"
     static let layoutDeleteCurrent = "layout.delete-current"
-
-    private static let switchLayoutPrefix = "layout.switch."
-
-    static func switchLayout(id: WorkspaceLayoutID) -> String {
-        "\(switchLayoutPrefix)\(id.rawValue)"
-    }
-
-    static func layoutID(forSwitchCommand id: String) -> WorkspaceLayoutID? {
-        let normalized = normalize(id)
-        guard normalized.hasPrefix(switchLayoutPrefix) else { return nil }
-        let raw = String(normalized.dropFirst(switchLayoutPrefix.count))
-        return WorkspaceLayoutID(validated: raw)
-    }
+    static let layoutSwitch = "layout.switch"
 
     // Editor
     static let editorToggleBold = "editor.toggle-bold"
@@ -197,6 +185,11 @@ enum NewNoteCommandArgs {
     static let title = "title"
 }
 
+/// Canonical parameter IDs for the built-in `layout.switch` parameterized command.
+enum LayoutSwitchArgs {
+    static let layout = "layout"
+}
+
 extension CanonicalLogicalPath.Relocation {
     func rewriteCommandPathArgument(_ argument: CommandValue) -> CommandValue {
         guard let value = argument.stringValue, let current = CanonicalLogicalPath(absoluteReference: value) else {
@@ -240,6 +233,10 @@ enum CommandTarget: Codable, Hashable, Sendable {
             return .command(id: normalizedID)
         }
         return .parameterizedCommand(id: normalizedID, boundArguments: cleaned)
+    }
+
+    static func switchLayoutTarget(id: WorkspaceLayoutID) -> CommandTarget {
+        command(id: CommandID.layoutSwitch, boundArguments: [LayoutSwitchArgs.layout: .string(id.rawValue)])
     }
 
     /// Collapses `.parameterizedCommand(id, bound)` into `(.command(id), mergedArgs)` once at dispatch entry,
@@ -405,17 +402,20 @@ struct LauncherPresentationState: Equatable, Sendable {
     var querySelection: LauncherQuerySelection
     var selectionToken: UUID
     var composition: LauncherPipelineComposition?
+    var commandOptions: LauncherCommandOptionsSession?
 
     init(
         spec: LauncherPresetSpec = LauncherPresetSpec(),
         querySelection: LauncherQuerySelection = .end,
         selectionToken: UUID = UUID(),
-        composition: LauncherPipelineComposition? = nil
+        composition: LauncherPipelineComposition? = nil,
+        commandOptions: LauncherCommandOptionsSession? = nil
     ) {
         self.spec = spec
         self.querySelection = querySelection
         self.selectionToken = selectionToken
         self.composition = composition
+        self.commandOptions = commandOptions
     }
 }
 

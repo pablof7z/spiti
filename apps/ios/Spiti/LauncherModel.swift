@@ -809,7 +809,7 @@ struct LauncherURLAction: Equatable {
 }
 
 struct LauncherItem: Identifiable, Equatable {
-    enum ID: Hashable {
+    enum ID: Hashable, Sendable {
         case note(String)
         case folder(String)
         case create(String)

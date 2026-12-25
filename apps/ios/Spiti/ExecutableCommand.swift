@@ -121,6 +121,22 @@ enum BuiltInExecutableCommands {
         scope: "window", executionMode: "ui", systemImage: "doc.text.magnifyingglass", supportsPipelineExecution: false
     )
 
+    static let layoutSwitch = ExecutableCommandDescriptor(
+        id: CommandID.layoutSwitch,
+        title: "Layout: Switch to",
+        subtitle: "Switch workspace layout",
+        systemImage: "square.grid.2x2",
+        parameterSummary: "Layout: Switch to {layout}",
+        parameters: [
+            PluginCommandParameter(id: LayoutSwitchArgs.layout, placeholder: "layout", kind: .entity, isOptional: false)
+        ],
+        outputFields: [],
+        dispositionSupport: nil,
+        scope: "window",
+        executionMode: "ui",
+        source: "mac_app"
+    )
+
     struct Definition: Sendable {
         let descriptor: ExecutableCommandDescriptor
         let launcherCategory: LauncherCommandCategory
@@ -184,6 +200,25 @@ enum BuiltInExecutableCommands {
         showsCreationLocation: true, composesInLauncher: false,
         complete: { _, _, _ in [] }, display: { _, _, _ in nil },
         dispatch: { dispatcher, input, _ in dispatcher.dispatchNewViewCommand(input) }
+    )
+
+    static let layoutSwitchDefinition = Definition(
+        descriptor: layoutSwitch,
+        launcherCategory: .navigation,
+        launcherKeywords: ["layout", "workspace", "space", "switch"],
+        launcherFooterVerb: "switch",
+        showsCreationLocation: false,
+        composesInLauncher: true,
+        complete: { parameter, query, store in
+            LayoutSwitchArgs.completions(parameterID: parameter, query: query, store: store)
+        },
+        display: { parameter, value, store in
+            guard let raw = value.stringValue else { return nil }
+            return LayoutSwitchArgs.displayTitle(parameterID: parameter, value: raw, store: store)
+        },
+        dispatch: { dispatcher, input, canPrompt in
+            await dispatcher.dispatchLayoutSwitchCommand(input, canPrompt: canPrompt)
+        }
     )
 
     static var definitions: [Definition] { CommandRegistry.builtIns.compactMap(\.executable) }
@@ -310,5 +345,42 @@ private extension NewNoteCommandArgs {
             return "\(base) in \(dirLabel)"
         }
         return base
+    }
+}
+
+@MainActor
+private extension LayoutSwitchArgs {
+    static func completions(
+        parameterID: String, query: String, store: WorkspaceStore?
+    ) -> [PluginCommandCompletion] {
+        guard parameterID == LayoutSwitchArgs.layout, let store else { return [] }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return store.layouts.compactMap { layout in
+            let rootTitles = layout.rootPaths.map { rootPath in
+                WorkspaceSidebarTree.node(forLogicalPath: rootPath, in: store.sidebarTree)?.title
+                    ?? WorkspacePath.displayName(forDirectory: CanonicalLogicalPath(rootPath).relativeDirectoryPath)
+            }
+            let label = SidebarSwitcherLayoutPresentation.displayLabel(for: layout, sidebarTree: store.sidebarTree)
+            if !q.isEmpty {
+                let haystack = ([label, layout.name, layout.id.rawValue] + rootTitles + layout.rootPaths)
+                    .joined(separator: " ")
+                    .lowercased()
+                guard haystack.contains(q) else { return nil }
+            }
+            return PluginCommandCompletion(
+                id: layout.id.rawValue,
+                title: label,
+                subtitle: rootTitles.isEmpty ? "Full workspace" : rootTitles.joined(separator: ", "),
+                systemImage: "square.grid.2x2",
+                section: "Layouts"
+            )
+        }
+    }
+
+    static func displayTitle(parameterID: String, value: String, store: WorkspaceStore?) -> String? {
+        guard parameterID == LayoutSwitchArgs.layout else { return nil }
+        guard let layoutID = WorkspaceLayoutID(validated: value) else { return value }
+        guard let store else { return layoutID.isDefault ? "Default" : value }
+        return SidebarSwitcherLayoutPresentation.displayLabel(for: store.layout(id: layoutID), sidebarTree: store.sidebarTree)
     }
 }

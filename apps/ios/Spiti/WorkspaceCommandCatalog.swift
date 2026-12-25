@@ -426,23 +426,6 @@ struct WorkspaceCommandCatalog {
                 category: .navigation, systemImage: "trash",
                 keywords: ["layout", "workspace", "delete", "remove"], footerVerb: "run")
         }
-        for layout in store.layouts {
-            let cmdID = CommandID.switchLayout(id: layout.id)
-            let rootTitles = layout.rootPaths.map { rootPath in
-                WorkspaceSidebarTree.node(forLogicalPath: rootPath, in: store.sidebarTree)?.title
-                    ?? WorkspacePath.displayName(forDirectory: CanonicalLogicalPath(rootPath).relativeDirectoryPath)
-            }
-            let label = SidebarSwitcherLayoutPresentation.displayLabel(for: layout, sidebarTree: store.sidebarTree)
-            addDispatched(
-                cmdID,
-                title: "Layout: Switch to \(label)",
-                subtitle: rootTitles.isEmpty ? "Full workspace" : rootTitles.joined(separator: ", "),
-                category: .navigation,
-                systemImage: "square.grid.2x2",
-                keywords: ["layout", "workspace", "switch", layout.name] + rootTitles + layout.rootPaths,
-                footerVerb: "switch"
-            )
-        }
 
         for view in store.allViews {
             let viewPath = view.id

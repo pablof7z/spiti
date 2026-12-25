@@ -443,6 +443,7 @@ configure_drive_workspace-layouts() {
 
 configure_drive_command-palette() {
   only_testing=(
+    "-only-testing:SpitiTests/LauncherDrillDownTests"
     "-only-testing:SpitiTests/LauncherTests"
     "-only-testing:SpitiTests/CommandPipelineTests"
     "-only-testing:SpitiTests/CommandPipelinePaneTests"

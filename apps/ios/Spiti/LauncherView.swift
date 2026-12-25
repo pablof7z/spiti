@@ -34,7 +34,18 @@ struct LauncherView: View {
         presentation.composition?.activeParameter?.kind == .text
     }
 
+    private static let commandOptionsStepID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+
     private var completionRequest: LauncherCompositionSession.CompletionRequest? {
+        if let options = presentation.commandOptions,
+           let parameter = options.activeParameter,
+           parameter.kind != .text {
+            return LauncherCompositionSession.CompletionRequest(
+                sessionID: presentation.selectionToken, stepID: Self.commandOptionsStepID,
+                commandID: options.commandID, parameterID: parameter.id,
+                query: query, arguments: options.boundArguments
+            )
+        }
         guard let draft = presentation.composition,
               let parameter = draft.activeParameter, parameter.kind == .entity else { return nil }
         return LauncherCompositionSession.CompletionRequest(
@@ -69,6 +80,9 @@ struct LauncherView: View {
     @State private var cachedCommandsVersion: CommandsVersion? = nil
     @State private var urlFeedback: String?
     @State private var pendingURLOpen: UUID?
+    @State private var parentSelectionStack: [LauncherItem.ID] = []
+    @State private var pendingRestoredSelectionID: LauncherItem.ID?
+    @State private var recordingDisposition: PinnedOpenDisposition?
     @State private var rankedInput: LauncherInput?
     @State private var rankedItemsByTab: [LauncherTab: [LauncherItem]] = [:]
     @State private var rowDisplayCache = LauncherRowDisplayCache()
@@ -191,6 +205,18 @@ struct LauncherView: View {
     }
 
     private var searchPlaceholder: String {
+        if let options = presentation.commandOptions {
+            switch options.currentTier {
+            case .root: return "Filter options or press ↩ to \(options.footerVerb)…"
+            case .target: return "Choose target…"
+            case .splitDirection: return "Choose split direction…"
+            case .parameter(let id):
+                if let param = options.parameters.first(where: { $0.id == id }) {
+                    return param.kind == .text ? "Type \(param.placeholder)…" : "Choose \(param.placeholder)…"
+                }
+                return "Filter options…"
+            }
+        }
         if let comp = presentation.composition {
             if comp.isPickingNextPipeCommand { return "Choose next command…" }
             if let param = comp.activeParameter {
@@ -317,6 +343,7 @@ struct LauncherView: View {
         }
         .onChange(of: presentation.selectionToken) { _, _ in
             compositionSession.reset()
+            parentSelectionStack.removeAll()
             pendingURLOpen = nil
             urlFeedback = nil
             isSearchFocused = true
@@ -343,6 +370,7 @@ struct LauncherView: View {
 
     private var isRootTabsActive: Bool {
         presentation.composition == nil
+            && presentation.commandOptions == nil
             && activeScope == nil
             && !LauncherRanker.parseCommandPrefix(query).isCommandMode
     }
@@ -491,7 +519,10 @@ struct LauncherView: View {
         rankedItemsByTab = nextByTab
 
         let currentItems = nextByTab[selectedTab] ?? []
-        if resetSelection {
+        if let restored = pendingRestoredSelectionID {
+            pendingRestoredSelectionID = nil
+            selectedItemID = LauncherSelection.resolve(currentID: restored, in: currentItems)
+        } else if resetSelection {
             selectedItemID = currentItems.first?.id
         } else {
             selectedItemID = LauncherSelection.resolve(currentID: selectedItemID, in: currentItems)
@@ -538,7 +569,7 @@ struct LauncherView: View {
 
     private var searchHeader: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let scope = activeScope {
+            if presentation.commandOptions == nil, let scope = activeScope {
                 LauncherScopeBar(
                     scope: scope,
                     resolvedBreadcrumbs: resolvedBreadcrumbs(from: scope.breadcrumbs),
@@ -597,7 +628,12 @@ struct LauncherView: View {
                     .accessibilityIdentifier("launcher-view-switcher")
                 }
 
-                if let comp = presentation.composition {
+                if let options = presentation.commandOptions {
+                    LauncherCommandOptionsHeaderView(session: options) {
+                        popScopeLevel()
+                    }
+                    .layoutPriority(0)
+                } else if let comp = presentation.composition {
                     compositionHeaderPrefix(comp)
                         .layoutPriority(0)
                 }
@@ -616,10 +652,13 @@ struct LauncherView: View {
                         onMoveUp: { moveSelection(by: -1) },
                         onMoveDown: { moveSelection(by: 1) },
                         onPipe: {
-                            guard presentation.composition?.activeParameter == nil else { return false }
+                            guard presentation.commandOptions == nil,
+                                  presentation.composition?.activeParameter == nil else { return false }
                             return beginPipeSelection()
                         },
                         onTab: { completeSelectedItem() },
+                        onMoveRightAtEnd: { completeSelectedItem() },
+                        onMoveLeftAtStart: { popScopeLevel() },
                         onBackspaceWhenEmpty: { popScopeLevel() },
                         onSubmit: { submitSelectedItem() },
                         onShiftSubmit: { submitTypedCreateIfPossible() },
@@ -658,7 +697,7 @@ struct LauncherView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, activeScope == nil ? 12 : 9)
+        .padding(.top, activeScope == nil || presentation.commandOptions != nil ? 12 : 9)
         .padding(.bottom, 12)
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -1078,7 +1117,17 @@ struct LauncherView: View {
 
     @ViewBuilder
     private func resultsContainer(activeItemID: LauncherItem.ID?) -> some View {
-        if let comp = presentation.composition {
+        if let options = presentation.commandOptions {
+            let rows = currentCommandOptionRows(for: options)
+            LauncherCommandOptionsListView(
+                session: options,
+                rows: rows,
+                selectedRowID: options.selectedRowID ?? rows.first?.id,
+                isLoadingCompletions: isLoadingCompletions
+            ) { row in
+                applyCommandOptionRow(row, allowExecute: true)
+            }
+        } else if let comp = presentation.composition {
             compositionResultsView(comp)
         } else if isCompactSwipePagerActive {
             TabView(selection: tabBinding) {
@@ -1364,6 +1413,7 @@ struct LauncherView: View {
     private func stopRecording(restoreFocus: Bool = true) {
         recordingHint = nil
         recordingTarget = nil
+        recordingDisposition = nil
         keymap.isRecording = false
         if restoreFocus {
             isSearchFocused = true
@@ -1381,6 +1431,7 @@ struct LauncherView: View {
             recordingHint = "Include ⌘, ⌥, or ⌃"
         case .captured(let binding):
             let capturedTitle = recordingTitle
+            let capturedDisposition = recordingDisposition
             stopRecording(restoreFocus: false)
             if let conflict = keymap.conflict(for: binding, assigningTo: target) {
                 pendingConflict = HotkeyConflictPrompt(
@@ -1391,6 +1442,9 @@ struct LauncherView: View {
                 )
             } else {
                 keymap.setBinding(binding, for: target, title: capturedTitle)
+                if let capturedDisposition {
+                    keymap.setDisposition(capturedDisposition, for: target)
+                }
                 isSearchFocused = true
             }
         }
@@ -1449,6 +1503,28 @@ struct LauncherView: View {
     // MARK: - Actions & Navigation
 
     private func handleLauncherScopedCommand(_ commandID: String) {
+        if let options = presentation.commandOptions {
+            let target = options.reusableTarget
+            let label = store.commandCatalog.formattedTitle(
+                canonicalCommandID: options.commandID,
+                boundArguments: options.boundArguments
+            )
+            switch commandID {
+            case CommandID.launcherTogglePin:
+                pinStore.togglePin(target, disposition: options.pinnedDisposition)
+                pinnedTargetsSnapshot = pinStore.pinnedTargets()
+            case CommandID.launcherRecordHotkey:
+                recordingTarget = target
+                recordingTitle = label.isEmpty ? options.title : label
+                recordingDisposition = options.pinnedDisposition
+                recordingHint = nil
+                isSearchFocused = false
+                keymap.isRecording = true
+            default:
+                break
+            }
+            return
+        }
         if let comp = presentation.composition {
             guard let target = comp.reusableTarget else { return }
             let label = compositionDisplayLabel(comp)
@@ -1502,6 +1578,13 @@ struct LauncherView: View {
     }
 
     private func moveSelection(by delta: Int) {
+        if var options = presentation.commandOptions {
+            let ids = currentCommandOptionRows(for: options).map(\.id)
+            options.selectedRowID = offsetSelection(options.selectedRowID ?? ids.first, by: delta, in: ids)
+            presentation.commandOptions = options
+            keyboardScrollToken &+= 1
+            return
+        }
         if let draft = presentation.composition {
             if draft.isPickingNextPipeCommand {
                 let ids = rankedPipeCommands(for: draft).map(\.descriptor.id)
@@ -1523,6 +1606,10 @@ struct LauncherView: View {
     }
 
     private func completeSelectedItem() {
+        if presentation.commandOptions != nil {
+            drillInSelectedCommandOption(allowExecute: false)
+            return
+        }
         if presentation.composition != nil {
             advanceCompositionSlot(executeIfReady: false)
             return
@@ -1531,6 +1618,9 @@ struct LauncherView: View {
         let isParameterized = item.target.map {
             store.commandCatalog.isParameterized($0)
         } ?? false
+        if item.isCommand, !isParameterized, openCommandOptionsIfSupported(for: item) {
+            return
+        }
         switch LauncherRanker.tabTransition(
             for: item,
             currentScope: activeScope,
@@ -1541,9 +1631,11 @@ struct LauncherView: View {
         case .composeCommand:
             activate(item)
         case .enterSubtree(let logicalPath):
+            parentSelectionStack.append(item.id)
             presentation.spec.pathScope = LauncherPathScope(path: logicalPath, mode: .subtree)
             presentation.spec.query = ""
         case .lockTargetActions(let logicalPath):
+            parentSelectionStack.append(item.id)
             presentation.spec.pathScope = LauncherPathScope(path: logicalPath, mode: .actions)
             presentation.spec.query = ""
         case .fillQuery(let title):
@@ -1555,6 +1647,22 @@ struct LauncherView: View {
 
     private func popScopeLevel() {
         guard !isRefreshingComposition else { return }
+        if var options = presentation.commandOptions {
+            compositionSession.reset()
+            switch options.drillOut() {
+            case .poppedTier:
+                presentation.commandOptions = options
+                presentation.spec.query = ""
+            case .exitedSession(let parentItemID):
+                presentation.commandOptions = nil
+                if let parentItemID {
+                    pendingRestoredSelectionID = parentItemID
+                    selectedItemID = parentItemID
+                }
+                presentation.spec.query = ""
+            }
+            return
+        }
         if var comp = presentation.composition {
             compositionSession.reset()
             if comp.activeParameterIndex > 0 {
@@ -1574,6 +1682,10 @@ struct LauncherView: View {
         guard let current = activeScope else {
             return
         }
+        let restoredSelection = parentSelectionStack.popLast()
+        if let restoredSelection {
+            pendingRestoredSelectionID = restoredSelection
+        }
         if let popped = current.popped(
             hasVisibleDescendants: cachedVisibleParentScopes.contains(current.logicalPath)
         ) {
@@ -1581,9 +1693,157 @@ struct LauncherView: View {
         } else {
             presentation.spec.pathScope = nil
         }
+        if let restoredSelection {
+            selectedItemID = restoredSelection
+        }
+    }
+
+    // MARK: - Command Options Drill-Down
+
+    private func currentCommandOptionRows(for options: LauncherCommandOptionsSession) -> [LauncherOptionRow] {
+        options.rows(
+            query: query,
+            catalog: store.commandCatalog,
+            completions: compositionCompletions
+        )
+    }
+
+    private func openCommandOptionsIfSupported(for item: LauncherItem) -> Bool {
+        guard case .command(let descriptor, let typedTitle) = item.kind else { return false }
+        let (canonicalID, initialBoundArgs): (String, [String: CommandValue]) = {
+            switch descriptor.target {
+            case .command(let id): return (id, [:])
+            case .parameterizedCommand(let id, let bound): return (id, bound)
+            case .scopedCommand(let id, _): return (id, [:])
+            default: return (descriptor.target.storageID, [:])
+            }
+        }()
+        let execDescriptor = store.commandCatalog.command(id: canonicalID)
+        let parameters = execDescriptor?.parameters ?? []
+        let dispositionSupport = item.dispositionSupport
+        guard LauncherCommandOptionsSession.supportsOptions(
+            parameters: parameters,
+            dispositionSupport: dispositionSupport
+        ) else {
+            return false
+        }
+
+        var boundArgs = initialBoundArgs
+        let textParamID = BuiltInExecutableCommands.definition(for: canonicalID)?.launcherTextParameterID
+        if let textParamID, let typedTitle, !typedTitle.isEmpty, boundArgs[textParamID] == nil {
+            boundArgs[textParamID] = .string(typedTitle)
+        }
+        let initialDisposition = pinStore.disposition(for: descriptor.target)?.openDisposition
+            ?? dispositionSupport.defaultDisposition
+
+        presentation.commandOptions = LauncherCommandOptionsSession(
+            commandID: canonicalID,
+            title: descriptor.title,
+            systemImage: descriptor.systemImage,
+            footerVerb: descriptor.footerVerb,
+            baseTarget: descriptor.target,
+            parameters: parameters,
+            boundArguments: boundArgs,
+            dispositionSupport: dispositionSupport,
+            initialDisposition: initialDisposition,
+            parentLauncherItemID: item.id,
+            textParameterID: textParamID
+        )
+        presentation.spec.query = ""
+        return true
+    }
+
+    private func drillInSelectedCommandOption(allowExecute: Bool) {
+        guard let options = presentation.commandOptions else { return }
+        let rows = currentCommandOptionRows(for: options)
+        let targetRow = rows.first(where: { $0.id == options.selectedRowID }) ?? rows.first
+        guard let targetRow else { return }
+        applyCommandOptionRow(targetRow, allowExecute: allowExecute)
+    }
+
+    private func applyCommandOptionRow(_ row: LauncherOptionRow, allowExecute: Bool) {
+        guard var options = presentation.commandOptions else { return }
+        switch options.drillIn(row: row, allowExecute: allowExecute) {
+        case .drilled, .updatedValue:
+            compositionSession.reset()
+            presentation.commandOptions = options
+            if options.isEditingTextParameter, let param = options.activeParameter {
+                presentation.spec.query = options.boundArguments[param.id]?.stringValue ?? ""
+            } else {
+                presentation.spec.query = ""
+            }
+        case .execute:
+            executeCommandOptions(options, explicitModifiers: nil)
+        case .noop:
+            break
+        }
+    }
+
+    private func executeCommandOptions(
+        _ options: LauncherCommandOptionsSession,
+        explicitModifiers: NavigationModifiers?
+    ) {
+        let modifiers: NavigationModifiers
+        #if targetEnvironment(macCatalyst)
+        if let explicitModifiers {
+            MacKeyModifiers.clear()
+            modifiers = explicitModifiers
+        } else {
+            modifiers = MacKeyModifiers.consumeCurrent()
+        }
+        #else
+        modifiers = []
+        #endif
+
+        let modifierOverride = WorkspaceNavigationPolicy.modifierDisposition(
+            for: options.dispositionSupport,
+            surface: .launcher,
+            modifiers: modifiers,
+            modifierMap: keymap.navigationModifiers
+        )
+        let effectiveDisposition = modifierOverride ?? options.selectedDisposition
+
+        clearMacKeyModifiers()
+        isSearchFocused = false
+        historyStore.recordUse(target: options.reusableTarget)
+
+        if let execDescriptor = store.commandCatalog.command(id: options.commandID),
+           !execDescriptor.parameters.isEmpty {
+            let comp = LauncherPipelineComposition(
+                canonicalCommandID: execDescriptor.id,
+                title: execDescriptor.title,
+                parameterSummary: execDescriptor.parameterSummary,
+                baseParameters: execDescriptor.parameters,
+                outputFields: execDescriptor.outputFields,
+                boundArguments: options.boundArguments,
+                activeParameterIndex: execDescriptor.parameters.count
+            )
+            onRunComposedCommand(comp, effectiveDisposition)
+            return
+        }
+
+        if let cmd = executableCommands[options.baseTarget] {
+            onRunCommand(cmd, options.typedTitleArgument, effectiveDisposition)
+        }
     }
 
     private func submitSelectedItem(explicitModifiers: NavigationModifiers? = nil) {
+        if let options = presentation.commandOptions {
+            if options.isEditingTextParameter {
+                var updated = options
+                if updated.commitTextParameter(value: query) {
+                    presentation.commandOptions = updated
+                    presentation.spec.query = ""
+                }
+                return
+            }
+            if explicitModifiers != nil {
+                executeCommandOptions(options, explicitModifiers: explicitModifiers)
+                return
+            }
+            drillInSelectedCommandOption(allowExecute: true)
+            return
+        }
         if presentation.composition != nil {
             advanceCompositionSlot(executeIfReady: true, explicitModifiers: explicitModifiers)
             return
@@ -2257,325 +2517,6 @@ private struct LauncherRowView: View {
             }
         }
         return result
-    }
-}
-
-// MARK: - Key-Command Search Input Field
-
-struct QuickOpenTextField: UIViewRepresentable {
-    @Binding var text: String
-    let placeholder: String
-    @Binding var isFocused: Bool
-    var querySelection: LauncherQuerySelection = .end
-    var selectionToken: UUID = UUID()
-    var accessibilityIdentifier: String = "launcher-input"
-    var accessibilityLabel: String = "Search notes, commands, or actions"
-    let onMoveUp: () -> Void
-    let onMoveDown: () -> Void
-    var onPipe: (() -> Bool)? = nil
-    var onTab: (() -> Void)? = nil
-    var onBackspaceWhenEmpty: (() -> Void)? = nil
-    let onSubmit: () -> Void
-    var onShiftSubmit: (() -> Void)? = nil
-    var onDispositionSubmit: ((NavigationModifierAction) -> Void)? = nil
-    var onLauncherCommand: ((String) -> Void)? = nil
-    var onSelectTab: ((LauncherTab) -> Void)? = nil
-    let onCancel: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-
-    func makeUIView(context: Context) -> KeyCommandTextField {
-        let field = KeyCommandTextField()
-        field.delegate = context.coordinator
-        field.placeholder = placeholder
-        field.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: 16))
-        field.adjustsFontForContentSizeCategory = true
-        field.autocorrectionType = .no
-        field.autocapitalizationType = .none
-        field.spellCheckingType = .no
-        field.returnKeyType = .go
-        field.borderStyle = .none
-        field.backgroundColor = .clear
-        field.textColor = .label
-        field.accessibilityIdentifier = accessibilityIdentifier
-        field.accessibilityLabel = accessibilityLabel
-        field.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
-        field.handlers = context.coordinator
-        return field
-    }
-
-    func updateUIView(_ uiView: KeyCommandTextField, context: Context) {
-        context.coordinator.parent = self
-        if uiView.placeholder != placeholder {
-            uiView.placeholder = placeholder
-        }
-        let textChanged = uiView.text != text
-        if textChanged {
-            uiView.text = text
-        }
-
-        if isFocused, uiView.window != nil, !uiView.isFirstResponder {
-            DispatchQueue.main.async {
-                guard self.isFocused, uiView.window != nil else { return }
-                if !uiView.isFirstResponder {
-                    uiView.becomeFirstResponder()
-                }
-                if context.coordinator.lastAppliedSelectionToken != self.selectionToken {
-                    context.coordinator.lastAppliedSelectionToken = self.selectionToken
-                    Self.applySelection(self.querySelection, to: uiView)
-                }
-            }
-        } else if !isFocused, uiView.isFirstResponder {
-            uiView.resignFirstResponder()
-        } else if uiView.isFirstResponder {
-            if context.coordinator.lastAppliedSelectionToken != selectionToken {
-                context.coordinator.lastAppliedSelectionToken = selectionToken
-                Self.applySelection(querySelection, to: uiView)
-            } else if textChanged {
-                Self.applySelection(.end, to: uiView)
-            }
-        }
-    }
-
-    static func applySelection(_ selection: LauncherQuerySelection, to field: UITextField) {
-        switch selection {
-        case .end:
-            let end = field.endOfDocument
-            field.selectedTextRange = field.textRange(from: end, to: end)
-        case .selectAll:
-            field.selectedTextRange = field.textRange(from: field.beginningOfDocument, to: field.endOfDocument)
-        }
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: KeyCommandTextField, context: Context) -> CGSize? {
-        let width = proposal.width ?? uiView.intrinsicContentSize.width
-        let intrinsicHeight = uiView.sizeThatFits(CGSize(width: max(width, 1), height: .greatestFiniteMagnitude)).height
-        let height = max(30, ceil(intrinsicHeight))
-        return CGSize(width: width, height: height)
-    }
-
-    final class Coordinator: NSObject, UITextFieldDelegate {
-        var parent: QuickOpenTextField
-        var lastAppliedSelectionToken: UUID?
-
-        init(_ parent: QuickOpenTextField) {
-            self.parent = parent
-        }
-
-        @objc func textDidChange(_ sender: UITextField) {
-            let updated = sender.text ?? ""
-            if parent.text != updated {
-                parent.text = updated
-            }
-        }
-
-        func textField(
-            _ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String
-        ) -> Bool {
-            string != "|" || parent.onPipe?() != true
-        }
-
-        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-            parent.onSubmit()
-            return false
-        }
-
-        func moveUp() { parent.onMoveUp() }
-        func moveDown() { parent.onMoveDown() }
-        func tabComplete() { parent.onTab?() }
-        func backspaceWhenEmpty() { parent.onBackspaceWhenEmpty?() }
-        func shiftSubmit() { parent.onShiftSubmit?() }
-        func dispositionSubmit(_ action: NavigationModifierAction) { parent.onDispositionSubmit?(action) }
-        func launcherCommand(_ commandID: String) { parent.onLauncherCommand?(commandID) }
-        func selectTab(_ tab: LauncherTab) { parent.onSelectTab?(tab) }
-        func cancel() { parent.onCancel() }
-    }
-
-    final class KeyCommandTextField: UITextField {
-        weak var handlers: Coordinator?
-
-        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            if markedTextRange == nil,
-               presses.contains(where: { press in
-                   guard let key = press.key, key.keyCode == .keyboardEscape else { return false }
-                   return key.modifierFlags.subtracting(.shift).isEmpty
-               }) {
-                handlers?.cancel()
-                return
-            }
-            if markedTextRange == nil, handlers?.parent.onLauncherCommand != nil {
-                let scopedBindings = MainActor.assumeIsolated { KeymapStore.shared.activeLauncherScopedBindings() }
-                for press in presses {
-                    guard let key = press.key,
-                          let pressedKey = HotkeyKey.from(uiKey: key) else { continue }
-                    let candidate = HotkeyBinding(key: pressedKey, modifiers: HotkeyModifiers(uiFlags: key.modifierFlags))
-                    if let match = scopedBindings.first(where: { $0.binding == candidate }) {
-                        handlers?.launcherCommand(match.commandID)
-                        return
-                    }
-                }
-            }
-            super.pressesBegan(presses, with: event)
-        }
-
-        override func deleteBackward() {
-            if (text ?? "").isEmpty {
-                handlers?.backspaceWhenEmpty()
-                return
-            }
-            super.deleteBackward()
-        }
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            guard window != nil, let handlers, handlers.parent.isFocused else { return }
-            let applyPendingSelection: () -> Void = { [weak self] in
-                guard let self, let handlers = self.handlers else { return }
-                if handlers.lastAppliedSelectionToken != handlers.parent.selectionToken {
-                    handlers.lastAppliedSelectionToken = handlers.parent.selectionToken
-                    QuickOpenTextField.applySelection(handlers.parent.querySelection, to: self)
-                }
-            }
-            if becomeFirstResponder() {
-                applyPendingSelection()
-            } else {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.window != nil, self.handlers?.parent.isFocused == true else { return }
-                    if !self.isFirstResponder {
-                        self.becomeFirstResponder()
-                    }
-                    applyPendingSelection()
-                }
-            }
-        }
-
-        override var keyCommands: [UIKeyCommand]? {
-            let up = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(handleMoveUp))
-            let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(handleMoveDown))
-            let shiftUp = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: .shift, action: #selector(handleMoveUp))
-            let shiftDown = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: .shift, action: #selector(handleMoveDown))
-            let tab = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleTab))
-            let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleCancel))
-            let shiftEsc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: .shift, action: #selector(handleCancel))
-
-            var commands = [up, down, shiftUp, shiftDown, esc, shiftEsc]
-            if handlers?.parent.onTab != nil {
-                commands.append(tab)
-            }
-
-            // Single declarative table for launcher-reserved navigation keys
-            let modifierMap = MainActor.assumeIsolated { KeymapStore.shared.navigationModifiers }
-            for reserved in LauncherReservedKeys.entries(isMac: DevicePlatform.isMac, modifierMap: modifierMap) {
-                switch reserved.action {
-                case .selectTab(.pinned):
-                    if handlers?.parent.onSelectTab != nil {
-                        commands.append(UIKeyCommand(
-                            input: reserved.binding.key.uiKeyCommandInput,
-                            modifierFlags: reserved.binding.modifiers.uiKeyModifierFlags,
-                            action: #selector(handleSelectTab1)
-                        ))
-                    }
-                case .selectTab(.recent):
-                    if handlers?.parent.onSelectTab != nil {
-                        commands.append(UIKeyCommand(
-                            input: reserved.binding.key.uiKeyCommandInput,
-                            modifierFlags: reserved.binding.modifiers.uiKeyModifierFlags,
-                            action: #selector(handleSelectTab2)
-                        ))
-                    }
-                case .selectTab(.commands):
-                    if handlers?.parent.onSelectTab != nil {
-                        commands.append(UIKeyCommand(
-                            input: reserved.binding.key.uiKeyCommandInput,
-                            modifierFlags: reserved.binding.modifiers.uiKeyModifierFlags,
-                            action: #selector(handleSelectTab3)
-                        ))
-                    }
-                case .selectTab(.paths):
-                    if handlers?.parent.onSelectTab != nil {
-                        commands.append(UIKeyCommand(
-                            input: reserved.binding.key.uiKeyCommandInput,
-                            modifierFlags: reserved.binding.modifiers.uiKeyModifierFlags,
-                            action: #selector(handleSelectTab4)
-                        ))
-                    }
-                case .moveUp:
-                    commands.append(UIKeyCommand(
-                        input: reserved.binding.key.uiKeyCommandInput,
-                        modifierFlags: reserved.binding.modifiers.uiKeyModifierFlags,
-                        action: #selector(handleMoveUp)
-                    ))
-                case .moveDown:
-                    commands.append(UIKeyCommand(
-                        input: reserved.binding.key.uiKeyCommandInput,
-                        modifierFlags: reserved.binding.modifiers.uiKeyModifierFlags,
-                        action: #selector(handleMoveDown)
-                    ))
-                case .shiftSubmit:
-                    if handlers?.parent.onShiftSubmit != nil {
-                        commands.append(UIKeyCommand(
-                            input: reserved.binding.key.uiKeyCommandInput,
-                            modifierFlags: reserved.binding.modifiers.uiKeyModifierFlags,
-                            action: #selector(handleShiftReturn)
-                        ))
-                    }
-                case .dispositionSubmit(let action):
-                    commands.append(UIKeyCommand(
-                        title: "",
-                        action: #selector(handleDispositionReturn(_:)),
-                        input: reserved.binding.key.uiKeyCommandInput,
-                        modifierFlags: reserved.binding.modifiers.uiKeyModifierFlags,
-                        propertyList: action.rawValue
-                    ))
-                }
-            }
-
-            // Single dynamic table for all `.launcher`-scoped bindings from KeymapStore
-            if handlers?.parent.onLauncherCommand != nil {
-                let scopedBindings = MainActor.assumeIsolated { KeymapStore.shared.activeLauncherScopedBindings() }
-                for (commandID, binding) in scopedBindings {
-                    let cmd = UIKeyCommand(
-                        title: "",
-                        action: #selector(handleLauncherScopedCommand(_:)),
-                        input: binding.key.uiKeyCommandInput,
-                        modifierFlags: binding.modifiers.uiKeyModifierFlags,
-                        propertyList: commandID
-                    )
-                    commands.append(cmd)
-                }
-            }
-
-            for command in commands {
-                command.wantsPriorityOverSystemBehavior = true
-            }
-            return commands
-        }
-
-        @objc private func handleMoveUp() { handlers?.moveUp() }
-        @objc private func handleMoveDown() { handlers?.moveDown() }
-        @objc private func handleTab() { handlers?.tabComplete() }
-        @objc private func handleShiftReturn() { handlers?.shiftSubmit() }
-        @objc private func handleSelectTab1() { handlers?.selectTab(.pinned) }
-        @objc private func handleSelectTab2() { handlers?.selectTab(.recent) }
-        @objc private func handleSelectTab3() { handlers?.selectTab(.commands) }
-        @objc private func handleSelectTab4() { handlers?.selectTab(.paths) }
-        @objc private func handleDispositionReturn(_ command: UIKeyCommand) {
-            guard let raw = command.propertyList as? String,
-                  let action = NavigationModifierAction(rawValue: raw) else { return }
-            handlers?.dispositionSubmit(action)
-        }
-        @objc private func handleLauncherScopedCommand(_ command: UIKeyCommand) {
-            guard let commandID = command.propertyList as? String else { return }
-            handlers?.launcherCommand(commandID)
-        }
-        @objc private func handleCancel() { handlers?.cancel() }
-        #if targetEnvironment(macCatalyst)
-        @objc func cancelOperation(_ sender: Any?) {
-            handleCancel()
-        }
-        #endif
     }
 }
 
