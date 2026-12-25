@@ -1123,12 +1123,6 @@ struct LauncherView: View {
                             modifiers: liveMods,
                             modifierMap: navModifierMap
                         )
-                        let tabHintLabel = LauncherRanker.tabHintLabel(
-                            for: item,
-                            currentScope: currentScope,
-                            visibleParentScopes: cachedVisibleParentScopes,
-                            pathCatalog: store.pathCatalog
-                        )
                         LauncherRowView(
                             item: item,
                             icon: resolvedIcon(for: item),
@@ -1136,7 +1130,6 @@ struct LauncherView: View {
                             breadcrumbs: resolvedBreadcrumbs(from: relativeCrumbs),
                             isScoped: isScoped,
                             showsKeyboardHints: showsKeyboardHints,
-                            tabHintLabel: tabHintLabel,
                             feedforwardSuffix: feedforward,
                             shortcutText: showsKeyboardHints ? item.target.flatMap { keymap.displayString(for: $0) } : nil,
                             shortcutAccessibilityLabel: showsKeyboardHints ? item.target.flatMap { keymap.binding(for: $0)?.accessibilityLabel } : nil,
@@ -2185,7 +2178,6 @@ private struct LauncherRowView: View {
     let breadcrumbs: [LauncherResolvedBreadcrumb]
     let isScoped: Bool
     let showsKeyboardHints: Bool
-    let tabHintLabel: String?
     let feedforwardSuffix: String?
     let shortcutText: String?
     let shortcutAccessibilityLabel: String?
@@ -2377,13 +2369,6 @@ private struct LauncherRowView: View {
                         .fixedSize()
                 }
                 breadcrumbRowView
-                if item.isFolder, showsKeyboardHints, let tabHintLabel {
-                    Text("· Tab for \(tabHintLabel)")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .fixedSize()
-                }
             }
         }
     }
