@@ -144,6 +144,116 @@ final class TypedPropertyRegistryTests: XCTestCase {
         XCTAssertEqual(PropertySchema.inferType(fromRawValue: "hello world"), .string)
     }
 
+    func testEditablePropertyValueEncodedYAMLAllEightTypes() throws {
+        let pabloID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let formerID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+        let unknownID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
+        let roster = HouseholdRoster(
+            currentMemberID: pabloID,
+            members: [
+                HouseholdMember(id: pabloID, name: "Pablo", detail: nil, active: true),
+                HouseholdMember(id: formerID, name: "Alex", detail: nil, active: false),
+            ]
+        )
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone.current
+        let startDate = try XCTUnwrap(NoteDocument.parseISODate("2026-12-20", calendar: calendar))
+        let endDate = try XCTUnwrap(NoteDocument.parseISODate("2026-12-24", calendar: calendar))
+        let dateTime = try XCTUnwrap(calendar.date(bySettingHour: 14, minute: 30, second: 0, of: startDate))
+
+        // 1. .date
+        let dateVal = EditablePropertyValue.date(startDate)
+        XCTAssertEqual(dateVal.propertyType, .date)
+        XCTAssertEqual(dateVal.encodedYAML(roster: roster), NoteDocument.formatISODate(startDate))
+
+        // 2. .datetime
+        let dateTimeVal = EditablePropertyValue.datetime(dateTime)
+        XCTAssertEqual(dateTimeVal.propertyType, .datetime)
+        XCTAssertEqual(dateTimeVal.encodedYAML(roster: roster), NoteDocument.formatISODateTime(dateTime))
+
+        // 3. .dateRange (including end < start clamping)
+        let normalRange = EditablePropertyValue.dateRange(WorkspaceDateRange(start: startDate, end: endDate, hasTime: false))
+        XCTAssertEqual(normalRange.propertyType, .dateRange)
+        XCTAssertEqual(normalRange.encodedYAML(roster: roster), "2026-12-20 to 2026-12-24")
+        let invertedRange = EditablePropertyValue.dateRange(WorkspaceDateRange(start: endDate, end: startDate, hasTime: false))
+        XCTAssertEqual(invertedRange.encodedYAML(roster: roster), "2026-12-24 to 2026-12-24")
+
+        // 4. .boolean
+        XCTAssertEqual(EditablePropertyValue.boolean(true).propertyType, .boolean)
+        XCTAssertEqual(EditablePropertyValue.boolean(true).encodedYAML(roster: roster), "true")
+        XCTAssertEqual(EditablePropertyValue.boolean(false).encodedYAML(roster: roster), "false")
+
+        // 5. .entityMember (in roster, fallback label, UUID-only, nil)
+        let inRoster = EditablePropertyValue.entityMember(memberID: pabloID, fallbackLabel: nil)
+        XCTAssertEqual(inRoster.propertyType, .entityMember)
+        XCTAssertEqual(
+            inRoster.encodedYAML(roster: roster),
+            "[@Pablo](household-member:11111111-1111-1111-1111-111111111111)"
+        )
+        let withFallback = EditablePropertyValue.entityMember(memberID: unknownID, fallbackLabel: "Guest")
+        XCTAssertEqual(
+            withFallback.encodedYAML(roster: roster),
+            "[@Guest](household-member:33333333-3333-3333-3333-333333333333)"
+        )
+        let uuidOnly = EditablePropertyValue.entityMember(memberID: unknownID, fallbackLabel: nil)
+        XCTAssertEqual(uuidOnly.encodedYAML(roster: roster), unknownID.uuidString)
+        let emptyMember = EditablePropertyValue.entityMember(memberID: nil, fallbackLabel: "  Marina  ")
+        XCTAssertEqual(emptyMember.encodedYAML(roster: roster), "Marina")
+
+        // 6. .path
+        let pathVal = EditablePropertyValue.path("  /projects/spiti/spec  ")
+        XCTAssertEqual(pathVal.propertyType, .path)
+        XCTAssertEqual(pathVal.encodedYAML(roster: roster), "/projects/spiti/spec")
+
+        // 7. .number
+        let numVal = EditablePropertyValue.number(" 42.5 ")
+        XCTAssertEqual(numVal.propertyType, .number)
+        XCTAssertEqual(numVal.encodedYAML(roster: roster), "42.5")
+
+        // 8. .text
+        let textVal = EditablePropertyValue.text("  hello world  ")
+        XCTAssertEqual(textVal.propertyType, .string)
+        XCTAssertEqual(textVal.encodedYAML(roster: roster), "hello world")
+
+        // ParsedPropertyValue -> EditablePropertyValue rejects .mismatch
+        XCTAssertNil(EditablePropertyValue(parsed: .mismatch(raw: "TBD"), raw: "TBD"))
+    }
+
+    func testMemberDisplayLabelFormatting() {
+        let activeID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let formerID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+        let missingID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
+        let roster = HouseholdRoster(
+            currentMemberID: activeID,
+            members: [
+                HouseholdMember(id: activeID, name: "Pablo", detail: nil, active: true),
+                HouseholdMember(id: formerID, name: "Alex", detail: nil, active: false),
+            ]
+        )
+
+        XCTAssertEqual(
+            NotePropertiesView.memberDisplayLabel(memberID: activeID, fallback: "Ignored", roster: roster),
+            "Pablo"
+        )
+        XCTAssertEqual(
+            NotePropertiesView.memberDisplayLabel(memberID: formerID, fallback: "Ignored", roster: roster),
+            "Alex (former member)"
+        )
+        XCTAssertEqual(
+            NotePropertiesView.memberDisplayLabel(memberID: missingID, fallback: "Marina", roster: roster),
+            "Marina"
+        )
+        XCTAssertEqual(
+            NotePropertiesView.memberDisplayLabel(memberID: missingID, fallback: nil, roster: roster),
+            missingID.uuidString
+        )
+        XCTAssertEqual(
+            NotePropertiesView.formattedSummaryValue(.entityMember(memberID: formerID, fallbackLabel: nil), raw: "", roster: roster),
+            "Alex (former member)"
+        )
+    }
+
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     func testCaptureTypedPropertySimulatorScreenshots() throws {
         guard let outputDirPath = ProcessInfo.processInfo.environment["SPITI_TYPED_PROPS_SCREENSHOT_DIR"],

@@ -1617,7 +1617,6 @@ SWIFT_FILE_LINE_CEILINGS: dict[str, int] = {
     "apps/ios/Spiti/LauncherView.swift": 2614,
     "apps/ios/Spiti/SegmentedLinkListSection.swift": 1993,
     "apps/ios/Spiti/LauncherModel.swift": 1980,
-    "apps/ios/Spiti/NotePropertiesView.swift": 1931,
     "apps/ios/Spiti/ViewEvaluator.swift": 1865,
     "apps/ios/Spiti/MarkdownProseParser.swift": 1781,
     "apps/ios/Spiti/SpitiApp.swift": 1737,
