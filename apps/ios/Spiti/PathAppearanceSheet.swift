@@ -88,8 +88,6 @@ struct PathSettingsSheet: View {
                 ) {
                     PathGeneralChangesContentView(
                         store: store,
-                        sync: sync,
-                        target: target,
                         notePath: notePath,
                         title: noteTitle,
                         capabilities: capabilities,
@@ -320,9 +318,7 @@ struct PathSettingsSheet: View {
 /// Host General section: changes, archived parent, and delete.
 private struct PathGeneralChangesContentView: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
-    let target: SettingsPathTarget
-    let notePath: String?
+    let notePath: String
     let title: String
     let capabilities: PathCapabilities
     let onRestoredVersion: () -> Void
@@ -332,9 +328,13 @@ private struct PathGeneralChangesContentView: View {
     @State private var failure: String?
     @State private var confirmDelete = false
 
+    private var isPluginMount: Bool {
+        store.pluginHost.mountPoint(at: notePath) != nil && !store.exists(notePath)
+    }
+
     var body: some View {
         Form {
-            if let notePath, store.exists(notePath), store.supportsChangeHistory {
+            if store.exists(notePath), store.supportsChangeHistory {
                 Section {
                     NavigationLink {
                         NoteChangesView(store: store, path: notePath, noteTitle: title) { restored in
@@ -351,7 +351,7 @@ private struct PathGeneralChangesContentView: View {
                     .accessibilityIdentifier("note-changes")
                 }
             }
-            if let notePath, capabilities.contains(.archive),
+            if capabilities.contains(.archive),
                let ancestor = store.archivedAncestorPath(for: notePath) {
                 Section {
                     Button("Show archived parent") {
@@ -360,7 +360,7 @@ private struct PathGeneralChangesContentView: View {
                     .accessibilityIdentifier("note-open-archived-parent-action")
                 }
             }
-            if let notePath, capabilities.contains(.delete) {
+            if capabilities.contains(.delete) {
                 Section {
                     Button(role: .destructive) {
                         confirmDelete = true
@@ -374,20 +374,15 @@ private struct PathGeneralChangesContentView: View {
         }
         .formStyle(.grouped)
         .confirmationDialog(
-            notePath.map { store.pluginHost.mountPoint(at: $0) != nil && !store.exists($0) } == true
-                ? "Delete this path?"
-                : "Delete this note?",
+            isPluginMount ? "Delete this path?" : "Delete this note?",
             isPresented: $confirmDelete,
             titleVisibility: .visible
         ) {
-            let isPluginMount = notePath.map { store.pluginHost.mountPoint(at: $0) != nil && !store.exists($0) } == true
             Button(isPluginMount ? "Delete Path" : "Delete Note", role: .destructive) {
-                if let notePath {
-                    deleteNote(notePath)
-                }
+                deleteNote(notePath)
             }
         } message: {
-            if notePath.map({ store.pluginHost.mountPoint(at: $0) != nil && !store.exists($0) }) == true {
+            if isPluginMount {
                 Text("This removes the mounted path from this workspace.")
             } else {
                 Text("Linked notes will stay in the workspace.")

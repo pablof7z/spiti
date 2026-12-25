@@ -2263,17 +2263,12 @@ final class WorkspaceStore: ObservableObject {
         var id: RowPropertyKey { key }
     }
 
-    func documentPropertyLabels(excludingMetadata keys: Set<String> = []) -> [String: String] {
-        var labels = pathMetadata.fieldLabelsByKey.filter { !keys.contains($0.key) }
+    var notesRowPropertyOptions: [NotesRowPropertyOption] {
+        var labels = pathMetadata.fieldLabelsByKey.filter { $0.key != "updated_at" && $0.key != "unread" }
         for key in linkMetadataAllPropertyKeys + propertyRegistry.allRegisteredKeys {
             let normalized = PropertySchema.normalizeKey(key)
             if labels[normalized] == nil { labels[normalized] = key }
         }
-        return labels
-    }
-
-    var notesRowPropertyOptions: [NotesRowPropertyOption] {
-        let labels = documentPropertyLabels(excludingMetadata: ["updated_at", "unread"])
         return [
             NotesRowPropertyOption(key: .status, label: "Status"),
             NotesRowPropertyOption(key: .updatedAt, label: "Updated"),

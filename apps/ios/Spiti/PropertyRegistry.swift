@@ -120,15 +120,14 @@ enum PropertySchema {
     static func formattedSummaryValue(
         _ parsed: ParsedPropertyValue,
         raw: String,
-        roster: HouseholdRoster?,
-        showUnresolvedReference: Bool = true
+        roster: HouseholdRoster?
     ) -> String {
         switch parsed {
         case .entityMember(let memberID, let fallback):
             if let roster, let member = roster.members.first(where: { $0.id == memberID }) {
                 return member.choiceLabel(in: roster)
             }
-            return fallback ?? (showUnresolvedReference ? raw : "")
+            return fallback ?? raw
         case .boolean(let b):
             return b ? "Yes" : "No"
 #if os(iOS)
