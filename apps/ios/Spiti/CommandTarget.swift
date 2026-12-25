@@ -397,25 +397,90 @@ enum LauncherQuerySelection: String, Codable, Hashable, Sendable {
 
 /// Unified inline composition state for parameterized commands in the Omnibar.
 /// Ephemeral runtime presentation state owned by `WorkspaceViews` and bound into `LauncherView`.
+enum LauncherPopOutcome: Equatable, Sendable {
+    case poppedOptionsTier
+    case exitedOptions(parentItemID: LauncherItem.ID?)
+    case updatedComposition(LauncherPipelineComposition)
+    case exitedComposition
+    case poppedScope
+    case clearedLockedDisposition
+    case noop
+}
+
 struct LauncherPresentationState: Equatable, Sendable {
     var spec: LauncherPresetSpec
     var querySelection: LauncherQuerySelection
     var selectionToken: UUID
     var composition: LauncherPipelineComposition?
     var commandOptions: LauncherCommandOptionsSession?
+    var lockedDisposition: OpenDisposition?
 
     init(
         spec: LauncherPresetSpec = LauncherPresetSpec(),
         querySelection: LauncherQuerySelection = .end,
         selectionToken: UUID = UUID(),
         composition: LauncherPipelineComposition? = nil,
-        commandOptions: LauncherCommandOptionsSession? = nil
+        commandOptions: LauncherCommandOptionsSession? = nil,
+        lockedDisposition: OpenDisposition? = nil
     ) {
         self.spec = spec
         self.querySelection = querySelection
         self.selectionToken = selectionToken
         self.composition = composition
         self.commandOptions = commandOptions
+        self.lockedDisposition = lockedDisposition
+    }
+
+    /// Single source of truth for Row 1 context visibility and hiding the view switcher.
+    var hasActiveHeaderContext: Bool {
+        spec.pathScope != nil || commandOptions != nil || composition != nil || lockedDisposition != nil
+    }
+
+    /// Resolves the open disposition outside `commandOptions` (existing or prospective paths).
+    func effectiveDisposition(modifierOverride: OpenDisposition?) -> OpenDisposition? {
+        modifierOverride ?? lockedDisposition
+    }
+
+    /// Pure single-step context unwind for `←` (when empty), `⇧Tab`, Backspace (when empty), and Row 1 back.
+    mutating func popTopContext(
+        activeScope: LauncherScope?,
+        hasVisibleDescendants: Bool
+    ) -> LauncherPopOutcome {
+        if var options = commandOptions {
+            switch options.drillOut() {
+            case .poppedTier:
+                commandOptions = options
+                spec.query = ""
+                return .poppedOptionsTier
+            case .exitedSession(let parentID):
+                commandOptions = nil
+                spec.query = ""
+                return .exitedOptions(parentItemID: parentID)
+            }
+        }
+        if var comp = composition {
+            if comp.stepBack() {
+                composition = comp
+                spec.query = ""
+                return .updatedComposition(comp)
+            }
+            composition = nil
+            spec.query = ""
+            return .exitedComposition
+        }
+        if let current = activeScope {
+            if let popped = current.popped(hasVisibleDescendants: hasVisibleDescendants) {
+                spec.pathScope = LauncherPathScope(path: popped.logicalPath, mode: popped.mode)
+            } else {
+                spec.pathScope = nil
+            }
+            return .poppedScope
+        }
+        if lockedDisposition != nil {
+            lockedDisposition = nil
+            return .clearedLockedDisposition
+        }
+        return .noop
     }
 }
 

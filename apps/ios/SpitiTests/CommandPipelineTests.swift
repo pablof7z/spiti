@@ -383,7 +383,10 @@ final class CommandPipelineTests: XCTestCase {
         let conditionalFields = BuiltInExecutableCommands.openURI.outputFields.map {
             PipelineUpstreamField(stepIndex: 0, commandTitle: "Open URI", field: $0)
         }
-        XCTAssertTrue(BuiltInExecutableCommands.openURI.matchingAutoBindings(from: conditionalFields).isEmpty)
+        let conditionalBindings = BuiltInExecutableCommands.openURI.matchingAutoBindings(from: conditionalFields)
+        XCTAssertEqual(conditionalBindings["uri"], .output(stepIndex: 0, field: "uri"))
+        XCTAssertEqual(conditionalBindings["target"], .output(stepIndex: 0, field: "pane"))
+        XCTAssertNil(conditionalBindings["disposition"], "Untyped .string parameters must never auto-bind")
 
         let ranked = PipelineCommandChooser.rankPipeCandidates(
             [mosaicoDesc, BuiltInExecutableCommands.openURI],

@@ -1874,7 +1874,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    func testSavesPipelineFromOmnibarPipePicker() {
+    func testOmnibarCompositionUsesUnifiedRow1HeaderWithoutInlinePipeButton() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
@@ -1882,79 +1882,23 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launch()
 
         runPaletteCommand("Open URI", in: app)
-        let pipe = app.buttons["launcher-composition-pipe-button"].firstMatch
-        XCTAssertTrue(pipe.waitForExistence(timeout: 5), app.debugDescription)
-        pipe.tap()
-        let input = app.textFields["launcher-input"].firstMatch
-        XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
-        input.typeText("Open URI")
-        let picker = app.descendants(matching: .any)["launcher-pipe-picker-list"].firstMatch
-        let candidate = picker.buttons["launcher-pipe-candidate-workspace.open-uri"].firstMatch
-        XCTAssertTrue(candidate.waitForExistence(timeout: 5), app.debugDescription)
-        candidate.tap()
-        let options = app.buttons["launcher-composition-options-1"].firstMatch
-        XCTAssertTrue(options.waitForExistence(timeout: 5), app.debugDescription)
-        options.tap()
-        let uriBinding = app.buttons["uri"].firstMatch
-        XCTAssertTrue(uriBinding.waitForExistence(timeout: 5), app.debugDescription)
-        uriBinding.tap()
-        let enter = app.buttons["Enter Value"].firstMatch
-        XCTAssertTrue(enter.waitForExistence(timeout: 5), app.debugDescription)
-        enter.tap()
-        XCTAssertTrue(app.textViews["launcher-composition-text-input"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
-        options.tap()
-        XCTAssertTrue(uriBinding.waitForExistence(timeout: 5), app.debugDescription)
-        uriBinding.tap()
-        let priorURI = app.buttons["Step 1 → URI"].firstMatch
-        XCTAssertTrue(priorURI.waitForExistence(timeout: 5), app.debugDescription)
-        priorURI.tap()
-        let boundURI = app.buttons["launcher-composition-pill-uri"].firstMatch
-        XCTAssertTrue(boundURI.waitForExistence(timeout: 5), app.debugDescription)
-        boundURI.tap()
-        XCTAssertTrue(app.textViews["launcher-composition-text-input"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(options.waitForExistence(timeout: 5), app.debugDescription)
-        options.tap()
+        // Row 1 context header mounts cleanly with no inline "+ |" pipe button and view switcher hidden.
+        XCTAssertTrue(app.descendants(matching: .any)["launcher-context-header-bar"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["launcher-composition-pipe-button"].exists)
+        XCTAssertFalse(app.buttons["launcher-view-switcher"].exists)
+
+        let ready = app.buttons["launcher-composition-ready-row"].firstMatch
+        let initialOptions = app.buttons["launcher-composition-options-0"].firstMatch
+        XCTAssertTrue(initialOptions.waitForExistence(timeout: 5), app.debugDescription)
+        initialOptions.tap()
         let disposition = app.buttons["disposition"].firstMatch
         XCTAssertTrue(disposition.waitForExistence(timeout: 5), app.debugDescription)
         disposition.tap()
         let openInCurrentPane = app.buttons["launcher-completion-current"].firstMatch
         XCTAssertTrue(openInCurrentPane.waitForExistence(timeout: 5), app.debugDescription)
         openInCurrentPane.tap()
-        XCTAssertTrue(app.buttons["launcher-composition-pill-disposition"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
-        let save = app.buttons["launcher-composition-save-pipeline-row"].firstMatch
-        XCTAssertTrue(save.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
-        input.tap()
-        input.typeText("|")
-        XCTAssertTrue(picker.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertNotEqual(input.value as? String, "|")
-        let boundDisposition = app.buttons["launcher-composition-pill-disposition"].firstMatch
-        XCTAssertTrue(boundDisposition.waitForExistence(timeout: 5), app.debugDescription)
-        boundDisposition.tap()
-        XCTAssertTrue(openInCurrentPane.waitForExistence(timeout: 5), app.debugDescription)
-        openInCurrentPane.tap()
-        XCTAssertTrue(save.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Composite command in Omnibar", in: app)
-        save.tap()
-
-        openSettings(app)
-        let commands = app.buttons["settings-composite-commands-row"].firstMatch
-        XCTAssertTrue(scrollToFind(commands, in: app), app.debugDescription)
-        commands.tap()
-        XCTAssertTrue(app.staticTexts["Open URI → Open URI"].firstMatch.waitForExistence(timeout: 5))
-
-        app.terminate()
-        app.launch()
-        runPaletteCommand("Open URI", in: app)
-        let ready = app.buttons["launcher-composition-ready-row"].firstMatch
-        let initialOptions = app.buttons["launcher-composition-options-0"].firstMatch
-        XCTAssertTrue(initialOptions.waitForExistence(timeout: 5), app.debugDescription)
-        initialOptions.tap()
-        XCTAssertTrue(disposition.waitForExistence(timeout: 5), app.debugDescription)
-        disposition.tap()
-        XCTAssertTrue(openInCurrentPane.waitForExistence(timeout: 5), app.debugDescription)
-        openInCurrentPane.tap()
         XCTAssertTrue(ready.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Unified Row 1 composition header in Omnibar", in: app)
         ready.tap()
         #if targetEnvironment(macCatalyst)
         let result = app.descendants(matching: .any)["pending-uri-pane-view"].firstMatch
@@ -1962,6 +1906,80 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let result = app.staticTexts["Opening an empty pane is available on Mac."].firstMatch
         #endif
         XCTAssertTrue(result.waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    @MainActor
+    func testOmnibarUnifiedPrimitivesEndToEnd() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launch()
+
+        // 1. Trigger Cmd+T via the New Tab button (routed through CommandID.newTab -> lockedDisposition = .newTab)
+        #if targetEnvironment(macCatalyst)
+        let newTabBtn = app.buttons["workspace-new-tab-button"].firstMatch
+        XCTAssertTrue(newTabBtn.waitForExistence(timeout: 10), app.debugDescription)
+        newTabBtn.tap()
+
+        let headerBar = app.descendants(matching: .any)["launcher-context-header-bar"].firstMatch
+        XCTAssertTrue(headerBar.waitForExistence(timeout: 5), app.debugDescription)
+        let lockedBadge = app.descendants(matching: .any)["launcher-locked-disposition-badge"].firstMatch
+        XCTAssertTrue(lockedBadge.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["launcher-view-switcher"].exists, "View switcher must hide when Row 1 is active")
+
+        let input = app.textFields["launcher-input"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertGreaterThanOrEqual(input.frame.minY, headerBar.frame.maxY - 2, "Row 1 context bar must sit above full-width input")
+        capture("Omnibar Cmd+T Open in New Tab", in: app)
+
+        // Dismiss Cmd+T omnibar via Escape
+        input.typeText(XCUIKeyboardKey.escape.rawValue)
+        XCTAssertTrue(input.waitForNonExistence(timeout: 5), app.debugDescription)
+        #endif
+
+        // 2. Open Launcher, drill into New Note options, verify flat Target list & Execute focus
+        #if targetEnvironment(macCatalyst)
+        app.typeKey("p", modifierFlags: .command)
+        #else
+        let drawerBtn = app.buttons["scope-title-button"].firstMatch
+        if drawerBtn.waitForExistence(timeout: 5) { drawerBtn.tap() }
+        let launcherBtn = app.buttons["sidebar-drawer-launcher-button"].firstMatch
+        XCTAssertTrue(launcherBtn.waitForExistence(timeout: 5), app.debugDescription)
+        launcherBtn.tap()
+        #endif
+
+        let searchInput = app.textFields["launcher-input"].firstMatch
+        XCTAssertTrue(searchInput.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["launcher-view-switcher"].waitForExistence(timeout: 3), "View switcher must appear at root")
+        searchInput.typeText("New Note")
+        // Press Right Arrow at end of query to drill into New Note options
+        searchInput.typeText(XCUIKeyboardKey.rightArrow.rawValue)
+
+        let optionsHeader = app.descendants(matching: .any)["launcher-options-header"].firstMatch
+        XCTAssertTrue(optionsHeader.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["launcher-view-switcher"].exists, "View switcher must hide in options mode")
+        let targetRow = app.buttons["launcher-option-row-option.target"].firstMatch
+        XCTAssertTrue(targetRow.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Omnibar Row 1 Command Options", in: app)
+
+        // Open flat Target picker and confirm Split Right is directly selectable (no nested Split Current Pane sub-tier)
+        targetRow.tap()
+        let splitRight = app.buttons["launcher-option-row-disposition.split-right"].firstMatch
+        XCTAssertTrue(splitRight.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Omnibar Flat Target Picker", in: app)
+
+        // Select Split Right -> returns to options root with Execute row ready
+        splitRight.tap()
+        let executeRow = app.buttons["launcher-option-row-option.execute"].firstMatch
+        XCTAssertTrue(executeRow.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Omnibar Options After Target Pick", in: app)
+
+        // Clear Row 1 context via trailing Clear button -> returns to root with view switcher visible
+        let clearBtn = app.buttons["launcher-context-clear"].firstMatch
+        XCTAssertTrue(clearBtn.waitForExistence(timeout: 5), app.debugDescription)
+        clearBtn.tap()
+        XCTAssertTrue(app.buttons["launcher-view-switcher"].waitForExistence(timeout: 5), app.debugDescription)
     }
 
     @MainActor

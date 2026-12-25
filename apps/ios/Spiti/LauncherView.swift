@@ -11,7 +11,7 @@ struct LauncherView: View {
     let layoutName: String
     @Binding var presentation: LauncherPresentationState
     let onOpenNote: (String, OpenDisposition?) -> Void
-    let onCreateNote: (String) -> Void
+    let onCreateNote: (String, OpenDisposition?) -> Void
     let onOpenURLAction: (LauncherURLAction, OpenDisposition?, @escaping (Bool) -> Void) -> Void
     let globalCommandsProvider: () -> [LauncherCommand]
     let scopedCommandsProvider: (CanonicalLogicalPath) -> [LauncherCommand]
@@ -109,7 +109,7 @@ struct LauncherView: View {
         layoutName: String = "Default",
         presentation: Binding<LauncherPresentationState>,
         onOpenNote: @escaping (String, OpenDisposition?) -> Void,
-        onCreateNote: @escaping (String) -> Void,
+        onCreateNote: @escaping (String, OpenDisposition?) -> Void,
         onOpenURLAction: @escaping (LauncherURLAction, OpenDisposition?, @escaping (Bool) -> Void) -> Void,
         globalCommandsProvider: @escaping () -> [LauncherCommand],
         scopedCommandsProvider: @escaping (CanonicalLogicalPath) -> [LauncherCommand],
@@ -209,7 +209,6 @@ struct LauncherView: View {
             switch options.currentTier {
             case .root: return "Filter options or press ↩ to \(options.footerVerb)…"
             case .target: return "Choose target…"
-            case .splitDirection: return "Choose split direction…"
             case .parameter(let id):
                 if let param = options.parameters.first(where: { $0.id == id }) {
                     return param.kind == .text ? "Type \(param.placeholder)…" : "Choose \(param.placeholder)…"
@@ -567,139 +566,106 @@ struct LauncherView: View {
 
     // MARK: - Header
 
+    private var headerContextScrollTrigger: Int {
+        var hasher = Hasher()
+        hasher.combine(presentation.spec.pathScope)
+        hasher.combine(presentation.commandOptions?.tierStack)
+        hasher.combine(presentation.composition?.steps.count)
+        hasher.combine(presentation.composition?.activeStepIndex)
+        hasher.combine(presentation.composition?.activeParameterIndex)
+        hasher.combine(presentation.composition?.activeStep.boundArguments.count)
+        hasher.combine(presentation.lockedDisposition)
+        return hasher.finalize()
+    }
+
     private var searchHeader: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if presentation.commandOptions == nil, let scope = activeScope {
-                LauncherScopeBar(
-                    scope: scope,
-                    resolvedBreadcrumbs: resolvedBreadcrumbs(from: scope.breadcrumbs),
-                    hasDescendants: cachedVisibleParentScopes.contains(scope.logicalPath),
-                    onSelectIndex: { index in
-                        if let truncated = scope.truncated(to: index) {
-                            presentation.spec.pathScope = LauncherPathScope(path: truncated.logicalPath, mode: truncated.mode)
-                        } else {
-                            presentation.spec.pathScope = nil
-                        }
-                        isSearchFocused = true
-                    },
-                    onClearScope: {
-                        presentation.spec.pathScope = nil
-                        isSearchFocused = true
-                    }
-                )
-            }
-
-            HStack(spacing: 8) {
-                if presentation.composition == nil {
-                    Menu {
-                        Picker("Launcher View", selection: Binding(
-                            get: { selectedTab },
-                            set: { newTab in
-                                selectTab(newTab)
-                                isSearchFocused = true
-                            }
-                        )) {
-                            ForEach(LauncherTab.allCases) { tab in
-                                Label("\(tab.title) (\(tab.shortcutHint))", systemImage: tab.systemImage)
-                                    .tag(tab)
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: selectedTab.selectedSystemImage)
-                                .font(.system(size: 14, weight: .medium))
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color(uiColor: .secondarySystemFill))
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .help("Switch Launcher view (\(selectedTab.title), \(selectedTab.shortcutHint))")
-                    .accessibilityLabel("Launcher view: \(selectedTab.title)")
-                    .accessibilityIdentifier("launcher-view-switcher")
+        LauncherSearchHeaderView(
+            hasActiveHeaderContext: presentation.hasActiveHeaderContext,
+            showsBackButton: presentation.commandOptions != nil || presentation.composition != nil,
+            scrollAnchorTrigger: headerContextScrollTrigger,
+            selectedTab: selectedTab,
+            query: queryBinding,
+            placeholder: searchPlaceholder,
+            isSearchFocused: $isSearchFocused,
+            querySelection: presentation.querySelection,
+            selectionToken: presentation.selectionToken,
+            isEditingCompositionText: isEditingCompositionText,
+            isCompact: horizontalSizeClass == .compact,
+            onSelectTab: { selectTab($0) },
+            onMoveUp: { moveSelection(by: -1) },
+            onMoveDown: { moveSelection(by: 1) },
+            onTab: { completeSelectedItem(mode: .tab) },
+            onShiftTab: { popScopeLevel() },
+            onMoveRightAtEnd: { completeSelectedItem(mode: .rightArrow) },
+            onMoveLeftAtStart: { popScopeLevel() },
+            onBackspaceWhenEmpty: { popScopeLevel() },
+            onSubmit: { submitSelectedItem() },
+            onShiftSubmit: { submitTypedCreateIfPossible() },
+            onDispositionSubmit: { action in
+                let mods = keymap.navigationModifiers.modifiers(for: action) ?? []
+                submitSelectedItem(explicitModifiers: mods)
+            },
+            onLauncherCommand: { commandID in
+                handleLauncherScopedCommand(commandID)
+            },
+            onClearQuery: { presentation.spec.query = "" },
+            onTapBack: { popScopeLevel() },
+            onClearContext: { clearAllHeaderContext() },
+            onCancel: dismissLauncher
+        ) {
+            if let options = presentation.commandOptions {
+                LauncherCommandOptionsHeaderView(session: options) {
+                    popScopeLevel()
                 }
+            } else if let comp = presentation.composition {
+                compositionHeaderPrefix(comp)
+            } else {
+                if let locked = presentation.lockedDisposition {
+                    let workspaceSupport = DispositionSupport.allPaneTargets(default: .currentPane)
+                    let info = locked.presentation(surface: .launcher, support: workspaceSupport)
+                    Label(info.actionTitle, systemImage: info.systemImage)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityIdentifier("launcher-locked-disposition-badge")
 
-                if let options = presentation.commandOptions {
-                    LauncherCommandOptionsHeaderView(session: options) {
-                        popScopeLevel()
+                    if activeScope != nil {
+                        Image(systemName: "chevron.forward")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
                     }
-                    .layoutPriority(0)
-                } else if let comp = presentation.composition {
-                    compositionHeaderPrefix(comp)
-                        .layoutPriority(0)
                 }
-
-                if isEditingCompositionText {
-                    Spacer(minLength: 0)
-                } else {
-                    QuickOpenTextField(
-                        text: queryBinding,
-                        placeholder: searchPlaceholder,
-                        isFocused: $isSearchFocused,
-                        querySelection: presentation.querySelection,
-                        selectionToken: presentation.selectionToken,
-                        accessibilityIdentifier: "launcher-input",
-                        accessibilityLabel: "Search notes, commands, or actions",
-                        onMoveUp: { moveSelection(by: -1) },
-                        onMoveDown: { moveSelection(by: 1) },
-                        onPipe: {
-                            guard presentation.commandOptions == nil,
-                                  presentation.composition?.activeParameter == nil else { return false }
-                            return beginPipeSelection()
-                        },
-                        onTab: { completeSelectedItem() },
-                        onMoveRightAtEnd: { completeSelectedItem() },
-                        onMoveLeftAtStart: { popScopeLevel() },
-                        onBackspaceWhenEmpty: { popScopeLevel() },
-                        onSubmit: { submitSelectedItem() },
-                        onShiftSubmit: { submitTypedCreateIfPossible() },
-                        onDispositionSubmit: { action in
-                            let mods = keymap.navigationModifiers.modifiers(for: action) ?? []
-                            submitSelectedItem(explicitModifiers: mods)
-                        },
-                        onLauncherCommand: { commandID in
-                            handleLauncherScopedCommand(commandID)
-                        },
-                        onSelectTab: { tab in
-                            selectTab(tab)
-                        },
-                        onCancel: dismissLauncher
+                if let scope = activeScope {
+                    LauncherScopeBar(
+                        scope: scope,
+                        resolvedBreadcrumbs: resolvedBreadcrumbs(from: scope.breadcrumbs),
+                        hasDescendants: cachedVisibleParentScopes.contains(scope.logicalPath),
+                        onSelectIndex: { index in
+                            if let truncated = scope.truncated(to: index) {
+                                presentation.spec.pathScope = LauncherPathScope(path: truncated.logicalPath, mode: truncated.mode)
+                            } else {
+                                presentation.spec.pathScope = nil
+                            }
+                            isSearchFocused = true
+                        }
                     )
-                    .frame(minWidth: 140, maxWidth: .infinity)
-                    .layoutPriority(1)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if !query.isEmpty {
-                    Button {
-                        presentation.spec.query = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear search")
-                }
-
-                if horizontalSizeClass == .compact {
-                    Button("Cancel", action: dismissLauncher)
-                        .font(.body)
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, activeScope == nil || presentation.commandOptions != nil ? 12 : 9)
-        .padding(.bottom, 12)
-        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func clearAllHeaderContext() {
+        compositionSession.reset()
+        parentSelectionStack.removeAll()
+        pendingRestoredSelectionID = nil
+        presentation.commandOptions = nil
+        presentation.composition = nil
+        presentation.spec.pathScope = nil
+        presentation.lockedDisposition = nil
+        presentation.spec.query = ""
+        isSearchFocused = true
     }
 
     // MARK: - Composable Plugin Command Pills & Scoped Completion
@@ -720,7 +686,6 @@ struct LauncherView: View {
         LauncherPipelineHeaderView(
             composition: comp,
             commandCatalog: store.commandCatalog,
-            canPipeNextStep: canPipeNextStep(comp),
             onFocusSlot: { stepIndex, paramIdx in
                 guard !isRefreshingComposition else { return }
                 compositionSession.reset()
@@ -738,30 +703,14 @@ struct LauncherView: View {
                 updated.activeStepIndex = stepIndex
                 updated.activeStep.setBinding(binding, for: parameterID)
                 updateCompositionParameters(updated, advance: true, executeIfReady: false)
-            },
-            onTapPipe: { _ = beginPipeSelection() }
+            }
         )
-    }
-
-    private func beginPipeSelection() -> Bool {
-        guard !isRefreshingComposition, var draft = presentation.composition, canPipeNextStep(draft) else { return false }
-        compositionSession.reset()
-        draft.isPickingNextPipeCommand = true
-        selectedPipeCommandID = nil
-        presentation.composition = draft
-        presentation.spec.query = ""
-        isSearchFocused = true
-        return true
     }
 
     private func composableCommands(for draft: LauncherPipelineComposition) -> [ExecutableCommandDescriptor] {
         store.pluginHost.withCommandContext(path: draft.snapshot.logicalPath, selection: draft.snapshot.selection) {
             WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
         }
-    }
-
-    private func canPipeNextStep(_ draft: LauncherPipelineComposition) -> Bool {
-        draft.canPipeNextStep(eligibleCommandIDs: Set(composableCommands(for: draft).map(\.id)))
     }
 
     private func rankedPipeCommands(for draft: LauncherPipelineComposition) -> [(descriptor: ExecutableCommandDescriptor, autoMatchCount: Int)] {
@@ -1024,7 +973,7 @@ struct LauncherView: View {
         #endif
         return WorkspaceNavigationPolicy.modifierDisposition(
             for: support, surface: .launcher, modifiers: modifiers, modifierMap: keymap.navigationModifiers
-        ) ?? comp.snapshot.disposition
+        ) ?? presentation.lockedDisposition ?? comp.snapshot.disposition
     }
 
     private func selectCompositionCompletion(_ completion: PluginCommandCompletion) {
@@ -1562,6 +1511,7 @@ struct LauncherView: View {
     }
 
     private func selectTab(_ tab: LauncherTab) {
+        guard presentation.commandOptions == nil, presentation.composition == nil else { return }
         let current = activeScope
         let hasDescendants = current.map { cachedVisibleParentScopes.contains($0.logicalPath) } ?? false
         let nextScope = LauncherScope.resolvedScope(
@@ -1605,7 +1555,7 @@ struct LauncherView: View {
         return ids[(index + delta + ids.count) % ids.count]
     }
 
-    private func completeSelectedItem() {
+    private func completeSelectedItem(mode: LauncherDrillMode = .tab) {
         if presentation.commandOptions != nil {
             drillInSelectedCommandOption(allowExecute: false)
             return
@@ -1626,7 +1576,8 @@ struct LauncherView: View {
             currentScope: activeScope,
             isParameterizedCommand: isParameterized,
             visibleParentScopes: cachedVisibleParentScopes,
-            pathCatalog: store.pathCatalog
+            pathCatalog: store.pathCatalog,
+            mode: mode
         ) {
         case .composeCommand:
             activate(item)
@@ -1647,54 +1598,35 @@ struct LauncherView: View {
 
     private func popScopeLevel() {
         guard !isRefreshingComposition else { return }
-        if var options = presentation.commandOptions {
+        let hadScope = activeScope != nil
+        let hadQuery = !query.isEmpty
+        let outcome = presentation.popTopContext(
+            activeScope: activeScope,
+            hasVisibleDescendants: activeScope.map { cachedVisibleParentScopes.contains($0.logicalPath) } ?? false
+        )
+        switch outcome {
+        case .poppedOptionsTier:
             compositionSession.reset()
-            switch options.drillOut() {
-            case .poppedTier:
-                presentation.commandOptions = options
-                presentation.spec.query = ""
-            case .exitedSession(let parentItemID):
-                presentation.commandOptions = nil
-                if let parentItemID {
+        case .exitedOptions(let parentItemID):
+            compositionSession.reset()
+            if let parentItemID {
+                if hadQuery {
                     pendingRestoredSelectionID = parentItemID
-                    selectedItemID = parentItemID
                 }
-                presentation.spec.query = ""
+                selectedItemID = parentItemID
             }
-            return
-        }
-        if var comp = presentation.composition {
+        case .updatedComposition(let comp):
             compositionSession.reset()
-            if comp.activeParameterIndex > 0 {
-                let prevIndex = comp.activeParameterIndex - 1
-                let prevParam = comp.allParameters[prevIndex]
-                comp.activeStep.setArgument(nil, for: prevParam.id)
-                comp.activeParameterIndex = prevIndex
-                presentation.composition = comp
-                presentation.spec.query = ""
-                updateCompositionParameters(comp, advance: false, executeIfReady: false)
-            } else {
-                presentation.composition = nil
-                presentation.spec.query = ""
+            updateCompositionParameters(comp, advance: false, executeIfReady: false)
+        case .exitedComposition:
+            compositionSession.reset()
+        case .poppedScope:
+            if hadScope, let restoredSelection = parentSelectionStack.popLast() {
+                pendingRestoredSelectionID = restoredSelection
+                selectedItemID = restoredSelection
             }
-            return
-        }
-        guard let current = activeScope else {
-            return
-        }
-        let restoredSelection = parentSelectionStack.popLast()
-        if let restoredSelection {
-            pendingRestoredSelectionID = restoredSelection
-        }
-        if let popped = current.popped(
-            hasVisibleDescendants: cachedVisibleParentScopes.contains(current.logicalPath)
-        ) {
-            presentation.spec.pathScope = LauncherPathScope(path: popped.logicalPath, mode: popped.mode)
-        } else {
-            presentation.spec.pathScope = nil
-        }
-        if let restoredSelection {
-            selectedItemID = restoredSelection
+        case .clearedLockedDisposition, .noop:
+            break
         }
     }
 
@@ -1733,7 +1665,8 @@ struct LauncherView: View {
         if let textParamID, let typedTitle, !typedTitle.isEmpty, boundArgs[textParamID] == nil {
             boundArgs[textParamID] = .string(typedTitle)
         }
-        let initialDisposition = pinStore.disposition(for: descriptor.target)?.openDisposition
+        let initialDisposition = presentation.lockedDisposition
+            ?? pinStore.disposition(for: descriptor.target)?.openDisposition
             ?? dispositionSupport.defaultDisposition
 
         presentation.commandOptions = LauncherCommandOptionsSession(
@@ -1781,7 +1714,8 @@ struct LauncherView: View {
 
     private func executeCommandOptions(
         _ options: LauncherCommandOptionsSession,
-        explicitModifiers: NavigationModifiers?
+        explicitModifiers: NavigationModifiers?,
+        resolvedDispositionOverride: OpenDisposition? = nil
     ) {
         let modifiers: NavigationModifiers
         #if targetEnvironment(macCatalyst)
@@ -1795,13 +1729,18 @@ struct LauncherView: View {
         modifiers = []
         #endif
 
-        let modifierOverride = WorkspaceNavigationPolicy.modifierDisposition(
-            for: options.dispositionSupport,
-            surface: .launcher,
-            modifiers: modifiers,
-            modifierMap: keymap.navigationModifiers
-        )
-        let effectiveDisposition = modifierOverride ?? options.selectedDisposition
+        let effectiveDisposition: OpenDisposition?
+        if let resolvedDispositionOverride {
+            effectiveDisposition = resolvedDispositionOverride
+        } else {
+            let modifierOverride = WorkspaceNavigationPolicy.modifierDisposition(
+                for: options.dispositionSupport,
+                surface: .launcher,
+                modifiers: modifiers,
+                modifierMap: keymap.navigationModifiers
+            )
+            effectiveDisposition = modifierOverride ?? options.selectedDisposition
+        }
 
         clearMacKeyModifiers()
         isSearchFocused = false
@@ -1838,6 +1777,22 @@ struct LauncherView: View {
                 return
             }
             if explicitModifiers != nil {
+                if options.currentTier != .root {
+                    let rows = currentCommandOptionRows(for: options)
+                    if let targetRow = rows.first(where: { $0.id == options.selectedRowID }) ?? rows.first {
+                        var updated = options
+                        let result = updated.applyAndExecute(row: targetRow)
+                        if result.shouldExecute {
+                            presentation.commandOptions = updated
+                            executeCommandOptions(
+                                updated,
+                                explicitModifiers: explicitModifiers,
+                                resolvedDispositionOverride: result.resolvedDisposition
+                            )
+                            return
+                        }
+                    }
+                }
                 executeCommandOptions(options, explicitModifiers: explicitModifiers)
                 return
             }
@@ -1885,11 +1840,11 @@ struct LauncherView: View {
         if let existing = store.paths.first(where: { $0.caseInsensitiveCompare(createPath) == .orderedSame }) {
             historyStore.recordUse(target: LauncherRanker.pathTarget(forStoragePath: existing, pathCatalog: store.pathCatalog))
             isSearchFocused = false
-            onOpenNote(existing, nil)
+            onOpenNote(existing, presentation.effectiveDisposition(modifierOverride: nil))
         } else {
             clearMacKeyModifiers()
             isSearchFocused = false
-            onCreateNote(createPath)
+            onCreateNote(createPath, presentation.effectiveDisposition(modifierOverride: nil))
         }
     }
 
@@ -1929,8 +1884,17 @@ struct LauncherView: View {
         modifiers = []
         #endif
 
+        let modifierOverride = WorkspaceNavigationPolicy.modifierDisposition(
+            for: item.dispositionSupport,
+            surface: .launcher,
+            modifiers: modifiers,
+            modifierMap: keymap.navigationModifiers
+        )
         let resolvedDisposition: OpenDisposition? = {
             guard item.dispositionSupport != .none else { return nil }
+            if let preferred = presentation.effectiveDisposition(modifierOverride: modifierOverride) {
+                return preferred
+            }
             return WorkspaceNavigationPolicy.resolve(
                 support: item.dispositionSupport,
                 surface: .launcher,
@@ -1961,12 +1925,12 @@ struct LauncherView: View {
                 clearMacKeyModifiers()
                 historyStore.recordUse(target: .logicalPath(dir))
                 isSearchFocused = false
-                onCreateNote("\(dir).md")
+                onCreateNote("\(dir).md", resolvedDisposition)
             }
         case .create(let path):
             clearMacKeyModifiers()
             isSearchFocused = false
-            onCreateNote(path)
+            onCreateNote(path, resolvedDisposition)
         case .urlAction(let action):
             activateURLAction(action, disposition: resolvedDisposition)
         case .command(let descriptor, let typedTitle):
@@ -1982,10 +1946,9 @@ struct LauncherView: View {
                 } else {
                     isSearchFocused = false
                 }
-                let commandOverride = WorkspaceNavigationPolicy.modifierDisposition(
-                    for: item.dispositionSupport, surface: .launcher,
-                    modifiers: modifiers, modifierMap: keymap.navigationModifiers
-                )
+                let commandOverride = item.dispositionSupport == .none
+                    ? nil
+                    : presentation.effectiveDisposition(modifierOverride: modifierOverride)
                 onRunCommand(cmd, typedTitle, commandOverride)
             }
         }
@@ -2659,6 +2622,10 @@ private struct CompositionPromptTextView: UIViewRepresentable {
                 }
                 if key.keyCode == .keyboardEscape {
                     handlers?.cancel()
+                    return
+                }
+                if key.keyCode == .keyboardTab, key.modifierFlags.contains(.shift) {
+                    handlers?.backspaceWhenEmpty()
                     return
                 }
                 if key.keyCode == .keyboardDeleteOrBackspace, (text ?? "").isEmpty {

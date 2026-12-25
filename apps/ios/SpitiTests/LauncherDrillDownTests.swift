@@ -1,4 +1,6 @@
 import SpitiPluginKit
+import SwiftUI
+import UIKit
 import XCTest
 @testable import Spiti
 
@@ -16,9 +18,9 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertTrue(LauncherCaretBoundary.canDrillIn(textLength: 0, selectionStart: 0, selectionEnd: 0))
         XCTAssertTrue(LauncherCaretBoundary.canDrillOut(textLength: 0, selectionStart: 0, selectionEnd: 0))
 
-        // Caret at start: drill-out allowed, drill-in blocked
+        // Caret at start of non-empty text: BOTH blocked so ← never accidentally pops scope while fixing a typo
         XCTAssertFalse(LauncherCaretBoundary.canDrillIn(textLength: 5, selectionStart: 0, selectionEnd: 0))
-        XCTAssertTrue(LauncherCaretBoundary.canDrillOut(textLength: 5, selectionStart: 0, selectionEnd: 0))
+        XCTAssertFalse(LauncherCaretBoundary.canDrillOut(textLength: 5, selectionStart: 0, selectionEnd: 0))
 
         // Caret in middle: both blocked so text cursor moves normally
         XCTAssertFalse(LauncherCaretBoundary.canDrillIn(textLength: 5, selectionStart: 2, selectionEnd: 2))
@@ -33,7 +35,7 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertFalse(LauncherCaretBoundary.canDrillOut(textLength: 5, selectionStart: 0, selectionEnd: 5))
     }
 
-    func testTargetDispositionNestedSplitDrillDownAndSelectionRestoration() throws {
+    func testFlatTargetDispositionPickerAndPostPickerExecuteFocus() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
@@ -58,39 +60,36 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(targetRow.valueBadge, "Current Pane")
         XCTAssertTrue(targetRow.hasChildren)
 
-        // Drill into Target
+        // Drill into Target -> flat list directly exposes all splits with no nested Split sub-tier
         XCTAssertEqual(session.drillIn(row: targetRow, allowExecute: false), .drilled)
         XCTAssertEqual(session.currentTier, .target)
 
         let targetRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
-        let splitBranch = try XCTUnwrap(targetRows.first(where: { $0.id == LauncherDispositionOptionTree.splitBranchRowID }))
-        XCTAssertTrue(splitBranch.hasChildren)
+        XCTAssertEqual(
+            targetRows.map(\.title),
+            ["Current Pane", "New Tab", "Background Tab", "Split Right", "Split Left", "Split Below", "Split Above", "New Window"]
+        )
+        XCTAssertTrue(targetRows.allSatisfy { !$0.hasChildren })
 
-        // Drill into Split Current Pane -> Left / Right / Above / Below
-        XCTAssertEqual(session.drillIn(row: splitBranch, allowExecute: false), .drilled)
-        XCTAssertEqual(session.currentTier, .splitDirection)
+        // Filtering flat list directly finds Split Below in 1 step
+        let filtered = session.rows(query: "below", catalog: store.commandCatalog, completions: [])
+        XCTAssertEqual(filtered.map(\.title), ["Split Below"])
 
-        let splitRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
-        XCTAssertEqual(splitRows.map(\.title), ["Left", "Right", "Above", "Below"])
-
-        // Back out with ← restores Split Current Pane selection in Target tier
-        XCTAssertEqual(session.drillOut(), .poppedTier(restoredSelection: LauncherDispositionOptionTree.splitBranchRowID))
-        XCTAssertEqual(session.currentTier, .target)
-        XCTAssertEqual(session.selectedRowID, LauncherDispositionOptionTree.splitBranchRowID)
-
-        // Drill back into Split and choose Below
-        XCTAssertEqual(session.drillIn(row: splitBranch, allowExecute: false), .drilled)
-        let belowRow = try XCTUnwrap(splitRows.first(where: { $0.title == "Below" }))
+        // Selecting Split Below returns to root with Execute highlighted (so Return runs immediately)
+        let belowRow = try XCTUnwrap(filtered.first)
         XCTAssertEqual(session.drillIn(row: belowRow, allowExecute: false), .updatedValue)
-
-        // Returns to root options list with Target re-highlighted and badge updated
         XCTAssertEqual(session.currentTier, .root)
-        XCTAssertEqual(session.selectedRowID, LauncherCommandOptionsSession.targetRowID)
+        XCTAssertEqual(session.selectedRowID, LauncherCommandOptionsSession.executeRowID)
         XCTAssertEqual(session.selectedDisposition, .split(.down))
         XCTAssertEqual(session.pinnedDisposition, .splitBelow)
 
-        let updatedRootRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
-        XCTAssertEqual(updatedRootRows.first(where: { $0.id == LauncherCommandOptionsSession.targetRowID })?.valueBadge, "Split Below")
+        // applyAndExecute on a dispositionLeaf preserves the explicitly chosen disposition
+        XCTAssertEqual(session.drillIn(row: targetRow, allowExecute: false), .drilled)
+        let rightRow = try XCTUnwrap(targetRows.first(where: { $0.title == "Split Right" }))
+        let quickExec = session.applyAndExecute(row: rightRow)
+        XCTAssertTrue(quickExec.shouldExecute)
+        XCTAssertEqual(quickExec.resolvedDisposition, .split(.right))
+        XCTAssertEqual(session.selectedDisposition, .split(.right))
 
         // Reusable target preserves directory binding and omits per-invocation title
         session.boundArguments[NewNoteCommandArgs.title] = .string("hello world")
@@ -103,6 +102,215 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(session.drillOut(), .exitedSession(parentItemID: parentID))
     }
 
+    func testTabEntersSubtreeWhileRightArrowEntersActionsDirectly() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("projects/mosaico/README.md", text: "# Mosaico\n")
+        store.edit("projects/mosaico/work/README.md", text: "# Work\n")
+        store.edit("projects/mosaico/work/spec.md", text: "# Spec\n")
+        try store.reload()
+
+        let entries = store.index.entries.filter(\.isDiscoveryAdmitted)
+        let parents = LauncherRanker.visibleParentScopes(from: entries, includeHidden: false, pathCatalog: store.pathCatalog)
+        let workPath = CanonicalLogicalPath("/projects/mosaico/work")
+        let workItem = LauncherItem(
+            kind: .folder(path: "projects/mosaico/work"),
+            target: .path(workPath)
+        )
+
+        XCTAssertEqual(
+            LauncherRanker.tabTransition(for: workItem, currentScope: nil, isParameterizedCommand: false, visibleParentScopes: parents, pathCatalog: store.pathCatalog, mode: .tab),
+            .enterSubtree(workPath)
+        )
+        XCTAssertEqual(
+            LauncherRanker.tabTransition(for: workItem, currentScope: nil, isParameterizedCommand: false, visibleParentScopes: parents, pathCatalog: store.pathCatalog, mode: .rightArrow),
+            .lockTargetActions(workPath)
+        )
+    }
+
+    func testPopTopContextStepsBackMultiStepCompositionAndClearsLockedDisposition() {
+        let step0 = LauncherCompositionStep(
+            canonicalCommandID: "step.zero",
+            title: "Step 0",
+            baseParameters: [PluginCommandParameter(id: "a", placeholder: "a", kind: .text)],
+            boundArguments: ["a": .literal(.string("ok"))],
+            activeParameterIndex: 0
+        )
+        let step1 = LauncherCompositionStep(
+            canonicalCommandID: "step.one",
+            title: "Step 1",
+            baseParameters: [PluginCommandParameter(id: "b", placeholder: "b", kind: .text)],
+            boundArguments: [:],
+            activeParameterIndex: 0
+        )
+        var state = LauncherPresentationState(
+            spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: ""),
+            composition: LauncherPipelineComposition(steps: [step0, step1], activeStepIndex: 1),
+            lockedDisposition: .newTab
+        )
+
+        // Step 2 Backspace steps back to Step 1 instead of wiping composition
+        let firstPop = state.popTopContext(activeScope: nil, hasVisibleDescendants: false)
+        if case .updatedComposition(let comp) = firstPop {
+            XCTAssertEqual(comp.activeStepIndex, 0)
+        } else {
+            XCTFail("Expected step-back to step 0, got \(firstPop)")
+        }
+        // Next pop exits composition
+        XCTAssertEqual(state.popTopContext(activeScope: nil, hasVisibleDescendants: false), .exitedComposition)
+        XCTAssertNil(state.composition)
+        // Next pop clears lockedDisposition (.newTab)
+        XCTAssertTrue(state.hasActiveHeaderContext)
+        XCTAssertEqual(state.popTopContext(activeScope: nil, hasVisibleDescendants: false), .clearedLockedDisposition)
+        XCTAssertFalse(state.hasActiveHeaderContext)
+    }
+
+    func testMatchingAutoBindingsFallsBackToMayBeMissingTypedOutputs() {
+        let upstream = [
+            PipelineUpstreamField(
+                stepIndex: 0,
+                commandTitle: "Mosaico Send",
+                field: PluginCommandOutputField(id: "uri", label: "URI", semanticType: .uri, mayBeMissing: true)
+            )
+        ]
+        let bindings = BuiltInExecutableCommands.openURI.matchingAutoBindings(from: upstream)
+        XCTAssertEqual(bindings[OpenURIArguments.Parameter.uri.rawValue], CommandStepArgument.output(stepIndex: 0, field: "uri"))
+    }
+
+    func testMountedUnifiedHeaderAndNativeListOptionsHierarchy() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        try store.reload()
+
+        func findView<T: UIView>(ofType type: T.Type, in root: UIView) -> T? {
+            if let match = root as? T { return match }
+            for sub in root.subviews {
+                if let found = findView(ofType: type, in: sub) { return found }
+            }
+            return nil
+        }
+
+        func findAccessibilityID(_ id: String, in root: UIView) -> UIView? {
+            if root.accessibilityIdentifier == id { return root }
+            for sub in root.subviews {
+                if let found = findAccessibilityID(id, in: sub) { return found }
+            }
+            return nil
+        }
+
+        // 1. Root state mounts native Menu UIButton (`launcher-view-switcher`) when Row 1 is inactive
+        var rootState = LauncherPresentationState(
+            spec: LauncherPresetSpec(tab: .recent, pathScope: nil, query: "")
+        )
+        let rootHost = UIHostingController(
+            rootView: LauncherView(
+                store: store,
+                pinStore: store.launcherPins,
+                historyStore: store.launcherHistory,
+                activeFolder: nil,
+                presentation: Binding(get: { rootState }, set: { rootState = $0 }),
+                onOpenNote: { _, _ in },
+                onCreateNote: { _, _ in },
+                onOpenURLAction: { _, _, _ in },
+                globalCommandsProvider: { [] },
+                scopedCommandsProvider: { _ in [] },
+                resolveCommandForTarget: { _ in nil },
+                onRunCommand: { _, _, _ in },
+                onRunComposedCommand: { _, _ in },
+                onDismiss: {}
+            )
+        )
+        let rootWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 500))
+        rootWindow.rootViewController = rootHost
+        rootWindow.makeKeyAndVisible()
+        rootHost.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        func findMenuButton(in root: UIView) -> UIButton? {
+            if let btn = root as? UIButton, btn.menu != nil { return btn }
+            for sub in root.subviews {
+                if let found = findMenuButton(in: sub) { return found }
+            }
+            return nil
+        }
+        XCTAssertNotNil(findMenuButton(in: rootHost.view), "Native Menu UIButton (`launcher-view-switcher`) must be mounted at root")
+
+        // 2. Locked disposition (⌘T) mounts non-UICollectionView UIScrollView in Row 1 above full-width UITextField and hides view switcher
+        var state = LauncherPresentationState(
+            spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: ""),
+            lockedDisposition: .newTab
+        )
+        let binding = Binding(get: { state }, set: { state = $0 })
+        let host = UIHostingController(
+            rootView: LauncherView(
+                store: store,
+                pinStore: store.launcherPins,
+                historyStore: store.launcherHistory,
+                activeFolder: nil,
+                presentation: binding,
+                onOpenNote: { _, _ in },
+                onCreateNote: { _, _ in },
+                onOpenURLAction: { _, _, _ in },
+                globalCommandsProvider: { [] },
+                scopedCommandsProvider: { _ in [] },
+                resolveCommandForTarget: { _ in nil },
+                onRunCommand: { _, _, _ in },
+                onRunComposedCommand: { _, _ in },
+                onDismiss: {}
+            )
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 500))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func findNonCollectionScrollView(in root: UIView) -> UIScrollView? {
+            if let sv = root as? UIScrollView, !(root is UICollectionView) { return sv }
+            for sub in root.subviews {
+                if let found = findNonCollectionScrollView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        XCTAssertNotNil(findView(ofType: UITextField.self, in: host.view), "Omnibar must mount native UITextField")
+        XCTAssertNotNil(findNonCollectionScrollView(in: host.view), "Row 1 context bar must mount a dedicated non-UICollectionView UIScrollView")
+        XCTAssertNil(findAccessibilityID("launcher-view-switcher", in: host.view), "View switcher must hide when Row 1 is active")
+
+        // 3. Command options list mounts real native UIKit list container (UICollectionView + UICollectionViewListCell + selection)
+        let optionsSession = LauncherCommandOptionsSession(
+            commandID: CommandID.newNote,
+            title: "New Note",
+            systemImage: "square.and.pencil",
+            footerVerb: "create",
+            baseTarget: .command(id: CommandID.newNote),
+            parameters: BuiltInExecutableCommands.newNote.parameters,
+            dispositionSupport: .allPaneTargets(default: .currentPane)
+        )
+        let rows = optionsSession.rows(query: "", catalog: store.commandCatalog, completions: [])
+        let listHost = UIHostingController(
+            rootView: LauncherCommandOptionsListView(
+                session: optionsSession,
+                rows: rows,
+                selectedRowID: optionsSession.selectedRowID,
+                isLoadingCompletions: false,
+                onSelectRow: { _ in }
+            )
+        )
+        let listWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 400))
+        listWindow.rootViewController = listHost
+        listWindow.makeKeyAndVisible()
+        listHost.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let collectionView = findView(ofType: UICollectionView.self, in: listHost.view)
+        XCTAssertNotNil(collectionView, "LauncherCommandOptionsListView must mount native SwiftUI.List (UICollectionView)")
+        XCTAssertNotNil(findView(ofType: UICollectionViewListCell.self, in: listHost.view), "SwiftUI.List must mount native UICollectionViewListCell rows")
+        XCTAssertEqual(collectionView?.indexPathsForSelectedItems?.count, 1, "Native List(selection:) must maintain exactly one selected row")
+    }
+
     func testCanonicalLayoutSwitchCommandCompletesAndFormats() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -112,14 +320,12 @@ final class LauncherDrillDownTests: XCTestCase {
             WorkspaceLayoutDefinition(id: workID, order: 1, name: "Work", icon: "💼", rootPaths: ["/projects"], pinnedPaths: [])
         )
 
-        // Single canonical layout.switch command is parameterized with required layout argument
         let descriptor = try XCTUnwrap(store.commandCatalog.command(id: CommandID.layoutSwitch))
         XCTAssertEqual(descriptor.parameters.count, 1)
         XCTAssertEqual(descriptor.parameters[0].id, LayoutSwitchArgs.layout)
         XCTAssertFalse(descriptor.parameters[0].isOptional)
         XCTAssertTrue(store.commandCatalog.isParameterized(.command(id: CommandID.layoutSwitch)))
 
-        // Completions list Default and Work
         let completions = await store.commandCatalog.completeArgument(
             canonicalCommandID: CommandID.layoutSwitch,
             parameterID: LayoutSwitchArgs.layout,
@@ -128,7 +334,6 @@ final class LauncherDrillDownTests: XCTestCase {
         )
         XCTAssertEqual(completions.map(\.id), ["work"])
 
-        // Bound target formats cleanly for pinning/hotkeys
         let formatted = store.commandCatalog.formattedTitle(
             canonicalCommandID: CommandID.layoutSwitch,
             boundArguments: [LayoutSwitchArgs.layout: .string("work")]

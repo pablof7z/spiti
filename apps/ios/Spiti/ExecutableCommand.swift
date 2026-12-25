@@ -76,10 +76,15 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
     ) -> [String: CommandStepArgument] {
         var bindings: [String: CommandStepArgument] = [:]
         for param in parameters where param.semanticType.isTypedForPipeAutoBinding {
-            // Prefer the most recent upstream step that produces a matching semantic type.
-            if let match = upstreamFields.last(where: {
+            // Prefer the most recent guaranteed upstream match, falling back to conditional
+            // (`mayBeMissing == true`) outputs so real commands (e.g. mosaico.send -> open-uri) bind.
+            let guaranteed = upstreamFields.last(where: {
                 $0.field.semanticType == param.semanticType && $0.field.mayBeMissing != true
-            }) {
+            })
+            let fallback = upstreamFields.last(where: {
+                $0.field.semanticType == param.semanticType
+            })
+            if let match = guaranteed ?? fallback {
                 bindings[param.id] = .output(stepIndex: match.stepIndex, field: match.field.id)
             }
         }

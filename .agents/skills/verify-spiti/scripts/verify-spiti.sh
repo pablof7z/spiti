@@ -461,7 +461,7 @@ configure_drive_composite-commands() {
     scheme="SpitiUIReview"
     only_testing=(
       "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testCreatesAndReopensCompositeCommand"
-      "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testSavesPipelineFromOmnibarPipePicker"
+      "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testOmnibarCompositionUsesUnifiedRow1HeaderWithoutInlinePipeButton"
     )
   else
     only_testing=(
@@ -482,6 +482,19 @@ configure_drive_composite-commands() {
       "-only-testing:SpitiTests/PluginHostTests/testPluginHostExposesComputedDescriptorsAndClearsMetadataOnDisable"
     )
   fi
+}
+
+configure_drive_command-palette-release() {
+  platform="mac"
+  config="Release"
+  configure_drive_command-palette
+}
+
+configure_drive_omnibar-e2e() {
+  scheme="SpitiUIReview"
+  only_testing=(
+    "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testOmnibarUnifiedPrimitivesEndToEnd"
+  )
 }
 
 configure_drive_archive-items() {

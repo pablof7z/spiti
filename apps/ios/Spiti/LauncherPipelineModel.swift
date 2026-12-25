@@ -233,6 +233,31 @@ struct LauncherPipelineComposition: Equatable, Sendable {
         }
     }
 
+    /// Steps back one parameter slot or one pipeline step, clearing the target slot's binding.
+    /// Returns `false` when already at Step 0 parameter 0 (caller should exit composition).
+    mutating func stepBack() -> Bool {
+        if activeParameterIndex > 0 {
+            let prevIndex = activeParameterIndex - 1
+            let prevParam = allParameters[prevIndex]
+            activeStep.setArgument(nil, for: prevParam.id)
+            activeParameterIndex = prevIndex
+            return true
+        }
+        if activeStepIndex > 0 {
+            activeStepIndex -= 1
+            let params = activeStep.allParameters
+            let targetIdx = params.lastIndex(where: { activeStep.boundArguments[$0.id] != nil })
+                ?? params.lastIndex(where: { !$0.isOptional })
+                ?? max(0, params.count - 1)
+            if params.indices.contains(targetIdx) {
+                activeStep.setArgument(nil, for: params[targetIdx].id)
+            }
+            activeParameterIndex = targetIdx
+            return true
+        }
+        return false
+    }
+
     /// Appends a downstream command after `|` with automatic semantic-type bindings for non-`.string` types.
     mutating func appendPipedCommand(_ descriptor: ExecutableCommandDescriptor) {
         let upstream = upstreamFields(before: steps.count)

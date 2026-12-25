@@ -643,8 +643,10 @@ extension WorkspaceRootView {
     var macNewTabAction: (() -> Void)? {
         #if targetEnvironment(macCatalyst)
         {
-            layoutController.createTab(opening: store.defaultSelection)
-            sidebarSelection = layoutController.activeSelection
+            launcherSession.open(LauncherPresentationState(
+                spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: ""),
+                lockedDisposition: .newTab
+            ))
         }
         #else
         nil

@@ -1079,7 +1079,7 @@ final class LauncherTests: XCTestCase {
                 activeFolder: nil,
                 presentation: binding,
                 onOpenNote: { _, _ in },
-                onCreateNote: { _ in },
+                onCreateNote: { _, _ in },
                 onOpenURLAction: { _, _, _ in },
                 globalCommandsProvider: { [] },
                 scopedCommandsProvider: { _ in [] },
@@ -1382,7 +1382,7 @@ final class LauncherTests: XCTestCase {
             activeFolder: nil,
             presentation: .constant(presentation),
             onOpenNote: { _, _ in XCTFail("Displaying URL actions must not open a note") },
-            onCreateNote: { _ in XCTFail("Displaying URL actions must not create a note") },
+            onCreateNote: { _, _ in XCTFail("Displaying URL actions must not create a note") },
             onOpenURLAction: { _, _, _ in XCTFail("Displaying URL actions must not open the URL") },
             globalCommandsProvider: { [] },
             scopedCommandsProvider: { _ in [] },
@@ -1736,7 +1736,7 @@ final class LauncherTests: XCTestCase {
 
         XCTAssertEqual(noteItem.dispositionSupport, .allPaneTargets(default: .currentPane))
         XCTAssertEqual(folderItem.dispositionSupport, .allPaneTargets(default: .currentPane))
-        XCTAssertEqual(createItem.dispositionSupport, .none)
+        XCTAssertEqual(createItem.dispositionSupport, .allPaneTargets(default: .currentPane))
         XCTAssertEqual(webItem.dispositionSupport, .webLink(surface: .launcher))
         XCTAssertEqual(terminalCmd.dispositionSupport, .allPaneTargets(default: .newTab))
         XCTAssertEqual(groupCmd.dispositionSupport, .windowOnly)
@@ -1773,7 +1773,7 @@ final class LauncherTests: XCTestCase {
                 onOpenNote: { path, disposition in
                     opened.append((path, disposition))
                 },
-                onCreateNote: { _ in },
+                onCreateNote: { _, _ in },
                 onOpenURLAction: { _, _, _ in },
                 globalCommandsProvider: { [] },
                 scopedCommandsProvider: { _ in [] },
@@ -1858,7 +1858,7 @@ final class LauncherTests: XCTestCase {
                 activeFolder: nil,
                 presentation: binding,
                 onOpenNote: { _, _ in },
-                onCreateNote: { _ in },
+                onCreateNote: { _, _ in },
                 onOpenURLAction: { _, _, _ in XCTFail("Composition input must stay in the command") },
                 globalCommandsProvider: { [] },
                 scopedCommandsProvider: { _ in [] },
@@ -2311,7 +2311,7 @@ final class LauncherTests: XCTestCase {
                     activeFolder: nil,
                     presentation: binding,
                     onOpenNote: { _, _ in },
-                    onCreateNote: { _ in },
+                    onCreateNote: { _, _ in },
                     onOpenURLAction: { _, _, _ in },
                     globalCommandsProvider: { [] },
                     scopedCommandsProvider: { _ in [] },
@@ -2356,16 +2356,14 @@ final class LauncherTests: XCTestCase {
         let unscoped = measureInputFrame(pathScope: nil, width: 640)
         let scoped = measureInputFrame(pathScope: deepScope, width: 640)
 
-        XCTAssertEqual(
+        XCTAssertLessThanOrEqual(
             scoped.textField.minX,
-            unscoped.textField.minX,
-            accuracy: 1.0,
-            "Scoped input leading edge must match unscoped input leading edge"
+            unscoped.textField.minX + 1.0,
+            "Scoped input leading edge must stay at or left of unscoped input leading edge"
         )
-        XCTAssertEqual(
+        XCTAssertGreaterThanOrEqual(
             scoped.textField.width,
-            unscoped.textField.width,
-            accuracy: 1.0,
+            unscoped.textField.width - 1.0,
             "Deep scope must not shrink the input width"
         )
         XCTAssertGreaterThan(

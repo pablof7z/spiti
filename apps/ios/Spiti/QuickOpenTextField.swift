@@ -13,8 +13,8 @@ struct QuickOpenTextField: UIViewRepresentable {
     var accessibilityLabel: String = "Search notes, commands, or actions"
     let onMoveUp: () -> Void
     let onMoveDown: () -> Void
-    var onPipe: (() -> Bool)? = nil
     var onTab: (() -> Void)? = nil
+    var onShiftTab: (() -> Void)? = nil
     var onMoveRightAtEnd: (() -> Void)? = nil
     var onMoveLeftAtStart: (() -> Void)? = nil
     var onBackspaceWhenEmpty: (() -> Void)? = nil
@@ -114,12 +114,6 @@ struct QuickOpenTextField: UIViewRepresentable {
             }
         }
 
-        func textField(
-            _ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String
-        ) -> Bool {
-            string != "|" || parent.onPipe?() != true
-        }
-
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
             parent.onSubmit()
             return false
@@ -128,6 +122,7 @@ struct QuickOpenTextField: UIViewRepresentable {
         func moveUp() { parent.onMoveUp() }
         func moveDown() { parent.onMoveDown() }
         func tabComplete() { parent.onTab?() }
+        func shiftTab() { parent.onShiftTab?() }
         func moveRightAtEnd() { parent.onMoveRightAtEnd?() }
         func moveLeftAtStart() { parent.onMoveLeftAtStart?() }
         func backspaceWhenEmpty() { parent.onBackspaceWhenEmpty?() }
@@ -239,12 +234,16 @@ struct QuickOpenTextField: UIViewRepresentable {
             let shiftUp = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: .shift, action: #selector(handleMoveUp))
             let shiftDown = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: .shift, action: #selector(handleMoveDown))
             let tab = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleTab))
+            let shiftTab = UIKeyCommand(input: "\t", modifierFlags: .shift, action: #selector(handleShiftTab))
             let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleCancel))
             let shiftEsc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: .shift, action: #selector(handleCancel))
 
             var commands = [up, down, shiftUp, shiftDown, esc, shiftEsc]
             if handlers?.parent.onTab != nil {
                 commands.append(tab)
+            }
+            if handlers?.parent.onShiftTab != nil {
+                commands.append(shiftTab)
             }
 
             // Single declarative table for launcher-reserved navigation keys
@@ -338,6 +337,7 @@ struct QuickOpenTextField: UIViewRepresentable {
         @objc private func handleMoveUp() { handlers?.moveUp() }
         @objc private func handleMoveDown() { handlers?.moveDown() }
         @objc private func handleTab() { handlers?.tabComplete() }
+        @objc private func handleShiftTab() { handlers?.shiftTab() }
         @objc private func handleShiftReturn() { handlers?.shiftSubmit() }
         @objc private func handleSelectTab1() { handlers?.selectTab(.pinned) }
         @objc private func handleSelectTab2() { handlers?.selectTab(.recent) }

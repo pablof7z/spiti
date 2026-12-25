@@ -922,7 +922,7 @@ struct LauncherItem: Identifiable, Equatable {
         case .command(let descriptor, _):
             return descriptor.dispositionSupport
         case .create:
-            return .none
+            return .allPaneTargets(default: .currentPane)
         }
     }
 
@@ -1234,21 +1234,15 @@ enum LauncherRanker {
         currentScope: LauncherScope?,
         isParameterizedCommand: Bool,
         visibleParentScopes: Set<CanonicalLogicalPath>,
-        pathCatalog: LogicalPathCatalog
+        pathCatalog: LogicalPathCatalog,
+        mode: LauncherDrillMode = .tab
     ) -> LauncherTabTransition {
-        if item.isCommand {
-            return isParameterizedCommand ? .composeCommand : .none
-        }
-        if item.urlAction != nil || item.isCreate {
-            return .none
-        }
+        if item.isCommand { return isParameterizedCommand ? .composeCommand : .none }
+        if item.urlAction != nil || item.isCreate { return .none }
         if item.isFolder || item.notePath != nil,
            case .path(let logicalPath) = item.target,
            canonicalDirectory(for: logicalPath, pathCatalog: pathCatalog) != nil {
-            if currentScope?.logicalPath == logicalPath {
-                return .lockTargetActions(logicalPath)
-            }
-            if !visibleParentScopes.contains(logicalPath) {
+            if mode == .rightArrow || currentScope?.logicalPath == logicalPath || !visibleParentScopes.contains(logicalPath) {
                 return .lockTargetActions(logicalPath)
             }
             return .enterSubtree(logicalPath)

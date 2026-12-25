@@ -8,6 +8,11 @@ extension DispositionSupport {
     }
 }
 
+enum LauncherDrillMode: Equatable, Sendable {
+    case tab
+    case rightArrow
+}
+
 /// Caret-boundary arbitration for `→` and `←` inside the omnibar search field.
 /// Preserves normal mid-query text cursor movement while enabling spatial drill-down at boundaries.
 enum LauncherCaretBoundary {
@@ -16,7 +21,7 @@ enum LauncherCaretBoundary {
     }
 
     static func canDrillOut(textLength: Int, selectionStart: Int, selectionEnd: Int) -> Bool {
-        textLength == 0 || (selectionStart == selectionEnd && selectionStart == 0)
+        textLength == 0
     }
 }
 
@@ -24,14 +29,12 @@ enum LauncherCaretBoundary {
 enum LauncherCommandOptionsTier: Equatable, Hashable, Sendable {
     case root
     case target
-    case splitDirection
     case parameter(String)
 
     var breadcrumbTitle: String? {
         switch self {
         case .root: return nil
         case .target: return "Target"
-        case .splitDirection: return "Split Current Pane"
         case .parameter(let id): return id.capitalized
         }
     }
@@ -44,7 +47,6 @@ struct LauncherOptionRow: Identifiable, Equatable, Hashable, Sendable {
         case targetOption
         case parameterOption(PluginCommandParameter)
         case dispositionLeaf(OpenDisposition)
-        case splitDirectionBranch
         case parameterCompletion(parameterID: String, value: String)
         case clearParameter(parameterID: String)
     }
@@ -59,10 +61,8 @@ struct LauncherOptionRow: Identifiable, Equatable, Hashable, Sendable {
     let kind: Kind
 }
 
-/// Pure discriminated-union option tree for `OpenDisposition`.
+/// Pure flat option projection for `OpenDisposition`.
 enum LauncherDispositionOptionTree {
-    static let splitBranchRowID = "disposition.split-branch"
-
     static func shortLabel(for disposition: OpenDisposition, support: DispositionSupport) -> String {
         switch disposition {
         case .currentPane:
@@ -81,20 +81,8 @@ enum LauncherDispositionOptionTree {
         }
     }
 
-    static func splitDirectionLabel(_ direction: SplitDirection) -> String {
-        switch direction {
-        case .left: return "Left"
-        case .right: return "Right"
-        case .up: return "Above"
-        case .down: return "Below"
-        }
-    }
-
-    static func splitDirectionIcon(_ direction: SplitDirection) -> String {
-        switch direction {
-        case .left, .right: return "rectangle.split.2x1"
-        case .up, .down: return "rectangle.split.1x2"
-        }
+    static func rowID(for disposition: OpenDisposition) -> String {
+        "disposition.\(disposition.stableID)"
     }
 
     static func targetRows(
@@ -106,19 +94,17 @@ enum LauncherDispositionOptionTree {
         let active = current ?? defaultDisposition
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-        var rows: [LauncherOptionRow] = []
-
-        func appendLeaf(_ disposition: OpenDisposition, id: String) {
-            guard supported.contains(disposition) else { return }
+        return OpenDisposition.pickerOrder.compactMap { disposition -> LauncherOptionRow? in
+            guard supported.contains(disposition) else { return nil }
             let label = shortLabel(for: disposition, support: support)
             let presentation = disposition.presentation(surface: .launcher, support: support)
             if !q.isEmpty,
                !label.lowercased().contains(q),
                !presentation.actionTitle.lowercased().contains(q) {
-                return
+                return nil
             }
-            rows.append(LauncherOptionRow(
-                id: id,
+            return LauncherOptionRow(
+                id: rowID(for: disposition),
                 title: label,
                 subtitle: disposition == defaultDisposition ? "Default" : nil,
                 systemImage: presentation.systemImage,
@@ -126,71 +112,8 @@ enum LauncherDispositionOptionTree {
                 hasChildren: false,
                 isSelectedValue: active == disposition,
                 kind: .dispositionLeaf(disposition)
-            ))
-        }
-
-        appendLeaf(.currentPane, id: "disposition.current")
-        appendLeaf(.newTab, id: "disposition.new-tab")
-        appendLeaf(.backgroundTab, id: "disposition.background-tab")
-
-        let supportedSplits = splitDirections(in: supported)
-        if !supportedSplits.isEmpty {
-            let activeSplitDir: SplitDirection? = {
-                if case .split(let dir) = active { return dir }
-                return nil
-            }()
-            let splitBadge = activeSplitDir.map(splitDirectionLabel)
-            let matchesQuery = q.isEmpty
-                || "split current pane".contains(q)
-                || supportedSplits.contains(where: { splitDirectionLabel($0).lowercased().contains(q) })
-            if matchesQuery {
-                rows.append(LauncherOptionRow(
-                    id: splitBranchRowID,
-                    title: "Split Current Pane",
-                    subtitle: "Left, Right, Above, or Below",
-                    systemImage: "rectangle.split.2x1",
-                    valueBadge: splitBadge,
-                    hasChildren: true,
-                    isSelectedValue: activeSplitDir != nil,
-                    kind: .splitDirectionBranch
-                ))
-            }
-        }
-
-        appendLeaf(.newWindow, id: "disposition.new-window")
-        appendLeaf(.externalApp, id: "disposition.external")
-        return rows
-    }
-
-    static func splitDirectionRows(
-        support: DispositionSupport,
-        current: OpenDisposition?,
-        query: String
-    ) -> [LauncherOptionRow] {
-        guard case .navigable(_, let supported) = support else { return [] }
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return splitDirections(in: supported).compactMap { direction -> LauncherOptionRow? in
-            let label = splitDirectionLabel(direction)
-            if !q.isEmpty, !label.lowercased().contains(q), !"split \(label.lowercased())".contains(q) {
-                return nil
-            }
-            let disposition = OpenDisposition.split(direction)
-            return LauncherOptionRow(
-                id: "disposition.\(disposition.wireValue ?? label.lowercased())",
-                title: label,
-                subtitle: disposition.presentation(surface: .launcher, support: support).actionTitle,
-                systemImage: splitDirectionIcon(direction),
-                valueBadge: nil,
-                hasChildren: false,
-                isSelectedValue: current == disposition,
-                kind: .dispositionLeaf(disposition)
             )
         }
-    }
-
-    private static func splitDirections(in supported: Set<OpenDisposition>) -> [SplitDirection] {
-        let ordered: [SplitDirection] = [.left, .right, .up, .down]
-        return ordered.filter { supported.contains(.split($0)) }
     }
 }
 
@@ -369,13 +292,6 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
                 query: query
             )
 
-        case .splitDirection:
-            return LauncherDispositionOptionTree.splitDirectionRows(
-                support: dispositionSupport,
-                current: selectedDisposition,
-                query: query
-            )
-
         case .parameter(let paramID):
             guard let param = parameters.first(where: { $0.id == paramID }) else { return [] }
             if param.kind == .text {
@@ -425,30 +341,43 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
             tierStack.append(.parameter(param.id))
             selectedRowID = nil
             return .drilled
-        case .splitDirectionBranch:
-            selectionStack.append(row.id)
-            tierStack.append(.splitDirection)
-            selectedRowID = nil
-            return .drilled
         case .dispositionLeaf(let disposition):
             selectedDisposition = disposition
-            // Return directly to the root options list with Target re-highlighted.
             tierStack = [.root]
             selectionStack.removeAll()
-            selectedRowID = Self.targetRowID
+            selectedRowID = Self.executeRowID
             return .updatedValue
         case .parameterCompletion(let parameterID, let value):
             boundArguments[parameterID] = .string(value)
             tierStack = [.root]
             selectionStack.removeAll()
-            selectedRowID = "option.param.\(parameterID)"
+            selectedRowID = Self.executeRowID
             return .updatedValue
         case .clearParameter(let parameterID):
             boundArguments.removeValue(forKey: parameterID)
             tierStack = [.root]
             selectionStack.removeAll()
-            selectedRowID = "option.param.\(parameterID)"
+            selectedRowID = Self.executeRowID
             return .updatedValue
+        }
+    }
+
+    /// Applies the highlighted picker row and immediately requests execution, preserving
+    /// the configured Target disposition without letting the `⌘↩` submit chord clobber it.
+    mutating func applyAndExecute(
+        row: LauncherOptionRow
+    ) -> (shouldExecute: Bool, resolvedDisposition: OpenDisposition?) {
+        switch row.kind {
+        case .dispositionLeaf(let disposition):
+            _ = drillIn(row: row, allowExecute: false)
+            return (true, disposition)
+        case .parameterCompletion, .clearParameter:
+            _ = drillIn(row: row, allowExecute: false)
+            return (true, selectedDisposition)
+        case .execute:
+            return (true, selectedDisposition)
+        case .targetOption, .parameterOption:
+            return (false, nil)
         }
     }
 
@@ -462,7 +391,7 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         }
         tierStack = [.root]
         selectionStack.removeAll()
-        selectedRowID = "option.param.\(parameterID)"
+        selectedRowID = Self.executeRowID
         return true
     }
 

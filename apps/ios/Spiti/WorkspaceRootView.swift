@@ -829,13 +829,13 @@ struct WorkspaceRootView: View {
                     launcherSession.dismiss()
                     openEntry(path, disposition: disposition)
                 },
-                onCreateNote: { path in
+                onCreateNote: { path, disposition in
                     launcherSession.dismiss()
                     if let normalized = WorkspacePath.normalize(path),
                        let existing = store.paths.first(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
-                        openEntry(existing)
+                        openEntry(existing, disposition: disposition)
                     } else if let draft = store.prepareNewNoteDraft(atPath: path) {
-                        openNewDraft(draft)
+                        openNewDraft(draft, disposition: disposition)
                     }
                 },
                 onOpenURLAction: { action, disposition, completion in

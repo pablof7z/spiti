@@ -186,14 +186,19 @@ final class CommandPipelineNativeUITests: XCTestCase {
         )
         composition.appendPipedCommand(command)
         withMountedViews(VStack {
-            LauncherPipelineHeaderView(
-                composition: composition,
-                commandCatalog: store.commandCatalog,
-                canPipeNextStep: composition.canPipeNextStep(eligibleCommandIDs: [command.id]),
-                onFocusSlot: { _, _ in },
-                onBindOutput: { _, _, _ in },
-                onTapPipe: {}
-            )
+            LauncherContextHeaderBar(
+                showsBackButton: true,
+                scrollAnchorTrigger: 0,
+                onTapBack: {},
+                onClear: {}
+            ) {
+                LauncherPipelineHeaderView(
+                    composition: composition,
+                    commandCatalog: store.commandCatalog,
+                    onFocusSlot: { _, _ in },
+                    onBindOutput: { _, _, _ in }
+                )
+            }
             PipeSelectionExample(command: command)
         }) { views in
             XCTAssertTrue(views.contains { $0 is UICollectionView })
@@ -289,7 +294,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
             activeFolder: nil,
             presentation: .constant(presentation),
             onOpenNote: { _, _ in },
-            onCreateNote: { _ in },
+            onCreateNote: { _, _ in },
             onOpenURLAction: { _, _, _ in },
             globalCommandsProvider: { [] },
             scopedCommandsProvider: { _ in [] },

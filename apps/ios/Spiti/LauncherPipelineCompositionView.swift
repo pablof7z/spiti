@@ -1,68 +1,36 @@
 import SpitiPluginKit
 import SwiftUI
 
-/// Extracted Omnibar pipeline composition header, `|` pipe picker, and ready-state actions.
-/// Keeps `LauncherView.swift` under its line ceiling while unifying single-command and multi-step piping.
+/// Lightweight Row 1 composition header rendered inside `LauncherContextHeaderBar`.
 struct LauncherPipelineHeaderView: View {
     let composition: LauncherPipelineComposition
     let commandCatalog: ParameterizedCommandCatalog
-    let canPipeNextStep: Bool
     let onFocusSlot: (_ stepIndex: Int, _ parameterIndex: Int) -> Void
     let onBindOutput: (_ stepIndex: Int, _ parameterID: String, _ binding: CommandStepArgument) -> Void
-    let onTapPipe: () -> Void
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                if let logicalPath = composition.contextLogicalPath, !logicalPath.isEmpty {
-                    let displayName = CanonicalLogicalPath(logicalPath).leaf ?? logicalPath
-                    HStack(spacing: 4) {
-                        Image(systemName: "doc.text")
-                            .font(.system(size: 11, weight: .medium))
-                        Text(displayName.isEmpty ? logicalPath : displayName)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .lineLimit(1)
-                    }
+        HStack(spacing: 6) {
+            if let logicalPath = composition.contextLogicalPath, !logicalPath.isEmpty {
+                let displayName = CanonicalLogicalPath(logicalPath).leaf ?? logicalPath
+                Label(displayName.isEmpty ? logicalPath : displayName, systemImage: "doc.text")
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color(uiColor: .secondarySystemFill))
-                    )
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .accessibilityIdentifier("launcher-composition-context-badge")
+            }
+
+            ForEach(Array(composition.steps.enumerated()), id: \.element.id) { stepIndex, step in
+                if stepIndex > 0 {
+                    Image(systemName: "chevron.forward")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                 }
 
-                ForEach(Array(composition.steps.enumerated()), id: \.element.id) { stepIndex, step in
-                    if stepIndex > 0 {
-                        Text("|")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(Color.spitiAccent, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    }
-
-                    stepPills(stepIndex: stepIndex, step: step)
-                }
-
-                if composition.isPickingNextPipeCommand {
-                    Text("|")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(Color.spitiAccent, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                } else if canPipeNextStep {
-                    Button("+ |", action: onTapPipe)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .accessibilityLabel("Add Pipeline Step")
-                    .accessibilityIdentifier("launcher-composition-pipe-button")
-                }
+                stepPills(stepIndex: stepIndex, step: step)
             }
         }
-        .frame(maxWidth: 460)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("launcher-composition-header")
     }

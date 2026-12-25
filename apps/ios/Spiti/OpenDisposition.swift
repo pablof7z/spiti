@@ -18,27 +18,39 @@ enum OpenDisposition: Equatable, Hashable, Sendable {
     case newWindow
     case externalApp
 
-    private static let wireOptions: [(value: OpenDisposition, name: String, aliases: [String])] = [
-        (.currentPane, "current", ["current-pane"]),
-        (.split(.right), "split-right", ["split", "right"]),
-        (.split(.left), "split-left", []),
-        (.split(.down), "split-down", ["split-below", "below", "down"]),
-        (.split(.up), "split-up", []),
-        (.newTab, "new-tab", ["tab"]),
-        (.backgroundTab, "background-tab", ["background"]),
-        (.newWindow, "new-window", ["window"]),
+    private static let catalog: [(value: OpenDisposition, id: String, aliases: [String], isWire: Bool)] = [
+        (.currentPane, "current", ["current-pane"], true),
+        (.newTab, "new-tab", ["tab"], true),
+        (.backgroundTab, "background-tab", ["background"], true),
+        (.split(.right), "split-right", ["split", "right"], true),
+        (.split(.left), "split-left", [], true),
+        (.split(.down), "split-down", ["split-below", "below", "down"], true),
+        (.split(.up), "split-up", [], true),
+        (.newWindow, "new-window", ["window"], true),
+        (.externalApp, "external", [], false),
     ]
 
-    static var wireDispositions: [OpenDisposition] { wireOptions.map(\.value) }
+    static var wireDispositions: [OpenDisposition] {
+        catalog.filter(\.isWire).map(\.value)
+    }
+
+    /// Single authoritative display order for the flat Target picker across the Omnibar.
+    static var pickerOrder: [OpenDisposition] {
+        catalog.map(\.value)
+    }
+
+    var stableID: String {
+        Self.catalog.first { $0.value == self }?.id ?? "current"
+    }
 
     init?(wireValue raw: String?) {
         guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              let option = Self.wireOptions.first(where: { $0.name == normalized || $0.aliases.contains(normalized) }) else { return nil }
+              let option = Self.catalog.first(where: { $0.isWire && ($0.id == normalized || $0.aliases.contains(normalized)) }) else { return nil }
         self = option.value
     }
 
     var wireValue: String? {
-        Self.wireOptions.first { $0.value == self }?.name
+        Self.catalog.first { $0.isWire && $0.value == self }?.id
     }
 
     func presentation(surface: NavigationSurface, support: DispositionSupport) -> OpenDispositionPresentation {

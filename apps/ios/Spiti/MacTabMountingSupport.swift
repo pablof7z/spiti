@@ -235,7 +235,7 @@ struct MacWorkspaceTabStripBar: View {
                     .padding(.horizontal, 4)
 
                 Button {
-                    controller.createTab(opening: store.defaultSelection)
+                    WorkspaceCommandRouter.shared.dispatchInteractive(.command(id: CommandID.newTab))
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 12, weight: .medium))
