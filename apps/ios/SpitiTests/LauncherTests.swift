@@ -2470,4 +2470,71 @@ final class LauncherTests: XCTestCase {
             "Top-level /projects/mosaico README must rank above deeply nested /projects/tts29-29er/work/mosaico when searching from root/Inbox"
         )
     }
+
+    func testFieldWeightedRankingOrdersVisibleTitlesAboveSlugsAndCollapsesAncestorOnlyDescendants() {
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let entries = [
+            makeEntry(path: "projects/mosaico/README.md", title: "Mosaico", updatedAt: now),
+            makeEntry(path: "projects/mosaico/work/daemon/README.md", title: "Daemon", updatedAt: now),
+            makeEntry(path: "projects/mosaico/work/daemon/automatic-triage.md", title: "Automatic triage of reported Mosaico errors", updatedAt: now),
+            makeEntry(path: "projects/mosaico/work/sessions/preserve-parent-resume-identity.md", title: "Preserve parent resume identity", updatedAt: now),
+            makeEntry(path: "projects/spiti/work/plugins/mosaico-attribution.md", title: "Attribute Spiti edits to the acting agent", updatedAt: now),
+            makeEntry(path: "projects/spiti/work/plugins/mosaico-for-spiti.md", title: "Mosaico for Spiti+", updatedAt: now),
+        ]
+        let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
+
+        let results = LauncherRanker.rank(
+            tab: .recent,
+            input: LauncherRanker.resolveInput("mosaico"),
+            entries: entries,
+            history: [:],
+            activeFolder: "",
+            pathCatalog: catalog
+        )
+        let paths = results.compactMap(\.notePath)
+
+        // 1. Exact project README #1, visible title prefix #2, visible title contains #3, hidden slug #4.
+        XCTAssertEqual(paths.first, "projects/mosaico/README.md")
+        let prefixIdx = paths.firstIndex(of: "projects/spiti/work/plugins/mosaico-for-spiti.md")
+        let containsIdx = paths.firstIndex(of: "projects/mosaico/work/daemon/automatic-triage.md")
+        let slugIdx = paths.firstIndex(of: "projects/spiti/work/plugins/mosaico-attribution.md")
+        XCTAssertNotNil(prefixIdx)
+        XCTAssertNotNil(containsIdx)
+        XCTAssertNotNil(slugIdx)
+        if let prefixIdx, let containsIdx, let slugIdx {
+            XCTAssertLessThan(prefixIdx, containsIdx, "Visible title prefix must outrank visible title contains")
+            XCTAssertLessThan(containsIdx, slugIdx, "Visible title contains must outrank hidden file-slug match")
+        }
+
+        // 2. Ancestor-only descendants under matched /projects/mosaico collapse out of single-token results.
+        XCTAssertFalse(
+            paths.contains("projects/mosaico/work/sessions/preserve-parent-resume-identity.md"),
+            "Ancestor-only descendant must collapse when /projects/mosaico is already matched"
+        )
+        XCTAssertFalse(
+            paths.contains("projects/mosaico/work/daemon/README.md"),
+            "Ancestor-only child folder must collapse when /projects/mosaico is already matched"
+        )
+
+        // 3. Cross-segment fuzzy abbreviations and slash-qualified queries still reach descendants.
+        let abbrevResults = LauncherRanker.rank(
+            tab: .recent,
+            input: LauncherRanker.resolveInput("prmos"),
+            entries: entries,
+            history: [:],
+            activeFolder: "",
+            pathCatalog: catalog
+        )
+        XCTAssertEqual(abbrevResults.first?.notePath, "projects/mosaico/README.md")
+
+        let slashResults = LauncherRanker.rank(
+            tab: .recent,
+            input: LauncherRanker.resolveInput("mosaico/daemon"),
+            entries: entries,
+            history: [:],
+            activeFolder: "",
+            pathCatalog: catalog
+        )
+        XCTAssertTrue(slashResults.contains(where: { $0.notePath == "projects/mosaico/work/daemon/README.md" }))
+    }
 }

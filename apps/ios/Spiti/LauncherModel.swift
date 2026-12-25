@@ -1433,6 +1433,20 @@ enum LauncherRanker {
         let scopeDirectory = scope?.directory ?? ""
         let anchorSegments = (scopeDirectory.isEmpty ? activeFolder : scopeDirectory).split(separator: "/")
 
+        enum MatchBand: Int, Comparable {
+            case exactPath = 0
+            case exactLeafOrTitle = 1
+            case prefixVisible = 2
+            case containsVisible = 3
+            case slugMatch = 4
+            case pathOrFuzzy = 5
+            case ancestorOnly = 6
+
+            static func < (lhs: MatchBand, rhs: MatchBand) -> Bool {
+                lhs.rawValue < rhs.rawValue
+            }
+        }
+
         enum ScoredPayload {
             case note(entry: WorkspaceEntrySummary, titleMatch: QuickOpenFuzzyMatch?, isPinnedInLauncher: Bool)
             case folder(path: String, folderDir: String, leafName: String, isHidden: Bool, target: CommandTarget)
@@ -1441,7 +1455,7 @@ enum LauncherRanker {
 
         struct ScoredCandidate {
             let payload: ScoredPayload
-            let tier: Int
+            let band: MatchBand
             let fuzzyScore: Int
             let isPinned: Bool
             let openCount: Int
@@ -1449,7 +1463,12 @@ enum LauncherRanker {
             let proximity: LauncherPathProximity
             let updatedAt: Date
             let sortPath: String
+            let containerDir: String?
+            let ancestorDir: String?
         }
+
+        let isSingleTokenNavigational = !strippedQuery.contains("/")
+            && !strippedQuery.contains(where: \.isWhitespace)
 
         var scored: [ScoredCandidate] = []
         scored.reserveCapacity(min(visibleEntries.count, 512) + commands.count + 8)
@@ -1462,11 +1481,8 @@ enum LauncherRanker {
 
             let pathMatch = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: displayPath)
             let titleMatch = entry.title.isEmpty ? nil : QuickOpenFuzzyMatcher.match(query: query, candidate: entry.title)
-            let exactStoragePathMatch = (pathMatch == nil && titleMatch == nil)
-                ? (entry.path.caseInsensitiveCompare(foldedQuery) == .orderedSame
-                   || entry.path.caseInsensitiveCompare(foldedStrippedQuery) == .orderedSame)
-                : (entry.path.caseInsensitiveCompare(foldedQuery) == .orderedSame
-                   || entry.path.caseInsensitiveCompare(foldedStrippedQuery) == .orderedSame)
+            let exactStoragePathMatch = entry.path.caseInsensitiveCompare(foldedQuery) == .orderedSame
+                || entry.path.caseInsensitiveCompare(foldedStrippedQuery) == .orderedSame
 
             // Note: filename is a substring of displayPath, so if pathMatch is nil, filenameMatch is also nil
             // unless exactStoragePathMatch or titleMatch succeeded.
@@ -1476,84 +1492,96 @@ enum LauncherRanker {
             let filename = isFolderIndex ? "" : WorkspacePath.fileStem(for: entry.path, in: context.pathCatalog)
             let foldedFilename = filename.lowercased()
             let foldedTitle = entry.title.lowercased()
+            let hasExplicitTitle = !foldedTitle.isEmpty
             let leafFolderSub = parentDir.split(separator: "/").last ?? ""
             let foldedLeafFolder = leafFolderSub.lowercased()
             let filenameMatch = (isFolderIndex || pathMatch == nil)
                 ? nil
                 : QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: filename)
+            let leafFolderMatch = (!isFolderIndex || foldedLeafFolder.isEmpty || pathMatch == nil)
+                ? nil
+                : QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: String(leafFolderSub))
 
-            var hasExactSegment = false
-            var hasPrefixSegment = false
-            for seg in foldedPath.split(separator: "/") {
-                if seg == foldedStrippedQuery {
-                    hasExactSegment = true
-                    hasPrefixSegment = true
-                    break
-                } else if !hasPrefixSegment && seg.hasPrefix(foldedStrippedQuery) {
-                    hasPrefixSegment = true
-                }
-            }
+            let leafStartOffset: Int = {
+                guard let lastSlash = displayPath.lastIndex(of: "/") else { return 0 }
+                return displayPath.distance(from: displayPath.startIndex, to: displayPath.index(after: lastSlash))
+            }()
+            let pathReachesLeaf = pathMatch?.matchedIndices.last.map { $0 >= leafStartOffset } ?? false
+            let isAncestorOnly = !exactStoragePathMatch
+                && titleMatch == nil
+                && filenameMatch == nil
+                && leafFolderMatch == nil
+                && pathMatch != nil
+                && !pathReachesLeaf
 
-            let tier: Int
+            let band: MatchBand
             let fuzzyScore: Int
 
             if entry.path == query || entry.path == strippedQuery || displayPath == strippedQuery {
-                tier = 0
+                band = .exactPath
                 fuzzyScore = 10_000
             } else if exactStoragePathMatch || foldedPath == foldedStrippedQuery {
-                tier = 1
+                band = .exactPath
                 fuzzyScore = 9_500
-            } else if foldedFilename == foldedStrippedQuery
+            } else if (!hasExplicitTitle && foldedFilename == foldedStrippedQuery)
                         || (isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder == foldedStrippedQuery)
-                        || (!foldedTitle.isEmpty && foldedTitle == foldedQuery) {
-                tier = 2
-                let leafExact = foldedFilename == foldedStrippedQuery
+                        || (hasExplicitTitle && foldedTitle == foldedQuery) {
+                band = .exactLeafOrTitle
+                let leafExact = (!hasExplicitTitle && foldedFilename == foldedStrippedQuery)
                     || (isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder == foldedStrippedQuery)
-                fuzzyScore = leafExact ? 9_200 : 9_000
-            } else if foldedFilename.hasPrefix(foldedStrippedQuery)
+                fuzzyScore = leafExact ? 9_200 : 9_150
+            } else if (!hasExplicitTitle && foldedFilename.hasPrefix(foldedStrippedQuery))
                         || (isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder.hasPrefix(foldedStrippedQuery))
-                        || (!foldedTitle.isEmpty && foldedTitle.hasPrefix(foldedQuery)) {
-                tier = 3
-                if foldedFilename.hasPrefix(foldedStrippedQuery) {
-                    fuzzyScore = 8_200 - (filename.count - strippedQuery.count)
+                        || (hasExplicitTitle && foldedTitle.hasPrefix(foldedQuery)) {
+                band = .prefixVisible
+                if hasExplicitTitle && foldedTitle.hasPrefix(foldedQuery) {
+                    fuzzyScore = 8_200 - (entry.title.count - query.count)
                 } else if isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder.hasPrefix(foldedStrippedQuery) {
                     fuzzyScore = 8_200 - (leafFolderSub.count - strippedQuery.count)
                 } else {
-                    fuzzyScore = 8_000 - (entry.title.count - query.count)
+                    fuzzyScore = 8_200 - (filename.count - strippedQuery.count)
                 }
-            } else if hasExactSegment || foldedPath.hasPrefix(foldedStrippedQuery) {
-                tier = 4
-                fuzzyScore = (hasExactSegment ? 7_600 : 7_400) - min(displayPath.count, 100)
-            } else if hasPrefixSegment
-                        || foldedFilename.contains(foldedStrippedQuery)
-                        || (!foldedTitle.isEmpty && foldedTitle.contains(foldedQuery))
-                        || foldedPath.contains(foldedStrippedQuery) {
-                tier = 5
-                let inFilename = foldedFilename.contains(foldedStrippedQuery)
-                let inTitle = !foldedTitle.isEmpty && foldedTitle.contains(foldedQuery)
-                fuzzyScore = (inFilename ? 6_300 : (inTitle ? 6_200 : (hasPrefixSegment ? 6_100 : 6_000))) - min(displayPath.count, 100)
+            } else if (!hasExplicitTitle && foldedFilename.contains(foldedStrippedQuery))
+                        || (isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder.contains(foldedStrippedQuery))
+                        || (hasExplicitTitle && foldedTitle.contains(foldedQuery)) {
+                band = .containsVisible
+                fuzzyScore = 7_200 - min(displayPath.count, 100)
+            } else if hasExplicitTitle && (foldedFilename == foldedStrippedQuery
+                        || foldedFilename.hasPrefix(foldedStrippedQuery)
+                        || foldedFilename.contains(foldedStrippedQuery)) {
+                band = .slugMatch
+                let slugBase = foldedFilename == foldedStrippedQuery ? 6_400
+                    : (foldedFilename.hasPrefix(foldedStrippedQuery) ? 6_200 : 6_000)
+                fuzzyScore = slugBase - min(displayPath.count, 100)
+            } else if isAncestorOnly {
+                band = .ancestorOnly
+                fuzzyScore = (pathMatch?.score ?? 0) - min(displayPath.count, 100)
             } else {
-                tier = 6
+                band = .pathOrFuzzy
+                let bestTitle = titleMatch.map { $0.score + 40 } ?? Int.min
                 let bestFilename = filenameMatch.map { $0.score + 20 } ?? Int.min
                 let bestPath = pathMatch?.score ?? Int.min
-                let bestTitle = titleMatch.map { $0.score + 10 } ?? Int.min
-                fuzzyScore = max(bestFilename, max(bestPath, bestTitle))
+                fuzzyScore = max(bestTitle, max(bestFilename, bestPath))
             }
 
             let target = pathTarget(forStoragePath: entry.path, pathCatalog: context.pathCatalog)
             let hist = context.history[target]
             let proximity = LauncherPathProximity.compute(anchorSegments: anchorSegments, candidateDir: parentDir, isFolderCandidate: isFolderIndex)
             let isPinnedInLauncher = context.pinnedSet.contains(target)
+            let containerDir = isFolderIndex && !parentDir.isEmpty ? parentDir.lowercased() : nil
+            let ancestorDir = isFolderIndex ? WorkspacePath.parentDirectory(of: parentDir).lowercased() : parentDir.lowercased()
             scored.append(ScoredCandidate(
                 payload: .note(entry: entry, titleMatch: titleMatch, isPinnedInLauncher: isPinnedInLauncher),
-                tier: tier,
+                band: band,
                 fuzzyScore: fuzzyScore,
                 isPinned: isPinnedInLauncher || entry.isPinned,
                 openCount: hist?.useCount ?? 0,
                 lastOpenedAt: hist?.lastUsedAt ?? .distantPast,
                 proximity: proximity,
                 updatedAt: entry.updatedAt,
-                sortPath: entry.path
+                sortPath: entry.path,
+                containerDir: containerDir,
+                ancestorDir: ancestorDir.isEmpty ? nil : ancestorDir
             ))
         }
 
@@ -1591,36 +1619,69 @@ enum LauncherRanker {
             let leafName = folderDir.split(separator: "/").last.map(String.init) ?? folderDir
             let foldedLeaf = leafName.lowercased()
             let foldedFolder = relativeFolder.lowercased()
+            let leafStartOffset: Int = {
+                guard let lastSlash = matchFolder.lastIndex(of: "/") else { return 0 }
+                return matchFolder.distance(from: matchFolder.startIndex, to: matchFolder.index(after: lastSlash))
+            }()
+            let folderReachesLeaf = match.matchedIndices.last.map { $0 >= leafStartOffset } ?? false
 
-            let tier: Int
+            let band: MatchBand
             let score: Int
             if foldedFolder == foldedStrippedQuery + "/" || foldedLeaf == foldedStrippedQuery {
-                tier = 2
-                score = 9_100
-            } else if foldedLeaf.hasPrefix(foldedStrippedQuery) || foldedFolder.hasPrefix(foldedStrippedQuery) {
-                tier = 3
-                score = (foldedLeaf.hasPrefix(foldedStrippedQuery) ? 8_050 : 7_950) - min(folder.count, 100)
+                band = .exactLeafOrTitle
+                score = 9_200
+            } else if foldedLeaf.hasPrefix(foldedStrippedQuery) {
+                band = .prefixVisible
+                score = 8_150 - min(folder.count, 100)
             } else if foldedLeaf.contains(foldedStrippedQuery) {
-                tier = 5
-                score = 6_250 - min(folder.count, 100)
+                band = .containsVisible
+                score = 7_150 - min(folder.count, 100)
+            } else if !folderReachesLeaf {
+                band = .ancestorOnly
+                score = match.score - min(folder.count, 100)
             } else {
-                tier = 6
+                band = .pathOrFuzzy
                 score = match.score - 20
             }
             let target = CommandTarget.path(folderScope)
             let hist = context.history[target]
             let proximity = LauncherPathProximity.compute(anchorSegments: anchorSegments, candidateDir: folderDir, isFolderCandidate: true)
+            let parentOfFolder = WorkspacePath.parentDirectory(of: folderDir).lowercased()
             scored.append(ScoredCandidate(
                 payload: .folder(path: folder, folderDir: folderDir, leafName: leafName, isHidden: folderHidden, target: target),
-                tier: tier,
+                band: band,
                 fuzzyScore: score,
                 isPinned: context.pinnedSet.contains(target),
                 openCount: hist?.useCount ?? 0,
                 lastOpenedAt: hist?.lastUsedAt ?? .distantPast,
                 proximity: proximity,
                 updatedAt: .distantPast,
-                sortPath: folder
+                sortPath: folder,
+                containerDir: folderDir.lowercased(),
+                ancestorDir: parentOfFolder.isEmpty ? nil : parentOfFolder
             ))
+        }
+
+        // Subtree collapsing for single-token navigational queries: when a container folder is already
+        // directly matched (so the user can press Tab to scope into it), drop ancestor-only descendants
+        // under that container instead of flooding the flat list.
+        if isSingleTokenNavigational {
+            var matchedContainers = Set<String>()
+            for candidate in scored where candidate.band < .ancestorOnly {
+                if let dir = candidate.containerDir {
+                    matchedContainers.insert(dir)
+                }
+            }
+            if !matchedContainers.isEmpty {
+                scored.removeAll { candidate in
+                    guard candidate.band == .ancestorOnly, var dir = candidate.ancestorDir else { return false }
+                    while !dir.isEmpty {
+                        if matchedContainers.contains(dir) { return true }
+                        dir = WorkspacePath.parentDirectory(of: dir)
+                    }
+                    return false
+                }
+            }
         }
 
         // 3. Score matching commands / pinned commands
@@ -1632,19 +1693,19 @@ enum LauncherRanker {
                     continue
                 }
                 let foldedCmdTitle = cmd.title.lowercased()
-                let tier: Int
+                let band: MatchBand
                 let score: Int
                 if foldedCmdTitle == foldedQuery {
-                    tier = 2
+                    band = .exactLeafOrTitle
                     score = 9_100
                 } else if foldedCmdTitle.hasPrefix(foldedQuery) {
-                    tier = 3
+                    band = .prefixVisible
                     score = 8_000
                 } else if foldedCmdTitle.contains(foldedQuery) {
-                    tier = 5
-                    score = 6_200
+                    band = .containsVisible
+                    score = 7_100
                 } else {
-                    tier = 6
+                    band = .pathOrFuzzy
                     score = eval.score
                 }
 
@@ -1652,21 +1713,23 @@ enum LauncherRanker {
                 let hist = context.history[cmd.target]
                 scored.append(ScoredCandidate(
                     payload: .command(descriptor: cmd, titleIndices: eval.titleIndices),
-                    tier: tier,
+                    band: band,
                     fuzzyScore: score,
                     isPinned: context.pinnedSet.contains(cmd.target),
                     openCount: hist?.useCount ?? 0,
                     lastOpenedAt: hist?.lastUsedAt ?? .distantPast,
                     proximity: .unrelated,
                     updatedAt: .distantPast,
-                    sortPath: "cmd:\(cmd.title)"
+                    sortPath: "cmd:\(cmd.title)",
+                    containerDir: nil,
+                    ancestorDir: nil
                 ))
             }
         }
 
         scored.sort { lhs, rhs in
-            if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
-            if lhs.tier <= 2 && lhs.proximity != rhs.proximity { return lhs.proximity < rhs.proximity }
+            if lhs.band != rhs.band { return lhs.band < rhs.band }
+            if lhs.band <= .exactLeafOrTitle && lhs.proximity != rhs.proximity { return lhs.proximity < rhs.proximity }
             if lhs.fuzzyScore != rhs.fuzzyScore { return lhs.fuzzyScore > rhs.fuzzyScore }
             if lhs.proximity != rhs.proximity { return lhs.proximity < rhs.proximity }
             if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
@@ -1783,7 +1846,7 @@ enum LauncherRanker {
                 }
             }
 
-            let hasPrimaryMatch = results.contains { !$0.isFolder }
+            let hasPrimaryMatch = !results.isEmpty
             if !hasPrimaryMatch {
                 results.insert(contentsOf: creationGroup, at: 0)
             } else if bareTarget != nil {
