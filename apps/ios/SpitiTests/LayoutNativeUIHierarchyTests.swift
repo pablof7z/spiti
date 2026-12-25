@@ -557,4 +557,107 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         containerButton.sendActions(for: .touchUpInside)
         XCTAssertEqual(selectedTargets, [.note(path: "books.md")], "Tapping container breadcrumb must open container note")
     }
+
+    #if targetEnvironment(macCatalyst)
+    func testMacBreadcrumbBarMeasuresMaxOfTitleAndAncestorsWidth() {
+        let titleOnly = [MacBreadcrumb(title: "Mac Editor Toolbar")]
+        let withAncestors = [
+            MacBreadcrumb(title: "Projects", open: { _ in }),
+            MacBreadcrumb(title: "Spiti+", open: { _ in }),
+            MacBreadcrumb(title: "Mac Editor Toolbar"),
+        ]
+        let singleWidth = MacBreadcrumbBar.measuredWidth(titleOnly, maxWidth: 600)
+        let stackedWidth = MacBreadcrumbBar.measuredWidth(withAncestors, maxWidth: 600)
+        XCTAssertLessThan(
+            stackedWidth,
+            singleWidth + 80,
+            "Stacked breadcrumbs below title should measure max(titleRow, ancestorsRow), not sum both horizontally"
+        )
+
+        let shortTitleLongAncestors = [
+            MacBreadcrumb(title: "Workspace Projects", open: { _ in }),
+            MacBreadcrumb(title: "Editor Architecture", open: { _ in }),
+            MacBreadcrumb(title: "Notes"),
+        ]
+        let shortTitleOnly = [MacBreadcrumb(title: "Notes")]
+        XCTAssertGreaterThan(
+            MacBreadcrumbBar.measuredWidth(shortTitleLongAncestors, maxWidth: 600),
+            MacBreadcrumbBar.measuredWidth(shortTitleOnly, maxWidth: 600),
+            "Longer ancestor row below a short title must still expand measuredWidth to fit the ancestors"
+        )
+    }
+
+    func testMacBreadcrumbBarRendersAncestorsBelowCurrentTitle() throws {
+        var opened: [String] = []
+        let crumbs = [
+            MacBreadcrumb(title: "Projects", open: { _ in opened.append("Projects") }),
+            MacBreadcrumb(title: "Spiti+", open: { _ in opened.append("Spiti+") }),
+            MacBreadcrumb(title: "Mac Editor Toolbar"),
+        ]
+        let view = MacBreadcrumbBar.titleView(crumbs, maxWidth: 400)
+        let (_, host) = mountInWindow(view, size: CGSize(width: 400, height: 60))
+
+        var visited = Set<ObjectIdentifier>()
+        func collectAccessibilityElements(in obj: Any) -> [NSObject] {
+            guard let nsObj = obj as? NSObject else { return [] }
+            let id = ObjectIdentifier(nsObj)
+            guard visited.insert(id).inserted else { return [] }
+            var results: [NSObject] = [nsObj]
+            if let elements = nsObj.accessibilityElements {
+                for element in elements {
+                    results.append(contentsOf: collectAccessibilityElements(in: element))
+                }
+            }
+            let count = nsObj.accessibilityElementCount()
+            if count != NSNotFound && count > 0 {
+                for index in 0..<count {
+                    if let child = nsObj.accessibilityElement(at: index) {
+                        results.append(contentsOf: collectAccessibilityElements(in: child))
+                    }
+                }
+            }
+            if let view = nsObj as? UIView {
+                for subview in view.subviews {
+                    results.append(contentsOf: collectAccessibilityElements(in: subview))
+                }
+            }
+            return results
+        }
+
+        let elements = collectAccessibilityElements(in: host.view)
+        let titleElement = try XCTUnwrap(
+            elements.first(where: {
+                ($0 as? UIAccessibilityIdentification)?.accessibilityIdentifier == "mac-breadcrumb-current-title"
+                    || $0.accessibilityLabel == "Mac Editor Toolbar"
+            }),
+            "Current path title element must be rendered"
+        )
+        let projectsElement = try XCTUnwrap(
+            elements.first(where: { $0.accessibilityLabel == "Projects" }),
+            "Ancestor breadcrumb 'Projects' must be rendered"
+        )
+        let spitiElement = try XCTUnwrap(
+            elements.first(where: { $0.accessibilityLabel == "Spiti+" }),
+            "Ancestor breadcrumb 'Spiti+' must be rendered"
+        )
+
+        let titleFrame = titleElement.accessibilityFrame
+        let projectsFrame = projectsElement.accessibilityFrame
+        let spitiFrame = spitiElement.accessibilityFrame
+
+        XCTAssertFalse(titleFrame.isEmpty, "Title frame should be non-empty")
+        XCTAssertFalse(projectsFrame.isEmpty, "Projects ancestor frame should be non-empty")
+        XCTAssertLessThan(
+            titleFrame.midY,
+            projectsFrame.midY,
+            "Current path title must render above ancestor breadcrumbs (title=\(titleFrame), projects=\(projectsFrame))"
+        )
+        XCTAssertLessThan(
+            projectsFrame.maxX,
+            spitiFrame.minX,
+            "Ancestor breadcrumbs must flow left-to-right below the title (projects=\(projectsFrame), spiti=\(spitiFrame))"
+        )
+        XCTAssertEqual(opened.count, 0)
+    }
+    #endif
 }

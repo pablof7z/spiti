@@ -210,55 +210,64 @@ enum MacBreadcrumbBar {
     }
 
     static func measuredWidth(_ breadcrumbs: [MacBreadcrumb], maxWidth: CGFloat) -> CGFloat {
-        var total: CGFloat = 16 // 8pt horizontal padding + 8pt breathing room
-        let emojiFont = UIFont.systemFont(ofSize: 13)
-        for (index, crumb) in breadcrumbs.enumerated() {
+        guard let current = breadcrumbs.last else { return 64 }
+        let ancestors = breadcrumbs.dropLast()
+        let titleWidth = measuredSegmentWidth(current, isCurrent: true)
+        var ancestorsWidth: CGFloat = 0
+        for (index, crumb) in ancestors.enumerated() {
             if index > 0 {
-                total += 6 + 10 + 6 // spacing + chevron + spacing
+                ancestorsWidth += 4 + 8 + 4 // spacing + chevron + spacing
             }
-            let isCurrent = (index == breadcrumbs.count - 1)
-            let font = UIFont.systemFont(ofSize: 13, weight: isCurrent ? .semibold : .regular)
-            let textWidth: CGFloat = crumb.hidesTitle
-                ? 0
-                : ceil((crumb.title as NSString).size(withAttributes: [.font: font]).width)
-            let iconWidth: CGFloat
-            if crumb.iconImage != nil {
-                iconWidth = 14 + (crumb.hidesTitle ? 0 : 5)
-            } else if let icon = crumb.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
-                let measuredIcon = ceil((icon as NSString).size(withAttributes: [.font: emojiFont]).width)
-                iconWidth = max(18, measuredIcon) + (crumb.hidesTitle ? 0 : 5)
-            } else if let systemImage = crumb.systemImage, !systemImage.isEmpty {
-                iconWidth = 16 + (crumb.hidesTitle ? 0 : 5)
-            } else {
-                iconWidth = 0
-            }
-            total += textWidth + iconWidth + 4
+            ancestorsWidth += measuredSegmentWidth(crumb, isCurrent: false)
         }
+        let total = 16 + max(titleWidth, ancestorsWidth) // 8pt horizontal padding + 8pt breathing room
         return min(max(total, 64), maxWidth)
+    }
+
+    private static func measuredSegmentWidth(_ crumb: MacBreadcrumb, isCurrent: Bool) -> CGFloat {
+        let font = UIFont.systemFont(ofSize: isCurrent ? 13 : 11, weight: isCurrent ? .semibold : .regular)
+        let emojiFont = UIFont.systemFont(ofSize: isCurrent ? 13 : 11)
+        let iconSpacing: CGFloat = isCurrent ? 5 : 3
+        let textWidth: CGFloat = crumb.hidesTitle
+            ? 0
+            : ceil((crumb.title as NSString).size(withAttributes: [.font: font]).width)
+        let iconWidth: CGFloat
+        if crumb.iconImage != nil {
+            iconWidth = (isCurrent ? 14 : 11) + (crumb.hidesTitle ? 0 : iconSpacing)
+        } else if let icon = crumb.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
+            let measuredIcon = ceil((icon as NSString).size(withAttributes: [.font: emojiFont]).width)
+            iconWidth = max(isCurrent ? 18 : 15, measuredIcon) + (crumb.hidesTitle ? 0 : iconSpacing)
+        } else if let systemImage = crumb.systemImage, !systemImage.isEmpty {
+            iconWidth = (isCurrent ? 16 : 13) + (crumb.hidesTitle ? 0 : iconSpacing)
+        } else {
+            iconWidth = 0
+        }
+        return textWidth + iconWidth + (isCurrent ? 4 : 2)
     }
 
     @ViewBuilder
     private static func breadcrumbLabel(_ crumb: MacBreadcrumb, isCurrent: Bool) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: isCurrent ? 5 : 3) {
             if let iconImage = crumb.iconImage {
+                let size: CGFloat = isCurrent ? 14 : 11
                 Image(uiImage: iconImage)
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 14, height: 14)
+                    .frame(width: size, height: size)
                     .fixedSize()
             } else if let icon = crumb.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
                 Text(icon)
-                    .font(.system(size: 13))
+                    .font(.system(size: isCurrent ? 13 : 11))
                     .fixedSize()
             } else if let systemImage = crumb.systemImage, !systemImage.isEmpty {
                 Image(systemName: systemImage)
-                    .font(.system(size: 13, weight: .regular))
+                    .font(.system(size: isCurrent ? 13 : 10.5, weight: .regular))
                     .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
                     .fixedSize()
             }
             if !crumb.hidesTitle {
                 Text(crumb.title)
-                    .font(.system(size: 13, weight: isCurrent ? .semibold : .regular))
+                    .font(.system(size: isCurrent ? 13 : 11, weight: isCurrent ? .semibold : .regular))
                     .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -266,45 +275,56 @@ enum MacBreadcrumbBar {
         }
     }
 
+    @ViewBuilder
     static func row(_ breadcrumbs: [MacBreadcrumb]) -> some View {
-        HStack(spacing: 6) {
-            ForEach(breadcrumbs.indices, id: \.self) { index in
-                if index > 0 {
-                    Image(systemName: "chevron.forward")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .accessibilityHidden(true)
-                }
-                let crumb = breadcrumbs[index]
-                let isCurrent = (index == breadcrumbs.count - 1)
-                if !isCurrent, let open = crumb.open {
-                    Group {
-                        if let hoverTarget = crumb.hoverTarget {
-                            NavigationTargetButton(target: hoverTarget, action: open) {
-                                breadcrumbLabel(crumb, isCurrent: false)
+        if let current = breadcrumbs.last {
+            let ancestors = breadcrumbs.dropLast()
+            VStack(alignment: .leading, spacing: 1) {
+                breadcrumbLabel(current, isCurrent: true)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(current.title)
+                    .accessibilityIdentifier("mac-breadcrumb-current-title")
+                    .layoutPriority(1)
+                if !ancestors.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(Array(ancestors.enumerated()), id: \.offset) { index, crumb in
+                            if index > 0 {
+                                Image(systemName: "chevron.forward")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .fixedSize()
+                                    .accessibilityHidden(true)
                             }
-                            .buttonStyle(.plain)
-                        } else {
-                            Button {
-                                open(.currentPane)
-                            } label: {
+                            if let open = crumb.open {
+                                Group {
+                                    if let hoverTarget = crumb.hoverTarget {
+                                        NavigationTargetButton(target: hoverTarget, action: open) {
+                                            breadcrumbLabel(crumb, isCurrent: false)
+                                        }
+                                        .buttonStyle(.plain)
+                                    } else {
+                                        Button {
+                                            open(.currentPane)
+                                        } label: {
+                                            breadcrumbLabel(crumb, isCurrent: false)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .help(crumb.title)
+                                .accessibilityLabel(crumb.title)
+                                .layoutPriority(index == ancestors.count - 1 ? 1 : 0)
+                            } else {
                                 breadcrumbLabel(crumb, isCurrent: false)
+                                    .layoutPriority(index == ancestors.count - 1 ? 1 : 0)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
-                    .help(crumb.title)
-                    .accessibilityLabel(crumb.title)
-                    .layoutPriority(0)
-                } else {
-                    breadcrumbLabel(crumb, isCurrent: isCurrent)
-                        .layoutPriority(1)
                 }
             }
+            .padding(.horizontal, 4)
+            .lineLimit(1)
         }
-        .padding(.horizontal, 4)
-        .lineLimit(1)
     }
 
     @ViewBuilder
@@ -318,9 +338,9 @@ enum MacBreadcrumbBar {
             .accessibilityValue(breadcrumbs.map(\.title).joined(separator: ", "))
         if let maxWidth {
             let width = measuredWidth(breadcrumbs, maxWidth: maxWidth)
-            content.frame(width: width, height: 32, alignment: .leading)
+            content.frame(width: width, height: 34, alignment: .leading)
         } else {
-            content.frame(maxWidth: .infinity, minHeight: 28, maxHeight: 32, alignment: .leading)
+            content.frame(maxWidth: .infinity, minHeight: 28, maxHeight: 34, alignment: .leading)
         }
     }
 
