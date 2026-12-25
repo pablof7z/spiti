@@ -2422,4 +2422,29 @@ final class LauncherTests: XCTestCase {
             XCTAssertLessThan(favaIdx, cauceIdx)
         }
     }
+
+    func testFuzzyMatcherQualityFloorRejectsScatteredProseWhileKeepingAbbreviations() {
+        let longProse = "Verify both cases from a note with linked rows. Check the source text and destination are updated properly"
+        XCTAssertNil(
+            QuickOpenFuzzyMatcher.match(query: "testing this", candidate: longProse),
+            "Scattered subsequence across unrelated words must be rejected by the quality floor"
+        )
+        XCTAssertNil(
+            QuickOpenFuzzyMatcher.match(query: "testing", candidate: longProse),
+            "Mid-word cross-separator jumps (te..stin..g) must be rejected"
+        )
+        XCTAssertNil(
+            QuickOpenFuzzyMatcher.match(query: "testing this", candidate: "📝 \(longProse)"),
+            "Unicode path must enforce the same quality floor"
+        )
+
+        // Legitimate boundary-aligned fuzzy abbreviations and substrings still match.
+        XCTAssertNotNil(QuickOpenFuzzyMatcher.match(query: "prspi", candidate: "projects/spiti+"))
+        XCTAssertNotNil(QuickOpenFuzzyMatcher.match(query: "prspi", candidate: "Projects Spiti+"))
+        XCTAssertNotNil(QuickOpenFuzzyMatcher.match(query: "prspi", candidate: "Projects 🏠 Spiti+"))
+        XCTAssertNotNil(QuickOpenFuzzyMatcher.match(query: "pspi", candidate: "projects/spiti+"))
+        XCTAssertNotNil(QuickOpenFuzzyMatcher.match(query: "ombr", candidate: "omnibar"))
+        XCTAssertNotNil(QuickOpenFuzzyMatcher.match(query: "bar", candidate: "omnibar"))
+        XCTAssertNotNil(QuickOpenFuzzyMatcher.match(query: "pr spi", candidate: "Projects Spiti+"))
+    }
 }
