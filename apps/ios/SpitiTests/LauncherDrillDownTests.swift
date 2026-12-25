@@ -340,4 +340,27 @@ final class LauncherDrillDownTests: XCTestCase {
         )
         XCTAssertEqual(formatted, "Layout: Switch to 💼 Work")
     }
+
+    func testProspectiveCreatePathOptionsExposesFlatTargetPicker() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+
+        var session = LauncherCommandOptionsSession(
+            commandID: "workspace.create-note-at-path",
+            title: "Open hello",
+            systemImage: "doc.badge.plus",
+            footerVerb: "open",
+            baseTarget: .path(CanonicalLogicalPath("/projects/spiti/hello")),
+            parameters: [],
+            dispositionSupport: .allPaneTargets(default: .currentPane),
+            createPath: "projects/spiti/hello.md"
+        )
+        let rootRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
+        let targetRow = try XCTUnwrap(rootRows.first(where: { $0.id == LauncherCommandOptionsSession.targetRowID }))
+        XCTAssertEqual(session.drillIn(row: targetRow, allowExecute: false), .drilled)
+        let targetRows = session.rows(query: "split right", catalog: store.commandCatalog, completions: [])
+        XCTAssertEqual(targetRows.map(\.title), ["Split Right"])
+        XCTAssertEqual(session.createPath, "projects/spiti/hello.md")
+    }
 }

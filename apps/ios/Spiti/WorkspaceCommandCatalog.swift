@@ -146,6 +146,16 @@ struct WorkspaceCommandCatalog {
             commands.append(makePinnedCommand(resolved, contextNotePath: activeNotePath))
         }
 
+        // 1b. Scoped Open action with full Target disposition options (when drilled into a path)
+        if includeScopedCreation,
+           let openPath = target.ownerNotePath ?? store.pathCatalog.resolveStoragePath(forLogical: canonicalScope.rawValue) {
+            add("open-target", target: .path(canonicalScope), title: "Open \(target.title)", category: .navigation,
+                systemImage: "arrow.right.circle", keywords: ["open", "go", "navigate", "view"],
+                footerVerb: "open", dispositionSupport: .allPaneTargets(default: .currentPane)) { _, disposition in
+                env.openEntry(openPath, false, disposition, nil)
+            }
+        }
+
         // 2. Scoped creation actions (when drilled into a path scope)
         if includeScopedCreation {
             let scopedNewNote = CommandTarget.command(

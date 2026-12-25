@@ -148,6 +148,7 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
     var selectedRowID: String?
     let parentLauncherItemID: LauncherItem.ID?
     let textParameterID: String?
+    let createPath: String?
 
     init(
         commandID: String,
@@ -160,7 +161,8 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         dispositionSupport: DispositionSupport,
         initialDisposition: OpenDisposition? = nil,
         parentLauncherItemID: LauncherItem.ID? = nil,
-        textParameterID: String? = nil
+        textParameterID: String? = nil,
+        createPath: String? = nil
     ) {
         self.commandID = commandID
         self.title = title
@@ -176,6 +178,7 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         self.selectedRowID = Self.executeRowID
         self.parentLauncherItemID = parentLauncherItemID
         self.textParameterID = textParameterID
+        self.createPath = createPath
     }
 
     var currentTier: LauncherCommandOptionsTier {

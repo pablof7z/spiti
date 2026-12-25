@@ -1568,7 +1568,10 @@ struct LauncherView: View {
         let isParameterized = item.target.map {
             store.commandCatalog.isParameterized($0)
         } ?? false
-        if item.isCommand, !isParameterized, openCommandOptionsIfSupported(for: item) {
+        if item.isCommand, (mode == .rightArrow || !isParameterized), openCommandOptionsIfSupported(for: item) {
+            return
+        }
+        if item.isCreate, mode == .rightArrow, openCommandOptionsIfSupported(for: item) {
             return
         }
         switch LauncherRanker.tabTransition(
@@ -1641,6 +1644,27 @@ struct LauncherView: View {
     }
 
     private func openCommandOptionsIfSupported(for item: LauncherItem) -> Bool {
+        if case .create(let path) = item.kind {
+            let dispositionSupport = item.dispositionSupport
+            guard dispositionSupport != .none else { return false }
+            let logical = store.pathCatalog.canonicalLogicalPath(forStorage: path)
+            let initialDisposition = presentation.lockedDisposition ?? dispositionSupport.defaultDisposition
+            presentation.commandOptions = LauncherCommandOptionsSession(
+                commandID: "workspace.create-note-at-path",
+                title: "Open \(item.displayTitle)",
+                systemImage: "doc.badge.plus",
+                footerVerb: "open",
+                baseTarget: .path(logical),
+                parameters: [],
+                boundArguments: [:],
+                dispositionSupport: dispositionSupport,
+                initialDisposition: initialDisposition,
+                parentLauncherItemID: item.id,
+                createPath: path
+            )
+            presentation.spec.query = ""
+            return true
+        }
         guard case .command(let descriptor, let typedTitle) = item.kind else { return false }
         let (canonicalID, initialBoundArgs): (String, [String: CommandValue]) = {
             switch descriptor.target {
@@ -1744,6 +1768,11 @@ struct LauncherView: View {
 
         clearMacKeyModifiers()
         isSearchFocused = false
+        if let createPath = options.createPath {
+            historyStore.recordUse(target: options.baseTarget)
+            onCreateNote(createPath, effectiveDisposition)
+            return
+        }
         historyStore.recordUse(target: options.reusableTarget)
 
         if let execDescriptor = store.commandCatalog.command(id: options.commandID),
