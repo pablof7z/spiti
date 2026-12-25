@@ -421,4 +421,73 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertNil(session.firstAskParameterID)
         XCTAssertEqual(session.boundArguments[NewNoteCommandArgs.directory]?.stringValue, "/projects/spiti")
     }
+
+    func testSplitSizeBelongsToOpenDispositionAndCommandOptions() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+
+        // 1. Wire parsing and formatting on OpenDisposition
+        XCTAssertEqual(OpenDisposition(wireValue: "split-right:33%"), .split(.right, size: .fraction(0.33)))
+        XCTAssertEqual(OpenDisposition(wireValue: "split-down:300px"), .split(.down, size: .pixels(300)))
+        XCTAssertEqual(OpenDisposition.split(.right, size: .pixels(360)).wireValue, "split-right:360px")
+        XCTAssertNil(OpenDisposition(wireValue: "new-tab:33%"))
+
+        // 2. Command Options hides Split Width/Height until a split target is selected
+        var session = LauncherCommandOptionsSession(
+            commandID: CommandID.newNote,
+            title: "New Note",
+            systemImage: "square.and.pencil",
+            footerVerb: "create",
+            baseTarget: .command(id: CommandID.newNote),
+            parameters: BuiltInExecutableCommands.newNote.parameters,
+            dispositionSupport: .allPaneTargets(default: .currentPane)
+        )
+        let initialRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
+        XCTAssertNil(initialRows.first(where: { $0.id == LauncherCommandOptionsSession.splitSizeRowID }))
+
+        // 3. Selecting Split Right reveals Split Width; typing "360px" sets custom pixel width
+        let targetRow = try XCTUnwrap(initialRows.first(where: { $0.id == LauncherCommandOptionsSession.targetRowID }))
+        XCTAssertEqual(session.drillIn(row: targetRow, allowExecute: false), .drilled)
+        let splitRightRow = try XCTUnwrap(
+            session.rows(query: "split right", catalog: store.commandCatalog, completions: []).first
+        )
+        XCTAssertEqual(session.drillIn(row: splitRightRow, allowExecute: false), .updatedValue)
+
+        let afterSplitRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
+        let sizeRow = try XCTUnwrap(afterSplitRows.first(where: { $0.id == LauncherCommandOptionsSession.splitSizeRowID }))
+        XCTAssertEqual(sizeRow.title, "Split Width")
+        XCTAssertEqual(sizeRow.valueBadge, "50% (Default)")
+
+        XCTAssertEqual(session.drillIn(row: sizeRow, allowExecute: false), .drilled)
+        let customRows = session.rows(query: "360px", catalog: store.commandCatalog, completions: [])
+        let customRow = try XCTUnwrap(customRows.first)
+        XCTAssertEqual(customRow.title, "Set Width to 360px")
+        XCTAssertEqual(session.drillIn(row: customRow, allowExecute: false), .updatedValue)
+        XCTAssertEqual(session.selectedDisposition, .split(.right, size: .pixels(360)))
+
+        let updatedRootRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
+        XCTAssertEqual(
+            updatedRootRows.first(where: { $0.id == LauncherCommandOptionsSession.targetRowID })?.valueBadge,
+            "Split Right · 360px"
+        )
+        XCTAssertEqual(
+            updatedRootRows.first(where: { $0.id == LauncherCommandOptionsSession.splitSizeRowID })?.valueBadge,
+            "360px"
+        )
+
+        // 4. Switching to Split Below switches the option row to Split Height and resets width pixels
+        let targetRow2 = try XCTUnwrap(updatedRootRows.first(where: { $0.id == LauncherCommandOptionsSession.targetRowID }))
+        XCTAssertEqual(session.drillIn(row: targetRow2, allowExecute: false), .drilled)
+        let splitBelowRow = try XCTUnwrap(
+            session.rows(query: "split below", catalog: store.commandCatalog, completions: []).first
+        )
+        XCTAssertEqual(session.drillIn(row: splitBelowRow, allowExecute: false), .updatedValue)
+        XCTAssertEqual(session.selectedDisposition, .split(.down, size: nil))
+        let heightRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
+        XCTAssertEqual(
+            heightRows.first(where: { $0.id == LauncherCommandOptionsSession.splitSizeRowID })?.title,
+            "Split Height"
+        )
+    }
 }

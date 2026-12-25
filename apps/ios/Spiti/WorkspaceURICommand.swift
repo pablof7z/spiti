@@ -81,7 +81,7 @@ struct OpenURIArguments {
     let uri: String?
     let target: String?
     let disposition: OpenDisposition?
-    let width: PaneWidthSpec?
+    let width: SplitPaneSize?
 
     var hasPaneOptions: Bool { target != nil || width != nil }
 
@@ -129,7 +129,7 @@ struct OpenURIArguments {
             default:
                 input = nil
             }
-            guard let value = PaneWidthSpec.parse(input) else {
+            guard let value = SplitPaneSize.parse(input) else {
                 throw InvalidValue(parameter: Parameter.width.rawValue, expected: "a positive fraction or pixel width")
             }
             width = value

@@ -165,7 +165,7 @@ enum DispositionSupport: Equatable, Hashable, Sendable {
         default defaultDisposition: OpenDisposition,
         supported: Set<OpenDisposition>
     ) -> DispositionSupport {
-        .navigable(defaultDisposition: defaultDisposition, supported: supported.union([defaultDisposition]))
+        .navigable(defaultDisposition: defaultDisposition, supported: supported.union([defaultDisposition.baseDisposition]))
     }
 
     static func allPaneTargets(default defaultDisposition: OpenDisposition = .currentPane) -> DispositionSupport {
@@ -649,9 +649,9 @@ extension OpenDisposition {
     var pluginOpenDisposition: PluginOpenDisposition? {
         switch self {
         case .currentPane: return .currentPane
-        case .split(.right): return .splitRight
-        case .split(.down): return .splitBelow
-        case .split(.left), .split(.up): return nil
+        case .split(.right, _): return .splitRight
+        case .split(.down, _): return .splitBelow
+        case .split(.left, _), .split(.up, _): return nil
         case .newTab: return .newTab
         case .backgroundTab: return .backgroundTab
         case .newWindow: return .newWindow

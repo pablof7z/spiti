@@ -2,75 +2,64 @@ import CoreGraphics
 import Foundation
 import SpitiPluginKit
 
-/// Named pane target lookup, nested vertical-split width calculation, and pending-pane rollback
-/// for `workspace.open-uri` and composite command pipelines.
-enum PaneWidthSpec: Equatable, Sendable {
-    case fraction(CGFloat)
-    case pixels(CGFloat)
-
-    static func parse(_ raw: String?) -> PaneWidthSpec? {
-        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !trimmed.isEmpty else {
-            return nil
-        }
-        let isExplicitPixels = trimmed.hasSuffix("px")
-        let cleaned = isExplicitPixels ? String(trimmed.dropLast(2)) : trimmed
-        guard let number = Double(cleaned), number > 0, number.isFinite else {
-            return nil
-        }
-        if !isExplicitPixels && number < 1.0 {
-            return .fraction(CGFloat(number))
-        }
-        return .pixels(CGFloat(number))
-    }
-}
-
+/// Named pane target lookup, nested split sizing (width/height), and pending-pane rollback
+/// for `OpenDisposition.split(_, size:)` and `workspace.open-uri`.
 extension SplitNode {
-    /// Returns the split ID and whether `paneID` sits in `.first` or `.second` for the
-    /// nearest enclosing `.vertical` split ancestor, along with that ancestor's effective
-    /// width as laid out by the enclosing vertical splits.
-    func nearestVerticalSplitAncestor(
+    /// Returns the split ID, whether `paneID` sits in `.first` or `.second`, and the
+    /// ancestor's effective length along `targetAxis` for the nearest enclosing split of `targetAxis`.
+    func nearestSplitAncestor(
         forPaneID targetPaneID: UUID,
-        rootContainerWidth: CGFloat
-    ) -> (splitID: UUID, isSecondChild: Bool, ancestorPixelWidth: CGFloat)? {
+        axis targetAxis: SplitAxis,
+        rootContainerSize: CGSize
+    ) -> (splitID: UUID, isSecondChild: Bool, ancestorPixelLength: CGFloat)? {
         func walk(
             _ node: SplitNode,
             currentWidth: CGFloat,
+            currentHeight: CGFloat,
             best: (UUID, Bool, CGFloat)?
         ) -> (UUID, Bool, CGFloat)? {
             switch node {
             case .leaf(let pane):
                 return pane.id == targetPaneID ? best : nil
             case .split(let id, let axis, let ratio, let first, let second):
-                let (firstWidth, secondWidth) = axis == .vertical
-                    ? Self.resolvedChildLengths(totalLength: currentWidth, ratio: ratio, minChildLength: Self.minPaneWidth)
-                    : (currentWidth, currentWidth)
-                let nextBestFirst: (UUID, Bool, CGFloat)? = axis == .vertical ? (id, false, currentWidth) : best
-                if let found = walk(first, currentWidth: firstWidth, best: nextBestFirst) {
+                let firstW: CGFloat
+                let secondW: CGFloat
+                let firstH: CGFloat
+                let secondH: CGFloat
+                if axis == .vertical {
+                    (firstW, secondW) = Self.resolvedChildLengths(totalLength: currentWidth, ratio: ratio, minChildLength: Self.minPaneWidth)
+                    (firstH, secondH) = (currentHeight, currentHeight)
+                } else {
+                    (firstW, secondW) = (currentWidth, currentWidth)
+                    (firstH, secondH) = Self.resolvedChildLengths(totalLength: currentHeight, ratio: ratio, minChildLength: Self.minPaneHeight)
+                }
+                let axisLength = targetAxis == .vertical ? currentWidth : currentHeight
+                let nextBestFirst: (UUID, Bool, CGFloat)? = axis == targetAxis ? (id, false, axisLength) : best
+                if let found = walk(first, currentWidth: firstW, currentHeight: firstH, best: nextBestFirst) {
                     return found
                 }
-                let nextBestSecond: (UUID, Bool, CGFloat)? = axis == .vertical ? (id, true, currentWidth) : best
-                return walk(second, currentWidth: secondWidth, best: nextBestSecond)
+                let nextBestSecond: (UUID, Bool, CGFloat)? = axis == targetAxis ? (id, true, axisLength) : best
+                return walk(second, currentWidth: secondW, currentHeight: secondH, best: nextBestSecond)
             }
         }
-        return walk(self, currentWidth: rootContainerWidth, best: nil)
+        return walk(self, currentWidth: rootContainerSize.width, currentHeight: rootContainerSize.height, best: nil)
     }
 
-    /// Computes the clamped split ratio (`0.15...0.85`) for a `.vertical` split so that the target child
-    /// achieves `widthSpec` relative to its nearest `.vertical` ancestor's actual pixel width.
+    /// Computes the clamped split ratio (`0.15...0.85`) for a split so that the target child
+    /// achieves `size` relative to its nearest same-axis ancestor's actual pixel length.
     static func clampedSplitRatio(
-        widthSpec: PaneWidthSpec,
-        ancestorPixelWidth: CGFloat,
+        size: SplitPaneSize,
+        ancestorPixelLength: CGFloat,
         isSecondChild: Bool
     ) -> CGFloat {
         let desiredFraction: CGFloat
-        switch widthSpec {
+        switch size {
         case .fraction(let f):
-            desiredFraction = f
+            desiredFraction = CGFloat(f)
         case .pixels(let px):
-            let usableWidth = ancestorPixelWidth - Self.dividerThickness
-            if usableWidth > 0 {
-                desiredFraction = px / usableWidth
+            let usableLength = ancestorPixelLength - Self.dividerThickness
+            if usableLength > 0 {
+                desiredFraction = CGFloat(px) / usableLength
             } else {
                 desiredFraction = 0.4
             }
@@ -152,24 +141,26 @@ extension WorkspaceLayoutController {
         return nil
     }
 
-    /// Applies `widthSpec` to the nearest enclosing `.vertical` split ancestor of `paneID`.
-    func applyVerticalSplitWidth(
+    /// Applies `size` to the nearest enclosing split ancestor of `paneID` along `axis`.
+    func applySplitSize(
         forPaneID paneID: UUID,
-        widthSpec: PaneWidthSpec,
-        rootContainerWidth: CGFloat
+        axis: SplitAxis,
+        size: SplitPaneSize,
+        rootContainerSize: CGSize
     ) {
         guard let tabIndex = tabs.firstIndex(where: { $0.root.containsPane(id: paneID) }) else {
             return
         }
-        guard let ancestor = tabs[tabIndex].root.nearestVerticalSplitAncestor(
+        guard let ancestor = tabs[tabIndex].root.nearestSplitAncestor(
             forPaneID: paneID,
-            rootContainerWidth: rootContainerWidth
+            axis: axis,
+            rootContainerSize: rootContainerSize
         ) else {
             return
         }
         let ratio = SplitNode.clampedSplitRatio(
-            widthSpec: widthSpec,
-            ancestorPixelWidth: ancestor.ancestorPixelWidth,
+            size: size,
+            ancestorPixelLength: ancestor.ancestorPixelLength,
             isSecondChild: ancestor.isSecondChild
         )
         updateSplitRatio(splitID: ancestor.splitID, ratio: Double(ratio), tabID: tabs[tabIndex].id)
@@ -195,13 +186,20 @@ extension WorkspaceLayoutController {
                 }
             }
             return paneID
-        case .split(let direction):
+        case .split(let direction, let splitSize):
             if sourceTab.id != activeTabID { selectTab(id: sourceTab.id) }
             if !splitPane(
                 id: paneID, direction: direction, opening: selection,
                 autoFocus: autoFocus, availableSize: size
             ) {
                 createTab(opening: selection, autoFocus: autoFocus)
+            } else if let splitSize {
+                applySplitSize(
+                    forPaneID: activePaneID,
+                    axis: direction.splitAxis,
+                    size: splitSize,
+                    rootContainerSize: size ?? CGSize(width: 1200, height: 800)
+                )
             }
             return activePaneID
         case .newTab:
@@ -222,12 +220,14 @@ extension WorkspaceLayoutController {
         selection: WorkspaceSidebarSelection,
         explicitTargetName: String?,
         disposition: OpenDisposition,
-        widthSpec: PaneWidthSpec?,
+        widthSpec: SplitPaneSize?,
         rootContainerWidth: CGFloat,
         availableSize: CGSize? = nil,
         sourcePaneID: UUID? = nil,
         onPendingPaneCreated: (UUID) -> Void = { _ in }
     ) -> String? {
+        let resolvedContainerSize = availableSize.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil }
+            ?? CGSize(width: rootContainerWidth, height: 800)
         let target = PaneCommandTarget(explicitTargetName)
         if let target, let existing = findPane(matching: target) {
             if disposition != .backgroundTab && existing.tabID != activeTabID {
@@ -239,11 +239,12 @@ extension WorkspaceLayoutController {
             if disposition != .backgroundTab {
                 focusPane(id: existing.paneID)
             }
-            if let widthSpec {
-                applyVerticalSplitWidth(
+            if let explicitSize = widthSpec ?? disposition.splitSize {
+                applySplitSize(
                     forPaneID: existing.paneID,
-                    widthSpec: widthSpec,
-                    rootContainerWidth: rootContainerWidth
+                    axis: disposition.splitDirection?.splitAxis ?? .vertical,
+                    size: explicitSize,
+                    rootContainerSize: resolvedContainerSize
                 )
             }
             return target.wireValue
@@ -263,10 +264,11 @@ extension WorkspaceLayoutController {
             persistImmediately()
         }
         if let widthSpec {
-            applyVerticalSplitWidth(
+            applySplitSize(
                 forPaneID: resolvedPaneID,
-                widthSpec: widthSpec,
-                rootContainerWidth: rootContainerWidth
+                axis: disposition.splitDirection?.splitAxis ?? .vertical,
+                size: widthSpec,
+                rootContainerSize: resolvedContainerSize
             )
         }
         if selection.isPendingURI && resolvedPaneID != originalPaneID {

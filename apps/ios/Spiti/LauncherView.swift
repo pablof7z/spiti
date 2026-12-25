@@ -209,6 +209,10 @@ struct LauncherView: View {
             switch options.currentTier {
             case .root: return "Filter options or press ↩ to \(options.footerVerb)…"
             case .target: return "Choose target…"
+            case .splitSize(let axis):
+                return axis == .vertical
+                    ? "Filter presets or type e.g. 33%, 400px…"
+                    : "Filter presets or type e.g. 33%, 300px…"
             case .parameter(let id):
                 if let param = options.parameters.first(where: { $0.id == id }) {
                     return param.kind == .text ? "Type \(param.placeholder)…" : "Choose \(param.placeholder)…"

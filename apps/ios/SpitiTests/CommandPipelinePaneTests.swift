@@ -101,9 +101,13 @@ final class CommandPipelinePaneTests: XCTestCase {
         let frames = root.layoutFrames(in: CGRect(x: 0, y: 0, width: 1000, height: 600))
         let measuredWidth = try XCTUnwrap(frames[target.id]).width
             + (try XCTUnwrap(frames[sibling.id])).width + SplitNode.dividerThickness
-        let ancestor = try XCTUnwrap(root.nearestVerticalSplitAncestor(forPaneID: target.id, rootContainerWidth: 1000))
+        let ancestor = try XCTUnwrap(root.nearestSplitAncestor(
+            forPaneID: target.id,
+            axis: .vertical,
+            rootContainerSize: CGSize(width: 1000, height: 600)
+        ))
         XCTAssertEqual(ancestor.splitID, nested.id)
-        XCTAssertEqual(ancestor.ancestorPixelWidth, measuredWidth)
+        XCTAssertEqual(ancestor.ancestorPixelLength, measuredWidth)
     }
 
     func testAnonymousPipelineTargetDoesNotExposePaneIdentity() throws {
@@ -133,5 +137,49 @@ final class CommandPipelinePaneTests: XCTestCase {
         XCTAssertNil(stale)
         XCTAssertEqual(controller.activePane.selection, .note(path: "a.md"))
         XCTAssertNil(controller.activePane.targetName)
+    }
+
+    func testDispositionSplitSizeAppliesToVerticalAndHorizontalSplits() throws {
+        // Vertical split right with explicit pixel width
+        let rightController = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
+        _ = rightController.placeInWorkspace(
+            .note(path: "b.md"),
+            disposition: .split(.right, size: .pixels(360)),
+            sourcePaneID: nil,
+            availableSize: CGSize(width: 1200, height: 800)
+        )
+        guard case .split(_, let rightAxis, let rightRatio, _, _) = rightController.activeTab.root else {
+            return XCTFail("Expected vertical split root")
+        }
+        XCTAssertEqual(rightAxis, .vertical)
+        XCTAssertEqual(rightRatio, 1.0 - 360.0 / (1200.0 - Double(SplitNode.dividerThickness)), accuracy: 0.01)
+
+        // Horizontal split below with fractional height
+        let downController = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
+        _ = downController.placeInWorkspace(
+            .note(path: "b.md"),
+            disposition: .split(.down, size: .fraction(0.30)),
+            sourcePaneID: nil,
+            availableSize: CGSize(width: 1200, height: 800)
+        )
+        guard case .split(_, let downAxis, let downRatio, _, _) = downController.activeTab.root else {
+            return XCTFail("Expected horizontal split root")
+        }
+        XCTAssertEqual(downAxis, .horizontal)
+        XCTAssertEqual(downRatio, 0.70, accuracy: 0.01)
+
+        // Horizontal split above with pixel height
+        let upController = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
+        _ = upController.placeInWorkspace(
+            .note(path: "b.md"),
+            disposition: .split(.up, size: .pixels(240)),
+            sourcePaneID: nil,
+            availableSize: CGSize(width: 1200, height: 800)
+        )
+        guard case .split(_, let upAxis, let upRatio, _, _) = upController.activeTab.root else {
+            return XCTFail("Expected horizontal split root")
+        }
+        XCTAssertEqual(upAxis, .horizontal)
+        XCTAssertEqual(upRatio, 240.0 / (800.0 - Double(SplitNode.dividerThickness)), accuracy: 0.01)
     }
 }

@@ -29,12 +29,14 @@ enum LauncherCaretBoundary {
 enum LauncherCommandOptionsTier: Equatable, Hashable, Sendable {
     case root
     case target
+    case splitSize(SplitAxis)
     case parameter(String)
 
     var breadcrumbTitle: String? {
         switch self {
         case .root: return nil
         case .target: return "Target"
+        case .splitSize(let axis): return axis == .vertical ? "Split Width" : "Split Height"
         case .parameter(let id): return id.capitalized
         }
     }
@@ -45,8 +47,10 @@ struct LauncherOptionRow: Identifiable, Equatable, Hashable, Sendable {
     enum Kind: Equatable, Hashable, Sendable {
         case execute
         case targetOption
+        case splitSizeOption(SplitAxis)
         case parameterOption(PluginCommandParameter)
         case dispositionLeaf(OpenDisposition)
+        case splitSizeLeaf(SplitPaneSize?)
         case parameterCompletion(parameterID: String, value: String)
         case clearParameter(parameterID: String)
     }
@@ -64,21 +68,27 @@ struct LauncherOptionRow: Identifiable, Equatable, Hashable, Sendable {
 /// Pure flat option projection for `OpenDisposition`.
 enum LauncherDispositionOptionTree {
     static func shortLabel(for disposition: OpenDisposition, support: DispositionSupport) -> String {
+        let base: String
         switch disposition {
         case .currentPane:
             if case .navigable(_, let supported) = support, supported.contains(.externalApp) {
-                return "In App"
+                base = "In App"
+            } else {
+                base = "Current Pane"
             }
-            return "Current Pane"
-        case .split(.left): return "Split Left"
-        case .split(.right): return "Split Right"
-        case .split(.up): return "Split Above"
-        case .split(.down): return "Split Below"
-        case .newTab: return "New Tab"
-        case .backgroundTab: return "Background Tab"
-        case .newWindow: return "New Window"
-        case .externalApp: return "Browser"
+        case .split(.left, _): base = "Split Left"
+        case .split(.right, _): base = "Split Right"
+        case .split(.up, _): base = "Split Above"
+        case .split(.down, _): base = "Split Below"
+        case .newTab: base = "New Tab"
+        case .backgroundTab: base = "Background Tab"
+        case .newWindow: base = "New Window"
+        case .externalApp: base = "Browser"
         }
+        if let size = disposition.splitSize {
+            return "\(base) · \(size.shortLabel)"
+        }
+        return base
     }
 
     static func rowID(for disposition: OpenDisposition) -> String {
@@ -103,17 +113,75 @@ enum LauncherDispositionOptionTree {
                !presentation.actionTitle.lowercased().contains(q) {
                 return nil
             }
+            let isActive = active.baseDisposition == disposition
             return LauncherOptionRow(
                 id: rowID(for: disposition),
                 title: label,
-                subtitle: disposition == defaultDisposition ? "Default" : nil,
+                subtitle: disposition == defaultDisposition.baseDisposition ? "Default" : nil,
                 systemImage: presentation.systemImage,
-                valueBadge: nil,
+                valueBadge: isActive ? active.splitSize?.shortLabel : nil,
                 hasChildren: false,
-                isSelectedValue: active == disposition,
+                isSelectedValue: isActive,
                 kind: .dispositionLeaf(disposition)
             )
         }
+    }
+
+    static func splitSizeRows(
+        axis: SplitAxis,
+        current: SplitPaneSize?,
+        query: String
+    ) -> [LauncherOptionRow] {
+        let dimension = axis == .vertical ? "Width" : "Height"
+        let icon = axis == .vertical ? "arrow.left.and.right" : "arrow.up.and.down"
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var rows: [LauncherOptionRow] = []
+
+        if !q.isEmpty, let custom = SplitPaneSize.parse(q) {
+            rows.append(LauncherOptionRow(
+                id: "split-size.custom.\(custom.wireValue)",
+                title: "Set \(dimension) to \(custom.shortLabel)",
+                subtitle: "Custom \(dimension.lowercased())",
+                systemImage: icon,
+                valueBadge: custom.shortLabel,
+                hasChildren: false,
+                isSelectedValue: current == custom,
+                kind: .splitSizeLeaf(custom)
+            ))
+        }
+
+        if q.isEmpty || "default".contains(q) || "50%".contains(q) || "clear".contains(q) {
+            rows.append(LauncherOptionRow(
+                id: "split-size.default",
+                title: "Default (50%)",
+                subtitle: "Equal split",
+                systemImage: icon,
+                valueBadge: nil,
+                hasChildren: false,
+                isSelectedValue: current == nil,
+                kind: .splitSizeLeaf(nil)
+            ))
+        }
+
+        for preset in SplitPaneSize.presets {
+            if !q.isEmpty,
+               !preset.label.lowercased().contains(q),
+               !preset.size.shortLabel.lowercased().contains(q) {
+                continue
+            }
+            rows.append(LauncherOptionRow(
+                id: "split-size.\(preset.size.wireValue)",
+                title: preset.label,
+                subtitle: nil,
+                systemImage: icon,
+                valueBadge: nil,
+                hasChildren: false,
+                isSelectedValue: current == preset.size,
+                kind: .splitSizeLeaf(preset.size)
+            ))
+        }
+
+        return rows
     }
 }
 
@@ -133,6 +201,7 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
 
     static let executeRowID = "option.execute"
     static let targetRowID = "option.target"
+    static let splitSizeRowID = "option.split-size"
 
     let commandID: String
     let title: String
@@ -284,6 +353,24 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
                         kind: .targetOption
                     ))
                 }
+                if let direction = effective.splitDirection {
+                    let axis = direction.splitAxis
+                    let sizeTitle = axis == .vertical ? "Split Width" : "Split Height"
+                    let sizeSubtitle = axis == .vertical ? "New pane width" : "New pane height"
+                    let sizeBadge = effective.splitSize?.shortLabel ?? "50% (Default)"
+                    if q.isEmpty || sizeTitle.lowercased().contains(q) || "size".contains(q) || sizeBadge.lowercased().contains(q) {
+                        list.append(LauncherOptionRow(
+                            id: Self.splitSizeRowID,
+                            title: sizeTitle,
+                            subtitle: sizeSubtitle,
+                            systemImage: axis == .vertical ? "arrow.left.and.right" : "arrow.up.and.down",
+                            valueBadge: sizeBadge,
+                            hasChildren: true,
+                            isSelectedValue: false,
+                            kind: .splitSizeOption(axis)
+                        ))
+                    }
+                }
             }
             for param in parameters {
                 let label = param.placeholder.capitalized
@@ -318,6 +405,14 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
             return LauncherDispositionOptionTree.targetRows(
                 support: dispositionSupport,
                 current: selectedDisposition,
+                query: query
+            )
+
+        case .splitSize(let axis):
+            let effective = selectedDisposition ?? dispositionSupport.defaultDisposition ?? .currentPane
+            return LauncherDispositionOptionTree.splitSizeRows(
+                axis: axis,
+                current: effective.splitSize,
                 query: query
             )
 
@@ -365,13 +460,31 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
             tierStack.append(.target)
             selectedRowID = nil
             return .drilled
+        case .splitSizeOption(let axis):
+            selectionStack.append(row.id)
+            tierStack.append(.splitSize(axis))
+            selectedRowID = nil
+            return .drilled
         case .parameterOption(let param):
             selectionStack.append(row.id)
             tierStack.append(.parameter(param.id))
             selectedRowID = nil
             return .drilled
         case .dispositionLeaf(let disposition):
-            selectedDisposition = disposition
+            if let existingDir = selectedDisposition?.splitDirection,
+               let newDir = disposition.splitDirection,
+               existingDir.splitAxis == newDir.splitAxis {
+                selectedDisposition = disposition.withSplitSize(selectedDisposition?.splitSize)
+            } else {
+                selectedDisposition = disposition
+            }
+            tierStack = [.root]
+            selectionStack.removeAll()
+            selectedRowID = Self.executeRowID
+            return .updatedValue
+        case .splitSizeLeaf(let size):
+            let effective = selectedDisposition ?? dispositionSupport.defaultDisposition ?? .currentPane
+            selectedDisposition = effective.withSplitSize(size)
             tierStack = [.root]
             selectionStack.removeAll()
             selectedRowID = Self.executeRowID
@@ -408,15 +521,18 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         row: LauncherOptionRow
     ) -> (shouldExecute: Bool, resolvedDisposition: OpenDisposition?) {
         switch row.kind {
-        case .dispositionLeaf(let disposition):
+        case .dispositionLeaf:
             _ = drillIn(row: row, allowExecute: false)
-            return (true, disposition)
+            return (true, selectedDisposition)
+        case .splitSizeLeaf:
+            _ = drillIn(row: row, allowExecute: false)
+            return (true, selectedDisposition)
         case .parameterCompletion, .clearParameter:
             _ = drillIn(row: row, allowExecute: false)
             return (true, selectedDisposition)
         case .execute:
             return (true, selectedDisposition)
-        case .targetOption, .parameterOption:
+        case .targetOption, .splitSizeOption, .parameterOption:
             return (false, nil)
         }
     }

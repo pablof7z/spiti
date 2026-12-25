@@ -61,12 +61,12 @@ enum PinnedOpenDisposition: String, Codable, CaseIterable, Equatable, Hashable, 
     init?(openDisposition: OpenDisposition) {
         switch openDisposition {
         case .currentPane: self = .currentPane
-        case .split(.right): self = .splitRight
-        case .split(.down): self = .splitBelow
+        case .split(.right, _): self = .splitRight
+        case .split(.down, _): self = .splitBelow
         case .newTab: self = .newTab
         case .backgroundTab: self = .backgroundTab
         case .newWindow: self = .newWindow
-        case .split(.left), .split(.up), .externalApp:
+        case .split(.left, _), .split(.up, _), .externalApp:
             return nil
         }
     }
