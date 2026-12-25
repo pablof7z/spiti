@@ -711,14 +711,6 @@ enum LayeredSettingsResolver {
         return (parentDir, stem)
     }
 
-    static func folderTitleProperties(
-        at scope: String, rules: [String: [String]], inherited: Bool = true
-    ) -> [String]? {
-        guard !rules.isEmpty, let key = folderSettingsScopeKey(scopePath: scope) else { return nil }
-        if !inherited { return rules[key] }
-        return ancestors(of: key).reversed().lazy.compactMap { rules[$0] }.first
-    }
-
     // MARK: - Lookup Helpers
 
     private static func sharedDirectoryNode(

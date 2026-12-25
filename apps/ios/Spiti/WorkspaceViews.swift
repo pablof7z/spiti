@@ -174,7 +174,6 @@ struct WorkspaceDocumentScreen: View {
     @State private var documentIsVisible = false
     @State private var moveObserverID: UUID?
     @State private var movedDocumentFrom: String?
-    @State private var titleMetadataSignalRevision: UInt64 = 0
     @Environment(\.documentBlockRequests) private var blockRequests
 
     private struct BlockInsertionPresentation: Identifiable {
@@ -1070,14 +1069,12 @@ struct WorkspaceDocumentScreen: View {
             )
         }()
 
-        let _ = titleMetadataSignalRevision
         Group {
             if showsContactRenderer {
                 ContactDetailView(
                     store: store,
                     path: effectivePath,
                     document: document,
-                    titleProperties: store.documentTitleProperties(for: effectivePath, document: document),
                     appearance: resolvedAppearance,
                     pageIconImage: pageIconImage,
                     liveMarkers: effectivePath == sync.openPath ? sync.liveMarkers : [],
@@ -1097,9 +1094,6 @@ struct WorkspaceDocumentScreen: View {
                 )
                 .ignoresSafeArea(.container, edges: .bottom)
             }
-        }
-        .onReceive(store.livePropertySignalBus.publisher(forPath: effectivePath, sort: store.folderSort(forNotePath: effectivePath))) {
-            titleMetadataSignalRevision &+= 1
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -1362,7 +1356,6 @@ struct WorkspaceDocumentScreen: View {
             isContact: document.isContact,
             pageIcon: document.icon,
             pageIconImage: store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon),
-            titleProperties: store.documentTitleProperties(for: effectivePath, document: document),
             showsDocumentTitle: showsDocumentTitle,
             isArchived: isArchivedNote,
             isDraft: isDraft,

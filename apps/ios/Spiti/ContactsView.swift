@@ -228,7 +228,6 @@ struct ContactDetailView: View {
     let store: WorkspaceStore
     let path: String
     let document: NoteDocument
-    var titleProperties: [PathMetadataField] = []
     let appearance: AppearanceSettings
     let pageIconImage: UIImage?
     let liveMarkers: [LiveCollaboratorMarker]
@@ -429,9 +428,6 @@ struct ContactDetailView: View {
                         fontSize: appearance.fontSize
                     ))
                     .foregroundStyle(.primary)
-                    .multilineTextAlignment(.center)
-
-                DocumentTitleProperties(fields: titleProperties, roster: store.roster)
                     .multilineTextAlignment(.center)
 
                 if let subtitle = subtitleLine {

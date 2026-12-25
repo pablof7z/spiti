@@ -26,16 +26,6 @@ The repository includes Wondelai's UX Heuristics 1.6.0 and iOS HIG Design 1.5.1,
 
 Type, Tags, Todo Status, and Assigned to use independent native switches in the filter editor. Results update live while the filter sheet stays open. Use Back to edit another filter, or Done to return to the results.
 
-## Document title properties
-
-Open a folder's Settings. **Subtitle** edits the same shared ordered list as the folder's `.settings.json`.
-
-```json
-{"title_properties":["phase","status","mosaico-agent","updated_at","updated_by"]}
-```
-
-A document uses its nearest folder selection. An omitted setting inherits, and an empty array hides the subtitle for the folder and its descendants. The subtitle wraps beneath the in-content title and skips unavailable values. The author comes from the existing `updated_by` metadata.
-
 ## Review a running build
 
 Use the M1 iOS handoff in `~/.agents/skills/m1-simulator-tests/SKILL.md` for routine testing. Use the same skill’s “M3 interactive review” section for local review on M3. Hold the shared review lease from before boot or install through evidence capture and shutdown. Resolve `NOTES_SIMULATOR_ID` by the exact shared device name. Include the shared iPad for changes that affect its layout or navigation. Send checks that need a fresh or extra simulator to M1.

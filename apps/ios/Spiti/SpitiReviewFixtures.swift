@@ -20,7 +20,6 @@ enum UIReviewScenario: String {
     case todoHierarchy = "todo-hierarchy"
     case fileCardsShowcase = "file-cards-showcase"
     case unifiedHomeShowcase = "unified-home-showcase"
-    case titleProperties = "title-properties"
     case changesShowcase = "changes-showcase"
     case calendarShowcase = "calendar-showcase"
     case noteImageDisplay = "note-image-display"
@@ -213,7 +212,6 @@ enum SpitiReviewFixtures {
             || scenario == .fileCardsShowcase
             || scenario == .unifiedHomeShowcase
             || scenario == .changesShowcase
-            || scenario == .titleProperties
             || scenario == .calendarShowcase
             || scenario == .noteImageDisplay
             || scenario == .linkedNoteRendering
@@ -1111,21 +1109,6 @@ enum SpitiReviewFixtures {
             # Maria Garcia
             Confirm faucet gasket #home
             """)
-
-        case .titleProperties:
-            store.edit("home.md", text: """
-            ---
-            Phase: implementation
-            status: open
-            internal-note: hidden
-            ---
-            # Title properties example
-
-            [Review task](work/task.md)
-            """)
-            store.edit("work/task.md", text: "---\nPhase: review\nstatus: ready\n---\n# Review task\n")
-            try? store.notes.setFolderTitleProperties(scopePath: "/", keys: ["phase", "status", "updated_at", "updated_by"])
-            try? store.reload()
 
         case .changesShowcase:
             let now = Date()

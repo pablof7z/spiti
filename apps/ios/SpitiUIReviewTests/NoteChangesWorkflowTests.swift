@@ -3,55 +3,6 @@ import XCTest
 
 final class NoteChangesWorkflowTests: XCTestCase {
     @MainActor
-    func testConfiguredTitlePropertiesAreVisible() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "title-properties"
-        app.launch()
-
-        let summary = app.staticTexts["document-title-properties"]
-        XCTAssertTrue(summary.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(summary.label.contains("Phase: implementation"))
-        XCTAssertTrue(summary.label.contains("status: open"))
-        XCTAssertTrue(summary.label.contains("Updated by: Alex"))
-        XCTAssertFalse(summary.label.contains("internal-note"))
-        capture("Document title properties", in: app)
-
-        let actions = app.buttons["note-actions"].firstMatch
-        XCTAssertTrue(actions.waitForExistence(timeout: 5))
-        actions.tap()
-        let settings = app.buttons["note-settings-action"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 5))
-        settings.tap()
-        let general = app.buttons["path-settings-general-row"].firstMatch
-        XCTAssertTrue(general.waitForExistence(timeout: 5))
-        general.tap()
-        let page = app.navigationBars["General"]
-        XCTAssertTrue(page.waitForExistence(timeout: 5))
-        let removeStatus = app.buttons["title-property-remove-status"].firstMatch
-        for _ in 0..<4 where !removeStatus.isHittable {
-            app.swipeUp()
-        }
-        XCTAssertTrue(removeStatus.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Folder title property settings", in: app)
-        removeStatus.tap()
-
-        let close = app.buttons["path-settings-close"].firstMatch
-        if !close.exists {
-            page.buttons.firstMatch.tap()
-        }
-        XCTAssertTrue(close.waitForExistence(timeout: 5))
-        close.tap()
-        XCTAssertTrue(summary.waitForExistence(timeout: 5))
-        let statusIsHidden = NSPredicate(format: "NOT (label CONTAINS %@)", "status:")
-        expectation(for: statusIsHidden, evaluatedWith: summary)
-        waitForExpectations(timeout: 5)
-        XCTAssertTrue(summary.label.contains("Phase: implementation"))
-        capture("Document title after removing status", in: app)
-    }
-
-    @MainActor
     func testChangesTimelineDiffFullNoteAndRestoreFlow() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

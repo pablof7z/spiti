@@ -213,15 +213,6 @@ struct LogicalPathCatalog {
         storageDirectory(for: scope).map { "/" + $0 } ?? scope.authoredPath
     }
 
-    func hasDescendant(of scopePath: String) -> Bool {
-        guard let scope = folderSettingsScopeKey(scopePath: scopePath) else { return false }
-        let prefix = scope == "/" ? scope : scope + "/"
-        return byLowerStorage.values.contains { entry in
-            guard let key = folderSettingsScopeKey(scopePath: entry.logicalPath) else { return false }
-            return key != scope && key.utf8.starts(with: prefix.utf8)
-        }
-    }
-
     func companionDirectory(forStorage storagePath: String) -> String {
         if let entry = entry(forStorage: storagePath) {
             return entry.companionDir

@@ -64,18 +64,10 @@ struct PathSettingsSheet: View {
         store.definedPinnedCommands(forScopePath: target.scopePath).count
     }
 
-    private var showsTitleProperties: Bool {
-        let hasRule = LayeredSettingsResolver.folderTitleProperties(
-            at: target.scopePath, rules: store.folderTitleRules, inherited: false
-        ) != nil
-        return target.isDirectory || hasRule || store.pathCatalog.hasDescendant(of: target.scopePath)
-    }
-
     private var showsGeneralSection: Bool {
         guard let notePath else { return false }
         return (store.exists(notePath) && store.supportsChangeHistory)
             || capabilities.contains(.delete)
-            || showsTitleProperties
             || (capabilities.contains(.archive) && store.archivedAncestorPath(for: notePath) != nil)
     }
 
@@ -101,7 +93,6 @@ struct PathSettingsSheet: View {
                         notePath: notePath,
                         title: noteTitle,
                         capabilities: capabilities,
-                        showsTitleProperties: showsTitleProperties,
                         onRestoredVersion: {
                             onRestoredVersion?()
                             dismiss()
@@ -326,7 +317,7 @@ struct PathSettingsSheet: View {
     }
 }
 
-/// Host General section: changes, archived parent, subtitle keys, and delete.
+/// Host General section: changes, archived parent, and delete.
 private struct PathGeneralChangesContentView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
@@ -334,7 +325,6 @@ private struct PathGeneralChangesContentView: View {
     let notePath: String?
     let title: String
     let capabilities: PathCapabilities
-    let showsTitleProperties: Bool
     let onRestoredVersion: () -> Void
     let onOpenPath: ((String) -> Void)?
 
@@ -368,15 +358,6 @@ private struct PathGeneralChangesContentView: View {
                         onOpenPath?(ancestor)
                     }
                     .accessibilityIdentifier("note-open-archived-parent-action")
-                }
-            }
-            if showsTitleProperties {
-                Section {
-                    FolderTitleKeysEditor(store: store, sync: sync, target: target)
-                } header: {
-                    Text("Subtitle")
-                } footer: {
-                    Text("Keys included in the subtitle for notes in this folder.")
                 }
             }
             if let notePath, capabilities.contains(.delete) {

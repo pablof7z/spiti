@@ -156,7 +156,6 @@ final class WorkspaceStore: ObservableObject {
     }
     @Published private(set) var groupName: String?
     @Published private(set) var autoHidePropertyKeys: [String] = WorkspaceStore.defaultAutoHidePropertyKeys
-    private(set) var folderTitleRules: [String: [String]] = [:]
     @Published private(set) var sharedPathSettings: [String: SettingsNode] = [:] {
         didSet {
             cachedResolvedPinnedCommands.removeAll()
@@ -1306,7 +1305,6 @@ final class WorkspaceStore: ObservableObject {
         let personLayouts: [WorkspaceLayoutDefinition]
         let startPageLogicalPath: String
         let resolvedStartPageStoragePath: String?
-        let folderTitleRules: [String: [String]]
         let propertyRegistry: PropertyRegistry
         let peerAssets: [PeerAssetMeta]?
         let folderIcons: [String: String]
@@ -1383,7 +1381,6 @@ final class WorkspaceStore: ObservableObject {
             personLayouts: mappedLayouts,
             startPageLogicalPath: startPageLogicalPath,
             resolvedStartPageStoragePath: resolvedStartPageStoragePath,
-            folderTitleRules: folderTitlePropertyRules(settings: rawPathSettings),
             propertyRegistry: decodedPropertyRegistry,
             peerAssets: peerAssets,
             folderIcons: folderIcons,
@@ -1530,7 +1527,6 @@ final class WorkspaceStore: ObservableObject {
         }
         var pathSettingsChanged = false
         if sharedPathSettings != snapshot.decodedPathSettings {
-            folderTitleRules = snapshot.folderTitleRules
             sharedPathSettings = snapshot.decodedPathSettings
             pinnedCommandsRevisionTick += 1
             pathSettingsChanged = true
@@ -2264,44 +2260,6 @@ final class WorkspaceStore: ObservableObject {
         let key: RowPropertyKey
         let label: String
         var id: RowPropertyKey { key }
-    }
-
-    func documentTitleProperties(for path: String, document: NoteDocument) -> [PathMetadataField] {
-        guard !folderTitleRules.isEmpty else { return [] }
-        let scope = LayeredSettingsResolver.scopePath(forNotePath: path, in: pathCatalog)
-        guard let keys = LayeredSettingsResolver.folderTitleProperties(at: scope, rules: folderTitleRules),
-              !keys.isEmpty else { return [] }
-
-        let selection = Set(keys)
-        let frontmatter: [PathMetadataField] = document.userProperties.compactMap { property in
-            let key = property.id
-            guard selection.contains(key), !pluginHost.pluginOwnedPropertyKeys.contains(key) else { return nil }
-            let type = propertyRegistry.resolvedType(forKey: key, sampleRawValue: property.value)
-            let value = PropertySchema.formattedSummaryValue(
-                PropertySchema.parseValue(property.value, as: type),
-                raw: property.value,
-                roster: roster,
-                showUnresolvedReference: false
-            ).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !value.isEmpty else { return nil }
-            return PathMetadataField(
-                key: key,
-                label: property.key,
-                value: .text(value),
-                isReadOnly: false,
-                source: .frontmatter
-            )
-        }
-        let fields = pathMetadata.fields(for: notePath(path) ?? path, frontmatter: frontmatter)
-        return keys.compactMap { key in
-            fields.first { field in
-                guard PropertySchema.normalizeKey(field.key) == key else { return false }
-                if case .text(let value) = field.value {
-                    return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                }
-                return true
-            }
-        }
     }
 
     func documentPropertyLabels(excludingMetadata keys: Set<String> = []) -> [String: String] {
