@@ -537,179 +537,130 @@ struct LauncherView: View {
     // MARK: - Header
 
     private var searchHeader: some View {
-        HStack(spacing: 8) {
-            if presentation.composition == nil {
-                Menu {
-                    Picker("Launcher View", selection: Binding(
-                        get: { selectedTab },
-                        set: { newTab in
-                            selectTab(newTab)
-                            isSearchFocused = true
-                        }
-                    )) {
-                        ForEach(LauncherTab.allCases) { tab in
-                            Label("\(tab.title) (\(tab.shortcutHint))", systemImage: tab.systemImage)
-                                .tag(tab)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: selectedTab.selectedSystemImage)
-                            .font(.system(size: 14, weight: .medium))
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Color(uiColor: .secondarySystemFill))
-                    )
-                    .contentShape(Rectangle())
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .help("Switch Launcher view (\(selectedTab.title), \(selectedTab.shortcutHint))")
-                .accessibilityLabel("Launcher view: \(selectedTab.title)")
-                .accessibilityIdentifier("launcher-view-switcher")
-            }
-
-            if let comp = presentation.composition {
-                compositionHeaderPrefix(comp)
-                    .layoutPriority(0)
-            }
-
+        VStack(alignment: .leading, spacing: 6) {
             if let scope = activeScope {
-                scopeBreadcrumbPrefix(scope)
-                    .layoutPriority(0)
-            }
-
-            if isEditingCompositionText {
-                Spacer(minLength: 0)
-            } else {
-                QuickOpenTextField(
-                    text: queryBinding,
-                    placeholder: searchPlaceholder,
-                    isFocused: $isSearchFocused,
-                    querySelection: presentation.querySelection,
-                    selectionToken: presentation.selectionToken,
-                    accessibilityIdentifier: "launcher-input",
-                    accessibilityLabel: "Search notes, commands, or actions",
-                    onMoveUp: { moveSelection(by: -1) },
-                    onMoveDown: { moveSelection(by: 1) },
-                    onPipe: {
-                        guard presentation.composition?.activeParameter == nil else { return false }
-                        return beginPipeSelection()
+                LauncherScopeBar(
+                    scope: scope,
+                    resolvedBreadcrumbs: resolvedBreadcrumbs(from: scope.breadcrumbs),
+                    hasDescendants: cachedVisibleParentScopes.contains(scope.logicalPath),
+                    onSelectIndex: { index in
+                        if let truncated = scope.truncated(to: index) {
+                            presentation.spec.pathScope = LauncherPathScope(path: truncated.logicalPath, mode: truncated.mode)
+                        } else {
+                            presentation.spec.pathScope = nil
+                        }
+                        isSearchFocused = true
                     },
-                    onTab: { completeSelectedItem() },
-                    onBackspaceWhenEmpty: { popScopeLevel() },
-                    onSubmit: { submitSelectedItem() },
-                    onShiftSubmit: { submitTypedCreateIfPossible() },
-                    onDispositionSubmit: { action in
-                        let mods = keymap.navigationModifiers.modifiers(for: action) ?? []
-                        submitSelectedItem(explicitModifiers: mods)
-                    },
-                    onLauncherCommand: { commandID in
-                        handleLauncherScopedCommand(commandID)
-                    },
-                    onSelectTab: { tab in
-                        selectTab(tab)
-                    },
-                    onCancel: dismissLauncher
+                    onClearScope: {
+                        presentation.spec.pathScope = nil
+                        isSearchFocused = true
+                    }
                 )
-                .frame(minWidth: 140, maxWidth: .infinity)
-                .layoutPriority(1)
-                .fixedSize(horizontal: false, vertical: true)
             }
 
-            if !query.isEmpty {
-                Button {
-                    presentation.spec.query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
+            HStack(spacing: 8) {
+                if presentation.composition == nil {
+                    Menu {
+                        Picker("Launcher View", selection: Binding(
+                            get: { selectedTab },
+                            set: { newTab in
+                                selectTab(newTab)
+                                isSearchFocused = true
+                            }
+                        )) {
+                            ForEach(LauncherTab.allCases) { tab in
+                                Label("\(tab.title) (\(tab.shortcutHint))", systemImage: tab.systemImage)
+                                    .tag(tab)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: selectedTab.selectedSystemImage)
+                                .font(.system(size: 14, weight: .medium))
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
                         .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color(uiColor: .secondarySystemFill))
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .help("Switch Launcher view (\(selectedTab.title), \(selectedTab.shortcutHint))")
+                    .accessibilityLabel("Launcher view: \(selectedTab.title)")
+                    .accessibilityIdentifier("launcher-view-switcher")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
-            }
 
-            if horizontalSizeClass == .compact {
-                Button("Cancel", action: dismissLauncher)
-                    .font(.body)
+                if let comp = presentation.composition {
+                    compositionHeaderPrefix(comp)
+                        .layoutPriority(0)
+                }
+
+                if isEditingCompositionText {
+                    Spacer(minLength: 0)
+                } else {
+                    QuickOpenTextField(
+                        text: queryBinding,
+                        placeholder: searchPlaceholder,
+                        isFocused: $isSearchFocused,
+                        querySelection: presentation.querySelection,
+                        selectionToken: presentation.selectionToken,
+                        accessibilityIdentifier: "launcher-input",
+                        accessibilityLabel: "Search notes, commands, or actions",
+                        onMoveUp: { moveSelection(by: -1) },
+                        onMoveDown: { moveSelection(by: 1) },
+                        onPipe: {
+                            guard presentation.composition?.activeParameter == nil else { return false }
+                            return beginPipeSelection()
+                        },
+                        onTab: { completeSelectedItem() },
+                        onBackspaceWhenEmpty: { popScopeLevel() },
+                        onSubmit: { submitSelectedItem() },
+                        onShiftSubmit: { submitTypedCreateIfPossible() },
+                        onDispositionSubmit: { action in
+                            let mods = keymap.navigationModifiers.modifiers(for: action) ?? []
+                            submitSelectedItem(explicitModifiers: mods)
+                        },
+                        onLauncherCommand: { commandID in
+                            handleLauncherScopedCommand(commandID)
+                        },
+                        onSelectTab: { tab in
+                            selectTab(tab)
+                        },
+                        onCancel: dismissLauncher
+                    )
+                    .frame(minWidth: 140, maxWidth: .infinity)
+                    .layoutPriority(1)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if !query.isEmpty {
+                    Button {
+                        presentation.spec.query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+                }
+
+                if horizontalSizeClass == .compact {
+                    Button("Cancel", action: dismissLauncher)
+                        .font(.body)
+                }
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.top, activeScope == nil ? 12 : 9)
+        .padding(.bottom, 12)
         .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func scopeBreadcrumbPrefix(_ activeScope: LauncherScope) -> some View {
-        let resolved = resolvedBreadcrumbs(from: activeScope.breadcrumbs)
-        let isActionsMode = activeScope.mode == .actions
-        let hasDescendants = cachedVisibleParentScopes.contains(activeScope.logicalPath)
-        return HStack(spacing: 5) {
-            ForEach(resolved.indices, id: \.self) { index in
-                if index > 0 {
-                    Image(systemName: "chevron.forward")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
-                }
-                Button {
-                    if isActionsMode && index == resolved.count - 1 && !hasDescendants {
-                        return
-                    }
-                    if let truncated = activeScope.truncated(to: index) {
-                        presentation.spec.pathScope = LauncherPathScope(path: truncated.logicalPath, mode: truncated.mode)
-                    } else {
-                        presentation.spec.pathScope = nil
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        if let icon = resolved[index].icon {
-                            LauncherIconView(icon: icon, size: 15)
-                        }
-                        Text(resolved[index].title)
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-            if isActionsMode {
-                Text("Actions")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(Color(uiColor: .tertiarySystemFill))
-                    )
-                    .accessibilityIdentifier("launcher-scope-actions-badge")
-            } else {
-                Image(systemName: "chevron.forward")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemFill))
-        )
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(
-            isActionsMode
-                ? "Actions for \(activeScope.breadcrumbs.map(\.title).joined(separator: ", "))"
-                : "Scoped to \(activeScope.breadcrumbs.map(\.title).joined(separator: ", "))"
-        )
-        .accessibilityIdentifier("launcher-scope-breadcrumbs")
     }
 
     // MARK: - Composable Plugin Command Pills & Scoped Completion
@@ -1936,18 +1887,18 @@ private final class LauncherRowDisplayCache {
 
 // MARK: - Supporting Icon, Breadcrumb & Row Views
 
-private enum LauncherResolvedIcon {
+enum LauncherResolvedIcon {
     case image(UIImage)
     case emoji(String)
     case system(String)
 }
 
-private struct LauncherResolvedBreadcrumb {
+struct LauncherResolvedBreadcrumb {
     let title: String
     let icon: LauncherResolvedIcon?
 }
 
-private struct LauncherIconView: View {
+struct LauncherIconView: View {
     let icon: LauncherResolvedIcon
     let size: CGFloat
     var tint: Color? = nil

@@ -2279,4 +2279,106 @@ final class LauncherTests: XCTestCase {
             "Empty-query paths ranking over 1,200 notes should avoid O(N log N) FFI crossings (got \(medianMs) ms)"
         )
     }
+
+    @MainActor
+    func testDeepScopeBarStacksAboveInputWithoutConstrainingInputWidth() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-launcher-scope-rail-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = try WorkspaceStore(rootDirectory: tempDir)
+        store.edit("projects/README.md", text: "# Projects\n")
+        store.edit("projects/tools/README.md", text: "# Tools\n")
+        store.edit("projects/tools/work/README.md", text: "# Work\n")
+        store.edit("projects/tools/work/mosaico/README.md", text: "# Mosaico\n")
+        store.edit("projects/tools/work/mosaico/design.md", text: "# Design\n")
+        try store.reload()
+
+        func measureInputFrame(pathScope: LauncherPathScope?, width: CGFloat) -> (textField: CGRect, scopeBar: CGRect?) {
+            var state = LauncherPresentationState(
+                spec: LauncherPresetSpec(tab: .recent, pathScope: pathScope, query: ""),
+                querySelection: .end,
+                selectionToken: UUID(),
+                composition: nil
+            )
+            let binding = Binding(get: { state }, set: { state = $0 })
+            let host = UIHostingController(
+                rootView: LauncherView(
+                    store: store,
+                    pinStore: store.launcherPins,
+                    historyStore: store.launcherHistory,
+                    activeFolder: nil,
+                    presentation: binding,
+                    onOpenNote: { _, _ in },
+                    onCreateNote: { _ in },
+                    onOpenURLAction: { _, _, _ in },
+                    globalCommandsProvider: { [] },
+                    scopedCommandsProvider: { _ in [] },
+                    resolveCommandForTarget: { _ in nil },
+                    onRunCommand: { _, _, _ in },
+                    onRunComposedCommand: { _, _ in },
+                    onDismiss: {}
+                )
+            )
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 500))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+            func findTextField(in root: UIView) -> QuickOpenTextField.KeyCommandTextField? {
+                if let match = root as? QuickOpenTextField.KeyCommandTextField { return match }
+                for sub in root.subviews {
+                    if let found = findTextField(in: sub) { return found }
+                }
+                return nil
+            }
+
+            func findView(withAccessibilityID id: String, in root: UIView) -> UIView? {
+                if root.accessibilityIdentifier == id { return root }
+                for sub in root.subviews {
+                    if let found = findView(withAccessibilityID: id, in: sub) { return found }
+                }
+                return nil
+            }
+
+            let textField = findTextField(in: host.view)
+            XCTAssertNotNil(textField)
+            let textFrame = textField.map { $0.convert($0.bounds, to: window) } ?? .zero
+            let scopeFrame = findView(withAccessibilityID: "launcher-scope-breadcrumbs", in: host.view)
+                .map { $0.convert($0.bounds, to: window) }
+            return (textFrame, scopeFrame)
+        }
+
+        let deepScope = LauncherPathScope(path: CanonicalLogicalPath("/projects/tools/work/mosaico"))
+        let unscoped = measureInputFrame(pathScope: nil, width: 640)
+        let scoped = measureInputFrame(pathScope: deepScope, width: 640)
+
+        XCTAssertEqual(
+            scoped.textField.minX,
+            unscoped.textField.minX,
+            accuracy: 1.0,
+            "Scoped input leading edge must match unscoped input leading edge"
+        )
+        XCTAssertEqual(
+            scoped.textField.width,
+            unscoped.textField.width,
+            accuracy: 1.0,
+            "Deep scope must not shrink the input width"
+        )
+        XCTAssertGreaterThan(
+            scoped.textField.minY,
+            unscoped.textField.minY,
+            "Scope bar must sit above the input row, shifting the input row down"
+        )
+        if let scopeBarFrame = scoped.scopeBar {
+            XCTAssertLessThanOrEqual(
+                scopeBarFrame.maxY,
+                scoped.textField.minY + 2.0,
+                "Scope bar must remain vertically above the input text field"
+            )
+        }
+    }
 }
