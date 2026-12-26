@@ -339,7 +339,8 @@ final class PluginHostTests: XCTestCase {
         let commands = store.pluginHost.launcherCommands()
         XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Mount Mosaico View" && $0.command.acceptsPathParameter })
         XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Send Action to Agent" && $0.command.parameters.count == 2 })
-        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Open Channels" })
+        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Refresh Roster" })
+        XCTAssertFalse(commands.contains { $0.pluginID == "mosaico" && ($0.command.id == "open-channels" || $0.command.id == "open-sessions") })
         let dispatch = try XCTUnwrap(store.pluginHost.pluginExecutableCommandDescriptors().first {
             $0.id == "plugin.mosaico.send-action"
         })

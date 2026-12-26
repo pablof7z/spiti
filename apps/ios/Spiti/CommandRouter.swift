@@ -113,7 +113,6 @@ struct CommandMenuCapabilities: Equatable, Sendable {
     var hasNewView: Bool = false
     var hasNewTab: Bool = false
     var hasReopenClosedTab: Bool = false
-    var hasNewBrowserTab: Bool = false
     var hasSplitVertically: Bool = false
     var hasSplitHorizontally: Bool = false
     var hasClosePaneOrTab: Bool = false

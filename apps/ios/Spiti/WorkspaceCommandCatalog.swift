@@ -146,16 +146,6 @@ struct WorkspaceCommandCatalog {
             commands.append(makePinnedCommand(resolved, contextNotePath: activeNotePath))
         }
 
-        // 1b. Scoped Open action with full Target disposition options (when drilled into a path)
-        if includeScopedCreation,
-           let openPath = target.ownerNotePath ?? store.pathCatalog.resolveStoragePath(forLogical: canonicalScope.rawValue) {
-            add("open-target", target: .path(canonicalScope), title: "Open \(target.title)", category: .navigation,
-                systemImage: "arrow.right.circle", keywords: ["open", "go", "navigate", "view"],
-                footerVerb: "open", dispositionSupport: .allPaneTargets(default: .currentPane)) { _, disposition in
-                env.openEntry(openPath, false, disposition, nil)
-            }
-        }
-
         // 2. Scoped creation actions (when drilled into a path scope)
         if includeScopedCreation {
             let scopedNewNote = CommandTarget.command(
@@ -437,17 +427,6 @@ struct WorkspaceCommandCatalog {
                 keywords: ["layout", "workspace", "delete", "remove"], footerVerb: "run")
         }
 
-        for view in store.allViews {
-            let viewPath = view.id
-            let target = LauncherRanker.pathTarget(forStoragePath: viewPath, pathCatalog: store.pathCatalog)
-            add("view-\(viewPath)", target: target, title: "Open \(view.title)",
-                category: .views, systemImage: view.systemIcon,
-                keywords: ["view", view.title, view.viewAs.rawValue], footerVerb: "open",
-                dispositionSupport: .allPaneTargets(default: .currentPane)) { disposition in
-                env.openEntry(viewPath, false, disposition, nil)
-            }
-        }
-
         addDispatched(CommandID.back, title: "Go Back", category: .navigation, systemImage: "chevron.left",
             keywords: ["back", "previous", "history"])
         addDispatched(CommandID.forward, title: "Go Forward", category: .navigation, systemImage: "chevron.right",
@@ -498,11 +477,6 @@ struct WorkspaceCommandCatalog {
             }
         }
 
-        addDispatched(CommandID.newBrowserTab, title: "Open Browser", subtitle: "Open the in-app browser",
-            category: .navigation, systemImage: "globe",
-            keywords: ["browser", "web", "url", "tab", "open", "new", "safari", "http"],
-            footerVerb: "open", dispositionSupport: .allPaneTargets(default: .newTab))
-
         #if targetEnvironment(macCatalyst)
         addDispatched(CommandID.toggleSidebar, title: "Toggle Sidebar", category: .window, systemImage: "sidebar.left",
             keywords: ["sidebar", "hide", "show", "navigation"])
@@ -524,10 +498,6 @@ struct WorkspaceCommandCatalog {
             keywords: ["tab", "next", "switch"])
         addDispatched(CommandID.previousTab, title: "Previous Tab", category: .window, systemImage: "arrow.left.square",
             keywords: ["tab", "previous", "switch"])
-        addDispatched(CommandID.openInNewWindow, title: "Open in New Window",
-            subtitle: "Open current view in a detached window", category: .window,
-            systemImage: "macwindow.badge.plus",
-            keywords: ["window", "detach", "detached", "pop out", "independent", "open", "new"])
         addDispatched(CommandID.openFolder, title: "Open Folder…",
             subtitle: "Open a local directory as a workspace", category: .window,
             systemImage: "folder.badge.plus", keywords: ["folder", "directory", "open", "local", "workspace"])

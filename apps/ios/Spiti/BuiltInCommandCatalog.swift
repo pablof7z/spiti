@@ -298,13 +298,6 @@ enum CommandRegistry {
             discovery: .init(scope: .window, description: "Reopen the most recently closed tab or split pane", capability: \CommandMenuCapabilities.hasReopenClosedTab, unavailableReason: "No recently closed tab")
         ),
         BuiltInCommandDefinition(
-            id: CommandID.newBrowserTab, title: "New Browser Tab", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .option]),
-            iPadDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .option]),
-            discovery: .init(scope: .window, description: "Open a new in-app browser tab", capability: \CommandMenuCapabilities.hasNewBrowserTab)
-        ),
-        BuiltInCommandDefinition(
             id: CommandID.previousTab, title: "Previous Tab", subtitle: nil,
             scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .character("["), modifiers: [.command, .shift]),

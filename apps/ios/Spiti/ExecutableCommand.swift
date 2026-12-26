@@ -159,7 +159,7 @@ enum BuiltInExecutableCommands {
     static let openURIDefinition = Definition(
         descriptor: openURI,
         launcherCategory: .navigation,
-        launcherKeywords: ["url", "link", "open"],
+        launcherKeywords: ["url", "uri", "link", "open", "path", "browser", "web", "window"],
         launcherFooterVerb: "open",
         showsCreationLocation: false,
         composesInLauncher: true,

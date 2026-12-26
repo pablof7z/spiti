@@ -282,18 +282,12 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertFalse(collectSubviews(in: c1.view).isEmpty)
     }
 
-    func testMosaicoUIPluginLauncherCommandsNavigateToChannels() async throws {
+    func testMosaicoUIPluginOmitsRedundantOpenPathCommands() {
         let ctx = MockMosaicoHostContext()
         let plugin = MosaicoUIPlugin(processState: .init())
         let commands = plugin.launcherCommands(context: ctx)
-        let openChannels = commands.first { $0.id == "open-channels" }
-        XCTAssertNotNil(openChannels)
-        XCTAssertEqual(openChannels?.title, "Open Channels")
-        XCTAssertEqual(openChannels?.dispositionSupport, .allPaneTargets(default: .currentPane))
-        _ = try await openChannels?.perform(PluginCommandInvocation(), nil)
-        _ = try await openChannels?.perform(PluginCommandInvocation(), .splitRight)
-        XCTAssertEqual(ctx.openedPaths, ["/projects/spiti/mosaico/channels", "/projects/spiti/mosaico/channels"])
-        XCTAssertEqual(ctx.openedDispositions, [nil, .splitRight])
+        XCTAssertFalse(commands.contains { $0.id == "open-channels" || $0.id == "open-sessions" })
+        XCTAssertTrue(commands.contains { $0.id == "refresh-roster" })
     }
 
     func testMountMosaicoViewRejectsMissingOrExistingPathAndOpensSheetForNewPath() async throws {

@@ -343,34 +343,6 @@ public final class MosaicoUIPlugin:
                 at: 0
             )
         }
-        if let primary = mounts.first {
-            commands.append(
-                PluginLauncherCommand(
-                    id: "open-channels",
-                    title: "Open Channels",
-                    subtitle: "\(primary.logicalPath)/channels",
-                    systemImage: "number",
-                    dispositionSupport: .allPaneTargets(default: .currentPane),
-                    perform: { _, disposition in
-                        context.navigation.openPath("\(primary.logicalPath)/channels", disposition: disposition)
-                        return nil
-                    }
-                )
-            )
-            commands.append(
-                PluginLauncherCommand(
-                    id: "open-sessions",
-                    title: "Open Sessions",
-                    subtitle: "\(primary.logicalPath)/sessions",
-                    systemImage: "terminal",
-                    dispositionSupport: .allPaneTargets(default: .currentPane),
-                    perform: { _, disposition in
-                        context.navigation.openPath("\(primary.logicalPath)/sessions", disposition: disposition)
-                        return nil
-                    }
-                )
-            )
-        }
         commands.append(
             PluginLauncherCommand(
                 id: "refresh-roster",

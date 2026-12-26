@@ -21,7 +21,6 @@ enum CommandID {
     static let newWindow = "window.new"
     static let openFolder = "workspace.open-folder"
     static let openURI = "workspace.open-uri"
-    static let openInNewWindow = "window.open-in-new"
 
     // Search & Launcher
     static let launcher = "launcher.open"
@@ -43,7 +42,6 @@ enum CommandID {
     // Tabs (Mac)
     static let newTab = "tabs.new"
     static let reopenClosedTab = "tabs.reopen-closed"
-    static let newBrowserTab = "tabs.new-browser"
     static let previousTab = "tabs.previous"
     static let nextTab = "tabs.next"
     static let selectTab1 = "tabs.select-1"

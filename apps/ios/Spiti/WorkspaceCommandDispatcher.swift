@@ -29,7 +29,6 @@ struct WorkspaceCommandEnvironment {
     let openNewDraft: (NewNoteDraft, OpenDisposition?, UUID?) -> Bool
     let openSearch: (String?, Bool) -> Void
     let openSettings: () -> Void
-    let openInAppBrowser: (URL, OpenDisposition?) -> Void
     let goBackInSidebar: () -> Void
     let goForwardInSidebar: () -> Void
     let saveActiveNote: () -> Void
@@ -57,7 +56,6 @@ struct WorkspaceCommandEnvironment {
     let macTogglePropertiesAction: (() -> Void)?
     let macNewTabAction: (() -> Void)?
     let macReopenClosedTabAction: (() -> Void)?
-    let openBrowserTabAction: (() -> Void)?
     let macPreviousTabAction: (() -> Void)?
     let macNextTabAction: (() -> Void)?
     let macSplitVerticallyAction: (() -> Void)?
@@ -65,7 +63,6 @@ struct WorkspaceCommandEnvironment {
     let macClosePaneOrTabAction: (() -> Void)?
     let macFocusPaneAction: ((SplitDirection) -> Void)?
     let macSelectTabAtIndexAction: ((Int) -> Void)?
-    let openTargetInDetachedWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)?
 }
 
 @MainActor
@@ -366,10 +363,6 @@ struct WorkspaceSceneCommandDispatcher {
             guard let action = environment.macReopenClosedTabAction else { return .unavailable(reason: "No recently closed tab") }
             action()
             return .executed(nil)
-        case CommandID.newBrowserTab:
-            guard environment.openBrowserTabAction != nil else { return .unavailable(reason: "Browser tabs unavailable") }
-            environment.openInAppBrowser(WorkspacePath.blankBrowserURL, disposition)
-            return .executed(nil)
         case CommandID.previousTab:
             guard let action = environment.macPreviousTabAction else { return .unavailable(reason: "Tabs unavailable") }
             action()
@@ -386,14 +379,6 @@ struct WorkspaceSceneCommandDispatcher {
             guard let action = environment.macSplitHorizontallyAction else { return .unavailable(reason: "Split unavailable") }
             action()
             return .executed(nil)
-        case CommandID.openInNewWindow:
-            #if targetEnvironment(macCatalyst)
-            let pane = layoutController.activePane
-            environment.openTargetInDetachedWindow?(pane.selection, false, pane.webTitle)
-            return .executed(nil)
-            #else
-            return .unavailable(reason: "Detached windows unavailable")
-            #endif
         case CommandID.close:
             if let action = environment.macClosePaneOrTabAction {
                 action()
@@ -473,7 +458,6 @@ extension WorkspaceRootView {
             hasNewView: true,
             hasNewTab: macNewTabAction != nil,
             hasReopenClosedTab: macReopenClosedTabAction != nil,
-            hasNewBrowserTab: openBrowserTabAction != nil,
             hasSplitVertically: macSplitVerticallyAction != nil,
             hasSplitHorizontally: macSplitHorizontallyAction != nil,
             hasClosePaneOrTab: macClosePaneOrTabAction != nil,
@@ -589,7 +573,6 @@ extension WorkspaceRootView {
             },
             openSearch: { tag, focusField in openSearch(tag: tag, focusField: focusField) },
             openSettings: openSettings,
-            openInAppBrowser: { url, disposition in openInAppBrowser(url: url, disposition: disposition) },
             goBackInSidebar: { goBackInSidebar() },
             goForwardInSidebar: { goForwardInSidebar() },
             saveActiveNote: { saveActiveNote() },
@@ -634,15 +617,13 @@ extension WorkspaceRootView {
             macTogglePropertiesAction: macTogglePropertiesAction,
             macNewTabAction: macNewTabAction,
             macReopenClosedTabAction: macReopenClosedTabAction,
-            openBrowserTabAction: openBrowserTabAction,
             macPreviousTabAction: macPreviousTabAction,
             macNextTabAction: macNextTabAction,
             macSplitVerticallyAction: macSplitVerticallyAction,
             macSplitHorizontallyAction: macSplitHorizontallyAction,
             macClosePaneOrTabAction: macClosePaneOrTabAction,
             macFocusPaneAction: macFocusPaneAction,
-            macSelectTabAtIndexAction: macSelectTabAtIndexAction,
-            openTargetInDetachedWindow: macOpenInNewWindowHandler
+            macSelectTabAtIndexAction: macSelectTabAtIndexAction
         )
         return WorkspaceSceneCommandDispatcher(environment: environment)
     }

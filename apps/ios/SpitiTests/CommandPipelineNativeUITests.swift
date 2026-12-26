@@ -140,7 +140,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
             XCTAssertTrue(views.contains { $0 is UICollectionView })
             XCTAssertGreaterThanOrEqual(views.filter { $0 is UICollectionViewListCell }.count, 4)
             let fields = views.compactMap { $0 as? UITextField }
-            XCTAssertTrue(fields.contains { containsAccessibilityIdentifier("pipeline-step-0-value-uri", in: $0) || $0.placeholder == "uri" })
+            XCTAssertTrue(fields.contains { containsAccessibilityIdentifier("pipeline-step-0-value-uri", in: $0) || $0.placeholder == "path or URI" })
             XCTAssertTrue(fields.contains { containsAccessibilityIdentifier("pipeline-name-field", in: $0) || $0.placeholder == "Name" })
             guard let form = views.compactMap({ $0 as? UICollectionView }).first,
                   form.numberOfSections >= 2 else {
@@ -154,7 +154,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
                 RunLoop.main.run(until: Date().addingTimeInterval(0.25))
                 XCTAssertTrue(form.cellForItem(at: index) is UICollectionViewListCell)
             }
-            XCTAssertTrue(hasNativeMenuAction("Open URI", views: views))
+            XCTAssertTrue(hasNativeMenuAction("Open", views: views))
             #if targetEnvironment(macCatalyst)
             let dispositionAction = "Open in New Tab"
             #else
@@ -216,7 +216,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
 
         composition.isPickingNextPipeCommand = true
         let presentation = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: "Open URI"),
+            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: "Open"),
             composition: composition
         )
         withMountedViews(makeLauncher(store: store, presentation: presentation)) { views in

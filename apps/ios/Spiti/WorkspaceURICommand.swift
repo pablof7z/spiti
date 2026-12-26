@@ -14,14 +14,14 @@ struct OpenURIArguments {
 
     static let descriptor = ExecutableCommandDescriptor(
         id: CommandID.openURI,
-        title: "Open URI",
-        subtitle: "Open a URI or prepare a named pane target",
+        title: "Open",
+        subtitle: "Open a path, URI, or current pane",
         systemImage: "arrow.up.forward.app",
         parameterSummary: "Open {\(Parameter.uri.rawValue)} in {\(Parameter.disposition.rawValue)}",
         parameters: [
             PluginCommandParameter(
                 id: Parameter.uri.rawValue,
-                placeholder: "uri",
+                placeholder: "path or URI",
                 kind: .text,
                 semanticType: .uri,
                 isOptional: true
@@ -264,8 +264,16 @@ extension WorkspaceRootView {
             guard !arguments.hasPaneOptions else {
                 return .unavailable(reason: "Opening a new window does not support a named pane or pane width.")
             }
-            guard address != nil, let openInNewWindow = macOpenInNewWindowHandler else {
-                return .failed(reason: "Opening a window requires a URI.")
+            guard let openInNewWindow = macOpenInNewWindowHandler else {
+                return .unavailable(reason: "Detached windows unavailable.")
+            }
+            if address == nil {
+                let pane = layoutController.activePane
+                guard pane.selection != .empty else {
+                    return .failed(reason: "Opening a window requires a URI or active pane.")
+                }
+                openInNewWindow(pane.selection, false, pane.webTitle)
+                return OpenURIArguments.opened(uri: .null)
             }
             let placed = WorkspaceNavigator.execute(
                 selection: resolvedSelection, disposition: disposition,

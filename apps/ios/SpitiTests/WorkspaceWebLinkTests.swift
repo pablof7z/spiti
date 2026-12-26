@@ -569,10 +569,11 @@ final class WorkspaceWebLinkTests: XCTestCase {
     // MARK: - Cross-Platform Web Session, Pool, and iOS/iPad Browser Tests
 
     func testBrowserCommandsAreCrossPlatformInRegistry() {
-        let newBrowser = CommandRegistry.definition(for: .command(id: CommandID.newBrowserTab))
-        XCTAssertEqual(newBrowser?.isMacOnly, false)
-        XCTAssertNotNil(newBrowser?.defaultBinding(isMac: true))
-        XCTAssertNotNil(newBrowser?.defaultBinding(isMac: false))
+        let openCommand = CommandRegistry.definition(for: .command(id: CommandID.openURI))
+        XCTAssertEqual(openCommand?.title, "Open")
+        XCTAssertEqual(openCommand?.isMacOnly, false)
+        XCTAssertNil(CommandRegistry.builtInsByID["tabs.new-browser"])
+        XCTAssertNil(CommandRegistry.builtInsByID["window.open-in-new"])
 
         let focusBar = CommandRegistry.definition(for: .command(id: CommandID.focusLocationBar))
         XCTAssertEqual(focusBar?.isMacOnly, false)

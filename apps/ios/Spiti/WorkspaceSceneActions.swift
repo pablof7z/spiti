@@ -697,12 +697,6 @@ extension WorkspaceRootView {
         #endif
     }
 
-    var openBrowserTabAction: (() -> Void)? {
-        {
-            openInAppBrowser(url: WorkspacePath.blankBrowserURL)
-        }
-    }
-
     var macSplitVerticallyAction: (() -> Void)? {
         #if targetEnvironment(macCatalyst)
         layoutController.activeSelection != .empty ? {

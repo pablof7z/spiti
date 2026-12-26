@@ -1854,9 +1854,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let command = app.buttons["pipeline-step-0-command-picker"].firstMatch
         XCTAssertTrue(scrollToFind(command, in: app), app.debugDescription)
         command.tap()
-        let openURI = app.buttons["Open URI"].firstMatch
-        XCTAssertTrue(openURI.waitForExistence(timeout: 5), app.debugDescription)
-        openURI.tap()
+        let openCommand = app.buttons["Open"].firstMatch
+        XCTAssertTrue(openCommand.waitForExistence(timeout: 5), app.debugDescription)
+        openCommand.tap()
         let source = app.buttons["pipeline-step-0-source-uri"].firstMatch
         XCTAssertTrue(scrollToFind(source, in: app), app.debugDescription)
         source.tap()
@@ -1894,8 +1894,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let secondCommand = app.buttons["pipeline-step-1-command-picker"].firstMatch
         XCTAssertTrue(scrollToFind(secondCommand, in: app), app.debugDescription)
         secondCommand.tap()
-        XCTAssertTrue(openURI.waitForExistence(timeout: 5), app.debugDescription)
-        openURI.tap()
+        XCTAssertTrue(openCommand.waitForExistence(timeout: 5), app.debugDescription)
+        openCommand.tap()
         let downstreamSource = app.buttons["pipeline-step-1-source-uri"].firstMatch
         XCTAssertTrue(scrollToFind(downstreamSource, in: app), app.debugDescription)
         downstreamSource.tap()
@@ -1963,7 +1963,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "linked-settings"
         app.launch()
 
-        runPaletteCommand("Open URI", in: app)
+        runPaletteCommand("Open", in: app)
         // Row 1 context header mounts cleanly with no inline "+ |" pipe button and view switcher hidden.
         XCTAssertTrue(app.descendants(matching: .any)["launcher-context-header-bar"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(app.buttons["launcher-composition-pipe-button"].exists)

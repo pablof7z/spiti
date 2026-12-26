@@ -198,12 +198,6 @@ struct SpitiCommands: Commands {
             .hotkeyShortcut(shortcut(for: CommandID.newTemplate))
             .disabled(!capabilities.hasActiveWorkspace)
 
-            Button("New Browser Tab") {
-                router.dispatchInteractive(.command(id: CommandID.newBrowserTab))
-            }
-            .hotkeyShortcut(shortcut(for: CommandID.newBrowserTab))
-            .disabled(!canRunBuiltIn(CommandID.newBrowserTab))
-
             #if targetEnvironment(macCatalyst)
             Button("Open Folder…") {
                 router.dispatchInteractive(.command(id: CommandID.openFolder))
