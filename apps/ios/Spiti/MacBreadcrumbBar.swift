@@ -5,15 +5,21 @@ import UIKit
 
 struct MacBreadcrumb {
     let title: String
+    let icon: String?
+    let iconImage: UIImage?
     let hoverTarget: NavigationHoverTarget?
     let open: ((OpenDisposition) -> Void)?
 
     init(
         title: String,
+        icon: String? = nil,
+        iconImage: UIImage? = nil,
         hoverTarget: NavigationHoverTarget? = nil,
         open: ((OpenDisposition) -> Void)? = nil
     ) {
         self.title = title
+        self.icon = icon
+        self.iconImage = iconImage
         self.hoverTarget = hoverTarget
         self.open = open
     }
@@ -186,8 +192,12 @@ enum MacBreadcrumbBar {
                 ?? entry?.title
                 ?? WorkspacePath.displayName(for: path)
             let title = WorkspaceArchiveDisplay.titled(rawTitle, isArchived: entry?.isArchived ?? false)
+            let icon = currentSibling?.icon ?? entry?.icon
+            let iconImage = store.noteIconImage(forPath: path, frontmatterIcon: icon)
             crumbs.append(MacBreadcrumb(
                 title: title,
+                icon: icon,
+                iconImage: iconImage,
                 hoverTarget: .note(
                     id: "breadcrumb-current-\(path)",
                     storagePath: path,
@@ -219,16 +229,42 @@ enum MacBreadcrumbBar {
 
     private static func measuredSegmentWidth(_ crumb: MacBreadcrumb, isCurrent: Bool) -> CGFloat {
         let font = UIFont.systemFont(ofSize: isCurrent ? 13 : 11, weight: isCurrent ? .semibold : .regular)
+        let emojiFont = UIFont.systemFont(ofSize: isCurrent ? 13 : 11)
+        let iconSpacing: CGFloat = isCurrent ? 5 : 3
         let textWidth = ceil((crumb.title as NSString).size(withAttributes: [.font: font]).width)
-        return textWidth + (isCurrent ? 4 : 2)
+        let iconWidth: CGFloat
+        if crumb.iconImage != nil {
+            iconWidth = (isCurrent ? 14 : 11) + iconSpacing
+        } else if let icon = crumb.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
+            let measuredIcon = ceil((icon as NSString).size(withAttributes: [.font: emojiFont]).width)
+            iconWidth = max(isCurrent ? 18 : 15, measuredIcon) + iconSpacing
+        } else {
+            iconWidth = 0
+        }
+        return textWidth + iconWidth + (isCurrent ? 4 : 2)
     }
 
+    @ViewBuilder
     private static func breadcrumbLabel(_ crumb: MacBreadcrumb, isCurrent: Bool) -> some View {
-        Text(crumb.title)
-            .font(.system(size: isCurrent ? 13 : 11, weight: isCurrent ? .semibold : .regular))
-            .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
+        HStack(spacing: isCurrent ? 5 : 3) {
+            if let iconImage = crumb.iconImage {
+                let size: CGFloat = isCurrent ? 14 : 11
+                Image(uiImage: iconImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: size, height: size)
+                    .fixedSize()
+            } else if let icon = crumb.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
+                Text(icon)
+                    .font(.system(size: isCurrent ? 13 : 11))
+                    .fixedSize()
+            }
+            Text(crumb.title)
+                .font(.system(size: isCurrent ? 13 : 11, weight: isCurrent ? .semibold : .regular))
+                .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
     }
 
     @ViewBuilder
@@ -308,7 +344,7 @@ enum MacBreadcrumbBar {
         assetRevisionTick: Int
     ) -> EquatableToolbarContent {
         let paneScope = paneID?.uuidString ?? "single"
-        let crumbSummary = crumbs.map(\.title).joined(separator: "/")
+        let crumbSummary = crumbs.map { "\($0.title)|\($0.icon ?? "")" }.joined(separator: "/")
         let identity = "crumb|\(paneScope)|\(targetIdentity)|\(crumbSummary)|w=\(Int(maxWidth))|a=\(assetRevisionTick)"
         return EquatableToolbarContent(
             identity: identity,
