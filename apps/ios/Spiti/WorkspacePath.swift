@@ -333,6 +333,8 @@ enum OpenableWorkspaceAddress {
 
     static func bareWebAddress(from input: String) -> WorkspaceWebAddress? {
         guard !input.isEmpty, !input.contains("://"),
+              input != ".", input != "..",
+              !input.hasPrefix("./"), !input.hasPrefix("../"),
               input.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
               !hasReservedScheme(input) else {
             return nil
@@ -347,6 +349,13 @@ enum OpenableWorkspaceAddress {
               candidate.url.user == nil, let host = candidate.url.host,
               isLocalHost || host.contains(".") || candidate.url.port != nil else {
             return nil
+        }
+        if !isLocalHost {
+            let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+            guard labels.allSatisfy({ !$0.isEmpty }),
+                  labels.last?.lowercased() != "md" else {
+                return nil
+            }
         }
         return candidate
     }

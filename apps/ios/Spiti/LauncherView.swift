@@ -1776,8 +1776,8 @@ struct LauncherView: View {
         }
 
         clearMacKeyModifiers()
-        isSearchFocused = false
         if let createPath = options.createPath {
+            isSearchFocused = false
             historyStore.recordUse(target: options.baseTarget)
             onCreateNote(createPath, effectiveDisposition)
             return
@@ -1786,19 +1786,32 @@ struct LauncherView: View {
 
         if let execDescriptor = store.commandCatalog.command(id: options.commandID),
            !execDescriptor.parameters.isEmpty {
-            let comp = LauncherPipelineComposition(
+            let explicitStepDisposition = (effectiveDisposition != options.dispositionSupport.defaultDisposition)
+                ? effectiveDisposition : nil
+            var comp = LauncherPipelineComposition(
                 canonicalCommandID: execDescriptor.id,
                 title: execDescriptor.title,
                 parameterSummary: execDescriptor.parameterSummary,
                 baseParameters: execDescriptor.parameters,
                 outputFields: execDescriptor.outputFields,
                 boundArguments: options.boundArguments,
+                disposition: explicitStepDisposition,
                 activeParameterIndex: execDescriptor.parameters.count
             )
+            if let firstUnbound = comp.activeStep.firstUnboundParameterIndex {
+                comp.activeParameterIndex = firstUnbound
+                presentation.commandOptions = nil
+                presentation.composition = comp
+                presentation.spec.query = ""
+                isSearchFocused = execDescriptor.parameters[firstUnbound].kind != .text
+                return
+            }
+            isSearchFocused = false
             onRunComposedCommand(comp, effectiveDisposition)
             return
         }
 
+        isSearchFocused = false
         if let cmd = executableCommands[options.baseTarget] {
             onRunCommand(cmd, options.typedTitleArgument, effectiveDisposition)
         }

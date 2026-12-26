@@ -66,6 +66,7 @@ struct MacAppRunCommand: Equatable, Sendable {
     let activate: Bool
     let path: String?
     let workspaceGroupID: UUID?
+    let disposition: OpenDisposition?
     let invocationContext: CommandValue?
     let arguments: [String: CommandValue]
 
@@ -74,6 +75,7 @@ struct MacAppRunCommand: Equatable, Sendable {
         activate: Bool = true,
         path: String? = nil,
         workspaceGroupID: UUID? = nil,
+        disposition: OpenDisposition? = nil,
         invocationContext: CommandValue? = nil,
         arguments: [String: CommandValue] = [:]
     ) {
@@ -81,6 +83,7 @@ struct MacAppRunCommand: Equatable, Sendable {
         self.activate = activate
         self.path = path
         self.workspaceGroupID = workspaceGroupID
+        self.disposition = disposition
         self.invocationContext = invocationContext
         self.arguments = arguments
     }
@@ -147,6 +150,7 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
         let activate: Bool?
         let path: String?
         let workspaceGroupID: UUID?
+        let disposition: String?
         let invocationContext: CommandValue?
         let arguments: [String: CommandValue]?
 
@@ -155,6 +159,7 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
             case activate
             case path
             case workspaceGroupID = "workspace_group_id"
+            case disposition
             case invocationContext = "invocation_context"
             case arguments
         }
@@ -250,11 +255,13 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
             guard !normalizedID.isEmpty else {
                 throw MacAppCommandError.invalidParameter("Missing or invalid 'id' parameter.")
             }
+            let disposition = try Self.parseDisposition(rawParams?.disposition)
             self = .run(MacAppRunCommand(
                 id: normalizedID,
                 activate: rawParams?.activate ?? true,
                 path: rawParams?.path,
                 workspaceGroupID: rawParams?.workspaceGroupID,
+                disposition: disposition,
                 invocationContext: rawParams?.invocationContext,
                 arguments: rawParams?.arguments ?? [:]
             ))

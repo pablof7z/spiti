@@ -13,7 +13,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let keymap = KeymapStore(defaults: defaults)
         let saved = try await saveBuiltInPipelineFixture(CommandPipeline(title: "Open reference", steps: [
-            CommandPipelineStep(commandID: CommandID.openURI)
+            CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .ask])
         ]), to: keymap.compositeCommands)
         XCTAssertTrue(saved)
 
@@ -156,9 +156,9 @@ final class CommandPipelineNativeUITests: XCTestCase {
             }
             XCTAssertTrue(hasNativeMenuAction("Open", views: views))
             #if targetEnvironment(macCatalyst)
-            let dispositionAction = "Open in New Tab"
+            let dispositionAction = "New Tab"
             #else
-            let dispositionAction = "Open"
+            let dispositionAction = "Current Pane"
             #endif
             XCTAssertTrue(hasNativeMenuAction(dispositionAction, views: views))
             let source = views.compactMap { $0 as? UIButton }.first {
@@ -230,18 +230,18 @@ final class CommandPipelineNativeUITests: XCTestCase {
 
     func testEntityCompletionUsesNativeListSelection() throws {
         let store = try makeCommandPipelineTestStore()
-        let command = BuiltInExecutableCommands.openURI
+        let command = BuiltInExecutableCommands.layoutSwitch
         let composition = LauncherPipelineComposition(
             canonicalCommandID: command.id,
             title: command.title,
             parameterSummary: command.parameterSummary,
             baseParameters: command.parameters,
             outputFields: command.outputFields,
-            boundArguments: ["uri": .string("https://example.com")],
-            activeParameterIndex: 1
+            boundArguments: [:],
+            activeParameterIndex: 0
         )
         let presentation = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: "current"),
+            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
             composition: composition
         )
         withMountedViews(makeLauncher(store: store, presentation: presentation)) { views in

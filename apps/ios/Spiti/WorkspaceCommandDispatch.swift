@@ -81,30 +81,41 @@ extension WorkspaceSceneCommandDispatcher {
         }
     }
 
+    /// Generic prompt handoff when any built-in executable command is invoked interactively
+    /// without all of its required parameters bound.
+    private func promptIfMissingRequiredParameter(
+        for command: ExecutableCommandDescriptor,
+        input: CommandInvocationInput,
+        canPrompt: Bool
+    ) -> Bool {
+        guard canPrompt,
+              let firstUnbound = command.parameters.firstIndex(where: { !$0.isOptional && input.arguments[$0.id]?.isBoundValue != true }) else {
+            return false
+        }
+        let composition = LauncherPipelineComposition(
+            canonicalCommandID: command.id,
+            title: command.title,
+            parameterSummary: command.parameterSummary,
+            baseParameters: command.parameters,
+            outputFields: command.outputFields,
+            boundArguments: input.arguments,
+            disposition: input.disposition,
+            activeParameterIndex: firstUnbound,
+            snapshot: environment.capturePipelineContext(input)
+        )
+        launcherSession.open(LauncherPresentationState(
+            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
+            querySelection: .end,
+            selectionToken: UUID(),
+            composition: composition
+        ))
+        return true
+    }
+
     /// Unified async dispatch entrypoint for this scene (used by `WorkspaceCommandRouter`,
     /// `spiti run`, hooks, Omnibar, and `CommandPipelineRunner`).
     func dispatchOpenURICommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
-        #if targetEnvironment(macCatalyst)
-        let detachesCurrentPane = input.arguments.isEmpty && input.disposition == .newWindow
-        #else
-        let detachesCurrentPane = false
-        #endif
-        if canPrompt, input.arguments.isEmpty, !detachesCurrentPane {
-            let command = BuiltInExecutableCommands.openURI
-            let composition = LauncherPipelineComposition(
-                canonicalCommandID: command.id,
-                title: command.title,
-                parameterSummary: command.parameterSummary,
-                baseParameters: command.parameters,
-                outputFields: command.outputFields,
-                snapshot: environment.capturePipelineContext(input)
-            )
-            launcherSession.open(LauncherPresentationState(
-                spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
-                querySelection: .end,
-                selectionToken: UUID(),
-                composition: composition
-            ))
+        if promptIfMissingRequiredParameter(for: BuiltInExecutableCommands.openURI, input: input, canPrompt: canPrompt) {
             return .executed(nil)
         }
         if input.mode == .interactive || input.dismissNavigationOverlays {
@@ -123,22 +134,7 @@ extension WorkspaceSceneCommandDispatcher {
             environment.selectLayout(layoutID)
             return .executed(nil)
         }
-        if canPrompt {
-            let command = BuiltInExecutableCommands.layoutSwitch
-            let composition = LauncherPipelineComposition(
-                canonicalCommandID: command.id,
-                title: command.title,
-                parameterSummary: command.parameterSummary,
-                baseParameters: command.parameters,
-                outputFields: command.outputFields,
-                snapshot: environment.capturePipelineContext(input)
-            )
-            launcherSession.open(LauncherPresentationState(
-                spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
-                querySelection: .end,
-                selectionToken: UUID(),
-                composition: composition
-            ))
+        if promptIfMissingRequiredParameter(for: BuiltInExecutableCommands.layoutSwitch, input: input, canPrompt: canPrompt) {
             return .executed(nil)
         }
         return .failed(reason: "Choose a layout to switch to.")

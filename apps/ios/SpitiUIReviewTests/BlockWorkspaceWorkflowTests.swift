@@ -1869,25 +1869,22 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.typeText("/old")
         XCTAssertEqual(literal.value as? String, "/old")
         source.tap()
-        let unset = app.buttons["Unset"].firstMatch
-        XCTAssertTrue(unset.waitForExistence(timeout: 5), app.debugDescription)
-        unset.tap()
-        XCTAssertTrue(literal.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(source.label, "Unset")
-        XCTAssertNotEqual(literal.value as? String, "/old")
-        source.tap()
         let ask = app.buttons["Ask when run"].firstMatch
         XCTAssertTrue(ask.waitForExistence(timeout: 5), app.debugDescription)
         ask.tap()
-        let disposition = app.buttons["pipeline-step-0-value-disposition"].firstMatch
-        XCTAssertTrue(scrollToFind(disposition, in: app), app.debugDescription)
-        disposition.tap()
-        let openInCurrentPane = app.buttons.matching(identifier: "Open").allElementsBoundByIndex.last ?? app.buttons["Open"].firstMatch
-        XCTAssertTrue(openInCurrentPane.waitForExistence(timeout: 5), app.debugDescription)
-        openInCurrentPane.tap()
-        let dispositionSource = app.buttons["pipeline-step-0-source-disposition"].firstMatch
-        XCTAssertTrue(dispositionSource.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(dispositionSource.label, "Fixed")
+        let targetSource = app.buttons["pipeline-step-0-source-target"].firstMatch
+        XCTAssertTrue(scrollToFind(targetSource, in: app), app.debugDescription)
+        targetSource.tap()
+        let unset = app.buttons["Unset"].firstMatch
+        XCTAssertTrue(unset.waitForExistence(timeout: 5), app.debugDescription)
+        unset.tap()
+        XCTAssertEqual(targetSource.label, "Unset")
+        let targetPicker = app.buttons["pipeline-step-0-target-picker"].firstMatch
+        XCTAssertTrue(scrollToFind(targetPicker, in: app), app.debugDescription)
+        targetPicker.tap()
+        let currentPane = app.buttons["Current Pane"].firstMatch
+        XCTAssertTrue(currentPane.waitForExistence(timeout: 5), app.debugDescription)
+        currentPane.tap()
         let addStep = app.buttons["pipeline-add-step"].firstMatch
         XCTAssertTrue(scrollToFind(addStep, in: app), app.debugDescription)
         addStep.tap()
@@ -1961,7 +1958,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "linked-settings"
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
         app.launch()
 
         runPaletteCommand("Open", in: app)
@@ -1970,25 +1967,19 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertFalse(app.buttons["launcher-composition-pipe-button"].exists)
         XCTAssertFalse(app.buttons["launcher-view-switcher"].exists)
 
-        let ready = app.buttons["launcher-composition-ready-row"].firstMatch
-        let initialOptions = app.buttons["launcher-composition-options-0"].firstMatch
-        XCTAssertTrue(initialOptions.waitForExistence(timeout: 5), app.debugDescription)
-        initialOptions.tap()
-        let disposition = app.buttons["disposition"].firstMatch
-        XCTAssertTrue(disposition.waitForExistence(timeout: 5), app.debugDescription)
-        disposition.tap()
-        let openInCurrentPane = app.buttons["launcher-completion-current"].firstMatch
-        XCTAssertTrue(openInCurrentPane.waitForExistence(timeout: 5), app.debugDescription)
-        openInCurrentPane.tap()
-        XCTAssertTrue(ready.waitForExistence(timeout: 5), app.debugDescription)
+        let prompt = app.textViews["launcher-composition-text-input"].firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5), app.debugDescription)
         capture("Unified Row 1 composition header in Omnibar", in: app)
-        ready.tap()
+        prompt.tap()
         #if targetEnvironment(macCatalyst)
-        let result = app.descendants(matching: .any)["pending-uri-pane-view"].firstMatch
+        prompt.typeText("/3\n")
         #else
-        let result = app.staticTexts["Opening an empty pane is available on Mac."].firstMatch
+        prompt.typeText("/3")
+        let submit = app.buttons["launcher-composition-submit"].firstMatch
+        XCTAssertTrue(submit.waitForExistence(timeout: 5), app.debugDescription)
+        submit.tap()
         #endif
-        XCTAssertTrue(result.waitForExistence(timeout: 5), app.debugDescription)
+        assertOpenedNote(in: app, containing: "Opens directly from README.")
     }
 
     @MainActor
@@ -2708,7 +2699,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "linked-settings"
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
         app.launch()
 
         openSettings(app)

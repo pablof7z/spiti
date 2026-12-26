@@ -5,7 +5,7 @@ import SwiftUI
 /// Validates the wire values for Open before navigation can change pane state.
 struct OpenURIArguments {
     enum Parameter: String {
-        case uri, disposition, target, width
+        case uri, target, width
     }
 
     private enum Output: String {
@@ -17,21 +17,14 @@ struct OpenURIArguments {
         title: "Open",
         subtitle: "Open a path, URI, or current pane",
         systemImage: "arrow.up.forward.app",
-        parameterSummary: "Open {\(Parameter.uri.rawValue)} in {\(Parameter.disposition.rawValue)}",
+        parameterSummary: "Open {\(Parameter.uri.rawValue)}",
         parameters: [
             PluginCommandParameter(
                 id: Parameter.uri.rawValue,
                 placeholder: "path or URI",
                 kind: .text,
                 semanticType: .uri,
-                isOptional: true
-            ),
-            PluginCommandParameter(
-                id: Parameter.disposition.rawValue,
-                placeholder: "disposition",
-                kind: .entity,
-                semanticType: .string,
-                isOptional: true
+                isOptional: false
             ),
             PluginCommandParameter(
                 id: Parameter.target.rawValue,
@@ -78,9 +71,8 @@ struct OpenURIArguments {
         }
     }
 
-    let uri: String?
+    let uri: String
     let target: String?
-    let disposition: OpenDisposition?
     let width: SplitPaneSize?
 
     var hasPaneOptions: Bool { target != nil || width != nil }
@@ -110,16 +102,14 @@ struct OpenURIArguments {
             return value
         }
 
-        uri = try text(.uri)
-        target = try text(.target)
-        if let requestedDisposition = try text(.disposition) {
-            guard let result = OpenDisposition(wireValue: requestedDisposition) else {
-                throw InvalidValue(parameter: Parameter.disposition.rawValue, expected: "a supported open disposition")
-            }
-            disposition = result
-        } else {
-            disposition = nil
+        if arguments["disposition"] != nil {
+            throw InvalidValue(parameter: "disposition", expected: "top-level OpenDisposition on the invocation instead of an argument")
         }
+        guard let resolvedURI = try text(.uri) else {
+            throw InvalidValue(parameter: Parameter.uri.rawValue, expected: "a path or URI")
+        }
+        uri = resolvedURI
+        target = try text(.target)
 
         if let rawWidth = arguments[Parameter.width.rawValue], rawWidth != .null {
             let input: String?
@@ -142,8 +132,7 @@ struct OpenURIArguments {
 extension WorkspaceRootView {
     /// Single scene-side executor for `workspace.open-uri`.
     /// Accepts optional `uri`, optional `target` (named pane or prior pane UUID),
-    /// optional `disposition` (`current-pane`, `split-right`, `split-below`, `new-tab`, `background-tab`, `new-window`),
-    /// and optional `width` (fraction `0..<1` or pixels).
+    /// optional `width` (fraction `0..<1` or pixels), and uses `input.disposition`.
     /// Returns `{"pane": "<resolved-target>", "uri": "<uri-or-null>"}`.
     func executeOpenURICommand(input: CommandInvocationInput) async -> CommandDispatchResult {
         let arguments: OpenURIArguments
@@ -153,19 +142,19 @@ extension WorkspaceRootView {
             return .failed(reason: error.localizedDescription)
         }
         return await executeOpenURI(
-            address: arguments.uri.map(WorkspaceURIAddress.init),
+            address: WorkspaceURIAddress(arguments.uri),
             arguments: arguments,
             input: input
         )
     }
 
     private func executeOpenURI(
-        address: WorkspaceURIAddress?,
+        address: WorkspaceURIAddress,
         arguments: OpenURIArguments,
         input: CommandInvocationInput
     ) async -> CommandDispatchResult {
         let explicitTarget = arguments.target
-        let requestedDisposition = arguments.disposition ?? input.disposition
+        let requestedDisposition = input.disposition
         var disposition = requestedDisposition ?? .currentPane
 
         let resolvedSelection: WorkspaceSidebarSelection
@@ -181,81 +170,71 @@ extension WorkspaceRootView {
             return .unavailable(reason: "This device opens links in the current workspace.")
         }
 
-        if let address {
-            let rawURI = address.rawValue
-            if case .workspace(let owned) = address.destination {
-                switch WorkspaceNavigator.ownedURIDestination(
-                    owned,
-                    groupID: store.groupID, groupName: store.groupName,
-                    disposition: requestedDisposition,
-                    allowsWorkspaceChange: input.pipelineExecution?.isMultiStep != true
-                ) {
-                case .existingNote(let target):
-                    guard let selection = store.resolveSelection(forDeepLinkPath: target.path, existingOnly: true) else {
-                        return .unavailable(reason: "That note is unavailable.")
-                    }
-                    disposition = target.disposition ?? .currentPane
-                    resolvedSelection = selection
-                    resolvedURIValue = .string(rawURI)
-                case .workspace(let route):
-                    guard !arguments.hasPaneOptions else {
-                        return .unavailable(reason: "Workspace links select their own workspace.")
-                    }
-                    guard let onOpenOwnedURI else {
-                        return .unavailable(reason: "Workspace navigation unavailable.")
-                    }
-                    let outcome = await onOpenOwnedURI(route, requestedDisposition, input.mode == .interactive)
-                    return OpenURIArguments.workspaceResult(uri: rawURI, outcome: outcome)
-                case .unavailable(let reason):
-                    return .unavailable(reason: reason)
+        let rawURI = address.rawValue
+        if case .workspace(let owned) = address.destination {
+            switch WorkspaceNavigator.ownedURIDestination(
+                owned,
+                groupID: store.groupID, groupName: store.groupName,
+                disposition: requestedDisposition,
+                allowsWorkspaceChange: input.pipelineExecution?.isMultiStep != true
+            ) {
+            case .existingNote(let target):
+                guard let selection = store.resolveSelection(forDeepLinkPath: target.path) else {
+                    return .unavailable(reason: "That note is unavailable.")
                 }
-            } else if let resolved = WorkspaceNavigator.resolveURIURL(address, pluginHost: store.pluginHost) {
-                let selection: WorkspaceSidebarSelection? = WorkspaceNavigator.dispatchResolvedURL(
-                    resolved,
-                    externally: disposition == .externalApp,
-                    openBrowser: { url in .web(url: url.absoluteString) },
-                    openPluginPane: { pane in
-                        let target = pane.navigationTarget
-                        #if targetEnvironment(macCatalyst)
-                        disposition = WorkspaceNavigator.pluginDisposition(
-                            for: target, requested: requestedDisposition, surface: .launcher
-                        )
-                        #else
-                        resolvedPluginTarget = target
-                        #endif
-                        return .pluginPane(target.descriptor)
-                    },
-                    openSystem: { nil }
-                )
-                guard let selection else {
-                    let outcome = await WorkspaceNavigator.openSystemTarget(
-                        resolved, disposition: requestedDisposition, hasPaneOptions: arguments.hasPaneOptions
-                    ) { url in
-                        await withCheckedContinuation { continuation in
-                            openURL(url) { continuation.resume(returning: $0) }
-                        }
-                    }
-                    return OpenURIArguments.systemResult(outcome)
-                }
-                resolvedSelection = selection
-                resolvedURIValue = .string(resolved.url.absoluteString)
-            } else if let selection = store.resolveSelection(forDeepLinkPath: rawURI, existingOnly: true) {
-                guard disposition != .externalApp else {
-                    return .unavailable(reason: "This workspace path opens inside Spiti+.")
-                }
+                disposition = target.disposition ?? .currentPane
                 resolvedSelection = selection
                 resolvedURIValue = .string(rawURI)
-            } else {
-                return .failed(reason: "Unsupported or invalid URI: \(rawURI)")
+            case .workspace(let route):
+                guard !arguments.hasPaneOptions else {
+                    return .unavailable(reason: "Workspace links select their own workspace.")
+                }
+                guard let onOpenOwnedURI else {
+                    return .unavailable(reason: "Workspace navigation unavailable.")
+                }
+                let outcome = await onOpenOwnedURI(route, requestedDisposition, input.mode == .interactive)
+                return OpenURIArguments.workspaceResult(uri: rawURI, outcome: outcome)
+            case .unavailable(let reason):
+                return .unavailable(reason: reason)
             }
+        } else if let resolved = WorkspaceNavigator.resolveURIURL(address, pluginHost: store.pluginHost) {
+            let selection: WorkspaceSidebarSelection? = WorkspaceNavigator.dispatchResolvedURL(
+                resolved,
+                externally: disposition == .externalApp,
+                openBrowser: { url in .web(url: url.absoluteString) },
+                openPluginPane: { pane in
+                    let target = pane.navigationTarget
+                    #if targetEnvironment(macCatalyst)
+                    disposition = WorkspaceNavigator.pluginDisposition(
+                        for: target, requested: requestedDisposition, surface: .launcher
+                    )
+                    #else
+                    resolvedPluginTarget = target
+                    #endif
+                    return .pluginPane(target.descriptor)
+                },
+                openSystem: { nil }
+            )
+            guard let selection else {
+                let outcome = await WorkspaceNavigator.openSystemTarget(
+                    resolved, disposition: requestedDisposition, hasPaneOptions: arguments.hasPaneOptions
+                ) { url in
+                    await withCheckedContinuation { continuation in
+                        openURL(url) { continuation.resume(returning: $0) }
+                    }
+                }
+                return OpenURIArguments.systemResult(outcome)
+            }
+            resolvedSelection = selection
+            resolvedURIValue = .string(resolved.url.absoluteString)
+        } else if let selection = store.resolveSelection(forDeepLinkPath: rawURI) {
+            guard disposition != .externalApp else {
+                return .unavailable(reason: "This workspace path opens inside Spiti+.")
+            }
+            resolvedSelection = selection
+            resolvedURIValue = .string(rawURI)
         } else {
-            #if !targetEnvironment(macCatalyst)
-            return .unavailable(reason: "Opening an empty pane is available on Mac.")
-            #else
-            let title = PaneCommandTarget(explicitTarget)?.name.map { "Waiting for \($0)…" } ?? "Waiting for command…"
-            resolvedSelection = .pendingURI(title: title)
-            resolvedURIValue = .null
-            #endif
+            return .failed(reason: "Unsupported or invalid URI: \(rawURI)")
         }
 
         let resolvedPaneTarget: CommandValue
@@ -266,22 +245,6 @@ extension WorkspaceRootView {
             }
             guard let openInNewWindow = macOpenInNewWindowHandler else {
                 return .unavailable(reason: "Detached windows unavailable.")
-            }
-            if address == nil {
-                let pane = input.sourcePaneID.flatMap { id in
-                    layoutController.tabs.lazy.compactMap { $0.root.pane(id: id) }.first
-                } ?? layoutController.activePane
-                let isDetachable: Bool
-                if case .newDraft = pane.selection {
-                    isDetachable = true
-                } else {
-                    isDetachable = pane.selection.persistedSelection != .empty
-                }
-                guard isDetachable else {
-                    return .failed(reason: "Opening a window requires a URI or detachable pane.")
-                }
-                openInNewWindow(pane.selection, false, pane.webTitle)
-                return OpenURIArguments.opened(uri: .null)
             }
             let placed = WorkspaceNavigator.execute(
                 selection: resolvedSelection, disposition: disposition,

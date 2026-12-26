@@ -157,6 +157,8 @@ extension WorkspaceRootView {
         switch selection {
         case .note, .empty, .search:
             openDeepLinkSelection(selection, disposition: disposition)
+        case .newDraft(let draft):
+            return openNewDraft(draft, disposition: disposition)
         case .web(let address):
             guard let url = URL(string: address) else { return false }
             openInAppBrowser(url: url, disposition: disposition)

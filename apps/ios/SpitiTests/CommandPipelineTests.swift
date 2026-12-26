@@ -33,9 +33,9 @@ final class CommandPipelineTests: XCTestCase {
             CommandPipelineStep(
                 commandID: CommandID.openURI,
                 arguments: [
-                    "disposition": .literal(.string("split-right")),
                     "width": .literal(.string("420")),
-                ]
+                ],
+                disposition: .split(.right)
             ),
             // Step 1: Dispatch Mosaico action with runtime-provided action & fixed agent
             CommandPipelineStep(
@@ -112,7 +112,7 @@ final class CommandPipelineTests: XCTestCase {
         let preferences = CommandPreferencesFile(defaults: defaults)
         let keymap = KeymapStore(defaults: defaults, commandPreferences: preferences)
         let initial = CommandPipeline(title: "Open reference", steps: [
-            CommandPipelineStep(commandID: CommandID.openURI)
+            CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .ask])
         ])
         let saved = try await saveBuiltInPipelineFixture(initial, to: preferences.compositeCommands)
         XCTAssertTrue(saved)
@@ -193,12 +193,14 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     func testOpenURIValidatesTypedArgumentsBeforePlacement() throws {
+        XCTAssertThrowsError(try OpenURIArguments([:]))
+        XCTAssertThrowsError(try OpenURIArguments(["uri": .null]))
         XCTAssertThrowsError(try OpenURIArguments(["uri": .int(42)]))
-        XCTAssertThrowsError(try OpenURIArguments(["width": .string("wide")]))
-        XCTAssertEqual(try OpenURIArguments(["width": .int(320)]).width, .pixels(320))
-        XCTAssertEqual(try OpenURIArguments(["width": .double(0.25)]).width, .fraction(0.25))
-        XCTAssertNil(try OpenURIArguments(["uri": .null]).uri)
-        XCTAssertEqual(try OpenURIArguments(["width": .string("0.5px")]).width, .pixels(0.5))
+        XCTAssertThrowsError(try OpenURIArguments(["uri": .string("/doc"), "disposition": .string("new-tab")]))
+        XCTAssertThrowsError(try OpenURIArguments(["uri": .string("/doc"), "width": .string("wide")]))
+        XCTAssertEqual(try OpenURIArguments(["uri": .string("/doc"), "width": .int(320)]).width, .pixels(320))
+        XCTAssertEqual(try OpenURIArguments(["uri": .string("/doc"), "width": .double(0.25)]).width, .fraction(0.25))
+        XCTAssertEqual(try OpenURIArguments(["uri": .string("/doc"), "width": .string("0.5px")]).width, .pixels(0.5))
     }
 
     func testUnsavedOpenURICompositionIsNotReusableUntilSaved() {
@@ -339,7 +341,7 @@ final class CommandPipelineTests: XCTestCase {
         let steps: [CommandPipelineStep] = [
             CommandPipelineStep(
                 commandID: CommandID.openURI,
-                arguments: ["disposition": .literal(.string("background-tab"))]
+                disposition: .backgroundTab
             ),
             CommandPipelineStep(
                 commandID: "plugin.mosaico.send-action",
@@ -415,7 +417,6 @@ final class CommandPipelineTests: XCTestCase {
         }
         let openURIBindings = BuiltInExecutableCommands.openURI.matchingAutoBindings(from: upstream)
         XCTAssertEqual(openURIBindings["uri"], .output(stepIndex: 0, field: "uri"))
-        XCTAssertNil(openURIBindings["disposition"], "Untyped .string parameters must never auto-bind")
         XCTAssertNil(openURIBindings["width"], "Untyped .string parameters must never auto-bind")
         let conditionalFields = BuiltInExecutableCommands.openURI.outputFields.map {
             PipelineUpstreamField(stepIndex: 0, commandTitle: "Open", field: $0)
@@ -423,7 +424,6 @@ final class CommandPipelineTests: XCTestCase {
         let conditionalBindings = BuiltInExecutableCommands.openURI.matchingAutoBindings(from: conditionalFields)
         XCTAssertEqual(conditionalBindings["uri"], .output(stepIndex: 0, field: "uri"))
         XCTAssertEqual(conditionalBindings["target"], .output(stepIndex: 0, field: "pane"))
-        XCTAssertNil(conditionalBindings["disposition"], "Untyped .string parameters must never auto-bind")
 
         let ranked = PipelineCommandChooser.rankPipeCandidates(
             [mosaicoDesc, BuiltInExecutableCommands.openURI],
@@ -710,16 +710,17 @@ final class CommandPipelineTests: XCTestCase {
 
         let uri = CommandValue.string("spiti://another-workspace/projects/spiti?disposition=split-left")
         let inherited = await workspace.executeOpenURICommand(input: .programmatic(arguments: ["uri": uri]))
-        let overridden = await workspace.executeOpenURICommand(input: .programmatic(arguments: [
-            "uri": uri, "disposition": .string("new-tab"),
-        ]))
+        let overridden = await workspace.executeOpenURICommand(input: .programmatic(
+            arguments: ["uri": uri], disposition: .newTab
+        ))
         XCTAssertEqual(overrides, [nil, .newTab])
         XCTAssertEqual(inherited.returnedValue?.field("uri"), uri)
         XCTAssertEqual(overridden.returnedValue?.field("uri"), uri)
     }
 
-    func testOpenResolvesBareWebHostsBlankBrowserAndRejectsNonDetachableNewWindow() async throws {
+    func testOpenResolvesBareWebHostsBlankBrowserAndPromptsGenerically() async throws {
         let store = try makeCommandPipelineTestStore()
+        store.edit("projects/folder/child.md", text: "# Child")
         let workspace = WorkspaceRootView(
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
@@ -739,17 +740,48 @@ final class CommandPipelineTests: XCTestCase {
         let blank = await workspace.executeOpenURICommand(input: .interactive(arguments: ["uri": CommandValue.string("about:blank")]))
         XCTAssertEqual(blank.returnedValue?.field("uri"), .string("about:blank"))
 
-        // Non-detachable active pane (.pendingURI) fails instead of opening an empty detached window
-        workspace.layoutController.navigateActivePane(to: .pendingURI(title: "Waiting…"))
-        let pendingDetach = await workspace.executeOpenURICommand(input: .interactive(disposition: .newWindow))
-        XCTAssertFalse(pendingDetach.isExecuted)
+        // Relative paths and dotted folder paths are never hijacked as https:// web URLs
+        XCTAssertNil(OpenableWorkspaceAddress.bareWebAddress(from: "./sibling"))
+        XCTAssertNil(OpenableWorkspaceAddress.bareWebAddress(from: "../parent"))
+        XCTAssertNil(OpenableWorkspaceAddress.bareWebAddress(from: "workout.md/notes"))
 
-        // Interactive Open with disposition=.newWindow and omitted URI detaches directly without reopening Launcher composition
-        workspace.layoutController.navigateActivePane(to: .web(url: "https://example.com"))
+        // Open uses the primitive disposition only (no duplicate disposition parameter)
+        XCTAssertFalse(OpenURIArguments.descriptor.parameters.contains { $0.id == "disposition" })
+
+        // Open is oblivious to whether a local path already exists or is new (on Mac and iOS)
+        let newPath = await workspace.executeOpenURICommand(input: .interactive(arguments: ["uri": CommandValue.string("/path1/some-non-existent-path")]))
+        XCTAssertTrue(newPath.isExecuted)
+        XCTAssertEqual(newPath.returnedValue?.field("uri"), .string("/path1/some-non-existent-path"))
+
+        let ownerlessFolder = await workspace.executeOpenURICommand(input: .interactive(arguments: ["uri": CommandValue.string("/projects/folder")]))
+        XCTAssertTrue(ownerlessFolder.isExecuted)
+
+        // Missing required URI fails directly (even with target or new-window) — no orphan pendingURI pane
+        let emptyNewTab = await workspace.executeOpenURICommand(input: .interactive(disposition: .newTab))
+        XCTAssertFalse(emptyNewTab.isExecuted)
+        let emptyWithTarget = await workspace.executeOpenURICommand(input: .interactive(arguments: ["target": CommandValue.string("Scratch")], disposition: .split(.right)))
+        XCTAssertFalse(emptyWithTarget.isExecuted)
+        let emptyNewWindow = await workspace.executeOpenURICommand(input: .interactive(disposition: .newWindow))
+        XCTAssertFalse(emptyNewWindow.isExecuted)
+
+        // Interactive dispatch without required URI prompts generically and stores disposition on the step (not lockedDisposition)
         let dispatcher = workspace.makeCommandDispatcher()
-        let detached = await dispatcher.dispatchOpenURICommand(.interactive(disposition: .newWindow), canPrompt: true)
-        XCTAssertTrue(detached.isExecuted)
-        XCTAssertFalse(workspace.launcherSession.isOpen)
+        let promptNewTab = await dispatcher.dispatchOpenURICommand(.interactive(disposition: .newTab), canPrompt: true)
+        XCTAssertTrue(promptNewTab.isExecuted)
+        XCTAssertTrue(workspace.launcherSession.isOpen)
+        XCTAssertNil(workspace.launcherSession.presentation.lockedDisposition)
+        XCTAssertEqual(workspace.launcherSession.presentation.composition?.activeStep.disposition, .newTab)
+        XCTAssertEqual(workspace.launcherSession.presentation.composition?.activeParameter?.id, OpenURIArguments.Parameter.uri.rawValue)
+        workspace.launcherSession.dismiss()
+
+        // spiti run decodes top-level primitive disposition
+        let runJSON = #"{"command":"run","params":{"id":"workspace.open-uri","disposition":"split-right","arguments":{"uri":"/path1/new"}}}"#
+        let decodedRun = try JSONDecoder().decode(MacAppCommand.self, from: Data(runJSON.utf8))
+        if case .run(let runCmd) = decodedRun {
+            XCTAssertEqual(runCmd.disposition, .split(.right))
+        } else {
+            XCTFail("Expected .run command")
+        }
     }
 
     func testRemovedBuiltInOverridesAreMarkedStaleAndExcludedFromShortcutsAndConflicts() throws {
@@ -779,6 +811,25 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     #endif
+
+    func testOpenResolvesMissingAndExistingPathsCrossPlatform() async throws {
+        let store = try makeCommandPipelineTestStore()
+        store.edit("projects/folder/child.md", text: "# Child")
+        let workspace = WorkspaceRootView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: .legacyRoot,
+            switchGroup: { _ in },
+            openSettings: {}
+        )
+        let missing = await workspace.executeOpenURICommand(input: .interactive(arguments: ["uri": CommandValue.string("/path1/some-non-existent-path")]))
+        XCTAssertTrue(missing.isExecuted, "Expected missing local path to open: \(missing)")
+        let spitiMissing = await workspace.executeOpenURICommand(input: .interactive(arguments: ["uri": CommandValue.string("spiti://local/path1/some-non-existent-path")]))
+        XCTAssertTrue(spitiMissing.isExecuted, "Expected missing spiti:// path to open: \(spitiMissing)")
+        let folder = await workspace.executeOpenURICommand(input: .interactive(arguments: ["uri": CommandValue.string("/projects/folder")]))
+        XCTAssertTrue(folder.isExecuted, "Expected folder path to open: \(folder)")
+    }
 }
 
 @MainActor

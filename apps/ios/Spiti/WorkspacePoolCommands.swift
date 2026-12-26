@@ -40,7 +40,8 @@ extension WorkspacePool {
         var input = CommandInvocationInput.programmatic(
             logicalPath: command.path,
             arguments: command.arguments,
-            invocationContext: command.invocationContext
+            invocationContext: command.invocationContext,
+            disposition: command.disposition
         )
 
         input.workspaceGroupID = command.workspaceGroupID
@@ -103,7 +104,7 @@ extension WorkspacePool {
         { route, disposition, activate in
             await self.openOwnedURI(
                 route, disposition: disposition, activate: activate,
-                receivingWindowID: receivingWindowID, existingNoteOnly: true
+                receivingWindowID: receivingWindowID, existingNoteOnly: false
             )
         }
     }

@@ -166,7 +166,7 @@ enum BuiltInExecutableCommands {
         launcherFooterVerb: "open",
         showsCreationLocation: false,
         composesInLauncher: true,
-        complete: { parameter, query, _ in completeOpenURIArgument(parameterID: parameter, query: query) },
+        complete: { _, _, _ in [] },
         display: { parameter, value, _ in displayOpenURIArgument(parameterID: parameter, value: value) },
         dispatch: { dispatcher, input, canPrompt in
             await dispatcher.dispatchOpenURICommand(input, canPrompt: canPrompt)
@@ -240,29 +240,10 @@ enum BuiltInExecutableCommands {
         definition(for: id)?.descriptor
     }
 
-    private static func completeOpenURIArgument(parameterID: String, query: String) -> [PluginCommandCompletion] {
-        guard parameterID == OpenURIArguments.Parameter.disposition.rawValue else { return [] }
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return OpenURIArguments.supportedDispositions
-            .compactMap { disposition in
-                guard let id = disposition.wireValue else { return nil }
-                let presentation = disposition.presentation(surface: .launcher, support: .none)
-                guard q.isEmpty || presentation.actionTitle.lowercased().contains(q) || id.contains(q) else { return nil }
-                return PluginCommandCompletion(
-                    id: id,
-                    title: presentation.actionTitle,
-                    subtitle: nil,
-                    systemImage: presentation.systemImage,
-                    section: "Open Disposition"
-                )
-            }
-    }
-
     private static func displayOpenURIArgument(parameterID: String, value: CommandValue) -> String? {
         guard let raw = value.stringValue else { return nil }
         switch OpenURIArguments.Parameter(rawValue: parameterID) {
         case .target: return PaneCommandTarget(raw)?.name ?? "Pane"
-        case .disposition: return OpenDisposition(wireValue: raw)?.presentation(surface: .launcher, support: .none).actionTitle ?? raw
         case .uri, .width, nil: return nil
         }
     }
