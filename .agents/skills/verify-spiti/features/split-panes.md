@@ -15,7 +15,7 @@ Mac Catalyst split panes and workspace tabs let a user view and edit multiple no
 
 ## How to get to it (user POV)
 
-- On Mac Catalyst, press `⌘D` to split vertically (right) or `⇧⌘D` to split horizontally (below), or right-click a sidebar row, link, card, URL property, tab, or Kanban card and choose `Open in Split Right`, `Open in Split Below`, `Open in New Tab`, or `Open in New Window` (or `⌘⌥`-click any link/row, or run `Open in New Window` from Command Palette / note `...` menu).
+- On Mac Catalyst, press `⌘D` to split vertically (right) or `⇧⌘D` to split horizontally (below), or right-click a sidebar row, link, card, URL property, tab, or Kanban card and choose `Open in Split Right`, `Open in Split Below`, `Open in New Tab`, or `Open in New Window` (or `⌘⌥`-click any link/row, or run `Open` with New Window disposition / note `...` menu).
 - Hover any link target on Mac Catalyst to see the floating bottom-leading preview pill immediately, or hover a sidebar row, View/Search row, Todo, Kanban card, or breadcrumb and hold a navigation modifier (`⇧`, `⌘`, `⇧⌘`, `⌥⌘`, `⌥`) to preview the exact open disposition before clicking.
 - Press `⌘T` to open a new workspace tab and `⇧⌘[` / `⇧⌘]` to switch tabs; press `⌥⌘Arrow` or click a pane to move focus.
 - Drag a divider between panes to resize, and press `⌘W` to close the active pane (collapsing its sibling cleanly) before closing the tab or window.

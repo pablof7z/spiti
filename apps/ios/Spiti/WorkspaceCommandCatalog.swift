@@ -702,9 +702,9 @@ struct WorkspaceCommandCatalog {
             }
             return ResolvedCommandTargetInfo(
                 title: KeymapStore.shared.title(for: target),
-                subtitle: nil,
+                subtitle: "Command unavailable",
                 systemImage: "command",
-                isStale: false
+                isStale: true
             )
 
         case .path(let canonicalPath):

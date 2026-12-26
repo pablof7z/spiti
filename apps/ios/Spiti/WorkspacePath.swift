@@ -282,6 +282,8 @@ struct LogicalPathCatalog {
 }
 
 struct WorkspaceWebAddress: Equatable {
+    static let blank = WorkspaceWebAddress(url: WorkspacePath.blankBrowserURL)
+
     let url: URL
 
     fileprivate init(url: URL) {

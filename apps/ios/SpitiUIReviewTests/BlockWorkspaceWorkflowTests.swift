@@ -1882,7 +1882,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let disposition = app.buttons["pipeline-step-0-value-disposition"].firstMatch
         XCTAssertTrue(scrollToFind(disposition, in: app), app.debugDescription)
         disposition.tap()
-        let openInCurrentPane = app.buttons["Open"].firstMatch
+        let openInCurrentPane = app.buttons.matching(identifier: "Open").allElementsBoundByIndex.last ?? app.buttons["Open"].firstMatch
         XCTAssertTrue(openInCurrentPane.waitForExistence(timeout: 5), app.debugDescription)
         openInCurrentPane.tap()
         let dispositionSource = app.buttons["pipeline-step-0-source-disposition"].firstMatch
@@ -1894,8 +1894,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let secondCommand = app.buttons["pipeline-step-1-command-picker"].firstMatch
         XCTAssertTrue(scrollToFind(secondCommand, in: app), app.debugDescription)
         secondCommand.tap()
-        XCTAssertTrue(openCommand.waitForExistence(timeout: 5), app.debugDescription)
-        openCommand.tap()
+        let secondOpenCommand = app.buttons.matching(identifier: "Open").allElementsBoundByIndex.last ?? openCommand
+        XCTAssertTrue(secondOpenCommand.waitForExistence(timeout: 5), app.debugDescription)
+        secondOpenCommand.tap()
         let downstreamSource = app.buttons["pipeline-step-1-source-uri"].firstMatch
         XCTAssertTrue(scrollToFind(downstreamSource, in: app), app.debugDescription)
         downstreamSource.tap()

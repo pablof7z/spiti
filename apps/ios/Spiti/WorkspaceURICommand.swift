@@ -2,7 +2,7 @@ import Foundation
 import SpitiPluginKit
 import SwiftUI
 
-/// Validates the wire values for Open URI before navigation can change pane state.
+/// Validates the wire values for Open before navigation can change pane state.
 struct OpenURIArguments {
     enum Parameter: String {
         case uri, disposition, target, width
@@ -268,9 +268,17 @@ extension WorkspaceRootView {
                 return .unavailable(reason: "Detached windows unavailable.")
             }
             if address == nil {
-                let pane = layoutController.activePane
-                guard pane.selection != .empty else {
-                    return .failed(reason: "Opening a window requires a URI or active pane.")
+                let pane = input.sourcePaneID.flatMap { id in
+                    layoutController.tabs.lazy.compactMap { $0.root.pane(id: id) }.first
+                } ?? layoutController.activePane
+                let isDetachable: Bool
+                if case .newDraft = pane.selection {
+                    isDetachable = true
+                } else {
+                    isDetachable = pane.selection.persistedSelection != .empty
+                }
+                guard isDetachable else {
+                    return .failed(reason: "Opening a window requires a URI or detachable pane.")
                 }
                 openInNewWindow(pane.selection, false, pane.webTitle)
                 return OpenURIArguments.opened(uri: .null)

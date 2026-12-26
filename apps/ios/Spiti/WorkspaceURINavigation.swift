@@ -38,8 +38,17 @@ struct WorkspaceURIAddress {
         self.rawValue = rawValue
         if let uri = URL(string: rawValue).flatMap(WorkspaceOwnedURI.init(url:)) {
             destination = .workspace(uri)
+        } else if WorkspacePath.isBlankBrowserURLString(rawValue) {
+            destination = .url(.web(.blank))
+        } else if let bare = OpenableWorkspaceAddress.bareWebAddress(from: rawValue),
+                  OpenableWorkspaceAddress.isLocalWebHost(bare.url.host?.lowercased() ?? "") || rawValue.contains(":") {
+            destination = .url(.web(bare))
         } else if let url = OpenableWorkspaceAddress.parse(rawValue) {
             destination = .url(url)
+        } else if !rawValue.hasPrefix("/"),
+                  !rawValue.lowercased().hasSuffix(".md"),
+                  let bare = OpenableWorkspaceAddress.bareWebAddress(from: rawValue) {
+            destination = .url(.web(bare))
         } else {
             destination = .logicalPath
         }

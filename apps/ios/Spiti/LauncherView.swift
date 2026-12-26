@@ -860,8 +860,8 @@ struct LauncherView: View {
                     text: queryBinding,
                     placeholder: activeParam.placeholder,
                     focusToken: comp.activeParameterIndex,
-                    onSubmit: {
-                        advanceCompositionSlot(executeIfReady: true)
+                    onSubmit: { modifiers in
+                        advanceCompositionSlot(executeIfReady: true, explicitModifiers: modifiers)
                     },
                     onBackspaceWhenEmpty: {
                         popScopeLevel()
@@ -879,7 +879,7 @@ struct LauncherView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.spitiAccent)
-                    .disabled(isRefreshingComposition || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isRefreshingComposition || (!activeParam.isOptional && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     .padding(12)
                     .accessibilityIdentifier("launcher-composition-submit")
                 }
@@ -1060,8 +1060,11 @@ struct LauncherView: View {
                 comp.activeStep.setArgument(.string(resolved), for: activeParam.id)
             case .text:
                 let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { return }
-                comp.activeStep.setArgument(.string(trimmed), for: activeParam.id)
+                if !trimmed.isEmpty {
+                    comp.activeStep.setArgument(.string(trimmed), for: activeParam.id)
+                } else if !activeParam.isOptional {
+                    return
+                }
             }
             updateCompositionParameters(comp, advance: true, executeIfReady: executeIfReady, modifiers: explicitModifiers)
         } else if executeIfReady && comp.isFullyBound {
@@ -2531,7 +2534,7 @@ private struct CompositionPromptTextView: UIViewRepresentable {
     @Binding var text: String
     let placeholder: String
     let focusToken: Int
-    let onSubmit: () -> Void
+    let onSubmit: (NavigationModifiers?) -> Void
     let onBackspaceWhenEmpty: () -> Void
     let onCancel: () -> Void
     let onLauncherCommand: (String) -> Void
@@ -2607,7 +2610,7 @@ private struct CompositionPromptTextView: UIViewRepresentable {
             }
         }
 
-        func submit() { parent.onSubmit() }
+        func submit(_ modifiers: NavigationModifiers? = nil) { parent.onSubmit(modifiers) }
         func backspaceWhenEmpty() { parent.onBackspaceWhenEmpty() }
         func cancel() { parent.onCancel() }
         func launcherCommand(_ commandID: String) { parent.onLauncherCommand(commandID) }
@@ -2654,11 +2657,15 @@ private struct CompositionPromptTextView: UIViewRepresentable {
                 guard let key = press.key else { continue }
                 if key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter {
                     let mods = key.modifierFlags
+                    if mods.contains(.command) {
+                        handlers?.submit(NavigationModifiers(uiKeyModifierFlags: mods))
+                        return
+                    }
                     if mods.contains(.shift) || mods.contains(.alternate) {
                         super.pressesBegan(presses, with: event)
                         return
                     }
-                    handlers?.submit()
+                    handlers?.submit(nil)
                     return
                 }
                 if key.keyCode == .keyboardEscape {
@@ -2687,7 +2694,17 @@ private struct CompositionPromptTextView: UIViewRepresentable {
                 UIKeyCommand(
                     input: "\r",
                     modifierFlags: [.command],
-                    action: #selector(handleSubmit)
+                    action: #selector(handleModifierSubmit(_:))
+                ),
+                UIKeyCommand(
+                    input: "\r",
+                    modifierFlags: [.command, .alternate],
+                    action: #selector(handleModifierSubmit(_:))
+                ),
+                UIKeyCommand(
+                    input: "\r",
+                    modifierFlags: [.command, .shift],
+                    action: #selector(handleModifierSubmit(_:))
                 ),
             ]
             let scopedBindings = MainActor.assumeIsolated { KeymapStore.shared.activeLauncherScopedBindings() }
@@ -2706,7 +2723,9 @@ private struct CompositionPromptTextView: UIViewRepresentable {
             return commands
         }
 
-        @objc private func handleSubmit() { handlers?.submit() }
+        @objc private func handleModifierSubmit(_ command: UIKeyCommand) {
+            handlers?.submit(NavigationModifiers(uiKeyModifierFlags: command.modifierFlags))
+        }
         @objc private func handleCancel() { handlers?.cancel() }
         @objc private func handleLauncherScopedCommand(_ command: UIKeyCommand) {
             guard let raw = command.propertyList as? String else { return }

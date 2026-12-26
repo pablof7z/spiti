@@ -84,7 +84,12 @@ extension WorkspaceSceneCommandDispatcher {
     /// Unified async dispatch entrypoint for this scene (used by `WorkspaceCommandRouter`,
     /// `spiti run`, hooks, Omnibar, and `CommandPipelineRunner`).
     func dispatchOpenURICommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
-        if canPrompt, input.arguments.isEmpty {
+        #if targetEnvironment(macCatalyst)
+        let detachesCurrentPane = input.arguments.isEmpty && input.disposition == .newWindow
+        #else
+        let detachesCurrentPane = false
+        #endif
+        if canPrompt, input.arguments.isEmpty, !detachesCurrentPane {
             let command = BuiltInExecutableCommands.openURI
             let composition = LauncherPipelineComposition(
                 canonicalCommandID: command.id,

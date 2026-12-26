@@ -381,7 +381,7 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertNil(openURIBindings["disposition"], "Untyped .string parameters must never auto-bind")
         XCTAssertNil(openURIBindings["width"], "Untyped .string parameters must never auto-bind")
         let conditionalFields = BuiltInExecutableCommands.openURI.outputFields.map {
-            PipelineUpstreamField(stepIndex: 0, commandTitle: "Open URI", field: $0)
+            PipelineUpstreamField(stepIndex: 0, commandTitle: "Open", field: $0)
         }
         let conditionalBindings = BuiltInExecutableCommands.openURI.matchingAutoBindings(from: conditionalFields)
         XCTAssertEqual(conditionalBindings["uri"], .output(stepIndex: 0, field: "uri"))
@@ -399,7 +399,7 @@ final class CommandPipelineTests: XCTestCase {
 
     func testOnlySavedCompositesHaveAReusableTarget() {
         let steps = [
-            LauncherCompositionStep(canonicalCommandID: CommandID.openURI, title: "Open URI", baseParameters: []),
+            LauncherCompositionStep(canonicalCommandID: CommandID.openURI, title: "Open", baseParameters: []),
             LauncherCompositionStep(canonicalCommandID: CommandID.saveNote, title: "Save Note", baseParameters: []),
         ]
         let draft = LauncherPipelineComposition(steps: steps)
@@ -679,6 +679,66 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(overrides, [nil, .newTab])
         XCTAssertEqual(inherited.returnedValue?.field("uri"), uri)
         XCTAssertEqual(overridden.returnedValue?.field("uri"), uri)
+    }
+
+    func testOpenResolvesBareWebHostsBlankBrowserAndRejectsNonDetachableNewWindow() async throws {
+        let store = try makeCommandPipelineTestStore()
+        let workspace = WorkspaceRootView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: .legacyRoot,
+            switchGroup: { _ in },
+            openSettings: {}
+        )
+
+        // Bare web hosts & about:blank resolve to in-app browser
+        let bareHost = await workspace.executeOpenURICommand(input: .interactive(arguments: ["uri": CommandValue.string("example.com")]))
+        XCTAssertEqual(bareHost.returnedValue?.field("uri"), .string("https://example.com"))
+
+        let localhost = await workspace.executeOpenURICommand(input: .interactive(arguments: ["uri": CommandValue.string("localhost:3000")]))
+        XCTAssertEqual(localhost.returnedValue?.field("uri"), .string("http://localhost:3000"))
+
+        let blank = await workspace.executeOpenURICommand(input: .interactive(arguments: ["uri": CommandValue.string("about:blank")]))
+        XCTAssertEqual(blank.returnedValue?.field("uri"), .string("about:blank"))
+
+        // Non-detachable active pane (.pendingURI) fails instead of opening an empty detached window
+        workspace.layoutController.navigateActivePane(to: .pendingURI(title: "Waiting…"))
+        let pendingDetach = await workspace.executeOpenURICommand(input: .interactive(disposition: .newWindow))
+        XCTAssertFalse(pendingDetach.isExecuted)
+
+        // Interactive Open with disposition=.newWindow and omitted URI detaches directly without reopening Launcher composition
+        workspace.layoutController.navigateActivePane(to: .web(url: "https://example.com"))
+        let dispatcher = workspace.makeCommandDispatcher()
+        let detached = await dispatcher.dispatchOpenURICommand(.interactive(disposition: .newWindow), canPrompt: true)
+        XCTAssertTrue(detached.isExecuted)
+        XCTAssertFalse(workspace.launcherSession.isOpen)
+    }
+
+    func testRemovedBuiltInOverridesAreMarkedStaleAndExcludedFromShortcutsAndConflicts() throws {
+        let store = try makeCommandPipelineTestStore()
+        let workspace = WorkspaceRootView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: .legacyRoot,
+            switchGroup: { _ in },
+            openSettings: {}
+        )
+        let suiteName = "spiti-removed-builtins-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let keymap = KeymapStore(defaults: defaults, isMac: true)
+        let binding = HotkeyBinding(key: .character("t"), modifiers: [.command, .option])
+        keymap.setBinding(binding, for: .command(id: "tabs.new-browser"), title: "New Browser Tab")
+        keymap.setBinding(HotkeyBinding(key: .character("o"), modifiers: [.command, .option]), for: .command(id: "window.open-in-new"), title: "Open in New Window")
+
+        XCTAssertTrue(keymap.customShortcutEntries.isEmpty)
+        XCTAssertNil(keymap.conflict(for: binding, assigningTo: .command(id: CommandID.openURI)))
+
+        let catalog = WorkspaceCommandCatalog(dispatcher: workspace.makeCommandDispatcher())
+        XCTAssertTrue(catalog.resolveCatalogInfo(for: .command(id: "tabs.new-browser")).isStale)
+        XCTAssertTrue(catalog.resolveCatalogInfo(for: .command(id: "window.open-in-new")).isStale)
     }
 
     #endif

@@ -627,11 +627,22 @@ final class KeymapStore: ObservableObject {
         !overrides.isEmpty || hasCustomizedNavigationModifiers
     }
 
+    /// Returns false for `.command(id)` overrides referencing removed/unknown non-plugin built-in IDs.
+    private func isActiveCustomTarget(_ target: CommandTarget) -> Bool {
+        if case .command(let id) = target {
+            return CommandRegistry.builtInsByID[id] != nil
+                || CommandID.isPluginCommand(id)
+                || id.hasPrefix("switch-group-")
+        }
+        return true
+    }
+
     /// User-bound targets that are not already hosted in `File`/`Edit`/`Go`, view-local toolbars, or Launcher.
     var customShortcutEntries: [CustomShortcutEntry] {
         var entries: [CustomShortcutEntry] = []
         for (target, override) in overrides {
-            guard CommandRegistry.host(for: target) == .dynamicShortcutsMenu,
+            guard isActiveCustomTarget(target),
+                  CommandRegistry.host(for: target) == .dynamicShortcutsMenu,
                   let binding = override.binding else { continue }
             entries.append(CustomShortcutEntry(
                 target: target,
@@ -674,6 +685,7 @@ final class KeymapStore: ObservableObject {
         // 2. Check custom overrides in the same scope
         for (existingTarget, override) in overrides {
             guard existingTarget != target else { continue }
+            guard isActiveCustomTarget(existingTarget) else { continue }
             guard CommandRegistry.definition(for: existingTarget) == nil else { continue }
             guard CommandRegistry.scope(for: existingTarget) == scope else { continue }
             if override.binding == candidate {
