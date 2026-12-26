@@ -31,13 +31,15 @@ enum LauncherCommandOptionsTier: Equatable, Hashable, Sendable {
     case target
     case splitSize(SplitAxis)
     case parameter(String)
+    case saveTitle
 
     var breadcrumbTitle: String? {
         switch self {
         case .root: return nil
         case .target: return "Target"
-        case .splitSize(let axis): return axis == .vertical ? "Split Width" : "Split Height"
+        case .splitSize(let axis): return axis.splitSizeTitle
         case .parameter(let id): return id.capitalized
+        case .saveTitle: return "Save as Command"
         }
     }
 }
@@ -49,6 +51,7 @@ struct LauncherOptionRow: Identifiable, Equatable, Hashable, Sendable {
         case targetOption
         case splitSizeOption(SplitAxis)
         case parameterOption(PluginCommandParameter)
+        case saveAsCommand
         case dispositionLeaf(OpenDisposition)
         case splitSizeLeaf(SplitPaneSize?)
         case parameterCompletion(parameterID: String, value: String)
@@ -68,27 +71,7 @@ struct LauncherOptionRow: Identifiable, Equatable, Hashable, Sendable {
 /// Pure flat option projection for `OpenDisposition`.
 enum LauncherDispositionOptionTree {
     static func shortLabel(for disposition: OpenDisposition, support: DispositionSupport) -> String {
-        let base: String
-        switch disposition {
-        case .currentPane:
-            if case .navigable(_, let supported) = support, supported.contains(.externalApp) {
-                base = "In App"
-            } else {
-                base = "Current Pane"
-            }
-        case .split(.left, _): base = "Split Left"
-        case .split(.right, _): base = "Split Right"
-        case .split(.up, _): base = "Split Above"
-        case .split(.down, _): base = "Split Below"
-        case .newTab: base = "New Tab"
-        case .backgroundTab: base = "Background Tab"
-        case .newWindow: base = "New Window"
-        case .externalApp: base = "Browser"
-        }
-        if let size = disposition.splitSize {
-            return "\(base) · \(size.shortLabel)"
-        }
-        return base
+        disposition.shortLabel(support: support)
     }
 
     static func rowID(for disposition: OpenDisposition) -> String {
@@ -191,6 +174,7 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         case drilled
         case updatedValue
         case execute
+        case savePipeline(title: String)
         case noop
     }
 
@@ -202,6 +186,7 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
     static let executeRowID = "option.execute"
     static let targetRowID = "option.target"
     static let splitSizeRowID = "option.split-size"
+    static let saveAsCommandRowID = "option.save-as-command"
 
     let commandID: String
     let title: String
@@ -220,6 +205,7 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
     let parentLauncherItemID: LauncherItem.ID?
     let textParameterID: String?
     let createPath: String?
+    let canSaveAsCommand: Bool
 
     init(
         commandID: String,
@@ -233,7 +219,8 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         initialDisposition: OpenDisposition? = nil,
         parentLauncherItemID: LauncherItem.ID? = nil,
         textParameterID: String? = nil,
-        createPath: String? = nil
+        createPath: String? = nil,
+        canSaveAsCommand: Bool = false
     ) {
         self.commandID = commandID
         self.title = title
@@ -252,6 +239,7 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         self.parentLauncherItemID = parentLauncherItemID
         self.textParameterID = textParameterID
         self.createPath = createPath
+        self.canSaveAsCommand = canSaveAsCommand
     }
 
     var currentTier: LauncherCommandOptionsTier {
@@ -267,6 +255,14 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         activeParameter?.kind == .text
     }
 
+    var isEditingSaveTitle: Bool {
+        currentTier == .saveTitle
+    }
+
+    var isEditingTextInput: Bool {
+        isEditingTextParameter || isEditingSaveTitle
+    }
+
     /// True if a command has anything configurable in the options surface (parameters or disposition).
     static func supportsOptions(
         parameters: [PluginCommandParameter],
@@ -275,22 +271,29 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         !parameters.isEmpty || dispositionSupport != .none
     }
 
-    /// Canonical `CommandTarget` reflecting all reusable bound arguments for pinning (`⌥P`) or hotkeying (`⇧⌘K`).
-    var reusableTarget: CommandTarget {
-        switch baseTarget {
-        case .command(let id), .parameterizedCommand(let id, _):
-            let reusableIDs = Set(parameters.filter { $0.reuse != .perInvocation }.map(\.id))
-            let pinnableArgs = boundArguments.filter { reusableIDs.contains($0.key) && $0.value.isBoundValue }
-            return CommandTarget.command(id: id, boundArguments: pinnableArgs)
-        default:
-            return baseTarget
+    /// Builds a `CommandPipeline` preserving bound arguments, explicit `.ask` / unbound required parameters,
+    /// and the configured `OpenDisposition` (including split size).
+    func makeSavedPipeline(title customTitle: String) -> CommandPipeline {
+        var stepArgs: [String: CommandStepArgument] = [:]
+        for param in parameters {
+            if let value = boundArguments[param.id], value.isBoundValue {
+                stepArgs[param.id] = .literal(value)
+            } else if askParameters.contains(param.id) || !param.isOptional {
+                stepArgs[param.id] = .ask
+            }
         }
-    }
-
-    var pinnedDisposition: PinnedOpenDisposition? {
-        guard let selectedDisposition,
-              selectedDisposition != dispositionSupport.defaultDisposition else { return nil }
-        return PinnedOpenDisposition(openDisposition: selectedDisposition)
+        let savedDisposition: OpenDisposition?
+        if let selectedDisposition, dispositionSupport.supports(selectedDisposition) {
+            savedDisposition = selectedDisposition
+        } else {
+            savedDisposition = nil
+        }
+        let step = CommandPipelineStep(
+            commandID: commandID,
+            arguments: stepArgs,
+            disposition: savedDisposition
+        )
+        return CommandPipeline(title: customTitle, steps: [step])
     }
 
     var firstAskParameterID: String? {
@@ -355,8 +358,8 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
                 }
                 if let direction = effective.splitDirection {
                     let axis = direction.splitAxis
-                    let sizeTitle = axis == .vertical ? "Split Width" : "Split Height"
-                    let sizeSubtitle = axis == .vertical ? "New pane width" : "New pane height"
+                    let sizeTitle = axis.splitSizeTitle
+                    let sizeSubtitle = axis.splitSizeSubtitle
                     let sizeBadge = effective.splitSize?.shortLabel ?? "50% (Default)"
                     if q.isEmpty || sizeTitle.lowercased().contains(q) || "size".contains(q) || sizeBadge.lowercased().contains(q) {
                         list.append(LauncherOptionRow(
@@ -399,7 +402,23 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
                     ))
                 }
             }
+            if canSaveAsCommand,
+               q.isEmpty || "save as command".contains(q) || "save".contains(q) || "pin".contains(q) || "hotkey".contains(q) {
+                list.append(LauncherOptionRow(
+                    id: Self.saveAsCommandRowID,
+                    title: "Save as Command…",
+                    subtitle: "Name and save so you can pin or bind a hotkey",
+                    systemImage: "star.circle",
+                    valueBadge: nil,
+                    hasChildren: true,
+                    isSelectedValue: false,
+                    kind: .saveAsCommand
+                ))
+            }
             return list
+
+        case .saveTitle:
+            return []
 
         case .target:
             return LauncherDispositionOptionTree.targetRows(
@@ -422,15 +441,17 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
                 return []
             }
             var list: [LauncherOptionRow] = []
-            if param.isOptional, boundArguments[paramID] != nil, q.isEmpty || "ask".contains(q) || "default".contains(q) || "clear".contains(q) {
+            let isBound = boundArguments[paramID] != nil
+            if (isBound || !askParameters.contains(paramID)),
+               q.isEmpty || "ask".contains(q) || "default".contains(q) || "clear".contains(q) {
                 list.append(LauncherOptionRow(
                     id: "param.clear.\(paramID)",
-                    title: "Ask on run (Clear)",
+                    title: isBound ? "Ask on run (Clear)" : "Ask on run",
                     subtitle: "Prompt for \(param.placeholder) when triggered",
                     systemImage: "questionmark.circle",
                     valueBadge: nil,
                     hasChildren: false,
-                    isSelectedValue: false,
+                    isSelectedValue: askParameters.contains(paramID),
                     kind: .clearParameter(parameterID: paramID)
                 ))
             }
@@ -468,6 +489,11 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         case .parameterOption(let param):
             selectionStack.append(row.id)
             tierStack.append(.parameter(param.id))
+            selectedRowID = nil
+            return .drilled
+        case .saveAsCommand:
+            selectionStack.append(row.id)
+            tierStack.append(.saveTitle)
             selectedRowID = nil
             return .drilled
         case .dispositionLeaf(let disposition):
@@ -532,9 +558,17 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
             return (true, selectedDisposition)
         case .execute:
             return (true, selectedDisposition)
-        case .targetOption, .splitSizeOption, .parameterOption:
+        case .targetOption, .splitSizeOption, .parameterOption, .saveAsCommand:
             return (false, nil)
         }
+    }
+
+    mutating func commitSaveTitle(value: String, fallbackTitle: String) -> DrillInOutcome {
+        guard currentTier == .saveTitle else { return .noop }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = trimmed.isEmpty ? fallbackTitle.trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
+        guard !resolved.isEmpty else { return .noop }
+        return .savePipeline(title: resolved)
     }
 
     mutating func commitTextParameter(value: String) -> DrillInOutcome {

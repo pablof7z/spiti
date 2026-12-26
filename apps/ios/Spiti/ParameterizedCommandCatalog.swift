@@ -214,19 +214,39 @@ final class ParameterizedCommandCatalog {
         return await resolveStepSchema(step.schemaInput(for: parameters), pluginHost: pluginHost)
     }
 
+    func dispositionSupport(forCommandID id: String) -> DispositionSupport? {
+        let normalized = CommandID.normalize(id)
+        return command(id: normalized)?.dispositionSupport
+            ?? CommandRegistry.builtInsByID[normalized]?.dispositionSupport
+    }
+
     func dispositionSupport(for target: CommandTarget, defaultOverride: OpenDisposition? = nil) -> DispositionSupport {
         switch target {
         case .command(let id), .parameterizedCommand(let id, _):
-            guard let support = command(id: id)?.dispositionSupport else { return .none }
+            guard let support = dispositionSupport(forCommandID: id) else { return .none }
             if let defaultOverride,
                case .navigable(_, let supported) = support,
-               supported.contains(defaultOverride) {
+               support.supports(defaultOverride) {
                 return .navigable(default: defaultOverride, supported: supported)
+            }
+            return support
+        case .pipeline(let id):
+            guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id),
+                  pipeline.steps.count == 1,
+                  let step = pipeline.steps.first,
+                  let support = dispositionSupport(forCommandID: step.commandID) else {
+                return .none
+            }
+            let effectiveDefault = defaultOverride ?? step.disposition
+            if let effectiveDefault,
+               case .navigable(_, let supported) = support,
+               support.supports(effectiveDefault) {
+                return .navigable(default: effectiveDefault, supported: supported)
             }
             return support
         case .path:
             return .allPaneTargets(default: defaultOverride ?? .currentPane)
-        case .scopedCommand, .launcherPreset, .pipeline:
+        case .scopedCommand, .launcherPreset:
             return .none
         }
     }
@@ -325,19 +345,29 @@ final class ParameterizedCommandCatalog {
 
     func resolveNewNote(
         boundArguments: [String: CommandValue],
-        anchorScope: CanonicalLogicalPath,
-        fallbackDirectory: String
+        anchorScope: CanonicalLogicalPath?,
+        fallbackDirectory: String?
     ) -> NewNoteResolution {
         guard let store else { return .unavailable("Workspace unavailable") }
         let rawDir = boundArguments[NewNoteCommandArgs.directory]?.nonEmptyTrimmedString
         let targetDirectory: String
         if let rawDir, !rawDir.isEmpty {
-            guard let resolved = store.pathCatalog.resolveActionDirectory(target: rawDir, relativeTo: anchorScope) else {
+            let effectiveAnchor: CanonicalLogicalPath
+            if rawDir.hasPrefix("/") {
+                effectiveAnchor = .root
+            } else if let anchorScope {
+                effectiveAnchor = anchorScope
+            } else {
+                return .unavailable("The original note location is unavailable.")
+            }
+            guard let resolved = store.pathCatalog.resolveActionDirectory(target: rawDir, relativeTo: effectiveAnchor) else {
                 return .unavailable("Invalid destination folder: \(rawDir)")
             }
             targetDirectory = resolved
-        } else {
+        } else if let fallbackDirectory {
             targetDirectory = fallbackDirectory
+        } else {
+            return .unavailable("The original note location is unavailable.")
         }
 
         let effectiveTitle = boundArguments[NewNoteCommandArgs.title]?.nonEmptyTrimmedString

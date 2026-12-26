@@ -269,6 +269,7 @@ extension WorkspaceSceneCommandDispatcher {
                         baseParameters: desc?.parameters ?? [],
                         outputFields: desc?.outputFields ?? [],
                         boundArguments: step.arguments,
+                        disposition: step.disposition,
                         savedBindingIDs: Set(pipeline.steps[index].arguments.keys)
                     )
                     draftStep.updateDynamicParameters(schemas[step.id] ?? [])

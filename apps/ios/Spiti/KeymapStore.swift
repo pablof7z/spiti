@@ -383,12 +383,11 @@ struct HotkeyBinding: Codable, Equatable, Hashable, Sendable {
 // MARK: - Keymap Override, Categories, Scope & Host Ownership
 
 enum KeymapOverride: Codable, Equatable, Sendable {
-    case custom(binding: HotkeyBinding, lastKnownTitle: String?, disposition: PinnedOpenDisposition? = nil)
+    case custom(binding: HotkeyBinding, lastKnownTitle: String?)
     case unbound
 
-    var binding: HotkeyBinding? { if case .custom(let b, _, _) = self { return b }; return nil }
-    var lastKnownTitle: String? { if case .custom(_, let t, _) = self { return t }; return nil }
-    var disposition: PinnedOpenDisposition? { if case .custom(_, _, let d) = self { return d }; return nil }
+    var binding: HotkeyBinding? { if case .custom(let b, _) = self { return b }; return nil }
+    var lastKnownTitle: String? { if case .custom(_, let t) = self { return t }; return nil }
 }
 
 enum KeymapScope: String, Codable, Equatable, Hashable, Sendable {
@@ -728,27 +727,26 @@ final class KeymapStore: ObservableObject {
         case .launcherPreset:
             return "Deleted Launcher Command"
         case .pipeline:
-            return "Deleted Composite Command"
+            return "Deleted Saved Command"
         }
     }
 
     // MARK: - Binding Mutations
 
     func setBinding(_ binding: HotkeyBinding?, for target: CommandTarget, title: String? = nil) {
-        let existingDisposition = overrides[target]?.disposition
         let defaultValue = CommandRegistry.definition(for: target)?.defaultBinding(isMac: isMac)
         if let def = CommandRegistry.definition(for: target) {
-            if binding == defaultValue && existingDisposition == nil {
+            if binding == defaultValue {
                 overrides.removeValue(forKey: target)
             } else if let binding {
-                overrides[target] = .custom(binding: binding, lastKnownTitle: title ?? def.title, disposition: existingDisposition)
+                overrides[target] = .custom(binding: binding, lastKnownTitle: title ?? def.title)
             } else {
                 overrides[target] = .unbound
             }
         } else {
             if let binding {
                 let resolvedTitle = title ?? overrides[target]?.lastKnownTitle
-                overrides[target] = .custom(binding: binding, lastKnownTitle: resolvedTitle, disposition: existingDisposition)
+                overrides[target] = .custom(binding: binding, lastKnownTitle: resolvedTitle)
             } else {
                 overrides.removeValue(forKey: target)
             }
@@ -766,13 +764,6 @@ final class KeymapStore: ObservableObject {
     func reset(_ target: CommandTarget) {
         guard overrides.removeValue(forKey: target) != nil else { return }
         persistAndNotify()
-    }
-
-    func setDisposition(_ disposition: PinnedOpenDisposition?, for target: CommandTarget) {
-        if case .custom(let binding, let title, _) = overrides[target] {
-            overrides[target] = .custom(binding: binding, lastKnownTitle: title, disposition: disposition)
-            persistAndNotify()
-        }
     }
 
     func pruneOverride(for target: CommandTarget) {
@@ -893,9 +884,9 @@ final class KeymapStore: ObservableObject {
         }
         var didUpdateOverride = false
         for cmd in next {
-            if case .custom(let binding, let oldTitle, let disposition) = overrides[cmd.target],
+            if case .custom(let binding, let oldTitle) = overrides[cmd.target],
                oldTitle != cmd.title {
-                overrides[cmd.target] = .custom(binding: binding, lastKnownTitle: cmd.title, disposition: disposition)
+                overrides[cmd.target] = .custom(binding: binding, lastKnownTitle: cmd.title)
                 didUpdateOverride = true
             }
         }

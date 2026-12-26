@@ -43,14 +43,22 @@ struct LauncherView: View {
             return LauncherCompositionSession.CompletionRequest(
                 sessionID: presentation.selectionToken, stepID: Self.commandOptionsStepID,
                 commandID: options.commandID, parameterID: parameter.id,
+                parameterKind: parameter.kind,
+                allowsFreeformPath: parameter.allowsFreeformPath,
+                scopePath: presentation.spec.pathScope?.path,
                 query: query, arguments: options.boundArguments
             )
         }
         guard let draft = presentation.composition,
-              let parameter = draft.activeParameter, parameter.kind == .entity else { return nil }
+              let parameter = draft.activeParameter,
+              parameter.kind == .entity || parameter.kind == .path else { return nil }
+        let scopePath = draft.contextLogicalPath.map { CanonicalLogicalPath($0) } ?? presentation.spec.pathScope?.path
         return LauncherCompositionSession.CompletionRequest(
             sessionID: presentation.selectionToken, stepID: draft.activeStep.id,
             commandID: draft.canonicalCommandID, parameterID: parameter.id,
+            parameterKind: parameter.kind,
+            allowsFreeformPath: parameter.allowsFreeformPath,
+            scopePath: scopePath,
             query: query, arguments: draft.boundArguments
         )
     }
@@ -82,7 +90,6 @@ struct LauncherView: View {
     @State private var pendingURLOpen: UUID?
     @State private var parentSelectionStack: [LauncherItem.ID] = []
     @State private var pendingRestoredSelectionID: LauncherItem.ID?
-    @State private var recordingDisposition: PinnedOpenDisposition?
     @State private var rankedInput: LauncherInput?
     @State private var rankedItemsByTab: [LauncherTab: [LauncherItem]] = [:]
     @State private var rowDisplayCache = LauncherRowDisplayCache()
@@ -218,6 +225,8 @@ struct LauncherView: View {
                     return param.kind == .text ? "Type \(param.placeholder)…" : "Choose \(param.placeholder)…"
                 }
                 return "Filter options…"
+            case .saveTitle:
+                return options.resolvedTitle(catalog: store.commandCatalog)
             }
         }
         if let comp = presentation.composition {
@@ -715,7 +724,7 @@ struct LauncherView: View {
     }
 
     private func composableCommands(for draft: LauncherPipelineComposition) -> [ExecutableCommandDescriptor] {
-        store.pluginHost.withCommandContext(path: draft.snapshot.logicalPath, selection: draft.snapshot.selection) {
+        store.pluginHost.withCommandContext(path: draft.snapshot?.logicalPath, selection: draft.snapshot?.selection) {
             WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
         }
     }
@@ -744,7 +753,7 @@ struct LauncherView: View {
             )
         } else if let activeParam = comp.activeParameter {
             switch activeParam.kind {
-            case .entity:
+            case .entity, .path:
                 if compositionCompletions.isEmpty && !isLoadingCompletions {
                     ContentUnavailableView(
                         "No Matching \(activeParam.placeholder.capitalized)",
@@ -815,45 +824,6 @@ struct LauncherView: View {
                         }
                     }
                 }
-
-            case .path:
-                let resolvedPath = CanonicalLogicalPath.resolvedPromptPath(
-                    scopePath: comp.contextLogicalPath.map { CanonicalLogicalPath($0) } ?? presentation.spec.pathScope?.path,
-                    input: query
-                )
-                let displayTarget = resolvedPath?.rawValue ?? "/"
-                List {
-                    Button {
-                        advanceCompositionSlot(executeIfReady: true)
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "arrow.turn.down.left")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(comp.title) at \(displayTarget)")
-                                    .font(.body.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                Text("Press Return to run on this path.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color(uiColor: .secondarySystemFill))
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                    .accessibilityIdentifier("launcher-locked-prompt-row")
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
 
             case .text:
                 CompositionPromptTextView(
@@ -936,7 +906,7 @@ struct LauncherView: View {
                             Image(systemName: "star")
                                 .font(.system(size: 14, weight: .medium))
                                 .frame(width: 22)
-                            Text("Save as Composite Command")
+                            Text("Save as Command")
                                 .font(.system(size: 13.5, weight: .medium))
                             Spacer()
                         }
@@ -957,6 +927,8 @@ struct LauncherView: View {
     private func recordCompositionUse(_ composition: LauncherPipelineComposition) {
         if let target = composition.reusableTarget {
             historyStore.recordUse(target: target)
+        } else if composition.steps.count == 1 {
+            historyStore.recordUse(target: .command(id: composition.canonicalCommandID))
         }
     }
 
@@ -964,8 +936,9 @@ struct LauncherView: View {
         for comp: LauncherPipelineComposition,
         explicitModifiers: NavigationModifiers?
     ) -> OpenDisposition? {
-        guard let support = store.commandCatalog.command(id: comp.canonicalCommandID)?.dispositionSupport else {
-            return comp.snapshot.disposition
+        guard comp.steps.count == 1,
+              let support = store.commandCatalog.dispositionSupport(forCommandID: comp.canonicalCommandID) else {
+            return comp.snapshot?.disposition
         }
         let modifiers: NavigationModifiers
         #if targetEnvironment(macCatalyst)
@@ -980,21 +953,26 @@ struct LauncherView: View {
         #endif
         return WorkspaceNavigationPolicy.modifierDisposition(
             for: support, surface: .launcher, modifiers: modifiers, modifierMap: keymap.navigationModifiers
-        ) ?? presentation.lockedDisposition ?? comp.snapshot.disposition
+        ) ?? presentation.lockedDisposition ?? comp.snapshot?.disposition
     }
 
-    private func selectCompositionCompletion(_ completion: PluginCommandCompletion) {
+    private func selectCompositionCompletion(
+        _ completion: PluginCommandCompletion,
+        executeIfReady: Bool = false,
+        modifiers: NavigationModifiers? = nil
+    ) {
         guard !isRefreshingComposition, var comp = presentation.composition, let activeParam = comp.activeParameter,
               compositionCompletions.contains(where: { $0.id == completion.id }) else { return }
         comp.activeStep.setArgument(.string(completion.id), for: activeParam.id)
-        updateCompositionParameters(comp, advance: true, executeIfReady: false)
+        updateCompositionParameters(comp, advance: true, executeIfReady: executeIfReady, modifiers: modifiers)
     }
 
     private func saveCompositeCommand(_ comp: LauncherPipelineComposition) {
         guard !isRefreshingComposition else { return }
         compositionSession.save(
-            comp, commands: composableCommands(for: comp), catalog: store.commandCatalog, registry: composites,
-            isCurrent: { presentation.composition == comp }, onSaved: onDismiss
+            comp.makeSavedPipeline(), commands: composableCommands(for: comp), catalog: store.commandCatalog,
+            registry: composites, snapshot: comp.snapshot,
+            isCurrent: { presentation.composition == comp }, onSaved: { _ in onDismiss() }
         )
     }
 
@@ -1048,21 +1026,28 @@ struct LauncherView: View {
             case .entity:
                 if let chosen = compositionCompletions.first(where: { $0.id == compositionSession.selectedCompletionID })
                     ?? compositionCompletions.first {
-                    selectCompositionCompletion(chosen)
+                    selectCompositionCompletion(chosen, executeIfReady: executeIfReady, modifiers: explicitModifiers)
                 }
                 return
             case .path:
-                let resolved = CanonicalLogicalPath.resolvedPromptPath(
-                    scopePath: comp.contextLogicalPath.map { CanonicalLogicalPath($0) } ?? presentation.spec.pathScope?.path,
-                    input: query
-                )?.rawValue ?? query.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let chosen = compositionCompletions.first(where: { $0.id == compositionSession.selectedCompletionID })
+                    ?? compositionCompletions.first {
+                    selectCompositionCompletion(chosen, executeIfReady: executeIfReady, modifiers: explicitModifiers)
+                    return
+                }
+                guard activeParam.allowsFreeformPath else { return }
+                let scopePath = comp.contextLogicalPath.map { CanonicalLogicalPath($0) } ?? presentation.spec.pathScope?.path
+                let resolved = CanonicalLogicalPath.resolvedPromptPath(scopePath: scopePath, input: query)?.authoredPath
+                    ?? query.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !resolved.isEmpty else { return }
                 comp.activeStep.setArgument(.string(resolved), for: activeParam.id)
             case .text:
                 let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
                     comp.activeStep.setArgument(.string(trimmed), for: activeParam.id)
-                } else if !activeParam.isOptional {
+                } else if activeParam.isOptional {
+                    comp.activeStep.setBinding(nil, for: activeParam.id)
+                } else {
                     return
                 }
             }
@@ -1313,6 +1298,8 @@ struct LauncherView: View {
 
                 Spacer(minLength: 8)
 
+                let canPinOrHotkey = presentation.commandOptions == nil
+                    && (presentation.composition == nil || presentation.composition?.savedPipelineID != nil)
                 if horizontalSizeClass != .compact && recordingTarget == nil {
                     HStack(spacing: 10) {
                         if let activeItem,
@@ -1324,10 +1311,10 @@ struct LauncherView: View {
                            ) {
                             keyHint("Tab", label: tabHint)
                         }
-                        if let pinHint = keymap.displayString(forCommandID: CommandID.launcherTogglePin) {
+                        if canPinOrHotkey, let pinHint = keymap.displayString(forCommandID: CommandID.launcherTogglePin) {
                             keyHint(pinHint, label: "pin")
                         }
-                        if let recordHint = keymap.displayString(forCommandID: CommandID.launcherRecordHotkey) {
+                        if canPinOrHotkey, let recordHint = keymap.displayString(forCommandID: CommandID.launcherRecordHotkey) {
                             keyHint(recordHint, label: "hotkey")
                         }
                     }
@@ -1365,7 +1352,6 @@ struct LauncherView: View {
     private func stopRecording(restoreFocus: Bool = true) {
         recordingHint = nil
         recordingTarget = nil
-        recordingDisposition = nil
         keymap.isRecording = false
         if restoreFocus {
             isSearchFocused = true
@@ -1383,7 +1369,6 @@ struct LauncherView: View {
             recordingHint = "Include ⌘, ⌥, or ⌃"
         case .captured(let binding):
             let capturedTitle = recordingTitle
-            let capturedDisposition = recordingDisposition
             stopRecording(restoreFocus: false)
             if let conflict = keymap.conflict(for: binding, assigningTo: target) {
                 pendingConflict = HotkeyConflictPrompt(
@@ -1394,9 +1379,6 @@ struct LauncherView: View {
                 )
             } else {
                 keymap.setBinding(binding, for: target, title: capturedTitle)
-                if let capturedDisposition {
-                    keymap.setDisposition(capturedDisposition, for: target)
-                }
                 isSearchFocused = true
             }
         }
@@ -1455,26 +1437,7 @@ struct LauncherView: View {
     // MARK: - Actions & Navigation
 
     private func handleLauncherScopedCommand(_ commandID: String) {
-        if let options = presentation.commandOptions {
-            let target = options.reusableTarget
-            let label = store.commandCatalog.formattedTitle(
-                canonicalCommandID: options.commandID,
-                boundArguments: options.boundArguments
-            )
-            switch commandID {
-            case CommandID.launcherTogglePin:
-                pinStore.togglePin(target, disposition: options.pinnedDisposition)
-                pinnedTargetsSnapshot = pinStore.pinnedTargets()
-            case CommandID.launcherRecordHotkey:
-                recordingTarget = target
-                recordingTitle = label.isEmpty ? options.title : label
-                recordingDisposition = options.pinnedDisposition
-                recordingHint = nil
-                isSearchFocused = false
-                keymap.isRecording = true
-            default:
-                break
-            }
+        if presentation.commandOptions != nil {
             return
         }
         if let comp = presentation.composition {
@@ -1489,6 +1452,7 @@ struct LauncherView: View {
                 recordingTitle = label
                 recordingHint = nil
                 isSearchFocused = false
+                keymap.isRecording = true
             default:
                 break
             }
@@ -1693,8 +1657,14 @@ struct LauncherView: View {
             boundArgs[textParamID] = .string(typedTitle)
         }
         let initialDisposition = presentation.lockedDisposition
-            ?? pinStore.disposition(for: descriptor.target)?.openDisposition
             ?? dispositionSupport.defaultDisposition
+        let isSaveableTarget: Bool = switch descriptor.target {
+        case .command, .parameterizedCommand: true
+        default: false
+        }
+        let canSaveAsCommand = isSaveableTarget
+            && WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
+                .contains(where: { $0.id == CommandID.normalize(canonicalID) })
 
         presentation.commandOptions = LauncherCommandOptionsSession(
             commandID: canonicalID,
@@ -1707,7 +1677,8 @@ struct LauncherView: View {
             dispositionSupport: dispositionSupport,
             initialDisposition: initialDisposition,
             parentLauncherItemID: item.id,
-            textParameterID: textParamID
+            textParameterID: textParamID,
+            canSaveAsCommand: canSaveAsCommand
         )
         presentation.spec.query = ""
         return true
@@ -1734,8 +1705,31 @@ struct LauncherView: View {
             }
         case .execute:
             executeCommandOptions(options, explicitModifiers: nil)
+        case .savePipeline(let title):
+            saveCommandOptionsAsPipeline(options, title: title)
         case .noop:
             break
+        }
+    }
+
+    private func saveCommandOptionsAsPipeline(_ options: LauncherCommandOptionsSession, title: String) {
+        let pipeline = options.makeSavedPipeline(title: title)
+        let commands = WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
+        compositionSession.save(
+            pipeline, commands: commands, catalog: store.commandCatalog, registry: composites,
+            isCurrent: { presentation.commandOptions == options }
+        ) { saved in
+            compositionSession.reset()
+            presentation.commandOptions = nil
+            presentation.spec.tab = .commands
+            presentation.spec.pathScope = nil
+            presentation.spec.query = saved.title
+            refreshTabs(resetSelection: false)
+            let savedTarget = CommandTarget.pipeline(id: saved.id)
+            let savedItemID = rankedItemsByTab[.commands]?.first(where: { $0.target == savedTarget })?.id
+            pendingRestoredSelectionID = savedItemID
+            selectedItemID = savedItemID
+            isSearchFocused = true
         }
     }
 
@@ -1788,7 +1782,7 @@ struct LauncherView: View {
             onCreateNote(createPath, effectiveDisposition)
             return
         }
-        historyStore.recordUse(target: options.reusableTarget)
+        historyStore.recordUse(target: options.baseTarget)
 
         if let execDescriptor = store.commandCatalog.command(id: options.commandID),
            !execDescriptor.parameters.isEmpty {
@@ -1812,6 +1806,14 @@ struct LauncherView: View {
 
     private func submitSelectedItem(explicitModifiers: NavigationModifiers? = nil) {
         if let options = presentation.commandOptions {
+            if options.isEditingSaveTitle {
+                var updated = options
+                let fallback = updated.resolvedTitle(catalog: store.commandCatalog)
+                if case .savePipeline(let title) = updated.commitSaveTitle(value: query, fallbackTitle: fallback) {
+                    saveCommandOptionsAsPipeline(updated, title: title)
+                }
+                return
+            }
             if options.isEditingTextParameter {
                 var updated = options
                 switch updated.commitTextParameter(value: query) {
@@ -1823,6 +1825,8 @@ struct LauncherView: View {
                     compositionSession.reset()
                     presentation.commandOptions = updated
                     presentation.spec.query = ""
+                case .savePipeline(let title):
+                    saveCommandOptionsAsPipeline(updated, title: title)
                 case .noop:
                     break
                 }

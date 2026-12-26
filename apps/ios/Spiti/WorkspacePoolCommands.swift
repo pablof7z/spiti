@@ -19,7 +19,7 @@ extension WorkspacePool {
                     guard let self else {
                         return .unavailable(reason: "Workspace pool unavailable")
                     }
-                    if input.mode == .programmatic || input.pipelineExecution?.isComposite == true {
+                    if input.mode == .programmatic || input.pipelineExecution?.isMultiStep == true {
                         return await self.startHeadlessDevicePairingOffer(
                             sceneID: sceneID, workspaceGroupID: input.workspaceGroupID
                         )

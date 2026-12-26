@@ -8,16 +8,18 @@ struct CommandStepEditorView: View {
     let upstreamFields: [PipelineUpstreamField]
     let onSelectCommand: (String) -> Void
     let onChangeArgument: (String, CommandStepArgument?) -> Void
+    let onChangeDisposition: (OpenDisposition?) -> Void
     let completeArgument: (String, String, String, [String: CommandValue]) async -> [PluginCommandCompletion]
     let dynamicParameters: [PluginCommandParameter]
 
-    private struct StepInputs: Equatable {
-        let commandID: String
-        let arguments: [String: CommandValue]
-        let parameters: [PluginCommandParameter]
+    private struct CompletionTaskKey: Equatable {
+        let schemaInput: CommandPipelineStep.SchemaInput
+        let dynamicParameters: [PluginCommandParameter]
     }
 
     @State private var completionsByParam: [String: [PluginCommandCompletion]] = [:]
+    @State private var isEditingCustomSplitSize: Bool = false
+    @State private var customSplitSizeText: String = ""
     @FocusState private var fixedInput: String?
 
     private var selectedCommand: ExecutableCommandDescriptor? {
@@ -27,6 +29,13 @@ struct CommandStepEditorView: View {
 
     private var allParameters: [PluginCommandParameter] {
         (selectedCommand?.parameters ?? []) + dynamicParameters
+    }
+
+    private var completionTaskKey: CompletionTaskKey {
+        CompletionTaskKey(
+            schemaInput: step.schemaInput(for: selectedCommand?.parameters ?? []),
+            dynamicParameters: dynamicParameters
+        )
     }
 
     var body: some View {
@@ -61,18 +70,141 @@ struct CommandStepEditorView: View {
                 }
             }
 
+            if let support = selectedCommand?.dispositionSupport, case .navigable(_, let supported) = support {
+                dispositionEditor(support: support, supported: supported)
+            }
+
             ForEach(allParameters) { param in
                 parameterRow(param)
             }
         }
-        .task(id: StepInputs(commandID: step.commandID, arguments: step.literalArguments, parameters: dynamicParameters)) {
-            completionsByParam = [:]
-            guard let cmd = selectedCommand else { return }
+        .task(id: completionTaskKey) {
+            guard let cmd = selectedCommand else {
+                completionsByParam = [:]
+                return
+            }
             let literal = step.literalArguments
-            for param in allParameters where param.kind == .entity {
+            var next: [String: [PluginCommandCompletion]] = [:]
+            for param in allParameters where param.kind == .entity || param.kind == .path {
                 let items = await completeArgument(cmd.id, param.id, "", literal)
                 guard !Task.isCancelled else { return }
-                completionsByParam[param.id] = items
+                next[param.id] = items
+            }
+            completionsByParam = next
+        }
+        .onAppear {
+            syncCustomSplitSizeText()
+        }
+        .onChange(of: step.disposition) { _, _ in
+            syncCustomSplitSizeText()
+        }
+    }
+
+    private func syncCustomSplitSizeText() {
+        guard let size = step.disposition?.splitSize else {
+            if !isEditingCustomSplitSize {
+                customSplitSizeText = ""
+            }
+            return
+        }
+        let isPreset = SplitPaneSize.presets.contains { $0.size == size }
+        if !isPreset {
+            isEditingCustomSplitSize = true
+        }
+        if isEditingCustomSplitSize {
+            if SplitPaneSize.parse(customSplitSizeText) != size {
+                customSplitSizeText = size.shortLabel
+            }
+        } else {
+            customSplitSizeText = ""
+        }
+    }
+
+    @ViewBuilder
+    private func dispositionEditor(support: DispositionSupport, supported: Set<OpenDisposition>) -> some View {
+        let baseOptions = OpenDisposition.pickerOrder.filter { supported.contains($0) }
+        Picker("Target", selection: Binding<OpenDisposition?>(
+            get: { step.disposition?.baseDisposition },
+            set: { nextBase in
+                guard let nextBase else {
+                    isEditingCustomSplitSize = false
+                    customSplitSizeText = ""
+                    onChangeDisposition(nil)
+                    return
+                }
+                if let existingDir = step.disposition?.splitDirection,
+                   let nextDir = nextBase.splitDirection,
+                   existingDir.splitAxis == nextDir.splitAxis {
+                    onChangeDisposition(nextBase.withSplitSize(step.disposition?.splitSize))
+                } else {
+                    isEditingCustomSplitSize = false
+                    customSplitSizeText = ""
+                    onChangeDisposition(nextBase)
+                }
+            }
+        )) {
+            Text("Default").tag(Optional<OpenDisposition>.none)
+            ForEach(baseOptions, id: \.stableID) { option in
+                Text(option.shortLabel(support: support)).tag(Optional(option))
+            }
+        }
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("pipeline-step-\(stepIndex)-target-picker")
+
+        if let current = step.disposition, let direction = current.splitDirection {
+            let axis = direction.splitAxis
+            let currentSize = current.splitSize
+            let isPreset = currentSize.map { size in SplitPaneSize.presets.contains { $0.size == size } } ?? true
+            let sizeTag = isEditingCustomSplitSize
+                ? "__custom__"
+                : (currentSize.map { isPreset ? $0.wireValue : "__custom__" } ?? "__default__")
+
+            Picker(axis.splitSizeTitle, selection: Binding<String>(
+                get: { sizeTag },
+                set: { selected in
+                    if selected == "__default__" {
+                        isEditingCustomSplitSize = false
+                        customSplitSizeText = ""
+                        onChangeDisposition(current.withSplitSize(nil))
+                    } else if selected == "__custom__" {
+                        isEditingCustomSplitSize = true
+                        if customSplitSizeText.isEmpty {
+                            customSplitSizeText = currentSize?.shortLabel ?? "300px"
+                        }
+                        if let parsed = SplitPaneSize.parse(customSplitSizeText) {
+                            onChangeDisposition(current.withSplitSize(parsed))
+                        }
+                    } else if let preset = SplitPaneSize.presets.first(where: { $0.size.wireValue == selected }) {
+                        isEditingCustomSplitSize = false
+                        customSplitSizeText = ""
+                        onChangeDisposition(current.withSplitSize(preset.size))
+                    }
+                }
+            )) {
+                Text("Default (50%)").tag("__default__")
+                ForEach(SplitPaneSize.presets, id: \.size.wireValue) { preset in
+                    Text(preset.label).tag(preset.size.wireValue)
+                }
+                Text("Custom…").tag("__custom__")
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("pipeline-step-\(stepIndex)-split-size-picker")
+
+            if sizeTag == "__custom__" {
+                LabeledContent("Custom \(axis.splitSizeTitle)") {
+                    TextField("e.g. 100px or 40%", text: Binding(
+                        get: { customSplitSizeText },
+                        set: { raw in
+                            customSplitSizeText = raw
+                            if let parsed = SplitPaneSize.parse(raw) {
+                                onChangeDisposition(current.withSplitSize(parsed))
+                            }
+                        }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 160)
+                    .accessibilityIdentifier("pipeline-step-\(stepIndex)-split-size-custom")
+                }
             }
         }
     }
@@ -150,7 +282,7 @@ struct CommandStepEditorView: View {
     @ViewBuilder
     private func literalEditor(for param: PluginCommandParameter, value: String) -> some View {
         let completions = completionsByParam[param.id] ?? []
-        if param.kind == .entity, !completions.isEmpty {
+        if param.kind == .entity || (param.kind == .path && !param.allowsFreeformPath), !completions.isEmpty {
             Picker(param.placeholder, selection: Binding(
                 get: { value },
                 set: { newVal in
@@ -165,6 +297,32 @@ struct CommandStepEditorView: View {
             .pickerStyle(.menu)
             .labelsHidden()
             .accessibilityIdentifier("pipeline-step-\(stepIndex)-value-\(param.id)")
+        } else if param.kind == .path {
+            HStack(spacing: 6) {
+                TextField(param.placeholder, text: Binding(
+                    get: { value },
+                    set: { newVal in
+                        onChangeArgument(param.id, newVal.isEmpty ? nil : .literal(.string(newVal)))
+                    }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .focused($fixedInput, equals: param.id)
+                .accessibilityIdentifier("pipeline-step-\(stepIndex)-value-\(param.id)")
+
+                if !completions.isEmpty {
+                    Menu {
+                        ForEach(completions) { option in
+                            Button(option.title) {
+                                onChangeArgument(param.id, .literal(.string(option.id)))
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "folder")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+            }
         } else {
             TextField(param.placeholder, text: Binding(
                 get: { value },

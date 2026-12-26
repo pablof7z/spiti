@@ -201,7 +201,7 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(try OpenURIArguments(["width": .string("0.5px")]).width, .pixels(0.5))
     }
 
-    func testReusableOpenURIKeepsPaneAndAddressArguments() {
+    func testUnsavedOpenURICompositionIsNotReusableUntilSaved() {
         let arguments: [String: CommandValue] = [
             "uri": .string("https://example.com"),
             "target": .string("Reference"),
@@ -215,7 +215,44 @@ final class CommandPipelineTests: XCTestCase {
             baseParameters: command.parameters,
             boundArguments: arguments
         )
-        XCTAssertEqual(composition.reusableTarget, .command(id: command.id, boundArguments: arguments))
+        XCTAssertNil(composition.reusableTarget)
+        XCTAssertEqual(composition.makeSavedPipeline(title: "Open Ref").steps.first?.literalArguments, arguments)
+    }
+
+    func testResolveNewNoteWithNilFallbackAcceptsAbsoluteDirectoryAndRejectsRelativeOrEmpty() throws {
+        let store = try makeCommandPipelineTestStore()
+        let absResult = store.commandCatalog.resolveNewNote(
+            boundArguments: [NewNoteCommandArgs.directory: .string("/project/bugs")],
+            anchorScope: nil,
+            fallbackDirectory: nil
+        )
+        if case .blank(let dir, _) = absResult {
+            XCTAssertEqual(dir, "project/bugs")
+        } else {
+            XCTFail("Expected .blank for absolute directory, got \(absResult)")
+        }
+
+        let relResult = store.commandCatalog.resolveNewNote(
+            boundArguments: [NewNoteCommandArgs.directory: .string("bugs")],
+            anchorScope: nil,
+            fallbackDirectory: nil
+        )
+        if case .unavailable = relResult {
+            // Expected
+        } else {
+            XCTFail("Expected .unavailable for relative directory without anchor, got \(relResult)")
+        }
+
+        let emptyResult = store.commandCatalog.resolveNewNote(
+            boundArguments: [:],
+            anchorScope: nil,
+            fallbackDirectory: nil
+        )
+        if case .unavailable = emptyResult {
+            // Expected
+        } else {
+            XCTFail("Expected .unavailable when both directory and fallbackDirectory are nil, got \(emptyResult)")
+        }
     }
 
     func testCompositeRejectsCommandsThatCannotUseItsCapturedContext() async throws {

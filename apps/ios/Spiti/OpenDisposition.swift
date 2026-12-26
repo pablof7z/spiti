@@ -69,7 +69,7 @@ struct OpenDispositionPresentation: Equatable, Hashable, Sendable {
 
 /// Canonical disposition for opening any navigation target across Spiti+.
 /// On iOS/iPadOS, callers degrade to native navigation (no splits, tabs, or modifiers).
-enum OpenDisposition: Equatable, Hashable, Sendable {
+enum OpenDisposition: Equatable, Hashable, Codable, Sendable {
     case currentPane
     case split(SplitDirection, size: SplitPaneSize? = nil)
     case newTab
@@ -124,6 +124,69 @@ enum OpenDisposition: Equatable, Hashable, Sendable {
     var stableID: String {
         let base = baseDisposition
         return Self.catalog.first { $0.value == base }?.id ?? "current"
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case base
+        case size
+    }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let raw = try? single.decode(String.self) {
+            if let parsed = Self(wireValue: raw) {
+                self = parsed
+                return
+            }
+            if let exact = Self.catalog.first(where: { $0.id == raw })?.value {
+                self = exact
+                return
+            }
+            throw DecodingError.dataCorruptedError(in: single, debugDescription: "Unknown OpenDisposition '\(raw)'")
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let baseID = try container.decode(String.self, forKey: .base)
+        guard let option = Self.catalog.first(where: { $0.id == baseID }) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .base, in: container, debugDescription: "Unknown OpenDisposition base '\(baseID)'"
+            )
+        }
+        let size = try container.decodeIfPresent(SplitPaneSize.self, forKey: .size)
+        if case .split(let direction, _) = option.value {
+            self = .split(direction, size: size)
+        } else {
+            self = option.value
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(stableID, forKey: .base)
+        if let size = splitSize {
+            try container.encode(size, forKey: .size)
+        }
+    }
+
+    func shortLabel(support: DispositionSupport) -> String {
+        switch self {
+        case .currentPane:
+            if case .navigable(_, let supported) = support, supported.contains(.externalApp) {
+                return "In App"
+            }
+            return "Current Pane"
+        case .newTab: return "New Tab"
+        case .backgroundTab: return "Background Tab"
+        case .split(.right, let size):
+            return size.map { "Split Right · \($0.shortLabel)" } ?? "Split Right"
+        case .split(.left, let size):
+            return size.map { "Split Left · \($0.shortLabel)" } ?? "Split Left"
+        case .split(.down, let size):
+            return size.map { "Split Below · \($0.shortLabel)" } ?? "Split Below"
+        case .split(.up, let size):
+            return size.map { "Split Above · \($0.shortLabel)" } ?? "Split Above"
+        case .newWindow: return "New Window"
+        case .externalApp: return "External Browser"
+        }
     }
 
     init?(wireValue raw: String?) {
@@ -227,5 +290,15 @@ extension DispositionSupport {
     func supports(_ disposition: OpenDisposition) -> Bool {
         guard case .navigable(_, let supported) = self else { return false }
         return supported.contains(disposition.baseDisposition)
+    }
+}
+
+extension SplitAxis {
+    var splitSizeTitle: String {
+        self == .vertical ? "Split Width" : "Split Height"
+    }
+
+    var splitSizeSubtitle: String {
+        self == .vertical ? "New pane width" : "New pane height"
     }
 }

@@ -30,6 +30,12 @@ public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable
     public let reuse: Reuse?
     /// Marks an argument the provider reads when declaring additional parameters.
     public let definesDynamicParameters: Bool?
+    /// Whether a `.path` parameter accepts freeform non-existent paths (defaults to `true` for `.path`).
+    public let acceptsFreeformPath: Bool?
+
+    public var allowsFreeformPath: Bool {
+        acceptsFreeformPath ?? (kind == .path)
+    }
 
     public init(
         id: String,
@@ -39,7 +45,8 @@ public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable
         isOptional: Bool = false,
         implicitInput: ImplicitInput? = nil,
         reuse: Reuse? = nil,
-        definesDynamicParameters: Bool? = nil
+        definesDynamicParameters: Bool? = nil,
+        acceptsFreeformPath: Bool? = nil
     ) {
         self.id = id
         self.placeholder = placeholder
@@ -49,6 +56,7 @@ public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable
         self.implicitInput = implicitInput
         self.reuse = reuse
         self.definesDynamicParameters = definesDynamicParameters
+        self.acceptsFreeformPath = acceptsFreeformPath
     }
 }
 

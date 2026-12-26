@@ -130,15 +130,18 @@ struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertibl
         isRoot ? "" : String(rawValue.dropFirst())
     }
 
-    /// Joins an optional scope path with a user-typed relative query for locked command prompts.
+    /// Joins an optional scope path with a user-typed query for locked command prompts.
+    /// An explicit leading `/` resolves as an absolute workspace path regardless of `scopePath`.
     /// Returns `nil` only when both scope (root/nil) and trimmed input are empty.
     static func resolvedPromptPath(
         scopePath: CanonicalLogicalPath?,
         input rawInput: String
     ) -> CanonicalLogicalPath? {
-        let relative = rawInput
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("/") {
+            return CanonicalLogicalPath(trimmed)
+        }
+        let relative = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if !relative.isEmpty {
             if let scopeDir = scopePath?.relativeDirectoryPath, !scopeDir.isEmpty {
                 return CanonicalLogicalPath("/\(scopeDir)/\(relative)")

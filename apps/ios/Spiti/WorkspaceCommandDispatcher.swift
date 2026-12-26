@@ -104,11 +104,11 @@ struct WorkspaceSceneCommandDispatcher {
         disposition: OpenDisposition?
     ) {
         let steps = composition.toPipelineSteps()
-        let isComposite = composition.savedPipelineID != nil || steps.count > 1
-        var snapshot = composition.snapshot
+        let validatePipeline = composition.savedPipelineID != nil || steps.count > 1
+        var snapshot = composition.snapshot ?? environment.capturePipelineContext(.interactive(disposition: disposition))
         snapshot.disposition = disposition ?? snapshot.disposition
         Task { @MainActor in
-            _ = await environment.executePipelineSteps(steps, snapshot, isComposite)
+            _ = await environment.executePipelineSteps(steps, snapshot, validatePipeline)
         }
     }
 
@@ -140,17 +140,14 @@ struct WorkspaceSceneCommandDispatcher {
 
     func dispatchNewNoteCommand(_ input: CommandInvocationInput) -> CommandDispatchResult {
         let contextScope = input.logicalPath.map { CanonicalLogicalPath($0) }
-        let fallbackDirectory: String
+        let fallbackDirectory: String?
         if let execution = input.pipelineExecution {
-            guard let directory = execution.snapshot.creationDirectory else {
-                return .unavailable(reason: "The original note location is unavailable.")
-            }
-            fallbackDirectory = directory
+            fallbackDirectory = execution.snapshot.creationDirectory
         } else {
             fallbackDirectory = contextScope.flatMap { store.pathCatalog.storageDirectory(for: $0) }
                 ?? (input.allowsAmbientEditorContext ? environment.activeNewNoteDirectory() : environment.defaultScopedNewNoteDirectory())
         }
-        let anchorScope = contextScope ?? store.pathCatalog.scope(forStorageDirectory: fallbackDirectory)
+        let anchorScope = contextScope ?? fallbackDirectory.map { store.pathCatalog.scope(forStorageDirectory: $0) }
         let resolution = store.commandCatalog.resolveNewNote(
             boundArguments: input.arguments,
             anchorScope: anchorScope,
@@ -162,7 +159,7 @@ struct WorkspaceSceneCommandDispatcher {
             if input.mode == .interactive { environment.showToast(reason) }
             return .unavailable(reason: reason)
         case .template(let request):
-            if !request.variables.isEmpty, input.mode == .programmatic || input.pipelineExecution?.isComposite == true {
+            if !request.variables.isEmpty, input.mode == .programmatic || input.pipelineExecution?.isMultiStep == true {
                 return .unavailable(reason: "This template requires values in the New Note dialog.")
             }
             launcherSession.dismiss()
@@ -608,8 +605,8 @@ extension WorkspaceRootView {
             dismissLauncherBeforeCommand: { await dismissLauncherBeforeCommand() },
             prepareURICommandNavigation: { await prepareURICommandNavigation() },
             executeOpenURICommand: { input in await executeOpenURICommand(input: input) },
-            executePipelineSteps: { steps, snapshot, isComposite in
-                await executePipelineSteps(steps, snapshot: snapshot, isComposite: isComposite)
+            executePipelineSteps: { steps, snapshot, validatePipeline in
+                await executePipelineSteps(steps, snapshot: snapshot, validatePipeline: validatePipeline)
             },
             capturePipelineContext: { capturePipelineContext($0) },
             focusLocationBarAction: focusLocationBarAction,

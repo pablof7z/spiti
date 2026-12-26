@@ -134,9 +134,9 @@ enum SettingsCatalog {
                 destination: .compositeCommands,
                 accessibilityIdentifier: "settings-composite-commands-row",
                 presentation: .icon(
-                    systemImage: "arrow.triangle.branch",
+                    systemImage: "command",
                     color: .indigo,
-                    title: "Composite Commands"
+                    title: "Saved Commands"
                 )
             )
         )

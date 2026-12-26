@@ -112,23 +112,18 @@ final class PinnedCommandsTests: XCTestCase {
         XCTAssertEqual(inherited.map(\.pin.id), ["open-inbox"])
     }
 
-    func testLauncherPinStoreV3PersistsTargetAndDisposition() {
+    func testLauncherPinStoreV3PersistsTargetAndDiscardsLegacyDisposition() {
         let suite = "spiti.pinned-commands.test.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let pinStore = LauncherPinStore(namespace: "test", defaults: defaults)
-        let target = CommandTarget.command(
-            id: CommandID.newNote,
-            boundArguments: [NewNoteCommandArgs.template: .string("/templates/meeting")]
-        )
-        XCTAssertTrue(pinStore.togglePin(target, disposition: .splitRight))
+        let target = CommandTarget.pipeline(id: UUID())
+        XCTAssertTrue(pinStore.togglePin(target))
         XCTAssertTrue(pinStore.isPinned(target))
-        XCTAssertEqual(pinStore.disposition(for: target), .splitRight)
 
         let reloaded = LauncherPinStore(namespace: "test", defaults: defaults)
         XCTAssertEqual(reloaded.pinnedTargets(), [target])
-        XCTAssertEqual(reloaded.disposition(for: target), .splitRight)
     }
 
     @MainActor

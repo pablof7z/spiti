@@ -31,13 +31,13 @@ struct CommandPipelineSettingsView: View {
             if composites.all.isEmpty {
                 Section {
                     NativeUnavailableMessage(
-                        title: "No Composite Commands",
-                        message: "Chain commands with | in Command P or create a reusable multi-step flow here.",
-                        systemImage: "arrow.triangle.branch"
+                        title: "No Saved Commands",
+                        message: "Save a configured command from Command P or create a reusable single- or multi-step command here.",
+                        systemImage: "command"
                     )
                 }
             } else {
-                Section("Saved Composite Commands") {
+                Section("Saved Commands") {
                     ForEach(composites.all) { pipeline in
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
@@ -66,7 +66,7 @@ struct CommandPipelineSettingsView: View {
                 }
             }
         }
-        .navigationTitle("Composite Commands")
+        .navigationTitle("Saved Commands")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -74,7 +74,7 @@ struct CommandPipelineSettingsView: View {
                     let draft = CommandPipeline(title: "", steps: [CommandPipelineStep(commandID: command.id)])
                     editor = EditorPresentation(pipeline: draft, isNew: true)
                 } label: {
-                    Label("New Composite Command", systemImage: "plus")
+                    Label("New Saved Command", systemImage: "plus")
                 }
                 .disabled(availableCommands.isEmpty)
                 .accessibilityIdentifier("pipeline-new-button")
@@ -170,6 +170,9 @@ struct CommandPipelineEditorSheet: View {
                                 newBinding, parameterID: paramID, stepIndex: index, parameters: parameters
                             )
                         },
+                        onChangeDisposition: { newDisposition in
+                            pipeline.setDisposition(newDisposition, at: index)
+                        },
                         completeArgument: { cmdID, paramID, query, bound in
                             await commandCatalog.completeArgument(
                                 canonicalCommandID: cmdID,
@@ -226,7 +229,7 @@ struct CommandPipelineEditorSheet: View {
 
             if let onDelete {
                 Section {
-                    Button("Delete Composite Command", role: .destructive, action: onDelete)
+                    Button("Delete Saved Command", role: .destructive, action: onDelete)
                         .accessibilityIdentifier("pipeline-delete")
                 }
             }
@@ -238,7 +241,7 @@ struct CommandPipelineEditorSheet: View {
             guard !Task.isCancelled else { return }
             resolvedSchemas = schemas
         }
-        .navigationTitle(isNew ? "New Composite Command" : "Edit Composite Command")
+        .navigationTitle(isNew ? "New Saved Command" : "Edit Saved Command")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel", action: onCancel)

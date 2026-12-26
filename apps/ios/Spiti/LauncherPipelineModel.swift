@@ -12,6 +12,7 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
     var dynamicParameters: [PluginCommandParameter]
     let outputFields: [PluginCommandOutputField]
     var boundArguments: [String: CommandStepArgument]
+    var disposition: OpenDisposition?
     var activeParameterIndex: Int
     let savedBindingIDs: Set<String>
 
@@ -53,6 +54,7 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
         dynamicParameters: [PluginCommandParameter] = [],
         outputFields: [PluginCommandOutputField] = [],
         boundArguments: [String: CommandStepArgument] = [:],
+        disposition: OpenDisposition? = nil,
         activeParameterIndex: Int = 0,
         savedBindingIDs: Set<String> = []
     ) {
@@ -64,6 +66,7 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
         self.dynamicParameters = dynamicParameters
         self.outputFields = outputFields
         self.boundArguments = boundArguments
+        self.disposition = disposition
         self.activeParameterIndex = activeParameterIndex
         self.savedBindingIDs = savedBindingIDs
     }
@@ -95,7 +98,7 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
     }
 
     func toPipelineStep() -> CommandPipelineStep {
-        CommandPipelineStep(id: id, commandID: canonicalCommandID, arguments: boundArguments)
+        CommandPipelineStep(id: id, commandID: canonicalCommandID, arguments: boundArguments, disposition: disposition)
     }
 
     func toSavedPipelineStep() -> CommandPipelineStep {
@@ -119,10 +122,10 @@ struct LauncherPipelineComposition: Equatable, Sendable {
     var isPickingNextPipeCommand: Bool
     var savedPipelineID: UUID?
     var savedPipelineTitle: String?
-    /// Snapshotted once before launcher focus shift; never frozen when pinning/hotkeying.
-    let snapshot: CommandPipelineRunner.SnapshotContext
+    /// Snapshotted once before launcher focus shift; `nil` means capture live context at execution time.
+    let snapshot: CommandPipelineRunner.SnapshotContext?
 
-    var contextLogicalPath: String? { snapshot.logicalPath }
+    var contextLogicalPath: String? { snapshot?.logicalPath }
 
     init(
         steps: [LauncherCompositionStep],
@@ -130,7 +133,7 @@ struct LauncherPipelineComposition: Equatable, Sendable {
         isPickingNextPipeCommand: Bool = false,
         savedPipelineID: UUID? = nil,
         savedPipelineTitle: String? = nil,
-        snapshot: CommandPipelineRunner.SnapshotContext = .init()
+        snapshot: CommandPipelineRunner.SnapshotContext? = nil
     ) {
         self.steps = steps
         self.activeStepIndex = min(max(0, activeStepIndex), max(0, steps.count - 1))
@@ -149,8 +152,9 @@ struct LauncherPipelineComposition: Equatable, Sendable {
         dynamicParameters: [PluginCommandParameter] = [],
         outputFields: [PluginCommandOutputField] = [],
         boundArguments: [String: CommandValue] = [:],
+        disposition: OpenDisposition? = nil,
         activeParameterIndex: Int = 0,
-        snapshot: CommandPipelineRunner.SnapshotContext = .init()
+        snapshot: CommandPipelineRunner.SnapshotContext? = nil
     ) {
         let stepArgs = boundArguments.mapValues { CommandStepArgument.literal($0) }
         self.init(
@@ -163,6 +167,7 @@ struct LauncherPipelineComposition: Equatable, Sendable {
                     dynamicParameters: dynamicParameters,
                     outputFields: outputFields,
                     boundArguments: stepArgs,
+                    disposition: disposition,
                     activeParameterIndex: activeParameterIndex
                 )
             ],
@@ -279,15 +284,9 @@ struct LauncherPipelineComposition: Equatable, Sendable {
         isPickingNextPipeCommand = false
     }
 
-    /// Canonical `CommandTarget` for pinning (`⌥P`) or hotkeying (`⇧⌘K`) single-step compositions.
+    /// Canonical `CommandTarget` for pinning (`⌥P`) or hotkeying (`⇧⌘K`) — only saved commands.
     var reusableTarget: CommandTarget? {
-        if let savedPipelineID {
-            return .pipeline(id: savedPipelineID)
-        }
-        guard steps.count == 1, !isPickingNextPipeCommand else { return nil }
-        let reusableIDs = activeStep.reusableParameterIDs
-        let pinnableArgs = activeStep.literalArgumentValues.filter { reusableIDs.contains($0.key) }
-        return CommandTarget.command(id: activeStep.canonicalCommandID, boundArguments: pinnableArgs)
+        savedPipelineID.map { .pipeline(id: $0) }
     }
 
     func toPipelineSteps() -> [CommandPipelineStep] {

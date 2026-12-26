@@ -25,12 +25,13 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
     static func unparameterized(
         id: String, title: String, subtitle: String?, scope: String, executionMode: String,
         systemImage: String = "command",
+        dispositionSupport: DispositionSupport? = nil,
         supportsPipelineExecution: Bool = true,
         scalarOutput: PluginCommandOutputField? = nil
     ) -> ExecutableCommandDescriptor {
         ExecutableCommandDescriptor(
             id: id, title: title, subtitle: subtitle, systemImage: systemImage,
-            parameterSummary: nil, parameters: [], outputFields: scalarOutput.map { [$0] } ?? [], dispositionSupport: nil,
+            parameterSummary: nil, parameters: [], outputFields: scalarOutput.map { [$0] } ?? [], dispositionSupport: dispositionSupport,
             scope: scope, executionMode: executionMode, source: "mac_app",
             supportsPipelineExecution: supportsPipelineExecution,
             projectsScalarOutput: scalarOutput != nil
@@ -103,7 +104,9 @@ enum BuiltInExecutableCommands {
         systemImage: "square.and.pencil",
         parameterSummary: "New {template} in {directory}",
         parameters: [
-            PluginCommandParameter(id: NewNoteCommandArgs.template, placeholder: "template", kind: .path, isOptional: true),
+            PluginCommandParameter(
+                id: NewNoteCommandArgs.template, placeholder: "template", kind: .path, isOptional: true, acceptsFreeformPath: false
+            ),
             PluginCommandParameter(id: NewNoteCommandArgs.directory, placeholder: "folder", kind: .path, isOptional: true),
             PluginCommandParameter(
                 id: NewNoteCommandArgs.title, placeholder: "title", kind: .text, isOptional: true, reuse: .perInvocation

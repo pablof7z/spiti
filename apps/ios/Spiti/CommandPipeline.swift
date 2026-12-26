@@ -17,16 +17,19 @@ struct CommandPipelineStep: Codable, Hashable, Identifiable, Sendable {
     let id: UUID
     var commandID: String
     var arguments: [String: CommandStepArgument]
+    var disposition: OpenDisposition?
     fileprivate var inputNumber: Int?
 
     init(
         id: UUID = UUID(),
         commandID: String,
-        arguments: [String: CommandStepArgument] = [:]
+        arguments: [String: CommandStepArgument] = [:],
+        disposition: OpenDisposition? = nil
     ) {
         self.id = id
         self.commandID = CommandID.normalize(commandID)
         self.arguments = arguments
+        self.disposition = disposition
     }
 
     var literalArguments: [String: CommandValue] {
@@ -132,6 +135,11 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         )
     }
 
+    mutating func setDisposition(_ disposition: OpenDisposition?, at index: Int) {
+        guard steps.indices.contains(index) else { return }
+        steps[index].disposition = disposition
+    }
+
     mutating func rewritePathArguments(
         parameterIDs: (String) -> Set<String>, rewrite: (CommandValue) -> CommandValue
     ) {
@@ -150,6 +158,10 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         }
         steps[index].commandID = command.id
         steps[index].arguments = autoBindings
+        if let existingDisposition = steps[index].disposition,
+           command.dispositionSupport?.supports(existingDisposition) != true {
+            steps[index].disposition = nil
+        }
         let availableFields = Set(command.outputFields.map(\.id))
         for next in steps.indices where next > index {
             steps[next].arguments = steps[next].arguments.filter { _, argument in
@@ -157,6 +169,28 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
                 return availableFields.contains(field)
             }
         }
+    }
+
+    /// Marks any unbound required base or dynamic parameter as `.ask` on the existing step IDs.
+    func fillingMissingRequiredArgumentsWithAsk(
+        descriptor: (String) -> ExecutableCommandDescriptor?,
+        schemas: PipelineSchemaSnapshot
+    ) -> Self {
+        var filled = self
+        for index in filled.steps.indices {
+            guard let command = descriptor(filled.steps[index].commandID) else { continue }
+            let dynamic = schemas[filled.steps[index].schemaInput(for: command.parameters)]?.parameters ?? []
+            for param in (command.parameters + dynamic) where !param.isOptional {
+                if let existing = filled.steps[index].arguments[param.id] {
+                    if case .literal(let value) = existing, !value.isBoundValue {
+                        filled.steps[index].arguments[param.id] = .ask
+                    }
+                } else {
+                    filled.steps[index].arguments[param.id] = .ask
+                }
+            }
+        }
+        return filled
     }
 
     func preparedForSaving(previous: Self?) -> Self {

@@ -35,24 +35,24 @@ extension WorkspaceRootView {
     func executePipelineSteps(
         _ steps: [CommandPipelineStep],
         snapshot: CommandPipelineRunner.SnapshotContext,
-        isComposite: Bool = true
+        validatePipeline: Bool = true
     ) async -> CommandDispatchResult {
         let execution = CommandPipelineExecution(
             snapshot: snapshot, workspaceToken: commandBridge.commandToken,
-            workspaceGroupID: store.groupID, isComposite: isComposite
+            workspaceGroupID: store.groupID, isMultiStep: steps.count > 1
         )
         let sceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
         let definitions = store.pluginHost.withCommandContext(path: snapshot.logicalPath, selection: snapshot.selection) {
             WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
         }
         let byID = Dictionary(definitions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        if isComposite, let reason = CommandPipeline.unavailableStepReason(in: steps, descriptor: { byID[$0] }) {
+        if validatePipeline, let reason = CommandPipeline.unavailableStepReason(in: steps, descriptor: { byID[$0] }) {
             if snapshot.mode == .interactive { showCommandPaletteToast(reason) }
             return .unavailable(reason: reason)
         }
         let invocation = CommandInvocationInput(mode: snapshot.mode, logicalPath: snapshot.logicalPath)
         let schemas: [UUID: [PluginCommandParameter]]
-        if isComposite {
+        if validatePipeline {
             let host = store.pluginHost
             schemas = await host.withActiveScene(sceneID) {
                 await host.withCommandContext(path: snapshot.logicalPath, selection: snapshot.selection) {
@@ -84,7 +84,7 @@ extension WorkspaceRootView {
                     logicalPath: snap.logicalPath,
                     arguments: arguments,
                     invocationContext: snap.invocationContext,
-                    disposition: snap.disposition
+                    disposition: snap.disposition ?? steps[index].disposition
                 )
                 stepInput.sourcePaneID = snap.sourcePaneID
                 stepInput.pipelineExecution = execution

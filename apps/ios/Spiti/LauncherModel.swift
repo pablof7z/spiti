@@ -74,23 +74,19 @@ final class LauncherPinStore {
         Set(pinnedTargets())
     }
 
-    func disposition(for target: CommandTarget) -> PinnedOpenDisposition? {
-        pinnedEntries().first(where: { $0.target == target })?.disposition
-    }
-
     func isPinned(_ target: CommandTarget) -> Bool {
         pinnedTargetSet().contains(target)
     }
 
     @discardableResult
-    func togglePin(_ target: CommandTarget, disposition: PinnedOpenDisposition? = nil) -> Bool {
+    func togglePin(_ target: CommandTarget) -> Bool {
         var entries = pinnedEntries()
         if entries.contains(where: { $0.target == target }) {
             entries.removeAll(where: { $0.target == target })
             save(entries)
             return false
         } else {
-            entries.insert(PinnedLauncherEntry(target: target, disposition: disposition), at: 0)
+            entries.insert(PinnedLauncherEntry(target: target), at: 0)
             save(entries)
             return true
         }

@@ -56,8 +56,10 @@ struct BuiltInCommandDefinition: Identifiable, Sendable {
     var unmanagedWindowAction: UnmanagedWindowAction? = nil
     var executable: BuiltInExecutableCommands.Definition? = nil
     var executableAvailability: BuiltInCommandAvailability? = nil
+    var explicitDispositionSupport: DispositionSupport? = nil
 
     var availability: BuiltInCommandAvailability? { executableAvailability ?? discovery?.availability }
+    var dispositionSupport: DispositionSupport? { executable?.descriptor.dispositionSupport ?? explicitDispositionSupport }
     var supportsPipelineExecution: Bool {
         executable?.descriptor.supportsPipelineExecution ?? !requiresStandaloneInvocation
     }
@@ -252,7 +254,8 @@ enum CommandRegistry {
             scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: nil,
             iPadDefault: HotkeyBinding(key: .character("1"), modifiers: .command),
-            discovery: .init(scope: .window, description: "Navigate to workspace home")
+            discovery: .init(scope: .window, description: "Navigate to workspace home"),
+            explicitDispositionSupport: .allPaneTargets(default: .currentPane)
         ),
         BuiltInCommandDefinition(
             id: CommandID.calendarToday, title: "Jump to Today", subtitle: "Calendar view",

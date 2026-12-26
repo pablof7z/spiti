@@ -1156,7 +1156,7 @@ final class LauncherTests: XCTestCase {
             composition: comp
         )
         XCTAssertEqual(presentation.querySelection, .selectAll)
-        XCTAssertEqual(presentation.composition?.reusableTarget, .command(id: "plugin.mosaico.mount"))
+        XCTAssertNil(presentation.composition?.reusableTarget)
     }
 
     func testCanonicalParameterizedCommandIdentityCollapsesEmptyArgsAndSortsKeys() {
@@ -1189,13 +1189,7 @@ final class LauncherTests: XCTestCase {
             boundArguments: ["action": .string("check"), "agent": .string("pi-dev"), "ask_0": .string("is this true?")],
             snapshot: .init(logicalPath: "/projects/locks")
         )
-        XCTAssertEqual(
-            comp.reusableTarget,
-            CommandTarget.command(
-                id: "plugin.mosaico.send-action",
-                boundArguments: ["action": .string("check"), "agent": .string("pi-dev")]
-            )
-        )
+        XCTAssertNil(comp.reusableTarget)
         XCTAssertEqual(comp.toPipelineSteps().first?.arguments["ask_0"], .literal(.string("is this true?")))
         XCTAssertEqual(comp.makeSavedPipeline().steps.first?.arguments, [
             "action": .literal(.string("check")),

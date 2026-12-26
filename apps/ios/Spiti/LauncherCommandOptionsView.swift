@@ -54,7 +54,17 @@ struct LauncherCommandOptionsListView: View {
     }
 
     var body: some View {
-        if session.isEditingTextParameter, let param = session.activeParameter {
+        if session.isEditingSaveTitle {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Name this saved command and press ↩ to save, or ⇧Tab to go back.", systemImage: "star.circle")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .accessibilityIdentifier("launcher-options-save-title-prompt")
+        } else if session.isEditingTextParameter, let param = session.activeParameter {
             VStack(alignment: .leading, spacing: 6) {
                 Label("Type \(param.placeholder) and press ↩ to apply, or ⇧Tab to go back.", systemImage: "text.cursor")
                     .font(.system(size: 13))

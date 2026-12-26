@@ -6,17 +6,17 @@ final class CommandPipelineExecution: Equatable {
     let snapshot: CommandPipelineRunner.SnapshotContext
     let workspaceToken: UUID?
     let workspaceGroupID: UUID?
-    let isComposite: Bool
+    let isMultiStep: Bool
     private var rollbackActions: [@MainActor () -> Void] = []
 
     init(
         snapshot: CommandPipelineRunner.SnapshotContext, workspaceToken: UUID? = nil,
-        workspaceGroupID: UUID? = nil, isComposite: Bool = true
+        workspaceGroupID: UUID? = nil, isMultiStep: Bool = true
     ) {
         self.snapshot = snapshot
         self.workspaceToken = workspaceToken
         self.workspaceGroupID = workspaceGroupID
-        self.isComposite = isComposite
+        self.isMultiStep = isMultiStep
     }
 
     nonisolated static func == (lhs: CommandPipelineExecution, rhs: CommandPipelineExecution) -> Bool {

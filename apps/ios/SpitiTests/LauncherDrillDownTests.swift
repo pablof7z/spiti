@@ -81,7 +81,6 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(session.currentTier, .root)
         XCTAssertEqual(session.selectedRowID, LauncherCommandOptionsSession.executeRowID)
         XCTAssertEqual(session.selectedDisposition, .split(.down))
-        XCTAssertEqual(session.pinnedDisposition, .splitBelow)
 
         // applyAndExecute on a dispositionLeaf preserves the explicitly chosen disposition
         XCTAssertEqual(session.drillIn(row: targetRow, allowExecute: false), .drilled)
@@ -91,15 +90,102 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(quickExec.resolvedDisposition, .split(.right))
         XCTAssertEqual(session.selectedDisposition, .split(.right))
 
-        // Reusable target preserves directory binding and omits per-invocation title
-        session.boundArguments[NewNoteCommandArgs.title] = .string("hello world")
-        XCTAssertEqual(
-            session.reusableTarget,
-            .parameterizedCommand(id: CommandID.newNote, boundArguments: [NewNoteCommandArgs.directory: .string("/projects/spiti")])
-        )
-
         // Backing out from root exits session and restores parent launcher item
         XCTAssertEqual(session.drillOut(), .exitedSession(parentItemID: parentID))
+    }
+
+    func testSaveAsCommandBuildsNamedSavedPipelineWithSplitHeightAndAskSlots() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+
+        var session = LauncherCommandOptionsSession(
+            commandID: CommandID.newNote,
+            title: "New Note",
+            systemImage: "square.and.pencil",
+            footerVerb: "create",
+            baseTarget: .command(id: CommandID.newNote),
+            parameters: BuiltInExecutableCommands.newNote.parameters,
+            boundArguments: [
+                NewNoteCommandArgs.directory: .string("/project/bugs"),
+                NewNoteCommandArgs.template: .string("/templates/bug"),
+            ],
+            dispositionSupport: .allPaneTargets(default: .currentPane),
+            initialDisposition: .split(.down, size: .pixels(100)),
+            canSaveAsCommand: true
+        )
+
+        let rootRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
+        let saveRow = try XCTUnwrap(rootRows.first(where: { $0.id == LauncherCommandOptionsSession.saveAsCommandRowID }))
+        XCTAssertEqual(session.drillIn(row: saveRow, allowExecute: false), .drilled)
+        XCTAssertEqual(session.currentTier, .saveTitle)
+        XCTAssertTrue(session.isEditingSaveTitle)
+
+        XCTAssertEqual(
+            session.commitSaveTitle(value: "Report Bug", fallbackTitle: "New Note"),
+            .savePipeline(title: "Report Bug")
+        )
+        let pipeline = session.makeSavedPipeline(title: "Report Bug")
+        XCTAssertEqual(pipeline.title, "Report Bug")
+        XCTAssertEqual(pipeline.steps.count, 1)
+        let step = try XCTUnwrap(pipeline.steps.first)
+        XCTAssertEqual(step.commandID, CommandID.newNote)
+        XCTAssertEqual(step.arguments[NewNoteCommandArgs.directory], .literal(.string("/project/bugs")))
+        XCTAssertEqual(step.arguments[NewNoteCommandArgs.template], .literal(.string("/templates/bug")))
+        XCTAssertNil(step.arguments[NewNoteCommandArgs.title])
+        XCTAssertEqual(step.disposition, .split(.down, size: .pixels(100)))
+
+        // Lossless Codable round-trip preserves exact pixel height & 1/3 fraction presets
+        let data = try JSONEncoder().encode(pipeline)
+        let decoded = try JSONDecoder().decode(CommandPipeline.self, from: data)
+        XCTAssertEqual(decoded.steps.first?.disposition, .split(.down, size: .pixels(100)))
+
+        let thirdDisp = OpenDisposition.split(.right, size: .fraction(1.0 / 3.0))
+        let thirdData = try JSONEncoder().encode(thirdDisp)
+        let decodedThird = try JSONDecoder().decode(OpenDisposition.self, from: thirdData)
+        XCTAssertEqual(decodedThird, thirdDisp)
+        XCTAssertTrue(SplitPaneSize.presets.contains(where: { $0.size == decodedThird.splitSize }))
+
+        // Absolute leading / path resolves from workspace root regardless of current scope
+        XCTAssertEqual(
+            CanonicalLogicalPath.resolvedPromptPath(
+                scopePath: CanonicalLogicalPath("/notes/daily"),
+                input: "/project/bugs"
+            ),
+            CanonicalLogicalPath("/project/bugs")
+        )
+        XCTAssertEqual(
+            CanonicalLogicalPath.resolvedPromptPath(
+                scopePath: CanonicalLogicalPath("/notes/daily"),
+                input: "sub"
+            ),
+            CanonicalLogicalPath("/notes/daily/sub")
+        )
+
+        // Unbound optional .path parameter offers "Ask on run" directly so it can be saved as .ask
+        var unboundSession = LauncherCommandOptionsSession(
+            commandID: CommandID.newNote,
+            title: "New Note",
+            systemImage: "square.and.pencil",
+            footerVerb: "create",
+            baseTarget: .command(id: CommandID.newNote),
+            parameters: BuiltInExecutableCommands.newNote.parameters,
+            dispositionSupport: .allPaneTargets(default: .currentPane),
+            canSaveAsCommand: true
+        )
+        let folderRow = try XCTUnwrap(
+            unboundSession.rows(query: "", catalog: store.commandCatalog, completions: [])
+                .first(where: { $0.id == "option.param.\(NewNoteCommandArgs.directory)" })
+        )
+        XCTAssertEqual(unboundSession.drillIn(row: folderRow, allowExecute: false), .drilled)
+        let askRow = try XCTUnwrap(
+            unboundSession.rows(query: "", catalog: store.commandCatalog, completions: [])
+                .first(where: { $0.kind == .clearParameter(parameterID: NewNoteCommandArgs.directory) })
+        )
+        XCTAssertEqual(askRow.title, "Ask on run")
+        XCTAssertEqual(unboundSession.drillIn(row: askRow, allowExecute: false), .updatedValue)
+        let askPipeline = unboundSession.makeSavedPipeline(title: "Ask Folder Note")
+        XCTAssertEqual(askPipeline.steps.first?.arguments[NewNoteCommandArgs.directory], .ask)
     }
 
     func testTabEntersSubtreeWhileRightArrowEntersActionsDirectly() throws {

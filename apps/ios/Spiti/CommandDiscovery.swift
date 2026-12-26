@@ -15,7 +15,8 @@ enum CommandDiscovery {
                   DevicePlatform.isMac || !command.isMacOnly else { return nil }
             return .unparameterized(
                 id: command.id, title: command.title, subtitle: discovery.description,
-                scope: discovery.scope.rawValue, executionMode: "ui"
+                scope: discovery.scope.rawValue, executionMode: "ui",
+                dispositionSupport: command.dispositionSupport
             )
         }
         let commands = BuiltInExecutableCommands.all + plugins

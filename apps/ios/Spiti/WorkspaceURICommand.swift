@@ -177,7 +177,7 @@ extension WorkspaceRootView {
         var resolvedPluginTarget: PluginNavigationTarget?
         #endif
         if let requestedDisposition, requestedDisposition != .externalApp,
-           !OpenURIArguments.supportedDispositions.contains(requestedDisposition) {
+           !OpenURIArguments.supportedDispositions.contains(requestedDisposition.baseDisposition) {
             return .unavailable(reason: "This device opens links in the current workspace.")
         }
 
@@ -188,7 +188,7 @@ extension WorkspaceRootView {
                     owned,
                     groupID: store.groupID, groupName: store.groupName,
                     disposition: requestedDisposition,
-                    allowsWorkspaceChange: input.pipelineExecution?.isComposite != true
+                    allowsWorkspaceChange: input.pipelineExecution?.isMultiStep != true
                 ) {
                 case .existingNote(let target):
                     guard let selection = store.resolveSelection(forDeepLinkPath: target.path, existingOnly: true) else {

@@ -410,7 +410,7 @@ struct WorkspaceCommandCatalog {
             keywords: ["search", "find", "grep", "query", "workspace"], footerVerb: "open")
         addDispatched(CommandID.goHome, title: "Go to Home", category: .navigation, systemImage: "house",
             keywords: ["home", "root", "start"], footerVerb: "open",
-            dispositionSupport: .allPaneTargets(default: .currentPane))
+            dispositionSupport: store.commandCatalog.dispositionSupport(forCommandID: CommandID.goHome) ?? .none)
 
         addDispatched(CommandID.layoutNew, title: "Layout: New Layout…",
             subtitle: "Create a live workspace layout",
@@ -594,15 +594,37 @@ struct WorkspaceCommandCatalog {
 
     func makePipelineCommand(_ pipeline: CommandPipeline) -> LauncherCommand {
         let target = CommandTarget.pipeline(id: pipeline.id)
+        let support = store.commandCatalog.dispositionSupport(for: target)
+        let subtitle: String
+        let systemImage: String
+        if pipeline.steps.count == 1, let step = pipeline.steps.first {
+            let base = store.commandCatalog.formattedTitle(
+                canonicalCommandID: step.commandID,
+                boundArguments: step.literalArguments
+            )
+            let resolvedBase = base.isEmpty
+                ? (CommandRegistry.builtInsByID[step.commandID]?.title ?? step.commandID)
+                : base
+            if let disp = step.disposition, support != .none {
+                subtitle = "\(resolvedBase) · \(disp.shortLabel(support: support))"
+            } else {
+                subtitle = resolvedBase
+            }
+            systemImage = store.commandCatalog.command(id: step.commandID)?.systemImage ?? "command"
+        } else {
+            subtitle = "Saved command (\(pipeline.steps.count) steps)"
+            systemImage = "arrow.triangle.branch"
+        }
         return LauncherCommand(
             descriptor: LauncherCommandDescriptor(
                 target: target,
                 title: pipeline.title,
-                subtitle: "Composite command (\(pipeline.steps.count) steps)",
+                subtitle: subtitle,
                 category: .navigation,
-                systemImage: "arrow.triangle.branch",
-                keywords: ["pipeline", "composite", pipeline.title],
-                footerVerb: "run"
+                systemImage: systemImage,
+                keywords: ["saved", "pipeline", "command", pipeline.title, subtitle],
+                footerVerb: "run",
+                dispositionSupport: support
             )
         ) { _, disposition in
             Task { @MainActor in
@@ -772,9 +794,10 @@ struct WorkspaceCommandCatalog {
             return ResolvedCommandTargetInfo(title: KeymapStore.shared.title(for: target), subtitle: "Deleted preset", systemImage: "bookmark.circle", isStale: true)
         case .pipeline(let id):
             if let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) {
-                return ResolvedCommandTargetInfo(title: pipeline.title, subtitle: "\(pipeline.steps.count) steps", systemImage: "arrow.triangle.branch", isStale: false)
+                let sub = pipeline.steps.count == 1 ? "Saved command" : "\(pipeline.steps.count) steps"
+                return ResolvedCommandTargetInfo(title: pipeline.title, subtitle: sub, systemImage: "command", isStale: false)
             }
-            return ResolvedCommandTargetInfo(title: KeymapStore.shared.title(for: target), subtitle: "Deleted pipeline", systemImage: "arrow.triangle.branch", isStale: true)
+            return ResolvedCommandTargetInfo(title: KeymapStore.shared.title(for: target), subtitle: "Deleted saved command", systemImage: "command", isStale: true)
         }
     }
 }

@@ -64,8 +64,8 @@ final class CommandPreferencesFile: ObservableObject {
     }
 
     func updateShortcutTitle(for target: CommandTarget, title: String) {
-        if case .custom(let binding, _, let disposition) = overrides[target] {
-            overrides[target] = .custom(binding: binding, lastKnownTitle: title, disposition: disposition)
+        if case .custom(let binding, _) = overrides[target] {
+            overrides[target] = .custom(binding: binding, lastKnownTitle: title)
         }
     }
 

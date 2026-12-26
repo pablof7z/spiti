@@ -253,11 +253,9 @@ struct ResolvedPinnedCommand: Equatable, Hashable, Identifiable, Sendable {
 /// A personal global pin stored in `LauncherPinStore` (carries optional default `PinnedOpenDisposition`).
 struct PinnedLauncherEntry: Codable, Equatable, Hashable, Sendable {
     var target: CommandTarget
-    var disposition: PinnedOpenDisposition?
 
-    init(target: CommandTarget, disposition: PinnedOpenDisposition? = nil) {
+    init(target: CommandTarget) {
         self.target = target
-        self.disposition = disposition
     }
 }
 
