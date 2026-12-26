@@ -4,6 +4,88 @@ import XCTest
 final class BlockWorkspaceWorkflowTests: XCTestCase {
     #if targetEnvironment(simulator)
     @MainActor
+    func testIPhoneSoftwareKeyboardShiftDoesNotReengageInsideAutoPairedParens() throws {
+        #if targetEnvironment(macCatalyst)
+        throw XCTSkip("Exercises the iOS software keyboard")
+        #else
+        guard UIDevice.current.userInterfaceIdiom == .phone else {
+            throw XCTSkip("Exercises the iPhone software keyboard")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "checklist-quick-add"
+        app.launch()
+
+        let proseEditor = app.textViews.matching(NSPredicate(format: "value CONTAINS 'Packing list'")).firstMatch
+        if !proseEditor.waitForExistence(timeout: 3) {
+            let openSidebar = app.buttons["scope-title-button"].firstMatch
+            if openSidebar.waitForExistence(timeout: 5) {
+                openSidebar.tap()
+            }
+            let homeRow = app.staticTexts["Household Home"].firstMatch
+            XCTAssertTrue(homeRow.waitForExistence(timeout: 5), app.debugDescription)
+            homeRow.tap()
+        }
+        XCTAssertTrue(proseEditor.waitForExistence(timeout: 10), app.debugDescription)
+        proseEditor.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "Software keyboard must be visible")
+
+        // Tap space so we are mid-sentence, then type '(' via the software keyboard.
+        keyboard.keys["space"].tap()
+        keyboard.keys["more"].tap()
+        XCTAssertTrue(keyboard.keys["("].waitForExistence(timeout: 3))
+        keyboard.keys["("].tap()
+        keyboard.keys["more"].tap()
+
+        func tapLetterKey(_ lower: String) {
+            let upper = lower.uppercased()
+            if keyboard.keys[lower].exists {
+                keyboard.keys[lower].tap()
+            } else if keyboard.keys[upper].exists {
+                keyboard.keys[upper].tap()
+            } else {
+                XCTFail("Neither \(lower) nor \(upper) key exists on keyboard")
+            }
+        }
+
+        // Type "hello" using the actual software keyboard layout (so any spurious Shift activation
+        // produces uppercase letters like "hELLO" or "HELLO").
+        for ch in ["h", "e", "l", "l", "o"] {
+            tapLetterKey(ch)
+        }
+
+        let valueAfterParens = (proseEditor.value as? String) ?? ""
+        XCTAssertTrue(
+            valueAfterParens.contains("(hello)"),
+            "Expected lowercase '(hello)' inside auto-paired parens, got: \(valueAfterParens)"
+        )
+        XCTAssertTrue(
+            keyboard.keys["a"].exists,
+            "Shift should remain OFF after typing lowercase letters inside auto-paired parens"
+        )
+
+        // Also verify typing after an autocomplete trigger '@' does not force Shift ON.
+        keyboard.keys["space"].tap()
+        keyboard.keys["more"].tap()
+        XCTAssertTrue(keyboard.keys["@"].waitForExistence(timeout: 3))
+        keyboard.keys["@"].tap()
+        keyboard.keys["more"].tap()
+        for ch in ["a", "l", "e", "x"] {
+            tapLetterKey(ch)
+        }
+
+        let valueAfterMention = (proseEditor.value as? String) ?? ""
+        XCTAssertTrue(
+            valueAfterMention.contains("@alex"),
+            "Expected lowercase '@alex' during autocomplete typing, got: \(valueAfterMention)"
+        )
+        #endif
+    }
+
+    @MainActor
     func testIPhonePadHighlightTapOpensComment() throws {
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString

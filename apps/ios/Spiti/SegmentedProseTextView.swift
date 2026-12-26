@@ -24,112 +24,6 @@ enum SegmentedProseAction: Equatable {
     case createPageFromSelection
 }
 
-struct SourceDifference {
-    let range: NSRange
-    let replacement: String
-    private let previous: NSString
-
-    init(from old: String, to new: String) {
-        previous = old as NSString
-        let current = new as NSString
-        var start = 0
-        let sharedLength = min(previous.length, current.length)
-        while start < sharedLength && previous.character(at: start) == current.character(at: start) {
-            start += 1
-        }
-        if start < sharedLength {
-            start = min(
-                previous.rangeOfComposedCharacterSequence(at: start).location,
-                current.rangeOfComposedCharacterSequence(at: start).location
-            )
-        }
-        var suffix = 0
-        while suffix < sharedLength - start,
-              previous.character(at: previous.length - suffix - 1) == current.character(at: current.length - suffix - 1) {
-            suffix += 1
-        }
-        if suffix > 0 {
-            let oldStart = previous.length - suffix
-            let newStart = current.length - suffix
-            let trim = max(
-                previous.rangeOfComposedCharacterSequence(at: oldStart).location == oldStart
-                    ? 0 : NSMaxRange(previous.rangeOfComposedCharacterSequence(at: oldStart)) - oldStart,
-                current.rangeOfComposedCharacterSequence(at: newStart).location == newStart
-                    ? 0 : NSMaxRange(current.rangeOfComposedCharacterSequence(at: newStart)) - newStart
-            )
-            suffix = max(0, suffix - trim)
-        }
-        range = NSRange(location: start, length: previous.length - start - suffix)
-        replacement = current.substring(with: NSRange(location: start, length: current.length - start - suffix))
-    }
-
-    var isEmpty: Bool { range.length == 0 && replacement.isEmpty }
-    private var delta: Int { replacement.utf16.count - range.length }
-
-    func rebase(_ selection: NSRange) -> NSRange? {
-        if isEmpty || NSMaxRange(selection) <= range.location { return selection }
-        if selection.location >= NSMaxRange(range) {
-            return NSRange(location: selection.location + delta, length: selection.length)
-        }
-        // A remote update can insert on both sides of the caret so the
-        // smallest enclosing difference looks like a replacement. Preserve an
-        // interior selection if that old span survives intact at one offset.
-        guard selection.location >= range.location, NSMaxRange(selection) <= NSMaxRange(range),
-              range.length > 0 else { return nil }
-        let original = previous.substring(with: range)
-        let target = replacement as NSString
-        let match = target.range(of: original, options: .literal)
-        if match.location != NSNotFound,
-           target.range(of: original, options: [.literal, .backwards]).location == match.location {
-            return NSRange(location: selection.location + match.location, length: selection.length)
-        }
-
-        // A caret can survive several insertions inside the encompassing
-        // difference. An edit or undo range must remain contiguous, so never
-        // use subsequence alignment for a nonempty selection.
-        guard selection.length == 0 else { return nil }
-        let offset = selection.location - range.location
-        let oldUnits = Array(original.utf16)
-        let newUnits = Array(replacement.utf16)
-        guard newUnits.count > oldUnits.count else { return nil }
-        var matched = 0
-        var forward = 0
-        for (index, unit) in newUnits.enumerated() {
-            if unit != oldUnits[matched] { continue }
-            matched += 1
-            if matched == offset { forward = index + 1 }
-            if matched == oldUnits.count { break }
-        }
-        guard matched == oldUnits.count else { return nil }
-
-        // Match from both directions. Repeated words inside an insertion can
-        // lure one alignment away from the unchanged text beside the caret.
-        var oldIndex = oldUnits.count - 1
-        var backward = forward
-        for index in newUnits.indices.reversed() where newUnits[index] == oldUnits[oldIndex] {
-            if oldIndex + 1 == offset {
-                backward = index + 1
-                break
-            }
-            oldIndex -= 1
-        }
-        func sharedContext(at caret: Int) -> Int {
-            let before = zip(oldUnits[..<offset].reversed(), newUnits[..<caret].reversed())
-                .prefix(while: { $0 == $1 }).count
-            let after = zip(oldUnits[offset...], newUnits[caret...])
-                .prefix(while: { $0 == $1 }).count
-            return before + after
-        }
-        let caret = backward != forward && sharedContext(at: backward) > sharedContext(at: forward)
-            ? backward : forward
-        return NSRange(location: range.location + caret, length: 0)
-    }
-
-    func relocate(_ selection: NSRange) -> NSRange {
-        rebase(selection) ?? NSRange(location: range.location + replacement.utf16.count, length: 0)
-    }
-}
-
 final class MarkdownInputTextView: UITextView {
     var onDeleteAtStart: (() -> Bool)?
     var onForwardDeleteWhenEmpty: (() -> Bool)?
@@ -833,7 +727,16 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private var cachedHeightGeneration: Int = -1
         private var cachedHeightsByWidth: [(width: CGFloat, height: CGFloat)] = []
         private var pendingNativeFastEdit: PendingNativeFastEdit?
+        private var pendingDeferredEdit: PendingDeferredEdit?
         private(set) var nativeFastPathEditCount: Int = 0
+
+        private struct PendingDeferredEdit {
+            let range: NSRange
+            let replacement: String
+            let preEditSelectedRange: NSRange
+            let preEditSourceSelection: NSRange
+            let expectedDisplayText: String
+        }
 
         private struct PendingNativeFastEdit {
             let displayRange: NSRange
@@ -895,6 +798,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             pendingSelectionTask?.cancel()
             pendingSelectionTask = nil
             pendingNativeFastEdit = nil
+            pendingDeferredEdit = nil
             delimiterPairState.reset()
             textView?.endSuppressingNativeUndo()
             activeAutocompleteTrigger = nil
@@ -1260,18 +1164,20 @@ struct SegmentedProseTextView: UIViewRepresentable {
             in tv: UITextView
         ) -> Bool {
             let change = SourceDifference(from: storage.string, to: target.string)
+            let mutatesText = !change.isEmpty
             var isEditing = false
             var pillChangedRanges: [NSRange] = []
 
             let insertedLength = change.replacement.utf16.count
             let insertedRange = NSRange(location: change.range.location, length: insertedLength)
 
-            if !change.isEmpty {
+            if mutatesText {
                 let inserted = target.attributedSubstring(from: insertedRange)
                 if Self.hasPillAttribute(in: storage, range: change.range)
                     || Self.hasPillAttribute(in: inserted, range: NSRange(location: 0, length: inserted.length)) {
                     pillChangedRanges.append(insertedRange)
                 }
+                tv.inputDelegate?.textWillChange(tv)
                 storage.beginEditing()
                 isEditing = true
                 storage.replaceCharacters(in: change.range, with: inserted)
@@ -1322,6 +1228,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
             if isEditing {
                 storage.endEditing()
+            }
+            if mutatesText {
+                tv.inputDelegate?.textDidChange(tv)
             }
 
             if !pillChangedRanges.isEmpty {
@@ -2188,7 +2097,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         func textViewDidEndEditing(_ textView: UITextView) {
             if let tv = self.textView {
-                if !commitPendingNativeFastEditIfNeeded(in: tv) {
+                if !commitPendingNativeFastEditIfNeeded(in: tv),
+                   !commitPendingDeferredEditIfNeeded(in: tv) {
                     finishNativeEdit()
                 }
             } else {
@@ -2213,7 +2123,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             markerOverlay?.updateCursorPositions()
-            guard !isApplyingInternalEdit, pendingNativeFastEdit == nil, self.textView?.isComposing != true else { return }
+            guard !isApplyingInternalEdit, pendingNativeFastEdit == nil, pendingDeferredEdit == nil, self.textView?.isComposing != true else { return }
             let pendingNativeTextChange = textView.textStorage.length != projection.displayText.utf16.count
             if !pendingNativeTextChange, textView.selectedRange.length == 0 {
                 let loc = textView.selectedRange.location
@@ -2322,6 +2232,58 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 }
             }
 
+            if let tv = self.textView {
+                let displayNS = projection.displayText as NSString
+                let safeLoc = max(0, min(range.location, displayNS.length))
+                let safeLen = max(0, min(range.length, displayNS.length - safeLoc))
+                pendingDeferredEdit = PendingDeferredEdit(
+                    range: range,
+                    replacement: text,
+                    preEditSelectedRange: textView.selectedRange,
+                    preEditSourceSelection: sourceSelection,
+                    expectedDisplayText: displayNS.replacingCharacters(in: NSRange(location: safeLoc, length: safeLen), with: text)
+                )
+                tv.beginSuppressingNativeUndo()
+                return true
+            }
+
+            applyDeferredEdit(
+                in: range,
+                replacement: text,
+                preEditSelectedRange: textView.selectedRange,
+                preEditSourceSelection: sourceSelection
+            )
+            #if DEBUG || SPITI_EDITOR_PERF
+            if !text.isEmpty {
+                TypingPerfProbe.shared.keystrokeDidProcess()
+            }
+            #endif
+            return false
+        }
+
+        private func commitPendingDeferredEditIfNeeded(in tv: MarkdownInputTextView) -> Bool {
+            guard let deferred = pendingDeferredEdit else { return false }
+            pendingDeferredEdit = nil
+            tv.endSuppressingNativeUndo()
+            guard (tv.text ?? "").utf16.elementsEqual(deferred.expectedDisplayText.utf16) else {
+                return false
+            }
+            applyDeferredEdit(
+                in: deferred.range,
+                replacement: deferred.replacement,
+                preEditSelectedRange: deferred.preEditSelectedRange,
+                preEditSourceSelection: deferred.preEditSourceSelection
+            )
+            return true
+        }
+
+        private func applyDeferredEdit(
+            in range: NSRange,
+            replacement text: String,
+            preEditSelectedRange: NSRange,
+            preEditSourceSelection: NSRange
+        ) {
+            let mapped = projection.sourceRange(forDisplayRange: range)
             if text == "\n" {
                 if let codeReturn = CodeBlockEditEngine.returnEdit(in: projection.source, selection: mapped) {
                     typingBold = false
@@ -2345,28 +2307,27 @@ struct SegmentedProseTextView: UIViewRepresentable {
                           ch,
                           in: projection.source,
                           selection: range.length == 0
-                              ? (range == textView.selectedRange ? sourceSelection : mapped)
+                              ? (range == preEditSelectedRange ? preEditSourceSelection : mapped)
                               : projection.balancedSourceRange(forDisplayRange: range),
                           state: delimiterPairState
                       ) {
                 applyDelimiterPairEdit(pairResult)
             } else if text.isEmpty, mapped.length == 1,
-                      textView.selectedRange.length == 0,
-                      textView.selectedRange.location == NSMaxRange(range),
+                      preEditSelectedRange.length == 0,
+                      preEditSelectedRange.location == NSMaxRange(range),
                       let pairBackspace = DelimiterPairEditEngine.backspaceEdit(
                           in: projection.source,
                           selection: NSRange(location: NSMaxRange(mapped), length: 0)
                       ) {
                 applyMarkdownEdit(pairBackspace)
             } else {
-                applyVisibleEdit(in: range, replacement: text)
+                applyVisibleEdit(
+                    in: range,
+                    replacement: text,
+                    preEditSelectedRange: preEditSelectedRange,
+                    preEditSourceSelection: preEditSourceSelection
+                )
             }
-            #if DEBUG || SPITI_EDITOR_PERF
-            if !text.isEmpty {
-                TypingPerfProbe.shared.keystrokeDidProcess()
-            }
-            #endif
-            return false
         }
 
         private static func isPlainASCIILetter(_ codeUnit: UInt16) -> Bool {
@@ -3306,17 +3267,12 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
-            if let tv = self.textView, commitPendingNativeFastEditIfNeeded(in: tv) {
-                if !parent.anchorMeasurementRanges.isEmpty {
-                    reportAnchorRectsIfNeeded(force: true)
-                }
-                #if DEBUG || SPITI_EDITOR_PERF
-                TypingPerfProbe.shared.keystrokeDidProcess()
-                #endif
-                return
+            if let tv = self.textView,
+               commitPendingNativeFastEditIfNeeded(in: tv) || commitPendingDeferredEditIfNeeded(in: tv) {
+            } else {
+                layoutGeneration &+= 1
+                finishNativeEdit()
             }
-            layoutGeneration &+= 1
-            finishNativeEdit()
             if !parent.anchorMeasurementRanges.isEmpty {
                 reportAnchorRectsIfNeeded(force: true)
             }
@@ -3431,59 +3387,49 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 if let external { loadMarkdown(external, preservingCursor: true) }
                 return
             }
-            let mapped = projection.sourceRange(forDisplayRange: change.range)
-            if external == nil, change.replacement == "\n" {
-                if let codeReturn = CodeBlockEditEngine.returnEdit(in: projection.source, selection: mapped) {
-                    typingBold = false
-                    applyMarkdownEdit(codeReturn)
-                } else {
-                    typingBold = false
-                    applyReturn(in: change.range, source: mapped)
-                }
-            } else if external == nil, change.replacement == "\t",
-                      let codeTab = CodeBlockEditEngine.indentEdit(in: projection.source, selection: mapped, outdent: false) {
-                applyMarkdownEdit(codeTab)
-            } else if external == nil, change.replacement.count == 1, let ch = change.replacement.first,
-                      let fenceEdit = CodeBlockEditEngine.openingFenceTypingEdit(ch, in: projection.source, selection: mapped) {
-                typingBold = false
-                applyMarkdownEdit(fenceEdit)
-            } else if external == nil, change.replacement.count == 1, let ch = change.replacement.first,
-                      let closeEdit = CodeBlockEditEngine.closingDelimiterEdit(ch, in: projection.source, selection: mapped) {
-                applyMarkdownEdit(closeEdit)
-            } else if external == nil, change.replacement.count == 1, let ch = change.replacement.first,
-                      let pairResult = DelimiterPairEditEngine.typingEdit(
-                          ch,
-                          in: projection.source,
-                          selection: {
-                              if change.range.length > 0 {
-                                  return projection.balancedSourceRange(forDisplayRange: change.range)
-                              }
-                              // For dead-key / composition commits (e.g. `"` inside `""`), `SourceDifference`
-                              // picks the longest common prefix rather than the caret position; prefer the
-                              // pre-commit caret when it lies inside the display text.
-                              let committedDisplayLoc = tv.selectedRange.length == 0
-                                  && tv.selectedRange.location >= change.replacement.utf16.count
-                                  ? tv.selectedRange.location - change.replacement.utf16.count
-                                  : change.range.location
-                              if let sourceCaret,
-                                 projection.displayRange(forSourceRange: NSRange(location: sourceCaret, length: 0)).location == committedDisplayLoc {
-                                  return NSRange(location: sourceCaret, length: 0)
-                              }
-                              return projection.sourceRange(forDisplayRange: NSRange(location: committedDisplayLoc, length: 0))
-                          }(),
-                          state: delimiterPairState
-                      ) {
-                applyDelimiterPairEdit(pairResult)
+            if external == nil {
+                let committedDisplayLoc = tv.selectedRange.length == 0
+                    && tv.selectedRange.location >= change.replacement.utf16.count
+                    ? tv.selectedRange.location - change.replacement.utf16.count
+                    : change.range.location
+                let preSel = NSRange(location: committedDisplayLoc, length: change.range.length)
+                let preSourceSel: NSRange = {
+                    if change.range.length > 0 {
+                        return projection.balancedSourceRange(forDisplayRange: change.range)
+                    }
+                    if let sourceCaret,
+                       projection.displayRange(forSourceRange: NSRange(location: sourceCaret, length: 0)).location == committedDisplayLoc {
+                        return NSRange(location: sourceCaret, length: 0)
+                    }
+                    return projection.sourceRange(forDisplayRange: NSRange(location: committedDisplayLoc, length: 0))
+                }()
+                let editRange = change.range.length == 0
+                    ? NSRange(location: committedDisplayLoc, length: 0)
+                    : change.range
+                applyDeferredEdit(
+                    in: editRange,
+                    replacement: change.replacement,
+                    preEditSelectedRange: preSel,
+                    preEditSourceSelection: preSourceSel
+                )
             } else {
                 applyVisibleEdit(in: change.range, replacement: change.replacement, remote: external)
             }
         }
 
-        private func applyVisibleEdit(in range: NSRange, replacement text: String, remote: String? = nil) {
+        private func applyVisibleEdit(
+            in range: NSRange,
+            replacement text: String,
+            remote: String? = nil,
+            preEditSelectedRange: NSRange? = nil,
+            preEditSourceSelection: NSRange? = nil
+        ) {
             var edit: MarkdownEdit
             let inferred = projection.sourceRange(forDisplayRange: range)
             if range.length == 0, !text.isEmpty, !text.contains(where: \.isWhitespace) {
-                let position = range == textView?.selectedRange ? sourceSelection.location : inferred.location
+                let effectiveSelectedRange = preEditSelectedRange ?? textView?.selectedRange
+                let effectiveSourceSelection = preEditSourceSelection ?? sourceSelection
+                let position = range == effectiveSelectedRange ? effectiveSourceSelection.location : inferred.location
                 let insideCode = isInsideFencedCode(offset: position, in: projection.source)
                 let inStrong = strongDelimiters.contains {
                     NSMaxRange($0.opening) <= position && position <= $0.closing.location

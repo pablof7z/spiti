@@ -477,20 +477,32 @@ final class MarkdownNativeEditorTests: XCTestCase {
             XCTAssertEqual(coordinator.nativeFastPathEditCount, 1)
             XCTAssertTrue(document.markdown.contains("aprose."))
 
-            // 2. Syntax character '*' returns false (handled by full path).
+            // 2. Syntax character '*' bypasses fast path (handled by deferred full path).
             let allowStar = coordinator.textView(editor, shouldChangeTextIn: NSRange(location: proseLoc + 1, length: 0), replacementText: "*")
-            XCTAssertFalse(allowStar)
+            XCTAssertTrue(allowStar)
+            editor.textStorage.replaceCharacters(in: NSRange(location: proseLoc + 1, length: 0), with: "*")
+            editor.selectedRange = NSRange(location: proseLoc + 2, length: 0)
+            coordinator.textViewDidChange(editor)
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, 1)
             XCTAssertTrue(document.markdown.contains("a*prose."))
 
-            // 3. Adjacent to link 'Sam' returns false (handled by full path).
+            // 3. Adjacent to link 'Sam' bypasses fast path (handled by deferred full path).
             let samEnd = NSMaxRange((editor.text as NSString).range(of: "Sam"))
             let allowAtLink = coordinator.textView(editor, shouldChangeTextIn: NSRange(location: samEnd, length: 0), replacementText: "s")
-            XCTAssertFalse(allowAtLink)
+            XCTAssertTrue(allowAtLink)
+            editor.textStorage.replaceCharacters(in: NSRange(location: samEnd, length: 0), with: "s")
+            editor.selectedRange = NSRange(location: samEnd + 1, length: 0)
+            coordinator.textViewDidChange(editor)
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, 1)
 
-            // 4. Adjacent to hashtag '#tag' returns false (handled by full path).
+            // 4. Adjacent to hashtag '#tag' bypasses fast path (handled by deferred full path).
             let tagEnd = NSMaxRange((editor.text as NSString).range(of: "#tag"))
             let allowAtTag = coordinator.textView(editor, shouldChangeTextIn: NSRange(location: tagEnd, length: 0), replacementText: "s")
-            XCTAssertFalse(allowAtTag)
+            XCTAssertTrue(allowAtTag)
+            editor.textStorage.replaceCharacters(in: NSRange(location: tagEnd, length: 0), with: "s")
+            editor.selectedRange = NSRange(location: tagEnd + 1, length: 0)
+            coordinator.textViewDidChange(editor)
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, 1)
         }
     }
 
@@ -638,12 +650,13 @@ final class MarkdownNativeEditorTests: XCTestCase {
             assertCodeBlockMatchesFreshStyle()
 
             // Verify special characters still bail out of fast path (`\n`, `\t`, `` ` ``, `~`).
+            let countBeforeSpecials = coordinator.nativeFastPathEditCount
             undo.beginUndoGrouping()
-            XCTAssertFalse(coordinator.textView(editor, shouldChangeTextIn: editor.selectedRange, replacementText: "`"))
-            XCTAssertFalse(coordinator.textView(editor, shouldChangeTextIn: editor.selectedRange, replacementText: "~"))
-            XCTAssertFalse(coordinator.textView(editor, shouldChangeTextIn: editor.selectedRange, replacementText: "\t"))
-            XCTAssertFalse(coordinator.textView(editor, shouldChangeTextIn: editor.selectedRange, replacementText: "\n"))
+            for special in ["`", "~", "\t", "\n"] {
+                editor.insertText(special)
+            }
             undo.endUndoGrouping()
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, countBeforeSpecials)
             undo.undo() // revert the special-char edits back to the fast-path state
             assertCodeBlockMatchesFreshStyle()
 

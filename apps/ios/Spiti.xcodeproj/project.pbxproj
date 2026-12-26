@@ -265,6 +265,7 @@
 		B9C3CE8F021183DE6D3B0321 /* CodeBlockEditEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8824FC056E875A7D09B0F01 /* CodeBlockEditEngineTests.swift */; };
 		BA3CC5E2522DC46BC0D91818 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8953E93F352F79B912676F21 /* OnboardingView.swift */; };
 		BA9F28985FBF0D2993B467FC /* DeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45AABE7F32899AAFFDD41DE1 /* DeviceIdentity.swift */; };
+		BDF8CB3631505E94856ECDAF /* SourceDifference.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33437D3EFBFF6C6031A7D396 /* SourceDifference.swift */; };
 		BE5B28E9CA724ECCA7C76451 /* EditorTextViewSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3096CD30253100D818382826 /* EditorTextViewSupport.swift */; };
 		BF28B7D39D877C001DE2D984 /* SpitiAppPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3EE1D58CB6A6003844D9F00 /* SpitiAppPreferences.swift */; };
 		BF784AB9EA32A99201E5CA38 /* AttachmentViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21661D94F17A0922A95FC031 /* AttachmentViews.swift */; };
@@ -490,6 +491,7 @@
 		31932E979ED65904A4E71C4B /* WorkspaceSplitHierarchyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSplitHierarchyTests.swift; sourceTree = "<group>"; };
 		31A05E5C107C1192822A2B27 /* ExecutableCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExecutableCommand.swift; sourceTree = "<group>"; };
 		32CA4A1DD281031C9612035F /* SpitiPadPlugin */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SpitiPadPlugin; path = ../../plugins/pad/SpitiPadPlugin; sourceTree = SOURCE_ROOT; };
+		33437D3EFBFF6C6031A7D396 /* SourceDifference.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceDifference.swift; sourceTree = "<group>"; };
 		33D04962DDE0BD4109EEA9A6 /* NotesResultList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesResultList.swift; sourceTree = "<group>"; };
 		340866F5E2A2EA127920BDF2 /* ViewModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewModels.swift; sourceTree = "<group>"; };
 		341515A2F1CC8E7BF4F77931 /* SpitiCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiCommands.swift; sourceTree = "<group>"; };
@@ -961,6 +963,7 @@
 				140A8C899A6D1C1D29568299 /* SidebarGroupSwitcherView.swift */,
 				425BE665F1CA569CC651DE70 /* SidebarSiblingCollapse.swift */,
 				C386DBB0F7B943984998A63F /* SortSpec.swift */,
+				33437D3EFBFF6C6031A7D396 /* SourceDifference.swift */,
 				393CB90BB7D5F0AB6999B04D /* SpitiApp.swift */,
 				02873302A5F783D22C2E8019 /* SpitiAppCommandRegistration.swift */,
 				B3EE1D58CB6A6003844D9F00 /* SpitiAppPreferences.swift */,
@@ -1757,6 +1760,7 @@
 				8E59A65F858BE3DAC67AA8D7 /* SidebarGroupSwitcherView.swift in Sources */,
 				2C8C2F9D5E5B3705DC2E575E /* SidebarSiblingCollapse.swift in Sources */,
 				50FC248E5459C4CB166FFE4B /* SortSpec.swift in Sources */,
+				BDF8CB3631505E94856ECDAF /* SourceDifference.swift in Sources */,
 				74E01A55BC024604FFF8A046 /* SpitiApp.swift in Sources */,
 				5557757794205D03ED946503 /* SpitiAppCommandRegistration.swift in Sources */,
 				BF28B7D39D877C001DE2D984 /* SpitiAppPreferences.swift in Sources */,

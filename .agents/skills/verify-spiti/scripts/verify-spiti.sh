@@ -497,6 +497,21 @@ configure_drive_omnibar-e2e() {
   )
 }
 
+configure_drive_ios-keyboard-shift() {
+  if [[ "$platform" == "ios" ]]; then
+    scheme="SpitiUIReview"
+    only_testing=(
+      "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testIPhoneSoftwareKeyboardShiftDoesNotReengageInsideAutoPairedParens"
+    )
+  else
+    only_testing=(
+      "-only-testing:SpitiTests/DelimiterPairEditEngineTests"
+      "-only-testing:SpitiTests/MarkdownNativeEditorTests"
+      "-only-testing:SpitiTests/SegmentedEditorTests"
+    )
+  fi
+}
+
 configure_drive_archive-items() {
   only_testing=(
     "-only-testing:SpitiTests/ArchiveItemsTests"

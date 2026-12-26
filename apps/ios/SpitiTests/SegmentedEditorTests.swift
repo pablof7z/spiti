@@ -191,10 +191,23 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(getMD(), "IntroHeading\n- Bullet item")
     }
 
+    private func applyProseEdit(
+        _ text: String,
+        in range: NSRange,
+        textView: UITextView,
+        coordinator: SegmentedProseTextView.Coordinator
+    ) {
+        if coordinator.textView(textView, shouldChangeTextIn: range, replacementText: text) {
+            textView.textStorage.replaceCharacters(in: range, with: text)
+            textView.selectedRange = NSRange(location: range.location + text.utf16.count, length: 0)
+            coordinator.textViewDidChange(textView)
+        }
+    }
+
     func testReturnBeforeBulletDoesNotCorruptBulletPrefix() {
         let (tv, coord, getMD) = makeProseHarness(initialMarkdown: "Alpha\n- Beta")
         let endOfAlpha = ("Alpha" as NSString).length
-        XCTAssertFalse(coord.textView(tv, shouldChangeTextIn: NSRange(location: endOfAlpha, length: 0), replacementText: "\n"))
+        applyProseEdit("\n", in: NSRange(location: endOfAlpha, length: 0), textView: tv, coordinator: coord)
         XCTAssertEqual(getMD(), "Alpha\n\n- Beta")
         XCTAssertEqual(tv.attributedText.string, "Alpha\n\n• Beta")
     }
@@ -424,7 +437,7 @@ final class SegmentedEditorTests: XCTestCase {
     func testReturnWithBoldTextSelectedDoesNotLeaveEmptyMarkdownMarkers() {
         let (tv, coordinator, getMarkdown) = makeProseHarness(initialMarkdown: "**word**")
         let selection = NSRange(location: 0, length: 4)
-        XCTAssertFalse(coordinator.textView(tv, shouldChangeTextIn: selection, replacementText: "\n"))
+        applyProseEdit("\n", in: selection, textView: tv, coordinator: coordinator)
         XCTAssertEqual(tv.text, "\n")
         XCTAssertEqual(getMarkdown(), "\n")
     }
@@ -432,7 +445,7 @@ final class SegmentedEditorTests: XCTestCase {
     func testReturnFromInsideBoldHeadingRetainsFormattingOnBothLines() {
         let (tv, coordinator, getMarkdown) = makeProseHarness(initialMarkdown: "## **word**")
         let caret = NSRange(location: 2, length: 0)
-        XCTAssertFalse(coordinator.textView(tv, shouldChangeTextIn: caret, replacementText: "\n"))
+        applyProseEdit("\n", in: caret, textView: tv, coordinator: coordinator)
         XCTAssertEqual(tv.text, "wo\nrd")
         XCTAssertEqual(getMarkdown(), "## **wo**\n**rd**")
     }
@@ -440,7 +453,7 @@ final class SegmentedEditorTests: XCTestCase {
     func testDeletingSpaceBetweenLiteralBracketsAndParenthesesKeepsThemVisible() {
         let (tv, coordinator, getMarkdown) = makeProseHarness(initialMarkdown: "Send [draft] (private.md) on Friday.")
         let space = (tv.text as NSString).range(of: " (").location
-        XCTAssertFalse(coordinator.textView(tv, shouldChangeTextIn: NSRange(location: space, length: 1), replacementText: ""))
+        applyProseEdit("", in: NSRange(location: space, length: 1), textView: tv, coordinator: coordinator)
         XCTAssertEqual(tv.text, "Send [draft](private.md) on Friday.")
         XCTAssertEqual(getMarkdown(), #"Send \[draft](private.md) on Friday."#)
     }
@@ -448,7 +461,7 @@ final class SegmentedEditorTests: XCTestCase {
     func testDeletingAcrossUnderscoreBoldKeepsTheSurvivingBoldText() {
         let (tv, coordinator, getMarkdown) = makeProseHarness(initialMarkdown: "before __bold__ after")
         let crossing = (tv.text as NSString).range(of: "ld af")
-        XCTAssertFalse(coordinator.textView(tv, shouldChangeTextIn: crossing, replacementText: ""))
+        applyProseEdit("", in: crossing, textView: tv, coordinator: coordinator)
         XCTAssertEqual(tv.text, "before boter")
         XCTAssertEqual(getMarkdown(), "before **bo**ter")
     }
@@ -1057,13 +1070,13 @@ final class SegmentedEditorTests: XCTestCase {
         let (tv1, coord1, getMD1) = makeProseHarness(initialMarkdown: "```bash\n#\n```")
         let hashEnd = (tv1.text as NSString).range(of: "#").location + 1
         tv1.selectedRange = NSRange(location: hashEnd, length: 0)
-        _ = coord1.textView(tv1, shouldChangeTextIn: NSRange(location: hashEnd, length: 0), replacementText: "!")
+        applyProseEdit("!", in: NSRange(location: hashEnd, length: 0), textView: tv1, coordinator: coord1)
         XCTAssertEqual(getMD1(), "```bash\n#!\n```")
 
         let (tv2, coord2, getMD2) = makeProseHarness(initialMarkdown: "```c\n#\n```")
         let hashEnd2 = (tv2.text as NSString).range(of: "#").location + 1
         tv2.selectedRange = NSRange(location: hashEnd2, length: 0)
-        _ = coord2.textView(tv2, shouldChangeTextIn: NSRange(location: hashEnd2, length: 0), replacementText: "i")
+        applyProseEdit("i", in: NSRange(location: hashEnd2, length: 0), textView: tv2, coordinator: coord2)
         XCTAssertEqual(getMD2(), "```c\n#i\n```")
     }
 
