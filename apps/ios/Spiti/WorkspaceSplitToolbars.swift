@@ -87,7 +87,8 @@ struct SidebarSettingsToolbarModifier: ViewModifier {
 }
 
 #if targetEnvironment(macCatalyst)
-/// Back and forward as one capsule. Both directions stay visible; the one that cannot move is disabled.
+/// Back and forward as one Safari-style capsule with a vertical divider.
+/// Both directions stay visible; the one that cannot move is disabled.
 struct MacHistoryNavigationButtons: View {
     let canGoBack: Bool
     let canGoForward: Bool
@@ -95,27 +96,37 @@ struct MacHistoryNavigationButtons: View {
     let onForward: () -> Void
     var backIdentifier: String? = nil
     var forwardIdentifier: String? = nil
+    var appliesGlassCapsule: Bool = true
 
     var body: some View {
-        GlassEffectContainer(spacing: 0) {
-            HStack(spacing: 0) {
-                Self.directionButton(
-                    systemImage: "chevron.backward",
-                    label: "Back",
-                    isEnabled: canGoBack,
-                    identifier: backIdentifier,
-                    action: onBack
-                )
-                Self.directionButton(
-                    systemImage: "chevron.forward",
-                    label: "Forward",
-                    isEnabled: canGoForward,
-                    identifier: forwardIdentifier,
-                    action: onForward
-                )
-            }
-            .buttonStyle(.glass)
-            .controlSize(.small)
+        let content = HStack(spacing: 0) {
+            Self.directionButton(
+                systemImage: "chevron.backward",
+                label: "Back",
+                isEnabled: canGoBack,
+                identifier: backIdentifier,
+                action: onBack
+            )
+            Rectangle()
+                .fill(Color(uiColor: .separator))
+                .frame(width: 1, height: 14)
+                .accessibilityHidden(true)
+            Self.directionButton(
+                systemImage: "chevron.forward",
+                label: "Forward",
+                isEnabled: canGoForward,
+                identifier: forwardIdentifier,
+                action: onForward
+            )
+        }
+        .buttonStyle(.plain)
+
+        if appliesGlassCapsule {
+            content
+                .padding(.horizontal, 2)
+                .glassEffect(.regular, in: .capsule)
+        } else {
+            content
         }
     }
 
@@ -129,6 +140,10 @@ struct MacHistoryNavigationButtons: View {
     ) -> some View {
         let button = Button(action: action) {
             Image(systemName: systemImage)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(isEnabled ? Color.primary : Color.secondary.opacity(0.45))
+                .frame(width: 28, height: 24)
+                .contentShape(Rectangle())
         }
         .disabled(!isEnabled)
         .accessibilityLabel(label)
@@ -165,20 +180,15 @@ struct MacDetailLeadingToolbarModifier: ViewModifier {
                     .sharedBackgroundVisibility(.hidden)
                 }
                 if let actions, canGoBack || canGoForward {
-                    ToolbarItemGroup(placement: .topBarLeading) {
-                        MacHistoryNavigationButtons.directionButton(
-                            systemImage: "chevron.backward",
-                            label: "Back",
-                            isEnabled: canGoBack,
-                            identifier: "mac-history-back",
-                            action: { actions.onGoBack() }
-                        )
-                        MacHistoryNavigationButtons.directionButton(
-                            systemImage: "chevron.forward",
-                            label: "Forward",
-                            isEnabled: canGoForward,
-                            identifier: "mac-history-forward",
-                            action: { actions.onGoForward() }
+                    ToolbarItem(placement: .topBarLeading) {
+                        MacHistoryNavigationButtons(
+                            canGoBack: canGoBack,
+                            canGoForward: canGoForward,
+                            onBack: { actions.onGoBack() },
+                            onForward: { actions.onGoForward() },
+                            backIdentifier: "mac-history-back",
+                            forwardIdentifier: "mac-history-forward",
+                            appliesGlassCapsule: false
                         )
                     }
                 }

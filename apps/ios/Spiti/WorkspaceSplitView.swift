@@ -373,6 +373,7 @@ struct WorkspaceSplitView: View {
                   store: store,
                   showsSidebar: showsSidebar,
                   hoistState: hoistState,
+                  layoutScope: activeLayoutScope,
                   resolvedGroupTitle: resolvedGroupTitle,
                   contactsViewPath: contactsViewPath,
                   onOpenParent: { target, disposition in
@@ -429,7 +430,7 @@ struct WorkspaceSplitView: View {
         return MacBreadcrumbBar.toolbarContent(
             crumbs,
             paneID: nil,
-            targetIdentity: MacBreadcrumbBar.targetIdentity(for: destination, showsSidebar: showsSidebar, hoistState: hoistState),
+            targetIdentity: MacBreadcrumbBar.targetIdentity(for: destination, showsSidebar: showsSidebar, hoistState: hoistState, layoutScope: activeLayoutScope),
             maxWidth: macMaxBreadcrumbWidth,
             assetRevisionTick: store.assetRevisionTick
         )

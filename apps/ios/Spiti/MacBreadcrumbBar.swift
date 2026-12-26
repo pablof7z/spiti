@@ -21,22 +21,52 @@ struct MacBreadcrumb {
 
 @MainActor
 enum MacBreadcrumbBar {
-    /// Elides ancestors strictly above `hoistRootPath` when the document belongs to that hoisted
-    /// subtree (matched by exact case-insensitive path identity, never raw string prefix).
+    /// Elides ancestors strictly above `hoistRootPath` or an active layout root when the document
+    /// belongs to that rooted subtree.
     static func hoistAdjustedParents(
         parents: [WorkspaceHierarchyItem],
         currentPath: String?,
-        hoistRootPath: String?
+        hoistRootPath: String?,
+        layoutRootPaths: [String] = [],
+        pathCatalog: LogicalPathCatalog? = nil
     ) -> [WorkspaceHierarchyItem] {
-        guard let hoistRootPath, !hoistRootPath.isEmpty else {
+        if let hoistRootPath, !hoistRootPath.isEmpty {
+            if let currentPath, currentPath.caseInsensitiveCompare(hoistRootPath) == .orderedSame {
+                return []
+            }
+            if let matchIndex = parents.firstIndex(where: { parent in
+                if case .note(let parentPath) = parent.target {
+                    return parentPath.caseInsensitiveCompare(hoistRootPath) == .orderedSame
+                }
+                return false
+            }) {
+                return Array(parents[matchIndex...])
+            }
+        }
+
+        let normalizedLayoutRoots = Set(
+            layoutRootPaths.compactMap { WorkspaceLayoutScope.rootScopePath(from: $0)?.lowercased() }
+        )
+        guard !normalizedLayoutRoots.isEmpty else {
             return parents
         }
-        if let currentPath, currentPath.caseInsensitiveCompare(hoistRootPath) == .orderedSame {
+
+        func matchesLayoutRoot(_ storagePath: String) -> Bool {
+            let logical: String
+            if let pathCatalog {
+                logical = CanonicalLogicalPath(pathCatalog.logicalPath(forStorage: storagePath)).rawValue
+            } else {
+                logical = CanonicalLogicalPath(storagePath).rawValue
+            }
+            return normalizedLayoutRoots.contains(logical.lowercased())
+        }
+
+        if let currentPath, matchesLayoutRoot(currentPath) {
             return []
         }
         if let matchIndex = parents.firstIndex(where: { parent in
             if case .note(let parentPath) = parent.target {
-                return parentPath.caseInsensitiveCompare(hoistRootPath) == .orderedSame
+                return matchesLayoutRoot(parentPath)
             }
             return false
         }) {
@@ -54,12 +84,14 @@ enum MacBreadcrumbBar {
     static func targetIdentity(
         for destination: WorkspaceDestination,
         showsSidebar: Bool,
-        hoistState: WorkspaceSidebarHoistState
+        hoistState: WorkspaceSidebarHoistState,
+        layoutScope: WorkspaceLayoutScope = .fullVault
     ) -> String {
         let hoistSuffix = showsSidebar ? (hoistState.hoistRootPath ?? "") : ""
+        let layoutSuffix = layoutScope.rootPaths.joined(separator: ",")
         switch destination {
-        case .file(let p, _, _): return "\(p)|\(hoistSuffix)"
-        case .newDraft(let d): return "\(d.directory)|\(hoistSuffix)"
+        case .file(let p, _, _): return "\(p)|\(hoistSuffix)|\(layoutSuffix)"
+        case .newDraft(let d): return "\(d.directory)|\(hoistSuffix)|\(layoutSuffix)"
         case .search, .web: return ""
         }
     }
@@ -69,6 +101,7 @@ enum MacBreadcrumbBar {
         store: WorkspaceStore,
         showsSidebar: Bool,
         hoistState: WorkspaceSidebarHoistState,
+        layoutScope: WorkspaceLayoutScope = .fullVault,
         resolvedGroupTitle: String,
         contactsViewPath: String?,
         onOpenParent: @escaping (WorkspaceHierarchyTarget, OpenDisposition) -> Void,
@@ -111,7 +144,9 @@ enum MacBreadcrumbBar {
         let parents = hoistAdjustedParents(
             parents: hierarchy.parents,
             currentPath: path,
-            hoistRootPath: activeHoistRootPath
+            hoistRootPath: activeHoistRootPath,
+            layoutRootPaths: layoutScope.rootPaths,
+            pathCatalog: store.pathCatalog
         )
         crumbs += parents.map { parent in
             let parentHoverTarget: NavigationHoverTarget? = {

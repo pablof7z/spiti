@@ -255,19 +255,21 @@ struct WorkspaceSplitSidebarColumn: View {
                 )
             )
             .safeAreaBar(edge: .top, spacing: 0) {
-                SidebarGroupSwitcherView(
-                    groupTitle: resolvedGroupTitle,
-                    style: .macHeader,
-                    accessibilityID: "sidebar-group-switcher",
-                    onDeHoist: leaveHoist
-                )
-                .padding(.trailing, 32)
-                .overlay(alignment: .trailing) {
+                HStack(spacing: 8) {
+                    SidebarGroupSwitcherView(
+                        groupTitle: resolvedGroupTitle,
+                        style: .macHeader,
+                        accessibilityID: "sidebar-group-switcher",
+                        onDeHoist: leaveHoist
+                    )
+                    Spacer(minLength: 0)
                     WorkspaceDownloadIndicator(download: sync.download)
                 }
-                .padding(.horizontal, 8)
+                .padding(.leading, 6)
+                .padding(.trailing, 12)
                 .padding(.top, 2)
                 .padding(.bottom, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { macTopBarHeight = $0 }
             }
             .safeAreaBar(edge: .bottom, spacing: 0) {

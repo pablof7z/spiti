@@ -446,7 +446,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                                     MacBreadcrumbBar.toolbarContent(
                                         crumbs,
                                         paneID: targetPane.id,
-                                        targetIdentity: MacBreadcrumbBar.targetIdentity(for: destination, showsSidebar: showsSidebar, hoistState: hoistState),
+                                        targetIdentity: MacBreadcrumbBar.targetIdentity(for: destination, showsSidebar: showsSidebar, hoistState: hoistState, layoutScope: activeLayoutScope),
                                         maxWidth: maxBreadcrumbWidth,
                                         assetRevisionTick: store.assetRevisionTick
                                     )
@@ -776,6 +776,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
             store: store,
             showsSidebar: showsSidebar,
             hoistState: hoistState,
+            layoutScope: activeLayoutScope,
             resolvedGroupTitle: resolvedGroupTitle,
             contactsViewPath: contactsViewPath,
             onOpenParent: { target, disposition in
@@ -839,7 +840,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
             return MacBreadcrumbBar.toolbarContent(
                 crumbs,
                 paneID: pane.id,
-                targetIdentity: MacBreadcrumbBar.targetIdentity(for: destination, showsSidebar: showsSidebar, hoistState: hoistState),
+                targetIdentity: MacBreadcrumbBar.targetIdentity(for: destination, showsSidebar: showsSidebar, hoistState: hoistState, layoutScope: activeLayoutScope),
                 maxWidth: maxWidth,
                 assetRevisionTick: store.assetRevisionTick
             )

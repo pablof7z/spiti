@@ -596,5 +596,66 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         )
         XCTAssertEqual(opened.count, 0)
     }
+
+    func testMacBreadcrumbBarElidesAncestorsAboveActiveLayoutRoot() {
+        let catalog = LogicalPathCatalog(storagePaths: [
+            "projects/README.md",
+            "projects/spiti/README.md",
+            "projects/spiti/work/README.md",
+            "projects/spiti/work/ui/README.md",
+            "recipes/README.md",
+            "recipes/pasta.md",
+        ])
+        let parents = [
+            WorkspaceHierarchyItem(target: .note(path: "projects/README.md"), title: "Projects", systemImage: "folder", icon: nil, isCurrent: false),
+            WorkspaceHierarchyItem(target: .note(path: "projects/spiti/README.md"), title: "Spiti+", systemImage: "folder", icon: nil, isCurrent: false),
+            WorkspaceHierarchyItem(target: .note(path: "projects/spiti/work/README.md"), title: "Work", systemImage: "folder", icon: nil, isCurrent: false),
+        ]
+
+        let inLayoutDescendant = MacBreadcrumbBar.hoistAdjustedParents(
+            parents: parents,
+            currentPath: "projects/spiti/work/ui/README.md",
+            hoistRootPath: nil,
+            layoutRootPaths: ["/projects/spiti"],
+            pathCatalog: catalog
+        )
+        XCTAssertEqual(inLayoutDescendant.map(\.title), ["Spiti+", "Work"])
+
+        let onLayoutRoot = MacBreadcrumbBar.hoistAdjustedParents(
+            parents: [parents[0]],
+            currentPath: "projects/spiti/README.md",
+            hoistRootPath: nil,
+            layoutRootPaths: ["/projects/spiti"],
+            pathCatalog: catalog
+        )
+        XCTAssertEqual(onLayoutRoot.map(\.title), [])
+
+        let outOfScope = MacBreadcrumbBar.hoistAdjustedParents(
+            parents: [
+                WorkspaceHierarchyItem(target: .note(path: "recipes/README.md"), title: "Recipes", systemImage: "folder", icon: nil, isCurrent: false),
+            ],
+            currentPath: "recipes/pasta.md",
+            hoistRootPath: nil,
+            layoutRootPaths: ["/projects/spiti"],
+            pathCatalog: catalog
+        )
+        XCTAssertEqual(outOfScope.map(\.title), ["Recipes"])
+
+        let destination = WorkspaceDestination.file(path: "projects/spiti/work/ui/README.md", autoFocus: false)
+        let defaultID = MacBreadcrumbBar.targetIdentity(
+            for: destination,
+            showsSidebar: true,
+            hoistState: WorkspaceSidebarHoistState(),
+            layoutScope: .fullVault
+        )
+        let spitiScope = WorkspaceLayoutScope(layoutID: WorkspaceLayoutID(rawValue: "spiti"), rootPaths: ["/projects/spiti"])
+        let spitiID = MacBreadcrumbBar.targetIdentity(
+            for: destination,
+            showsSidebar: true,
+            hoistState: WorkspaceSidebarHoistState(),
+            layoutScope: spitiScope
+        )
+        XCTAssertNotEqual(defaultID, spitiID)
+    }
     #endif
 }
