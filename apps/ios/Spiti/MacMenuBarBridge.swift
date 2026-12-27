@@ -80,6 +80,21 @@ final class SpitiMacBridgeLoader {
         let fn = unsafeBitCast(imp, to: SetCursorFn.self)
         fn(instance, selector, kind.rawValue)
     }
+
+    nonisolated static func genericPassword(
+        bridgeInstance: NSObject?,
+        service: String,
+        account: String
+    ) -> String? {
+        guard let bridgeInstance else { return nil }
+        let selector = NSSelectorFromString("genericPasswordForService:account:")
+        guard bridgeInstance.responds(to: selector) else { return nil }
+        return bridgeInstance.perform(
+            selector,
+            with: service as NSString,
+            with: account as NSString
+        )?.takeUnretainedValue() as? String
+    }
 }
 
 /// Hosts the macOS menu-bar status item and manages `NSApplication.ActivationPolicy`

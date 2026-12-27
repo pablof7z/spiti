@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Security
 
 @objc(SpitiMacBridgePlugin)
 public final class SpitiMacBridgePlugin: NSObject {
@@ -98,6 +99,26 @@ public final class SpitiMacBridgePlugin: NSObject {
     @objc(currentModifierFlags)
     public func currentModifierFlags() -> UInt {
         Self.modifierBitmask(from: NSEvent.modifierFlags)
+    }
+
+    @objc(genericPasswordForService:account:)
+    public func genericPassword(service: String, account: String) -> NSString? {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service,
+            kSecAttrAccount: account,
+            kSecReturnData: true,
+            kSecMatchLimit: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess,
+              let data = item as? Data,
+              let password = String(data: data, encoding: .utf8),
+              !password.isEmpty else {
+            return nil
+        }
+        return password as NSString
     }
 
     @objc(setCursorKind:)

@@ -16,6 +16,7 @@ enum SettingsDestination: Hashable {
     case groups
     case storage // Mac Catalyst only
     case hooks // Mac Catalyst only
+    case browser // Mac Catalyst only
     case nostr
     case plugin(String)
     case advanced
@@ -26,7 +27,7 @@ enum SettingsDestination: Hashable {
             return .workspace
         case .plugin(let id):
             return .workspacePlugin(id)
-        case .profile, .editor, .quickCapture, .storage, .hooks, .nostr, .advanced:
+        case .profile, .editor, .quickCapture, .storage, .hooks, .browser, .nostr, .advanced:
             return .app
         }
     }
@@ -148,6 +149,17 @@ enum SettingsCatalog {
                         systemImage: "bolt.horizontal.fill",
                         color: .teal,
                         title: "Hooks"
+                    )
+                )
+            )
+            generalRows.append(
+                SettingsRowDescriptor(
+                    destination: .browser,
+                    accessibilityIdentifier: "settings-browser-row",
+                    presentation: .icon(
+                        systemImage: "globe",
+                        color: .blue,
+                        title: "Browser"
                     )
                 )
             )
@@ -519,6 +531,12 @@ struct SettingsView: View {
                 defaultGroup: activeGroupName,
                 pluginHost: store.pluginHost
             )
+            #else
+            EmptyView()
+            #endif
+        case .browser:
+            #if targetEnvironment(macCatalyst)
+            BrowserSettingsView()
             #else
             EmptyView()
             #endif
