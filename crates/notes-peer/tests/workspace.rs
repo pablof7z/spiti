@@ -607,6 +607,36 @@ fn plugin_sidecar_preserved_across_apply_workspace_changes_and_case_only_renames
         )?)
     };
 
+    let upsert_entry = |db_path: &std::path::Path,
+                        storage_path: &str,
+                        logical_path: &str,
+                        plugin_id: &str,
+                        key: &str,
+                        value_json: &str|
+     -> Result<()> {
+        use notes_peer::plugins::note_data::LoroPluginNoteStore;
+        use notes_peer::spiti_plugin_api::PluginNoteStore;
+        let id = note_id(db_path, storage_path)?;
+        let store = std::sync::Mutex::new(CheckpointStore::open(db_path)?);
+        LoroPluginNoteStore::new(&store, id, logical_path.to_owned())
+            .upsert_entry(plugin_id, key, value_json)?;
+        Ok(())
+    };
+    let read_entries = |db_path: &std::path::Path,
+                        storage_path: &str,
+                        logical_path: &str,
+                        plugin_id: &str|
+     -> Result<Vec<notes_peer::spiti_plugin_api::PluginNoteEntry>> {
+        use notes_peer::plugins::note_data::LoroPluginNoteStore;
+        use notes_peer::spiti_plugin_api::PluginNoteStore;
+        let id = note_id(db_path, storage_path)?;
+        let store = std::sync::Mutex::new(CheckpointStore::open(db_path)?);
+        Ok(
+            LoroPluginNoteStore::new(&store, id, logical_path.to_owned())
+                .read_entries(plugin_id)?,
+        )
+    };
+
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("rename.sqlite");
     let local = LocalNotes::open(db.to_string_lossy().into_owned())?;
@@ -616,17 +646,21 @@ fn plugin_sidecar_preserved_across_apply_workspace_changes_and_case_only_renames
         "---\ntype: browser-session\n---\n# Browser session 2026-12-27\n".into(),
     )?;
     let original_id = note_id(&db, "projects/spiti/browser-session-2026-12-27.md")?;
-    local.upsert_plugin_note_entry(
-        "/projects/spiti/browser-session-2026-12-27".into(),
-        "browser".into(),
-        "tab:t1".into(),
-        r#"{"url":"https://example.com","title":"Example"}"#.into(),
+    upsert_entry(
+        &db,
+        "projects/spiti/browser-session-2026-12-27.md",
+        "/projects/spiti/browser-session-2026-12-27",
+        "browser",
+        "tab:t1",
+        r#"{"url":"https://example.com","title":"Example"}"#,
     )?;
-    local.upsert_plugin_note_entry(
-        "/projects/spiti/browser-session-2026-12-27".into(),
-        "browser".into(),
-        "visit:v1".into(),
-        r#"{"url":"https://example.com","ts":1700000000}"#.into(),
+    upsert_entry(
+        &db,
+        "projects/spiti/browser-session-2026-12-27.md",
+        "/projects/spiti/browser-session-2026-12-27",
+        "browser",
+        "visit:v1",
+        r#"{"url":"https://example.com","ts":1700000000}"#,
     )?;
 
     // 1. Rename + title edit via apply_workspace_changes (delete old + write new)
@@ -642,9 +676,11 @@ fn plugin_sidecar_preserved_across_apply_workspace_changes_and_case_only_renames
         moved_id, original_id,
         "rename via apply_workspace_changes must preserve note UUID in place"
     );
-    let after_move = local.read_plugin_note_entries(
-        "/projects/spiti/researching-competitors".into(),
-        "browser".into(),
+    let after_move = read_entries(
+        &db,
+        "projects/spiti/researching-competitors.md",
+        "/projects/spiti/researching-competitors",
+        "browser",
     )?;
     assert_eq!(after_move.len(), 2);
     assert_eq!(plugin_room_count(&db)?, 1);
@@ -662,9 +698,11 @@ fn plugin_sidecar_preserved_across_apply_workspace_changes_and_case_only_renames
         case_id, original_id,
         "case-only rename without delete must preserve note UUID in place"
     );
-    let after_case = local.read_plugin_note_entries(
-        "/projects/spiti/Researching-Competitors".into(),
-        "browser".into(),
+    let after_case = read_entries(
+        &db,
+        "projects/spiti/Researching-Competitors.md",
+        "/projects/spiti/Researching-Competitors",
+        "browser",
     )?;
     assert_eq!(after_case.len(), 2);
     assert_eq!(plugin_room_count(&db)?, 1);
@@ -682,12 +720,13 @@ fn plugin_sidecar_preserved_across_apply_workspace_changes_and_case_only_renames
         original_id
     );
     assert_eq!(
-        local
-            .read_plugin_note_entries(
-                "/projects/spiti/researching-competitors".into(),
-                "browser".into()
-            )?
-            .len(),
+        read_entries(
+            &db,
+            "projects/spiti/researching-competitors.md",
+            "/projects/spiti/researching-competitors",
+            "browser",
+        )?
+        .len(),
         2
     );
 
@@ -707,9 +746,13 @@ fn plugin_sidecar_preserved_across_apply_workspace_changes_and_case_only_renames
         original_id
     );
     assert_eq!(
-        local
-            .read_plugin_note_entries("/archive/researching-competitors".into(), "browser".into())?
-            .len(),
+        read_entries(
+            &db,
+            "archive/researching-competitors.md",
+            "/archive/researching-competitors",
+            "browser",
+        )?
+        .len(),
         2
     );
     let store = CheckpointStore::open(&db)?;
@@ -725,11 +768,14 @@ fn plugin_sidecar_orphans_cleaned_on_delete_copy_and_search_rebuild() -> Result<
     use notes_peer::{
         checkpoint::CheckpointStore,
         plugins::note_data::{
-            PLUGIN_DATA_ROOM, PluginDataCatalog, copy_plugin_data_on_move, plugin_data_room,
+            LoroPluginNoteStore, PLUGIN_DATA_ROOM, PluginDataCatalog, copy_plugin_data_on_move,
+            plugin_data_room,
         },
+        spiti_plugin_api::PluginNoteStore,
         workspace::{CATALOG_ROOM, Catalog},
     };
     use rusqlite::Connection;
+    use std::sync::Mutex;
     use uuid::Uuid;
 
     let dir = tempfile::tempdir()?;
@@ -749,17 +795,21 @@ fn plugin_sidecar_orphans_cleaned_on_delete_copy_and_search_rebuild() -> Result<
             .map(|e| e.document)
             .unwrap();
         created_ids.push(id);
-        local.upsert_plugin_note_entry(
-            lp.clone(),
-            "browser".into(),
-            format!("visit:{i}"),
-            format!(r#"{{"url":"https://site-{i}.example.com"}}"#),
+        let store_mutex = Mutex::new(store);
+        let note_store = LoroPluginNoteStore::new(&store_mutex, id, lp.clone());
+        note_store.upsert_entry(
+            "browser",
+            &format!("visit:{i}"),
+            &format!(r#"{{"url":"https://site-{i}.example.com"}}"#),
         )?;
-        local.upsert_plugin_note_entry(
+        local.invoke_plugin_note_action(
             lp,
             "mosaico".into(),
-            "prop:mosaico".into(),
-            r#""true""#.into(),
+            "set_enabled".into(),
+            r#"{"enabled":true}"#.into(),
+            "tester".into(),
+            "human".into(),
+            None,
         )?;
     }
 
@@ -816,17 +866,16 @@ fn plugin_sidecar_orphans_cleaned_on_delete_copy_and_search_rebuild() -> Result<
 
     // Verify copy_plugin_data_on_move atomically moves data AND removes old_id from catalog & SQLite.
     local.save_note("projects/spiti/live.md".into(), "# Live\n".into())?;
-    local.upsert_plugin_note_entry(
-        "/projects/spiti/live".into(),
-        "browser".into(),
-        "tab:1".into(),
-        r#"{"url":"https://docs.rs"}"#.into(),
-    )?;
     let old_id = Catalog::load(&store.load(CATALOG_ROOM)?.document)?
         .entries()
         .find(|e| e.path.as_str() == "projects/spiti/live.md")
         .map(|e| e.document)
         .unwrap();
+    {
+        let store_mutex = Mutex::new(CheckpointStore::open(&db)?);
+        LoroPluginNoteStore::new(&store_mutex, old_id, "/projects/spiti/live".to_owned())
+            .upsert_entry("browser", "tab:1", r#"{"url":"https://docs.rs"}"#)?;
+    }
     let new_id = Uuid::new_v4();
     let moved = copy_plugin_data_on_move(&mut store, old_id, new_id)?;
     assert!(moved);

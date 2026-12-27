@@ -35,6 +35,15 @@ pub enum FfiPropertyType {
     EntityMember,
 }
 
+impl From<spiti_plugin_api::PluginPropertyKind> for FfiPropertyType {
+    fn from(kind: spiti_plugin_api::PluginPropertyKind) -> Self {
+        match kind {
+            spiti_plugin_api::PluginPropertyKind::Boolean => Self::Boolean,
+            spiti_plugin_api::PluginPropertyKind::Text => Self::String,
+        }
+    }
+}
+
 impl FfiPropertyType {
     pub fn as_wire(self) -> &'static str {
         match self {
@@ -276,8 +285,7 @@ pub fn resolve_note_properties(
                 _ => FfiPropertyType::EntityMember,
             },
             PropertyProvider::Plugin => match registry.property_kind(&key) {
-                Some(spiti_plugin_api::PluginPropertyKind::Boolean) => FfiPropertyType::Boolean,
-                Some(spiti_plugin_api::PluginPropertyKind::Text) => FfiPropertyType::String,
+                Some(kind) => kind.into(),
                 None => return,
             },
             PropertyProvider::Authored => property_types

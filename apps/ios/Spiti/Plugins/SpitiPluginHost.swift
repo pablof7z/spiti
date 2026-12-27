@@ -358,7 +358,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
         compiledDescriptors = peer.compiledPlugins()
         pluginOwnedPropertyKeys = Set(
-            peer.pluginOwnedPropertyKeys().map { WorkspaceSearchIndex.canonicalPropertyKey($0) }
+            peer.pluginOwnedPropertyDescriptors().map { WorkspaceSearchIndex.canonicalPropertyKey($0.key) }
         )
         if let syncedMounts = try? peer.pluginMounts() {
             mounts = syncedMounts

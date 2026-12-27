@@ -257,6 +257,13 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
             .load(&room)
             .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
         let map = Self::plugin_map(&checkpoint.document, plugin_id);
+        if matches!(
+            map.get(key),
+            Some(ValueOrContainer::Value(LoroValue::String(existing)))
+                if existing.as_ref() == value_json
+        ) {
+            return Ok(());
+        }
         map.insert(key, value_json)
             .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
         if let Some(msg) = &self.commit_message {
@@ -739,5 +746,58 @@ mod tests {
         assert!(PluginDataCatalog::contains(&cat.document, note_id));
         let note = guard.load(&format!("note/{note_id}")).unwrap();
         assert_eq!(read_note_content(&note.document), "# Hello\nBody text");
+    }
+
+    #[test]
+    fn upsert_entry_suppresses_identical_value_without_mutating_loro_or_changelog() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Mutex::new(CheckpointStore::open(&tmp.path().join("db.sqlite")).unwrap());
+        let note_id = Uuid::new_v4();
+        let plugin_room = plugin_data_room(note_id);
+
+        let first = LoroPluginNoteStore::new(&store, note_id, "/hello".to_string());
+        first.upsert_entry("mosaico", "k", r#"{"v":1}"#).unwrap();
+        assert!(first.did_mutate());
+
+        let (version_after_first, seq_after_first) = {
+            let guard = store.lock().unwrap();
+            let (ver, _) = guard
+                .applied_version_and_pending(&plugin_room)
+                .unwrap()
+                .expect("plugin room checkpoint must exist");
+            (ver, guard.change_log().current_seq())
+        };
+
+        // Identical write must be a strict no-op: no Loro commit, no save, no did_mutate.
+        let noop = LoroPluginNoteStore::new(&store, note_id, "/hello".to_string());
+        noop.upsert_entry("mosaico", "k", r#"{"v":1}"#).unwrap();
+        assert!(!noop.did_mutate());
+
+        let (version_after_noop, seq_after_noop) = {
+            let guard = store.lock().unwrap();
+            let (ver, _) = guard
+                .applied_version_and_pending(&plugin_room)
+                .unwrap()
+                .expect("plugin room checkpoint must exist");
+            (ver, guard.change_log().current_seq())
+        };
+        assert_eq!(version_after_noop, version_after_first);
+        assert_eq!(seq_after_noop, seq_after_first);
+
+        // Changing the value mutates Loro and advances the change log.
+        let changed = LoroPluginNoteStore::new(&store, note_id, "/hello".to_string());
+        changed.upsert_entry("mosaico", "k", r#"{"v":2}"#).unwrap();
+        assert!(changed.did_mutate());
+
+        let (version_after_change, seq_after_change) = {
+            let guard = store.lock().unwrap();
+            let (ver, _) = guard
+                .applied_version_and_pending(&plugin_room)
+                .unwrap()
+                .expect("plugin room checkpoint must exist");
+            (ver, guard.change_log().current_seq())
+        };
+        assert_ne!(version_after_change, version_after_first);
+        assert!(seq_after_change > seq_after_first);
     }
 }

@@ -14,9 +14,19 @@ use crate::{
     workspace_path::WorkspacePath,
 };
 
-pub const SEARCH_INDEX_VERSION: &[u8] = b"11";
+pub const SEARCH_INDEX_VERSION: &[u8] = b"12";
 pub const SEARCH_INDEX_VERSION_KEY: &str = "search-index-version";
 const UNCLASSIFIED_DOCUMENT_KIND: &str = "uncertain";
+
+/// Persisted plugin-owned property projected from SQLite `search_property` + `search_catalog`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexedPluginProperty {
+    pub room: String,
+    pub storage_path: String,
+    pub plugin_id: String,
+    pub key: String,
+    pub value: String,
+}
 
 pub(crate) fn has_current_version(db: &Connection) -> Result<bool> {
     let version: Option<Vec<u8>> = db
@@ -38,6 +48,7 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              DROP TABLE IF EXISTS search_note;
              DROP TABLE IF EXISTS search_tag;
              DROP TABLE IF EXISTS search_property;
+             DROP TABLE IF EXISTS search_plugin_indexed;
              DROP TABLE IF EXISTS search_path_prefix;
              DROP TABLE IF EXISTS search_checklist_link;
              DROP TABLE IF EXISTS search_person;",
@@ -81,9 +92,14 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              value_lower TEXT NOT NULL,
              room TEXT NOT NULL,
              source TEXT NOT NULL DEFAULT 'frontmatter',
+             value TEXT NOT NULL,
+             ordinal INTEGER NOT NULL DEFAULT 0,
              PRIMARY KEY (key_lower, value_lower, room, source)
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS idx_search_property_room ON search_property (room);
+         CREATE TABLE IF NOT EXISTS search_plugin_indexed (
+             room TEXT PRIMARY KEY NOT NULL
+         ) STRICT;
          CREATE TABLE IF NOT EXISTS search_path_prefix (
              prefix_lower TEXT NOT NULL,
              room TEXT NOT NULL,
@@ -234,6 +250,8 @@ fn delete_room_index(tx: &Transaction<'_>, room: &str) -> Result<()> {
         .execute([room])?;
     tx.prepare_cached("DELETE FROM search_property WHERE room = ?1")?
         .execute([room])?;
+    tx.prepare_cached("DELETE FROM search_plugin_indexed WHERE room = ?1")?
+        .execute([room])?;
     tx.prepare_cached("DELETE FROM search_path_prefix WHERE room = ?1")?
         .execute([room])?;
     tx.prepare_cached("DELETE FROM search_checklist_link WHERE room = ?1")?
@@ -332,6 +350,7 @@ pub(crate) fn sync_catalog_in_tx(tx: &Transaction<'_>, catalog_doc: &LoroDoc) ->
 
 pub(crate) fn index_note_in_tx(
     tx: &Transaction<'_>,
+    registry: &crate::plugins::PluginRegistry,
     room: &str,
     document: &LoroDoc,
     has_document: bool,
@@ -409,15 +428,14 @@ pub(crate) fn index_note_in_tx(
     tx.prepare_cached("DELETE FROM search_property WHERE room = ?1 AND source = 'frontmatter'")?
         .execute([room])?;
     if !meta.properties.is_empty() {
-        let registry = crate::plugins::PluginRegistry::compiled();
         let mut ins = tx.prepare_cached(
-            "INSERT OR IGNORE INTO search_property (key_lower, value_lower, room, source) VALUES (?1, ?2, ?3, 'frontmatter')",
+            "INSERT OR IGNORE INTO search_property (key_lower, value_lower, room, source, value, ordinal) VALUES (?1, ?2, ?3, 'frontmatter', ?4, ?5)",
         )?;
-        for (k, v) in &meta.properties {
+        for (ordinal, (k, v)) in meta.properties.iter().enumerate() {
             if registry.property_owner(k).is_some() {
                 continue;
             }
-            ins.execute(params![k, v.to_lowercase(), room])?;
+            ins.execute(params![k, v.to_lowercase(), room, v, ordinal as i64])?;
         }
     }
 
@@ -451,10 +469,11 @@ pub(crate) fn index_note_in_tx(
 /// from its sibling `plugin/<note_id>` CRDT document.
 pub(crate) fn index_plugin_data_in_tx(
     tx: &Transaction<'_>,
+    registry: &crate::plugins::PluginRegistry,
     note_id: uuid::Uuid,
     plugin_doc: &LoroDoc,
 ) -> Result<()> {
-    let note_room = format!("note/{note_id}");
+    let note_room = crate::workspace::note_room(note_id);
     tx.prepare_cached("DELETE FROM search_property WHERE room = ?1 AND source != 'frontmatter'")?
         .execute([&note_room])?;
     let in_catalog: bool = tx
@@ -463,23 +482,166 @@ pub(crate) fn index_plugin_data_in_tx(
     if !in_catalog {
         return Ok(());
     }
-    let registry = crate::plugins::PluginRegistry::compiled();
     let extracted = registry.extract_note_properties_from_doc(plugin_doc);
     if !extracted.is_empty() {
         let mut ins = tx.prepare_cached(
-            "INSERT OR IGNORE INTO search_property (key_lower, value_lower, room, source) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT OR IGNORE INTO search_property (key_lower, value_lower, room, source, value, ordinal) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )?;
-        for prop in extracted {
+        for (ordinal, prop) in extracted.into_iter().enumerate() {
             let source = format!("plugin:{}", prop.plugin_id);
             ins.execute(params![
                 prop.key,
                 prop.value.to_lowercase(),
                 &note_room,
-                source
+                source,
+                prop.value,
+                ordinal as i64,
             ])?;
         }
     }
+    tx.prepare_cached("INSERT OR IGNORE INTO search_plugin_indexed (room) VALUES (?1)")?
+        .execute([&note_room])?;
     Ok(())
+}
+
+fn map_indexed_plugin_property_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<Option<IndexedPluginProperty>> {
+    let room: String = row.get(0)?;
+    let storage_path: String = row.get(1)?;
+    let source: String = row.get(2)?;
+    let key: String = row.get(3)?;
+    let value: String = row.get(4)?;
+    let Some(plugin_id) = source.strip_prefix("plugin:") else {
+        return Ok(None);
+    };
+    Ok(Some(IndexedPluginProperty {
+        room,
+        storage_path,
+        plugin_id: plugin_id.to_owned(),
+        key,
+        value,
+    }))
+}
+
+pub(crate) fn read_indexed_plugin_properties_for_rooms(
+    db: &Connection,
+    rooms: &[&str],
+    published_only: bool,
+) -> Result<Vec<IndexedPluginProperty>> {
+    if rooms.is_empty() {
+        return Ok(Vec::new());
+    }
+    if rooms.len() == 1 {
+        let sql = if published_only {
+            "SELECT sp.room, sc.path, sp.source, sp.key_lower, sp.value
+             FROM search_property sp
+             JOIN search_catalog sc ON sc.room = sp.room
+             WHERE sp.room = ?1
+               AND sp.source != 'frontmatter'
+               AND sc.is_draft = 0
+               AND NOT EXISTS (
+                   SELECT 1 FROM search_catalog sc2
+                   WHERE sc2.path_lower = sc.path_lower
+                     AND sc2.is_draft = 0
+                     AND sc2.room < sc.room
+               )
+             ORDER BY sp.ordinal ASC"
+        } else {
+            "SELECT sp.room, sc.path, sp.source, sp.key_lower, sp.value
+             FROM search_property sp
+             JOIN search_catalog sc ON sc.room = sp.room
+             WHERE sp.room = ?1
+               AND sp.source != 'frontmatter'
+             ORDER BY sp.ordinal ASC"
+        };
+        let mut stmt = db.prepare_cached(sql)?;
+        let rows = stmt.query_map([rooms[0]], map_indexed_plugin_property_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Some(item) = row? {
+                out.push(item);
+            }
+        }
+        return Ok(out);
+    }
+
+    let mut out = Vec::new();
+    for chunk in rooms.chunks(500) {
+        let placeholders = (1..=chunk.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let published_clause = if published_only {
+            " AND sc.is_draft = 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM search_catalog sc2
+                  WHERE sc2.path_lower = sc.path_lower
+                    AND sc2.is_draft = 0
+                    AND sc2.room < sc.room
+              )"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT sp.room, sc.path, sp.source, sp.key_lower, sp.value
+             FROM search_property sp
+             JOIN search_catalog sc ON sc.room = sp.room
+             WHERE sp.room IN ({placeholders})
+               AND sp.source != 'frontmatter'{published_clause}
+             ORDER BY sp.room ASC, sp.ordinal ASC"
+        );
+        let mut stmt = db.prepare(&sql)?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(chunk.iter().copied()),
+            map_indexed_plugin_property_row,
+        )?;
+        for row in rows {
+            if let Some(item) = row? {
+                out.push(item);
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn read_all_indexed_plugin_properties(
+    db: &Connection,
+    include_drafts: bool,
+) -> Result<Vec<IndexedPluginProperty>> {
+    let sql = if include_drafts {
+        "SELECT sp.room, winners.path, sp.source, sp.key_lower, sp.value
+         FROM (
+             SELECT room, path,
+                    ROW_NUMBER() OVER (PARTITION BY path_lower ORDER BY is_draft ASC, room ASC) AS rn
+             FROM search_catalog
+         ) winners
+         JOIN search_property sp ON sp.room = winners.room
+         WHERE winners.rn = 1
+           AND sp.source != 'frontmatter'
+         ORDER BY winners.room ASC, sp.ordinal ASC"
+    } else {
+        "SELECT sp.room, winners.path, sp.source, sp.key_lower, sp.value
+         FROM (
+             SELECT room, path,
+                    ROW_NUMBER() OVER (PARTITION BY path_lower ORDER BY is_draft ASC, room ASC) AS rn
+             FROM search_catalog
+             WHERE is_draft = 0
+         ) winners
+         JOIN search_property sp ON sp.room = winners.room
+         WHERE winners.rn = 1
+           AND sp.source != 'frontmatter'
+         ORDER BY winners.room ASC, sp.ordinal ASC"
+    };
+    let mut stmt = db.prepare_cached(sql)?;
+    let rows = stmt.query_map([], map_indexed_plugin_property_row)?;
+    let mut out = Vec::new();
+    for row in rows {
+        if let Some(item) = row? {
+            out.push(item);
+        }
+    }
+    Ok(out)
 }
 
 pub(crate) fn checklist_link_candidates(db: &Connection) -> Result<Vec<(String, String)>> {
@@ -1031,5 +1193,366 @@ type: template
         assert!(template.tags.is_empty());
         assert!(!template.has_todo);
         assert!(template.checklist_links.is_empty());
+    }
+
+    #[test]
+    fn search_property_preserves_case_ordinal_and_backfills_out_of_order_plugins()
+    -> anyhow::Result<()> {
+        use std::sync::{Arc, Mutex};
+
+        use loro::LoroDoc;
+        use spiti_plugin_api::{
+            PluginCapabilities, PluginDescriptor, PluginNoteEntry, PluginNoteStore,
+            PluginPropertyDescriptor, PluginPropertyKind, SpitiRustPlugin,
+        };
+        use uuid::Uuid;
+
+        use crate::{
+            checkpoint::{CheckpointStore, RoomCheckpoint},
+            plugins::{
+                PluginRegistry,
+                note_data::{LoroPluginNoteStore, plugin_data_room},
+            },
+            workspace::{CATALOG_ROOM, Catalog, note_room},
+            workspace_path::WorkspacePath,
+        };
+
+        struct CaseOrderPlugin;
+        impl SpitiRustPlugin for CaseOrderPlugin {
+            fn descriptor(&self) -> PluginDescriptor {
+                PluginDescriptor {
+                    id: "order-test",
+                    display_name: "Order Test",
+                    capabilities: PluginCapabilities::default(),
+                }
+            }
+            fn owned_property_descriptors(&self) -> Vec<PluginPropertyDescriptor> {
+                vec![PluginPropertyDescriptor {
+                    key: "owner",
+                    label: "Owner",
+                    kind: PluginPropertyKind::Text,
+                    live_only: false,
+                }]
+            }
+            fn extract_note_properties(
+                &self,
+                entries: &[PluginNoteEntry],
+            ) -> Vec<(String, String)> {
+                entries
+                    .iter()
+                    .map(|e| ("owner".to_string(), e.value_json.clone()))
+                    .collect()
+            }
+        }
+
+        struct PadOnlyPlugin;
+        impl SpitiRustPlugin for PadOnlyPlugin {
+            fn descriptor(&self) -> PluginDescriptor {
+                PluginDescriptor {
+                    id: "pad-only",
+                    display_name: "Pad Only",
+                    capabilities: PluginCapabilities::default(),
+                }
+            }
+        }
+
+        let dir = tempdir()?;
+        let db_path = dir.path().join("state.sqlite");
+        let store = Arc::new(Mutex::new(CheckpointStore::open(&db_path)?));
+        let registry =
+            PluginRegistry::new(vec![Arc::new(CaseOrderPlugin), Arc::new(PadOnlyPlugin)]);
+        let notes = LocalNotes::from_store(Arc::clone(&store))?.with_plugin_registry(registry);
+
+        notes.save_note("projects/Alpha.md".into(), "# Alpha\n".into())?;
+        let alpha_id = {
+            let mut guard = store.lock().unwrap();
+            let catalog = guard.file_catalog()?;
+            catalog
+                .winning_claim_at(&WorkspacePath::parse("projects/Alpha.md")?)
+                .unwrap()
+                .document
+        };
+        let alpha_room = note_room(alpha_id);
+
+        // Keys sort alphabetically: "a_first" -> "Zebra-First" (ordinal 0),
+        // "b_second" -> "Alpha-Second" (ordinal 1). Value-lower order ("alpha-second" < "zebra-first")
+        // disagrees with ordinal order, proving ordinal ASC tie-breaking is honored.
+        {
+            let note_store =
+                LoroPluginNoteStore::new(&store, alpha_id, "/projects/Alpha".to_owned());
+            note_store.upsert_entry("order-test", "a_first", "Zebra-First")?;
+            note_store.upsert_entry("order-test", "b_second", "Alpha-Second")?;
+        }
+
+        // Verify original-case `value` and `ordinal` columns in SQLite.
+        let conn = Connection::open(&db_path)?;
+        let rows: Vec<(String, String, i64)> = {
+            let mut stmt = conn.prepare(
+                "SELECT value, value_lower, ordinal
+                 FROM search_property
+                 WHERE room = ?1 AND source = 'plugin:order-test'
+                 ORDER BY ordinal ASC",
+            )?;
+            let mapped =
+                stmt.query_map([&alpha_room], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            mapped.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        assert_eq!(
+            rows,
+            vec![
+                ("Zebra-First".to_string(), "zebra-first".to_string(), 0),
+                ("Alpha-Second".to_string(), "alpha-second".to_string(), 1),
+            ]
+        );
+
+        // Verify read helper and bulk + single-note projections preserve original case and ordinal tie-break.
+        {
+            let guard = store.lock().unwrap();
+            let indexed =
+                guard.read_indexed_plugin_properties_for_rooms(&[alpha_room.as_str()], false)?;
+            assert_eq!(
+                indexed.iter().map(|p| p.value.as_str()).collect::<Vec<_>>(),
+                vec!["Zebra-First", "Alpha-Second"]
+            );
+        }
+        let bulk = notes.notes()?;
+        assert_eq!(bulk.len(), 1);
+        assert_eq!(bulk[0].resolved_properties["owner"].raw, "Zebra-First");
+        let snapshot = notes.local_editor_snapshot()?;
+        assert_eq!(
+            snapshot.notes[0].resolved_properties["owner"].raw,
+            "Zebra-First"
+        );
+        {
+            let guard = store.lock().unwrap();
+            let unpreloaded = notes.property_read_context(&guard)?;
+            let doc = guard.load(&alpha_room)?.document;
+            let (resolved, _) = notes.project_note_properties(
+                &guard,
+                &unpreloaded,
+                &alpha_room,
+                "# Alpha\n",
+                &doc,
+            )?;
+            assert_eq!(resolved.values["owner"].raw, "Zebra-First");
+        }
+
+        // Out-of-order plugin/<uuid> arrivals BEFORE CATALOG_ROOM (and with NO note/<uuid> room):
+        // one with properties (`id_prop`), one pad-only with 0 properties (`id_pad`).
+        let id_prop = Uuid::new_v4();
+        let id_pad = Uuid::new_v4();
+        let room_prop = note_room(id_prop);
+        let room_pad = note_room(id_pad);
+        {
+            let mut guard = store.lock().unwrap();
+            let prop_doc = LoroDoc::new();
+            prop_doc
+                .get_map("plugin:order-test")
+                .insert("k1", "MixedCase-OutOfOrder")?;
+            prop_doc.commit();
+            guard.save(
+                &plugin_data_room(id_prop),
+                &RoomCheckpoint {
+                    document: prop_doc,
+                    confirmed_coverage: None,
+                },
+            )?;
+
+            let pad_doc = LoroDoc::new();
+            pad_doc
+                .get_map("plugin:pad-only")
+                .insert("t1", r#"{"body":"hello"}"#)?;
+            pad_doc.commit();
+            guard.save(
+                &plugin_data_room(id_pad),
+                &RoomCheckpoint {
+                    document: pad_doc,
+                    confirmed_coverage: None,
+                },
+            )?;
+        }
+
+        // Not yet in catalog -> must NOT be marked in search_plugin_indexed or search_property.
+        let is_indexed = |room: &str| -> bool {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM search_plugin_indexed WHERE room = ?1)",
+                [room],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert!(!is_indexed(&room_prop));
+        assert!(!is_indexed(&room_pad));
+
+        // Now save CATALOG_ROOM activating both rooms WITHOUT saving note/<uuid>.
+        {
+            let mut guard = store.lock().unwrap();
+            let catalog_cp = guard.load(CATALOG_ROOM)?;
+            let catalog = Catalog::load(&catalog_cp.document)?;
+            catalog.insert(
+                &catalog_cp.document,
+                id_prop,
+                &WorkspacePath::parse("out-of-order-prop.md")?,
+            )?;
+            catalog.insert(
+                &catalog_cp.document,
+                id_pad,
+                &WorkspacePath::parse("out-of-order-pad.md")?,
+            )?;
+            guard.save(CATALOG_ROOM, &catalog_cp)?;
+        }
+
+        // Both rooms are marked indexed (including pad-only room with 0 properties), and
+        // `id_prop`'s original-case property is immediately queryable without note/<uuid>.
+        assert!(is_indexed(&room_prop));
+        assert!(is_indexed(&room_pad));
+        {
+            let guard = store.lock().unwrap();
+            let indexed = guard.read_indexed_plugin_properties_for_rooms(
+                &[room_prop.as_str(), room_pad.as_str()],
+                false,
+            )?;
+            assert_eq!(indexed.len(), 1);
+            assert_eq!(indexed[0].room, room_prop);
+            assert_eq!(indexed[0].value, "MixedCase-OutOfOrder");
+        }
+
+        // Deleting plugin/<id_prop> via save_and_delete_rooms clears search_plugin_indexed too.
+        {
+            let mut guard = store.lock().unwrap();
+            let pr = plugin_data_room(id_prop);
+            guard.save_and_delete_rooms(&[], &[pr.as_str()])?;
+        }
+        assert!(!is_indexed(&room_prop));
+
+        // Tombstoning id_pad in CATALOG_ROOM clears search_plugin_indexed.
+        {
+            let mut guard = store.lock().unwrap();
+            let catalog_cp = guard.load(CATALOG_ROOM)?;
+            let catalog = Catalog::load(&catalog_cp.document)?;
+            catalog.delete(&catalog_cp.document, id_pad)?;
+            guard.save(CATALOG_ROOM, &catalog_cp)?;
+        }
+        assert!(!is_indexed(&room_pad));
+        Ok(())
+    }
+
+    #[cfg(feature = "bundled-plugins")]
+    #[test]
+    fn published_only_filters_duplicate_claim_losers_and_drafts() -> anyhow::Result<()> {
+        use loro::LoroDoc;
+        use uuid::Uuid;
+
+        use crate::{
+            checkpoint::{CheckpointStore, RoomCheckpoint},
+            plugins::note_data::plugin_data_room,
+            workspace::{CATALOG_ROOM, Catalog, note_room},
+            workspace_path::WorkspacePath,
+        };
+
+        let dir = tempdir()?;
+        let mut store = CheckpointStore::open(&dir.path().join("state.sqlite"))?;
+        let winner = Uuid::from_u128(1);
+        let loser = Uuid::from_u128(2);
+        let draft = Uuid::from_u128(3);
+
+        let catalog_cp = store.load(CATALOG_ROOM)?;
+        let catalog = Catalog::load(&catalog_cp.document)?;
+        catalog.insert(
+            &catalog_cp.document,
+            loser,
+            &WorkspacePath::parse("STRASSE.md")?,
+        )?;
+        catalog.insert(
+            &catalog_cp.document,
+            winner,
+            &WorkspacePath::parse("Straße.md")?,
+        )?;
+        catalog.insert_draft(
+            &catalog_cp.document,
+            draft,
+            &WorkspacePath::parse("draft.md")?,
+            None,
+        )?;
+        store.save(CATALOG_ROOM, &catalog_cp)?;
+
+        for (id, agent) in [
+            (winner, "winner-agent"),
+            (loser, "loser-agent"),
+            (draft, "draft-agent"),
+        ] {
+            let doc = LoroDoc::new();
+            doc.get_map("plugin:mosaico")
+                .insert("agent", serde_json::json!(agent).to_string())?;
+            doc.commit();
+            store.save(
+                &plugin_data_room(id),
+                &RoomCheckpoint {
+                    document: doc,
+                    confirmed_coverage: None,
+                },
+            )?;
+        }
+
+        let winner_room = note_room(winner);
+        let loser_room = note_room(loser);
+        let draft_room = note_room(draft);
+
+        // published_only = true excludes both duplicate-claim loser and drafts.
+        let published_multi = store.read_indexed_plugin_properties_for_rooms(
+            &[
+                winner_room.as_str(),
+                loser_room.as_str(),
+                draft_room.as_str(),
+            ],
+            true,
+        )?;
+        assert_eq!(published_multi.len(), 1);
+        assert_eq!(published_multi[0].room, winner_room);
+        assert_eq!(published_multi[0].value, "winner-agent");
+
+        // Single-room published_only = true rejects loser and draft, accepts winner.
+        assert!(
+            store
+                .read_indexed_plugin_properties_for_rooms(&[loser_room.as_str()], true)?
+                .is_empty()
+        );
+        assert!(
+            store
+                .read_indexed_plugin_properties_for_rooms(&[draft_room.as_str()], true)?
+                .is_empty()
+        );
+        let winner_only =
+            store.read_indexed_plugin_properties_for_rooms(&[winner_room.as_str()], true)?;
+        assert_eq!(winner_only.len(), 1);
+        assert_eq!(winner_only[0].value, "winner-agent");
+
+        // published_only = false includes draft room.
+        let draft_unfiltered =
+            store.read_indexed_plugin_properties_for_rooms(&[draft_room.as_str()], false)?;
+        assert_eq!(draft_unfiltered.len(), 1);
+        assert_eq!(draft_unfiltered[0].value, "draft-agent");
+
+        // read_all_indexed_plugin_properties(false) -> winner only; (true) -> winner + draft.
+        let all_published = store.read_all_indexed_plugin_properties(false)?;
+        assert_eq!(
+            all_published
+                .iter()
+                .map(|p| (p.room.as_str(), p.value.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(winner_room.as_str(), "winner-agent")]
+        );
+        let all_with_drafts = store.read_all_indexed_plugin_properties(true)?;
+        assert_eq!(
+            all_with_drafts
+                .iter()
+                .map(|p| (p.room.as_str(), p.value.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (winner_room.as_str(), "winner-agent"),
+                (draft_room.as_str(), "draft-agent"),
+            ]
+        );
+        Ok(())
     }
 }

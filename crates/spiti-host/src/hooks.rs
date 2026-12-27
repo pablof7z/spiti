@@ -20,7 +20,7 @@ use notes_peer::{
     },
     logical_path::LogicalPath,
     view_definition::{ViewDefinition, capture_view_definitions},
-    workspace::{CATALOG_ROOM, CatalogEntry, SETTINGS_ROOM},
+    workspace::{CATALOG_ROOM, CatalogEntry, SETTINGS_ROOM, parse_note_room_uuid},
     workspace_path::WorkspacePath,
 };
 use serde::{Deserialize, Serialize};
@@ -2392,7 +2392,7 @@ fn snapshot_known_notes(
 ) -> Result<HashMap<Uuid, KnownNoteState>> {
     let mut map = HashMap::new();
     let files = store.file_catalog()?;
-    let projection = peer.property_read_context(store)?;
+    let projection = peer.property_read_context_preloaded(store, false)?;
     let (roster, types, unavailable_property_keys) = peer.captured_query_context(&projection);
     let search_roster = Arc::new(SearchRoster::from_parts(roster, types));
     let live_assets = compute_attachment_kinds.then(|| live_assets_map(store));
@@ -2465,11 +2465,6 @@ fn snapshot_known_notes(
         );
     }
     Ok(map)
-}
-
-pub(crate) fn parse_note_room_uuid(room: &str) -> Option<Uuid> {
-    room.strip_prefix("note/")
-        .and_then(|raw| Uuid::parse_str(raw).ok())
 }
 
 /// Delivers a note event to every compiled `PluginHookSubscriber` with
@@ -6068,12 +6063,23 @@ esac
         assert!(payloads[0]["agent_session_id"].is_null());
 
         // 2. Internal sidecar write leaving resolved properties unchanged must not fire.
-        peer.upsert_plugin_note_entry(
-            "/notes/trigger".into(),
-            "mosaico".into(),
-            "internal_cache".into(),
-            r#"{"k":1}"#.into(),
-        )?;
+        {
+            use notes_peer::spiti_plugin_api::PluginNoteStore;
+            let note_id = ws.with_checkpoint(|store, _| {
+                let catalog = store.file_catalog()?;
+                let wp = catalog
+                    .resolver()
+                    .resolve_existing(&LogicalPath::parse("/notes/trigger")?)
+                    .expect("trigger note must exist");
+                Ok(catalog.winning_claim_at(&wp).unwrap().document)
+            })?;
+            notes_peer::plugins::note_data::LoroPluginNoteStore::new(
+                ws.store_mutex(),
+                note_id,
+                "/notes/trigger".to_owned(),
+            )
+            .upsert_entry("mosaico", "internal_cache", r#"{"k":1}"#)?;
+        }
         tokio::time::sleep(Duration::from_millis(200)).await;
         let count_after_noop = fs::read_to_string(&capture_file)
             .unwrap_or_default()

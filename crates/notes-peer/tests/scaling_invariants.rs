@@ -526,3 +526,74 @@ fn note_download_progress_avoids_per_note_has_document_queries() -> Result<()> {
     );
     Ok(())
 }
+
+/// Ensures plugin mount/path resolution and note action resolution use SQLite `file_catalog()`
+/// without decoding `CATALOG_ROOM` Loro snapshots.
+#[test]
+fn plugin_resolution_and_actions_avoid_catalog_room_loro_decodes() -> Result<()> {
+    let _guard = COUNTER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempdir()?;
+    let db = dir.path().join("workspace.sqlite");
+    let local = LocalNotes::open(db.to_string_lossy().into_owned())?;
+    local.save_note("Projects/Alpha.md".into(), "# Alpha\n".into())?;
+
+    let before = perf_counters::snapshot();
+
+    let _mounts = local.workspace_mount_points()?;
+    let resolved = local.resolve_path("/projects/alpha".into())?;
+    assert!(matches!(
+        resolved,
+        notes_peer::plugins::ffi::FfiResolvedPath::Loro {
+            ref storage_path,
+            ..
+        } if storage_path == "Projects/Alpha.md"
+    ));
+
+    let first = local.invoke_plugin_note_action(
+        "/projects/alpha".into(),
+        "mosaico".into(),
+        "set_enabled".into(),
+        r#"{"enabled":true}"#.into(),
+        "pablo".into(),
+        "human".into(),
+        None,
+    )?;
+    assert!(first.ok && first.did_mutate);
+    assert_eq!(first.updated_properties.len(), 1);
+    assert_eq!(
+        first.updated_properties[0].storage_path,
+        "Projects/Alpha.md"
+    );
+    assert_eq!(first.updated_properties[0].key, "mosaico");
+    assert_eq!(first.updated_properties[0].value, "true");
+    assert_eq!(
+        first.updated_properties[0].property_type,
+        notes_peer::FfiPropertyType::Boolean
+    );
+
+    // Repeating identical write suppresses mutation and leaves updated_properties empty.
+    let second = local.invoke_plugin_note_action(
+        "/projects/alpha".into(),
+        "mosaico".into(),
+        "set_enabled".into(),
+        r#"{"enabled":true}"#.into(),
+        "pablo".into(),
+        "human".into(),
+        None,
+    )?;
+    assert!(second.ok && !second.did_mutate);
+    assert!(second.updated_properties.is_empty());
+
+    let all_props = local.read_all_plugin_note_properties()?;
+    assert_eq!(all_props.len(), 1);
+    assert_eq!(all_props[0].storage_path, "Projects/Alpha.md");
+    assert_eq!(all_props[0].value, "true");
+
+    let delta = perf_counters::snapshot().since(before);
+    assert_eq!(
+        delta.notes, 0,
+        "plugin resolution, note actions, and property reads must not decode CATALOG_ROOM (got {} loads)",
+        delta.notes
+    );
+    Ok(())
+}

@@ -1602,13 +1602,6 @@ final class PluginHostTests: XCTestCase {
             var documentRevision: Int = 1
             private var pendingContinuations: [(String, CheckedContinuation<PluginNoteActionResult, Error>)] = []
 
-            func readEntries(for logicalPath: String, pluginID: String) throws -> [PluginNoteEntry] { [] }
-            func upsertEntry(for logicalPath: String, pluginID: String, key: String, valueJSON: String) throws {}
-            func deleteEntry(for logicalPath: String, pluginID: String, key: String) throws -> Bool { false }
-            func createTextAnchor(for logicalPath: String, utf16Start: UInt32, utf16End: UInt32) throws -> PluginTextAnchor {
-                PluginTextAnchor(startCursor: Data(), endCursor: Data(), exact: "", prefix: "", suffix: "", hintUTF16Start: utf16Start)
-            }
-            func resolveTextAnchors(for logicalPath: String, anchors: [PluginTextAnchor]) throws -> [PluginResolvedTextAnchor] { [] }
             func invokeNoteAction(
                 for logicalPath: String,
                 pluginID: String,

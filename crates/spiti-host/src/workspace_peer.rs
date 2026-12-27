@@ -94,6 +94,11 @@ impl FolderWorkspace {
         LocalNotes::from_store(self.store.clone())
     }
 
+    #[cfg(test)]
+    pub(crate) fn store_mutex(&self) -> &Mutex<CheckpointStore> {
+        self.store.as_ref()
+    }
+
     fn with_projection<T>(
         &self,
         work: impl FnOnce(&mut FolderProjection<'_>) -> Result<T>,

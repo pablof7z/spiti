@@ -15,7 +15,7 @@ use notes_peer::{
     },
     logical_path::LogicalPath,
     plugins::note_data::parse_plugin_data_room,
-    workspace::{CATALOG_ROOM, SETTINGS_ROOM},
+    workspace::{CATALOG_ROOM, SETTINGS_ROOM, parse_note_room_uuid},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,9 +24,7 @@ use uuid::Uuid;
 
 use crate::{
     daemon::RunningGroup,
-    hooks::{
-        has_non_agent_change_since, hook_frontmatter, load_plugin_room_doc, parse_note_room_uuid,
-    },
+    hooks::{has_non_agent_change_since, hook_frontmatter, load_plugin_room_doc},
     write_tx::sha256_hex,
 };
 
@@ -119,7 +117,7 @@ impl WatcherState {
         let files = store.file_catalog()?;
         let visible = visible_documents(&files, &watch_path);
         let catalog = WatchCatalog::load(store, &files, None)?;
-        let projection = peer.property_read_context(store)?;
+        let projection = peer.property_read_context_preloaded(store, false)?;
         let mut known_notes = HashMap::new();
         for (uuid, logical_path) in &catalog.logical_paths {
             if !visible.contains(uuid) || !logical_path.is_at_or_below(&watch_path) {

@@ -205,7 +205,19 @@ pub fn remote_version_token_with_npub(
 pub const CATALOG_ROOM: &str = "catalog";
 pub const ASSETS_ROOM: &str = "assets";
 pub const SETTINGS_ROOM: &str = "settings";
+pub const NOTE_ROOM_PREFIX: &str = "note/";
 const SETTINGS_ROOT_MAP: &str = "settings";
+
+pub fn note_room(note_id: Uuid) -> String {
+    format!("{NOTE_ROOM_PREFIX}{note_id}")
+}
+
+pub fn parse_note_room_uuid(room: &str) -> Option<Uuid> {
+    let id = room
+        .strip_prefix(NOTE_ROOM_PREFIX)
+        .and_then(|raw| Uuid::parse_str(raw).ok())?;
+    (room == note_room(id)).then_some(id)
+}
 const PATHS: &str = "paths";
 const HASHES: &str = "hashes";
 const SIZES: &str = "sizes";

@@ -201,54 +201,6 @@ data class PluginAppSettingsEntry(
     val content: @Composable () -> Unit,
 )
 
-data class PluginTextAnchor(
-    val startCursor: ByteArray,
-    val endCursor: ByteArray,
-    val exact: String,
-    val prefix: String,
-    val suffix: String,
-    val hintUtf16Start: Int,
-) {
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is PluginTextAnchor) return false
-        return startCursor.contentEquals(other.startCursor) &&
-            endCursor.contentEquals(other.endCursor) &&
-            exact == other.exact &&
-            prefix == other.prefix &&
-            suffix == other.suffix &&
-            hintUtf16Start == other.hintUtf16Start
-    }
-
-    override fun hashCode(): Int {
-        var result = startCursor.contentHashCode()
-        result = 31 * result + endCursor.contentHashCode()
-        result = 31 * result + exact.hashCode()
-        result = 31 * result + prefix.hashCode()
-        result = 31 * result + suffix.hashCode()
-        result = 31 * result + hintUtf16Start
-        return result
-    }
-}
-
-enum class PluginResolvedAnchorStatus {
-    RESOLVED,
-    FALLBACK,
-    ORPHANED,
-}
-
-data class PluginResolvedTextAnchor(
-    val status: PluginResolvedAnchorStatus,
-    val utf16Start: Int?,
-    val utf16End: Int?,
-    val exact: String,
-)
-
-data class PluginNoteEntry(
-    val key: String,
-    val valueJson: String,
-)
-
 data class PluginNoteActionResult(
     val ok: Boolean,
     val payloadJson: String,
@@ -321,15 +273,10 @@ data class PluginEditorSelectionAction(
     val perform: () -> Unit,
 )
 
-/** Focused sub-interface for per-note plugin CRDT storage and Loro `TextAnchor`s. */
+/** Focused sub-interface for per-note plugin actions and note-data revision observation. */
 interface PluginNoteDataHost {
     val dataRevision: Int
     val documentRevision: Int
-    fun readEntries(logicalPath: String, pluginId: String): List<PluginNoteEntry>
-    fun upsertEntry(logicalPath: String, pluginId: String, key: String, valueJson: String)
-    fun deleteEntry(logicalPath: String, pluginId: String, key: String): Boolean
-    fun createTextAnchor(logicalPath: String, utf16Start: Int, utf16End: Int): PluginTextAnchor
-    fun resolveTextAnchors(logicalPath: String, anchors: List<PluginTextAnchor>): List<PluginResolvedTextAnchor>
     suspend fun invokeNoteAction(
         logicalPath: String,
         pluginId: String,
@@ -353,12 +300,6 @@ interface PluginEditorHost {
 open class NoopPluginNoteDataHost : PluginNoteDataHost {
     override val dataRevision: Int = 0
     override val documentRevision: Int = 0
-    override fun readEntries(logicalPath: String, pluginId: String): List<PluginNoteEntry> = emptyList()
-    override fun upsertEntry(logicalPath: String, pluginId: String, key: String, valueJson: String) {}
-    override fun deleteEntry(logicalPath: String, pluginId: String, key: String): Boolean = false
-    override fun createTextAnchor(logicalPath: String, utf16Start: Int, utf16End: Int): PluginTextAnchor =
-        PluginTextAnchor(ByteArray(0), ByteArray(0), "", "", "", utf16Start)
-    override fun resolveTextAnchors(logicalPath: String, anchors: List<PluginTextAnchor>): List<PluginResolvedTextAnchor> = emptyList()
     override suspend fun invokeNoteAction(
         logicalPath: String,
         pluginId: String,

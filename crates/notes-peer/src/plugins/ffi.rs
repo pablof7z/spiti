@@ -7,9 +7,8 @@ use std::time::Duration;
 
 use spiti_plugin_api::{
     ArtifactPayload, DeltaKind, NodeCapabilities, PluginCapabilities, PluginDescriptor,
-    PluginError, PluginNoteActionContext, PluginNoteActionResult, PluginNoteEntry, PluginNoteStore,
-    ProviderAction, ProviderActionResult, ProviderDelta, ResolvedAnchorStatus, ResolvedTextAnchor,
-    StatusTone, TextAnchor,
+    PluginError, PluginNoteActionContext, PluginNoteActionResult, ProviderAction,
+    ProviderActionResult, ProviderDelta, StatusTone,
 };
 
 use spiti_plugin_api::PATCH_MOUNT_OPTIONS_QUERY;
@@ -25,7 +24,7 @@ use crate::plugins::config::{
 };
 use crate::plugins::note_data::LoroPluginNoteStore;
 use crate::plugins::router::{MountPointNode, NamespaceRouter, ResolvedPath};
-use crate::workspace::{CATALOG_ROOM, Catalog};
+use crate::property_schema::FfiPropertyType;
 use crate::workspace_path::WorkspacePath;
 
 #[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
@@ -91,99 +90,22 @@ impl From<PluginCapabilities> for FfiPluginCapabilities {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiPluginPropertyDescriptor {
+    pub plugin_id: String,
+    pub key: String,
+    pub label: String,
+    pub property_type: FfiPropertyType,
+    pub live_only: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiPluginNoteProperty {
     pub storage_path: String,
     pub plugin_id: String,
     pub key: String,
     pub label: String,
     pub value: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct FfiTextAnchor {
-    pub start_cursor: Vec<u8>,
-    pub end_cursor: Vec<u8>,
-    pub exact: String,
-    pub prefix: String,
-    pub suffix: String,
-    pub hint_utf16_start: u32,
-}
-
-impl From<TextAnchor> for FfiTextAnchor {
-    fn from(a: TextAnchor) -> Self {
-        Self {
-            start_cursor: a.start_cursor,
-            end_cursor: a.end_cursor,
-            exact: a.exact,
-            prefix: a.prefix,
-            suffix: a.suffix,
-            hint_utf16_start: a.hint_utf16_start,
-        }
-    }
-}
-
-impl From<FfiTextAnchor> for TextAnchor {
-    fn from(a: FfiTextAnchor) -> Self {
-        Self {
-            start_cursor: a.start_cursor,
-            end_cursor: a.end_cursor,
-            exact: a.exact,
-            prefix: a.prefix,
-            suffix: a.suffix,
-            hint_utf16_start: a.hint_utf16_start,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum FfiResolvedAnchorStatus {
-    Resolved,
-    Fallback,
-    Orphaned,
-}
-
-impl From<ResolvedAnchorStatus> for FfiResolvedAnchorStatus {
-    fn from(s: ResolvedAnchorStatus) -> Self {
-        match s {
-            ResolvedAnchorStatus::Resolved => Self::Resolved,
-            ResolvedAnchorStatus::Fallback => Self::Fallback,
-            ResolvedAnchorStatus::Orphaned => Self::Orphaned,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct FfiResolvedTextAnchor {
-    pub status: FfiResolvedAnchorStatus,
-    pub utf16_start: Option<u32>,
-    pub utf16_end: Option<u32>,
-    pub exact: String,
-}
-
-impl From<ResolvedTextAnchor> for FfiResolvedTextAnchor {
-    fn from(r: ResolvedTextAnchor) -> Self {
-        Self {
-            status: r.status.into(),
-            utf16_start: r.utf16_start,
-            utf16_end: r.utf16_end,
-            exact: r.exact,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct FfiPluginNoteEntry {
-    pub key: String,
-    pub value_json: String,
-}
-
-impl From<PluginNoteEntry> for FfiPluginNoteEntry {
-    fn from(e: PluginNoteEntry) -> Self {
-        Self {
-            key: e.key,
-            value_json: e.value_json,
-        }
-    }
+    pub property_type: FfiPropertyType,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -191,6 +113,7 @@ pub struct FfiPluginNoteActionResult {
     pub ok: bool,
     pub payload_json: String,
     pub did_mutate: bool,
+    pub updated_properties: Vec<FfiPluginNoteProperty>,
 }
 
 impl From<PluginNoteActionResult> for FfiPluginNoteActionResult {
@@ -199,6 +122,7 @@ impl From<PluginNoteActionResult> for FfiPluginNoteActionResult {
             ok: r.ok,
             payload_json: r.payload_json,
             did_mutate: false,
+            updated_properties: Vec::new(),
         }
     }
 }
@@ -460,19 +384,19 @@ impl From<ProviderActionResult> for FfiProviderActionResult {
 
 impl LocalNotes {
     /// Snapshots existing Loro paths + synced plugin mounts + group ID under a single
-    /// brief read lock, then drops the lock before any provider I/O executes.
+    /// brief lock, then drops the lock before any provider I/O executes.
     fn snapshot_namespace_inputs(
         &self,
     ) -> Result<(Vec<WorkspacePath>, Vec<MountBinding>, String, PathScope), FfiPluginError> {
-        let store = self
+        let mut store = self
             .store_lock()
             .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
-        self.namespace_inputs_locked(&store)
+        self.namespace_inputs_locked(&mut store)
     }
 
     fn namespace_inputs_locked(
         &self,
-        store: &crate::checkpoint::CheckpointStore,
+        store: &mut crate::checkpoint::CheckpointStore,
     ) -> Result<(Vec<WorkspacePath>, Vec<MountBinding>, String, PathScope), FfiPluginError> {
         let own_scope =
             self.own_scope_locked(store)
@@ -491,24 +415,22 @@ impl LocalNotes {
                 MountMatcher::Pattern(pat) => own_scope.matches_mount_pattern(pat),
             });
         }
-        let catalog_doc =
-            store
-                .load(CATALOG_ROOM)
-                .map_err(|e| FfiPluginError::ProviderFailure {
-                    detail: e.to_string(),
-                })?;
-        let catalog =
-            Catalog::load(&catalog_doc.document).map_err(|e| FfiPluginError::ProviderFailure {
+        let file_catalog = store
+            .file_catalog()
+            .map_err(|e| FfiPluginError::ProviderFailure {
                 detail: e.to_string(),
             })?;
-        let paths: Vec<WorkspacePath> = catalog.entries().map(|e| e.path.clone()).collect();
+        let paths: Vec<WorkspacePath> = file_catalog
+            .winning_claims()
+            .map(|e| e.path.clone())
+            .collect();
         let group_id = Self::group_id_locked(store);
         Ok((paths, mounts, group_id, own_scope))
     }
 
     fn check_unoccupied_mount_path(
         &self,
-        store: &crate::checkpoint::CheckpointStore,
+        store: &mut crate::checkpoint::CheckpointStore,
         path: &LogicalPath,
     ) -> Result<(), FfiPluginError> {
         let (paths, config, group, own_scope) = self.namespace_inputs_locked(store)?;
@@ -1089,17 +1011,23 @@ impl LocalNotes {
         Ok(result.into())
     }
 
-    /// Returns canonical lowercase keys for all note properties owned by compiled plugins.
-    pub fn plugin_owned_property_keys(&self) -> Vec<String> {
-        self.plugin_registry().owned_property_keys()
+    /// Returns descriptors for all note properties owned by compiled plugins.
+    pub fn plugin_owned_property_descriptors(&self) -> Vec<FfiPluginPropertyDescriptor> {
+        self.plugin_registry()
+            .owned_property_descriptors()
+            .iter()
+            .map(|(plugin_id, desc)| FfiPluginPropertyDescriptor {
+                plugin_id: plugin_id.clone(),
+                key: crate::property_schema::normalize_property_key_str(desc.key),
+                label: desc.label.to_string(),
+                property_type: desc.kind.into(),
+                live_only: desc.live_only,
+            })
+            .collect()
     }
 
     /// Returns all persisted plugin-owned note properties across active notes in this group
-    /// for currently enabled plugins.
-    ///
-    /// On path-scoped peers, root `.settings.json` (which holds `plugins.enabled`) is
-    /// intentionally not replicated, so plugin note reads/actions stay disabled while in-scope
-    /// `plugin/<note_id>` sidecar rooms still replicate cleanly for round-trip fidelity.
+    /// for compiled plugins, backed directly by SQLite `search_property`.
     pub fn read_all_plugin_note_properties(
         &self,
     ) -> Result<Vec<FfiPluginNoteProperty>, FfiPluginError> {
@@ -1111,129 +1039,40 @@ impl LocalNotes {
                 .map_err(|e| FfiPluginError::ProviderFailure {
                     detail: e.to_string(),
                 })?;
-        let entries =
-            store
-                .search_catalog_winners()
-                .map_err(|e| FfiPluginError::ProviderFailure {
-                    detail: e.to_string(),
-                })?;
-        let scoped_resolver = (!own_scope.is_unrestricted()).then(|| {
-            let all_paths: Vec<WorkspacePath> = entries
-                .iter()
-                .filter_map(|(_, path)| WorkspacePath::parse(path).ok())
-                .collect();
-            PathResolver::new(&all_paths)
-        });
+        let file_catalog = store
+            .file_catalog()
+            .map_err(|e| FfiPluginError::ProviderFailure {
+                detail: e.to_string(),
+            })?;
+        let indexed = store
+            .read_all_indexed_plugin_properties(false)
+            .map_err(|e| FfiPluginError::ProviderFailure {
+                detail: e.to_string(),
+            })?;
         let registry = self.plugin_registry();
-        let mut out = Vec::new();
-        for (room, storage_path) in entries {
-            if let Some(resolver) = &scoped_resolver {
-                let Ok(wp) = WorkspacePath::parse(&storage_path) else {
+        let mut out = Vec::with_capacity(indexed.len());
+        for prop in indexed {
+            if !own_scope.is_unrestricted() {
+                let Ok(wp) = WorkspacePath::parse(&prop.storage_path) else {
                     continue;
                 };
-                if !own_scope.matches_workspace_path(&wp, resolver) {
+                if !own_scope.matches_workspace_path(&wp, file_catalog.resolver()) {
                     continue;
                 }
             }
-            let Some(note_id) = room
-                .strip_prefix("note/")
-                .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
-            else {
+            let Some(desc) = registry.property_descriptor(&prop.plugin_id, &prop.key) else {
                 continue;
             };
-            let plugin_room = crate::plugins::note_data::plugin_data_room(note_id);
-            if !store
-                .contains(&plugin_room)
-                .map_err(|e| FfiPluginError::ProviderFailure {
-                    detail: e.to_string(),
-                })?
-            {
-                continue;
-            }
-            let plugin_cp =
-                store
-                    .load(&plugin_room)
-                    .map_err(|e| FfiPluginError::ProviderFailure {
-                        detail: e.to_string(),
-                    })?;
-            for prop in registry.extract_note_properties_from_doc(&plugin_cp.document) {
-                out.push(FfiPluginNoteProperty {
-                    storage_path: storage_path.clone(),
-                    plugin_id: prop.plugin_id,
-                    key: prop.key,
-                    label: prop.label,
-                    value: prop.value,
-                });
-            }
+            out.push(FfiPluginNoteProperty {
+                storage_path: prop.storage_path,
+                plugin_id: prop.plugin_id,
+                key: prop.key,
+                label: desc.label.to_string(),
+                value: prop.value,
+                property_type: desc.kind.into(),
+            });
         }
         Ok(out)
-    }
-
-    pub fn read_plugin_note_entries(
-        &self,
-        logical_path: String,
-        plugin_id: String,
-    ) -> Result<Vec<FfiPluginNoteEntry>, FfiPluginError> {
-        let (note_id, canonical_path, _) =
-            self.resolve_note_for_plugin_action(&logical_path, false)?;
-        let note_store = LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path);
-        let entries = note_store.read_entries(&plugin_id)?;
-        Ok(entries.into_iter().map(Into::into).collect())
-    }
-
-    pub fn upsert_plugin_note_entry(
-        &self,
-        logical_path: String,
-        plugin_id: String,
-        key: String,
-        value_json: String,
-    ) -> Result<(), FfiPluginError> {
-        let (note_id, canonical_path, _) =
-            self.resolve_note_for_plugin_action(&logical_path, true)?;
-        let note_store = LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path);
-        note_store.upsert_entry(&plugin_id, &key, &value_json)?;
-        self.nudge_sync();
-        Ok(())
-    }
-
-    pub fn delete_plugin_note_entry(
-        &self,
-        logical_path: String,
-        plugin_id: String,
-        key: String,
-    ) -> Result<bool, FfiPluginError> {
-        let (note_id, canonical_path, _) =
-            self.resolve_note_for_plugin_action(&logical_path, true)?;
-        let note_store = LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path);
-        let deleted = note_store.delete_entry(&plugin_id, &key)?;
-        if deleted {
-            self.nudge_sync();
-        }
-        Ok(deleted)
-    }
-
-    pub fn create_text_anchor(
-        &self,
-        logical_path: String,
-        utf16_start: u32,
-        utf16_end: u32,
-    ) -> Result<FfiTextAnchor, FfiPluginError> {
-        let (note_id, canonical_path) = self.resolve_note_id_for_plugin(&logical_path, true)?;
-        let note_store = LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path);
-        let anchor = note_store.create_text_anchor(utf16_start, utf16_end)?;
-        Ok(anchor.into())
-    }
-
-    pub fn resolve_text_anchors(
-        &self,
-        logical_path: String,
-        anchors: Vec<FfiTextAnchor>,
-    ) -> Result<Vec<FfiResolvedTextAnchor>, FfiPluginError> {
-        let (note_id, canonical_path) = self.resolve_note_id_for_plugin(&logical_path, false)?;
-        let note_store = LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path);
-        let core_anchors: Vec<TextAnchor> = anchors.into_iter().map(Into::into).collect();
-        let resolved = note_store.resolve_text_anchors(&core_anchors)?;
-        Ok(resolved.into_iter().map(Into::into).collect())
     }
 
     pub fn invoke_plugin_note_action(
@@ -1333,20 +1172,40 @@ impl LocalNotes {
             self.nudge_sync();
         }
         let result = action_result?;
+        let updated_properties = if did_mutate {
+            let note_room = crate::workspace::note_room(note_id);
+            let store = self
+                .store_lock()
+                .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
+            let indexed = store
+                .read_indexed_plugin_properties_for_rooms(&[note_room.as_str()], false)
+                .map_err(|e| FfiPluginError::ProviderFailure {
+                    detail: e.to_string(),
+                })?;
+            let registry = self.plugin_registry();
+            indexed
+                .into_iter()
+                .filter_map(|prop| {
+                    let desc = registry.property_descriptor(&prop.plugin_id, &prop.key)?;
+                    Some(FfiPluginNoteProperty {
+                        storage_path: prop.storage_path,
+                        plugin_id: prop.plugin_id,
+                        key: prop.key,
+                        label: desc.label.to_string(),
+                        value: prop.value,
+                        property_type: desc.kind.into(),
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(FfiPluginNoteActionResult {
             ok: result.ok,
             payload_json: result.payload_json,
             did_mutate,
+            updated_properties,
         })
-    }
-
-    fn resolve_note_id_for_plugin(
-        &self,
-        logical_path: &str,
-        for_mutation: bool,
-    ) -> Result<(uuid::Uuid, String), FfiPluginError> {
-        let (id, path, _) = self.resolve_note_for_plugin_action(logical_path, for_mutation)?;
-        Ok((id, path))
     }
 
     fn resolve_note_for_plugin_action(
@@ -1357,7 +1216,7 @@ impl LocalNotes {
         let lp = LogicalPath::parse(logical_path).map_err(|_| FfiPluginError::InvalidAction {
             detail: format!("invalid logical path: {logical_path}"),
         })?;
-        let store = self
+        let mut store = self
             .store_lock()
             .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
         let own_scope =
@@ -1374,32 +1233,28 @@ impl LocalNotes {
             });
         }
         let group_id = Self::group_id_locked(&store);
-        let catalog_doc =
-            store
-                .load(CATALOG_ROOM)
-                .map_err(|e| FfiPluginError::ProviderFailure {
-                    detail: e.to_string(),
-                })?;
-        let catalog =
-            Catalog::load(&catalog_doc.document).map_err(|e| FfiPluginError::ProviderFailure {
+        let file_catalog = store
+            .file_catalog()
+            .map_err(|e| FfiPluginError::ProviderFailure {
                 detail: e.to_string(),
             })?;
-        let entries: Vec<_> = catalog.entries().collect();
-        let paths: Vec<WorkspacePath> = entries.iter().map(|e| e.path.clone()).collect();
-        let resolver = PathResolver::new(&paths);
+        let resolver = file_catalog.resolver();
         let storage_path =
             resolver
                 .resolve_existing(&lp)
                 .ok_or_else(|| FfiPluginError::NotFound {
                     detail: format!("note not found: {}", lp.as_str()),
                 })?;
-        let entry = entries
-            .iter()
-            .find(|e| e.path == storage_path)
+        let entry = file_catalog
+            .winning_claim_at(&storage_path)
             .ok_or_else(|| FfiPluginError::NotFound {
                 detail: format!("note catalog entry missing: {}", lp.as_str()),
             })?;
-        Ok((entry.document, lp.as_str().to_string(), group_id))
+        let canonical_logical = resolver
+            .logical_for_storage(&entry.path)
+            .as_str()
+            .to_string();
+        Ok((entry.document, canonical_logical, group_id))
     }
 }
 
@@ -1875,8 +1730,12 @@ mod tests {
         ));
 
         // Pre-panic committed sidecar entry is readable and store is completely usable.
-        let entries = notes
-            .read_plugin_note_entries("/note".to_string(), "panic-plugin".to_string())
+        let (note_id, canonical_path, _) = notes
+            .resolve_note_for_plugin_action("/note", false)
+            .expect("resolve note after panic");
+        let note_store = LoroPluginNoteStore::new(notes.store_mutex(), note_id, canonical_path);
+        let entries = note_store
+            .read_entries("panic-plugin")
             .expect("read sidecar entries after panic");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].key, "partial");
@@ -1909,9 +1768,33 @@ mod tests {
             .expect("subsequent healthy action must succeed");
         assert!(ok.ok);
         assert!(ok.did_mutate);
-        let entries_after = notes
-            .read_plugin_note_entries("/note".to_string(), "panic-plugin".to_string())
+        let entries_after = note_store
+            .read_entries("panic-plugin")
             .expect("read entries after healthy write");
         assert_eq!(entries_after.len(), 2);
+    }
+
+    #[test]
+    fn resolve_note_for_plugin_action_preserves_canonical_logical_path() {
+        let (_dir, notes) = test_local_notes_with_plugins(vec![]);
+        notes
+            .save_note("Projects/Alpha.md".to_string(), "# Alpha\n".to_string())
+            .expect("save note");
+        notes
+            .save_note(
+                "Projects/Beta/README.md".to_string(),
+                "# Beta\n".to_string(),
+            )
+            .expect("save folder readme");
+
+        let (_, canonical_alpha, _) = notes
+            .resolve_note_for_plugin_action("/projects/alpha", false)
+            .expect("resolve case-folded note");
+        assert_eq!(canonical_alpha, "/Projects/Alpha");
+
+        let (_, canonical_beta, _) = notes
+            .resolve_note_for_plugin_action("/projects/beta", false)
+            .expect("resolve folder readme");
+        assert_eq!(canonical_beta, "/Projects/Beta");
     }
 }

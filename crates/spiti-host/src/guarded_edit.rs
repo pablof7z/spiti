@@ -324,7 +324,10 @@ fn apply_property(
         ensure!(
             !notes_peer::property_schema::is_observed_metadata_key(&key_id)
                 && !notes_peer::property_schema::is_plugin_computed_property_key_str(&key_id)
-                && !peer.plugin_owned_property_keys().contains(&key_id),
+                && !peer
+                    .plugin_owned_property_descriptors()
+                    .iter()
+                    .any(|desc| desc.key == key_id),
             "property '{key}' is computed and cannot be set",
         );
     }

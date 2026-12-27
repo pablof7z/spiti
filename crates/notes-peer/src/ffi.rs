@@ -193,6 +193,8 @@ pub struct PropertyReadContext {
     presence: HashMap<String, crate::presence::NotePresenceSummary>,
     people: Option<People>,
     property_types: HashMap<String, String>,
+    preloaded_plugin_props:
+        Option<HashMap<String, Vec<crate::search_index::IndexedPluginProperty>>>,
 }
 
 impl PropertyReadContext {
@@ -442,6 +444,12 @@ impl LocalNotes {
 
     #[cfg(test)]
     pub(crate) fn with_plugin_registry(mut self, plugins: crate::plugins::PluginRegistry) -> Self {
+        let registry = Arc::new(plugins.clone());
+        if let Ok(mut store) = self.store.lock() {
+            store
+                .set_plugin_registry(registry)
+                .expect("rebuild search index for test plugin registry");
+        }
         self.plugins = plugins;
         self
     }
@@ -506,7 +514,7 @@ impl LocalNotes {
     pub(crate) fn mutate_settings_json<E, F>(
         &self,
         map_store_err: impl Fn(WorkspaceError) -> E,
-        resolve_scope: impl FnOnce(&CheckpointStore) -> Result<String, E>,
+        resolve_scope: impl FnOnce(&mut CheckpointStore) -> Result<String, E>,
         mutate: F,
     ) -> Result<(), E>
     where
@@ -516,7 +524,7 @@ impl LocalNotes {
             .store
             .lock()
             .map_err(|_| map_store_err(WorkspaceError::Save))?;
-        let scope = resolve_scope(&store)?;
+        let scope = resolve_scope(&mut store)?;
         let settings_path = SettingsPath::from_scope_path(&scope)
             .map_err(|_| map_store_err(WorkspaceError::Save))?;
         let mut mutation_err: Option<E> = None;
@@ -1634,7 +1642,7 @@ impl LocalNotes {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
             let own_scope = self.own_scope_locked(&store)?;
             let catalog = store.file_catalog()?;
-            let context = self.property_read_context(&store)?;
+            let context = self.property_read_context_preloaded(&store, false)?;
             self.read_notes_from_rooms(
                 &store,
                 &context,
@@ -1655,8 +1663,8 @@ impl LocalNotes {
         (|| -> Result<_> {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
             let own_scope = self.own_scope_locked(&store)?;
-            let context = self.property_read_context(&store)?;
             let files = store.file_catalog()?;
+            let context = self.property_read_context_preloaded(&store, true)?;
             let notes = self.read_notes_from_rooms(
                 &store,
                 &context,
@@ -2719,6 +2727,7 @@ impl LocalNotes {
             let mut checkpoint = store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("could not open notes"))?;
+            checkpoint.ensure_search_index_populated()?;
             let blobs = checkpoint.blob_store().clone();
             let peer = GroupMobile::new(&checkpoint, blobs)?;
             let _ = group::register_peer_author(&mut checkpoint, peer.endpoint_id());
@@ -2874,9 +2883,9 @@ impl LocalNotes {
     pub fn notes_for_search_request(&self, view_path: Option<&str>) -> Result<SearchNoteSnapshot> {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
         let own_scope = self.own_scope_locked(&store)?;
-        let group = self.property_read_context(&store)?;
-        let roster = self.roster_from_people(group.people.as_ref(), group.local_npub.as_deref());
         let catalog = store.file_catalog()?;
+        let group = self.property_read_context_preloaded(&store, false)?;
+        let roster = self.roster_from_people(group.people.as_ref(), group.local_npub.as_deref());
         let presence = Self::active_presence(
             &catalog,
             &own_scope,
@@ -3097,7 +3106,23 @@ impl LocalNotes {
                 .collect(),
             people: GroupMobile::people(store)?,
             property_types: Self::property_registry_locked(store)?,
+            preloaded_plugin_props: None,
         })
+    }
+
+    pub fn property_read_context_preloaded(
+        &self,
+        store: &impl crate::checkpoint::CheckpointRead,
+        include_drafts: bool,
+    ) -> Result<PropertyReadContext> {
+        let mut context = self.property_read_context(store)?;
+        let mut by_room: HashMap<String, Vec<crate::search_index::IndexedPluginProperty>> =
+            HashMap::new();
+        for prop in store.read_all_indexed_plugin_properties(include_drafts)? {
+            by_room.entry(prop.room.clone()).or_default().push(prop);
+        }
+        context.preloaded_plugin_props = Some(by_room);
+        Ok(context)
     }
 
     pub fn project_note_properties(
@@ -3113,18 +3138,19 @@ impl LocalNotes {
     )> {
         let registry = self.plugin_registry();
         let mut plugin_properties = HashMap::new();
-        if let Some(note_id) = room
-            .strip_prefix("note/")
-            .and_then(|raw| Uuid::parse_str(raw).ok())
-        {
-            let plugin_room = crate::plugins::note_data::plugin_data_room(note_id);
-            if store.contains(&plugin_room)? {
-                let checkpoint = store.load(&plugin_room)?;
-                for property in registry.extract_note_properties_from_doc(&checkpoint.document) {
+        if let Some(preloaded) = &context.preloaded_plugin_props {
+            if let Some(props) = preloaded.get(room) {
+                for property in props {
                     plugin_properties
-                        .entry(property.key)
-                        .or_insert(property.value);
+                        .entry(property.key.clone())
+                        .or_insert_with(|| property.value.clone());
                 }
+            }
+        } else {
+            for property in store.read_indexed_plugin_properties_for_rooms(&[room], false)? {
+                plugin_properties
+                    .entry(property.key)
+                    .or_insert(property.value);
             }
         }
         let history = history::extract_note_metadata_with_local_npub(

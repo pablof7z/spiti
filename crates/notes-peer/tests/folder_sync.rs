@@ -1054,26 +1054,46 @@ async fn folder_disk_rename_and_delete_preserve_or_prune_plugin_sidecar_data() -
     )?;
     alex.create_group("Home".into(), "Alex".into(), true)?;
     alex.synchronize().await?;
+    let note_id_at = |db_path: &std::path::Path, storage_path: &str| -> Result<uuid::Uuid> {
+        let store = CheckpointStore::open(db_path)?;
+        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        Ok(catalog
+            .entries()
+            .find(|e| e.path.as_str() == storage_path)
+            .map(|e| e.document)
+            .unwrap())
+    };
+    let read_entries = |db_path: &std::path::Path,
+                        storage_path: &str,
+                        logical_path: &str,
+                        plugin_id: &str|
+     -> Result<Vec<notes_peer::spiti_plugin_api::PluginNoteEntry>> {
+        use notes_peer::plugins::note_data::LoroPluginNoteStore;
+        use notes_peer::spiti_plugin_api::PluginNoteStore;
+        let id = note_id_at(db_path, storage_path)?;
+        let store = std::sync::Mutex::new(CheckpointStore::open(db_path)?);
+        Ok(
+            LoroPluginNoteStore::new(&store, id, logical_path.to_owned())
+                .read_entries(plugin_id)?,
+        )
+    };
+
     alex.save_note(
         "projects/spiti/browser-session-2026-12-27.md".into(),
         "---\ntype: browser-session\n---\n# Browser session 2026-12-27\n".into(),
     )?;
-    alex.upsert_plugin_note_entry(
-        "/projects/spiti/browser-session-2026-12-27".into(),
-        "browser".into(),
-        "tab:t1".into(),
-        r#"{"url":"https://example.com"}"#.into(),
-    )?;
-
-    let original_id = {
-        let store = CheckpointStore::open(&alex_db)?;
-        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
-        catalog
-            .entries()
-            .find(|e| e.path.as_str() == "projects/spiti/browser-session-2026-12-27.md")
-            .map(|e| e.document)
-            .unwrap()
-    };
+    let original_id = note_id_at(&alex_db, "projects/spiti/browser-session-2026-12-27.md")?;
+    {
+        use notes_peer::plugins::note_data::LoroPluginNoteStore;
+        use notes_peer::spiti_plugin_api::PluginNoteStore;
+        let store = std::sync::Mutex::new(CheckpointStore::open(&alex_db)?);
+        LoroPluginNoteStore::new(
+            &store,
+            original_id,
+            "/projects/spiti/browser-session-2026-12-27".to_owned(),
+        )
+        .upsert_entry("browser", "tab:t1", r#"{"url":"https://example.com"}"#)?;
+    }
 
     // Enroll a second peer so we also verify rename + delete cleanup replicate cleanly.
     let invite = alex.issue_invite("Casey".into())?;
@@ -1082,12 +1102,13 @@ async fn folder_disk_rename_and_delete_preserve_or_prune_plugin_sidecar_data() -
     casey.synchronize().await?;
     alex.synchronize().await?;
     assert_eq!(
-        casey
-            .read_plugin_note_entries(
-                "/projects/spiti/browser-session-2026-12-27".into(),
-                "browser".into(),
-            )?
-            .len(),
+        read_entries(
+            &casey_db,
+            "projects/spiti/browser-session-2026-12-27.md",
+            "/projects/spiti/browser-session-2026-12-27",
+            "browser",
+        )?
+        .len(),
         1
     );
 
@@ -1103,22 +1124,16 @@ async fn folder_disk_rename_and_delete_preserve_or_prune_plugin_sidecar_data() -
         "second reconcile_folder after disk rename must be idempotent"
     );
 
-    let moved_id = {
-        let store = CheckpointStore::open(&alex_db)?;
-        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
-        catalog
-            .entries()
-            .find(|e| e.path.as_str() == "projects/spiti/researching-competitors.md")
-            .map(|e| e.document)
-            .unwrap()
-    };
+    let moved_id = note_id_at(&alex_db, "projects/spiti/researching-competitors.md")?;
     assert_eq!(
         moved_id, original_id,
         "disk rename + reconcile_folder must preserve note UUID"
     );
-    let after_rename = alex.read_plugin_note_entries(
-        "/projects/spiti/researching-competitors".into(),
-        "browser".into(),
+    let after_rename = read_entries(
+        &alex_db,
+        "projects/spiti/researching-competitors.md",
+        "/projects/spiti/researching-competitors",
+        "browser",
     )?;
     assert_eq!(after_rename.len(), 1);
     assert_eq!(after_rename[0].key, "tab:t1");
@@ -1131,9 +1146,11 @@ async fn folder_disk_rename_and_delete_preserve_or_prune_plugin_sidecar_data() -
     assert!(alex.reconcile_folder()?);
     assert!(!alex.reconcile_folder()?);
     assert_eq!(
-        alex.read_plugin_note_entries(
-            "/projects/spiti-renamed/researching-competitors".into(),
-            "browser".into(),
+        read_entries(
+            &alex_db,
+            "projects/spiti-renamed/researching-competitors.md",
+            "/projects/spiti-renamed/researching-competitors",
+            "browser",
         )?
         .len(),
         1
@@ -1143,12 +1160,13 @@ async fn folder_disk_rename_and_delete_preserve_or_prune_plugin_sidecar_data() -
     casey.synchronize().await?;
     alex.synchronize().await?;
     assert_eq!(
-        casey
-            .read_plugin_note_entries(
-                "/projects/spiti-renamed/researching-competitors".into(),
-                "browser".into(),
-            )?
-            .len(),
+        read_entries(
+            &casey_db,
+            "projects/spiti-renamed/researching-competitors.md",
+            "/projects/spiti-renamed/researching-competitors",
+            "browser",
+        )?
+        .len(),
         1
     );
 

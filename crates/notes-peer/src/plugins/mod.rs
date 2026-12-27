@@ -108,11 +108,16 @@ impl PluginRegistry {
         &self.owned_properties
     }
 
-    /// Returns the sorted list of canonical lowercase keys owned by compiled plugins.
-    pub fn owned_property_keys(&self) -> Vec<String> {
-        let mut keys: Vec<String> = self.property_owner_by_key.keys().cloned().collect();
-        keys.sort();
-        keys
+    pub fn property_descriptor(
+        &self,
+        plugin_id: &str,
+        key: &str,
+    ) -> Option<&PluginPropertyDescriptor> {
+        let canonical = normalize_property_key_str(key);
+        self.owned_properties.iter().find_map(|(pid, descriptor)| {
+            (pid == plugin_id && normalize_property_key_str(descriptor.key) == canonical)
+                .then_some(descriptor)
+        })
     }
 
     pub fn unavailable_note_properties(&self) -> Vec<String> {

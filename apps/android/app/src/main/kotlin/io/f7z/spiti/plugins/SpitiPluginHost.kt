@@ -29,19 +29,15 @@ import io.f7z.spiti.pluginkit.PluginMountEditorProviding
 import io.f7z.spiti.pluginkit.PluginMountPoint
 import io.f7z.spiti.pluginkit.PluginNoteActionResult
 import io.f7z.spiti.pluginkit.PluginNoteDataHost
-import io.f7z.spiti.pluginkit.PluginNoteEntry
 import io.f7z.spiti.pluginkit.PluginNoteMetadataField
 import io.f7z.spiti.pluginkit.PluginPathOverflowAction
 import io.f7z.spiti.pluginkit.PluginPathOverflowActionProviding
 import io.f7z.spiti.pluginkit.PluginPathSettingsSection
 import io.f7z.spiti.pluginkit.PluginPathSettingsSectionProviding
 import io.f7z.spiti.pluginkit.PluginProviderDelta
-import io.f7z.spiti.pluginkit.PluginResolvedAnchorStatus
-import io.f7z.spiti.pluginkit.PluginResolvedTextAnchor
 import io.f7z.spiti.pluginkit.PluginResourceProviding
 import io.f7z.spiti.pluginkit.PluginScopedId
 import io.f7z.spiti.pluginkit.PluginStatusTone
-import io.f7z.spiti.pluginkit.PluginTextAnchor
 import io.f7z.spiti.pluginkit.PluginVirtualNode
 import io.f7z.spiti.pluginkit.PluginVirtualPage
 import io.f7z.spiti.pluginkit.SpitiLocalStore
@@ -59,10 +55,8 @@ import kotlinx.coroutines.withContext
 import uniffi.notes_peer.FfiArtifactPayload
 import uniffi.notes_peer.FfiMountBinding
 import uniffi.notes_peer.FfiPluginDescriptor
-import uniffi.notes_peer.FfiResolvedAnchorStatus
 import uniffi.notes_peer.FfiResolvedPath
 import uniffi.notes_peer.FfiStatusTone
-import uniffi.notes_peer.FfiTextAnchor
 import uniffi.notes_peer.FfiVirtualNode
 import uniffi.notes_peer.LocalNotes
 import uniffi.notes_peer.canonicalPluginMountPath
@@ -151,69 +145,6 @@ class SpitiPluginHost(
     private val noteDataBridge = object : PluginNoteDataHost {
         override val dataRevision: Int get() = _state.value.noteDataRevision
         override val documentRevision: Int get() = _state.value.documentRevision
-
-        override fun readEntries(logicalPath: String, pluginId: String): List<PluginNoteEntry> {
-            val peer = adapter?.activePeer ?: return emptyList()
-            return peer.readPluginNoteEntries(logicalPath, pluginId).map {
-                PluginNoteEntry(key = it.key, valueJson = it.valueJson)
-            }
-        }
-
-        override fun upsertEntry(logicalPath: String, pluginId: String, key: String, valueJson: String) {
-            val peer = adapter?.activePeer ?: return
-            peer.upsertPluginNoteEntry(logicalPath, pluginId, key, valueJson)
-            bumpNoteDataRevision()
-        }
-
-        override fun deleteEntry(logicalPath: String, pluginId: String, key: String): Boolean {
-            val peer = adapter?.activePeer ?: return false
-            val deleted = peer.deletePluginNoteEntry(logicalPath, pluginId, key)
-            if (deleted) bumpNoteDataRevision()
-            return deleted
-        }
-
-        override fun createTextAnchor(logicalPath: String, utf16Start: Int, utf16End: Int): PluginTextAnchor {
-            val peer = adapter?.activePeer
-                ?: throw IllegalStateException("No active workspace peer")
-            val a = peer.createTextAnchor(logicalPath, utf16Start.toUInt(), utf16End.toUInt())
-            return PluginTextAnchor(
-                startCursor = a.startCursor,
-                endCursor = a.endCursor,
-                exact = a.exact,
-                prefix = a.prefix,
-                suffix = a.suffix,
-                hintUtf16Start = a.hintUtf16Start.toInt(),
-            )
-        }
-
-        override fun resolveTextAnchors(
-            logicalPath: String,
-            anchors: List<PluginTextAnchor>,
-        ): List<PluginResolvedTextAnchor> {
-            val peer = adapter?.activePeer ?: return emptyList()
-            val ffiAnchors = anchors.map {
-                FfiTextAnchor(
-                    startCursor = it.startCursor,
-                    endCursor = it.endCursor,
-                    exact = it.exact,
-                    prefix = it.prefix,
-                    suffix = it.suffix,
-                    hintUtf16Start = it.hintUtf16Start.toUInt(),
-                )
-            }
-            return peer.resolveTextAnchors(logicalPath, ffiAnchors).map {
-                PluginResolvedTextAnchor(
-                    status = when (it.status) {
-                        FfiResolvedAnchorStatus.RESOLVED -> PluginResolvedAnchorStatus.RESOLVED
-                        FfiResolvedAnchorStatus.FALLBACK -> PluginResolvedAnchorStatus.FALLBACK
-                        FfiResolvedAnchorStatus.ORPHANED -> PluginResolvedAnchorStatus.ORPHANED
-                    },
-                    utf16Start = it.utf16Start?.toInt(),
-                    utf16End = it.utf16End?.toInt(),
-                    exact = it.exact,
-                )
-            }
-        }
 
         override suspend fun invokeNoteAction(
             logicalPath: String,

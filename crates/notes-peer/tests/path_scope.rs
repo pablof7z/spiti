@@ -5,13 +5,12 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use notes_peer::spiti_plugin_api::PluginNoteStore;
 use notes_peer::{
     LocalNotes, PeerNoteDownload, PeerSyncPhase, PeerSyncSnapshot, WorkspaceError,
     checkpoint::CheckpointStore,
     plugins::{
         ffi::{FfiPluginError, FfiResolvedPath},
-        note_data::{LoroPluginNoteStore, plugin_data_room},
+        note_data::plugin_data_room,
     },
     workspace::{
         ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog,
@@ -134,18 +133,26 @@ async fn full_and_scoped_peers_sync_in_scope_bidirectionally_and_exclude_out_of_
     )?;
 
     // Plugin data on an in-scope note and an out-of-scope note.
-    founder.upsert_plugin_note_entry(
+    let in_scope_action = founder.invoke_plugin_note_action(
         "/Journal/2026-12-21".into(),
         "pad".into(),
-        "thread-1".into(),
-        r#"{"status":"open"}"#.into(),
+        "create".into(),
+        r#"{"body":"in-scope thread"}"#.into(),
+        "Alex".into(),
+        "human".into(),
+        None,
     )?;
-    founder.upsert_plugin_note_entry(
+    assert!(in_scope_action.ok && in_scope_action.did_mutate);
+    let secret_action = founder.invoke_plugin_note_action(
         "/secret/plan".into(),
         "pad".into(),
-        "secret-thread".into(),
-        r#"{"status":"private"}"#.into(),
+        "create".into(),
+        r#"{"body":"secret thread"}"#.into(),
+        "Alex".into(),
+        "human".into(),
+        None,
     )?;
+    assert!(secret_action.ok && secret_action.did_mutate);
 
     founder.start_sync().await?;
     let invite = founder.issue_invite("Rocking Life".into())?;
@@ -237,12 +244,16 @@ async fn full_and_scoped_peers_sync_in_scope_bidirectionally_and_exclude_out_of_
         "/journal/2026".into(),
         Some(r#"{"appearanceFont":"mono"}"#.into()),
     )?;
-    {
-        let raw_scoped = Mutex::new(CheckpointStore::open(&scoped_db)?);
-        let plugin_store =
-            LoroPluginNoteStore::new(&raw_scoped, in_scope_id, "/Journal/2026-12-21".to_owned());
-        plugin_store.upsert_entry("pad", "thread-2", r#"{"from":"scoped"}"#)?;
-    }
+    let scoped_action = scoped.invoke_plugin_note_action(
+        "/Journal/2026-12-21".into(),
+        "pad".into(),
+        "create".into(),
+        r#"{"body":"from scoped"}"#.into(),
+        "Scoped".into(),
+        "human".into(),
+        None,
+    )?;
+    assert!(scoped_action.ok && scoped_action.did_mutate);
 
     scoped.synchronize().await?;
 
@@ -273,13 +284,20 @@ async fn full_and_scoped_peers_sync_in_scope_bidirectionally_and_exclude_out_of_
     assert_eq!(std::fs::read(founder_reply_blob)?, reply_bytes);
     assert!(founder.path_settings()?.contains_key("/journal/2026"));
 
-    let founder_plugin_entries =
-        founder.read_plugin_note_entries("/Journal/2026-12-21".into(), "pad".into())?;
+    let founder_pad_list = founder.invoke_plugin_note_action(
+        "/Journal/2026-12-21".into(),
+        "pad".into(),
+        "list".into(),
+        "{}".into(),
+        "Alex".into(),
+        "human".into(),
+        None,
+    )?;
+    assert!(founder_pad_list.ok && !founder_pad_list.did_mutate);
     assert!(
-        founder_plugin_entries
-            .iter()
-            .any(|e| e.key == "thread-2" && e.value_json == r#"{"from":"scoped"}"#),
-        "plugin sidecar entry from scoped peer must replicate to founder: {founder_plugin_entries:?}"
+        founder_pad_list.payload_json.contains("from scoped"),
+        "plugin sidecar entry from scoped peer must replicate to founder: {}",
+        founder_pad_list.payload_json
     );
 
     scoped.pause().await;
@@ -431,20 +449,27 @@ async fn scoped_peer_enforces_own_scope_across_local_reads_and_writes() -> Resul
         FfiResolvedPath::NotFound { .. }
     ));
     assert!(matches!(
-        scoped.read_plugin_note_entries("/secret/plan".into(), "pad".into()),
-        Err(FfiPluginError::NotFound { .. })
-    ));
-    assert!(matches!(
-        scoped.upsert_plugin_note_entry(
+        scoped.invoke_plugin_note_action(
             "/secret/plan".into(),
             "pad".into(),
-            "k".into(),
+            "list".into(),
             "{}".into(),
+            "Scoped".into(),
+            "human".into(),
+            None,
         ),
         Err(FfiPluginError::CapabilityDenied { .. })
     ));
     assert!(matches!(
-        scoped.delete_plugin_note_entry("/secret/plan".into(), "pad".into(), "k".into()),
+        scoped.invoke_plugin_note_action(
+            "/secret/plan".into(),
+            "pad".into(),
+            "create".into(),
+            r#"{"body":"denied"}"#.into(),
+            "Scoped".into(),
+            "human".into(),
+            None,
+        ),
         Err(FfiPluginError::CapabilityDenied { .. })
     ));
 

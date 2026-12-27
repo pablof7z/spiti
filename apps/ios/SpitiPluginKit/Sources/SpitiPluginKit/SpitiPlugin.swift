@@ -313,67 +313,6 @@ public struct PluginAppSettingsEntry: Identifiable {
     }
 }
 
-/// Stable CRDT text anchor (point or range) into a note's Markdown content.
-public struct PluginTextAnchor: Hashable, Codable, Sendable {
-    public let startCursor: Data
-    public let endCursor: Data
-    public let exact: String
-    public let prefix: String
-    public let suffix: String
-    public let hintUTF16Start: UInt32
-
-    public init(
-        startCursor: Data,
-        endCursor: Data,
-        exact: String,
-        prefix: String,
-        suffix: String,
-        hintUTF16Start: UInt32
-    ) {
-        self.startCursor = startCursor
-        self.endCursor = endCursor
-        self.exact = exact
-        self.prefix = prefix
-        self.suffix = suffix
-        self.hintUTF16Start = hintUTF16Start
-    }
-}
-
-public enum PluginResolvedAnchorStatus: String, Hashable, Codable, Sendable {
-    case resolved
-    case fallback
-    case orphaned
-}
-
-public struct PluginResolvedTextAnchor: Hashable, Codable, Sendable {
-    public let status: PluginResolvedAnchorStatus
-    public let utf16Start: UInt32?
-    public let utf16End: UInt32?
-    public let exact: String
-
-    public init(
-        status: PluginResolvedAnchorStatus,
-        utf16Start: UInt32?,
-        utf16End: UInt32?,
-        exact: String
-    ) {
-        self.status = status
-        self.utf16Start = utf16Start
-        self.utf16End = utf16End
-        self.exact = exact
-    }
-}
-
-public struct PluginNoteEntry: Hashable, Codable, Sendable {
-    public let key: String
-    public let valueJSON: String
-
-    public init(key: String, valueJSON: String) {
-        self.key = key
-        self.valueJSON = valueJSON
-    }
-}
-
 public struct PluginNoteActionResult: Hashable, Codable, Sendable {
     public let ok: Bool
     public let payloadJSON: String
@@ -590,16 +529,11 @@ public struct PluginEditorOverlay: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Focused sub-protocol for per-note plugin CRDT storage and Loro `TextAnchor`s.
+/// Focused sub-protocol for per-note plugin actions and note-data revision observation.
 @MainActor
 public protocol PluginNoteDataHost: AnyObject {
     var dataRevision: Int { get }
     var documentRevision: Int { get }
-    func readEntries(for logicalPath: String, pluginID: String) throws -> [PluginNoteEntry]
-    func upsertEntry(for logicalPath: String, pluginID: String, key: String, valueJSON: String) throws
-    func deleteEntry(for logicalPath: String, pluginID: String, key: String) throws -> Bool
-    func createTextAnchor(for logicalPath: String, utf16Start: UInt32, utf16End: UInt32) throws -> PluginTextAnchor
-    func resolveTextAnchors(for logicalPath: String, anchors: [PluginTextAnchor]) throws -> [PluginResolvedTextAnchor]
     func invokeNoteAction(
         for logicalPath: String,
         pluginID: String,
@@ -653,13 +587,6 @@ public final class NoopPluginNoteDataHost: PluginNoteDataHost {
     public var dataRevision: Int { 0 }
     public var documentRevision: Int { 0 }
     public init() {}
-    public func readEntries(for logicalPath: String, pluginID: String) throws -> [PluginNoteEntry] { [] }
-    public func upsertEntry(for logicalPath: String, pluginID: String, key: String, valueJSON: String) throws {}
-    public func deleteEntry(for logicalPath: String, pluginID: String, key: String) throws -> Bool { false }
-    public func createTextAnchor(for logicalPath: String, utf16Start: UInt32, utf16End: UInt32) throws -> PluginTextAnchor {
-        PluginTextAnchor(startCursor: Data(), endCursor: Data(), exact: "", prefix: "", suffix: "", hintUTF16Start: utf16Start)
-    }
-    public func resolveTextAnchors(for logicalPath: String, anchors: [PluginTextAnchor]) throws -> [PluginResolvedTextAnchor] { [] }
     public func invokeNoteAction(
         for logicalPath: String,
         pluginID: String,

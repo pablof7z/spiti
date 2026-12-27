@@ -56,82 +56,6 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
         return revision.workspace &+ revision.noteData
     }
 
-    func readEntries(for logicalPath: String, pluginID: String) throws -> [PluginNoteEntry] {
-        guard let peer = notes() else { return [] }
-        let entries = try peer.readPluginNoteEntries(logicalPath: logicalPath, pluginId: pluginID)
-        return entries.map { PluginNoteEntry(key: $0.key, valueJSON: $0.valueJson) }
-    }
-
-    func upsertEntry(for logicalPath: String, pluginID: String, key: String, valueJSON: String) throws {
-        guard let peer = notes() else { return }
-        try peer.upsertPluginNoteEntry(
-            logicalPath: logicalPath,
-            pluginId: pluginID,
-            key: key,
-            valueJson: valueJSON
-        )
-        peer.nudgeSync()
-        invalidate()
-    }
-
-    func deleteEntry(for logicalPath: String, pluginID: String, key: String) throws -> Bool {
-        guard let peer = notes() else { return false }
-        let removed = try peer.deletePluginNoteEntry(
-            logicalPath: logicalPath,
-            pluginId: pluginID,
-            key: key
-        )
-        if removed {
-            peer.nudgeSync()
-            invalidate()
-        }
-        return removed
-    }
-
-    func createTextAnchor(for logicalPath: String, utf16Start: UInt32, utf16End: UInt32) throws -> PluginTextAnchor {
-        guard let peer = notes() else {
-            throw WorkspaceError.Save
-        }
-        let anchor = try peer.createTextAnchor(
-            logicalPath: logicalPath,
-            utf16Start: utf16Start,
-            utf16End: utf16End
-        )
-        return Self.mapAnchor(anchor)
-    }
-
-    func resolveTextAnchors(
-        for logicalPath: String,
-        anchors: [PluginTextAnchor]
-    ) throws -> [PluginResolvedTextAnchor] {
-        guard let peer = notes(), !anchors.isEmpty else { return [] }
-        let ffiAnchors = anchors.map {
-            FfiTextAnchor(
-                startCursor: $0.startCursor,
-                endCursor: $0.endCursor,
-                exact: $0.exact,
-                prefix: $0.prefix,
-                suffix: $0.suffix,
-                hintUtf16Start: $0.hintUTF16Start
-            )
-        }
-        let resolved = try peer.resolveTextAnchors(logicalPath: logicalPath, anchors: ffiAnchors)
-        return resolved.map { item in
-            let status: PluginResolvedAnchorStatus
-            switch item.status {
-            case .resolved: status = .resolved
-            case .fallback: status = .fallback
-            case .orphaned: status = .orphaned
-            }
-            return PluginResolvedTextAnchor(
-                status: status,
-                utf16Start: item.utf16Start,
-                utf16End: item.utf16End,
-                exact: item.exact
-            )
-        }
-    }
-
     func invokeNoteAction(
         for logicalPath: String,
         pluginID: String,
@@ -162,17 +86,6 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
         return PluginNoteActionResult(
             ok: result.ok,
             payloadJSON: result.payloadJson
-        )
-    }
-
-    private static func mapAnchor(_ a: FfiTextAnchor) -> PluginTextAnchor {
-        PluginTextAnchor(
-            startCursor: Data(a.startCursor),
-            endCursor: Data(a.endCursor),
-            exact: a.exact,
-            prefix: a.prefix,
-            suffix: a.suffix,
-            hintUTF16Start: a.hintUtf16Start
         )
     }
 }

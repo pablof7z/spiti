@@ -682,6 +682,8 @@ pub struct CheckpointStore {
     access: watch::Sender<()>,
     changes: Arc<RoomChangeLog>,
     blobs: crate::blobs::LocalBlobStore,
+    #[cfg(test)]
+    plugin_registry: Option<Arc<crate::plugins::PluginRegistry>>,
 }
 
 pub struct RoomCheckpoint {
@@ -706,6 +708,15 @@ pub trait CheckpointRead {
     fn load(&self, room: &str) -> Result<RoomCheckpoint>;
     fn author(&self) -> u64;
     fn setting(&self, name: &str) -> Result<Option<Vec<u8>>>;
+    fn read_indexed_plugin_properties_for_rooms(
+        &self,
+        rooms: &[&str],
+        published_only: bool,
+    ) -> Result<Vec<search_index::IndexedPluginProperty>>;
+    fn read_all_indexed_plugin_properties(
+        &self,
+        include_drafts: bool,
+    ) -> Result<Vec<search_index::IndexedPluginProperty>>;
 }
 
 impl CheckpointRead for CheckpointReadTx<'_> {
@@ -723,6 +734,21 @@ impl CheckpointRead for CheckpointReadTx<'_> {
 
     fn setting(&self, name: &str) -> Result<Option<Vec<u8>>> {
         read_peer_setting(&self.tx, name)
+    }
+
+    fn read_indexed_plugin_properties_for_rooms(
+        &self,
+        rooms: &[&str],
+        published_only: bool,
+    ) -> Result<Vec<search_index::IndexedPluginProperty>> {
+        search_index::read_indexed_plugin_properties_for_rooms(&self.tx, rooms, published_only)
+    }
+
+    fn read_all_indexed_plugin_properties(
+        &self,
+        include_drafts: bool,
+    ) -> Result<Vec<search_index::IndexedPluginProperty>> {
+        search_index::read_all_indexed_plugin_properties(&self.tx, include_drafts)
     }
 }
 
@@ -742,6 +768,21 @@ impl CheckpointRead for CheckpointStore {
     fn setting(&self, name: &str) -> Result<Option<Vec<u8>>> {
         Self::setting(self, name)
     }
+
+    fn read_indexed_plugin_properties_for_rooms(
+        &self,
+        rooms: &[&str],
+        published_only: bool,
+    ) -> Result<Vec<search_index::IndexedPluginProperty>> {
+        search_index::read_indexed_plugin_properties_for_rooms(&self.db, rooms, published_only)
+    }
+
+    fn read_all_indexed_plugin_properties(
+        &self,
+        include_drafts: bool,
+    ) -> Result<Vec<search_index::IndexedPluginProperty>> {
+        search_index::read_all_indexed_plugin_properties(&self.db, include_drafts)
+    }
 }
 
 impl CheckpointRead for std::sync::MutexGuard<'_, CheckpointStore> {
@@ -759,6 +800,21 @@ impl CheckpointRead for std::sync::MutexGuard<'_, CheckpointStore> {
 
     fn setting(&self, name: &str) -> Result<Option<Vec<u8>>> {
         CheckpointStore::setting(self, name)
+    }
+
+    fn read_indexed_plugin_properties_for_rooms(
+        &self,
+        rooms: &[&str],
+        published_only: bool,
+    ) -> Result<Vec<search_index::IndexedPluginProperty>> {
+        CheckpointStore::read_indexed_plugin_properties_for_rooms(self, rooms, published_only)
+    }
+
+    fn read_all_indexed_plugin_properties(
+        &self,
+        include_drafts: bool,
+    ) -> Result<Vec<search_index::IndexedPluginProperty>> {
+        CheckpointStore::read_all_indexed_plugin_properties(self, include_drafts)
     }
 }
 
@@ -849,8 +905,43 @@ impl CheckpointStore {
             access: watch::Sender::new(()),
             changes: Arc::new(RoomChangeLog::default()),
             blobs,
+            #[cfg(test)]
+            plugin_registry: None,
         };
         Ok(store)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn registry(&self) -> &crate::plugins::PluginRegistry {
+        #[cfg(test)]
+        if let Some(reg) = &self.plugin_registry {
+            return reg.as_ref();
+        }
+        crate::plugins::PluginRegistry::compiled()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_plugin_registry(
+        &mut self,
+        registry: Arc<crate::plugins::PluginRegistry>,
+    ) -> Result<()> {
+        self.plugin_registry = Some(registry);
+        self.rebuild_search_index()
+    }
+
+    pub fn read_indexed_plugin_properties_for_rooms(
+        &self,
+        rooms: &[&str],
+        published_only: bool,
+    ) -> Result<Vec<search_index::IndexedPluginProperty>> {
+        search_index::read_indexed_plugin_properties_for_rooms(&self.db, rooms, published_only)
+    }
+
+    pub fn read_all_indexed_plugin_properties(
+        &self,
+        include_drafts: bool,
+    ) -> Result<Vec<search_index::IndexedPluginProperty>> {
+        search_index::read_all_indexed_plugin_properties(&self.db, include_drafts)
     }
 
     pub fn blob_store(&self) -> &crate::blobs::LocalBlobStore {
@@ -1270,6 +1361,14 @@ impl CheckpointStore {
         source: Option<EndpointId>,
         broadcast_change: bool,
     ) -> Result<()> {
+        #[cfg(test)]
+        let custom_registry = self.plugin_registry.clone();
+        #[cfg(test)]
+        let registry: &crate::plugins::PluginRegistry = custom_registry
+            .as_deref()
+            .unwrap_or_else(|| crate::plugins::PluginRegistry::compiled());
+        #[cfg(not(test))]
+        let registry = crate::plugins::PluginRegistry::compiled();
         let transaction = self.db.transaction()?;
         for (name, value) in settings {
             transaction.execute(
@@ -1322,11 +1421,14 @@ impl CheckpointStore {
                 .prepare_cached("DELETE FROM room_checkpoint WHERE room = ?1")?
                 .execute([room])?;
             if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(room) {
-                let note_room = format!("note/{note_id}");
+                let note_room = crate::workspace::note_room(note_id);
                 transaction
                     .prepare_cached(
                         "DELETE FROM search_property WHERE room = ?1 AND source != 'frontmatter'",
                     )?
+                    .execute([&note_room])?;
+                transaction
+                    .prepare_cached("DELETE FROM search_plugin_indexed WHERE room = ?1")?
                     .execute([&note_room])?;
             }
         }
@@ -1345,9 +1447,8 @@ impl CheckpointStore {
                     )?;
                 }
             }
-            // Backfill `search_note` (and sibling `plugin/<uuid>` properties) for any
-            // `note/<uuid>` checkpoints that arrived before `CATALOG_ROOM` was saved
-            // (e.g. out-of-order P2P sync or separate saves).
+            // Backfill `search_note` for any `note/<uuid>` checkpoints that arrived before
+            // `CATALOG_ROOM` was saved (e.g. out-of-order P2P sync or separate saves).
             let unindexed_rooms: Vec<String> = {
                 let mut stmt = transaction.prepare_cached(
                     "SELECT sc.room
@@ -1365,37 +1466,67 @@ impl CheckpointStore {
                 }
                 let cp = load_room_from_conn(&transaction, self.author, &room)?;
                 let has_doc = !cp.document.oplog_vv().is_empty();
-                search_index::index_note_in_tx(&transaction, &room, &cp.document, has_doc)?;
-                if let Some(note_id) = room
-                    .strip_prefix("note/")
-                    .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
-                {
-                    let plugin_room = crate::plugins::note_data::plugin_data_room(note_id);
-                    if !checkpoints.iter().any(|(r, _)| *r == plugin_room) {
-                        let has_plugin: bool = transaction
-                            .prepare_cached(
-                                "SELECT EXISTS(SELECT 1 FROM room_checkpoint WHERE room = ?1)",
-                            )?
-                            .query_row([&plugin_room], |row| row.get(0))?;
-                        if has_plugin {
-                            let plugin_cp =
-                                load_room_from_conn(&transaction, self.author, &plugin_room)?;
-                            search_index::index_plugin_data_in_tx(
-                                &transaction,
-                                note_id,
-                                &plugin_cp.document,
-                            )?;
-                        }
-                    }
+                search_index::index_note_in_tx(
+                    &transaction,
+                    registry,
+                    &room,
+                    &cp.document,
+                    has_doc,
+                )?;
+            }
+            // Independently backfill `plugin/<uuid>` rooms that arrived before `CATALOG_ROOM`
+            // activated their note, without requiring `note/<uuid>` first and without
+            // re-decoding already-indexed plugin rooms.
+            let unindexed_plugin_rooms: Vec<(String, String)> = {
+                let mut stmt = transaction.prepare_cached(
+                    "SELECT sc.room, rc.room
+                     FROM search_catalog sc
+                     JOIN room_checkpoint rc ON rc.room = (?1 || substr(sc.room, ?2))
+                     LEFT JOIN search_plugin_indexed spi ON spi.room = sc.room
+                     WHERE spi.room IS NULL",
+                )?;
+                let rows = stmt.query_map(
+                    params![
+                        crate::plugins::note_data::PLUGIN_DATA_ROOM_PREFIX,
+                        (crate::workspace::NOTE_ROOM_PREFIX.len() + 1) as i64,
+                    ],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            for (note_room, plugin_room) in unindexed_plugin_rooms {
+                if checkpoints.iter().any(|(r, _)| *r == plugin_room) {
+                    continue;
                 }
+                let Some(note_id) = crate::workspace::parse_note_room_uuid(&note_room) else {
+                    continue;
+                };
+                let plugin_cp = load_room_from_conn(&transaction, self.author, &plugin_room)?;
+                search_index::index_plugin_data_in_tx(
+                    &transaction,
+                    registry,
+                    note_id,
+                    &plugin_cp.document,
+                )?;
             }
         }
         for (room, checkpoint) in checkpoints {
-            if room.starts_with("note/") {
+            if room.starts_with(crate::workspace::NOTE_ROOM_PREFIX) {
                 let has_doc = !checkpoint.document.oplog_vv().is_empty();
-                search_index::index_note_in_tx(&transaction, room, &checkpoint.document, has_doc)?;
+                search_index::index_note_in_tx(
+                    &transaction,
+                    registry,
+                    room,
+                    &checkpoint.document,
+                    has_doc,
+                )?;
             } else if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(room) {
-                search_index::index_plugin_data_in_tx(&transaction, note_id, &checkpoint.document)?;
+                search_index::index_plugin_data_in_tx(
+                    &transaction,
+                    registry,
+                    note_id,
+                    &checkpoint.document,
+                )?;
             }
         }
         for projection in projections {
@@ -1446,6 +1577,19 @@ impl CheckpointStore {
         if search_index::has_current_version(&self.db)? {
             return Ok(());
         }
+        self.rebuild_search_index()
+    }
+
+    fn rebuild_search_index(&mut self) -> Result<()> {
+        #[cfg(test)]
+        let custom_registry = self.plugin_registry.clone();
+        #[cfg(test)]
+        let registry: &crate::plugins::PluginRegistry = custom_registry
+            .as_deref()
+            .unwrap_or_else(|| crate::plugins::PluginRegistry::compiled());
+        #[cfg(not(test))]
+        let registry = crate::plugins::PluginRegistry::compiled();
+
         let catalog_cp = self.load(CATALOG_ROOM)?;
         let mut rooms_to_index: Vec<(String, RoomCheckpoint, bool)> = Vec::new();
         {
@@ -1462,10 +1606,7 @@ impl CheckpointStore {
         };
         let mut active_note_ids: HashSet<uuid::Uuid> = HashSet::with_capacity(catalog_rooms.len());
         for room in catalog_rooms {
-            if let Some(note_id) = room
-                .strip_prefix("note/")
-                .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
-            {
+            if let Some(note_id) = crate::workspace::parse_note_room_uuid(&room) {
                 active_note_ids.insert(note_id);
             }
             let has_doc = self.has_document(&room)?;
@@ -1492,11 +1633,16 @@ impl CheckpointStore {
             loaded
         };
         let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM search_plugin_indexed", [])?;
+        tx.execute(
+            "DELETE FROM search_property WHERE source != 'frontmatter'",
+            [],
+        )?;
         for (room, cp, has_doc) in &rooms_to_index {
-            search_index::index_note_in_tx(&tx, room, &cp.document, *has_doc)?;
+            search_index::index_note_in_tx(&tx, registry, room, &cp.document, *has_doc)?;
         }
         for (note_id, cp) in &plugin_rooms {
-            search_index::index_plugin_data_in_tx(&tx, *note_id, &cp.document)?;
+            search_index::index_plugin_data_in_tx(&tx, registry, *note_id, &cp.document)?;
         }
         tx.execute(
             "INSERT INTO peer_setting VALUES (?1, ?2)
@@ -1670,9 +1816,13 @@ fn prune_tombstoned_plugin_data_in_tx(
         let mut del_prop = tx.prepare_cached(
             "DELETE FROM search_property WHERE room = ?1 AND source != 'frontmatter'",
         )?;
+        let mut del_indexed =
+            tx.prepare_cached("DELETE FROM search_plugin_indexed WHERE room = ?1")?;
         for note_id in dead_ids {
+            let note_room = crate::workspace::note_room(note_id);
             del_room.execute([plugin_data_room(note_id)])?;
-            del_prop.execute([format!("note/{note_id}")])?;
+            del_prop.execute([&note_room])?;
+            del_indexed.execute([&note_room])?;
         }
     }
 
