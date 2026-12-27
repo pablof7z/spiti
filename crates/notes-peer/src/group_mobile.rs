@@ -34,7 +34,8 @@ use crate::{
     presence::{self, Presence},
     property_schema::PROPERTY_SCHEMA_ROOM,
     session::{
-        RoomAccess, RoomDeclined, accept_join, accept_next_join, exchange, receive_document,
+        RoomAccess, RoomDeclined, accept_join, accept_next_join, acknowledge_document_wave,
+        begin_document_wave, exchange, finish_document_wave, receive_document,
     },
     transport::{ALPN, BLOB_ALPN, BLOB_ALPN_V2, PeerNetwork},
     workspace::{
@@ -49,6 +50,8 @@ const LOCAL_ROUTE: &str = "local-invite-route";
 const INITIAL_SYNC_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_SYNC_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_BLOB_LOG: usize = 256;
+const DOCUMENT_WAVE_START: &str = "$spiti/document-wave-start";
+const DOCUMENT_WAVE_END: &str = "$spiti/document-wave-end";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum PeerSyncPhase {
@@ -274,8 +277,19 @@ impl SyncHub {
         self.recompute(store, true, true, affects_download_progress);
     }
 
-    pub(crate) fn note_local_data(&self, store: &Mutex<CheckpointStore>, refresh_progress: bool) {
-        self.recompute(store, true, false, refresh_progress);
+    fn publish_remote_wave(
+        &self,
+        store: &Mutex<CheckpointStore>,
+        data_changed: bool,
+        coverage_changed: bool,
+    ) {
+        if data_changed || coverage_changed {
+            self.recompute(store, data_changed, coverage_changed, true);
+        }
+    }
+
+    fn refresh_download_progress(&self, store: &Mutex<CheckpointStore>) {
+        self.recompute(store, false, false, true);
     }
 
     fn note_coverage_changed(
@@ -284,6 +298,10 @@ impl SyncHub {
         affects_download_progress: bool,
     ) {
         self.recompute(store, false, true, affects_download_progress);
+    }
+
+    pub(crate) fn note_local_data(&self, store: &Mutex<CheckpointStore>, refresh_progress: bool) {
+        self.recompute(store, true, false, refresh_progress);
     }
 
     fn peer_inbound_connected(&self, id: EndpointId) {
@@ -746,6 +764,7 @@ impl GroupMobile {
             joining: None,
             remote_peer: Some(conn.remote_id()),
             sync: None,
+            wave: None,
         };
         // Pass 1: Pull PEOPLE_ROOM from contact peer.
         exchange(&conn, PEOPLE_ROOM, auth, false, &mut rooms).await?;
@@ -1029,6 +1048,7 @@ async fn join_with(
                 joining: Some((invite, connection.remote_id())),
                 remote_peer: Some(connection.remote_id()),
                 sync: None,
+                wave: None,
             };
             exchange(
                 &connection,
@@ -1390,9 +1410,12 @@ async fn catch_up(
         joining: None,
         remote_peer: Some(remote),
         sync: sync.clone(),
+        wave: None,
     };
     let auth_bytes = build_join_auth(store.as_ref(), group_id, own);
     let auth = auth_bytes.as_slice();
+    let remote_batches = begin_document_wave(conn, DOCUMENT_WAVE_START, auth).await?;
+    rooms.begin_remote_wave();
     exchange(conn, PEOPLE_ROOM, auth, false, &mut rooms).await?;
     let updated_people = {
         let mut storage = lock(store)?;
@@ -1526,6 +1549,10 @@ async fn catch_up(
         Err(err) => return Err(err),
     }
     let synced_in_scope_notes = scope_snapshot.in_scope_note_ids();
+    rooms.finish_remote_wave();
+    if remote_batches {
+        finish_document_wave(conn, DOCUMENT_WAVE_END, auth).await?;
+    }
     Ok((scope_snapshot.effective_scope, synced_in_scope_notes))
 }
 
@@ -1544,6 +1571,7 @@ async fn push_rooms(
         joining: None,
         remote_peer: Some(remote),
         sync,
+        wave: None,
     };
     let mut scope_snapshot = {
         let storage = lock(store)?;
@@ -1552,6 +1580,8 @@ async fn push_rooms(
     };
     let auth_bytes = build_join_auth(store, group_id, own);
     let auth = auth_bytes.as_slice();
+    let remote_batches = begin_document_wave(conn, DOCUMENT_WAVE_START, auth).await?;
+    rooms.begin_remote_wave();
     // Always push PEOPLE_ROOM, CATALOG_ROOM, and ASSETS_ROOM ahead of note/* rooms so remote
     // peers have membership, catalog, and attachment metadata before note bodies arrive.
     let mut ordered_rooms: Vec<&String> = dirty_rooms.iter().collect();
@@ -1591,6 +1621,10 @@ async fn push_rooms(
             scope_snapshot = ScopeSnapshot::load(&storage, group_id, own, remote)?
                 .context("peer was removed from the group")?;
         }
+    }
+    rooms.finish_remote_wave();
+    if remote_batches {
+        finish_document_wave(conn, DOCUMENT_WAVE_END, auth).await?;
     }
     Ok(pushed_notes)
 }
@@ -2065,6 +2099,7 @@ pub(crate) async fn propagate_people_room(state_path: &Path) -> Result<()> {
                         joining: None,
                         remote_peer: Some(remote),
                         sync: None,
+                        wave: None,
                     };
                     exchange(&conn, PEOPLE_ROOM, group_id.as_bytes(), false, &mut rooms).await
                 }
@@ -2441,21 +2476,31 @@ async fn serve_documents(
         joining: None,
         remote_peer: Some(remote),
         sync: Some(sync),
+        wave: None,
     };
     loop {
-        receive_document(join, &mut rooms, |rooms, room, auth| {
-            let authorized_auth = if auth == group_id.as_bytes() {
-                true
-            } else if let Some(Ok(signed)) = crate::nostr_identity::SignedJoinAuth::decode(auth) {
-                let (authorized, registered) =
-                    authorize_nostr_join_auth(rooms.store, group_id, own, remote, &signed)?;
-                if registered {
-                    cached_scope = None;
-                }
-                authorized
-            } else {
-                false
-            };
+        let (authorized_auth, registered) =
+            authorize_document_join_auth(store, group_id, own, remote, &join.auth)?;
+        if registered {
+            cached_scope = None;
+        }
+        if join.room_id == DOCUMENT_WAVE_START {
+            acknowledge_document_wave(join, authorized_auth).await?;
+            if authorized_auth {
+                rooms.begin_remote_wave();
+            }
+            join = accept_next_join(&connection).await?;
+            continue;
+        }
+        if join.room_id == DOCUMENT_WAVE_END {
+            acknowledge_document_wave(join, authorized_auth).await?;
+            if authorized_auth {
+                rooms.finish_remote_wave();
+            }
+            join = accept_next_join(&connection).await?;
+            continue;
+        }
+        receive_document(join, &mut rooms, |rooms, room, _auth| {
             if !authorized_auth {
                 return Ok(RoomAccess::Denied);
             }
@@ -2475,6 +2520,31 @@ async fn serve_documents(
         .await?;
         join = accept_next_join(&connection).await?;
     }
+}
+
+fn authorize_document_join_auth(
+    store: &Mutex<CheckpointStore>,
+    group_id: Uuid,
+    own: EndpointId,
+    remote: EndpointId,
+    auth: &[u8],
+) -> Result<(bool, bool)> {
+    if auth == group_id.as_bytes() {
+        let storage = lock(store)?;
+        let Some(people) = GroupMobile::people(&storage)? else {
+            return Ok((false, false));
+        };
+        return Ok((
+            people.group.id == group_id
+                && people.is_active_peer(&own)
+                && people.is_active_peer(&remote),
+            false,
+        ));
+    }
+    let Some(Ok(signed)) = crate::nostr_identity::SignedJoinAuth::decode(auth) else {
+        return Ok((false, false));
+    };
+    authorize_nostr_join_auth(store, group_id, own, remote, &signed)
 }
 
 fn authorize_nostr_join_auth(
@@ -2568,12 +2638,41 @@ fn lock(store: &Mutex<CheckpointStore>) -> Result<std::sync::MutexGuard<'_, Chec
         .map_err(|_| anyhow::anyhow!("workspace storage unavailable"))
 }
 
+#[derive(Default)]
+struct RemoteWaveChanges {
+    data_changed: bool,
+    coverage_changed: bool,
+}
+
 struct SharedRooms<'a> {
     store: &'a Mutex<CheckpointStore>,
     group_id: Uuid,
     joining: Option<(&'a GroupInvite, EndpointId)>,
     remote_peer: Option<EndpointId>,
     sync: Option<Arc<SyncHub>>,
+    wave: Option<RemoteWaveChanges>,
+}
+
+impl SharedRooms<'_> {
+    fn begin_remote_wave(&mut self) {
+        self.finish_remote_wave();
+        self.wave = Some(RemoteWaveChanges::default());
+    }
+
+    fn finish_remote_wave(&mut self) {
+        let Some(changes) = self.wave.take() else {
+            return;
+        };
+        if let Some(sync) = &self.sync {
+            sync.publish_remote_wave(self.store, changes.data_changed, changes.coverage_changed);
+        }
+    }
+}
+
+impl Drop for SharedRooms<'_> {
+    fn drop(&mut self) {
+        self.finish_remote_wave();
+    }
 }
 
 impl RoomStore for SharedRooms<'_> {
@@ -2658,14 +2757,28 @@ impl RoomStore for SharedRooms<'_> {
                 store.save(room, &current)?;
             }
             drop(store);
-            if content_changed && let Some(sync) = &self.sync {
-                let affects_download_progress = room == CATALOG_ROOM
-                    || room == PEOPLE_ROOM
-                    || (room.starts_with("note/") && version.is_empty());
-                sync.note_remote_data(self.store, affects_download_progress);
+            let data_affects_download_progress = room == CATALOG_ROOM
+                || room == PEOPLE_ROOM
+                || (room.starts_with("note/") && version.is_empty());
+            let coverage_affects_download_progress =
+                room.starts_with("note/") && coverage.is_none();
+            if let Some(wave) = &mut self.wave {
+                if content_changed {
+                    wave.data_changed = true;
+                    if data_affects_download_progress && let Some(sync) = &self.sync {
+                        sync.refresh_download_progress(self.store);
+                    }
+                }
+                if coverage_changed {
+                    wave.coverage_changed = true;
+                    if coverage_affects_download_progress && let Some(sync) = &self.sync {
+                        sync.refresh_download_progress(self.store);
+                    }
+                }
+            } else if content_changed && let Some(sync) = &self.sync {
+                sync.note_remote_data(self.store, data_affects_download_progress);
             } else if coverage_changed && let Some(sync) = &self.sync {
-                let affects_download_progress = room.starts_with("note/") && coverage.is_none();
-                sync.note_coverage_changed(self.store, affects_download_progress);
+                sync.note_coverage_changed(self.store, coverage_affects_download_progress);
             }
         }
         Ok(())
@@ -2829,6 +2942,7 @@ mod tests {
             joining: None,
             remote_peer: None,
             sync: None,
+            wave: None,
         };
         let rejected = exchange(
             &connection,
@@ -3399,24 +3513,38 @@ mod tests {
         assert_eq!(after_idle.data_revision, guest_synced.data_revision);
 
         // Guest edits a note -> pushed immediately over the warm connection without polling.
-        let founder_before = founder.sync_snapshot();
         guest.save_note(
             "README.md".into(),
             "Edited by Casey over persistent link".into(),
         )?;
-        guest.save_note("NewNote.md".into(), "Brand new note".into())?;
-
-        let founder_after = wait_until_sync(&founder, |s| {
-            s.data_revision > founder_before.data_revision
-                && founder.notes().ok().is_some_and(|notes| {
-                    notes.iter().any(|n| n.path == "NewNote.md")
-                        && notes.iter().any(|n| {
-                            n.path == "README.md"
-                                && n.markdown == "Edited by Casey over persistent link"
-                        })
+        wait_until_sync(&founder, |_| {
+            founder.notes().ok().is_some_and(|notes| {
+                notes.iter().any(|n| {
+                    n.path == "README.md" && n.markdown == "Edited by Casey over persistent link"
                 })
+            })
         })
         .await?;
+
+        // Creating one note changes both the catalog and its note room. The receiver must publish
+        // that remote document wave once so UI clients perform one full-workspace reload.
+        let founder_before_create = founder.sync_snapshot();
+        guest.save_note("NewNote.md".into(), "Brand new note".into())?;
+        let founder_after = wait_until_sync(&founder, |s| {
+            s.data_revision > founder_before_create.data_revision
+                && founder
+                    .notes()
+                    .ok()
+                    .is_some_and(|notes| notes.iter().any(|n| n.path == "NewNote.md"))
+        })
+        .await?;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let founder_stable = founder.sync_snapshot();
+        assert_eq!(
+            founder_stable.data_revision,
+            founder_before_create.data_revision + 1,
+            "one remote catalog-plus-note wave must publish one data revision"
+        );
         assert!(!founder_after.is_downloading_missing);
         let founder_notes: BTreeMap<_, _> = founder
             .notes()?

@@ -156,6 +156,69 @@ pub(crate) async fn exchange(
     Ok(())
 }
 
+pub(crate) async fn begin_document_wave(
+    connection: &Connection,
+    room: &str,
+    auth: &[u8],
+) -> Result<bool> {
+    document_wave_control(connection, room, auth).await
+}
+
+pub(crate) async fn finish_document_wave(
+    connection: &Connection,
+    room: &str,
+    auth: &[u8],
+) -> Result<()> {
+    ensure!(
+        document_wave_control(connection, room, auth).await?,
+        "peer lost document wave support"
+    );
+    Ok(())
+}
+
+async fn document_wave_control(connection: &Connection, room: &str, auth: &[u8]) -> Result<bool> {
+    let (send, recv) = connection.open_bi().await?;
+    let mut stream = PeerStream::new(send, recv);
+    stream
+        .send(&ProtocolMessage::JoinRequest {
+            crdt: CrdtType::Loro,
+            room_id: room.to_owned(),
+            auth: auth.to_vec(),
+            version: Vec::new(),
+        })
+        .await?;
+    match next(&mut stream).await? {
+        ProtocolMessage::JoinResponseOk {
+            crdt: CrdtType::Loro,
+            room_id,
+            ..
+        } if room_id == room => {}
+        ProtocolMessage::JoinError {
+            room_id,
+            code,
+            app_code,
+            ..
+        } => {
+            ensure!(room_id == room, "unexpected room response");
+            let declined = match (code, app_code.as_deref()) {
+                (JoinErrorCode::AuthFailed, _) => RoomDeclined::AuthFailed,
+                (JoinErrorCode::AppError, Some(APP_CODE_OUT_OF_SCOPE)) => RoomDeclined::OutOfScope,
+                (JoinErrorCode::AppError, Some(APP_CODE_ROOM_NOT_FOUND)) => return Ok(false),
+                _ => RoomDeclined::Other { code, app_code },
+            };
+            return Err(declined.into());
+        }
+        _ => bail!("peer declined the document wave boundary"),
+    }
+    stream
+        .send(&ProtocolMessage::Leave {
+            crdt: CrdtType::Loro,
+            room_id: room.to_owned(),
+        })
+        .await?;
+    Ok(true)
+}
+
 pub(crate) struct IncomingRoom {
     pub stream: PeerStream,
     pub crdt: CrdtType,
@@ -195,6 +258,50 @@ async fn read_join(
         auth,
         version,
     })
+}
+
+pub(crate) async fn acknowledge_document_wave(
+    joined: IncomingRoom,
+    authorized: bool,
+) -> Result<()> {
+    let IncomingRoom {
+        mut stream,
+        crdt,
+        room_id,
+        ..
+    } = joined;
+    ensure!(crdt == CrdtType::Loro, "unexpected room type");
+    if !authorized {
+        stream
+            .send(&ProtocolMessage::JoinError {
+                crdt: CrdtType::Loro,
+                room_id,
+                code: JoinErrorCode::AuthFailed,
+                message: "Group membership required".to_owned(),
+                receiver_version: None,
+                app_code: None,
+            })
+            .await?;
+        return Ok(());
+    }
+    stream
+        .send(&ProtocolMessage::JoinResponseOk {
+            crdt: CrdtType::Loro,
+            room_id: room_id.clone(),
+            permission: Permission::Read,
+            version: Vec::new(),
+            extra: None,
+        })
+        .await?;
+    ensure!(
+        matches!(
+            next(&mut stream).await?,
+            ProtocolMessage::Leave { crdt: CrdtType::Loro, room_id: left }
+                if left == room_id
+        ),
+        "document wave leave required"
+    );
+    Ok(())
 }
 
 pub(crate) async fn receive_document<S: RoomStore>(
