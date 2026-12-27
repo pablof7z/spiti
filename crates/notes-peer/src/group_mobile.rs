@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
@@ -48,6 +48,7 @@ pub(crate) const LOCAL_FIXTURE: &str = "local-fixture";
 const LOCAL_ROUTE: &str = "local-invite-route";
 const INITIAL_SYNC_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_SYNC_BACKOFF: Duration = Duration::from_secs(30);
+const MAX_BLOB_LOG: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum PeerSyncPhase {
@@ -78,12 +79,28 @@ enum PeerLinkState {
     ApprovalRequired,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct BlobAnnouncement {
+    seq: u64,
+    hash: [u8; 32],
+    byte_len: u64,
+    source: Option<EndpointId>,
+}
+
+#[derive(Default)]
+struct BlobLog {
+    seq: u64,
+    entries: VecDeque<BlobAnnouncement>,
+}
+
 pub(crate) struct SyncHub {
     own_endpoint: RwLock<Option<EndpointId>>,
     peers: Mutex<BTreeMap<EndpointId, PeerLinkState>>,
     nudge: watch::Sender<u64>,
     state: watch::Sender<PeerSyncSnapshot>,
     interrupt: watch::Sender<u64>,
+    blob_log: Mutex<BlobLog>,
+    blob_seq: watch::Sender<u64>,
 }
 
 impl Default for SyncHub {
@@ -103,6 +120,8 @@ impl Default for SyncHub {
                 is_initial_sync_complete: false,
             }),
             interrupt: watch::Sender::new(0),
+            blob_log: Mutex::default(),
+            blob_seq: watch::Sender::new(0),
         }
     }
 }
@@ -158,6 +177,76 @@ impl SyncHub {
 
     fn subscribe_nudge(&self) -> watch::Receiver<u64> {
         self.nudge.subscribe()
+    }
+
+    pub(crate) fn note_blob_stored(
+        &self,
+        hash: [u8; 32],
+        byte_len: u64,
+        source: Option<EndpointId>,
+    ) {
+        let next_seq = {
+            let Ok(mut log) = self.blob_log.lock() else {
+                return;
+            };
+            log.seq = log.seq.wrapping_add(1);
+            let seq = log.seq;
+            if log.entries.len() == MAX_BLOB_LOG {
+                log.entries.pop_front();
+            }
+            log.entries.push_back(BlobAnnouncement {
+                seq,
+                hash,
+                byte_len,
+                source,
+            });
+            seq
+        };
+        self.blob_seq.send_replace(next_seq);
+    }
+
+    fn current_blob_seq(&self) -> u64 {
+        self.blob_log.lock().map(|log| log.seq).unwrap_or(0)
+    }
+
+    fn subscribe_blobs(&self) -> watch::Receiver<u64> {
+        self.blob_seq.subscribe()
+    }
+
+    /// Returns `(next_seq, Some(newly_stored))` for blobs stored after `after_seq` whose
+    /// `source != exclude_source`, or `(next_seq, None)` if the bounded log overflowed
+    /// and the caller should fall back to a full in-scope local blob sync.
+    fn blobs_since(
+        &self,
+        after_seq: u64,
+        exclude_source: Option<EndpointId>,
+    ) -> (u64, Option<Vec<([u8; 32], u64)>>) {
+        let Ok(log) = self.blob_log.lock() else {
+            return (after_seq, None);
+        };
+        let next_seq = log.seq;
+        if next_seq == after_seq {
+            return (next_seq, Some(Vec::new()));
+        }
+        if let Some(oldest) = log.entries.front().map(|entry| entry.seq)
+            && after_seq + 1 < oldest
+        {
+            return (next_seq, None);
+        }
+        let mut seen = HashSet::new();
+        let mut blobs = Vec::new();
+        for entry in &log.entries {
+            if entry.seq <= after_seq {
+                continue;
+            }
+            if exclude_source.is_some() && entry.source == exclude_source {
+                continue;
+            }
+            if seen.insert(entry.hash) {
+                blobs.push((entry.hash, entry.byte_len));
+            }
+        }
+        (next_seq, Some(blobs))
     }
 
     fn set_peer_roster(&self, ids: &BTreeSet<EndpointId>, store: &Mutex<CheckpointStore>) {
@@ -673,20 +762,9 @@ impl GroupMobile {
             }
         }
         exchange(&conn, PEOPLE_ROOM, auth, false, &mut rooms).await?;
-        // Now sync CATALOG_ROOM, notes, assets, blobs, settings.
+        // Now sync CATALOG_ROOM, assets + blobs (ahead of notes so inline embeds resolve
+        // immediately), notes, and settings.
         exchange(&conn, CATALOG_ROOM, auth, true, &mut rooms).await?;
-        let note_rooms = {
-            let storage = lock(store)?;
-            Catalog::load(&storage.load(CATALOG_ROOM)?.document)?.note_rooms(&storage)?
-        };
-        for (_, room) in note_rooms {
-            if let Err(err) = exchange(&conn, &room, auth, true, &mut rooms).await {
-                if is_room_skipped(&err) {
-                    continue;
-                }
-                return Err(err);
-            }
-        }
         exchange(&conn, ASSETS_ROOM, auth, true, &mut rooms).await?;
         let assets = AssetsCatalog::load(&rooms.load_room(ASSETS_ROOM)?.document)?;
         let mut missing_blobs = Vec::new();
@@ -709,6 +787,18 @@ impl GroupMobile {
                 for (hash, len) in local_blobs {
                     let _ = push_blob_to_peer(&blob_conn, &blob_store, hash, len).await;
                 }
+            }
+        }
+        let note_rooms = {
+            let storage = lock(store)?;
+            Catalog::load(&storage.load(CATALOG_ROOM)?.document)?.note_rooms(&storage)?
+        };
+        for (_, room) in note_rooms {
+            if let Err(err) = exchange(&conn, &room, auth, true, &mut rooms).await {
+                if is_room_skipped(&err) {
+                    continue;
+                }
+                return Err(err);
             }
         }
         let _ = exchange(&conn, SETTINGS_ROOM, auth, true, &mut rooms).await;
@@ -1205,6 +1295,58 @@ fn spawn_in_scope_blob_sync(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn spawn_filtered_local_blob_push(
+    endpoint: &Endpoint,
+    peer_addr: EndpointAddr,
+    store: &Arc<Mutex<CheckpointStore>>,
+    blobs: &LocalBlobStore,
+    sync: Option<Arc<SyncHub>>,
+    group_id: Uuid,
+    own: EndpointId,
+    remote: EndpointId,
+    candidates: Vec<([u8; 32], u64)>,
+) {
+    let Ok(local_blobs) = (|| -> Result<Vec<([u8; 32], u64)>> {
+        let storage = lock(store)?;
+        let Some(snapshot) = ScopeSnapshot::load(&storage, group_id, own, remote)? else {
+            return Ok(Vec::new());
+        };
+        if snapshot.effective_scope.is_unrestricted() {
+            return Ok(candidates
+                .into_iter()
+                .filter(|(hash, _)| blobs.has_blob(hash))
+                .collect());
+        }
+        if !storage.contains(ASSETS_ROOM)? {
+            return Ok(Vec::new());
+        }
+        let assets = AssetsCatalog::load(&storage.load(ASSETS_ROOM)?.document)?;
+        let allowed_hashes: HashSet<[u8; 32]> = assets
+            .entries()
+            .filter(|entry| snapshot.effective_scope.matches_asset_path(&entry.path))
+            .map(|entry| entry.blake3_hash)
+            .collect();
+        Ok(candidates
+            .into_iter()
+            .filter(|(hash, _)| allowed_hashes.contains(hash) && blobs.has_blob(hash))
+            .collect())
+    })() else {
+        return;
+    };
+    if !local_blobs.is_empty() {
+        tokio::spawn(sync_blobs_with_peer(
+            endpoint.clone(),
+            peer_addr,
+            store.clone(),
+            blobs.clone(),
+            sync,
+            Vec::new(),
+            local_blobs,
+        ));
+    }
+}
+
 async fn synchronize_with(
     endpoint: &Endpoint,
     address: EndpointAddr,
@@ -1287,19 +1429,14 @@ async fn catch_up(
         let note_rooms = snapshot.note_rooms(&storage)?;
         (snapshot, note_rooms)
     };
-    for (_, room) in note_rooms {
-        if let Err(err) = exchange(conn, &room, auth, true, &mut rooms).await {
-            if is_room_skipped(&err) {
-                continue;
-            }
-            return Err(err);
-        }
-    }
+    // Exchange ASSETS_ROOM and start blob transfer BEFORE iterating through all note/*
+    // rooms so inline attachments resolve immediately even on large workspaces over slow links.
     exchange(conn, ASSETS_ROOM, auth, true, &mut rooms).await?;
     let (missing_blobs, local_blobs) = {
         let storage = lock(store)?;
         collect_in_scope_blobs(&storage, &blobs, &scope_snapshot.effective_scope)?
     };
+    let mut awaited_blobs = None;
     if !missing_blobs.is_empty() || !local_blobs.is_empty() {
         let fut = sync_blobs_with_peer(
             endpoint.clone(),
@@ -1311,10 +1448,21 @@ async fn catch_up(
             local_blobs,
         );
         if await_blobs {
-            fut.await;
+            awaited_blobs = Some(fut);
         } else {
             tokio::spawn(fut);
         }
+    }
+    for (_, room) in note_rooms {
+        if let Err(err) = exchange(conn, &room, auth, true, &mut rooms).await {
+            if is_room_skipped(&err) {
+                continue;
+            }
+            return Err(err);
+        }
+    }
+    if let Some(fut) = awaited_blobs {
+        fut.await;
     }
     match exchange(conn, SETTINGS_ROOM, auth, true, &mut rooms).await {
         Ok(()) => {
@@ -1404,10 +1552,15 @@ async fn push_rooms(
     };
     let auth_bytes = build_join_auth(store, group_id, own);
     let auth = auth_bytes.as_slice();
-    // Always push PEOPLE_ROOM ahead of note/* rooms so remote peers never import a mid-session
-    // fork commit or new agent loro_peer_id before its `loro_peers` entry arrives.
+    // Always push PEOPLE_ROOM, CATALOG_ROOM, and ASSETS_ROOM ahead of note/* rooms so remote
+    // peers have membership, catalog, and attachment metadata before note bodies arrive.
     let mut ordered_rooms: Vec<&String> = dirty_rooms.iter().collect();
-    ordered_rooms.sort_by_key(|r| if r.as_str() == PEOPLE_ROOM { 0u8 } else { 1u8 });
+    ordered_rooms.sort_by_key(|r| match r.as_str() {
+        PEOPLE_ROOM => 0u8,
+        CATALOG_ROOM => 1u8,
+        ASSETS_ROOM => 2u8,
+        _ => 3u8,
+    });
     let mut pushed_notes = Vec::new();
     for room in ordered_rooms {
         let access = {
@@ -1510,6 +1663,7 @@ async fn sync_with_peer(
     };
     let mut changes_rx = change_log.subscribe();
     let mut nudge_rx = sync.subscribe_nudge();
+    let mut blob_rx = sync.subscribe_blobs();
     let mut backoff = INITIAL_SYNC_BACKOFF;
     let mut last_err: Option<String> = None;
 
@@ -1552,6 +1706,8 @@ async fn sync_with_peer(
         sync.set_peer_state(remote, PeerLinkState::CatchingUp, &store);
         let _ = access_rx.borrow_and_update();
         let mut last_seq = change_log.current_seq();
+        let mut last_blob_seq = sync.current_blob_seq();
+        let _ = blob_rx.borrow_and_update();
         let (mut applied_scope, mut synced_in_scope_notes) = match catch_up(
             &conn,
             &endpoint,
@@ -1630,6 +1786,7 @@ async fn sync_with_peer(
                 }
                 RoomDelta::FullSync { next_seq } => {
                     last_seq = next_seq;
+                    let blob_seq_before = sync.current_blob_seq();
                     let _ = access_rx.borrow_and_update();
                     sync.set_peer_state(remote, PeerLinkState::CatchingUp, &store);
                     match catch_up(
@@ -1648,6 +1805,7 @@ async fn sync_with_peer(
                         Ok((scope, synced_notes)) => {
                             applied_scope = scope;
                             synced_in_scope_notes = synced_notes;
+                            last_blob_seq = blob_seq_before;
                             sync.set_peer_state(remote, PeerLinkState::Idle, &store);
                         }
                         Err(err) => {
@@ -1678,6 +1836,40 @@ async fn sync_with_peer(
             tokio::select! {
                 result = changes_rx.changed() => {
                     if result.is_err() { return; }
+                }
+                result = blob_rx.changed() => {
+                    if result.is_err() { return; }
+                    let (next_blob_seq, newly_stored) = sync.blobs_since(last_blob_seq, Some(remote));
+                    last_blob_seq = next_blob_seq;
+                    match newly_stored {
+                        None => {
+                            spawn_in_scope_blob_sync(
+                                &endpoint,
+                                address.clone(),
+                                &store,
+                                &blobs,
+                                Some(sync.clone()),
+                                group_id,
+                                own,
+                                remote,
+                                true,
+                            );
+                        }
+                        Some(candidates) if !candidates.is_empty() => {
+                            spawn_filtered_local_blob_push(
+                                &endpoint,
+                                address.clone(),
+                                &store,
+                                &blobs,
+                                Some(sync.clone()),
+                                group_id,
+                                own,
+                                remote,
+                                candidates,
+                            );
+                        }
+                        Some(_) => {}
+                    }
                 }
                 _ = conn.closed() => {
                     break;
@@ -1715,6 +1907,7 @@ async fn sync_with_peer(
                             .any(|id| !synced_in_scope_notes.contains(id));
                     if scope_changed || newly_in_scope || own_missing_in_scope {
                         let seq_before = change_log.current_seq();
+                        let blob_seq_before = sync.current_blob_seq();
                         sync.set_peer_state(remote, PeerLinkState::CatchingUp, &store);
                         match catch_up(
                             &conn,
@@ -1733,6 +1926,7 @@ async fn sync_with_peer(
                                 applied_scope = scope;
                                 synced_in_scope_notes = synced_notes;
                                 last_seq = seq_before;
+                                last_blob_seq = blob_seq_before;
                                 sync.set_peer_state(remote, PeerLinkState::Idle, &store);
                             }
                             Err(err) => {
@@ -1748,6 +1942,7 @@ async fn sync_with_peer(
                     if result.is_err() { return; }
                     let _ = access_rx.borrow_and_update();
                     let seq_before = change_log.current_seq();
+                    let blob_seq_before = sync.current_blob_seq();
                     match catch_up(
                         &conn,
                         &endpoint,
@@ -1765,6 +1960,7 @@ async fn sync_with_peer(
                             applied_scope = scope;
                             synced_in_scope_notes = synced_notes;
                             last_seq = seq_before;
+                            last_blob_seq = blob_seq_before;
                         }
                         Err(err) => {
                             approval_required = is_approval_required(&err);
@@ -2083,7 +2279,12 @@ async fn accept_peers(
                             });
                         let notify_store = storage.clone();
                         let notify_sync = sync.clone();
-                        let on_blob_stored = Arc::new(move |_hash: [u8; 32]| {
+                        let remote_peer = connection.remote_id();
+                        let stat_blobs = blobs.clone();
+                        let on_blob_stored = Arc::new(move |hash: [u8; 32]| {
+                            if let Ok(meta) = std::fs::metadata(stat_blobs.blob_path(&hash)) {
+                                notify_sync.note_blob_stored(hash, meta.len(), Some(remote_peer));
+                            }
                             notify_sync.note_remote_data(&notify_store, false);
                         });
                         serve_blob_connection(connection, blobs, authorize, on_blob_stored).await;
@@ -2114,25 +2315,23 @@ async fn sync_blobs_with_peer(
     missing: Vec<([u8; 32], u64)>,
     local: Vec<([u8; 32], u64)>,
 ) {
+    let remote = peer_addr.id;
     let Ok(conn) = connect_blob(&endpoint, peer_addr).await else {
         return;
     };
-    let mut downloaded_any = false;
     for (hash, len) in missing {
         if blobs.has_blob(&hash) {
             continue;
         }
         if let Ok(true) = fetch_blob_from_peer(&conn, &blobs, hash, len).await {
-            downloaded_any = true;
+            if let Some(sync) = &sync {
+                sync.note_blob_stored(hash, len, Some(remote));
+                sync.note_remote_data(&store, false);
+            }
         }
     }
     for (hash, len) in local {
         let _ = push_blob_to_peer(&conn, &blobs, hash, len).await;
-    }
-    if downloaded_any {
-        if let Some(sync) = sync {
-            sync.note_remote_data(&store, false);
-        }
     }
 }
 
@@ -3385,6 +3584,128 @@ mod tests {
         .await?;
 
         guest.pause().await;
+        founder.pause().await;
+        Ok(())
+    }
+
+    #[test]
+    fn sync_hub_blob_log_excludes_source_and_notifies_other_peers() {
+        let hub = SyncHub::default();
+        let peer_a = iroh::SecretKey::from_bytes(&[1u8; 32]).public();
+        let peer_b = iroh::SecretKey::from_bytes(&[2u8; 32]).public();
+        let hash1 = [0x11; 32];
+        let hash2 = [0x22; 32];
+
+        let start = hub.current_blob_seq();
+        hub.note_blob_stored(hash1, 1024, Some(peer_a));
+        hub.note_blob_stored(hash2, 2048, Some(peer_b));
+        hub.note_blob_stored(hash1, 1024, Some(peer_a));
+
+        let (seq_a, for_a) = hub.blobs_since(start, Some(peer_a));
+        assert_eq!(seq_a, start + 3);
+        assert_eq!(for_a, Some(vec![(hash2, 2048)]));
+
+        let (seq_b, for_b) = hub.blobs_since(start, Some(peer_b));
+        assert_eq!(seq_b, start + 3);
+        assert_eq!(for_b, Some(vec![(hash1, 1024)]));
+
+        let (seq_after, empty) = hub.blobs_since(seq_a, Some(peer_a));
+        assert_eq!(seq_after, seq_a);
+        assert_eq!(empty, Some(Vec::new()));
+    }
+
+    #[tokio::test]
+    async fn live_attachment_and_fresh_client_receive_inline_image_bytes() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let founder = LocalNotes::open(
+            directory
+                .path()
+                .join("founder.sqlite")
+                .to_str()
+                .unwrap()
+                .into(),
+        )?;
+        let sender = LocalNotes::open(
+            directory
+                .path()
+                .join("sender.sqlite")
+                .to_str()
+                .unwrap()
+                .into(),
+        )?;
+        founder.create_group("Inline image sync".into(), "Alex".into(), true)?;
+        founder.start_sync().await?;
+        sender
+            .enroll(founder.issue_invite("Casey".into())?, true)
+            .await?;
+        sender.start_sync().await?;
+
+        wait_until_sync(&sender, |s| {
+            s.phase == PeerSyncPhase::Synced && s.connected_peers == 1
+        })
+        .await?;
+
+        // Author a synthetic PNG attachment on the live peer and reference it via a relative embed.
+        let synthetic_png = directory.path().join("synthetic.png");
+        let png_bytes: &[u8] = &[
+            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H',
+            b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, b'I', b'D', b'A', b'T', 0x08,
+            0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d,
+            0xb0, 0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+        ];
+        std::fs::write(&synthetic_png, png_bytes)?;
+
+        let asset_path = "components/palette/synthetic-shot.png";
+        let imported = sender
+            .import_asset_from_file(synthetic_png.to_str().unwrap().into(), asset_path.into())?;
+        assert_eq!(imported.byte_len, png_bytes.len() as u64);
+        sender.save_note(
+            "components/palette.md".into(),
+            "# Palette\n\n![Synthetic preview](palette/synthetic-shot.png)\n\n*Caption.*\n".into(),
+        )?;
+
+        // Wait until the live receiving peer has both the asset metadata and materialized bytes.
+        timeout(Duration::from_secs(15), async {
+            loop {
+                if let Ok(Some(local_path)) = founder.local_asset_path(asset_path.into()) {
+                    let received_bytes = std::fs::read(&local_path)?;
+                    assert_eq!(received_bytes, png_bytes);
+                    break Ok::<(), anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await??;
+
+        let assets = founder.list_assets()?;
+        assert!(
+            assets
+                .iter()
+                .any(|a| a.path == asset_path && a.local_path.is_some()),
+            "receiving peer list_assets must report materialized local_path for synced attachment"
+        );
+
+        // Also verify a brand-new fresh peer enrolling after the attachment was published
+        // receives both ASSETS_ROOM metadata and the blob bytes.
+        let fresh = LocalNotes::open(
+            directory
+                .path()
+                .join("fresh.sqlite")
+                .to_str()
+                .unwrap()
+                .into(),
+        )?;
+        fresh
+            .enroll(founder.issue_invite("Jordan".into())?, true)
+            .await?;
+        fresh.synchronize().await?;
+        let fresh_local = fresh
+            .local_asset_path(asset_path.into())?
+            .expect("fresh peer must materialize synced PNG immediately after synchronize");
+        assert_eq!(std::fs::read(&fresh_local)?, png_bytes);
+
+        sender.pause().await;
         founder.pause().await;
         Ok(())
     }
