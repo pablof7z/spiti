@@ -1911,7 +1911,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = SpitiShareExtension/SpitiShareExtension.entitlements;
-				CURRENT_PROJECT_VERSION = 28;
+				CURRENT_PROJECT_VERSION = 29;
 				DEVELOPMENT_TEAM = 456SHKPP26;
 				INFOPLIST_FILE = SpitiShareExtension/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -2069,7 +2069,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = SpitiShareExtension/SpitiShareExtension.entitlements;
-				CURRENT_PROJECT_VERSION = 28;
+				CURRENT_PROJECT_VERSION = 29;
 				DEVELOPMENT_TEAM = 456SHKPP26;
 				INFOPLIST_FILE = SpitiShareExtension/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -2090,7 +2090,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = SpitiQuickShareExtension/SpitiQuickShareExtension.entitlements;
-				CURRENT_PROJECT_VERSION = 28;
+				CURRENT_PROJECT_VERSION = 29;
 				DEVELOPMENT_TEAM = 456SHKPP26;
 				INFOPLIST_FILE = SpitiQuickShareExtension/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -2134,7 +2134,7 @@
 				CODE_SIGN_ENTITLEMENTS = AssociatedDomains.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = SpitiMacCatalyst.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 28;
+				CURRENT_PROJECT_VERSION = 29;
 				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
 				DEVELOPMENT_TEAM = 456SHKPP26;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -2198,7 +2198,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = SpitiQuickShareExtension/SpitiQuickShareExtension.entitlements;
-				CURRENT_PROJECT_VERSION = 28;
+				CURRENT_PROJECT_VERSION = 29;
 				DEVELOPMENT_TEAM = 456SHKPP26;
 				INFOPLIST_FILE = SpitiQuickShareExtension/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -2222,7 +2222,7 @@
 				CODE_SIGN_ENTITLEMENTS = AssociatedDomains.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = SpitiMacCatalyst.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 28;
+				CURRENT_PROJECT_VERSION = 29;
 				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
 				DEVELOPMENT_TEAM = 456SHKPP26;
 				GENERATE_INFOPLIST_FILE = YES;
