@@ -19,13 +19,11 @@ struct EquatableToolbarContent: Equatable {
         lhs.identity == rhs.identity
     }
 }
-
-extension EnvironmentValues {
-    @Entry var workspaceWindowSceneID: String? = nil
-}
 #endif
 
 extension EnvironmentValues {
+    @Entry var workspaceWindowSceneID: String? = nil
+
     /// Whether this view belongs to the currently active workspace pane.
     /// Defaults to `true` for single-pane layouts and modal sheets; inactive
     /// split panes set this to `false` so only the active pane populates the
