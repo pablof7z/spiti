@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import re
@@ -10,6 +11,7 @@ import sys
 
 
 M3_MIN_WARM_FREE_GIB = 40
+BUILD_ARGUMENTS = "SPITI_BUILD_SLOT_ARGUMENTS"
 
 
 def is_m3_host(brand: str | None) -> bool:
@@ -40,6 +42,12 @@ def enter_build_slot(
         coordinator = fixture
         service = "build-slot"
         admission = [coordinator, "run", "--label", label, "--"]
+        fixture_worker = (
+            "import runpy, sys; "
+            "sys.path.insert(0, sys.argv[1]); "
+            "raise SystemExit(runpy.run_path(sys.argv[2])['main'](sys.argv[3:], admitted=True))"
+        )
+        worker = [sys.executable, "-c", fixture_worker, str(script.parent), str(script), *argv]
     else:
         coordinator = str(bin_dir / "sira")
         service = "sira"
@@ -47,21 +55,20 @@ def enter_build_slot(
         admission = [coordinator, "run", "--task", task_title, "--external-worker"]
         reason = os.environ.get("WORKLOAD_QUEUE_REASON")
         if reason:
-            admission.extend(["--reason", reason])
+            admission.extend(["--action", reason])
         if interactive:
             admission.append("--interactive")
         admission.append("--")
-    # Keep the entire worker under supervision with no separate CLI bypass.
-    worker = (
-        "import runpy, sys; "
-        "sys.path.insert(0, sys.argv[1]); "
-        "raise SystemExit(runpy.run_path(sys.argv[2])['main'](sys.argv[3:], admitted=True))"
-    )
-    try:
-        os.execv(
-            coordinator,
-            [*admission, sys.executable, "-c", worker, str(script.parent), str(script), *argv],
+        # Sira admits the tracked wrapper and forwards the original build arguments
+        # separately from the short command it uses for policy and attribution.
+        forwarded = os.environ.get("WORKLOAD_QUEUE_FORWARD_ENV", "").split(",")
+        os.environ["WORKLOAD_QUEUE_FORWARD_ENV"] = ",".join(
+            dict.fromkeys([*filter(None, forwarded), BUILD_ARGUMENTS])
         )
+        os.environ[BUILD_ARGUMENTS] = json.dumps(argv)
+        worker = [sys.executable, str(pathlib.Path(__file__).resolve()), str(script)]
+    try:
+        os.execv(coordinator, [*admission, *worker])
     except OSError as exc:
         print(
             f"tools/{script.name}: could not start {service} at {coordinator}: {exc.strerror}. "
@@ -69,3 +76,26 @@ def enter_build_slot(
             file=sys.stderr,
         )
         return 2
+
+
+def run_worker(script: str) -> int:
+    import runpy
+
+    worker = pathlib.Path(script).resolve()
+    if worker.name not in {"bazelw", "build_notes_peer.py", "xcode-verify"} or (
+        worker.parent != pathlib.Path(__file__).resolve().parent
+    ):
+        print("build_slot.py: expected a Household build wrapper", file=sys.stderr)
+        return 2
+    coordinator = pathlib.Path.home() / ".local/bin/sira"
+    if subprocess.run([coordinator, "check-context"], check=False).returncode:
+        print("build_slot.py: worker requires an active Sira admission", file=sys.stderr)
+        return 2
+    argv = json.loads(os.environ.pop(BUILD_ARGUMENTS))
+    return runpy.run_path(str(worker))["main"](argv, admitted=True)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("build_slot.py: expected a Household build wrapper")
+    raise SystemExit(run_worker(sys.argv[1]))
