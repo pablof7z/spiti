@@ -3032,6 +3032,7 @@ pub async fn apply_move(
                 &staged_outcome.moved_pairs,
                 verified_agent_npub.as_deref(),
             )?;
+            notes_peer::workspace_ops::relocate_assets(store, Some(files), &overlay.moved_assets)?;
             let primary = staged_outcome
                 .moved_pairs
                 .first()

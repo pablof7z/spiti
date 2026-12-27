@@ -293,6 +293,48 @@ fn cli_read_accepts_workspace_urls_and_preserves_logical_path_behavior() {
 }
 
 #[test]
+fn cli_move_projects_companion_assets_at_the_destination() {
+    let d = TestDaemon::start();
+    let setup = json!({ "original": { "content": "# Original" } });
+    let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&setup.to_string()), None);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+
+    let image = STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRioAAAAASUVORK5CYII=")
+        .unwrap();
+    let input_file = d._tmp.path().join("photo.png");
+    std::fs::write(&input_file, &image).unwrap();
+    let (code, stdout, stderr) = d.run_spiti(
+        &[
+            "attach",
+            "/original",
+            input_file.to_str().unwrap(),
+            "--alt",
+            "Label",
+        ],
+        None,
+        None,
+    );
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+
+    let original = d.markdown_dir.join("original/label.png");
+    let moved = d.markdown_dir.join("renamed/label.png");
+    assert_eq!(std::fs::read(&original).unwrap(), image);
+    let (code, stdout, stderr) =
+        d.run_spiti(&["mv", "/original", "/renamed", "--dry-run"], None, None);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert!(original.is_file());
+    assert!(!moved.exists());
+
+    let (code, stdout, stderr) = d.run_spiti(&["mv", "/original", "/renamed"], None, None);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert!(!original.exists());
+    assert_eq!(std::fs::read(&moved).unwrap(), image);
+    let note = d.read_disk("renamed.md").unwrap();
+    assert!(note.contains("![Label](renamed/label.png)"), "{note}");
+}
+
+#[test]
 fn cli_attach_promotes_checkbox_and_keeps_photo_in_its_linked_note() {
     let d = TestDaemon::start();
     let setup = json!({
