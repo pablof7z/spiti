@@ -1174,7 +1174,7 @@ impl LocalNotes {
         let result = action_result?;
         let updated_properties = if did_mutate {
             let note_room = crate::workspace::note_room(note_id);
-            let store = self
+            let mut store = self
                 .store_lock()
                 .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
             let indexed = store

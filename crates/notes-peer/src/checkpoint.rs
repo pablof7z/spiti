@@ -807,14 +807,14 @@ impl CheckpointRead for std::sync::MutexGuard<'_, CheckpointStore> {
         rooms: &[&str],
         published_only: bool,
     ) -> Result<Vec<search_index::IndexedPluginProperty>> {
-        CheckpointStore::read_indexed_plugin_properties_for_rooms(self, rooms, published_only)
+        search_index::read_indexed_plugin_properties_for_rooms(&self.db, rooms, published_only)
     }
 
     fn read_all_indexed_plugin_properties(
         &self,
         include_drafts: bool,
     ) -> Result<Vec<search_index::IndexedPluginProperty>> {
-        CheckpointStore::read_all_indexed_plugin_properties(self, include_drafts)
+        search_index::read_all_indexed_plugin_properties(&self.db, include_drafts)
     }
 }
 
@@ -930,17 +930,19 @@ impl CheckpointStore {
     }
 
     pub fn read_indexed_plugin_properties_for_rooms(
-        &self,
+        &mut self,
         rooms: &[&str],
         published_only: bool,
     ) -> Result<Vec<search_index::IndexedPluginProperty>> {
+        self.ensure_search_index_populated()?;
         search_index::read_indexed_plugin_properties_for_rooms(&self.db, rooms, published_only)
     }
 
     pub fn read_all_indexed_plugin_properties(
-        &self,
+        &mut self,
         include_drafts: bool,
     ) -> Result<Vec<search_index::IndexedPluginProperty>> {
+        self.ensure_search_index_populated()?;
         search_index::read_all_indexed_plugin_properties(&self.db, include_drafts)
     }
 

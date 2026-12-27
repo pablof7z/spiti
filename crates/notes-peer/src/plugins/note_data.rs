@@ -262,6 +262,16 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
             Some(ValueOrContainer::Value(LoroValue::String(existing)))
                 if existing.as_ref() == value_json
         ) {
+            let catalog_doc = guard
+                .load(PLUGIN_DATA_ROOM)
+                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            if !PluginDataCatalog::contains(&catalog_doc.document, self.note_id) {
+                PluginDataCatalog::mark_active(&catalog_doc.document, self.note_id)
+                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+                guard
+                    .save(PLUGIN_DATA_ROOM, &catalog_doc)
+                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            }
             return Ok(());
         }
         map.insert(key, value_json)
@@ -799,5 +809,62 @@ mod tests {
         };
         assert_ne!(version_after_change, version_after_first);
         assert!(seq_after_change > seq_after_first);
+    }
+
+    #[test]
+    fn upsert_entry_noop_repairs_missing_plugin_data_catalog_entry_without_rewriting_plugin_room() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Mutex::new(CheckpointStore::open(&tmp.path().join("db.sqlite")).unwrap());
+        let note_id = Uuid::new_v4();
+        let plugin_room = plugin_data_room(note_id);
+
+        // Simulate receiving `plugin/<uuid>` before `PLUGIN_DATA_ROOM` synced.
+        {
+            let mut guard = store.lock().unwrap();
+            let pdoc = LoroDoc::new();
+            pdoc.get_map("plugin:mosaico")
+                .insert("enabled", "true")
+                .unwrap();
+            pdoc.commit();
+            guard
+                .save(
+                    &plugin_room,
+                    &crate::checkpoint::RoomCheckpoint {
+                        document: pdoc,
+                        confirmed_coverage: None,
+                    },
+                )
+                .unwrap();
+            assert!(!PluginDataCatalog::contains(
+                &guard.load(PLUGIN_DATA_ROOM).unwrap().document,
+                note_id
+            ));
+        }
+
+        let version_before = {
+            let guard = store.lock().unwrap();
+            guard
+                .applied_version_and_pending(&plugin_room)
+                .unwrap()
+                .expect("plugin room checkpoint must exist")
+                .0
+        };
+
+        // Matching upsert_entry repairs PLUGIN_DATA_ROOM without rewriting plugin/<uuid>.
+        let noop = LoroPluginNoteStore::new(&store, note_id, "/alpha".to_string());
+        noop.upsert_entry("mosaico", "enabled", "true").unwrap();
+        assert!(!noop.did_mutate());
+
+        let guard = store.lock().unwrap();
+        assert!(PluginDataCatalog::contains(
+            &guard.load(PLUGIN_DATA_ROOM).unwrap().document,
+            note_id
+        ));
+        let version_after = guard
+            .applied_version_and_pending(&plugin_room)
+            .unwrap()
+            .expect("plugin room checkpoint must exist")
+            .0;
+        assert_eq!(version_after, version_before);
     }
 }

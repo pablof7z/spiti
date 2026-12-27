@@ -524,6 +524,44 @@ fn map_indexed_plugin_property_row(
     }))
 }
 
+fn read_indexed_plugin_properties_for_single_room(
+    db: &Connection,
+    room: &str,
+    published_only: bool,
+) -> Result<Vec<IndexedPluginProperty>> {
+    let sql = if published_only {
+        "SELECT sp.room, sc.path, sp.source, sp.key_lower, sp.value
+         FROM search_property sp
+         JOIN search_catalog sc ON sc.room = sp.room
+         WHERE sp.room = ?1
+           AND sp.source != 'frontmatter'
+           AND sc.is_draft = 0
+           AND NOT EXISTS (
+               SELECT 1 FROM search_catalog sc2
+               WHERE sc2.path_lower = sc.path_lower
+                 AND sc2.is_draft = 0
+                 AND sc2.room < sc.room
+           )
+         ORDER BY sp.ordinal ASC"
+    } else {
+        "SELECT sp.room, sc.path, sp.source, sp.key_lower, sp.value
+         FROM search_property sp
+         JOIN search_catalog sc ON sc.room = sp.room
+         WHERE sp.room = ?1
+           AND sp.source != 'frontmatter'
+         ORDER BY sp.ordinal ASC"
+    };
+    let mut stmt = db.prepare_cached(sql)?;
+    let rows = stmt.query_map([room], map_indexed_plugin_property_row)?;
+    let mut out = Vec::new();
+    for row in rows {
+        if let Some(item) = row? {
+            out.push(item);
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn read_indexed_plugin_properties_for_rooms(
     db: &Connection,
     rooms: &[&str],
@@ -533,41 +571,19 @@ pub(crate) fn read_indexed_plugin_properties_for_rooms(
         return Ok(Vec::new());
     }
     if rooms.len() == 1 {
-        let sql = if published_only {
-            "SELECT sp.room, sc.path, sp.source, sp.key_lower, sp.value
-             FROM search_property sp
-             JOIN search_catalog sc ON sc.room = sp.room
-             WHERE sp.room = ?1
-               AND sp.source != 'frontmatter'
-               AND sc.is_draft = 0
-               AND NOT EXISTS (
-                   SELECT 1 FROM search_catalog sc2
-                   WHERE sc2.path_lower = sc.path_lower
-                     AND sc2.is_draft = 0
-                     AND sc2.room < sc.room
-               )
-             ORDER BY sp.ordinal ASC"
-        } else {
-            "SELECT sp.room, sc.path, sp.source, sp.key_lower, sp.value
-             FROM search_property sp
-             JOIN search_catalog sc ON sc.room = sp.room
-             WHERE sp.room = ?1
-               AND sp.source != 'frontmatter'
-             ORDER BY sp.ordinal ASC"
-        };
-        let mut stmt = db.prepare_cached(sql)?;
-        let rows = stmt.query_map([rooms[0]], map_indexed_plugin_property_row)?;
-        let mut out = Vec::new();
-        for row in rows {
-            if let Some(item) = row? {
-                out.push(item);
-            }
-        }
-        return Ok(out);
+        return read_indexed_plugin_properties_for_single_room(db, rooms[0], published_only);
+    }
+
+    let mut unique_rooms: Vec<&str> = rooms.to_vec();
+    unique_rooms.sort_unstable();
+    unique_rooms.dedup();
+
+    if unique_rooms.len() == 1 {
+        return read_indexed_plugin_properties_for_single_room(db, unique_rooms[0], published_only);
     }
 
     let mut out = Vec::new();
-    for chunk in rooms.chunks(500) {
+    for chunk in unique_rooms.chunks(500) {
         let placeholders = (1..=chunk.len())
             .map(|i| format!("?{i}"))
             .collect::<Vec<_>>()
@@ -612,9 +628,11 @@ pub(crate) fn read_all_indexed_plugin_properties(
     let sql = if include_drafts {
         "SELECT sp.room, winners.path, sp.source, sp.key_lower, sp.value
          FROM (
-             SELECT room, path,
-                    ROW_NUMBER() OVER (PARTITION BY path_lower ORDER BY is_draft ASC, room ASC) AS rn
-             FROM search_catalog
+             SELECT sc.room, sc.path,
+                    ROW_NUMBER() OVER (PARTITION BY sc.path_lower ORDER BY sc.is_draft ASC, sc.room ASC) AS rn
+             FROM search_catalog sc
+             WHERE sc.is_draft = 0
+                OR EXISTS (SELECT 1 FROM room_checkpoint rc WHERE rc.room = sc.room)
          ) winners
          JOIN search_property sp ON sp.room = winners.room
          WHERE winners.rn = 1
@@ -1307,7 +1325,7 @@ type: template
 
         // Verify read helper and bulk + single-note projections preserve original case and ordinal tie-break.
         {
-            let guard = store.lock().unwrap();
+            let mut guard = store.lock().unwrap();
             let indexed =
                 guard.read_indexed_plugin_properties_for_rooms(&[alpha_room.as_str()], false)?;
             assert_eq!(
@@ -1407,7 +1425,7 @@ type: template
         assert!(is_indexed(&room_prop));
         assert!(is_indexed(&room_pad));
         {
-            let guard = store.lock().unwrap();
+            let mut guard = store.lock().unwrap();
             let indexed = guard.read_indexed_plugin_properties_for_rooms(
                 &[room_prop.as_str(), room_pad.as_str()],
                 false,
@@ -1497,6 +1515,18 @@ type: template
         let winner_room = note_room(winner);
         let loser_room = note_room(loser);
         let draft_room = note_room(draft);
+        // Ensure draft has a local note checkpoint so `read_all_indexed_plugin_properties(true)`
+        // matches `FileCatalog::capture`'s requirement for draft existence.
+        let draft_note_doc = LoroDoc::new();
+        draft_note_doc.get_text("content").insert(0, "# Draft\n")?;
+        draft_note_doc.commit();
+        store.save(
+            &draft_room,
+            &RoomCheckpoint {
+                document: draft_note_doc,
+                confirmed_coverage: None,
+            },
+        )?;
 
         // published_only = true excludes both duplicate-claim loser and drafts.
         let published_multi = store.read_indexed_plugin_properties_for_rooms(
@@ -1552,6 +1582,238 @@ type: template
                 (winner_room.as_str(), "winner-agent"),
                 (draft_room.as_str(), "draft-agent"),
             ]
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "bundled-plugins")]
+    #[test]
+    fn colliding_undownloaded_draft_does_not_shadow_local_draft_plugin_properties()
+    -> anyhow::Result<()> {
+        use std::sync::{Arc, Mutex};
+
+        use loro::LoroDoc;
+        use uuid::Uuid;
+
+        use crate::{
+            checkpoint::{CheckpointStore, RoomCheckpoint},
+            plugins::note_data::plugin_data_room,
+            workspace::{CATALOG_ROOM, Catalog, note_room},
+            workspace_path::WorkspacePath,
+        };
+
+        let dir = tempdir()?;
+        let db = dir.path().join("draft_collision.sqlite");
+        let store = Arc::new(Mutex::new(CheckpointStore::open(&db)?));
+        let notes = LocalNotes::from_store(Arc::clone(&store))?;
+
+        let draft_a = Uuid::from_u128(1); // lower UUID, undownloaded remote draft (no note/<id>)
+        let draft_b = Uuid::from_u128(2); // higher UUID, local draft with note/<id> + plugin/<id>
+        let room_b = note_room(draft_b);
+
+        {
+            let mut guard = store.lock().unwrap();
+            let cat_cp = guard.load(CATALOG_ROOM)?;
+            let cat = Catalog::load(&cat_cp.document)?;
+            cat.insert_draft(
+                &cat_cp.document,
+                draft_a,
+                &WorkspacePath::parse("Untitled.md")?,
+                None,
+            )?;
+            cat.insert_draft(
+                &cat_cp.document,
+                draft_b,
+                &WorkspacePath::parse("Untitled.md")?,
+                None,
+            )?;
+
+            let note_b = LoroDoc::new();
+            note_b.get_text("content").insert(0, "# Local Draft B\n")?;
+            note_b.commit();
+
+            let plugin_b = LoroDoc::new();
+            plugin_b
+                .get_map("plugin:mosaico")
+                .insert("enabled", "true")?;
+            plugin_b
+                .get_map("plugin:mosaico")
+                .insert("agent", r#""flint-agy""#)?;
+            plugin_b.commit();
+
+            guard.save_all(&[
+                (CATALOG_ROOM, &cat_cp),
+                (
+                    room_b.as_str(),
+                    &RoomCheckpoint {
+                        document: note_b,
+                        confirmed_coverage: None,
+                    },
+                ),
+                (
+                    &plugin_data_room(draft_b),
+                    &RoomCheckpoint {
+                        document: plugin_b,
+                        confirmed_coverage: None,
+                    },
+                ),
+            ])?;
+        }
+
+        let snapshot = notes.local_editor_snapshot()?;
+        assert_eq!(snapshot.notes.len(), 1);
+        assert_eq!(snapshot.notes[0].note_id, draft_b.to_string());
+        assert_eq!(snapshot.notes[0].resolved_properties["mosaico"].raw, "true");
+        assert_eq!(
+            snapshot.notes[0].resolved_properties["mosaico-agent"].raw,
+            "flint-agy"
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "bundled-plugins")]
+    #[test]
+    fn direct_checkpoint_store_reads_populate_v11_db_automatically() -> anyhow::Result<()> {
+        use crate::checkpoint::CheckpointStore;
+
+        let dir = tempdir()?;
+        let db = dir.path().join("v11_direct.sqlite");
+
+        let alpha_room = {
+            let notes = LocalNotes::open(db.to_string_lossy().into_owned())?;
+            notes.save_note("Projects/Alpha.md".into(), "# Alpha\n".into())?;
+            notes.invoke_plugin_note_action(
+                "/Projects/Alpha".into(),
+                "mosaico".into(),
+                "set_enabled".into(),
+                r#"{"enabled":true}"#.into(),
+                "pablo".into(),
+                "human".into(),
+                None,
+            )?;
+            let conn = Connection::open(&db)?;
+            conn.query_row(
+                "SELECT room FROM search_catalog WHERE path = 'Projects/Alpha.md'",
+                [],
+                |r| r.get::<_, String>(0),
+            )?
+        };
+
+        // Downgrade on-disk SQLite to v11 schema (without value/ordinal/search_plugin_indexed).
+        {
+            let conn = Connection::open(&db)?;
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS search_plugin_indexed;
+                 DROP TABLE IF EXISTS search_property;
+                 CREATE TABLE search_property (
+                     key_lower TEXT NOT NULL,
+                     value_lower TEXT NOT NULL,
+                     room TEXT NOT NULL,
+                     source TEXT NOT NULL DEFAULT 'frontmatter',
+                     PRIMARY KEY (key_lower, value_lower, room, source)
+                 ) WITHOUT ROWID;",
+            )?;
+            conn.execute(
+                "INSERT INTO search_property (key_lower, value_lower, room, source) VALUES (?1, ?2, ?3, ?4)",
+                params!["mosaico", "true", &alpha_room, "plugin:mosaico"],
+            )?;
+            conn.execute(
+                "INSERT INTO peer_setting (name, value) VALUES (?1, ?2)
+                 ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                params![SEARCH_INDEX_VERSION_KEY, b"11".as_slice()],
+            )?;
+        }
+
+        // Direct read_all on a freshly opened CheckpointStore populates v12 automatically.
+        {
+            let mut store = CheckpointStore::open(&db)?;
+            let all = store.read_all_indexed_plugin_properties(false)?;
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].room, alpha_room);
+            assert_eq!(all[0].value, "true");
+        }
+
+        // Reset version to v11 again and verify read_indexed_plugin_properties_for_rooms also populates.
+        {
+            let conn = Connection::open(&db)?;
+            conn.execute(
+                "INSERT INTO peer_setting (name, value) VALUES (?1, ?2)
+                 ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                params![SEARCH_INDEX_VERSION_KEY, b"11".as_slice()],
+            )?;
+        }
+        {
+            let mut store = CheckpointStore::open(&db)?;
+            let by_room =
+                store.read_indexed_plugin_properties_for_rooms(&[alpha_room.as_str()], false)?;
+            assert_eq!(by_room.len(), 1);
+            assert_eq!(by_room[0].room, alpha_room);
+            assert_eq!(by_room[0].value, "true");
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "bundled-plugins")]
+    #[test]
+    fn chunked_read_for_rooms_deduplicates_and_preserves_room_asc_order() -> anyhow::Result<()> {
+        use loro::LoroDoc;
+        use uuid::Uuid;
+
+        use crate::{
+            checkpoint::{CheckpointStore, RoomCheckpoint},
+            plugins::note_data::plugin_data_room,
+            workspace::{CATALOG_ROOM, Catalog, note_room},
+            workspace_path::WorkspacePath,
+        };
+
+        let dir = tempdir()?;
+        let db = dir.path().join("chunked.sqlite");
+        let mut store = CheckpointStore::open(&db)?;
+        let id_a = Uuid::from_u128(1);
+        let id_b = Uuid::from_u128(2);
+        let room_a = note_room(id_a);
+        let room_b = note_room(id_b);
+
+        let cat_cp = store.load(CATALOG_ROOM)?;
+        let cat = Catalog::load(&cat_cp.document)?;
+        cat.insert(&cat_cp.document, id_a, &WorkspacePath::parse("a.md")?)?;
+        cat.insert(&cat_cp.document, id_b, &WorkspacePath::parse("b.md")?)?;
+        store.save(CATALOG_ROOM, &cat_cp)?;
+
+        for (id, agent) in [(id_a, "agent-a"), (id_b, "agent-b")] {
+            let doc = LoroDoc::new();
+            doc.get_map("plugin:mosaico")
+                .insert("agent", serde_json::json!(agent).to_string())?;
+            doc.commit();
+            store.save(
+                &plugin_data_room(id),
+                &RoomCheckpoint {
+                    document: doc,
+                    confirmed_coverage: None,
+                },
+            )?;
+        }
+
+        let small = store.read_indexed_plugin_properties_for_rooms(
+            &[room_b.as_str(), room_a.as_str(), room_b.as_str()],
+            false,
+        )?;
+        let mut big: Vec<&str> = Vec::with_capacity(502);
+        big.push(room_b.as_str());
+        for _ in 1..500 {
+            big.push("note/ffffffff-ffff-ffff-ffff-ffffffffffff");
+        }
+        big.push(room_a.as_str());
+        big.push(room_b.as_str());
+        let chunked = store.read_indexed_plugin_properties_for_rooms(&big, false)?;
+
+        assert_eq!(chunked, small);
+        assert_eq!(
+            chunked
+                .iter()
+                .map(|p| (p.room.as_str(), p.value.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(room_a.as_str(), "agent-a"), (room_b.as_str(), "agent-b"),]
         );
         Ok(())
     }
