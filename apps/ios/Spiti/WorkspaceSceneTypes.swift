@@ -1,10 +1,14 @@
 import Combine
+import SpitiPluginKit
 import SwiftUI
 
-struct CreationDirectoryTarget: Identifiable, Hashable {
+struct CreationDirectoryTarget: Identifiable {
     let id = UUID()
     let directory: String
     var initialTitle: String = ""
+    var disposition: OpenDisposition? = nil
+    var sourcePaneID: UUID? = nil
+    var onComplete: (@MainActor (CreatedNoteResult?) -> Void)? = nil
 }
 
 struct PendingTemplateLaunch: Identifiable {
@@ -18,6 +22,7 @@ struct LayoutEditorPresentation: Identifiable {
     let id = UUID()
     let existingLayout: WorkspaceLayoutDefinition?
     let initialRootPath: String?
+    var onComplete: (@MainActor (WorkspaceLayoutDefinition?) -> Void)? = nil
 }
 
 struct WorkspaceCreationSheetsModifier: ViewModifier {
@@ -25,25 +30,43 @@ struct WorkspaceCreationSheetsModifier: ViewModifier {
     let activeNewNoteDirectory: String
     @Binding var newContactTarget: CreationDirectoryTarget?
     @Binding var pendingContactPickerDirectory: String?
+    @Binding var pendingContactPickerCompletion: (@MainActor (CreatedNoteResult?) -> Void)?
+    @Binding var pendingContactPickerDisposition: OpenDisposition?
+    @Binding var pendingContactPickerSourcePaneID: UUID?
     @Binding var showingWorkspaceContactPicker: Bool
     @Binding var newViewTarget: CreationDirectoryTarget?
     @Binding var newViewErrorMessage: String?
     @Binding var pendingTemplateLaunch: PendingTemplateLaunch?
     let onFinishTemplateLaunch: (PendingTemplateLaunch, [String: String]) -> Void
-    let onOpenEntry: (String) -> Void
+    let onOpenEntry: (String, OpenDisposition?, UUID?) -> NavigationPlacement
     @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
+    @State private var lastContactTarget: CreationDirectoryTarget? = nil
+    @State private var lastViewTarget: CreationDirectoryTarget? = nil
 
     func body(content: Content) -> some View {
         content
+            .onChange(of: newContactTarget?.id) { _, _ in
+                if let target = newContactTarget { lastContactTarget = target }
+            }
+            .onChange(of: newViewTarget?.id) { _, _ in
+                if let target = newViewTarget { lastViewTarget = target }
+            }
             .sheet(item: $newContactTarget, onDismiss: {
                 if pendingContactPickerDirectory != nil {
                     showingWorkspaceContactPicker = true
+                } else if let pending = lastContactTarget {
+                    lastContactTarget = nil
+                    pending.onComplete?(nil)
                 }
             }) { target in
                 NewContactSheet(
                     initialName: target.initialTitle,
                     onImportFromContacts: {
                         pendingContactPickerDirectory = target.directory
+                        pendingContactPickerDisposition = target.disposition
+                        pendingContactPickerSourcePaneID = target.sourcePaneID
+                        pendingContactPickerCompletion = target.onComplete
+                        lastContactTarget = nil
                     },
                     onCreate: { name, phone, email, role, notes in
                         let createdPath = store.createContact(
@@ -54,27 +77,52 @@ struct WorkspaceCreationSheetsModifier: ViewModifier {
                             notes: notes,
                             inDirectory: target.directory
                         )
-                        onOpenEntry(createdPath)
+                        let placement = onOpenEntry(createdPath, target.disposition, target.sourcePaneID)
+                        lastContactTarget = nil
+                        target.onComplete?(CreatedNoteResult(storagePath: createdPath, placement: placement))
                     }
                 )
             }
             .background(
-                ContactPickerPresenter(isPresented: $showingWorkspaceContactPicker) { imported in
-                    let directory = pendingContactPickerDirectory ?? activeNewNoteDirectory
-                    pendingContactPickerDirectory = nil
-                    let createdPath = store.createContact(
-                        name: imported.name,
-                        phone: imported.phone,
-                        email: imported.email,
-                        role: imported.role,
-                        address: imported.address,
-                        notes: imported.notes,
-                        inDirectory: directory
-                    )
-                    onOpenEntry(createdPath)
-                }
+                ContactPickerPresenter(
+                    isPresented: $showingWorkspaceContactPicker,
+                    onSelect: { imported in
+                        let directory = pendingContactPickerDirectory ?? activeNewNoteDirectory
+                        let disposition = pendingContactPickerDisposition
+                        let sourcePaneID = pendingContactPickerSourcePaneID
+                        let completion = pendingContactPickerCompletion
+                        pendingContactPickerDirectory = nil
+                        pendingContactPickerDisposition = nil
+                        pendingContactPickerSourcePaneID = nil
+                        pendingContactPickerCompletion = nil
+                        let createdPath = store.createContact(
+                            name: imported.name,
+                            phone: imported.phone,
+                            email: imported.email,
+                            role: imported.role,
+                            address: imported.address,
+                            notes: imported.notes,
+                            inDirectory: directory
+                        )
+                        let placement = onOpenEntry(createdPath, disposition, sourcePaneID)
+                        completion?(CreatedNoteResult(storagePath: createdPath, placement: placement))
+                    },
+                    onCancel: {
+                        let completion = pendingContactPickerCompletion
+                        pendingContactPickerDirectory = nil
+                        pendingContactPickerDisposition = nil
+                        pendingContactPickerSourcePaneID = nil
+                        pendingContactPickerCompletion = nil
+                        completion?(nil)
+                    }
+                )
             )
-            .sheet(item: $newViewTarget) { target in
+            .sheet(item: $newViewTarget, onDismiss: {
+                if let pending = lastViewTarget {
+                    lastViewTarget = nil
+                    pending.onComplete?(nil)
+                }
+            }) { target in
                 NewViewSheet(directory: target.directory, initialTitle: target.initialTitle) { view, pinToSidebar in
                     do {
                         let createdPath = try store.createViewNote(
@@ -83,9 +131,13 @@ struct WorkspaceCreationSheetsModifier: ViewModifier {
                             pinForMe: pinToSidebar,
                             pinLayoutID: activeWorkspaceLayoutID
                         )
-                        onOpenEntry(createdPath)
+                        let placement = onOpenEntry(createdPath, target.disposition, target.sourcePaneID)
+                        lastViewTarget = nil
+                        target.onComplete?(CreatedNoteResult(storagePath: createdPath, placement: placement))
                     } catch {
                         newViewErrorMessage = error.localizedDescription
+                        lastViewTarget = nil
+                        target.onComplete?(nil)
                     }
                 }
             }

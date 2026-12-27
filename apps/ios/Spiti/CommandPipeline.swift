@@ -90,7 +90,7 @@ struct CommandPipelineStep: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-/// Saved multi-step composite command (first-class `CommandTarget.pipeline(id:)`).
+/// Saved command pipeline (first-class `CommandTarget.pipeline(id:)`).
 struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
     let id: UUID
     private(set) var commandID: String
@@ -110,36 +110,6 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         self.steps = steps
     }
 
-    mutating func removeStep(at index: Int) {
-        steps.remove(at: index)
-        for stepIndex in steps.indices {
-            steps[stepIndex].arguments = steps[stepIndex].arguments.compactMapValues { argument in
-                guard case .output(let sourceIndex, let field) = argument else { return argument }
-                if sourceIndex == index { return nil }
-                return .output(stepIndex: sourceIndex > index ? sourceIndex - 1 : sourceIndex, field: field)
-            }
-        }
-    }
-
-    mutating func appendStep(_ step: CommandPipelineStep) {
-        var appended = step
-        appended.inputNumber = nil
-        steps.append(appended)
-    }
-
-    mutating func setArgument(
-        _ binding: CommandStepArgument?, parameterID: String, stepIndex: Int, parameters: [PluginCommandParameter]
-    ) {
-        CommandPipelineStep.setBinding(
-            binding, for: parameterID, in: &steps[stepIndex].arguments, baseParameters: parameters
-        )
-    }
-
-    mutating func setDisposition(_ disposition: OpenDisposition?, at index: Int) {
-        guard steps.indices.contains(index) else { return }
-        steps[index].disposition = disposition
-    }
-
     mutating func rewritePathArguments(
         parameterIDs: (String) -> Set<String>, rewrite: (CommandValue) -> CommandValue
     ) {
@@ -148,25 +118,6 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
                 if case .literal(let value) = steps[index].arguments[key] {
                     steps[index].arguments[key] = .literal(rewrite(value))
                 }
-            }
-        }
-    }
-
-    mutating func replaceCommand(at index: Int, with command: ExecutableCommandDescriptor, autoBindings: [String: CommandStepArgument]) {
-        if steps[index].commandID != command.id {
-            steps[index].inputNumber = nil
-        }
-        steps[index].commandID = command.id
-        steps[index].arguments = autoBindings
-        if let existingDisposition = steps[index].disposition,
-           command.dispositionSupport?.supports(existingDisposition) != true {
-            steps[index].disposition = nil
-        }
-        let availableFields = Set(command.outputFields.map(\.id))
-        for next in steps.indices where next > index {
-            steps[next].arguments = steps[next].arguments.filter { _, argument in
-                guard case .output(let sourceIndex, let field) = argument, sourceIndex == index else { return true }
-                return availableFields.contains(field)
             }
         }
     }
@@ -346,7 +297,7 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-/// Upstream output field reference offered in Settings and Omnibar piping.
+/// Upstream output field reference offered during Omnibar piping.
 struct PipelineUpstreamField: Identifiable, Hashable, Sendable {
     var id: String { "\(stepIndex).\(field.id)" }
     let stepIndex: Int

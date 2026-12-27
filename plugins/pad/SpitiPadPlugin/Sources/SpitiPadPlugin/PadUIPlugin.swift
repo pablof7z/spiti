@@ -37,6 +37,7 @@ public final class PadUIPlugin:
     private var inFlightLoads: [CacheKey: Task<Void, Never>] = [:]
     private var lockedHighlightKeys: Set<CacheKey> = []
     private var lastAutoHighlightedByKey: [CacheKey: AutoHighlightRecord] = [:]
+    var pendingCommentCompletions: [UUID: @MainActor (String?) -> Void] = [:]
 
     public init() {}
 
@@ -167,57 +168,13 @@ public final class PadUIPlugin:
         ]
     }
 
-    public func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
-        guard context.selectedLogicalPath != nil else { return [] }
-        let pid = pluginID
-        return [
-            PluginLauncherCommand(
-                id: "comment",
-                title: "Comment Here",
-                subtitle: "Start an anchored comment thread on the current note",
-                systemImage: "text.bubble",
-                supportsPipelineExecution: false,
-                perform: { [weak context] invocation, _ in
-                    guard let context, let targetPath = invocation.logicalPath else {
-                        throw MissingCommandNote()
-                    }
-                    let range: Range<Int>
-                    if let selection = invocation.selection, selection.logicalPath == targetPath {
-                        range = selection.utf16SourceRange
-                    } else {
-                        range = 0..<0
-                    }
-                    context.editor.presentEditorOverlay(PluginEditorOverlay(id: "pad.new", pluginID: pid, logicalPath: targetPath, anchorRange: range))
-                    return nil
-                }
-            ),
-            PluginLauncherCommand(
-                id: "annotations",
-                title: "Annotations",
-                subtitle: "Show or hide the annotation toolbar for this note",
-                systemImage: "highlighter",
-                perform: { [weak self, weak context] invocation, _ in
-                    guard let self, let context, let targetPath = invocation.logicalPath else {
-                        throw MissingCommandNote()
-                    }
-                    self.toggleAnnotationToolbar(for: targetPath, context: context)
-                    return nil
-                }
-            ),
-        ]
-    }
-
-    private struct MissingCommandNote: LocalizedError {
-        let errorDescription: String? = "A note is required for this command."
-    }
-
     // MARK: - Modeless Annotation Toolbar
 
     private var annotateToolbarScopedID: PluginScopedID {
         PluginScopedID(pluginID: pluginID, id: Self.annotateToolbarModeID)
     }
 
-    private func toggleAnnotationToolbar(for logicalPath: String, context: any PluginHostContext) {
+    func toggleAnnotationToolbar(for logicalPath: String, context: any PluginHostContext) {
         if context.editor.editorToolbarMode(for: logicalPath) == annotateToolbarScopedID {
             context.editor.setEditorToolbarMode(nil, logicalPath: logicalPath)
         } else {
@@ -471,23 +428,37 @@ public final class PadUIPlugin:
         logicalPath: String,
         context: any PluginHostContext
     ) async -> Bool {
+        await invokeActionResult(
+            action: action,
+            payload: payload,
+            logicalPath: logicalPath,
+            context: context
+        ) != nil
+    }
+
+    func invokeActionResult(
+        action: String,
+        payload: [String: Any],
+        logicalPath: String,
+        context: any PluginHostContext
+    ) async -> PluginNoteActionResult? {
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else {
-            return false
+            return nil
         }
-        let ok = (try? await context.noteData.invokeNoteAction(
+        guard let res = try? await context.noteData.invokeNoteAction(
             for: logicalPath,
             pluginID: pluginID,
             actionID: action,
             payloadJSON: json,
             author: context.editor.currentUserName,
             role: "human"
-        ).ok) ?? false
-        if ok {
-            _ = await refreshThreads(for: logicalPath, context: context)
-            context.editor.invalidateDecorations(for: logicalPath)
+        ), res.ok else {
+            return nil
         }
-        return ok
+        _ = await refreshThreads(for: logicalPath, context: context)
+        context.editor.invalidateDecorations(for: logicalPath)
+        return res
     }
 
     private static func fetchThreads(
@@ -884,7 +855,7 @@ private struct PadNewCommentCardView: View {
         isSubmitting = true
         Task { @MainActor in
             defer { isSubmitting = false }
-            let ok = await plugin.invokeAction(
+            let result = await plugin.invokeActionResult(
                 action: "create",
                 payload: [
                     "body": trimmed,
@@ -894,7 +865,16 @@ private struct PadNewCommentCardView: View {
                 logicalPath: overlay.logicalPath,
                 context: context
             )
-            if ok {
+            if let result {
+                let threadID: String? = {
+                    guard let data = result.payloadJSON.data(using: .utf8),
+                          let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                        return nil
+                    }
+                    if let id = json["thread_id"] as? String { return id }
+                    return (json["thread"] as? [String: Any])?["id"] as? String
+                }()
+                plugin.finishCommentInvocation(overlay.invocationID, threadID: threadID)
                 commentText = ""
                 onDismiss()
             } else {

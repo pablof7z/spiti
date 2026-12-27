@@ -1,0 +1,90 @@
+import Foundation
+import SpitiPluginKit
+
+extension PadUIPlugin {
+    public func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
+        let pid = pluginID
+        return [
+            PluginLauncherCommand(
+                id: "comment",
+                title: "Comment Here",
+                subtitle: "Start an anchored comment thread on the current note",
+                systemImage: "text.bubble",
+                parameters: [
+                    PluginCommandParameter(id: "path", placeholder: "note", kind: .path, semanticType: .path, isOptional: true),
+                ],
+                outputFields: [
+                    PluginCommandOutputField(id: "path", label: "Note Path", semanticType: .path),
+                    PluginCommandOutputField(id: "annotation", label: "Annotation", semanticType: .annotation, mayBeMissing: true),
+                ],
+                supportsPipelineExecution: true,
+                requiresInteractiveUI: true,
+                requiresMountedEditor: true,
+                perform: { [weak self, weak context] invocation, _ in
+                    guard let self, let context,
+                          let targetPath = invocation.stringArgument("path") ?? invocation.logicalPath else {
+                        throw PadMissingCommandNoteError()
+                    }
+                    let range: Range<Int>
+                    if let selection = invocation.selection, selection.logicalPath == targetPath {
+                        range = selection.utf16SourceRange
+                    } else {
+                        range = 0..<0
+                    }
+                    let overlay = PluginEditorOverlay(id: "pad.new", pluginID: pid, logicalPath: targetPath, anchorRange: range)
+                    let pending = SingleShotAction<String>()
+                    self.pendingCommentCompletions[overlay.invocationID] = { [weak self] threadID in
+                        self?.pendingCommentCompletions.removeValue(forKey: overlay.invocationID)
+                        if let threadID, !threadID.isEmpty {
+                            pending.resolve(threadID)
+                        } else {
+                            pending.cancel()
+                        }
+                    }
+                    let accepted = context.editor.presentEditorOverlay(overlay) { [weak self] in
+                        self?.finishCommentInvocation(overlay.invocationID, threadID: nil)
+                    }
+                    guard accepted else {
+                        self.pendingCommentCompletions.removeValue(forKey: overlay.invocationID)
+                        throw PadMissingCommandNoteError()
+                    }
+                    guard let threadID = await pending.value() else {
+                        self.pendingCommentCompletions.removeValue(forKey: overlay.invocationID)
+                        throw PadCommentCancelledError()
+                    }
+                    return .object([
+                        "path": .string(targetPath),
+                        "annotation": .string(threadID),
+                    ])
+                }
+            ),
+            PluginLauncherCommand(
+                id: "annotations",
+                title: "Annotations",
+                subtitle: "Show or hide the annotation toolbar for this note",
+                systemImage: "highlighter",
+                requiresMountedEditor: true,
+                perform: { [weak self, weak context] invocation, _ in
+                    guard let self, let context, let targetPath = invocation.logicalPath else {
+                        throw PadMissingCommandNoteError()
+                    }
+                    self.toggleAnnotationToolbar(for: targetPath, context: context)
+                    return nil
+                }
+            ),
+        ]
+    }
+
+    func finishCommentInvocation(_ invocationID: UUID, threadID: String?) {
+        let handler = pendingCommentCompletions.removeValue(forKey: invocationID)
+        handler?(threadID)
+    }
+}
+
+private struct PadMissingCommandNoteError: LocalizedError {
+    let errorDescription: String? = "A note is required for this command."
+}
+
+private struct PadCommentCancelledError: LocalizedError {
+    let errorDescription: String? = "Comment cancelled."
+}

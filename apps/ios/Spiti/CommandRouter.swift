@@ -20,6 +20,7 @@ struct CommandInvocationInput: Equatable, Sendable {
     var sourcePaneID: UUID?
     var workspaceGroupID: UUID?
     var pipelineExecution: CommandPipelineExecution?
+    var pipelineStepIndex: Int?
     var resolvedDynamicParameters: [PluginCommandParameter]?
 
     init(
@@ -127,6 +128,7 @@ struct CommandMenuCapabilities: Equatable, Sendable {
     var isLauncherOpen: Bool = false
     var hasFocusLocationBar: Bool = false
     var canEditActiveNote: Bool = false
+    var canEditPersistedNote: Bool = false
     var canFormatProse: Bool = false
     var canTakePhoto: Bool = false
     var isEditorToolbarVisible: Bool = false
@@ -236,7 +238,7 @@ extension WorkspaceCommandDispatcher {
 struct AppWindowOpener {
     var openNewWindow: () -> Void
     var openWorkspaceWindow: ((WorkspaceLocation) -> Void)? = nil
-    var openFolderPicker: (() -> Void)? = nil
+    var openFolderPicker: (() async -> CommandDispatchResult)? = nil
 }
 
 /// Single authoritative registration for an app-scoped command owned by `SpitiApp` or `WorkspacePool`.
@@ -244,8 +246,6 @@ struct AppWindowOpener {
 struct AppCommandRegistration {
     let id: String
     let executionMode: String
-    var supportsPipelineExecution = true
-    var scalarOutput: PluginCommandOutputField?
     let isAvailable: @MainActor () -> Bool
     let unavailableReason: @MainActor () -> String?
     let perform: @MainActor (_ input: CommandInvocationInput, _ sceneID: String?) async -> CommandDispatchResult
@@ -254,10 +254,21 @@ struct AppCommandRegistration {
     var description: String { CommandRegistry.builtInsByID[id]?.subtitle ?? title }
 
     var descriptor: ExecutableCommandDescriptor {
-        .unparameterized(
-            id: id, title: title, subtitle: description,
-            scope: "app", executionMode: executionMode,
-            supportsPipelineExecution: supportsPipelineExecution, scalarOutput: scalarOutput
+        if let builtIn = CommandRegistry.builtInsByID[id] {
+            return builtIn.executableDescriptor(scope: "app", executionMode: executionMode)
+        }
+        return ExecutableCommandDescriptor(
+            id: id,
+            title: title,
+            subtitle: description,
+            systemImage: "command",
+            parameterSummary: nil,
+            parameters: [],
+            outputFields: [],
+            dispositionSupport: nil,
+            scope: "app",
+            executionMode: executionMode,
+            source: "mac_app"
         )
     }
 }
@@ -457,6 +468,58 @@ final class WorkspaceCommandRouter: ObservableObject {
     }
 
 
+    func preflightProgrammaticAdmission(for target: CommandTarget) -> String? {
+        CommandAdmission.modeUnavailableReason(
+            for: target,
+            mode: .programmatic,
+            pluginHost: activeCatalog?.commandPluginHost
+        )
+    }
+
+    func activeSceneIDsSnapshot() -> Set<String> {
+        Set(ActiveSceneTracker.shared.recentSceneIDs)
+    }
+
+    func waitForNewRegisteredScene(excluding existing: Set<String>, timeout: Duration = .seconds(5)) async -> String? {
+        let ready = await waitForDispatcher(timeout: timeout) { [weak self] in
+            guard let self else { return false }
+            return self.firstNewRegisteredSceneID(excluding: existing) != nil
+        }
+        guard ready else { return nil }
+        return firstNewRegisteredSceneID(excluding: existing)
+    }
+
+    private func firstNewRegisteredSceneID(excluding existing: Set<String>) -> String? {
+        for id in ActiveSceneTracker.shared.recentSceneIDs where ActiveSceneTracker.isRealSceneID(id) && !existing.contains(id) {
+            if sceneRegistry.entry(for: id)?.dispatcher != nil {
+                return id
+            }
+        }
+        for id in sceneRegistry.registeredSceneIDs where ActiveSceneTracker.isRealSceneID(id) && !existing.contains(id) {
+            if sceneRegistry.entry(for: id)?.dispatcher != nil {
+                return id
+            }
+        }
+        if let activeID = sceneRegistry.activeSceneID,
+           ActiveSceneTracker.isRealSceneID(activeID),
+           !existing.contains(activeID),
+           sceneRegistry.entry(for: activeID)?.dispatcher != nil {
+            return activeID
+        }
+        return nil
+    }
+
+    func registeredSceneIDs() -> Set<String> {
+        var ids = Set(ActiveSceneTracker.shared.recentSceneIDs.filter(ActiveSceneTracker.isRealSceneID))
+        for id in sceneRegistry.registeredSceneIDs where ActiveSceneTracker.isRealSceneID(id) {
+            ids.insert(id)
+        }
+        if let active = sceneRegistry.activeSceneID, ActiveSceneTracker.isRealSceneID(active) {
+            ids.insert(active)
+        }
+        return ids
+    }
+
     @discardableResult
     func dispatch(
         _ target: CommandTarget,
@@ -467,7 +530,7 @@ final class WorkspaceCommandRouter: ObservableObject {
             guard let sceneID, let entry = sceneRegistry.entry(for: sceneID),
                   sceneRegistry.token(for: sceneID) == token,
                   entry.workspaceGroupID() == execution.workspaceGroupID else {
-                return .unavailable(reason: "The workspace changed while the composite command was running.")
+                return .unavailable(reason: "The workspace changed while the saved command was running.")
             }
         }
         var (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)
@@ -477,6 +540,16 @@ final class WorkspaceCommandRouter: ObservableObject {
         }
         var effectiveInput = input
         effectiveInput.arguments = mergedArgs
+
+        let admissionHost = sceneID.flatMap { sceneRegistry.entry(for: $0)?.catalog?.commandPluginHost }
+            ?? activeCatalog?.commandPluginHost
+        if let reason = CommandAdmission.modeUnavailableReason(
+            for: normalizedTarget,
+            mode: effectiveInput.mode,
+            pluginHost: admissionHost
+        ) {
+            return .unavailable(reason: reason)
+        }
 
         switch dispatchDestination(
             for: normalizedTarget, allowUnmanagedWindow: sceneID == nil && effectiveInput.workspaceGroupID == nil

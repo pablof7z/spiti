@@ -136,7 +136,7 @@ enum MacSplitPaneNavigation {
             )
         }
         box.onOpenPluginTarget = { target, disposition, revealIfOpen in
-            WorkspaceNavigator.openPluginTarget(
+            let placement = WorkspaceNavigator.openPluginTarget(
                 target,
                 disposition: disposition,
                 revealIfOpen: revealIfOpen,
@@ -150,6 +150,7 @@ enum MacSplitPaneNavigation {
                 }
             )
             onSelectionSync(controller.activeSelection)
+            return placement.paneID.flatMap { controller.paneHandle(for: $0) }
         }
         return box
     }

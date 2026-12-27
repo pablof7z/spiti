@@ -80,6 +80,7 @@ struct LauncherSearchHeaderView<Row1Content: View>: View {
     let onMoveRightAtEnd: () -> Void
     let onMoveLeftAtStart: () -> Void
     let onBackspaceWhenEmpty: () -> Void
+    var onPipe: (() -> Bool)? = nil
     let onSubmit: () -> Void
     let onShiftSubmit: () -> Void
     let onDispositionSubmit: (NavigationModifierAction) -> Void
@@ -160,6 +161,7 @@ struct LauncherSearchHeaderView<Row1Content: View>: View {
                             onMoveRightAtEnd: onMoveRightAtEnd,
                             onMoveLeftAtStart: onMoveLeftAtStart,
                             onBackspaceWhenEmpty: onBackspaceWhenEmpty,
+                            onPipe: onPipe,
                             onSubmit: onSubmit,
                             onShiftSubmit: onShiftSubmit,
                             onDispositionSubmit: onDispositionSubmit,

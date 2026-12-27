@@ -675,7 +675,7 @@ extension PluginDispositionSupport {
 final class PluginNavigationBox: PluginNavigationHost {
     var onOpenPath: ((String, PluginOpenDisposition?) -> Void)?
     var onOpenURL: ((URL) -> Void)?
-    var onOpenPluginTarget: ((PluginNavigationTarget, PluginOpenDisposition?, Bool) -> Void)?
+    var onOpenPluginTarget: ((PluginNavigationTarget, PluginOpenDisposition?, Bool) -> String?)?
 
     func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {
         onOpenPath?(logicalPath, disposition)
@@ -685,11 +685,12 @@ final class PluginNavigationBox: PluginNavigationHost {
         onOpenURL?(url)
     }
 
+    @discardableResult
     func openPluginTarget(
         _ target: PluginNavigationTarget,
         disposition: PluginOpenDisposition?,
         revealIfOpen: Bool
-    ) {
+    ) -> String? {
         onOpenPluginTarget?(target, disposition, revealIfOpen)
     }
 }
@@ -1094,24 +1095,21 @@ extension WorkspaceNavigator {
         availableSize: CGSize?,
         openExternalURL: (URL) -> Void,
         openInNewWindow: ((WorkspaceSidebarSelection, Bool) -> Void)? = nil
-    ) -> Bool {
+    ) -> NavigationPlacement {
         switch disposition {
         case .newWindow:
-            if let openInNewWindow {
-                openInNewWindow(selection, autoFocus)
-            } else {
-                controller.createTab(opening: selection, autoFocus: autoFocus)
-            }
-            return true
+            if let openInNewWindow { openInNewWindow(selection, autoFocus); return .openedWithoutPane }
+            controller.createTab(opening: selection, autoFocus: autoFocus)
+            return .placed(paneID: controller.activePaneID)
         case .externalApp:
-            guard let url = selection.externalWebURL else { return false }
+            guard let url = selection.externalWebURL else { return .failed }
             openExternalURL(url)
-            return true
+            return .openedWithoutPane
         default:
             return controller.placeInWorkspace(
                 selection, autoFocus: autoFocus, disposition: disposition,
                 sourcePaneID: sourcePaneID, availableSize: availableSize
-            ) != nil
+            ).map { .placed(paneID: $0) } ?? .failed
         }
     }
 
@@ -1128,11 +1126,11 @@ extension WorkspaceNavigator {
         availableSize: CGSize?,
         openExternalURL: (URL) -> Void,
         openInNewWindow: ((WorkspaceSidebarSelection, Bool) -> Void)? = nil
-    ) -> Bool {
+    ) -> NavigationPlacement {
         let selection = WorkspaceSidebarSelection.pluginPane(target.descriptor)
         let modifiers = disposition == nil ? MacKeyModifiers.consumeCurrent() : []
         if revealIfOpen, disposition == nil, modifiers.isEmpty, controller.revealSelectionIfOpen(selection) {
-            return true
+            return .placed(paneID: controller.activePaneID)
         }
         let resolvedDisposition = pluginDisposition(for: target, requested: disposition?.openDisposition,
                                                     surface: surface, modifiers: modifiers)

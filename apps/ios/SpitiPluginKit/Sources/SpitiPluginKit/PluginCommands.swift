@@ -16,7 +16,7 @@ public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable
     }
 
     /// Controls automatic capture of values entered for a run when saving it for reuse.
-    /// Composite Commands Settings lets the author choose a binding explicitly.
+    /// Saved commands may still choose a binding explicitly.
     public enum Reuse: String, Codable, Hashable, Sendable {
         case perInvocation
     }
@@ -209,6 +209,10 @@ public struct PluginLauncherCommand: Identifiable {
     public let outputFields: [PluginCommandOutputField]
     public let dispositionSupport: PluginDispositionSupport?
     public let supportsPipelineExecution: Bool
+    public let requiresInteractiveUI: Bool
+    public let requiresMountedEditor: Bool
+    /// Explicit opt-in for folder-scoped `.create` / `"mount"` presentation in the launcher.
+    public let acceptsScopedCreationPath: Bool
     /// The launcher prepares this same command for the registered daemon action.
     public let headlessAction: PluginHeadlessAction?
     public let perform: @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
@@ -217,8 +221,8 @@ public struct PluginLauncherCommand: Identifiable {
         !outputFields.isEmpty
     }
 
-    public var acceptsPathParameter: Bool {
-        parameters.contains { $0.kind == .path }
+    public var acceptsPathInput: Bool {
+        acceptsScopedCreationPath || parameters.contains(where: { $0.semanticType == .path })
     }
 
     public init(
@@ -231,12 +235,17 @@ public struct PluginLauncherCommand: Identifiable {
         outputFields: [PluginCommandOutputField] = [],
         dispositionSupport: PluginDispositionSupport? = nil,
         supportsPipelineExecution: Bool = true,
+        requiresInteractiveUI: Bool = false,
+        requiresMountedEditor: Bool = false,
+        acceptsScopedCreationPath: Bool = false,
         perform: @escaping @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
     ) {
         self.init(
             registration: .local(id: id, outputFields: outputFields), title: title, subtitle: subtitle,
             systemImage: systemImage, parameterSummary: parameterSummary, parameters: parameters,
-            dispositionSupport: dispositionSupport, supportsPipelineExecution: supportsPipelineExecution, perform: perform
+            dispositionSupport: dispositionSupport, supportsPipelineExecution: supportsPipelineExecution,
+            requiresInteractiveUI: requiresInteractiveUI, requiresMountedEditor: requiresMountedEditor,
+            acceptsScopedCreationPath: acceptsScopedCreationPath, perform: perform
         )
     }
 
@@ -249,6 +258,9 @@ public struct PluginLauncherCommand: Identifiable {
         parameters: [PluginCommandParameter] = [],
         dispositionSupport: PluginDispositionSupport? = nil,
         supportsPipelineExecution: Bool = true,
+        requiresInteractiveUI: Bool = false,
+        requiresMountedEditor: Bool = false,
+        acceptsScopedCreationPath: Bool = false,
         perform: @escaping @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
     ) {
         switch registration {
@@ -268,6 +280,9 @@ public struct PluginLauncherCommand: Identifiable {
         self.parameters = parameters
         self.dispositionSupport = dispositionSupport
         self.supportsPipelineExecution = supportsPipelineExecution
+        self.requiresInteractiveUI = requiresInteractiveUI
+        self.requiresMountedEditor = requiresMountedEditor
+        self.acceptsScopedCreationPath = acceptsScopedCreationPath
         self.perform = perform
     }
 }

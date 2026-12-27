@@ -15,7 +15,6 @@ enum SettingsDestination: Hashable {
     case quickCapture // iOS only
     case groups
     case storage // Mac Catalyst only
-    case compositeCommands
     case hooks // Mac Catalyst only
     case nostr
     case plugin(String)
@@ -27,7 +26,7 @@ enum SettingsDestination: Hashable {
             return .workspace
         case .plugin(let id):
             return .workspacePlugin(id)
-        case .profile, .editor, .quickCapture, .storage, .compositeCommands, .hooks, .nostr, .advanced:
+        case .profile, .editor, .quickCapture, .storage, .hooks, .nostr, .advanced:
             return .app
         }
     }
@@ -128,18 +127,6 @@ enum SettingsCatalog {
                 )
             )
         }
-
-        generalRows.append(
-            SettingsRowDescriptor(
-                destination: .compositeCommands,
-                accessibilityIdentifier: "settings-composite-commands-row",
-                presentation: .icon(
-                    systemImage: "command",
-                    color: .indigo,
-                    title: "Saved Commands"
-                )
-            )
-        )
 
         if isMac {
             generalRows.append(
@@ -526,8 +513,6 @@ struct SettingsView: View {
             )
         case .storage:
             StorageSettingsView(store: store, changeFolder: changeFolder)
-        case .compositeCommands:
-            CommandPipelineSettingsView(store: store)
         case .hooks:
             #if targetEnvironment(macCatalyst)
             MacHooksSettingsView(

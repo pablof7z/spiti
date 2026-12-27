@@ -451,7 +451,7 @@ struct SpitiCommands: Commands {
                         router.dispatchInteractive(.command(id: tabID))
                     }
                     .hotkeyShortcut(shortcut(for: tabID))
-                    .disabled(!capabilities.hasSelectTabAtIndex)
+                    .disabled(isLauncherOpen || !capabilities.hasSelectTabAtIndex)
                 }
             }
             #endif

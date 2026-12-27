@@ -21,6 +21,12 @@ final class LinkPresentationInvalidator {
 struct IdentifiedPluginSheet: Identifiable {
     let id = UUID()
     let view: AnyView
+    let onDismiss: (@MainActor () -> Void)?
+
+    init(view: AnyView, onDismiss: (@MainActor () -> Void)? = nil) {
+        self.view = view
+        self.onDismiss = onDismiss
+    }
 }
 
 /// Host-scoped sidebar accessory wrapper ensuring globally unique IDs across plugins.
@@ -35,7 +41,7 @@ struct HostSidebarAccessory: Identifiable {
 struct ScenePluginRouter {
     let openPath: (_ logicalPath: String, _ disposition: PluginOpenDisposition?) -> Void
     let openURL: (_ url: URL) -> Void
-    let openPluginTarget: (_ target: PluginNavigationTarget, _ disposition: PluginOpenDisposition?, _ revealIfOpen: Bool) -> Void
+    let openPluginTarget: (_ target: PluginNavigationTarget, _ disposition: PluginOpenDisposition?, _ revealIfOpen: Bool) -> String?
     let updatePluginPane: (_ paneID: UUID, _ title: String?, _ payloadJSON: String?) -> Void
     let ownsPane: (_ paneID: UUID) -> Bool
     let selectedLogicalPath: () -> String?
@@ -60,17 +66,18 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     enum EditorPaneCommand {
         case scrollToSourceRange(Range<Int>, pulseHighlight: Bool)
         case focusDecoration(PluginScopedID)
-        case presentOverlay(PluginEditorOverlay)
+        case presentOverlay(PluginEditorOverlay, onDismiss: (@MainActor () -> Void)?)
         case setToolbarMode(PluginScopedID?)
         case invalidateToolbar
     }
 
     struct EditorPaneBinding {
+        let sceneID: String
         let logicalPath: String
         let isActivePane: Bool
         let selectionProvider: () -> PluginEditorSelection?
         let toolbarModeProvider: () -> PluginScopedID?
-        let handleCommand: (EditorPaneCommand) -> Void
+        let handleCommand: (EditorPaneCommand) -> Bool
     }
 
     private let uiPlugins: [any SpitiUIPlugin]
@@ -100,6 +107,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     private var mountedSidebarObserverCount: Int = 0
     private var isShutDown: Bool = false
     var editorPanes: [UUID: EditorPaneBinding] = [:]
+    let editorPaneWaiter = AsyncConditionWaiter()
 
     private lazy var workspaceBridge: SpitiPluginWorkspaceBridge = SpitiPluginWorkspaceBridge(host: self)
     private lazy var navigationBridge: SpitiPluginSceneNavigationBridge = SpitiPluginSceneNavigationBridge(host: self)
@@ -303,7 +311,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return registeredRouter(for: binding) != nil
     }
 
-    fileprivate var activeSceneRouter: ScenePluginRouter? {
+    var activeSceneRouter: ScenePluginRouter? {
         if let binding = commandSceneBinding {
             return registeredRouter(for: binding)
         }
@@ -762,10 +770,12 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 parameters: hostCmd.command.parameters,
                 outputFields: hostCmd.command.outputFields,
                 dispositionSupport: hostCmd.command.dispositionSupport?.dispositionSupport,
-                scope: hostCmd.command.acceptsPathParameter ? "path" : "window",
+                scope: hostCmd.command.acceptsPathInput ? "path" : "window",
                 executionMode: "ui",
                 source: "mac_app",
                 supportsPipelineExecution: hostCmd.command.supportsPipelineExecution,
+                requiresInteractiveUI: hostCmd.command.requiresInteractiveUI,
+                requiresMountedEditor: hostCmd.command.requiresMountedEditor,
                 headlessActionID: hostCmd.command.headlessAction?.canonicalID
             )
         }
@@ -913,13 +923,16 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         )
     }
 
-    func presentSheet(_ view: AnyView) {
+    func presentSheet(_ view: AnyView, onDismiss: (@MainActor () -> Void)?) {
         let binding = commandSceneBinding ?? sceneRegistry.activeSceneID.map { id in
             SceneBinding(id: id, token: sceneRegistry.token(for: id))
         }
-        guard let binding, let router = registeredRouter(for: binding) else { return }
+        guard let binding, let router = registeredRouter(for: binding) else {
+            onDismiss?()
+            return
+        }
         presentedSheetScene = binding
-        router.presentSheet(IdentifiedPluginSheet(view: view))
+        router.presentSheet(IdentifiedPluginSheet(view: view, onDismiss: onDismiss))
     }
 
     func dismissSheet() {
@@ -933,7 +946,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
     }
 
-    fileprivate func propertyValue(_ observation: PropertyObservation) -> String? {
+    func propertyValue(_ observation: PropertyObservation) -> String? {
         if observation.provider == .history, observation.propertyType == .entityMember {
             guard case .entityMember(_, let label) = PropertySchema.parseValue(observation.raw, as: .entityMember) else { return nil }
             return label
@@ -1202,7 +1215,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     func invalidateActiveEditorToolbars() {
         for binding in editorPanes.values where binding.toolbarModeProvider() != nil {
-            binding.handleCommand(.invalidateToolbar)
+            _ = binding.handleCommand(.invalidateToolbar)
         }
     }
 
@@ -1210,18 +1223,47 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         guard clearAll else { return }
         for binding in editorPanes.values {
             guard binding.toolbarModeProvider() != nil else { continue }
-            binding.handleCommand(.setToolbarMode(nil))
+            _ = binding.handleCommand(.setToolbarMode(nil))
         }
     }
 
-    func dispatchEditorCommand(_ command: EditorPaneCommand, forLogicalPath logicalPath: String) {
-        if let active = editorPanes.values.first(where: { $0.isActivePane && $0.logicalPath == logicalPath }) {
-            active.handleCommand(command)
-            return
+    func registerEditorPane(id: UUID, binding: EditorPaneBinding) {
+        editorPanes[id] = binding
+        editorPaneWaiter.notify()
+    }
+
+    func unregisterEditorPane(id: UUID) {
+        editorPanes.removeValue(forKey: id)
+        editorPaneWaiter.notify()
+    }
+
+    func waitForMountedEditor(
+        logicalPath: String?,
+        sceneID: String?,
+        timeout: Duration = .milliseconds(1500)
+    ) async -> Bool {
+        await editorPaneWaiter.waitUntil(timeout: timeout) { [weak self] in
+            guard let self else { return false }
+            let targetScene = sceneID ?? self.commandSceneBinding?.id
+            return self.editorPanes.values.contains { pane in
+                if let targetScene, pane.sceneID != targetScene { return false }
+                if let logicalPath, !logicalPath.isEmpty { return pane.logicalPath == logicalPath }
+                return pane.isActivePane && !pane.logicalPath.isEmpty
+            }
         }
-        if let fallback = editorPanes.values.first(where: { $0.logicalPath == logicalPath }) {
-            fallback.handleCommand(command)
+    }
+
+    @discardableResult
+    func dispatchEditorCommand(_ command: EditorPaneCommand, forLogicalPath logicalPath: String) -> Bool {
+        let sceneFilter = commandSceneBinding?.id
+        let candidates = sceneFilter.map { id in editorPanes.values.filter { $0.sceneID == id } } ?? Array(editorPanes.values)
+        if let active = candidates.first(where: { $0.isActivePane && $0.logicalPath == logicalPath }) {
+            return active.handleCommand(command)
         }
+        if let fallback = candidates.first(where: { $0.logicalPath == logicalPath }) {
+            return fallback.handleCommand(command)
+        }
+        return false
     }
 
     private func bumpNoteDataRevision() {
@@ -1284,325 +1326,5 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             streamable: p.capabilities.streamable,
             writable: p.capabilities.writable
         )
-    }
-}
-
-@MainActor
-final class SpitiPluginEditorBridge: PluginEditorHost {
-    private weak var host: SpitiPluginHost?
-
-    init(host: SpitiPluginHost) {
-        self.host = host
-    }
-
-    var currentSelection: PluginEditorSelection? {
-        host?.currentEditorSelection
-    }
-
-    func editorToolbarMode(for logicalPath: String) -> PluginScopedID? {
-        host?.editorToolbarMode(for: logicalPath)
-    }
-
-    var currentUserName: String {
-        if let memberName = host?.hostStore?.roster?.currentMember?.name.trimmingCharacters(in: .whitespacesAndNewlines),
-           !memberName.isEmpty {
-            return memberName
-        }
-        if let displayName = host?.hostStore?.displayName.trimmingCharacters(in: .whitespacesAndNewlines),
-           !displayName.isEmpty {
-            return displayName
-        }
-        return "You"
-    }
-
-    func scrollToSourceRange(logicalPath: String, range: Range<Int>, pulseHighlight: Bool) {
-        host?.dispatchEditorCommand(
-            .scrollToSourceRange(range, pulseHighlight: pulseHighlight),
-            forLogicalPath: logicalPath
-        )
-    }
-
-    func invalidateDecorations(for logicalPath: String) {
-        host?.bumpEditorDecorationsRevision()
-    }
-
-    func presentEditorOverlay(_ overlay: PluginEditorOverlay) {
-        host?.dispatchEditorCommand(.presentOverlay(overlay), forLogicalPath: overlay.logicalPath)
-    }
-
-    func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String) {
-        host?.dispatchEditorCommand(.focusDecoration(key), forLogicalPath: logicalPath)
-    }
-
-    func setEditorToolbarMode(_ mode: PluginScopedID?, logicalPath: String) {
-        host?.dispatchEditorCommand(.setToolbarMode(mode), forLogicalPath: logicalPath)
-    }
-
-    func invalidateEditorToolbar() {
-        host?.invalidateActiveEditorToolbars()
-    }
-}
-
-@MainActor
-final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
-    private weak var host: SpitiPluginHost?
-
-    init(host: SpitiPluginHost) {
-        self.host = host
-    }
-
-    var metadataRevision: Int {
-        host?.hostStore?.workspaceMetadataRevision ?? 0
-    }
-
-    var metadataRevisionPublisher: AnyPublisher<Int, Never> {
-        host?.hostStore?.workspaceMetadataRevisionSubject.eraseToAnyPublisher()
-            ?? Empty(completeImmediately: false).eraseToAnyPublisher()
-    }
-
-    func pathExists(_ logicalPath: String) -> Bool {
-        guard let store = host?.hostStore else {
-            let trimmed = logicalPath.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return false }
-            let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
-            return host?.isKnownVirtualOrUnavailablePath(normalized) == true
-        }
-        switch store.resolveTarget(forLogicalPath: logicalPath) {
-        case .root, .virtualPlugin, .note, .folder, .storageCollision:
-            return true
-        case .missing, .invalidPath:
-            return false
-        }
-    }
-
-    func noteSummary(for logicalPath: String) -> PluginNoteSummary? {
-        guard let store = host?.hostStore,
-              let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) else {
-            return nil
-        }
-        return summary(forStoragePath: storagePath, in: store)
-    }
-
-    func noteBody(for logicalPath: String) -> String? {
-        guard let store = host?.hostStore,
-              let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath),
-              store.exists(storagePath) else {
-            return nil
-        }
-        return store.text(for: storagePath)
-    }
-
-    func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] {
-        guard let host, let store = host.hostStore else { return [] }
-        let key = PropertySchema.normalizeKey(propertyKey)
-        guard !key.isEmpty else { return [] }
-        let observations = store.queryPropertyRows
-        return store.linkMetadata.entries.compactMap { entry in
-            guard entry.isDiscoveryAdmitted else { return nil }
-            if let observation = observations.observation(for: key, path: entry.path),
-               let value = host.propertyValue(observation), !value.isEmpty {
-                return (store.pathCatalog.logicalPath(forStorage: entry.path), value)
-            }
-            let pluginProps = store.pathMetadata.pluginProperties(forStoragePath: entry.path)
-            if let value = pluginProps[key], !value.isEmpty {
-                return (store.pathCatalog.logicalPath(forStorage: entry.path), value)
-            }
-            return nil
-        }
-    }
-
-    func resolveNote(target: String, relativeTo sourceLogicalPath: String) -> PluginNoteSummary? {
-        guard let store = host?.hostStore else { return nil }
-        let sourceStoragePath: String
-        if let existing = store.pathCatalog.resolveStoragePath(forLogical: sourceLogicalPath) {
-            sourceStoragePath = existing
-        } else {
-            switch store.pathCatalog.resolveForWrite(logicalPath: sourceLogicalPath) {
-            case .existing(let path), .create(let path):
-                sourceStoragePath = path
-            case .invalidPath, .storageCollision:
-                return nil
-            }
-        }
-        guard let targetStoragePath = store.pathCatalog.resolveNoteLink(target, from: sourceStoragePath) else {
-            return nil
-        }
-        return summary(forStoragePath: targetStoragePath, in: store)
-    }
-
-    func noteIcon(for logicalPath: String) -> PluginIcon? {
-        guard let store = host?.hostStore,
-              let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) else {
-            return nil
-        }
-        let entry = store.linkMetadataEntry(forPath: storagePath)
-        return store.pluginNoteIcon(forPath: storagePath, frontmatterIcon: entry?.icon)
-    }
-
-    func searchNotes(query: String, limit: Int) -> [PluginNoteSummary] {
-        guard let store = host?.hostStore, limit > 0 else { return [] }
-        let matches = store.searchNoteSummaries(
-            query: query,
-            limit: limit,
-            excludingPath: nil,
-            includeViews: false,
-            allowEmptyQuery: true
-        )
-        return matches.compactMap { summary(for: $0, in: store) }
-    }
-
-    func setNoteProperty(for logicalPath: String, key: String, value: String) throws {
-        guard let store = host?.hostStore else {
-            throw PluginWorkspaceError.saveFailed("Workspace unavailable")
-        }
-        guard let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath),
-              store.exists(storagePath) else {
-            throw PluginWorkspaceError.noteNotFound(logicalPath)
-        }
-        do {
-            try store.setNoteProperty(atStoragePath: storagePath, key: key, value: value, nudgeSync: true)
-        } catch {
-            throw Self.translateWriteError(error, logicalPath: logicalPath, key: key)
-        }
-    }
-
-    func removeNoteProperty(for logicalPath: String, key: String) throws {
-        guard let store = host?.hostStore else {
-            throw PluginWorkspaceError.saveFailed("Workspace unavailable")
-        }
-        guard let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath),
-              store.exists(storagePath) else {
-            throw PluginWorkspaceError.noteNotFound(logicalPath)
-        }
-        do {
-            try store.removeNoteProperty(atStoragePath: storagePath, key: key, nudgeSync: true)
-        } catch {
-            throw Self.translateWriteError(error, logicalPath: logicalPath, key: key)
-        }
-    }
-
-    @discardableResult
-    func createNote(at logicalPath: String, content: String) throws -> String {
-        guard let store = host?.hostStore else {
-            throw PluginWorkspaceError.saveFailed("Workspace unavailable")
-        }
-        do {
-            return try store.createNote(atLogicalPath: logicalPath, content: content)
-        } catch {
-            throw Self.translateWriteError(error, logicalPath: logicalPath)
-        }
-    }
-
-    func canArchive(_ logicalPath: String) -> Bool {
-        guard let store = host?.hostStore,
-              let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath),
-              store.exists(storagePath) else {
-            return false
-        }
-        return store.canArchive(path: storagePath)
-    }
-
-    func setArchived(_ archived: Bool, for logicalPath: String) throws {
-        guard let store = host?.hostStore else {
-            throw PluginWorkspaceError.saveFailed("Workspace unavailable")
-        }
-        guard let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath),
-              store.exists(storagePath) else {
-            throw PluginWorkspaceError.noteNotFound(logicalPath)
-        }
-        do {
-            try store.setArchived(archived, path: storagePath)
-        } catch {
-            throw Self.translateWriteError(error, logicalPath: logicalPath)
-        }
-    }
-
-    private func summary(forStoragePath storagePath: String, in store: WorkspaceStore) -> PluginNoteSummary? {
-        guard let entry = store.linkMetadataEntry(forPath: storagePath) else { return nil }
-        return summary(for: entry, in: store)
-    }
-
-    private func summary(for entry: WorkspaceEntrySummary, in store: WorkspaceStore) -> PluginNoteSummary {
-        var properties: [String: String] = [:]
-        if let row = store.queryPropertyRows.row(for: entry.path), let host {
-            for (key, observation) in row {
-                if let value = host.propertyValue(observation) {
-                    properties[key] = value
-                }
-            }
-        }
-        let pluginProps = store.pathMetadata.pluginProperties(forStoragePath: entry.path)
-        for (key, value) in pluginProps where properties[key] == nil {
-            properties[key] = value
-        }
-        return PluginNoteSummary(
-            logicalPath: store.pathCatalog.logicalPath(forStorage: entry.path),
-            title: entry.title,
-            properties: properties,
-            isArchived: entry.isArchived,
-            createdAt: entry.createdAt,
-            updatedAt: entry.updatedAt > .distantPast ? entry.updatedAt : nil
-        )
-    }
-
-    private static func translateWriteError(
-        _ error: Error,
-        logicalPath: String,
-        key: String? = nil
-    ) -> PluginWorkspaceError {
-        if let writeError = error as? WorkspaceWriteError {
-            switch writeError {
-            case .noteNotFound:
-                return .noteNotFound(logicalPath)
-            case .noteAlreadyExists(let existing):
-                return .noteAlreadyExists(existing)
-            case .invalidPath(let detail):
-                return .invalidLogicalPath(detail)
-            case .readOnlyPropertyKey(let rejectedKey):
-                return .readOnlyPropertyKey(rejectedKey)
-            case .propertiesNotEditable:
-                return .propertiesNotEditable(logicalPath)
-            case .cannotArchiveRoot:
-                return .cannotArchive(logicalPath)
-            case .saveFailed(let detail):
-                return .saveFailed(detail)
-            }
-        }
-        if let editError = error as? NoteDocument.EditError {
-            switch editError {
-            case .reservedKey:
-                return .readOnlyPropertyKey(key ?? editError.localizedDescription)
-            case .unavailable, .unsupportedProperty:
-                return .propertiesNotEditable(logicalPath)
-            case .invalidKey, .duplicateKey, .missingProperty, .invalidIcon, .templateVariablesChanged:
-                return .saveFailed(editError.localizedDescription)
-            }
-        }
-        return .saveFailed(error.localizedDescription)
-    }
-}
-
-@MainActor
-final class SpitiPluginSceneNavigationBridge: PluginNavigationHost {
-    private weak var host: SpitiPluginHost?
-
-    init(host: SpitiPluginHost) {
-        self.host = host
-    }
-
-    func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {
-        host?.activeSceneRouter?.openPath(logicalPath, disposition)
-    }
-
-    func openURL(_ url: URL) {
-        host?.activeSceneRouter?.openURL(url)
-    }
-
-    func openPluginTarget(
-        _ target: PluginNavigationTarget,
-        disposition: PluginOpenDisposition?,
-        revealIfOpen: Bool
-    ) {
-        host?.activeSceneRouter?.openPluginTarget(target, disposition, revealIfOpen)
     }
 }

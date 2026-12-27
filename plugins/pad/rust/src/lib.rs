@@ -9,9 +9,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use spiti_plugin_api::{
-    CommandExecutionMode, CommandScope, PluginActionDescriptor, PluginCapabilities,
-    PluginDescriptor, PluginError, PluginNoteActionContext, PluginNoteActionResult,
-    PluginNoteEntry, PluginNoteStore, ResolvedTextAnchor, SpitiRustPlugin, TextAnchor,
+    CommandExecutionMode, CommandOutputField, CommandScope, PluginActionDescriptor,
+    PluginCapabilities, PluginDescriptor, PluginError, PluginNoteActionContext,
+    PluginNoteActionResult, PluginNoteEntry, PluginNoteStore, ResolvedTextAnchor, SpitiRustPlugin,
+    TextAnchor,
 };
 use uuid::Uuid;
 
@@ -132,7 +133,12 @@ impl SpitiRustPlugin for PadPlugin {
                     }
                 }),
                 produces_output: true,
-                output_fields: Vec::new(),
+                output_fields: vec![CommandOutputField {
+                    id: "thread_id".to_string(),
+                    label: "Annotation".to_string(),
+                    semantic_type: "annotation".to_string(),
+                    may_be_missing: false,
+                }],
             },
             PluginActionDescriptor {
                 action_id: "reply".to_string(),
@@ -150,7 +156,12 @@ impl SpitiRustPlugin for PadPlugin {
                     }
                 }),
                 produces_output: true,
-                output_fields: Vec::new(),
+                output_fields: vec![CommandOutputField {
+                    id: "thread_id".to_string(),
+                    label: "Annotation".to_string(),
+                    semantic_type: "annotation".to_string(),
+                    may_be_missing: false,
+                }],
             },
             PluginActionDescriptor {
                 action_id: "metadata".to_string(),
@@ -169,7 +180,12 @@ impl SpitiRustPlugin for PadPlugin {
                     }
                 }),
                 produces_output: true,
-                output_fields: Vec::new(),
+                output_fields: vec![CommandOutputField {
+                    id: "thread_id".to_string(),
+                    label: "Annotation".to_string(),
+                    semantic_type: "annotation".to_string(),
+                    may_be_missing: false,
+                }],
             },
             PluginActionDescriptor {
                 action_id: "delete".to_string(),
@@ -320,9 +336,13 @@ fn annotation_result(
     store: &dyn PluginNoteStore,
     annotation: PadAnnotation,
 ) -> Result<PluginNoteActionResult, PluginError> {
+    let thread_id = annotation.id.clone();
     let entries = store.read_entries(PAD_PLUGIN_ID)?;
     let mut resolved = resolve_annotations(store, vec![annotation], read_replies(&entries))?;
-    Ok(result(serde_json::json!({ "thread": resolved.pop() })))
+    Ok(result(serde_json::json!({
+        "thread_id": thread_id,
+        "thread": resolved.pop(),
+    })))
 }
 
 fn handle_list(
@@ -440,8 +460,12 @@ fn handle_reply(
         serde_json::to_string(&reply).map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
     store.upsert_entry(PAD_PLUGIN_ID, &reply_key(id, &reply), &json)?;
     appended.push(reply);
+    let thread_id = annotation.id.clone();
     let mut resolved = resolve_annotations(store, vec![annotation], replies)?;
-    Ok(result(serde_json::json!({ "thread": resolved.pop() })))
+    Ok(result(serde_json::json!({
+        "thread_id": thread_id,
+        "thread": resolved.pop(),
+    })))
 }
 
 fn update_metadata(

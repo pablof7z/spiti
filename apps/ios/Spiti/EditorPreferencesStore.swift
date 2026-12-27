@@ -1,4 +1,5 @@
 import Foundation
+import SpitiPluginKit
 import SwiftUI
 
 /// Device-local Mac Catalyst toolbar layout preference.
@@ -139,7 +140,11 @@ enum EditorCommandAction: Equatable, Hashable, Sendable {
 @MainActor
 final class ActiveEditorTarget {
     private(set) weak var session: SegmentedEditorSession?
+    private(set) var activeLogicalPath: String?
     var onStateChanged: (() -> Void)?
+    private var attachmentHandler: (token: UUID, handler: @MainActor (EditorAttachmentAction) async -> [String]?)?
+    private let waiter = AsyncConditionWaiter()
+    private var pendingCreatePage: SingleShotAction<String>?
 
     var canEdit: Bool {
         session?.allowsEditing == true
@@ -154,29 +159,115 @@ final class ActiveEditorTarget {
         return session.canPerformProseFormatting
     }
 
-    func register(session: SegmentedEditorSession) {
-        let changed = self.session !== session
+    func register(session: SegmentedEditorSession, logicalPath: String? = nil) {
+        let normalized = logicalPath.flatMap { $0.isEmpty ? nil : CanonicalLogicalPath($0).rawValue }
+        let changed = self.session !== session || self.activeLogicalPath != normalized
         self.session = session
+        self.activeLogicalPath = normalized
+        waiter.notify()
         if changed {
             onStateChanged?()
         }
     }
 
+    func updateLogicalPath(_ logicalPath: String?, for session: SegmentedEditorSession) {
+        guard self.session === session else { return }
+        let normalized = logicalPath.flatMap { $0.isEmpty ? nil : CanonicalLogicalPath($0).rawValue }
+        guard activeLogicalPath != normalized else { return }
+        activeLogicalPath = normalized
+        waiter.notify()
+    }
+
     func notifyStateChanged(from session: SegmentedEditorSession) {
         guard self.session === session else { return }
+        waiter.notify()
         onStateChanged?()
     }
 
     func unregister(session: SegmentedEditorSession) {
         guard self.session === session else { return }
         self.session = nil
+        self.activeLogicalPath = nil
+        resolveCreatePage(nil)
+        waiter.notify()
         onStateChanged?()
+    }
+
+    func registerAttachmentHandler(
+        token: UUID,
+        handler: @escaping @MainActor (EditorAttachmentAction) async -> [String]?
+    ) {
+        attachmentHandler = (token, handler)
+    }
+
+    func unregisterAttachmentHandler(token: UUID) {
+        if attachmentHandler?.token == token {
+            attachmentHandler = nil
+        }
+    }
+
+    func waitUntilReady(logicalPath: String? = nil, timeout: Duration = .milliseconds(1500)) async -> Bool {
+        let expected = logicalPath.flatMap { $0.isEmpty ? nil : CanonicalLogicalPath($0).rawValue }
+        return await waiter.waitUntil(timeout: timeout) { [weak self] in
+            guard let self, self.canEdit else { return false }
+            if let expected {
+                return self.activeLogicalPath == expected
+            }
+            return true
+        }
+    }
+
+    func resolveCreatePage(_ resolvedStoragePath: String?) {
+        guard let pending = pendingCreatePage else { return }
+        pendingCreatePage = nil
+        pending.finish(resolvedStoragePath)
+    }
+
+    func performCreatePage() async -> String? {
+        guard let session, session.allowsEditing else { return nil }
+        pendingCreatePage?.finish(nil)
+        let action = SingleShotAction<String>()
+        pendingCreatePage = action
+        guard session.performEditorCommand(.createPageFromSelection) else {
+            resolveCreatePage(nil)
+            return nil
+        }
+        if session.proseAction == nil && pendingCreatePage === action {
+            // Non-prose/checklist promotion resolves synchronously through onOpenLinkedTarget / onOpenPendingSubNote.
+            resolveCreatePage(nil)
+        }
+        return await action.wait(timeout: .seconds(3))
+    }
+
+    func performAttachment(_ action: EditorAttachmentAction) async -> [String]? {
+        guard canEdit, let handler = attachmentHandler?.handler else { return nil }
+        return await handler(action)
     }
 
     @discardableResult
     func perform(_ action: EditorCommandAction) -> Bool {
         guard let session else { return false }
         return session.performEditorCommand(action)
+    }
+}
+
+/// Out-of-band overlay dismissal tracker for `SegmentedNoteEditor` so plugin overlay
+/// `onDismiss` callbacks fire deterministically on replacement, dismissal, path change, or teardown.
+@MainActor
+final class EditorOverlayDismissTracker {
+    private var activeDismiss: (id: UUID, callback: @MainActor () -> Void)?
+
+    func track(invocationID: UUID, onDismiss: (@MainActor () -> Void)?) {
+        fireIfNeeded()
+        if let onDismiss {
+            activeDismiss = (invocationID, onDismiss)
+        }
+    }
+
+    func fireIfNeeded() {
+        guard let current = activeDismiss else { return }
+        activeDismiss = nil
+        current.callback()
     }
 }
 

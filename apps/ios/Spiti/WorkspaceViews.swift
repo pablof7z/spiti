@@ -1,6 +1,5 @@
 import Combine
 import NotesPeer
-import PhotosUI
 import SpitiPluginKit
 import SwiftUI
 
@@ -223,11 +222,9 @@ struct WorkspaceDocumentScreen: View {
     @State private var saveRecoveredTrigger = 0
 
     // Attachment capture & insertion state
-    @State private var showingPhotosPicker = false
     @State private var showingCamera = false
     @State private var showingVoiceRecorder = false
-    @State private var showingFileImporter = false
-    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var pendingAttachmentAction: SingleShotAction<[String]>?
     @State private var pendingInsertToken = 0
     @State private var pendingInsertText: String?
     @State private var activeLightbox: LightboxContent?
@@ -240,12 +237,13 @@ struct WorkspaceDocumentScreen: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.pluginNavigation) private var pluginNavigation
     @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
+    @Environment(\.workspaceWindowSceneID) private var windowSceneID
+    @Environment(\.activeEditorTarget) private var activeEditorTarget
     #if targetEnvironment(macCatalyst)
     @Environment(\.openWindow) private var openWindow
     @Environment(\.workspaceOpenInNewWindow) private var openInNewWindow
     @Environment(\.workspaceOpenWebLink) private var openWebLink
     @Environment(\.workspaceOpenResolvedNote) private var openResolvedNote
-    @Environment(\.workspaceWindowSceneID) private var windowSceneID
     #endif
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -815,6 +813,7 @@ struct WorkspaceDocumentScreen: View {
         }
         blockInsertion = nil
         movedDocumentFrom = nil
+        pendingAttachmentAction?.finish(nil); pendingAttachmentAction = nil
         flushAndCommitDraftIfNeeded(notifyRoute: false)
         if let oldPath = activePath {
             finalizeLeavingDocument(path: oldPath, isCompactDraftHandoff: false)
@@ -1173,47 +1172,29 @@ struct WorkspaceDocumentScreen: View {
                 pageSettings(for: activePath, title: titleText)
             }
         }
-        .photosPicker(isPresented: $showingPhotosPicker, selection: $selectedPhotoItem, matching: .images)
-        .onChange(of: selectedPhotoItem) { _, item in
-            guard let item else { return }
-            selectedPhotoItem = nil
-            loadSelectedPhoto(item)
-        }
-        .sheet(isPresented: $showingVoiceRecorder) {
+        .sheet(isPresented: $showingVoiceRecorder, onDismiss: {
+            let pending = pendingAttachmentAction
+            pendingAttachmentAction = nil
+            pending?.finish(nil)
+        }) {
             VoiceNoteRecorderSheet { url, filename in
-                attachFile(from: url, originalFilename: filename, cleanupAfter: true)
-            }
-        }
-        .fileImporter(
-            isPresented: $showingFileImporter,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            switch result {
-            case .success(let urls):
-                var rejectedAny = false
-                for url in urls {
-                    if WorkspaceMedia.isRejectedAttachmentFileURL(url) {
-                        rejectedAny = true
-                        continue
-                    }
-                    let accessed = url.startAccessingSecurityScopedResource()
-                    defer {
-                        if accessed { url.stopAccessingSecurityScopedResource() }
-                    }
-                    attachFile(from: url, originalFilename: url.lastPathComponent, cleanupAfter: false)
-                }
-                if rejectedAny {
-                    noteActionIssue = "Markdown files and folders cannot be attached to a note."
-                }
-            case .failure(let error):
-                noteActionIssue = error.localizedDescription
+                let assetPath = attachFile(from: url, originalFilename: filename, cleanupAfter: true)
+                let pending = pendingAttachmentAction
+                pendingAttachmentAction = nil
+                pending?.finish(assetPath.map { [$0] })
             }
         }
         #if !targetEnvironment(macCatalyst)
-        .fullScreenCover(isPresented: $showingCamera) {
+        .fullScreenCover(isPresented: $showingCamera, onDismiss: {
+            let pending = pendingAttachmentAction
+            pendingAttachmentAction = nil
+            pending?.finish(nil)
+        }) {
             CameraPhotoPicker { image in
-                attachImage(image)
+                let assetPath = attachImage(image)
+                let pending = pendingAttachmentAction
+                pendingAttachmentAction = nil
+                pending?.finish(assetPath.map { [$0] })
             }
             .ignoresSafeArea()
         }
@@ -1245,6 +1226,9 @@ struct WorkspaceDocumentScreen: View {
         }
         .onAppear {
             onRegisterFlush?(flushRegistrationToken) { flushAndCommitDraftIfNeeded() }
+            if isActivePane {
+                activeEditorTarget?.registerAttachmentHandler(token: flushRegistrationToken) { await performAttachmentFlow($0) }
+            }
             if let activePath {
                 if isActivePane { scheduleBeginViewing(path: activePath); sync.showNote(activePath, editing: isEditorFocused) }
                 if autoFocus, let consumeAutoFocus {
@@ -1253,10 +1237,17 @@ struct WorkspaceDocumentScreen: View {
                 }
             }
         }
+        .onChange(of: windowSceneID) { _, _ in
+            if isActivePane {
+                activeEditorTarget?.registerAttachmentHandler(token: flushRegistrationToken) { await performAttachmentFlow($0) }
+            }
+        }
         .onChange(of: isActivePane) { _, active in
             if active {
+                activeEditorTarget?.registerAttachmentHandler(token: flushRegistrationToken) { await performAttachmentFlow($0) }
                 if let activePath { scheduleBeginViewing(path: activePath); sync.showNote(activePath, editing: isEditorFocused) }
             } else {
+                activeEditorTarget?.unregisterAttachmentHandler(token: flushRegistrationToken)
                 cancelPendingBeginViewing(); store.endViewing(token: viewVisibilityToken); flushAndCommitDraftIfNeeded()
                 if let activePath {
                     markExplicitSave(for: activePath, force: false)
@@ -1265,6 +1256,9 @@ struct WorkspaceDocumentScreen: View {
             }
         }
         .onChange(of: activePath) { oldPath, newPath in
+            if isActivePane {
+                activeEditorTarget?.registerAttachmentHandler(token: flushRegistrationToken) { await performAttachmentFlow($0) }
+            }
             let isInPlaceMove = movedDocumentFrom != nil && movedDocumentFrom == oldPath
             if oldPath != nil && newPath != nil && oldPath != newPath && !autoFocus && !isInPlaceMove {
                 isEditing = false
@@ -1283,6 +1277,8 @@ struct WorkspaceDocumentScreen: View {
             }
         }
         .onDisappear {
+            pendingAttachmentAction?.finish(nil); pendingAttachmentAction = nil
+            activeEditorTarget?.unregisterAttachmentHandler(token: flushRegistrationToken)
             onUnregisterFlush?(flushRegistrationToken)
             cancelPendingBeginViewing()
             store.endViewing(token: viewVisibilityToken)
@@ -1315,12 +1311,40 @@ struct WorkspaceDocumentScreen: View {
         .sensoryFeedback(.success, trigger: saveRecoveredTrigger)
     }
 
-    private func loadSelectedPhoto(_ item: PhotosPickerItem) {
-        Task { @MainActor in
-            if let data = try? await item.loadTransferable(type: Data.self),
-               let image = UIImage(data: data) {
-                attachImage(image)
+    private func performAttachmentFlow(_ action: EditorAttachmentAction) async -> [String]? {
+        _ = ensureNotePathForAttachment()
+        switch action {
+        case .photoLibrary:
+            guard let data = await PhotoPickerPresenter.shared.pickImageData(preferredSceneID: windowSceneID),
+                  let image = UIImage(data: data),
+                  let assetPath = attachImage(image) else { return nil }
+            return [assetPath]
+        case .takePhoto:
+            if canCapturePhotoWithCamera {
+                let singleShot = SingleShotAction<[String]>()
+                pendingAttachmentAction?.finish(nil); pendingAttachmentAction = singleShot
+                showingCamera = true
+                return await singleShot.wait()
             }
+            guard let data = await PhotoPickerPresenter.shared.pickImageData(preferredSceneID: windowSceneID),
+                  let image = UIImage(data: data), let assetPath = attachImage(image) else { return nil }
+            return [assetPath]
+        case .recordVoiceNote:
+            let singleShot = SingleShotAction<[String]>()
+            pendingAttachmentAction?.finish(nil); pendingAttachmentAction = singleShot
+            showingVoiceRecorder = true
+            return await singleShot.wait()
+        case .chooseFile:
+            guard let urls = await DocumentPickerPresenter.shared.pickFiles(contentTypes: [.item], allowsMultipleSelection: true, preferredSceneID: windowSceneID) else { return nil }
+            var rejectedAny = false; var attached: [String] = []
+            for url in urls {
+                if WorkspaceMedia.isRejectedAttachmentFileURL(url) { rejectedAny = true; continue }
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                if let assetPath = attachFile(from: url, originalFilename: url.lastPathComponent, cleanupAfter: false) { attached.append(assetPath) }
+            }
+            if rejectedAny { noteActionIssue = "Markdown files and folders cannot be attached to a note." }
+            return attached.isEmpty ? nil : attached
         }
     }
 
@@ -1465,20 +1489,8 @@ struct WorkspaceDocumentScreen: View {
                 quickLookItem = QuickLookPreviewItem(url: url)
             },
             onAttach: { action in
-                _ = ensureNotePathForAttachment()
-                switch action {
-                case .photoLibrary:
-                    showingPhotosPicker = true
-                case .takePhoto:
-                    if canCapturePhotoWithCamera {
-                        showingCamera = true
-                    } else {
-                        showingPhotosPicker = true
-                    }
-                case .recordVoiceNote:
-                    showingVoiceRecorder = true
-                case .chooseFile:
-                    showingFileImporter = true
+                Task { @MainActor in
+                    _ = await performAttachmentFlow(action)
                 }
             },
             canTakePhoto: canCapturePhotoWithCamera,
@@ -1581,14 +1593,17 @@ struct WorkspaceDocumentScreen: View {
         return effectivePath
     }
 
-    private func attachImage(_ image: UIImage) {
+    @discardableResult
+    private func attachImage(_ image: UIImage) -> String? {
         let targetPath = ensureNotePathForAttachment()
-        guard let imported = store.importPhoto(image, forNotePath: targetPath) else { return }
+        guard let imported = store.importPhoto(image, forNotePath: targetPath) else { return nil }
         pendingInsertText = imported.markdown
         pendingInsertToken += 1
+        return imported.assetPath
     }
 
-    private func attachFile(from url: URL, originalFilename: String, cleanupAfter: Bool) {
+    @discardableResult
+    private func attachFile(from url: URL, originalFilename: String, cleanupAfter: Bool) -> String? {
         defer {
             if cleanupAfter {
                 try? FileManager.default.removeItem(at: url)
@@ -1599,9 +1614,10 @@ struct WorkspaceDocumentScreen: View {
             fromFileURL: url,
             originalFilename: originalFilename,
             forNotePath: targetPath
-        ) else { return }
+        ) else { return nil }
         pendingInsertText = imported.markdown
         pendingInsertToken += 1
+        return imported.assetPath
     }
 
     private func handleBodyEdit(_ newBody: String, base: NoteDocument, snapshot: PeerNoteEditSnapshot?) {
@@ -1657,10 +1673,18 @@ struct WorkspaceDocumentScreen: View {
 
     private func handleCreateOrOpenSubNote(_ block: MarkdownBlock) {
         flushAndCommitDraftIfNeeded()
-        guard let activePath else { return }
+        guard let activePath else {
+            activeEditorTarget?.resolveCreatePage(nil)
+            return
+        }
         let draft = PendingSubNote(parentPath: activePath, block: block)
-        guard !draft.title.isEmpty else { return }
-        onNavigate(.file(path: store.proposedSubNotePath(for: draft), autoFocus: true, pendingSubNote: draft))
+        guard !draft.title.isEmpty else {
+            activeEditorTarget?.resolveCreatePage(nil)
+            return
+        }
+        let proposed = store.proposedSubNotePath(for: draft)
+        activeEditorTarget?.resolveCreatePage(proposed)
+        onNavigate(.file(path: proposed, autoFocus: true, pendingSubNote: draft))
     }
 
     private func handleOpenLinkedTarget(_ target: String, disposition: OpenDisposition? = nil) {
@@ -1679,6 +1703,7 @@ struct WorkspaceDocumentScreen: View {
             openURL: openURL,
             openWebLink: webHandler,
             onOpenNote: { resolved, resolvedDisposition in
+                activeEditorTarget?.resolveCreatePage(resolved)
                 #if targetEnvironment(macCatalyst)
                 if resolvedDisposition != .currentPane, let openResolvedNote {
                     openResolvedNote(WorkspaceResolvedNoteTarget(path: resolved), resolvedDisposition)

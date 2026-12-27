@@ -337,7 +337,7 @@ final class PluginHostTests: XCTestCase {
         )
 
         let commands = store.pluginHost.launcherCommands()
-        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Mount Mosaico View" && $0.command.acceptsPathParameter })
+        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Mount Mosaico View" && $0.command.acceptsScopedCreationPath })
         XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Send Action to Agent" && $0.command.parameters.count == 2 })
         XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Refresh Roster" })
         XCTAssertFalse(commands.contains { $0.pluginID == "mosaico" && ($0.command.id == "open-channels" || $0.command.id == "open-sessions") })
@@ -350,7 +350,9 @@ final class PluginHostTests: XCTestCase {
         let mount = try XCTUnwrap(store.pluginHost.pluginExecutableCommandDescriptors().first {
             $0.id == "plugin.mosaico.mount-view"
         })
-        XCTAssertFalse(mount.supportsPipelineExecution)
+        XCTAssertTrue(mount.supportsPipelineExecution)
+        XCTAssertTrue(mount.requiresInteractiveUI)
+        XCTAssertEqual(mount.outputFields.map(\.id), ["path", "uri"])
         XCTAssertTrue(dispatch.supportsPipelineExecution)
         XCTAssertEqual(dispatch.source, "mac_app")
         XCTAssertTrue(store.pluginHost.workspace.pathExists("/projects/spiti/mosaico"))
@@ -413,13 +415,18 @@ final class PluginHostTests: XCTestCase {
         var focusedDecoration: PluginScopedID?
         var presentedOverlay: PluginEditorOverlay?
         store.pluginHost.editorPanes[inactivePaneID] = SpitiPluginHost.EditorPaneBinding(
+            sceneID: "default",
             logicalPath: logicalPath,
             isActivePane: false,
             selectionProvider: { nil },
             toolbarModeProvider: { nil },
-            handleCommand: { _ in inactiveCommands.append("unexpected") }
+            handleCommand: { _ in
+                inactiveCommands.append("unexpected")
+                return true
+            }
         )
         store.pluginHost.editorPanes[activePaneID] = SpitiPluginHost.EditorPaneBinding(
+            sceneID: "default",
             logicalPath: logicalPath,
             isActivePane: true,
             selectionProvider: {
@@ -434,11 +441,12 @@ final class PluginHostTests: XCTestCase {
                 switch command {
                 case .focusDecoration(let key):
                     focusedDecoration = key
-                case .presentOverlay(let overlay):
+                case .presentOverlay(let overlay, _):
                     presentedOverlay = overlay
                 case .scrollToSourceRange, .setToolbarMode, .invalidateToolbar:
                     break
                 }
+                return true
             }
         )
 
@@ -524,7 +532,7 @@ final class PluginHostTests: XCTestCase {
             router: ScenePluginRouter(
                 openPath: { _, _ in },
                 openURL: { _ in },
-                openPluginTarget: { _, _, _ in },
+                openPluginTarget: { _, _, _ in nil },
                 updatePluginPane: { _, _, _ in },
                 ownsPane: { _ in false },
                 selectedLogicalPath: { logicalPath },
@@ -544,6 +552,7 @@ final class PluginHostTests: XCTestCase {
         var activeToolbarMode: PluginScopedID?
         let toolbarPaneID = UUID()
         store.pluginHost.editorPanes[toolbarPaneID] = SpitiPluginHost.EditorPaneBinding(
+            sceneID: "default",
             logicalPath: logicalPath,
             isActivePane: true,
             selectionProvider: { nil },
@@ -556,6 +565,7 @@ final class PluginHostTests: XCTestCase {
                         store.pluginHost.notifyEditorToolbarModeDismissed(previous, logicalPath: logicalPath)
                     }
                 }
+                return true
             }
         )
         defer { store.pluginHost.editorPanes.removeValue(forKey: toolbarPaneID) }
@@ -598,6 +608,7 @@ final class PluginHostTests: XCTestCase {
         // Clicking Highlight again while locked AND text is selected must unlock (not duplicate highlight)
         let selectionPaneID = UUID()
         store.pluginHost.editorPanes[selectionPaneID] = SpitiPluginHost.EditorPaneBinding(
+            sceneID: "default",
             logicalPath: logicalPath,
             isActivePane: true,
             selectionProvider: {
@@ -608,7 +619,7 @@ final class PluginHostTests: XCTestCase {
                 )
             },
             toolbarModeProvider: { activeToolbarMode },
-            handleCommand: { _ in }
+            handleCommand: { _ in true }
         )
         defer { store.pluginHost.editorPanes.removeValue(forKey: selectionPaneID) }
         let decorationsBeforeUnlock = store.pluginHost.editorDecorations(for: logicalPath).count
@@ -632,6 +643,7 @@ final class PluginHostTests: XCTestCase {
         let noteBPath = "/note-b"
         let noteBPaneID = UUID()
         store.pluginHost.editorPanes[noteBPaneID] = SpitiPluginHost.EditorPaneBinding(
+            sceneID: "default",
             logicalPath: noteBPath,
             isActivePane: false,
             selectionProvider: { nil },
@@ -640,6 +652,7 @@ final class PluginHostTests: XCTestCase {
                 if case .setToolbarMode(let mode) = command {
                     noteBToolbarMode = mode
                 }
+                return true
             }
         )
         defer { store.pluginHost.editorPanes.removeValue(forKey: noteBPaneID) }
@@ -1102,7 +1115,7 @@ final class PluginHostTests: XCTestCase {
             router: ScenePluginRouter(
                 openPath: { _, _ in },
                 openURL: { _ in },
-                openPluginTarget: { _, _, _ in },
+                openPluginTarget: { _, _, _ in nil },
                 updatePluginPane: { _, _, _ in },
                 ownsPane: { _ in false },
                 selectedLogicalPath: { "/review" },
@@ -1131,7 +1144,7 @@ final class PluginHostTests: XCTestCase {
             router: ScenePluginRouter(
                 openPath: { _, _ in },
                 openURL: { _ in },
-                openPluginTarget: { target, _, _ in sceneAOpened.append(target.descriptor) },
+                openPluginTarget: { target, _, _ in sceneAOpened.append(target.descriptor); return nil },
                 updatePluginPane: { _, _, _ in },
                 ownsPane: { _ in false },
                 selectedLogicalPath: { "/a" },
@@ -1144,7 +1157,7 @@ final class PluginHostTests: XCTestCase {
             router: ScenePluginRouter(
                 openPath: { _, _ in },
                 openURL: { _ in },
-                openPluginTarget: { target, _, _ in sceneBOpened.append(target.descriptor) },
+                openPluginTarget: { target, _, _ in sceneBOpened.append(target.descriptor); return nil },
                 updatePluginPane: { _, _, _ in },
                 ownsPane: { _ in false },
                 selectedLogicalPath: { "/b" },
@@ -1255,11 +1268,17 @@ final class PluginHostTests: XCTestCase {
             perform: { _, _ in .executed(nil) }
         ))
 
-        // At zero windows: app-scoped commands available; window-scoped commands unavailable with reason.
+        // At zero windows: programmatic app-scoped commands (e.g. window.new) are available,
+        // interactive-UI commands (e.g. app.settings) are rejected programmatically, and
+        // window-scoped commands are unavailable with reason.
         let zeroDescs = await router.listCommandDescriptors()
+        let newWindowDesc = zeroDescs.first { $0.id == CommandID.newWindow }
         let settingsDesc = zeroDescs.first { $0.id == CommandID.settings }
         let newNoteDesc = zeroDescs.first { $0.id == CommandID.newNote }
-        XCTAssertEqual(settingsDesc?.available, true)
+        XCTAssertEqual(newWindowDesc?.available, true)
+        XCTAssertEqual(newWindowDesc?.scope, "app")
+        XCTAssertEqual(newWindowDesc?.producesOutput, true)
+        XCTAssertEqual(settingsDesc?.available, false)
         XCTAssertEqual(settingsDesc?.scope, "app")
         XCTAssertEqual(newNoteDesc?.available, false)
         XCTAssertEqual(newNoteDesc?.scope, "window")
@@ -1623,7 +1642,11 @@ final class PluginHostTests: XCTestCase {
             func invalidateDecorations(for logicalPath: String) {
                 invalidatedPaths.append(logicalPath)
             }
-            func presentEditorOverlay(_ overlay: PluginEditorOverlay) {}
+            @discardableResult
+            func presentEditorOverlay(_ overlay: PluginEditorOverlay, onDismiss: (@MainActor () -> Void)?) -> Bool {
+                onDismiss?()
+                return false
+            }
             func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String) {}
             func setEditorToolbarMode(_ mode: PluginScopedID?, logicalPath: String) {}
             func invalidateEditorToolbar() {}

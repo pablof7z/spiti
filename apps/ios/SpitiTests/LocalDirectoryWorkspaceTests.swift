@@ -301,7 +301,7 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
                     return .failed(reason: "Missing URI.")
                 }
                 opened.append((uri, input.disposition, input.dismissNavigationOverlays))
-                return OpenURIArguments.opened(uri: .string(uri), pane: .string("pane-1"))
+                return .executed(CommandOutputSchemas.workspaceObjectValue(path: nil, uri: uri, pane: "pane-1"))
             }
             func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
                 ResolvedCommandTargetInfo(title: "Rec", subtitle: nil, systemImage: "command", isStale: false)

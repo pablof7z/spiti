@@ -13,6 +13,8 @@ final class WorkspaceLayoutController: ObservableObject {
     @Published private(set) var closedHistoryByLayout: [WorkspaceLayoutID: [ClosedWorkspaceEntry]] = [:]
     @Published var expandedNodeIDs: Set<String> = []
     var mountedTabMRU: [UUID] = []
+    let paneHandles = OpaqueHandleTable<UUID>(prefix: "pane")
+    let tabHandles = OpaqueHandleTable<UUID>(prefix: "tab")
 
     private let layoutStore: WorkspaceLayoutStore?
     private(set) var fallbackSelection: WorkspaceSidebarSelection
@@ -349,6 +351,7 @@ final class WorkspaceLayoutController: ObservableObject {
             if tabs[tabIdx].activePaneID == id {
                 tabs[tabIdx].activePaneID = result.fallbackFocusID ?? remaining.firstLeafID
             }
+            pruneHandles(paneIDs: [id])
             onPanesClosed?([id])
             persistImmediately()
             return true
@@ -394,8 +397,8 @@ final class WorkspaceLayoutController: ObservableObject {
             pane.historyIndex = 0
             pane.pendingAutoFocusPath = nil
             pane.targetName = nil
-            pane.commandTargetHandle = nil
         }
+        pruneHandles(paneIDs: [paneID])
         onPanesClosed?([paneID])
         persistImmediately()
     }
@@ -442,18 +445,6 @@ final class WorkspaceLayoutController: ObservableObject {
         persistImmediately()
     }
 
-    func selectTab(at index: Int) {
-        guard index >= 0, index < tabs.count else { return }
-        selectTab(id: tabs[index].id)
-    }
-
-    func selectAdjacentTab(delta: Int) {
-        guard tabs.count > 1 else { return }
-        let count = tabs.count
-        let nextIndex = (activeTabIndex + delta % count + count) % count
-        selectTab(id: tabs[nextIndex].id)
-    }
-
     @discardableResult
     func closeTab(id: UUID) -> Bool {
         guard tabs.count > 1, let idx = tabs.firstIndex(where: { $0.id == id }) else {
@@ -470,10 +461,11 @@ final class WorkspaceLayoutController: ObservableObject {
         }
         tabs.remove(at: idx)
         if activeTabID == id {
-            let nextIdx = min(idx, tabs.count - 1)
-            activeTabID = tabs[nextIdx].id
+            activeTabID = tabs[min(idx, tabs.count - 1)].id
         }
-        onPanesClosed?(closingLeaves.map(\.id))
+        let closedPaneIDs = closingLeaves.map(\.id)
+        pruneHandles(paneIDs: closedPaneIDs, tabIDs: [id])
+        onPanesClosed?(closedPaneIDs)
         persistImmediately()
         return true
     }
@@ -481,27 +473,22 @@ final class WorkspaceLayoutController: ObservableObject {
     func closeOtherTabs(keeping id: UUID) {
         guard let keep = tabs.first(where: { $0.id == id }) else { return }
         var closedIDs: [UUID] = []
+        var closedTabIDs: [UUID] = []
         var closedSnapshots: [ClosedTabSnapshot] = []
         for (idx, tab) in tabs.enumerated() where tab.id != id {
+            closedTabIDs.append(tab.id)
             for leaf in tab.root.allLeaves {
-                flushPane(id: leaf.id)
-                unregisterFlushHandler(for: leaf.id)
-                closedIDs.append(leaf.id)
+                flushPane(id: leaf.id); unregisterFlushHandler(for: leaf.id); closedIDs.append(leaf.id)
             }
             if let sanitizedTab = tab.sanitizedForClosedHistory() {
                 closedSnapshots.append(ClosedTabSnapshot(tab: sanitizedTab, index: idx))
             }
         }
-        if closedSnapshots.count == 1 {
-            pushClosedEntry(.tab(closedSnapshots[0]))
-        } else if closedSnapshots.count > 1 {
-            pushClosedEntry(.tabBatch(closedSnapshots))
-        }
-        tabs = [keep]
-        activeTabID = keep.id
-        if !closedIDs.isEmpty {
-            onPanesClosed?(closedIDs)
-        }
+        if closedSnapshots.count == 1 { pushClosedEntry(.tab(closedSnapshots[0])) }
+        else if closedSnapshots.count > 1 { pushClosedEntry(.tabBatch(closedSnapshots)) }
+        tabs = [keep]; activeTabID = keep.id
+        pruneHandles(paneIDs: closedIDs, tabIDs: closedTabIDs)
+        if !closedIDs.isEmpty { onPanesClosed?(closedIDs) }
         persistImmediately()
     }
 
@@ -575,6 +562,7 @@ final class WorkspaceLayoutController: ObservableObject {
 
     private func insertRestoredTab(_ tab: WorkspaceTab, at preferredIndex: Int) {
         if isSingleTabSinglePane && activeSelection == .empty {
+            pruneHandles(paneIDs: [activePaneID], tabIDs: [activeTabID])
             tabs = [tab]
             return
         }
@@ -811,9 +799,11 @@ final class WorkspaceLayoutController: ObservableObject {
         guard !layoutID.isDefault else { return false }
         closedHistoryByLayout.removeValue(forKey: layoutID)
         let leafIDs: [UUID]
+        let closedTabIDs: [UUID]
         if layoutID == activeLayoutID {
             flushAllPanes()
             leafIDs = tabs.flatMap { $0.root.allLeaves.map(\.id) }
+            closedTabIDs = tabs.map(\.id)
             paneFlushHandlers.removeAll()
             layoutStore?.deleteSnapshot(for: layoutID)
             activeLayoutID = .default
@@ -840,8 +830,10 @@ final class WorkspaceLayoutController: ObservableObject {
             }
         } else {
             leafIDs = layoutStore?.persistedLeafPaneIDs(for: layoutID) ?? []
+            closedTabIDs = layoutStore?.persistedTabIDs(for: layoutID) ?? []
             layoutStore?.deleteSnapshot(for: layoutID)
         }
+        pruneHandles(paneIDs: leafIDs, tabIDs: closedTabIDs)
         if !leafIDs.isEmpty {
             onPanesClosed?(leafIDs)
         }

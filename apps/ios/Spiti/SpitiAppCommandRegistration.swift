@@ -14,8 +14,12 @@ enum SpitiAppCommandRegistration {
             isAvailable: { true },
             unavailableReason: { nil },
             perform: { _, _ in
+                let existing = router.registeredSceneIDs()
                 opener.openNewWindow()
-                return .executed(nil)
+                let newSceneID = await router.waitForNewRegisteredScene(excluding: existing, timeout: .seconds(5))
+                return .executed(CommandOutputSchemas.windowValue(
+                    window: ActiveSceneTracker.shared.windowHandle(for: newSceneID)
+                ))
             }
         ))
         #if targetEnvironment(macCatalyst)
@@ -43,12 +47,10 @@ enum SpitiAppCommandRegistration {
             router.registerAppCommand(AppCommandRegistration(
                 id: CommandID.openFolder,
                 executionMode: "ui",
-                supportsPipelineExecution: false,
                 isAvailable: { true },
                 unavailableReason: { nil },
                 perform: { _, _ in
-                    openFolder()
-                    return .executed(nil)
+                    await openFolder()
                 }
             ))
         }

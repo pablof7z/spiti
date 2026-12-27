@@ -508,6 +508,7 @@ struct WorkspaceSplitView: View {
         }
         detailPaneNavBox.onOpenPluginTarget = { target, _, _ in
             onSelectHistoryTarget(.pluginPane(target.descriptor))
+            return nil
         }
         return detailPaneNavBox
     }

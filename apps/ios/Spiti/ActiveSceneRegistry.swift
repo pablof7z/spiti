@@ -9,12 +9,32 @@ import UIKit
 @MainActor
 final class ActiveSceneTracker {
     static let shared = ActiveSceneTracker()
+    static let fallbackSceneID = "default"
+
+    static func registrationID(for windowSceneID: String?) -> String {
+        guard let trimmed = windowSceneID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return fallbackSceneID
+        }
+        return trimmed
+    }
+
+    static func isRealSceneID(_ id: String) -> Bool {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed != fallbackSceneID
+    }
 
     private(set) var recentSceneIDs: [String] = []
+    let windowHandles = OpaqueHandleTable<String>(prefix: "window")
     private var nextObserverID: Int = 1
     private var observers: [Int: () -> Void] = [:]
 
     init() {}
+
+    func windowHandle(for sceneID: String?) -> String? {
+        guard let sceneID, Self.isRealSceneID(sceneID) else { return nil }
+        return windowHandles.handle(for: sceneID)
+    }
 
     func markActive(sceneID: String) {
         guard !sceneID.isEmpty else { return }
@@ -27,6 +47,7 @@ final class ActiveSceneTracker {
     }
 
     func remove(sceneID: String) {
+        windowHandles.remove(key: sceneID)
         let before = recentSceneIDs.count
         recentSceneIDs.removeAll { $0 == sceneID }
         if recentSceneIDs.count != before {
@@ -145,6 +166,10 @@ final class SceneRegistry<Entry> {
 
     var allEntries: [Entry] {
         insertionOrder.compactMap { entriesByScene[$0]?.entry }
+    }
+
+    var registeredSceneIDs: [String] {
+        insertionOrder
     }
 
     var isEmpty: Bool {

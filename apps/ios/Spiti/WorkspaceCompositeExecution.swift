@@ -41,11 +41,18 @@ extension WorkspaceRootView {
             snapshot: snapshot, workspaceToken: commandBridge.commandToken,
             workspaceGroupID: store.groupID, isMultiStep: steps.count > 1
         )
-        let sceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
+        let sceneID = commandBridge.registeredSceneID ?? ActiveSceneTracker.registrationID(for: windowSceneID)
         let definitions = store.pluginHost.withCommandContext(path: snapshot.logicalPath, selection: snapshot.selection) {
             WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
         }
         let byID = Dictionary(definitions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for step in steps {
+            if let desc = byID[step.commandID],
+               let reason = CommandAdmission.modeUnavailableReason(for: desc, mode: snapshot.mode) {
+                if snapshot.mode == .interactive { showCommandPaletteToast(reason) }
+                return .unavailable(reason: reason)
+            }
+        }
         if validatePipeline, let reason = CommandPipeline.unavailableStepReason(in: steps, descriptor: { byID[$0] }) {
             if snapshot.mode == .interactive { showCommandPaletteToast(reason) }
             return .unavailable(reason: reason)
@@ -74,10 +81,24 @@ extension WorkspaceRootView {
             if snapshot.mode == .interactive { showCommandPaletteToast(reason) }
             return .failed(reason: reason)
         }
+        let dynamicParamsByCommandID: [String: [PluginCommandParameter]] = steps.reduce(into: [:]) { acc, step in
+            if let resolved = schemas[step.id] {
+                acc[step.commandID, default: []].append(contentsOf: resolved)
+            }
+        }
         let result = await CommandPipelineRunner.run(
             steps: steps,
             snapshot: snapshot,
             readOutput: { commandID, field, value in byID[commandID]?.outputValue(field, from: value) },
+            isOptionalParameter: { commandID, parameterID in
+                if let param = byID[commandID]?.parameters.first(where: { $0.id == parameterID }) {
+                    return param.isOptional
+                }
+                if let dynamicParam = dynamicParamsByCommandID[commandID]?.first(where: { $0.id == parameterID }) {
+                    return dynamicParam.isOptional
+                }
+                return false
+            },
             executeStep: { index, commandID, arguments, snap in
                 var stepInput = CommandInvocationInput(
                     mode: snap.mode,
@@ -86,8 +107,13 @@ extension WorkspaceRootView {
                     invocationContext: snap.invocationContext,
                     disposition: snap.disposition ?? steps[index].disposition
                 )
+                #if targetEnvironment(macCatalyst)
+                stepInput.sourcePaneID = index == 0 ? snap.sourcePaneID : layoutController.activePaneID
+                #else
                 stepInput.sourcePaneID = snap.sourcePaneID
+                #endif
                 stepInput.pipelineExecution = execution
+                stepInput.pipelineStepIndex = index
                 stepInput.resolvedDynamicParameters = schemas[steps[index].id]
                 return await WorkspaceCommandRouter.shared.dispatch(
                     .command(id: commandID),

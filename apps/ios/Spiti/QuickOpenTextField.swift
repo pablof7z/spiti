@@ -18,6 +18,7 @@ struct QuickOpenTextField: UIViewRepresentable {
     var onMoveRightAtEnd: (() -> Void)? = nil
     var onMoveLeftAtStart: (() -> Void)? = nil
     var onBackspaceWhenEmpty: (() -> Void)? = nil
+    var onPipe: (() -> Bool)? = nil
     let onSubmit: () -> Void
     var onShiftSubmit: (() -> Void)? = nil
     var onDispositionSubmit: ((NavigationModifierAction) -> Void)? = nil
@@ -117,6 +118,17 @@ struct QuickOpenTextField: UIViewRepresentable {
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
             parent.onSubmit()
             return false
+        }
+
+        func textField(
+            _ textField: UITextField,
+            shouldChangeCharactersIn range: NSRange,
+            replacementString string: String
+        ) -> Bool {
+            if string == "|", textField.markedTextRange == nil, parent.onPipe?() == true {
+                return false
+            }
+            return true
         }
 
         func moveUp() { parent.onMoveUp() }

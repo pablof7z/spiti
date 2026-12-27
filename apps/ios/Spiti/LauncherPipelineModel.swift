@@ -227,8 +227,88 @@ struct LauncherPipelineComposition: Equatable, Sendable {
     }
 
     func canPipeNextStep(eligibleCommandIDs: Set<String>) -> Bool {
-        !isPickingNextPipeCommand && activeStep.isFullyBound
+        !isPickingNextPipeCommand && activeParameter == nil && activeStep.isFullyBound
             && steps.allSatisfy { eligibleCommandIDs.contains($0.canonicalCommandID) }
+    }
+
+    static func startingPipe(
+        from options: LauncherCommandOptionsSession,
+        descriptor: ExecutableCommandDescriptor,
+        snapshot: CommandPipelineRunner.SnapshotContext?
+    ) -> LauncherPipelineComposition? {
+        guard options.currentTier == .root, options.createPath == nil else { return nil }
+        var stepArgs: [String: CommandStepArgument] = [:]
+        for param in descriptor.parameters {
+            if let value = options.boundArguments[param.id], value.isBoundValue {
+                stepArgs[param.id] = .literal(value)
+            } else if options.askParameters.contains(param.id) {
+                stepArgs[param.id] = .ask
+            }
+        }
+        let disposition: OpenDisposition?
+        if let selected = options.selectedDisposition, options.dispositionSupport.supports(selected) {
+            disposition = selected
+        } else {
+            disposition = nil
+        }
+        let step = LauncherCompositionStep(
+            canonicalCommandID: descriptor.id,
+            title: descriptor.title,
+            parameterSummary: descriptor.parameterSummary,
+            baseParameters: descriptor.parameters,
+            outputFields: descriptor.outputFields,
+            boundArguments: stepArgs,
+            disposition: disposition,
+            activeParameterIndex: descriptor.parameters.count
+        )
+        guard step.isFullyBound else { return nil }
+        return LauncherPipelineComposition(
+            steps: [step],
+            activeStepIndex: 0,
+            isPickingNextPipeCommand: true,
+            snapshot: snapshot
+        )
+    }
+
+    static func startingPipe(
+        from descriptor: ExecutableCommandDescriptor,
+        literalArguments: [String: CommandValue],
+        disposition: OpenDisposition?,
+        snapshot: CommandPipelineRunner.SnapshotContext?
+    ) -> LauncherPipelineComposition? {
+        let step = LauncherCompositionStep(
+            canonicalCommandID: descriptor.id,
+            title: descriptor.title,
+            parameterSummary: descriptor.parameterSummary,
+            baseParameters: descriptor.parameters,
+            outputFields: descriptor.outputFields,
+            boundArguments: literalArguments.mapValues(CommandStepArgument.literal),
+            disposition: disposition,
+            activeParameterIndex: descriptor.parameters.count
+        )
+        guard step.isFullyBound else { return nil }
+        return LauncherPipelineComposition(
+            steps: [step],
+            activeStepIndex: 0,
+            isPickingNextPipeCommand: true,
+            snapshot: snapshot
+        )
+    }
+
+    static func startingPipe(
+        fromTarget target: CommandTarget,
+        catalog: [ExecutableCommandDescriptor],
+        disposition: OpenDisposition?,
+        snapshot: CommandPipelineRunner.SnapshotContext?
+    ) -> LauncherPipelineComposition? {
+        let (commandID, boundArgs): (String, [String: CommandValue])
+        switch target {
+        case .command(let id): (commandID, boundArgs) = (CommandID.normalize(id), [:])
+        case .parameterizedCommand(let id, let args): (commandID, boundArgs) = (CommandID.normalize(id), args)
+        default: return nil
+        }
+        guard let desc = catalog.first(where: { $0.id == commandID }) else { return nil }
+        return startingPipe(from: desc, literalArguments: boundArgs, disposition: disposition, snapshot: snapshot)
     }
 
     /// All upstream output fields emitted by steps strictly before `stepIndex`.
@@ -238,9 +318,13 @@ struct LauncherPipelineComposition: Equatable, Sendable {
         }
     }
 
-    /// Steps back one parameter slot or one pipeline step, clearing the target slot's binding.
+    /// Steps back one pipe picker, parameter slot, or pipeline step.
     /// Returns `false` when already at Step 0 parameter 0 (caller should exit composition).
     mutating func stepBack() -> Bool {
+        if isPickingNextPipeCommand {
+            isPickingNextPipeCommand = false
+            return true
+        }
         if activeParameterIndex > 0 {
             let prevIndex = activeParameterIndex - 1
             let prevParam = allParameters[prevIndex]
@@ -249,6 +333,11 @@ struct LauncherPipelineComposition: Equatable, Sendable {
             return true
         }
         if activeStepIndex > 0 {
+            if savedPipelineID == nil && activeStepIndex == steps.count - 1 && activeParameterIndex == 0 {
+                steps.removeLast()
+                activeStepIndex = steps.count - 1
+                return true
+            }
             activeStepIndex -= 1
             let params = activeStep.allParameters
             let targetIdx = params.lastIndex(where: { activeStep.boundArguments[$0.id] != nil })

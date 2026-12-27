@@ -118,9 +118,7 @@ struct WorkspacePaneState: Equatable, Identifiable {
     var historyIndex: Int
     var pendingAutoFocusPath: String?
     /// Optional explicit user-assigned target name for `workspace.open-uri` reuse.
-    /// Anonymous panes use a transient command target handle.
     var targetName: String? = nil
-    var commandTargetHandle: UUID? = nil
 
     init(
         id: UUID = UUID(),
@@ -222,7 +220,6 @@ struct WorkspacePaneState: Equatable, Identifiable {
         copy.detailNavPath = []
         copy.pendingAutoFocusPath = nil
         copy.targetName = nil
-        copy.commandTargetHandle = nil
         return copy
     }
 

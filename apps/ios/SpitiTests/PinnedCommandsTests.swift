@@ -159,6 +159,6 @@ final class PinnedCommandsTests: XCTestCase {
                 NewNoteCommandArgs.directory: .string("work"),
             ]
         )
-        XCTAssertEqual(title, "New Bug Report in work")
+        XCTAssertEqual(title, "New Bug Report in Work")
     }
 }

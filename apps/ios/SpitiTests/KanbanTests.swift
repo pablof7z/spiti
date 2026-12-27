@@ -2022,7 +2022,7 @@ final class KanbanTests: XCTestCase {
             availableSize: CGSize(width: 1200, height: 800),
             openExternalURL: { _ in }
         )
-        XCTAssertTrue(handled)
+        XCTAssertTrue(handled.didOpen)
         XCTAssertEqual(controller.tabs.count, 2)
         XCTAssertEqual(controller.activeTabID, initiatingTabID, "Background tab open must leave initiating tab active")
         XCTAssertEqual(controller.activePaneID, initiatingPaneID, "Background tab open must leave initiating pane focused")
@@ -2036,7 +2036,7 @@ final class KanbanTests: XCTestCase {
             availableSize: CGSize(width: 320, height: 800),
             openExternalURL: { _ in }
         )
-        XCTAssertTrue(narrowHandled)
+        XCTAssertTrue(narrowHandled.didOpen)
         XCTAssertEqual(controller.tabs.count, 3, "Split that cannot fit must fall back to a new tab")
     }
     #endif

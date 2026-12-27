@@ -460,14 +460,15 @@ configure_drive_composite-commands() {
   if [[ "$platform" == "ios" ]]; then
     scheme="SpitiUIReview"
     only_testing=(
-      "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testCreatesAndReopensCompositeCommand"
-      "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testOmnibarCompositionUsesUnifiedRow1HeaderWithoutInlinePipeButton"
+      "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testPipesAndSavesCommandInOmnibar"
+      "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testOmnibarCompositionUsesUnifiedRow1HeaderWithInlinePipeButton"
     )
   else
     only_testing=(
       "-only-testing:SpitiTests/CommandPipelineTests"
       "-only-testing:SpitiTests/CommandPipelinePaneTests"
       "-only-testing:SpitiTests/CommandPipelineNativeUITests"
+      "-only-testing:SpitiTests/SettingsTests"
       "-only-testing:SpitiTests/PinnedCommandsTests"
       "-only-testing:SpitiTests/MacHooksSettingsTests"
       "-only-testing:SpitiTests/MacHookFailureBannerTests"

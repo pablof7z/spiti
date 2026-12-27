@@ -107,15 +107,47 @@ enum PaneCommandTarget {
         }
     }
 
-    func matches(_ pane: WorkspacePaneState) -> Bool {
+    func matches(_ pane: WorkspacePaneState, resolvedHandlePaneID: UUID?) -> Bool {
         switch self {
         case .name(let name): return pane.targetName?.caseInsensitiveCompare(name) == .orderedSame
-        case .handle(let id): return id != nil && pane.commandTargetHandle == id
+        case .handle: return resolvedHandlePaneID == pane.id
         }
     }
 }
 
 extension WorkspaceLayoutController {
+    func pruneHandles(paneIDs: [UUID] = [], tabIDs: [UUID] = []) {
+        if !paneIDs.isEmpty { paneHandles.remove(keys: paneIDs) }
+        if !tabIDs.isEmpty { tabHandles.remove(keys: tabIDs) }
+    }
+
+    func paneHandle(for paneID: UUID) -> String? {
+        guard let pane = tabs.lazy.compactMap({ $0.root.pane(id: paneID) }).first else { return nil }
+        return pane.targetName ?? paneHandles.handle(for: pane.id)
+    }
+
+    func tabHandle(for tabID: UUID) -> String? {
+        let hasTab = tabs.contains { $0.id == tabID }
+        guard hasTab else { return nil }
+        return tabHandles.handle(for: tabID)
+    }
+
+    @discardableResult
+    func selectTab(at index: Int) -> Bool {
+        guard index >= 0, index < tabs.count else { return false }
+        selectTab(id: tabs[index].id)
+        return true
+    }
+
+    @discardableResult
+    func selectAdjacentTab(delta: Int) -> Bool {
+        guard tabs.count > 1 else { return false }
+        let count = tabs.count
+        let nextIndex = (activeTabIndex + delta % count + count) % count
+        selectTab(id: tabs[nextIndex].id)
+        return true
+    }
+
     func canReuseEmptyPane(_ selection: WorkspaceSidebarSelection, opening target: WorkspaceSidebarSelection?) -> Bool {
         isSingleTabSinglePane && selection == .empty && target?.isPendingURI != true
     }
@@ -126,8 +158,9 @@ extension WorkspaceLayoutController {
     }
 
     private func findPane(matching target: PaneCommandTarget) -> (tabID: UUID, paneID: UUID)? {
+        let resolvedHandlePaneID = target.wireValue.flatMap { paneHandles.key(forHandle: $0) }
         func match(in tab: WorkspaceTab) -> UUID? {
-            tab.root.allLeaves.first(where: target.matches)?.id
+            tab.root.allLeaves.first(where: { target.matches($0, resolvedHandlePaneID: resolvedHandlePaneID) })?.id
         }
 
         if let paneID = match(in: activeTab) {
@@ -275,20 +308,20 @@ extension WorkspaceLayoutController {
             onPendingPaneCreated(resolvedPaneID)
         }
         if let name = target?.name { return name }
-        var handle = UUID()
-        updatePane(id: resolvedPaneID) { pane in
-            if let existing = pane.commandTargetHandle {
-                handle = existing
-            } else {
-                pane.commandTargetHandle = handle
-            }
-        }
-        return PaneCommandTarget.handle(handle).wireValue
+        return paneHandles.handle(for: resolvedPaneID)
     }
 
     /// Rolls back a pane created by the current command if it is still pending.
     func closePendingPane(id: UUID) {
         guard tabs.contains(where: { $0.root.pane(id: id)?.selection.isPendingURI == true }) else { return }
         closePane(id: id)
+    }
+
+    /// Rolls back a newly created tab if it is still empty/pending.
+    func closePendingTab(id: UUID) {
+        guard let tab = tabs.first(where: { $0.id == id }),
+              tab.paneCount == 1,
+              tab.activePane.selection == .empty || tab.activePane.selection.isPendingURI else { return }
+        closeTab(id: id)
     }
 }

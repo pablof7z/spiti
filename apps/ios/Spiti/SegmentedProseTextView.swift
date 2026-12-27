@@ -402,6 +402,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     let onOpenTag: (String) -> Void
     let onPromoteLine: (String) -> String?
     var onOpenCreatedPage: (String) -> Void = { _ in }
+    var onCreatePageResult: ((String?) -> Void)? = nil
     let onSpawnChecklist: (String, String, String) -> Void
     let onAttach: (EditorAttachmentAction) -> Void
     var canTakePhoto: Bool = false
@@ -3555,11 +3556,17 @@ struct SegmentedProseTextView: UIViewRepresentable {
         // MARK: - Programmatic Toolbar Actions
 
         func perform(action: SegmentedProseAction) {
-            guard parent.isEditable, let tv = textView, !tv.isComposing else { return }
+            guard parent.isEditable, let tv = textView, !tv.isComposing else {
+                if case .createPageFromSelection = action { parent.onCreatePageResult?(nil) }
+                return
+            }
             let current = projection.source
             let ns = current as NSString
             let sel = sourceSelection
-            guard !isInsideFencedCode(offset: sel.location, in: current) else { return }
+            guard !isInsideFencedCode(offset: sel.location, in: current) else {
+                if case .createPageFromSelection = action { parent.onCreatePageResult?(nil) }
+                return
+            }
 
             switch action {
             case .none:
@@ -3669,12 +3676,16 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     let selected = projection.displayRange(forSourceRange: sel)
                     let selectedText = (projection.displayText as NSString).substring(with: selected)
                         .trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !selectedText.isEmpty, let relLink = parent.onPromoteLine(selectedText) else { return }
+                    guard !selectedText.isEmpty, let relLink = parent.onPromoteLine(selectedText) else {
+                        parent.onCreatePageResult?(nil)
+                        return
+                    }
                     let replacement = "[[\(relLink)]]"
                     let updated = ns.replacingCharacters(in: sel, with: replacement)
                     commitSource(updated, selection: NSRange(location: sel.location + (replacement as NSString).length, length: 0))
                     tv.resignFirstResponder()
                     parent.onOpenCreatedPage(relLink)
+                    parent.onCreatePageResult?(relLink)
                     return
                 }
                 let lineRange = currentLineRange(in: ns, at: sel.location)
@@ -3682,16 +3693,21 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 if let wiki = SegmentedDocumentCodec.parseExactWikilink(line) {
                     tv.resignFirstResponder()
                     parent.onOpenLink(wiki.target)
+                    parent.onCreatePageResult?(wiki.target)
                     return
                 }
                 let title = line.replacingOccurrences(of: #"^(?:[-*+]|\d+\.|#{1,6}|>)\s+"#, with: "", options: .regularExpression)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !title.isEmpty, let relLink = parent.onPromoteLine(title) else { return }
+                guard !title.isEmpty, let relLink = parent.onPromoteLine(title) else {
+                    parent.onCreatePageResult?(nil)
+                    return
+                }
                 let replacement = "[[\(relLink)]]"
                 let updated = ns.replacingCharacters(in: lineRange, with: replacement)
                 commitSource(updated, selection: NSRange(location: lineRange.location + (replacement as NSString).length, length: 0))
                 tv.resignFirstResponder()
                 parent.onOpenCreatedPage(relLink)
+                parent.onCreatePageResult?(relLink)
             }
         }
 

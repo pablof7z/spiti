@@ -210,7 +210,7 @@ enum CommandTarget: Codable, Hashable, Sendable {
     case scopedCommand(commandID: String, scopePath: CanonicalLogicalPath)
     /// A saved pre-filled launcher invocation ("meta-command").
     case launcherPreset(id: UUID)
-    /// A saved multi-step composite command pipeline.
+    /// A saved command pipeline.
     case pipeline(id: UUID)
 
     static func globalCommand(_ id: String) -> CommandTarget {
@@ -412,6 +412,7 @@ struct LauncherPresentationState: Equatable, Sendable {
     var composition: LauncherPipelineComposition?
     var commandOptions: LauncherCommandOptionsSession?
     var lockedDisposition: OpenDisposition?
+    var invocationSnapshot: CommandPipelineRunner.SnapshotContext?
 
     init(
         spec: LauncherPresetSpec = LauncherPresetSpec(),
@@ -419,7 +420,8 @@ struct LauncherPresentationState: Equatable, Sendable {
         selectionToken: UUID = UUID(),
         composition: LauncherPipelineComposition? = nil,
         commandOptions: LauncherCommandOptionsSession? = nil,
-        lockedDisposition: OpenDisposition? = nil
+        lockedDisposition: OpenDisposition? = nil,
+        invocationSnapshot: CommandPipelineRunner.SnapshotContext? = nil
     ) {
         self.spec = spec
         self.querySelection = querySelection
@@ -427,6 +429,7 @@ struct LauncherPresentationState: Equatable, Sendable {
         self.composition = composition
         self.commandOptions = commandOptions
         self.lockedDisposition = lockedDisposition
+        self.invocationSnapshot = invocationSnapshot
     }
 
     /// Single source of truth for Row 1 context visibility and hiding the view switcher.
@@ -502,6 +505,7 @@ final class LauncherSessionController {
 
     private(set) var isOpen: Bool = false
     private var storedPresentation: LauncherPresentationState
+    @ObservationIgnored var captureInvocationSnapshot: (() -> CommandPipelineRunner.SnapshotContext)?
 
     init(active: LauncherPresentationState? = nil) {
         self.isOpen = (active != nil)
@@ -517,7 +521,11 @@ final class LauncherSessionController {
     }
 
     func open(_ state: LauncherPresentationState = LauncherPresentationState()) {
-        storedPresentation = state
+        var nextState = state
+        if !isOpen, nextState.invocationSnapshot == nil {
+            nextState.invocationSnapshot = captureInvocationSnapshot?()
+        }
+        storedPresentation = nextState
         if !isOpen {
             isOpen = true
         }

@@ -343,14 +343,18 @@ final class ParameterizedCommandCatalog {
         case unavailable(String)
     }
 
-    func resolveNewNote(
+    enum CreationDirectoryResolution: Equatable {
+        case directory(String)
+        case unavailable(String)
+    }
+
+    func resolveCreationDirectory(
         boundArguments: [String: CommandValue],
         anchorScope: CanonicalLogicalPath?,
         fallbackDirectory: String?
-    ) -> NewNoteResolution {
+    ) -> CreationDirectoryResolution {
         guard let store else { return .unavailable("Workspace unavailable") }
         let rawDir = boundArguments[NewNoteCommandArgs.directory]?.nonEmptyTrimmedString
-        let targetDirectory: String
         if let rawDir, !rawDir.isEmpty {
             let effectiveAnchor: CanonicalLogicalPath
             if rawDir.hasPrefix("/") {
@@ -363,11 +367,30 @@ final class ParameterizedCommandCatalog {
             guard let resolved = store.pathCatalog.resolveActionDirectory(target: rawDir, relativeTo: effectiveAnchor) else {
                 return .unavailable("Invalid destination folder: \(rawDir)")
             }
-            targetDirectory = resolved
+            return .directory(resolved)
         } else if let fallbackDirectory {
-            targetDirectory = fallbackDirectory
+            return .directory(fallbackDirectory)
         } else {
             return .unavailable("The original note location is unavailable.")
+        }
+    }
+
+    func resolveNewNote(
+        boundArguments: [String: CommandValue],
+        anchorScope: CanonicalLogicalPath?,
+        fallbackDirectory: String?
+    ) -> NewNoteResolution {
+        guard let store else { return .unavailable("Workspace unavailable") }
+        let targetDirectory: String
+        switch resolveCreationDirectory(
+            boundArguments: boundArguments,
+            anchorScope: anchorScope,
+            fallbackDirectory: fallbackDirectory
+        ) {
+        case .directory(let dir):
+            targetDirectory = dir
+        case .unavailable(let reason):
+            return .unavailable(reason)
         }
 
         let effectiveTitle = boundArguments[NewNoteCommandArgs.title]?.nonEmptyTrimmedString

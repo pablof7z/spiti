@@ -103,6 +103,11 @@ final class WorkspaceLayoutStore {
         return snapshot.tabs.flatMap { $0.toWorkspaceTab().root.allLeaves.map(\.id) }
     }
 
+    func persistedTabIDs(for layoutID: WorkspaceLayoutID) -> [UUID] {
+        guard let snapshot = load(layoutID: layoutID) else { return [] }
+        return snapshot.tabs.map(\.id)
+    }
+
     /// Reconciles moved note paths across all persisted layout snapshots on disk (excluding any layout
     /// currently reconciled in memory when `excludingLayoutID` is provided).
     func remapMovedPaths(_ pathMapping: [String: String], excludingLayoutID: WorkspaceLayoutID? = nil) {

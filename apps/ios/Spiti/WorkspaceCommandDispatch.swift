@@ -132,7 +132,8 @@ extension WorkspaceSceneCommandDispatcher {
             }
             launcherSession.dismiss()
             environment.selectLayout(layoutID)
-            return .executed(nil)
+            let layout = store.layout(id: layoutID)
+            return .executed(CommandOutputSchemas.layoutValue(layout: layout.id.rawValue, name: layout.name))
         }
         if promptIfMissingRequiredParameter(for: BuiltInExecutableCommands.layoutSwitch, input: input, canPrompt: canPrompt) {
             return .executed(nil)
@@ -144,11 +145,11 @@ extension WorkspaceSceneCommandDispatcher {
         _ target: CommandTarget,
         input: CommandInvocationInput
     ) async -> CommandDispatchResult {
-        let sceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
+        let sceneID = commandBridge.registeredSceneID ?? ActiveSceneTracker.registrationID(for: windowSceneID)
         return await store.pluginHost.withActiveScene(sceneID) {
             let snapshot = input.pipelineExecution?.snapshot ?? environment.capturePipelineContext(input)
             return await store.pluginHost.withCommandContext(path: snapshot.logicalPath, selection: snapshot.selection) {
-                await dispatchSnapshotCommand(target, input: input, snapshot: snapshot)
+                await dispatchSnapshotCommand(target, input: input, snapshot: snapshot, sceneID: sceneID)
             }
         }
     }
@@ -156,8 +157,16 @@ extension WorkspaceSceneCommandDispatcher {
     private func dispatchSnapshotCommand(
         _ target: CommandTarget,
         input: CommandInvocationInput,
-        snapshot: CommandPipelineRunner.SnapshotContext
+        snapshot: CommandPipelineRunner.SnapshotContext,
+        sceneID: String
     ) async -> CommandDispatchResult {
+        if let reason = CommandAdmission.modeUnavailableReason(
+            for: target,
+            mode: input.mode,
+            pluginHost: store.pluginHost
+        ) {
+            return .unavailable(reason: reason)
+        }
         let canPrompt = input.mode == .interactive && input.pipelineExecution == nil
         let launcherToken = canPrompt && launcherSession.isOpen
             ? launcherSession.presentation.selectionToken : nil
@@ -179,22 +188,108 @@ extension WorkspaceSceneCommandDispatcher {
 
         switch target {
         case .command(let id):
+            let isDownstreamStep = (input.pipelineStepIndex ?? 0) > 0
+            if let builtIn = CommandRegistry.builtInsByID[id], isDownstreamStep, builtIn.requiresMountedEditor {
+                _ = await environment.activeEditorTarget.waitUntilReady(
+                    logicalPath: environment.currentSelectedLogicalPath(),
+                    timeout: .milliseconds(1500)
+                )
+            }
             if let definition = BuiltInExecutableCommands.definition(for: id) {
                 return await definition.dispatch(self, input, canPrompt)
             }
+            if id == CommandID.layoutNew {
+                await environment.dismissLauncherBeforeCommand()
+                guard let saved = await environment.presentNewLayoutAsync(nil) else {
+                    return .unavailable(reason: "Cancelled")
+                }
+                return .executed(CommandOutputSchemas.layoutValue(layout: saved.id.rawValue, name: saved.name))
+            }
+            if id == CommandID.layoutEditCurrent {
+                await environment.dismissLauncherBeforeCommand()
+                guard let saved = await environment.presentEditCurrentLayoutAsync() else {
+                    return .unavailable(reason: "Cancelled")
+                }
+                return .executed(CommandOutputSchemas.layoutValue(layout: saved.id.rawValue, name: saved.name))
+            }
+            if id == CommandID.editorCreatePage {
+                if let reason = CommandRegistry.builtInsByID[id]?.availability?.unavailableReason(
+                    hasWindow: true,
+                    capabilities: environment.commandMenuCapabilities()
+                ) {
+                    return .unavailable(reason: reason)
+                }
+                if launcherSession.isOpen { launcherSession.dismiss() }
+                guard let storagePath = await environment.activeEditorTarget.performCreatePage() else {
+                    return .unavailable(reason: "Select text or a line to create a page")
+                }
+                #if targetEnvironment(macCatalyst)
+                let placement: NavigationPlacement = .placed(paneID: layoutController.activePaneID)
+                #else
+                let placement: NavigationPlacement = .openedWithoutPane
+                #endif
+                return .executed(workspaceObjectOutput(forStoragePath: storagePath, placement: placement))
+            }
+            if let editorAction = CommandID.editorAction(for: id), case .attach(let attachAction) = editorAction {
+                if let reason = CommandRegistry.builtInsByID[id]?.availability?.unavailableReason(
+                    hasWindow: true,
+                    capabilities: environment.commandMenuCapabilities()
+                ) {
+                    return .unavailable(reason: reason)
+                }
+                await environment.dismissLauncherBeforeCommand()
+                guard let attachments = await environment.activeEditorTarget.performAttachment(attachAction),
+                      !attachments.isEmpty else {
+                    return .unavailable(reason: "Cancelled")
+                }
+                let hostLogicalPath = environment.currentSelectedLogicalPath()
+                    ?? snapshot.logicalPath
+                    ?? "/"
+                let hostURI = CommandOutputSchemas.workspaceURI(forLogicalPath: hostLogicalPath, store: store)
+                guard let payload = CommandOutputSchemas.attachmentValue(
+                    attachments: attachments,
+                    hostLogicalPath: hostLogicalPath,
+                    hostURI: hostURI
+                ) else {
+                    return .unavailable(reason: "Cancelled")
+                }
+                return .executed(payload)
+            }
             if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }) {
-                let outcome = await executePluginLauncherCommand(
-                    hostCmd,
-                    input: input,
-                    invocationPath: snapshot.logicalPath,
-                    contextSelection: snapshot.selection,
-                    canProceed: canProceed,
-                    beforePerform: {
-                        if input.mode == .interactive {
-                            await environment.dismissLauncherBeforeCommand()
+                var effectivePath = snapshot.logicalPath
+                var effectiveSelection = snapshot.selection
+                if isDownstreamStep, hostCmd.command.requiresMountedEditor {
+                    let expectedPath = input.stringArgument("path").map { CanonicalLogicalPath($0).rawValue }
+                        ?? environment.currentSelectedLogicalPath()
+                    _ = await environment.activeEditorTarget.waitUntilReady(
+                        logicalPath: expectedPath,
+                        timeout: .milliseconds(1500)
+                    )
+                    _ = await store.pluginHost.waitForMountedEditor(
+                        logicalPath: expectedPath,
+                        sceneID: sceneID,
+                        timeout: .milliseconds(1500)
+                    )
+                    effectivePath = environment.currentSelectedLogicalPath() ?? effectivePath
+                    effectiveSelection = store.pluginHost.liveEditorSelection ?? effectiveSelection
+                }
+                if hostCmd.command.requiresMountedEditor, !environment.commandMenuCapabilities().canEditPersistedNote {
+                    return .unavailable(reason: "No editable note active")
+                }
+                let outcome = await store.pluginHost.withCommandContext(path: effectivePath, selection: effectiveSelection) {
+                    await executePluginLauncherCommand(
+                        hostCmd,
+                        input: input,
+                        invocationPath: effectivePath,
+                        contextSelection: effectiveSelection,
+                        canProceed: canProceed,
+                        beforePerform: {
+                            if input.mode == .interactive {
+                                await environment.dismissLauncherBeforeCommand()
+                            }
                         }
-                    }
-                )
+                    )
+                }
                 switch outcome {
                 case .executed(let value):
                     return .executed(value)
@@ -238,12 +333,12 @@ extension WorkspaceSceneCommandDispatcher {
 
         case .pipeline(let pipelineID):
             guard input.pipelineExecution == nil else {
-                return .failed(reason: "A composite command cannot contain another composite command.")
+                return .failed(reason: "A saved command cannot contain another saved command.")
             }
             guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: pipelineID) else {
                 let label = KeymapStore.shared.title(for: target)
                 if input.mode == .interactive {
-                    environment.showToast("Composite command not found: \(label)")
+                    environment.showToast("Saved command not found: \(label)")
                 }
                 return .staleTarget(label: label)
             }

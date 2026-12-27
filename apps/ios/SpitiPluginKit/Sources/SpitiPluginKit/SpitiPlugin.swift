@@ -569,6 +569,7 @@ public struct PluginEditorOverlay: Identifiable, Equatable, Sendable {
     public let pluginID: String
     public let logicalPath: String
     public let anchorRange: Range<Int>
+    public let invocationID: UUID
 
     public var scopedID: PluginScopedID {
         PluginScopedID(pluginID: pluginID, id: id)
@@ -578,12 +579,14 @@ public struct PluginEditorOverlay: Identifiable, Equatable, Sendable {
         id: String,
         pluginID: String,
         logicalPath: String,
-        anchorRange: Range<Int>
+        anchorRange: Range<Int>,
+        invocationID: UUID = UUID()
     ) {
         self.id = id
         self.pluginID = pluginID
         self.logicalPath = logicalPath
         self.anchorRange = anchorRange
+        self.invocationID = invocationID
     }
 }
 
@@ -637,7 +640,8 @@ public protocol PluginEditorHost: AnyObject {
     func editorToolbarMode(for logicalPath: String) -> PluginScopedID?
     func scrollToSourceRange(logicalPath: String, range: Range<Int>, pulseHighlight: Bool)
     func invalidateDecorations(for logicalPath: String)
-    func presentEditorOverlay(_ overlay: PluginEditorOverlay)
+    @discardableResult
+    func presentEditorOverlay(_ overlay: PluginEditorOverlay, onDismiss: (@MainActor () -> Void)?) -> Bool
     func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String)
     func setEditorToolbarMode(_ mode: PluginScopedID?, logicalPath: String)
     func invalidateEditorToolbar()
@@ -677,7 +681,11 @@ public final class NoopPluginEditorHost: PluginEditorHost {
     public func editorToolbarMode(for logicalPath: String) -> PluginScopedID? { nil }
     public func scrollToSourceRange(logicalPath: String, range: Range<Int>, pulseHighlight: Bool) {}
     public func invalidateDecorations(for logicalPath: String) {}
-    public func presentEditorOverlay(_ overlay: PluginEditorOverlay) {}
+    @discardableResult
+    public func presentEditorOverlay(_ overlay: PluginEditorOverlay, onDismiss: (@MainActor () -> Void)?) -> Bool {
+        onDismiss?()
+        return false
+    }
     public func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String) {}
     public func setEditorToolbarMode(_ mode: PluginScopedID?, logicalPath: String) {}
     public func invalidateEditorToolbar() {}
@@ -718,11 +726,12 @@ public protocol PluginNavigationHost: AnyObject {
     func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?)
     /// Routes through `WorkspaceNavigator.openExternalURL` (plugin URL -> Mac modifier web-pane -> system openURL).
     func openURL(_ url: URL)
+    @discardableResult
     func openPluginTarget(
         _ target: PluginNavigationTarget,
         disposition: PluginOpenDisposition?,
         revealIfOpen: Bool
-    )
+    ) -> String?
 }
 
 public extension PluginNavigationHost {
@@ -730,11 +739,12 @@ public extension PluginNavigationHost {
         openPath(logicalPath, disposition: nil)
     }
 
+    @discardableResult
     func openPluginTarget(
         _ target: PluginNavigationTarget,
         disposition: PluginOpenDisposition? = nil,
         revealIfOpen: Bool = false
-    ) {
+    ) -> String? {
         openPluginTarget(target, disposition: disposition, revealIfOpen: revealIfOpen)
     }
 }
@@ -744,11 +754,12 @@ public final class NoopPluginNavigationHost: PluginNavigationHost {
     nonisolated public init() {}
     public func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {}
     public func openURL(_ url: URL) {}
+    @discardableResult
     public func openPluginTarget(
         _ target: PluginNavigationTarget,
         disposition: PluginOpenDisposition?,
         revealIfOpen: Bool
-    ) {}
+    ) -> String? { nil }
 }
 
 public extension EnvironmentValues {
@@ -845,6 +856,7 @@ public protocol PluginWorkspaceHost: AnyObject {
     var metadataRevisionPublisher: AnyPublisher<Int, Never> { get }
 
     func pathExists(_ logicalPath: String) -> Bool
+    func workspaceURI(forLogicalPath logicalPath: String) -> String
     func noteSummary(for logicalPath: String) -> PluginNoteSummary?
     func noteBody(for logicalPath: String) -> String?
     func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)]
@@ -871,6 +883,7 @@ public final class NoopPluginWorkspaceHost: PluginWorkspaceHost {
     }
     nonisolated public init() {}
     public func pathExists(_ logicalPath: String) -> Bool { false }
+    public func workspaceURI(forLogicalPath logicalPath: String) -> String { logicalPath }
     public func noteSummary(for logicalPath: String) -> PluginNoteSummary? { nil }
     public func noteBody(for logicalPath: String) -> String? { nil }
     public func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] { [] }
@@ -914,7 +927,7 @@ public protocol PluginHostContext: AnyObject {
     func removeMount(id: String) throws
     func upsertGroupMember(stableKey: String, name: String, detail: String?) throws -> PluginGroupMember
     func removeGroupMember(id: String) throws
-    func presentSheet(_ view: AnyView)
+    func presentSheet(_ view: AnyView, onDismiss: (@MainActor () -> Void)?)
     func dismissSheet()
     func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage
     func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload
@@ -965,7 +978,9 @@ public extension PluginHostContext {
         PluginGroupMember(id: stableKey, name: name, detail: detail)
     }
     func removeGroupMember(id: String) throws {}
-    func presentSheet(_ view: AnyView) {}
+    func presentSheet(_ view: AnyView, onDismiss: (@MainActor () -> Void)?) {
+        onDismiss?()
+    }
     func dismissSheet() {}
     func updatePluginPane(paneID: UUID, title: String?, payloadJSON: String?) {}
     func invalidateLinkPresentations() {}

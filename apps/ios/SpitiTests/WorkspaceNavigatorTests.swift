@@ -69,7 +69,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
     }
 
     func testLauncherModifierDispositionOnlyOverridesAnExplicitChoice() {
-        let support = OpenURIArguments.descriptor.dispositionSupport ?? .none
+        let support = BuiltInExecutableCommands.openURI.dispositionSupport ?? .none
         XCTAssertNil(WorkspaceNavigationPolicy.modifierDisposition(for: support, surface: .launcher, modifiers: []))
         #if targetEnvironment(macCatalyst)
         XCTAssertEqual(
@@ -405,7 +405,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
             availableSize: CGSize(width: 480, height: 600),
             openExternalURL: { _ in XCTFail("Should not open external URL") }
         )
-        XCTAssertTrue(handled)
+        XCTAssertTrue(handled.didOpen)
         XCTAssertEqual(controller.tabs.count, 2)
         XCTAssertEqual(controller.tabs[0].root.pane(id: controller.tabs[0].root.firstLeafID)?.selection, .note(path: "notes/current.md"))
         XCTAssertEqual(controller.activeSelection, .note(path: "notes/overflow.md"))
@@ -454,7 +454,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
             openInNewWindow: { openedTargets.append(($0, $1)) }
         )
 
-        XCTAssertTrue(handled)
+        XCTAssertTrue(handled.didOpen)
         XCTAssertEqual(openedTargets.count, 1)
         XCTAssertEqual(openedTargets.first?.0, .note(path: "notes/detached.md"))
         XCTAssertEqual(openedTargets.first?.1, true)
@@ -471,7 +471,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
             availableSize: CGSize(width: 1000, height: 700),
             openExternalURL: { _ in XCTFail("Should not open external URL") }
         )
-        XCTAssertTrue(fallbackHandled)
+        XCTAssertTrue(fallbackHandled.didOpen)
         XCTAssertEqual(controller.tabs.count, 2)
         XCTAssertEqual(controller.activeSelection, .note(path: "notes/fallback.md"))
     }

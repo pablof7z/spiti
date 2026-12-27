@@ -10,14 +10,10 @@ enum CommandDiscovery {
     ) -> [ExecutableCommandDescriptor] {
         let app = appCommands.values.map(\.descriptor)
         let window = CommandRegistry.builtIns.compactMap { command -> ExecutableCommandDescriptor? in
-            guard let discovery = command.discovery, appCommands[command.id] == nil,
+            guard command.discovery != nil, appCommands[command.id] == nil,
                   command.executable == nil, command.supportsPipelineExecution,
                   DevicePlatform.isMac || !command.isMacOnly else { return nil }
-            return .unparameterized(
-                id: command.id, title: command.title, subtitle: discovery.description,
-                scope: discovery.scope.rawValue, executionMode: "ui",
-                dispositionSupport: command.dispositionSupport
-            )
+            return command.executableDescriptor()
         }
         let commands = BuiltInExecutableCommands.all + plugins
             + (app + window).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
@@ -33,7 +29,8 @@ enum CommandDiscovery {
         plugins: [ExecutableCommandDescriptor],
         pipelines: [CommandPipeline],
         pipelineSchemas: [UUID: [PluginCommandParameter]] = [:],
-        excluding daemonCommandIDs: Set<String>
+        excluding daemonCommandIDs: Set<String>,
+        mode: CommandInvocationMode = .programmatic
     ) -> [AppCommandDescriptor] {
         let noWindowReason = "No active workspace window"
 
@@ -41,29 +38,34 @@ enum CommandDiscovery {
 
         // 1. Registered app-scoped commands (single owner: SpitiApp / WorkspacePool)
         for reg in appCommands.values {
-            let avail = reg.isAvailable()
-            byID[reg.id] = reg.descriptor.appCommandDescriptor(
-                available: avail,
-                unavailableReason: avail ? nil : reg.unavailableReason()
+            let desc = reg.descriptor
+            let reason = (reg.isAvailable() ? nil : (reg.unavailableReason() ?? "Command unavailable"))
+                ?? CommandAdmission.modeUnavailableReason(for: desc, mode: mode)
+            byID[reg.id] = desc.appCommandDescriptor(
+                available: reason == nil,
+                unavailableReason: reason
             )
         }
 
         for command in CommandRegistry.builtIns where byID[command.id] == nil {
-            if let executable = command.executable?.descriptor {
-                let reason = command.availability?.unavailableReason(hasWindow: hasWindow, capabilities: caps)
-                byID[command.id] = executable.appCommandDescriptor(
-                    available: reason == nil, unavailableReason: reason
-                )
-            } else if let discovery = command.discovery {
-                byID[command.id] = discovery.descriptor(
-                    id: command.id, title: command.title, hasWindow: hasWindow, caps: caps
-                )
-            }
+            guard command.executable != nil || command.discovery != nil else { continue }
+            let desc = command.executableDescriptor()
+            let reason = command.availability?.unavailableReason(hasWindow: hasWindow, capabilities: caps)
+                ?? CommandAdmission.modeUnavailableReason(for: desc, mode: mode)
+            byID[command.id] = desc.appCommandDescriptor(
+                available: reason == nil, unavailableReason: reason
+            )
         }
 
         for descriptor in plugins where byID[descriptor.id] == nil {
             if let actionID = descriptor.headlessActionID, daemonCommandIDs.contains(actionID) { continue }
-            byID[descriptor.id] = descriptor.appCommandDescriptor(available: true)
+            let reason: String? = (!hasWindow ? noWindowReason : nil)
+                ?? (descriptor.requiresMountedEditor && !caps.canEditPersistedNote ? "No editable note active" : nil)
+                ?? CommandAdmission.modeUnavailableReason(for: descriptor, mode: mode)
+            byID[descriptor.id] = descriptor.appCommandDescriptor(
+                available: reason == nil,
+                unavailableReason: reason
+            )
         }
 
         let composableByID = Dictionary(
@@ -71,9 +73,18 @@ enum CommandDiscovery {
             uniquingKeysWith: { first, _ in first }
         )
         for pipeline in pipelines {
-            let reason = hasWindow
-                ? CommandPipeline.unavailableStepReason(in: pipeline.steps, descriptor: { composableByID[$0] })
-                : noWindowReason
+            let stepModeReason = pipeline.steps.lazy.compactMap { step -> String? in
+                guard let desc = composableByID[step.commandID] else { return nil }
+                return CommandAdmission.modeUnavailableReason(for: desc, mode: mode)
+            }.first
+            let firstStepReason: String? = pipeline.steps.first.flatMap { step in
+                guard let liveDesc = byID[step.commandID], !liveDesc.available else { return nil }
+                return liveDesc.unavailableReason ?? "\(liveDesc.title) is currently unavailable"
+            }
+            let reason = stepModeReason
+                ?? (!hasWindow ? noWindowReason : nil)
+                ?? CommandPipeline.unavailableStepReason(in: pipeline.steps, descriptor: { composableByID[$0] })
+                ?? firstStepReason
             let inputSchema = pipeline.promptInputSchema(descriptor: { composableByID[$0] }, dynamicParameters: pipelineSchemas)
             let output = pipeline.steps.last.flatMap { composableByID[$0.commandID] }
             byID[pipeline.commandID] = AppCommandDescriptor(

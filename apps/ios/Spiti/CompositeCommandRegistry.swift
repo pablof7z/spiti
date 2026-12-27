@@ -2,7 +2,7 @@ import Combine
 import Foundation
 import SpitiPluginKit
 
-/// Owns saved composite definitions, their stable identifiers, and path references.
+/// Owns saved command pipelines, their stable identifiers, and path references.
 @MainActor
 final class CompositeCommandRegistry: ObservableObject {
     static var shared: CompositeCommandRegistry { CommandPreferencesFile.shared.compositeCommands }
@@ -44,6 +44,13 @@ final class CompositeCommandRegistry: ObservableObject {
         }
         didChange?(.saved(saved))
         return true
+    }
+
+    func rename(id: UUID, title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let index = all.firstIndex(where: { $0.id == id }) else { return }
+        all[index].title = trimmed
+        didChange?(.saved(all[index]))
     }
 
     func delete(id: UUID) {

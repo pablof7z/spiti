@@ -105,6 +105,7 @@ struct LauncherView: View {
     @State private var showingSavePresetAlert: Bool = false
     @State private var presetNameDraft: String = ""
     @State private var renamingPreset: LauncherPreset? = nil
+    @State private var renamingPipeline: CommandPipeline? = nil
     @State private var renamePresetDraft: String = ""
 
     init(
@@ -309,26 +310,30 @@ struct LauncherView: View {
             Text("Creates a reusable command that opens the Launcher in this exact tab, scope, and search query.")
         }
         .alert(
-            "Rename Launcher Command",
+            "Rename Command",
             isPresented: Binding(
-                get: { renamingPreset != nil },
-                set: { if !$0 { renamingPreset = nil } }
+                get: { renamingPreset != nil || renamingPipeline != nil },
+                set: { if !$0 { renamingPreset = nil; renamingPipeline = nil } }
             )
         ) {
             TextField("Command name", text: $renamePresetDraft)
             Button("Save") {
-                if var preset = renamingPreset {
-                    let trimmed = renamePresetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty {
+                let trimmed = renamePresetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    if var preset = renamingPreset {
                         preset.title = trimmed
                         keymap.savePreset(preset)
+                    } else if let pipeline = renamingPipeline {
+                        composites.rename(id: pipeline.id, title: trimmed)
                     }
                 }
                 renamingPreset = nil
+                renamingPipeline = nil
                 isSearchFocused = true
             }
             Button("Cancel", role: .cancel) {
                 renamingPreset = nil
+                renamingPipeline = nil
                 isSearchFocused = true
             }
         }
@@ -346,7 +351,15 @@ struct LauncherView: View {
         }
         .onChange(of: presentation.spec) { previous, current in
             pendingURLOpen = nil
-            if previous.query != current.query { urlFeedback = nil }
+            if previous.query != current.query {
+                urlFeedback = nil
+                if let comp = presentation.composition, comp.isPickingNextPipeCommand {
+                    let ranked = rankedPipeCommands(for: comp)
+                    if selectedPipeCommandID == nil || !ranked.contains(where: { $0.descriptor.id == selectedPipeCommandID }) {
+                        selectedPipeCommandID = ranked.first?.descriptor.id
+                    }
+                }
+            }
             refreshTabs(resetSelection: true, recordPerf: true)
         }
         .onChange(of: presentation.composition) { _, _ in
@@ -612,6 +625,7 @@ struct LauncherView: View {
             onMoveRightAtEnd: { completeSelectedItem(mode: .rightArrow) },
             onMoveLeftAtStart: { popScopeLevel() },
             onBackspaceWhenEmpty: { popScopeLevel() },
+            onPipe: { beginPipeSelection() },
             onSubmit: { submitSelectedItem() },
             onShiftSubmit: { submitTypedCreateIfPossible() },
             onDispositionSubmit: { action in
@@ -702,6 +716,7 @@ struct LauncherView: View {
         LauncherPipelineHeaderView(
             composition: comp,
             commandCatalog: store.commandCatalog,
+            canPipe: canPipeNextStep(comp),
             onFocusSlot: { stepIndex, paramIdx in
                 guard !isRefreshingComposition else { return }
                 compositionSession.reset()
@@ -719,8 +734,58 @@ struct LauncherView: View {
                 updated.activeStepIndex = stepIndex
                 updated.activeStep.setBinding(binding, for: parameterID)
                 updateCompositionParameters(updated, advance: true, executeIfReady: false)
-            }
+            },
+            onBeginPipe: { _ = beginPipeSelection() }
         )
+    }
+
+    private func committedForPipeIfTextReady(_ comp: LauncherPipelineComposition) -> LauncherPipelineComposition? {
+        if comp.activeParameter == nil { return comp }
+        guard let param = comp.activeParameter, param.kind == .text else { return nil }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || param.isOptional else { return nil }
+        var updated = comp
+        if !trimmed.isEmpty {
+            updated.activeStep.setArgument(.string(trimmed), for: param.id)
+        }
+        updated.selectNextUnboundParameter()
+        return updated.activeParameter == nil ? updated : nil
+    }
+
+    private func canPipeNextStep(_ comp: LauncherPipelineComposition) -> Bool {
+        guard !isRefreshingComposition, let ready = committedForPipeIfTextReady(comp) else { return false }
+        return ready.canPipeNextStep(eligibleCommandIDs: Set(composableCommands(for: ready).map(\.id)))
+    }
+
+    private func beginPipeSelection() -> Bool {
+        guard !isRefreshingComposition else { return false }
+        let applyPipe: (LauncherPipelineComposition) -> Bool = { comp in
+            presentation.commandOptions = nil
+            presentation.composition = comp
+            presentation.spec.query = ""
+            selectedPipeCommandID = rankedPipeCommands(for: comp).first?.descriptor.id
+            isSearchFocused = true
+            return true
+        }
+        if let comp = presentation.composition {
+            guard var ready = committedForPipeIfTextReady(comp),
+                  ready.canPipeNextStep(eligibleCommandIDs: Set(composableCommands(for: ready).map(\.id))) else { return false }
+            ready.isPickingNextPipeCommand = true
+            return applyPipe(ready)
+        }
+        let snapshot = presentation.invocationSnapshot
+        let catalog = store.pluginHost.withCommandContext(path: snapshot?.logicalPath, selection: snapshot?.selection) {
+            WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
+        }
+        if let options = presentation.commandOptions {
+            guard let desc = catalog.first(where: { $0.id == options.commandID }),
+                  let comp = LauncherPipelineComposition.startingPipe(from: options, descriptor: desc, snapshot: snapshot) else { return false }
+            return applyPipe(comp)
+        }
+        guard selectedTab == .commands || activeScope?.mode == .actions || LauncherRanker.parseCommandPrefix(query).isCommandMode,
+              let target = selectedItem?.target,
+              let comp = LauncherPipelineComposition.startingPipe(fromTarget: target, catalog: catalog, disposition: presentation.lockedDisposition, snapshot: snapshot) else { return false }
+        return applyPipe(comp)
     }
 
     private func composableCommands(for draft: LauncherPipelineComposition) -> [ExecutableCommandDescriptor] {
@@ -749,6 +814,7 @@ struct LauncherView: View {
             LauncherPipePickerListView(
                 ranked: rankedPipeCommands(for: comp),
                 selection: $selectedPipeCommandID,
+                scrollToken: keyboardScrollToken,
                 onSelectCommand: selectPipeCommand
             )
         } else if let activeParam = comp.activeParameter {
@@ -833,6 +899,9 @@ struct LauncherView: View {
                     onSubmit: { modifiers in
                         advanceCompositionSlot(executeIfReady: true, explicitModifiers: modifiers)
                     },
+                    onCommitWithoutExecuting: {
+                        advanceCompositionSlot(executeIfReady: false)
+                    },
                     onBackspaceWhenEmpty: {
                         popScopeLevel()
                     },
@@ -900,7 +969,7 @@ struct LauncherView: View {
 
                 if comp.steps.count > 1, comp.savedPipelineID == nil {
                     Button {
-                        saveCompositeCommand(comp)
+                        savePipelineCommand(comp)
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: "star")
@@ -967,7 +1036,7 @@ struct LauncherView: View {
         updateCompositionParameters(comp, advance: true, executeIfReady: executeIfReady, modifiers: modifiers)
     }
 
-    private func saveCompositeCommand(_ comp: LauncherPipelineComposition) {
+    private func savePipelineCommand(_ comp: LauncherPipelineComposition) {
         guard !isRefreshingComposition else { return }
         compositionSession.save(
             comp.makeSavedPipeline(), commands: composableCommands(for: comp), catalog: store.commandCatalog,
@@ -1387,23 +1456,24 @@ struct LauncherView: View {
     // MARK: - Save Preset
 
     private func presetRenameHandler(for item: LauncherItem) -> (() -> Void)? {
-        guard case .launcherPreset(let presetID) = item.target,
-              let preset = keymap.preset(id: presetID)
-        else { return nil }
-        return {
-            stopRecording(restoreFocus: false)
-            renamePresetDraft = preset.title
-            renamingPreset = preset
+        switch item.target {
+        case .launcherPreset(let id):
+            guard let preset = keymap.preset(id: id) else { return nil }
+            return { stopRecording(restoreFocus: false); renamePresetDraft = preset.title; renamingPreset = preset }
+        case .pipeline(let id):
+            guard let pipeline = composites.pipeline(id: id) else { return nil }
+            return { stopRecording(restoreFocus: false); renamePresetDraft = pipeline.title; renamingPipeline = pipeline }
+        default: return nil
         }
     }
 
     private func presetDeleteHandler(for item: LauncherItem) -> (() -> Void)? {
-        guard case .launcherPreset(let presetID) = item.target else { return nil }
-        return {
-            if recordingTarget == item.target {
-                stopRecording(restoreFocus: false)
-            }
-            keymap.deletePreset(id: presetID)
+        switch item.target {
+        case .launcherPreset(let id):
+            return { if recordingTarget == item.target { stopRecording(restoreFocus: false) }; keymap.deletePreset(id: id) }
+        case .pipeline(let id):
+            return { if recordingTarget == item.target { stopRecording(restoreFocus: false) }; composites.delete(id: id) }
+        default: return nil
         }
     }
 
@@ -2541,217 +2611,5 @@ private struct LauncherRowView: View {
             }
         }
         return result
-    }
-}
-
-/// Full-area borderless wrapping UITextView used for `.text` slots in composable omnibar commands.
-/// Plain Return (and ⌘Return) submits immediately; Shift+Return inserts a newline; Backspace when
-/// empty pops back to the previous parameter pill; Esc dismisses.
-private struct CompositionPromptTextView: UIViewRepresentable {
-    @Binding var text: String
-    let placeholder: String
-    let focusToken: Int
-    let onSubmit: (NavigationModifiers?) -> Void
-    let onBackspaceWhenEmpty: () -> Void
-    let onCancel: () -> Void
-    let onLauncherCommand: (String) -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
-    }
-
-    func makeUIView(context: Context) -> PromptUITextView {
-        let tv = PromptUITextView()
-        tv.delegate = context.coordinator
-        tv.handlers = context.coordinator
-        tv.backgroundColor = .clear
-        tv.font = UIFont.systemFont(ofSize: 16)
-        tv.textColor = .label
-        tv.tintColor = .label
-        tv.textContainerInset = UIEdgeInsets(top: 16, left: 14, bottom: 16, right: 14)
-        tv.alwaysBounceVertical = true
-        tv.keyboardDismissMode = .none
-        tv.accessibilityIdentifier = "launcher-composition-text-input"
-        tv.accessibilityLabel = placeholder
-        #if targetEnvironment(macCatalyst)
-        tv.focusEffect = nil
-        #endif
-        tv.placeholderLabel.text = placeholder
-        tv.placeholderLabel.isHidden = !text.isEmpty
-        tv.text = text
-        context.coordinator.lastFocusToken = focusToken
-        DispatchQueue.main.async {
-            if tv.window != nil, !tv.isFirstResponder {
-                tv.becomeFirstResponder()
-            }
-        }
-        return tv
-    }
-
-    func updateUIView(_ tv: PromptUITextView, context: Context) {
-        context.coordinator.parent = self
-        tv.handlers = context.coordinator
-        if tv.text != text {
-            tv.text = text
-        }
-        if tv.placeholderLabel.text != placeholder {
-            tv.placeholderLabel.text = placeholder
-            tv.accessibilityLabel = placeholder
-        }
-        tv.placeholderLabel.isHidden = !text.isEmpty
-        if context.coordinator.lastFocusToken != focusToken {
-            context.coordinator.lastFocusToken = focusToken
-            DispatchQueue.main.async {
-                if tv.window != nil, !tv.isFirstResponder {
-                    tv.becomeFirstResponder()
-                }
-            }
-        }
-    }
-
-    final class Coordinator: NSObject, UITextViewDelegate {
-        var parent: CompositionPromptTextView
-        var lastFocusToken: Int = -1
-
-        init(parent: CompositionPromptTextView) {
-            self.parent = parent
-        }
-
-        func textViewDidChange(_ textView: UITextView) {
-            let next = textView.text ?? ""
-            if let promptView = textView as? PromptUITextView {
-                promptView.placeholderLabel.isHidden = !next.isEmpty
-            }
-            if parent.text != next {
-                parent.text = next
-            }
-        }
-
-        func submit(_ modifiers: NavigationModifiers? = nil) { parent.onSubmit(modifiers) }
-        func backspaceWhenEmpty() { parent.onBackspaceWhenEmpty() }
-        func cancel() { parent.onCancel() }
-        func launcherCommand(_ commandID: String) { parent.onLauncherCommand(commandID) }
-    }
-
-    final class PromptUITextView: UITextView {
-        weak var handlers: Coordinator?
-        let placeholderLabel: UILabel = {
-            let label = UILabel()
-            label.font = UIFont.systemFont(ofSize: 16)
-            label.textColor = .tertiaryLabel
-            label.numberOfLines = 0
-            label.translatesAutoresizingMaskIntoConstraints = false
-            return label
-        }()
-
-        override init(frame: CGRect, textContainer: NSTextContainer?) {
-            super.init(frame: frame, textContainer: textContainer)
-            addSubview(placeholderLabel)
-            NSLayoutConstraint.activate([
-                placeholderLabel.topAnchor.constraint(equalTo: topAnchor, constant: 16),
-                placeholderLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 19),
-                placeholderLabel.trailingAnchor.constraint(lessThanOrEqualTo: frameLayoutGuide.trailingAnchor, constant: -19),
-            ])
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) {
-            fatalError("init(coder:) has not been implemented")
-        }
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if window != nil && !isFirstResponder {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.window != nil, !self.isFirstResponder else { return }
-                    self.becomeFirstResponder()
-                }
-            }
-        }
-
-        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            for press in presses {
-                guard let key = press.key else { continue }
-                if key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter {
-                    let mods = key.modifierFlags
-                    if mods.contains(.command) {
-                        handlers?.submit(NavigationModifiers(uiKeyModifierFlags: mods))
-                        return
-                    }
-                    if mods.contains(.shift) || mods.contains(.alternate) {
-                        super.pressesBegan(presses, with: event)
-                        return
-                    }
-                    handlers?.submit(nil)
-                    return
-                }
-                if key.keyCode == .keyboardEscape {
-                    handlers?.cancel()
-                    return
-                }
-                if key.keyCode == .keyboardTab, key.modifierFlags.contains(.shift) {
-                    handlers?.backspaceWhenEmpty()
-                    return
-                }
-                if key.keyCode == .keyboardDeleteOrBackspace, (text ?? "").isEmpty {
-                    handlers?.backspaceWhenEmpty()
-                    return
-                }
-            }
-            super.pressesBegan(presses, with: event)
-        }
-
-        override var keyCommands: [UIKeyCommand]? {
-            var commands: [UIKeyCommand] = [
-                UIKeyCommand(
-                    input: UIKeyCommand.inputEscape,
-                    modifierFlags: [],
-                    action: #selector(handleCancel)
-                ),
-                UIKeyCommand(
-                    input: "\r",
-                    modifierFlags: [.command],
-                    action: #selector(handleModifierSubmit(_:))
-                ),
-                UIKeyCommand(
-                    input: "\r",
-                    modifierFlags: [.command, .alternate],
-                    action: #selector(handleModifierSubmit(_:))
-                ),
-                UIKeyCommand(
-                    input: "\r",
-                    modifierFlags: [.command, .shift],
-                    action: #selector(handleModifierSubmit(_:))
-                ),
-            ]
-            let scopedBindings = MainActor.assumeIsolated { KeymapStore.shared.activeLauncherScopedBindings() }
-            for (commandID, binding) in scopedBindings {
-                commands.append(UIKeyCommand(
-                    title: "",
-                    action: #selector(handleLauncherScopedCommand(_:)),
-                    input: binding.key.uiKeyCommandInput,
-                    modifierFlags: binding.modifiers.uiKeyModifierFlags,
-                    propertyList: commandID
-                ))
-            }
-            for command in commands {
-                command.wantsPriorityOverSystemBehavior = true
-            }
-            return commands
-        }
-
-        @objc private func handleModifierSubmit(_ command: UIKeyCommand) {
-            handlers?.submit(NavigationModifiers(uiKeyModifierFlags: command.modifierFlags))
-        }
-        @objc private func handleCancel() { handlers?.cancel() }
-        @objc private func handleLauncherScopedCommand(_ command: UIKeyCommand) {
-            guard let raw = command.propertyList as? String else { return }
-            handlers?.launcherCommand(raw)
-        }
-        #if targetEnvironment(macCatalyst)
-        @objc func cancelOperation(_ sender: Any?) {
-            handleCancel()
-        }
-        #endif
     }
 }

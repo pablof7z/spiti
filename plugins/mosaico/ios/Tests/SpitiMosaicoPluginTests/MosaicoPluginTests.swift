@@ -43,7 +43,8 @@ private final class MockMosaicoNavigationHost: PluginNavigationHost {
         owner.openedDispositions.append(disposition)
     }
     func openURL(_ url: URL) {}
-    func openPluginTarget(_ target: PluginNavigationTarget, disposition: PluginOpenDisposition?, revealIfOpen: Bool) {}
+    @discardableResult
+    func openPluginTarget(_ target: PluginNavigationTarget, disposition: PluginOpenDisposition?, revealIfOpen: Bool) -> String? { nil }
 }
 
 @MainActor
@@ -77,6 +78,8 @@ private final class MockMosaicoHostContext: PluginHostContext {
     var removedMemberIDs: [String] = []
     var presentedSheetCount = 0
     var dismissedSheetCount = 0
+    var autoDismissPresentedSheet = false
+    var lastSheetDismiss: (@MainActor () -> Void)?
     var localConfigByPlugin: [String: String] = [:]
     var localStore: SpitiLocalStore = SpitiLocalStore(secrets: InMemorySecretStorage())
     var bindingsByPropertyKey: [String: [(logicalPath: String, value: String)]] = [:]
@@ -142,6 +145,14 @@ private final class MockMosaicoHostContext: PluginHostContext {
 
     func presentSheet(_ view: AnyView) {
         presentedSheetCount += 1
+    }
+
+    func presentSheet(_ view: AnyView, onDismiss: (@MainActor () -> Void)?) {
+        presentedSheetCount += 1
+        lastSheetDismiss = onDismiss
+        if autoDismissPresentedSheet {
+            onDismiss?()
+        }
     }
 
     func dismissSheet() {
@@ -298,7 +309,10 @@ final class MosaicoPluginTests: XCTestCase {
         ]
         let plugin = MosaicoUIPlugin(processState: .init())
         let mountCmd = try XCTUnwrap(plugin.launcherCommands(context: ctx).first { $0.id == "mount-view" })
-        XCTAssertTrue(mountCmd.acceptsPathParameter)
+        XCTAssertTrue(mountCmd.acceptsScopedCreationPath)
+        XCTAssertTrue(mountCmd.requiresInteractiveUI)
+        XCTAssertTrue(mountCmd.supportsPipelineExecution)
+        XCTAssertEqual(mountCmd.outputFields.map(\.id), ["path", "uri"])
 
         // Invoked without a path -> does not present sheet
         do {
@@ -318,8 +332,14 @@ final class MosaicoPluginTests: XCTestCase {
         }
         XCTAssertEqual(ctx.presentedSheetCount, 0)
 
-        // Invoked with a non-existent path -> presents native mount editor sheet
-        _ = try await mountCmd.perform(PluginCommandInvocation(logicalPath: "/projects/spiti", arguments: ["path": .string("agents")]), nil)
+        // Invoked with a non-existent path -> presents native mount editor sheet and cancels cleanly on dismiss
+        ctx.autoDismissPresentedSheet = true
+        do {
+            _ = try await mountCmd.perform(PluginCommandInvocation(logicalPath: "/projects/spiti", arguments: ["path": .string("agents")]), nil)
+            XCTFail("Expected dismissing mount sheet without saving to report cancellation")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Mount cancelled.")
+        }
         XCTAssertEqual(ctx.requestedMountScope, "/projects/spiti")
         XCTAssertEqual(ctx.presentedSheetCount, 1)
     }

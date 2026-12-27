@@ -482,16 +482,25 @@ struct SpitiApp: App {
     }
 
     #if targetEnvironment(macCatalyst)
-    private func presentMacOpenFolderPicker() {
-        MacFolderPickerCoordinator.shared.pickFolder { url in
-            Task { @MainActor in
-                do {
-                    let opened = try await pool.openLocalFolder(at: url)
-                    openWindow(id: "workspace", value: opened.location)
-                } catch {
-                    // Errors from inaccessible folders are logged; user sees standard system feedback if needed.
-                }
-            }
+    private func presentMacOpenFolderPicker() async -> CommandDispatchResult {
+        guard let url = await DocumentPickerPresenter.shared.pickFolder() else {
+            return .unavailable(reason: "Cancelled")
+        }
+        switch await pool.openLocalFolderWindow(
+            folderURL: url,
+            relativePath: nil,
+            disposition: nil,
+            activate: true,
+            createIfMissing: false
+        ) {
+        case .success(let opened):
+            return .executed(CommandOutputSchemas.folderWindowValue(
+                window: ActiveSceneTracker.shared.windowHandle(for: opened.sceneID),
+                uri: opened.folderURL.absoluteString,
+                folder: opened.folderURL.path
+            ))
+        case .failure(let error):
+            return .failed(reason: error.localizedDescription)
         }
     }
     #endif
@@ -512,7 +521,7 @@ struct SpitiApp: App {
                     opener: AppWindowOpener(
                         openNewWindow: { openWindow(id: "workspace") },
                         openWorkspaceWindow: { location in openWindow(id: "workspace", value: location) },
-                        openFolderPicker: { presentMacOpenFolderPicker() }
+                        openFolderPicker: { await presentMacOpenFolderPicker() }
                     ),
                     canOpenSettings: { canOpenSettings },
                     openSettings: { openSettingsWindow() }
@@ -633,7 +642,9 @@ struct SpitiApp: App {
                 },
                 openLocalFolder: {
                     #if targetEnvironment(macCatalyst)
-                    presentMacOpenFolderPicker()
+                    Task { @MainActor in
+                        _ = await presentMacOpenFolderPicker()
+                    }
                     #endif
                 }
             )
@@ -1085,12 +1096,15 @@ private struct WorkspaceWindowHost: View {
                     },
                     openLocalFolder: DevicePlatform.isMac ? {
                         #if targetEnvironment(macCatalyst)
-                        MacFolderPickerCoordinator.shared.pickFolder { url in
-                            Task { @MainActor in
-                                if let opened = try? await pool.openLocalFolder(at: url) {
-                                    openWindow(id: "workspace", value: opened.location)
-                                }
-                            }
+                        Task { @MainActor in
+                            guard let url = await DocumentPickerPresenter.shared.pickFolder(preferredSceneID: windowSceneID) else { return }
+                            _ = await pool.openLocalFolderWindow(
+                                folderURL: url,
+                                relativePath: nil,
+                                disposition: nil,
+                                activate: true,
+                                createIfMissing: false
+                            )
                         }
                         #endif
                     } : nil
@@ -1788,60 +1802,3 @@ private struct SpitiRoot: View {
         }
     }
 }
-
-#if targetEnvironment(macCatalyst)
-@MainActor
-private final class MacFolderPickerCoordinator: NSObject, UIDocumentPickerDelegate {
-    static let shared = MacFolderPickerCoordinator()
-    private var completion: ((URL) -> Void)?
-
-    func pickFolder(onSelect: @escaping (URL) -> Void) {
-        guard let presenter = activeRootViewController() else { return }
-        completion = onSelect
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
-        picker.allowsMultipleSelection = false
-        picker.delegate = self
-        presenter.present(picker, animated: true)
-    }
-
-    private func activeRootViewController() -> UIViewController? {
-        let scenes = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-        let ordered = scenes.sorted { lhs, rhs in
-            (lhs.activationState == .foregroundActive ? 0 : 1) < (rhs.activationState == .foregroundActive ? 0 : 1)
-        }
-        for scene in ordered {
-            if let key = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController {
-                return topMost(from: key)
-            }
-            if let first = scene.windows.first?.rootViewController {
-                return topMost(from: first)
-            }
-        }
-        return nil
-    }
-
-    private func topMost(from root: UIViewController) -> UIViewController {
-        var current = root
-        while let presented = current.presentedViewController {
-            current = presented
-        }
-        return current
-    }
-
-    nonisolated func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let url = urls.first else { return }
-        Task { @MainActor [weak self] in
-            let handler = self?.completion
-            self?.completion = nil
-            handler?(url)
-        }
-    }
-
-    nonisolated func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        Task { @MainActor [weak self] in
-            self?.completion = nil
-        }
-    }
-}
-#endif

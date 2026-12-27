@@ -14,7 +14,7 @@ final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTarg
     var pluginToken: UUID = UUID()
     var onOpenPluginPath: ((String, PluginOpenDisposition?) -> Void)?
     var onOpenPluginURL: ((URL) -> Void)?
-    var onOpenPluginTarget: ((PluginNavigationTarget, PluginOpenDisposition?, Bool) -> Void)?
+    var onOpenPluginTarget: ((PluginNavigationTarget, PluginOpenDisposition?, Bool) -> String?)?
     var onUpdatePluginPane: ((UUID, String?, String?) -> Void)?
     var onOwnsPane: ((UUID) -> Bool)?
     var onSelectedLogicalPath: (() -> String?)?

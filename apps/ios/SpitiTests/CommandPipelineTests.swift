@@ -135,19 +135,25 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     func testNewViewDiscoveryUsesTheRegisteredWorkspaceCapability() throws {
-        func discoverNewView(canCreate: Bool) throws -> AppCommandDescriptor {
+        func discoverNewView(canCreate: Bool, mode: CommandInvocationMode) throws -> AppCommandDescriptor {
             try XCTUnwrap(CommandDiscovery.live(
                 appCommands: [:], windowAvailable: true,
                 capabilities: CommandMenuCapabilities(hasActiveWorkspace: true, hasNewView: canCreate),
-                plugins: [], pipelines: [], excluding: []
+                plugins: [], pipelines: [], excluding: [], mode: mode
             ).first { $0.id == CommandID.newView })
         }
-        let unavailable = try discoverNewView(canCreate: false)
+        let unavailable = try discoverNewView(canCreate: false, mode: .interactive)
         XCTAssertFalse(unavailable.available)
         XCTAssertEqual(unavailable.unavailableReason, "Views unavailable in current workspace")
-        let available = try discoverNewView(canCreate: true)
-        XCTAssertTrue(available.available)
-        XCTAssertNil(available.unavailableReason)
+        let availableInteractive = try discoverNewView(canCreate: true, mode: .interactive)
+        XCTAssertTrue(availableInteractive.available)
+        XCTAssertNil(availableInteractive.unavailableReason)
+        let programmaticUnavailable = try discoverNewView(canCreate: true, mode: .programmatic)
+        XCTAssertFalse(programmaticUnavailable.available)
+        XCTAssertEqual(
+            programmaticUnavailable.unavailableReason,
+            "New View requires interactive UI and cannot run programmatically"
+        )
     }
 
     func testDiscoveryReflectsCompositeStepEligibility() throws {
@@ -268,7 +274,10 @@ final class CommandPipelineTests: XCTestCase {
             openSettings: {}
         )
         let catalog = WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
-        XCTAssertFalse(catalog.contains { $0.id == CommandID.saveNote || $0.id == CommandID.newView })
+        XCTAssertFalse(catalog.contains { $0.id == CommandID.saveNote })
+        let newViewDescriptor = try XCTUnwrap(catalog.first { $0.id == CommandID.newView })
+        XCTAssertTrue(newViewDescriptor.requiresInteractiveUI)
+        XCTAssertEqual(newViewDescriptor.outputFields.map(\.id), ["path", "uri", "pane"])
         let draft = LauncherPipelineComposition(
             canonicalCommandID: CommandID.saveNote, title: "Save Note", baseParameters: []
         )
@@ -281,6 +290,14 @@ final class CommandPipelineTests: XCTestCase {
             snapshot: .init(mode: .programmatic)
         )
         XCTAssertEqual(result, .unavailable(reason: "Step 2 uses a command that is unavailable for composition."))
+        let interactiveInProgrammatic = await workspace.executePipelineSteps(
+            [CommandPipelineStep(commandID: CommandID.newView)],
+            snapshot: .init(mode: .programmatic)
+        )
+        XCTAssertEqual(
+            interactiveInProgrammatic,
+            .unavailable(reason: "New View requires interactive UI and cannot run programmatically")
+        )
     }
 
     func testCommandPathOverridesBelongToTheirWorkspaceHosts() async throws {
@@ -326,7 +343,7 @@ final class CommandPipelineTests: XCTestCase {
             snapshot: .init(mode: .programmatic), workspaceToken: token, workspaceGroupID: groupA
         )
         let result = await router.dispatch(.command(id: CommandID.saveNote), input: input, sceneID: "scene")
-        XCTAssertEqual(result, .unavailable(reason: "The workspace changed while the composite command was running."))
+        XCTAssertEqual(result, .unavailable(reason: "The workspace changed while the saved command was running."))
         XCTAssertFalse(didRun)
     }
 
@@ -448,19 +465,6 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertNotEqual(reopened.makeSavedPipeline().id, saved.id)
     }
 
-    func testRemovingEarlierStepReindexesSurvivingOutputBindings() {
-        var pipeline = CommandPipeline(title: "Example", steps: [
-            CommandPipelineStep(commandID: "first"),
-            CommandPipelineStep(commandID: "second"),
-            CommandPipelineStep(commandID: "last", arguments: [
-                "removed": .output(stepIndex: 0, field: "old"),
-                "kept": .output(stepIndex: 1, field: "uri"),
-            ]),
-        ])
-        pipeline.removeStep(at: 0)
-        XCTAssertEqual(pipeline.steps[1].arguments, ["kept": .output(stepIndex: 0, field: "uri")])
-    }
-
     func testPipelineCreationDirectoryResolvesTheInvokingPath() throws {
         let store = try makeCommandPipelineTestStore()
         store.edit("projects/spiti/README.md", text: "# Spiti")
@@ -502,32 +506,22 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(CommandPipeline.askSlots(in: prepared).map(\.stepIndex), [1])
     }
 
-    func testSavedPromptKeysSurviveStepEditsAndPersistence() throws {
+    func testSavedPromptKeysSurvivePersistenceAndRegistryRename() throws {
         let command = BuiltInExecutableCommands.openURI
-        let makeStep = { CommandPipelineStep(commandID: command.id, arguments: ["uri": .ask]) }
-        var pipeline = CommandPipeline(title: "Open references", steps: [makeStep(), makeStep()])
-        let legacy = pipeline
-        XCTAssertEqual(Set(legacy.promptInputSchema { _ in command }.keys), ["0.uri", "1.uri"])
+        let step0 = CommandPipelineStep(commandID: command.id, arguments: ["uri": .ask])
+        let step1 = CommandPipelineStep(commandID: command.id, arguments: ["uri": .ask])
+        let pipeline = CommandPipeline(title: "Open references", steps: [step0, step1])
+        XCTAssertEqual(Set(pipeline.promptInputSchema { _ in command }.keys), ["0.uri", "1.uri"])
 
-        pipeline.removeStep(at: 0)
-        pipeline.appendStep(makeStep())
-        let data = try JSONEncoder().encode(pipeline.preparedForSaving(previous: legacy))
+        let saved = pipeline.preparedForSaving(previous: nil)
+        let data = try JSONEncoder().encode(saved)
         let reloaded = try JSONDecoder().decode(CommandPipeline.self, from: data)
-        XCTAssertEqual(reloaded.commandID, legacy.commandID)
-        XCTAssertEqual(Set(reloaded.promptInputSchema { _ in command }.keys), ["1.uri", "2.uri"])
-        let bound = CommandPipelineRunner.bindRuntimeInputs(
-            ["0.uri": .string("/removed"), "1.uri": .string("/retained")],
-            to: reloaded.steps
-        )
-        XCTAssertEqual(bound.map { $0.arguments["uri"] }, [.literal(.string("/retained")), .ask])
+        XCTAssertEqual(reloaded.commandID, saved.commandID)
+        XCTAssertEqual(Set(reloaded.promptInputSchema { _ in command }.keys), ["0.uri", "1.uri"])
 
-        var firstDraft = reloaded
-        var secondDraft = reloaded
-        firstDraft.appendStep(makeStep())
-        secondDraft.appendStep(makeStep())
-        let earlierSave = firstDraft.preparedForSaving(previous: reloaded)
-        let laterSave = secondDraft.preparedForSaving(previous: earlierSave)
-        XCTAssertEqual(Set(laterSave.promptInputSchema { _ in command }.keys), ["1.uri", "2.uri", "4.uri"])
+        let registry = CompositeCommandRegistry(pipelines: [reloaded])
+        registry.rename(id: reloaded.id, title: "Renamed Command")
+        XCTAssertEqual(registry.pipeline(id: reloaded.id)?.title, "Renamed Command")
     }
 
     func testChangingAnActionKeepsSavedBindingsAndPromptsSelectable() {
@@ -594,25 +588,203 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(reason, "Step 2 requires a value.")
     }
 
-    func testPipelineBindsAnAdvertisedScalarResultWithoutWrappingIt() async {
-        let source = ExecutableCommandDescriptor.unparameterized(
-            id: "fixture.link", title: "Get Link", subtitle: nil, scope: "app", executionMode: "headless",
-            scalarOutput: PluginCommandOutputField(id: "uri", label: "Link", semanticType: .uri)
-        )
+    func testOptionalOutputBindingOmitsNullValueWithoutRollback() async {
+        var rolledBack = false
+        var receivedArgs: [String: CommandValue] = [:]
         let steps = [
-            CommandPipelineStep(commandID: source.id),
-            CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .output(stepIndex: 0, field: "uri")]),
+            CommandPipelineStep(commandID: "step.source"),
+            CommandPipelineStep(commandID: CommandID.openURI, arguments: [
+                "uri": .output(stepIndex: 0, field: "uri"),
+                "target": .output(stepIndex: 0, field: "pane"),
+            ]),
         ]
-        let uri = CommandValue.string("https://example.com/")
         let result = await CommandPipelineRunner.run(
-            steps: steps, snapshot: .init(),
-            readOutput: { _, field, value in source.outputValue(field, from: value) },
+            steps: steps,
+            snapshot: .init(),
+            readOutput: { _, field, value in value.field(field) },
+            isOptionalParameter: { _, paramID in paramID == "target" },
             executeStep: { index, _, arguments, _ in
-                if index == 1 { XCTAssertEqual(arguments["uri"], uri) }
-                return .executed(uri)
-            }
+                if index == 0 {
+                    return .executed(CommandOutputSchemas.workspaceObjectValue(path: "/a", uri: "spiti://local/a", pane: nil))
+                }
+                receivedArgs = arguments
+                return .executed(arguments["uri"])
+            },
+            rollback: { rolledBack = true }
         )
-        XCTAssertEqual(result, .executed(uri))
+        XCTAssertFalse(rolledBack)
+        XCTAssertEqual(receivedArgs, ["uri": .string("spiti://local/a")])
+        XCTAssertEqual(result, .executed(.string("spiti://local/a")))
+    }
+
+    func testRequiredOutputBindingFailsAndRollsBackOnNullValue() async {
+        var rolledBack = false
+        let steps = [
+            CommandPipelineStep(commandID: "step.source"),
+            CommandPipelineStep(commandID: "step.sink", arguments: [
+                "pane": .output(stepIndex: 0, field: "pane"),
+            ]),
+        ]
+        let result = await CommandPipelineRunner.run(
+            steps: steps,
+            snapshot: .init(),
+            readOutput: { _, field, value in value.field(field) },
+            isOptionalParameter: { _, _ in false },
+            executeStep: { index, _, _, _ in
+                if index == 0 {
+                    return .executed(CommandOutputSchemas.workspaceObjectValue(path: "/a", uri: "spiti://local/a", pane: nil))
+                }
+                XCTFail("Sink must not run when required upstream output is null")
+                return .executed(nil)
+            },
+            rollback: { rolledBack = true }
+        )
+        XCTAssertTrue(rolledBack)
+        guard case .failed = result else { return XCTFail("Expected failure") }
+    }
+
+    func testTypedOutputFieldsCoverObjectCommandsAndKeepTogglesVoid() {
+        let objectCommands: [(String, [String])] = [
+            (CommandID.openURI, ["path", "uri", "pane"]),
+            (CommandID.newNote, ["path", "uri", "pane"]),
+            (CommandID.newTemplate, ["path", "uri", "pane"]),
+            (CommandID.newContact, ["path", "uri", "pane"]),
+            (CommandID.newView, ["path", "uri", "pane"]),
+            (CommandID.back, ["path", "uri", "pane"]),
+            (CommandID.forward, ["path", "uri", "pane"]),
+            (CommandID.goHome, ["path", "uri", "pane"]),
+            (CommandID.editorCreatePage, ["path", "uri", "pane"]),
+            (CommandID.splitVertically, ["pane", "path", "uri"]),
+            (CommandID.splitHorizontally, ["pane", "path", "uri"]),
+            (CommandID.focusPaneLeft, ["pane", "path", "uri"]),
+            (CommandID.newTab, ["tab", "pane"]),
+            (CommandID.reopenClosedTab, ["tab", "pane", "path", "uri"]),
+            (CommandID.previousTab, ["tab", "pane", "path", "uri"]),
+            (CommandID.nextTab, ["tab", "pane", "path", "uri"]),
+            (CommandID.selectTab1, ["tab", "pane", "path", "uri"]),
+            (CommandID.newWindow, ["window"]),
+            (CommandID.openFolder, ["window", "uri", "folder"]),
+            (CommandID.layoutSwitch, ["layout", "name"]),
+            (CommandID.layoutNew, ["layout", "name"]),
+            (CommandID.layoutEditCurrent, ["layout", "name"]),
+            (CommandID.editorAttachPhoto, ["attachment", "attachments", "path", "uri"]),
+            (CommandID.editorTakePhoto, ["attachment", "attachments", "path", "uri"]),
+            (CommandID.editorRecordVoiceNote, ["attachment", "attachments", "path", "uri"]),
+            (CommandID.editorChooseFile, ["attachment", "attachments", "path", "uri"]),
+            (CommandID.addDevice, ["uri"]),
+        ]
+        for (id, expectedFieldIDs) in objectCommands {
+            let def = CommandRegistry.builtInsByID[id]
+            XCTAssertNotNil(def, "Missing built-in definition for \(id)")
+            XCTAssertEqual(def?.outputFields.map(\.id), expectedFieldIDs, "Unexpected outputFields for \(id)")
+        }
+
+        let voidCommands: [String] = [
+            CommandID.editorToggleBold,
+            CommandID.editorToggleBullet,
+            CommandID.editorToggleChecklist,
+            CommandID.editorHeading1,
+            CommandID.editorHeading2,
+            CommandID.editorHeading3,
+            CommandID.editorBody,
+            CommandID.editorToggleToolbar,
+            CommandID.toggleSidebar,
+            CommandID.toggleProperties,
+            CommandID.toggleHiddenPaths,
+            CommandID.focusLocationBar,
+            CommandID.settings,
+            CommandID.resetAllHotkeys,
+            CommandID.launcher,
+            CommandID.searchWorkspace,
+            CommandID.close,
+            CommandID.saveNote,
+            CommandID.calendarToday,
+            CommandID.layoutDeleteCurrent,
+            CommandID.insertInlineView,
+            CommandID.insertKanbanColumn,
+        ]
+        for id in voidCommands {
+            let def = CommandRegistry.builtInsByID[id]
+            XCTAssertNotNil(def, "Missing built-in definition for \(id)")
+            XCTAssertEqual(def?.outputFields, [], "Toggle/UI command \(id) must remain Void")
+        }
+    }
+
+    func testProgrammaticAdmissionRejectsInteractiveUICommands() async {
+        let router = WorkspaceCommandRouter()
+        let interactiveReason = CommandAdmission.modeUnavailableReason(
+            forCommandID: CommandID.openFolder, mode: .programmatic, pluginHost: nil
+        )
+        XCTAssertNotNil(interactiveReason)
+        XCTAssertNil(CommandAdmission.modeUnavailableReason(
+            forCommandID: CommandID.openFolder, mode: .interactive, pluginHost: nil
+        ))
+        XCTAssertNotNil(router.preflightProgrammaticAdmission(for: .command(id: CommandID.newContact)))
+        XCTAssertNil(router.preflightProgrammaticAdmission(for: .command(id: CommandID.newNote)))
+
+        let interactivePipeline = CommandPipeline(title: "Interactive", steps: [
+            CommandPipelineStep(commandID: CommandID.newNote),
+            CommandPipelineStep(commandID: CommandID.newContact),
+        ])
+        let live = CommandDiscovery.live(
+            appCommands: [:], windowAvailable: true,
+            capabilities: CommandMenuCapabilities(hasActiveWorkspace: true, hasNewContact: true),
+            plugins: [], pipelines: [interactivePipeline], excluding: [],
+            mode: .programmatic
+        )
+        let byID = Dictionary(uniqueKeysWithValues: live.map { ($0.id, $0) })
+        XCTAssertEqual(byID[CommandID.newContact]?.available, false)
+        XCTAssertEqual(byID[interactivePipeline.commandID]?.available, false)
+        XCTAssertEqual(byID[CommandID.newNote]?.available, true)
+    }
+
+    func testOpaqueHandleTablePrunesOnLayoutControllerClose() {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
+        let firstPaneID = controller.activePaneID
+        let firstHandle = controller.paneHandle(for: firstPaneID)
+        XCTAssertNotNil(firstHandle)
+        XCTAssertEqual(controller.paneHandle(for: firstPaneID), firstHandle)
+        XCTAssertEqual(controller.findPane(matchingTarget: firstHandle!)?.paneID, firstPaneID)
+
+        let secondTabID = controller.createTab(opening: .note(path: "b.md"))
+        let secondTabHandle = controller.tabHandle(for: secondTabID)
+        let secondPaneID = controller.activePaneID
+        let secondPaneHandle = controller.paneHandle(for: secondPaneID)
+        XCTAssertNotNil(secondTabHandle)
+        XCTAssertNotNil(secondPaneHandle)
+
+        XCTAssertTrue(controller.closeTab(id: secondTabID))
+        XCTAssertNil(controller.tabHandles.key(forHandle: secondTabHandle!))
+        XCTAssertNil(controller.paneHandles.key(forHandle: secondPaneHandle!))
+    }
+
+    func testPipelineCompositionStepBackUnwindsPipePickerAndTrailingAdHocStep() {
+        let openURI = BuiltInExecutableCommands.openURI
+        let newNote = BuiltInExecutableCommands.newNote
+        guard var comp = LauncherPipelineComposition.startingPipe(
+            from: newNote,
+            literalArguments: [:],
+            disposition: nil,
+            snapshot: nil
+        ) else {
+            return XCTFail("Expected New Note to start piping")
+        }
+        XCTAssertTrue(comp.isPickingNextPipeCommand)
+        XCTAssertTrue(comp.stepBack())
+        XCTAssertFalse(comp.isPickingNextPipeCommand)
+        XCTAssertEqual(comp.steps.count, 1)
+
+        comp.isPickingNextPipeCommand = true
+        comp.appendPipedCommand(openURI)
+        XCTAssertEqual(comp.steps.count, 2)
+        XCTAssertEqual(comp.activeStepIndex, 1)
+        XCTAssertEqual(comp.steps[1].boundArguments["uri"], .output(stepIndex: 0, field: "uri"))
+        XCTAssertEqual(comp.steps[1].boundArguments["target"], .output(stepIndex: 0, field: "pane"))
+
+        comp.activeParameterIndex = 0
+        XCTAssertTrue(comp.stepBack())
+        XCTAssertEqual(comp.steps.count, 1, "Stepping back at step 1 param 0 removes trailing ad-hoc piped step")
+        XCTAssertEqual(comp.activeStepIndex, 0)
     }
 
     func testSavedPromptSelectionAdvancesAcrossSteps() {
@@ -650,8 +822,9 @@ final class CommandPipelineTests: XCTestCase {
         let path = "/notes/private"
         let selection = PluginEditorSelection(logicalPath: path, utf16SourceRange: 0..<7, selectedText: "private")
         store.pluginHost.editorPanes[UUID()] = SpitiPluginHost.EditorPaneBinding(
+            sceneID: "default",
             logicalPath: path, isActivePane: true, selectionProvider: { selection },
-            toolbarModeProvider: { nil }, handleCommand: { _ in }
+            toolbarModeProvider: { nil }, handleCommand: { _ in true }
         )
         XCTAssertEqual(store.pluginHost.editor.currentSelection, selection)
 
@@ -746,7 +919,7 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertNil(OpenableWorkspaceAddress.bareWebAddress(from: "workout.md/notes"))
 
         // Open uses the primitive disposition only (no duplicate disposition parameter)
-        XCTAssertFalse(OpenURIArguments.descriptor.parameters.contains { $0.id == "disposition" })
+        XCTAssertFalse(BuiltInExecutableCommands.openURI.parameters.contains { $0.id == "disposition" })
 
         // Open is oblivious to whether a local path already exists or is new (on Mac and iOS)
         let newPath = await workspace.executeOpenURICommand(input: .interactive(arguments: ["uri": CommandValue.string("/path1/some-non-existent-path")]))
@@ -808,6 +981,217 @@ final class CommandPipelineTests: XCTestCase {
         let catalog = WorkspaceCommandCatalog(dispatcher: workspace.makeCommandDispatcher())
         XCTAssertTrue(catalog.resolveCatalogInfo(for: .command(id: "tabs.new-browser")).isStale)
         XCTAssertTrue(catalog.resolveCatalogInfo(for: .command(id: "window.open-in-new")).isStale)
+    }
+
+    func testBuiltInObjectCommandsEmitTypedOutputFieldsAndPureTogglesStayVoid() throws {
+        let expectedObjectCommandFields: [String: [String]] = [
+            CommandID.newNote: ["path", "uri", "pane"],
+            CommandID.newTemplate: ["path", "uri", "pane"],
+            CommandID.newContact: ["path", "uri", "pane"],
+            CommandID.newView: ["path", "uri", "pane"],
+            CommandID.openURI: ["path", "uri", "pane"],
+            CommandID.goHome: ["path", "uri", "pane"],
+            CommandID.back: ["path", "uri", "pane"],
+            CommandID.forward: ["path", "uri", "pane"],
+            CommandID.splitVertically: ["pane", "path", "uri"],
+            CommandID.splitHorizontally: ["pane", "path", "uri"],
+            CommandID.focusPaneLeft: ["pane", "path", "uri"],
+            CommandID.focusPaneRight: ["pane", "path", "uri"],
+            CommandID.focusPaneUp: ["pane", "path", "uri"],
+            CommandID.focusPaneDown: ["pane", "path", "uri"],
+            CommandID.newTab: ["tab", "pane"],
+            CommandID.reopenClosedTab: ["tab", "pane", "path", "uri"],
+            CommandID.previousTab: ["tab", "pane", "path", "uri"],
+            CommandID.nextTab: ["tab", "pane", "path", "uri"],
+            CommandID.newWindow: ["window"],
+            CommandID.openFolder: ["window", "uri", "folder"],
+            CommandID.addDevice: ["uri"],
+            CommandID.layoutNew: ["layout", "name"],
+            CommandID.layoutEditCurrent: ["layout", "name"],
+            CommandID.layoutSwitch: ["layout", "name"],
+            CommandID.editorCreatePage: ["path", "uri", "pane"],
+            CommandID.editorAttachPhoto: ["attachment", "attachments", "path", "uri"],
+            CommandID.editorTakePhoto: ["attachment", "attachments", "path", "uri"],
+            CommandID.editorRecordVoiceNote: ["attachment", "attachments", "path", "uri"],
+            CommandID.editorChooseFile: ["attachment", "attachments", "path", "uri"],
+        ]
+        for (commandID, fieldIDs) in expectedObjectCommandFields {
+            let def = try XCTUnwrap(CommandRegistry.builtInsByID[commandID], "Missing built-in \(commandID)")
+            let desc = def.executableDescriptor()
+            XCTAssertTrue(desc.producesOutput, "\(commandID) must declare typed outputFields")
+            XCTAssertEqual(desc.outputFields.map(\.id), fieldIDs, "Unexpected outputFields for \(commandID)")
+        }
+        for tabCommandID in CommandID.numberedTabIDs {
+            let desc = try XCTUnwrap(CommandRegistry.builtInsByID[tabCommandID]?.executableDescriptor())
+            XCTAssertEqual(desc.outputFields.map(\.id), ["tab", "pane", "path", "uri"], "Unexpected outputFields for \(tabCommandID)")
+        }
+
+        let expectedVoidCommands: [String] = [
+            CommandID.saveNote,
+            CommandID.settings,
+            CommandID.resetAllHotkeys,
+            CommandID.close,
+            CommandID.launcher,
+            CommandID.focusLocationBar,
+            CommandID.toggleSidebar,
+            CommandID.toggleProperties,
+            CommandID.toggleHiddenPaths,
+            CommandID.calendarToday,
+            CommandID.layoutDeleteCurrent,
+            CommandID.editorToggleBold,
+            CommandID.editorToggleBullet,
+            CommandID.editorToggleChecklist,
+            CommandID.editorHeading1,
+            CommandID.editorHeading2,
+            CommandID.editorHeading3,
+            CommandID.editorBody,
+            CommandID.editorToggleToolbar,
+        ]
+        for commandID in expectedVoidCommands {
+            let def = try XCTUnwrap(CommandRegistry.builtInsByID[commandID], "Missing built-in \(commandID)")
+            let desc = def.executableDescriptor()
+            XCTAssertFalse(desc.producesOutput, "\(commandID) is a pure UI/format toggle and must remain Void")
+            XCTAssertTrue(desc.outputFields.isEmpty)
+        }
+    }
+
+    func testBuiltInObjectCommandsReturnPopulatedTypedOutputsAndPruneClosedHandles() async throws {
+        let store = try makeCommandPipelineTestStore()
+        store.edit("README.md", text: "# Home\n")
+        store.edit("notes/first.md", text: "# First\n")
+        try store.setStartPage(logicalPath: "/README")
+        let workspace = WorkspaceRootView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: .legacyRoot,
+            switchGroup: { _ in },
+            openSettings: {}
+        )
+
+        let goHome = await workspace.dispatchCommandTargetAsync(.command(id: CommandID.goHome), input: .interactive())
+        XCTAssertTrue(goHome.isExecuted)
+        XCTAssertEqual(goHome.returnedValue?.field("path"), .string("/readme"))
+        XCTAssertNotNil(goHome.returnedValue?.field("uri")?.stringValue)
+        XCTAssertNotNil(goHome.returnedValue?.field("pane")?.stringValue)
+
+        let newTab = await workspace.dispatchCommandTargetAsync(.command(id: CommandID.newTab), input: .programmatic())
+        XCTAssertTrue(newTab.isExecuted)
+        let tabHandle = try XCTUnwrap(newTab.returnedValue?.field("tab")?.stringValue)
+        let tabPaneHandle = try XCTUnwrap(newTab.returnedValue?.field("pane")?.stringValue)
+        XCTAssertTrue(tabHandle.hasPrefix("tab:"))
+        XCTAssertTrue(tabPaneHandle.hasPrefix("pane:"))
+
+        // Verify opaque tab/pane handle allocation and pruning when tabs close
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "README.md"))
+        let createdTabID = controller.createTab(opening: .note(path: "notes/first.md"))
+        let createdPaneID = controller.activePaneID
+        let liveTabHandle = try XCTUnwrap(controller.tabHandle(for: createdTabID))
+        let livePaneHandle = try XCTUnwrap(controller.paneHandle(for: createdPaneID))
+        XCTAssertEqual(controller.tabHandles.key(forHandle: liveTabHandle), createdTabID)
+        XCTAssertEqual(controller.findPane(matchingTarget: livePaneHandle)?.paneID, createdPaneID)
+
+        controller.closeTab(id: createdTabID)
+        XCTAssertNil(controller.tabHandles.key(forHandle: liveTabHandle))
+        XCTAssertNil(controller.findPane(matchingTarget: livePaneHandle))
+
+        let layoutSwitch = await workspace.dispatchCommandTargetAsync(
+            .command(id: CommandID.layoutSwitch),
+            input: .interactive(arguments: [LayoutSwitchArgs.layout: .string(WorkspaceLayoutID.default.rawValue)])
+        )
+        XCTAssertTrue(layoutSwitch.isExecuted)
+        XCTAssertEqual(layoutSwitch.returnedValue?.field("layout"), .string(WorkspaceLayoutID.default.rawValue))
+
+        let toggleSidebar = await workspace.dispatchCommandTargetAsync(.command(id: CommandID.toggleSidebar), input: .interactive())
+        XCTAssertTrue(toggleSidebar.isExecuted)
+        XCTAssertNil(toggleSidebar.returnedValue)
+    }
+
+    func testLauncherPipeCompositionChainsAutoBindingsAndUnwindsCleanly() async throws {
+        let newNoteDesc = BuiltInExecutableCommands.newNote
+        let openDesc = BuiltInExecutableCommands.openURI
+        var comp = try XCTUnwrap(
+            LauncherPipelineComposition.startingPipe(
+                from: newNoteDesc,
+                literalArguments: [NewNoteCommandArgs.directory: .string("/notes")],
+                disposition: .split(.right),
+                snapshot: nil
+            )
+        )
+        XCTAssertEqual(comp.steps.count, 1)
+        XCTAssertTrue(comp.isPickingNextPipeCommand)
+        XCTAssertEqual(comp.steps[0].disposition, .split(.right))
+
+        let upstream = comp.upstreamFields(before: 1)
+        let bindings = openDesc.matchingAutoBindings(from: upstream)
+        XCTAssertEqual(bindings[OpenURIArguments.Parameter.uri.rawValue], .output(stepIndex: 0, field: "uri"))
+
+        // Unwinding from pipe step picker returns cleanly to Step 0
+        XCTAssertTrue(comp.stepBack())
+        XCTAssertEqual(comp.steps.count, 1)
+        XCTAssertEqual(comp.activeStepIndex, 0)
+        XCTAssertFalse(comp.isPickingNextPipeCommand)
+
+        // SingleShotAction resolves once and ignores subsequent resolve/cancel calls
+        let action = SingleShotAction<String>()
+        action.resolve("first")
+        action.resolve("second")
+        action.cancel()
+        let value = await action.value()
+        XCTAssertEqual(value, "first")
+
+        let cancelled = SingleShotAction<String>()
+        cancelled.cancel()
+        cancelled.resolve("late")
+        let cancelledValue = await cancelled.value()
+        XCTAssertNil(cancelledValue)
+    }
+
+    func testInterrogateRegressionsSceneRegistrationAdmissionAndEditorBarrier() async throws {
+        // 1. waitForNewRegisteredScene finds a newly registered scene even when it has not been marked foreground-active
+        let router = WorkspaceCommandRouter()
+        final class DummyDispatcher: WorkspaceCommandDispatcher, CommandTargetCatalog {
+            func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
+                .executed(nil)
+            }
+            func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
+                ResolvedCommandTargetInfo(title: "Dummy", subtitle: nil, systemImage: "command", isStale: false)
+            }
+        }
+        let d1 = DummyDispatcher()
+        let d2 = DummyDispatcher()
+        let scene1 = "test-scene-1-\(UUID().uuidString)"
+        let scene2 = "test-scene-2-\(UUID().uuidString)"
+        let t1 = router.register(sceneID: scene1, dispatcher: d1, capabilities: CommandMenuCapabilities(hasActiveWorkspace: true), catalog: d1)
+        defer { router.unregister(sceneID: scene1, token: t1) }
+        let existing = router.registeredSceneIDs()
+        let waiter = Task { @MainActor in
+            await router.waitForNewRegisteredScene(excluding: existing, timeout: .milliseconds(500))
+        }
+        try? await Task.sleep(for: .milliseconds(25))
+        let t2 = router.register(sceneID: scene2, dispatcher: d2, capabilities: CommandMenuCapabilities(hasActiveWorkspace: true), catalog: d2)
+        defer { router.unregister(sceneID: scene2, token: t2) }
+        let discovered = await waiter.value
+        XCTAssertEqual(discovered, scene2)
+
+        // 2. Modal sheet insertion commands require interactive UI and are rejected programmatically
+        XCTAssertNotNil(CommandAdmission.modeUnavailableReason(forCommandID: CommandID.insertInlineView, mode: .programmatic, pluginHost: nil))
+        XCTAssertNotNil(CommandAdmission.modeUnavailableReason(forCommandID: CommandID.insertKanbanColumn, mode: .programmatic, pluginHost: nil))
+
+        // 3. ActiveEditorTarget.waitUntilReady(logicalPath:) does not match outgoing note A when waiting for note B
+        let editorTarget = ActiveEditorTarget()
+        let session = SegmentedEditorSession()
+        session.allowsEditing = true
+        editorTarget.register(session: session, logicalPath: "/note-a")
+        let wrongNoteReady = await editorTarget.waitUntilReady(logicalPath: "/note-b", timeout: .milliseconds(50))
+        XCTAssertFalse(wrongNoteReady)
+        editorTarget.updateLogicalPath("/note-b", for: session)
+        let rightNoteReady = await editorTarget.waitUntilReady(logicalPath: "/note-b", timeout: .milliseconds(200))
+        XCTAssertTrue(rightNoteReady)
+
+        // 4. performCreatePage resolves nil promptly when no prose/checklist creation occurs (no hang)
+        let createdPage = await editorTarget.performCreatePage()
+        XCTAssertNil(createdPage)
     }
 
     #endif

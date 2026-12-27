@@ -86,8 +86,10 @@ struct SegmentedNoteEditor: View {
         path ?? ""
     }
 
+    @MainActor
     private final class PluginSelectionBox {
         let registrationID = UUID()
+        let overlayDismiss = EditorOverlayDismissTracker()
         var latest: PluginEditorSelection?
         var bodyOffset: Int = 0
         var logicalPath: String = ""
@@ -95,6 +97,7 @@ struct SegmentedNoteEditor: View {
 
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
     @Environment(\.activeEditorTarget) private var activeEditorTarget
+    @Environment(\.workspaceWindowSceneID) private var workspaceWindowSceneID
     @State private var revealedSwipeRow: UUID?
     @State private var session = SegmentedEditorSession()
     @State private var deletionCandidates: (storeID: ObjectIdentifier, path: String, targets: Set<String>)?
@@ -299,56 +302,42 @@ struct SegmentedNoteEditor: View {
         }
     }
 
-    private func registerPluginEditorHandlers(
-        logicalNotePath: String,
-        isActivePane: Bool,
-        proxy: ScrollViewProxy
-    ) {
-        let selectionBox = pluginSelectionBox
-        let currentSession = session
-        let modeState = toolbarModeState
-        selectionBox.logicalPath = logicalNotePath
-        selectionBox.bodyOffset = bodySourceOffsetUTF16
-        store.pluginHost.editorPanes[selectionBox.registrationID] = SpitiPluginHost.EditorPaneBinding(
-            logicalPath: logicalNotePath,
-            isActivePane: isActivePane,
-            selectionProvider: {
-                selectionBox.latest
-            },
-            toolbarModeProvider: {
-                modeState.activeMode
-            },
-            handleCommand: { command in
-                switch command {
-                case .scrollToSourceRange(let fullRange, _):
-                    let targetBodyOffset = max(0, fullRange.lowerBound - selectionBox.bodyOffset)
-                    for block in currentSession.parsed.blocks {
-                        guard case .prose(let blockID, _) = block,
-                              let span = currentSession.sourceRange(for: blockID) else { continue }
-                        let blockEnd = NSMaxRange(span)
-                        if targetBodyOffset >= span.location && targetBodyOffset <= blockEnd {
+    private func registerPluginEditorHandlers(logicalNotePath: String, isActivePane: Bool, proxy: ScrollViewProxy) {
+        let selectionBox = pluginSelectionBox; let currentSession = session; let modeState = toolbarModeState
+        selectionBox.logicalPath = logicalNotePath; selectionBox.bodyOffset = bodySourceOffsetUTF16
+        store.pluginHost.registerEditorPane(
+            id: selectionBox.registrationID,
+            binding: SpitiPluginHost.EditorPaneBinding(
+                sceneID: ActiveSceneTracker.registrationID(for: workspaceWindowSceneID),
+                logicalPath: logicalNotePath, isActivePane: isActivePane,
+                selectionProvider: { selectionBox.latest }, toolbarModeProvider: { modeState.activeMode },
+                handleCommand: { command in
+                    switch command {
+                    case .scrollToSourceRange(let fullRange, _):
+                        let targetBodyOffset = max(0, fullRange.lowerBound - selectionBox.bodyOffset)
+                        for block in currentSession.parsed.blocks {
+                            guard case .prose(let blockID, _) = block, let span = currentSession.sourceRange(for: blockID),
+                                  targetBodyOffset >= span.location && targetBodyOffset <= NSMaxRange(span) else { continue }
                             let localStart = max(0, targetBodyOffset - span.location)
                             let localEnd = max(localStart, min(span.length, (fullRange.upperBound - selectionBox.bodyOffset) - span.location))
                             proxy.scrollTo(blockID, anchor: .center)
-                            currentSession.focusProseBlock(
-                                blockID,
-                                selection: NSRange(location: localStart, length: localEnd - localStart)
-                            )
-                            return
+                            currentSession.focusProseBlock(blockID, selection: NSRange(location: localStart, length: localEnd - localStart))
+                            return true
                         }
-                    }
-                case .focusDecoration(let scopedID):
-                    annotationFocus = .decoration(scopedID)
-                case .presentOverlay(let overlay):
-                    annotationFocus = .overlay(overlay)
-                case .setToolbarMode(let mode):
-                    setPluginToolbarMode(mode, logicalNotePath: logicalNotePath)
-                case .invalidateToolbar:
-                    if modeState.activeMode != nil {
-                        modeState.revision &+= 1
+                        return false
+                    case .focusDecoration(let scopedID):
+                        selectionBox.overlayDismiss.fireIfNeeded(); annotationFocus = .decoration(scopedID); return true
+                    case .presentOverlay(let overlay, let onDismiss):
+                        guard allowsEditing, !isDraft else { return false }
+                        selectionBox.overlayDismiss.track(invocationID: overlay.invocationID, onDismiss: onDismiss)
+                        annotationFocus = .overlay(overlay); return true
+                    case .setToolbarMode(let mode):
+                        setPluginToolbarMode(mode, logicalNotePath: logicalNotePath); return true
+                    case .invalidateToolbar:
+                        if modeState.activeMode != nil { modeState.revision &+= 1 }; return true
                     }
                 }
-            }
+            )
         )
     }
 
@@ -970,6 +959,13 @@ struct SegmentedNoteEditor: View {
                                     onOpenCreatedPage: { target in
                                         session.flushPendingPersist()
                                         onOpenCreatedPage(target)
+                                    },
+                                    onCreatePageResult: { target in
+                                        if let target, let resolved = store.pathCatalog.resolveNoteLink(target, from: resolvedStoragePath) {
+                                            activeEditorTarget?.resolveCreatePage(resolved)
+                                        } else {
+                                            activeEditorTarget?.resolveCreatePage(nil)
+                                        }
                                     },
                                     onSpawnChecklist: { before, itemTitle, after in
                                         session.spawnChecklistFromProse(
@@ -1746,6 +1742,7 @@ struct SegmentedNoteEditor: View {
                                     pluginHost: store.pluginHost,
                                     onDismissAnnotation: {
                                         annotationFocus = .none
+                                        pluginSelectionBox.overlayDismiss.fireIfNeeded()
                                     }
                                 )
                             }
@@ -1762,10 +1759,12 @@ struct SegmentedNoteEditor: View {
                                 decorationsRevision: observedPluginDecorationsRevision,
                                 pluginHost: store.pluginHost,
                                 onFocusDecoration: { scopedID in
+                                    pluginSelectionBox.overlayDismiss.fireIfNeeded()
                                     annotationFocus = .decoration(scopedID)
                                 },
                                 onDismissAnnotation: {
                                     annotationFocus = .none
+                                    pluginSelectionBox.overlayDismiss.fireIfNeeded()
                                 }
                             )
                         }
@@ -1857,8 +1856,12 @@ struct SegmentedNoteEditor: View {
                         annotationFocus = .none
                     }
                 }
+                .onChange(of: workspaceWindowSceneID) { _, _ in
+                    registerPluginEditorHandlers(logicalNotePath: logicalNotePath, isActivePane: isActiveWorkspacePane, proxy: proxy)
+                }
                 .onDisappear {
-                    store.pluginHost.editorPanes.removeValue(forKey: pluginSelectionBox.registrationID)
+                    pluginSelectionBox.overlayDismiss.fireIfNeeded()
+                    store.pluginHost.unregisterEditorPane(id: pluginSelectionBox.registrationID)
                 }
                 .onChange(of: path) { oldPath, newPath in
                     guard oldPath != newPath else { return }
@@ -1873,6 +1876,7 @@ struct SegmentedNoteEditor: View {
                         || (oldPath != nil && newPath != nil && movedFromPath == oldPath && oldPath != newPath)
                     if !inPlaceTransition {
                         annotationFocus = .none
+                        pluginSelectionBox.overlayDismiss.fireIfNeeded()
                         proseBlockFrames.removeAll()
                         proseLocalAnchorRects.removeAll()
                         revealedSwipeRow = nil
@@ -1938,6 +1942,7 @@ struct SegmentedNoteEditor: View {
                 onEscapePluginToolbarMode: {
                     if annotationFocus != .none {
                         annotationFocus = .none
+                        pluginSelectionBox.overlayDismiss.fireIfNeeded()
                     } else {
                         setPluginToolbarMode(nil, logicalNotePath: logicalNotePath)
                     }
@@ -1945,9 +1950,7 @@ struct SegmentedNoteEditor: View {
             )
         )
         .onAppear {
-            if isActiveWorkspacePane {
-                activeEditorTarget?.register(session: session)
-            }
+            if isActiveWorkspacePane { activeEditorTarget?.register(session: session, logicalPath: path.map { store.pathCatalog.logicalPath(forStorage: $0) }) }
             syncSessionContext()
             session.allowsEditing = allowsEditing
             if session.persistedBody != bodyText {
@@ -1981,7 +1984,7 @@ struct SegmentedNoteEditor: View {
         }
         .onChange(of: isActiveWorkspacePane) { _, active in
             if active {
-                activeEditorTarget?.register(session: session)
+                activeEditorTarget?.register(session: session, logicalPath: path.map { store.pathCatalog.logicalPath(forStorage: $0) })
                 if session.selectionRequiresCommandResponder { session.responderFocusToken &+= 1 }
             } else {
                 activeEditorTarget?.unregister(session: session)
@@ -1989,9 +1992,9 @@ struct SegmentedNoteEditor: View {
                 if case .pluginBlockFocus = session.selection { session.setSelection(nil); onFocusChange(false) }
             }
         }
-        .onChange(of: path) { _, _ in
-            pluginBlockBoxRegistry.prune(keeping: [])
-            tileWidths.removeAll()
+        .onChange(of: path) { _, newPath in
+            pluginBlockBoxRegistry.prune(keeping: []); tileWidths.removeAll()
+            if isActiveWorkspacePane { activeEditorTarget?.updateLogicalPath(newPath.map { store.pathCatalog.logicalPath(forStorage: $0) }, for: session) }
         }
         .onChange(of: session.toolbarState) { _, _ in
             if isActiveWorkspacePane {

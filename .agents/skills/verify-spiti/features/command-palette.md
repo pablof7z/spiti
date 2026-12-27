@@ -4,7 +4,7 @@ The unified Launcher (`⌘P` on Mac Catalyst and iPadOS, plus the sidebar launch
 
 ## Sub-features
 
-- `command-registry-and-keymap`: `CommandTarget` handles commands, paths, launcher presets, and composites. `KeymapStore` persists shortcuts and `WorkspaceCommandRouter` dispatches asynchronously to app and scene command owners.
+- `command-registry-and-keymap`: `CommandTarget` handles commands, paths, launcher presets, and saved command pipelines. `KeymapStore` persists shortcuts and `WorkspaceCommandRouter` dispatches asynchronously to app and scene command owners.
 - `path-pinned-commands`: Path-scoped `PathPinnedCommand` entries (`pinned_commands` in `.settings.json`) bind any command or path with an optional `PinnedOpenDisposition`, inherit down the tree by `id`, and render in the page header toolbar, sidebar row menu, and Omnibar.
 - `inline-hotkey-recording`: Highlight any bindable item in `LauncherView` and press `⌘⇧K` (or right-click → `Assign Hotkey…`) to mount the inline `HotkeyCaptureView` (`Esc` cancels without dismissing and restores `UITextField` focus, `⌫` clears, conflicts prompt `Replace` / `Cancel`).
 - `launcher-meta-commands`: Run `"Save Current Launcher View as Command…"` to save `{tab, scopePath, query}` as a `LauncherPreset` (cursor at `.end`), re-runnable or bindable to a hotkey to open or mutate an already-open Launcher in-place, with inline `Rename Command…` and `Delete Command` context-menu actions.
@@ -12,7 +12,7 @@ The unified Launcher (`⌘P` on Mac Catalyst and iPadOS, plus the sidebar launch
 - `omnibar-hotkey-lifecycle`: Deleting, archiving, or moving notes/folders/views/layouts automatically releases or re-keys path/layout shortcuts in `KeymapStore`; `"Reset All Hotkeys"` is available as a confirmed omnibar command, and Mac Navigation Modifiers live in **Settings → Editor**.
 - **URL actions**. Paste an absolute URL to see its available destinations and Copy Link. Return sends HTTP(S) addresses to the built-in browser, claimed links to their plugin panes, and other supported URLs to the system. On Mac, two TTS29 tabs can stay pinned to different items.
 
-- **Composite Commands**. Pipe the output of one command into another with `|`, or save and edit the steps in **Settings → Composite Commands**. An input can be fixed, prompted before execution, or bound to an earlier step’s output. Use `spiti run --list --json` to discover command IDs and `spiti run <id> key=value key:=json --json` for structured output.
+- **Inline Piping & Saved Commands**. Pipe the typed output of one command into another inline inside `⌘P` with `|` (or the `+ |` header button) and save the chain with **Save as Command**. Rename or delete saved commands directly from the `⌘P` row context menu. Use `spiti run --list --json` to discover command IDs and typed `output_fields`, and `spiti run <id> key=value key:=json --json` for structured output.
 
 ## How to get to it (user POV)
 
@@ -53,4 +53,4 @@ Preconditions: `.agents/skills/verify-spiti/scripts/verify-spiti.sh doctor` exit
 - While `KeymapStore.shared.isRecording` is `true`, `FloatingPaletteOverlay` suspends `.cancelAction` and `.onKeyPress(.escape)` so `Esc` cancels recording cleanly instead of dismissing the Launcher.
 - On compact iPhone, Launcher presents as a `.sheet` and defers modal commands until the sheet finishes dismissing so SwiftUI does not drop the second presentation.
 
-The Composite Commands checks mount native lists, forms, menus, sheets, and selection in SpitiTests. The managed iPhone flow drives the named Settings and Omnibar controls through the accessibility tree and verifies the opened note body and saved command.
+The piping and saved-command checks mount native lists, pickers, menus, and headers in SpitiTests. The managed UI flow verifies Settings omits the removed Composite/Saved Commands row, pipes commands inline in `⌘P`, saves and invokes the saved command, and verifies the opened note body.

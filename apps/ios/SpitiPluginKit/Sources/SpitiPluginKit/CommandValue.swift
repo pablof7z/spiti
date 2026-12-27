@@ -183,6 +183,12 @@ public struct CommandSemanticType: RawRepresentable, Codable, Hashable, Sendable
     public static let uri = CommandSemanticType(rawValue: "uri")
     public static let pane = CommandSemanticType(rawValue: "pane")
     public static let path = CommandSemanticType(rawValue: "path")
+    public static let tab = CommandSemanticType(rawValue: "tab")
+    public static let window = CommandSemanticType(rawValue: "window")
+    public static let layout = CommandSemanticType(rawValue: "layout")
+    public static let attachment = CommandSemanticType(rawValue: "attachment")
+    public static let attachmentList = CommandSemanticType(rawValue: "attachment-list")
+    public static let annotation = CommandSemanticType(rawValue: "annotation")
 
     public var isTypedForPipeAutoBinding: Bool {
         self != .string

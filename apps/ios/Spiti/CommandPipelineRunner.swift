@@ -92,6 +92,7 @@ enum CommandPipelineRunner {
         steps: [CommandPipelineStep],
         snapshot: SnapshotContext,
         readOutput: (_ commandID: String, _ field: String, _ value: CommandValue) -> CommandValue?,
+        isOptionalParameter: (_ commandID: String, _ parameterID: String) -> Bool = { _, _ in false },
         executeStep: @MainActor (
             _ stepIndex: Int,
             _ commandID: String,
@@ -127,14 +128,19 @@ enum CommandPipelineRunner {
                     rollback()
                     return .failed(reason: "Step \(stepIndex + 1) requires a value.")
                 case .output(let sourceIndex, let field):
-                    guard sourceIndex >= 0, sourceIndex < outputs.count,
-                          let value = outputs[sourceIndex],
-                          let extracted = readOutput(steps[sourceIndex].commandID, field, value),
-                          extracted.isBoundValue else {
+                    guard sourceIndex >= 0, sourceIndex < outputs.count else {
                         rollback()
                         return .failed(reason: "Step \(stepIndex + 1) could not read the selected output from Step \(sourceIndex + 1).")
                     }
-                    resolvedArgs[paramID] = extracted
+                    let extracted = outputs[sourceIndex].flatMap { readOutput(steps[sourceIndex].commandID, field, $0) }
+                    if let extracted, extracted.isBoundValue {
+                        resolvedArgs[paramID] = extracted
+                    } else if isOptionalParameter(step.commandID, paramID) {
+                        continue
+                    } else {
+                        rollback()
+                        return .failed(reason: "Step \(stepIndex + 1) could not read the selected output from Step \(sourceIndex + 1).")
+                    }
                 }
             }
 

@@ -53,7 +53,7 @@ final class WorkspacePool: ObservableObject {
         let windowID: UUID
         let location: WorkspaceLocation
     }
-    @Published private(set) var pendingWindowSwitch: PendingWindowSwitch?
+    @Published var pendingWindowSwitch: PendingWindowSwitch?
 
     /// Pending deep-link handoff routed to a specific open workspace window.
     struct PendingDeepLinkDelivery: Equatable {
@@ -108,11 +108,11 @@ final class WorkspacePool: ObservableObject {
     private let legacyBookmarkKey = "notes-folder-bookmark"
     private var sessions: [WorkspaceLocation: WorkspaceSession] = [:]
     private var inFlightLoads: [WorkspaceLocation: Task<WorkspaceSession, Error>] = [:]
-    private var windowLocations: [UUID: WorkspaceLocation] = [:]
+    var windowLocations: [UUID: WorkspaceLocation] = [:]
     private var windowActiveStates: [UUID: Bool] = [:]
-    private var windowSceneIDs: [UUID: String] = [:]
+    var windowSceneIDs: [UUID: String] = [:]
     private var activeLayoutByWindow: [UUID: WorkspaceLayoutID] = [:]
-    private var detachedWindowIDs: Set<UUID> = []
+    var detachedWindowIDs: Set<UUID> = []
     private var prewarmTask: Task<Void, Never>?
     private var memoryWarningObserver: NSObjectProtocol?
     private var wasAnyWindowActive = false
@@ -569,131 +569,30 @@ final class WorkspacePool: ObservableObject {
         case .navigate(let navigate):
             return await handleNavigateCommand(navigate)
         case .openFolder(let openFolder):
-            return finishCommand(await openLocalFolderWindow(
+            switch await openLocalFolderWindow(
                 folderURL: URL(fileURLWithPath: openFolder.folder, isDirectory: true),
                 relativePath: openFolder.path,
                 disposition: openFolder.disposition,
                 activate: openFolder.activate,
                 createIfMissing: openFolder.createIfMissing
-            ))
+            ) {
+            case .success(let opened):
+                return finishCommand(
+                    .executed(CommandOutputSchemas.folderWindowValue(
+                        window: ActiveSceneTracker.shared.windowHandle(for: opened.sceneID),
+                        uri: opened.folderURL.absoluteString,
+                        folder: opened.folderURL.path
+                    )),
+                    activate: openFolder.activate
+                )
+            case .failure(let error):
+                return .failure(error.localizedDescription)
+            }
         case .openURI(let openURI):
             return await handleOpenURICommand(openURI)
         case .run(let run):
             return await handleRunCommand(run)
         }
-    }
-
-    func openLocalFolderWindow(
-        folderURL: URL, relativePath: String?, disposition: OpenDisposition?,
-        activate: Bool, createIfMissing: Bool
-    ) async -> CommandDispatchResult {
-        let opened: (location: WorkspaceLocation, session: WorkspaceSession, resolvedRelativePath: String?)
-        do {
-            opened = try await openLocalFolder(
-                at: folderURL,
-                relativePath: relativePath
-            )
-        } catch {
-            return .failed(reason: error.localizedDescription)
-        }
-
-        let targetLocation = opened.location
-        let normalizedLogicalPath: String? = {
-            guard let raw = opened.resolvedRelativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !raw.isEmpty
-            else {
-                return nil
-            }
-            if raw.hasPrefix("/") {
-                return SpitiNoteDeepLink.normalizePath(raw)
-            }
-            if let normalizedStorage = WorkspacePath.normalize(raw) {
-                let logical = opened.session.store.pathCatalog.logicalPath(forStorage: normalizedStorage)
-                return SpitiNoteDeepLink.normalizePath(logical)
-            }
-            return SpitiNoteDeepLink.normalizePath("/\(raw)")
-        }()
-
-        // If a primary window for this workspace is already open, reuse/focus it unless `--new-window`
-        // specifically asked for a detached window on a specific path.
-        let existingWindowID = windowLocations.first(where: { $0.value == targetLocation && !detachedWindowIDs.contains($0.key) })?.key
-
-        if disposition == .newWindow, let normalizedLogicalPath, let hostWindowID = existingWindowID ?? primaryFallbackWindowID() {
-            guard let selection = opened.session.store.resolveSelection(forDeepLinkPath: normalizedLogicalPath) else {
-                return .failed(reason: "Could not resolve path: \(normalizedLogicalPath)")
-            }
-            let isDraft: Bool
-            if case .newDraft = selection { isDraft = true } else { isDraft = false }
-            let target = DetachedWindowTarget(
-                location: targetLocation,
-                sidebarSelection: selection,
-                autoFocus: isDraft || createIfMissing
-            )
-            pendingDetachedOpen = PendingDetachedOpen(
-                windowID: hostWindowID,
-                target: target,
-                activate: activate
-            )
-            if activate {
-                MacMenuBarBridge.shared.activateApp()
-            }
-            return .executed(nil)
-        }
-
-        let targetWindowID: UUID
-        if let existingWindowID {
-            targetWindowID = existingWindowID
-        } else {
-            if activate {
-                SpitiMacAppDelegate.allowWindowCreation()
-                MacMenuBarBridge.shared.activateApp()
-            }
-            // Open a new workspace window specifically for this local folder workspace!
-            if !WorkspaceCommandRouter.shared.openWorkspaceWindowIfAvailable(targetLocation) {
-                if !WorkspaceCommandRouter.shared.openNewWindowIfAvailable() {
-                    UIApplication.shared.requestSceneSessionActivation(
-                        nil,
-                        userActivity: nil,
-                        options: nil,
-                        errorHandler: nil
-                    )
-                }
-            }
-            var resolvedID: UUID? = nil
-            let deadline = Date().addingTimeInterval(4.0)
-            while Date() < deadline {
-                if let match = windowLocations.first(where: { $0.value == targetLocation && !detachedWindowIDs.contains($0.key) })?.key {
-                    resolvedID = match
-                    break
-                }
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-            if let resolvedID {
-                targetWindowID = resolvedID
-            } else if let fallback = primaryFallbackWindowID() {
-                if let entry = groupRegistry.entry(forLocation: targetLocation) {
-                    _ = try? await switchGroup(to: entry, in: fallback)
-                    pendingWindowSwitch = PendingWindowSwitch(windowID: fallback, location: targetLocation)
-                }
-                targetWindowID = fallback
-            } else {
-                return .failed(reason: "Timed out opening a Spiti+ window for \(folderURL.lastPathComponent).")
-            }
-        }
-
-        if let normalizedLogicalPath,
-           let deepLink = SpitiNoteDeepLink(
-               groupID: opened.session.store.groupID,
-               path: normalizedLogicalPath,
-               disposition: disposition == .newWindow ? nil : disposition
-           ) {
-            routeDeepLink(deepLink, toWindowID: targetWindowID, activate: activate)
-        }
-
-        if activate {
-            MacMenuBarBridge.shared.activateApp()
-        }
-        return .executed(nil)
     }
 
     func startHeadlessDevicePairingOffer(sceneID: String?, workspaceGroupID: UUID?) async -> CommandDispatchResult {
@@ -757,7 +656,7 @@ final class WorkspacePool: ObservableObject {
                     // Offer timed out, failed, or was cancelled by a subsequent offer.
                 }
             }
-            return .executed(.string(link.link.absoluteString))
+            return .executed(CommandOutputSchemas.pairingURIValue(uri: link.link.absoluteString))
         } catch {
             return .failed(reason: "Failed to create device pairing offer: \(error.localizedDescription)")
         }

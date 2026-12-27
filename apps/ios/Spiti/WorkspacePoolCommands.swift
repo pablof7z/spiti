@@ -1,8 +1,123 @@
 #if targetEnvironment(macCatalyst)
 import Foundation
 import SpitiPluginKit
+import UIKit
 
 extension WorkspacePool {
+    struct OpenedFolderWindow: Sendable {
+        let windowID: UUID
+        let sceneID: String?
+        let folderURL: URL
+    }
+
+    struct OpenedFolderWindowError: LocalizedError, Sendable {
+        let detail: String
+        var errorDescription: String? { detail }
+    }
+
+    func openLocalFolderWindow(
+        folderURL: URL, relativePath: String?, disposition: OpenDisposition?,
+        activate: Bool, createIfMissing: Bool
+    ) async -> Result<OpenedFolderWindow, OpenedFolderWindowError> {
+        let opened: (location: WorkspaceLocation, session: WorkspaceSession, resolvedRelativePath: String?)
+        do {
+            opened = try await openLocalFolder(at: folderURL, relativePath: relativePath)
+        } catch {
+            return .failure(OpenedFolderWindowError(detail: error.localizedDescription))
+        }
+
+        let targetLocation = opened.location
+        let normalizedLogicalPath: String? = {
+            guard let raw = opened.resolvedRelativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty else { return nil }
+            if raw.hasPrefix("/") { return SpitiNoteDeepLink.normalizePath(raw) }
+            if let normalizedStorage = WorkspacePath.normalize(raw) {
+                let logical = opened.session.store.pathCatalog.logicalPath(forStorage: normalizedStorage)
+                return SpitiNoteDeepLink.normalizePath(logical)
+            }
+            return SpitiNoteDeepLink.normalizePath("/\(raw)")
+        }()
+
+        let existingWindowID = primaryWindowID(for: targetLocation)
+
+        if disposition == .newWindow, let normalizedLogicalPath, let hostWindowID = existingWindowID ?? primaryFallbackWindowID() {
+            guard let selection = opened.session.store.resolveSelection(forDeepLinkPath: normalizedLogicalPath) else {
+                return .failure(OpenedFolderWindowError(detail: "Could not resolve path: \(normalizedLogicalPath)"))
+            }
+            let isDraft: Bool
+            if case .newDraft = selection { isDraft = true } else { isDraft = false }
+            pendingDetachedOpen = PendingDetachedOpen(
+                windowID: hostWindowID,
+                target: DetachedWindowTarget(location: targetLocation, sidebarSelection: selection, autoFocus: isDraft || createIfMissing),
+                activate: activate
+            )
+            if activate { MacMenuBarBridge.shared.activateApp() }
+            let resolvedSceneID: String?
+            if let existing = windowSceneIDs[hostWindowID] {
+                resolvedSceneID = existing
+            } else {
+                resolvedSceneID = await waitForCommandScene(windowID: hostWindowID)
+            }
+            return .success(OpenedFolderWindow(windowID: hostWindowID, sceneID: resolvedSceneID, folderURL: folderURL.standardizedFileURL))
+        }
+
+        let targetWindowID: UUID
+        if let existingWindowID {
+            targetWindowID = existingWindowID
+        } else {
+            if activate {
+                SpitiMacAppDelegate.allowWindowCreation()
+                MacMenuBarBridge.shared.activateApp()
+            }
+            if !WorkspaceCommandRouter.shared.openWorkspaceWindowIfAvailable(targetLocation) {
+                if !WorkspaceCommandRouter.shared.openNewWindowIfAvailable() {
+                    UIApplication.shared.requestSceneSessionActivation(nil, userActivity: nil, options: nil, errorHandler: nil)
+                }
+            }
+            var resolvedID: UUID? = nil
+            let deadline = Date().addingTimeInterval(4.0)
+            while Date() < deadline {
+                if let match = primaryWindowID(for: targetLocation) {
+                    resolvedID = match
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            if let resolvedID {
+                targetWindowID = resolvedID
+            } else if let fallback = primaryFallbackWindowID() {
+                if let entry = groupRegistry.entry(forLocation: targetLocation) {
+                    _ = try? await switchGroup(to: entry, in: fallback)
+                    pendingWindowSwitch = PendingWindowSwitch(windowID: fallback, location: targetLocation)
+                }
+                targetWindowID = fallback
+            } else {
+                return .failure(OpenedFolderWindowError(detail: "Timed out opening a Spiti+ window for \(folderURL.lastPathComponent)."))
+            }
+        }
+
+        if let normalizedLogicalPath,
+           let deepLink = SpitiNoteDeepLink(
+               groupID: opened.session.store.groupID,
+               path: normalizedLogicalPath,
+               disposition: disposition == .newWindow ? nil : disposition
+           ) {
+            routeDeepLink(deepLink, toWindowID: targetWindowID, activate: activate)
+        }
+
+        if activate { MacMenuBarBridge.shared.activateApp() }
+        let resolvedSceneID: String?
+        if let existing = windowSceneIDs[targetWindowID] {
+            resolvedSceneID = existing
+        } else {
+            resolvedSceneID = await waitForCommandScene(windowID: targetWindowID)
+        }
+        return .success(OpenedFolderWindow(windowID: targetWindowID, sceneID: resolvedSceneID, folderURL: folderURL.standardizedFileURL))
+    }
+
+    private func primaryWindowID(for location: WorkspaceLocation) -> UUID? {
+        windowLocations.first { $0.value == location && !detachedWindowIDs.contains($0.key) }?.key
+    }
     /// Registers app-scoped commands owned by `WorkspacePool` (`app.add-device`) into
     /// `WorkspaceCommandRouter` so CLI, hooks, and UI share one authoritative handler.
     func registerPoolAppCommands() {
@@ -10,9 +125,6 @@ extension WorkspacePool {
             AppCommandRegistration(
                 id: CommandID.addDevice,
                 executionMode: "headless",
-                scalarOutput: PluginCommandOutputField(
-                    id: "uri", label: "Pairing URI", semanticType: .uri, mayBeMissing: true
-                ),
                 isAvailable: { true },
                 unavailableReason: { nil },
                 perform: { [weak self] input, sceneID in
@@ -28,7 +140,7 @@ extension WorkspacePool {
                         return .unavailable(reason: "No active workspace window")
                     }
                     self.pendingAddDeviceWindowID = windowID
-                    return .executed(nil)
+                    return .executed(CommandOutputSchemas.pairingURIValue(uri: nil))
                 }
             )
         )
@@ -37,6 +149,9 @@ extension WorkspacePool {
     func handleRunCommand(_ command: MacAppRunCommand) async -> MacAppCommandResponse {
         let router = commandRouter
         let target = CommandTarget.command(id: command.id)
+        if let reason = router.preflightProgrammaticAdmission(for: target) {
+            return .unavailable(reason)
+        }
         var input = CommandInvocationInput.programmatic(
             logicalPath: command.path,
             arguments: command.arguments,
@@ -115,13 +230,22 @@ extension WorkspacePool {
     ) async -> CommandDispatchResult {
         switch route {
         case .folder(let folderLink):
-            return await openLocalFolderWindow(
+            switch await openLocalFolderWindow(
                 folderURL: URL(fileURLWithPath: folderLink.folderPath, isDirectory: true),
                 relativePath: folderLink.relativePath,
                 disposition: disposition ?? folderLink.disposition,
                 activate: activate,
                 createIfMissing: folderLink.createIfMissing
-            )
+            ) {
+            case .success(let opened):
+                return .executed(CommandOutputSchemas.workspaceObjectValue(
+                    path: folderLink.relativePath,
+                    uri: opened.folderURL.absoluteString,
+                    pane: nil
+                ))
+            case .failure(let error):
+                return .failed(reason: error.localizedDescription)
+            }
         case .note(let noteLink):
             return await routeNoteDeepLink(
                 noteLink.withDisposition(disposition ?? noteLink.disposition),

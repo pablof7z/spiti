@@ -160,27 +160,50 @@ struct WorkspaceCommandCatalog {
                     _ = await dispatcher.routeWorkspaceCommand(scopedNewNote, input: .interactive(arguments: arguments, disposition: disposition))
                 }
             }
-            add("create-view", title: "New View", category: .create, systemImage: "rectangle.grid.1x2",
+            let scopedNewView = CommandTarget.command(
+                id: CommandID.newView,
+                boundArguments: [NewNoteCommandArgs.directory: .string(canonicalScope.rawValue)]
+            )
+            add(CommandID.newView, target: scopedNewView, title: "New View", category: .create, systemImage: "rectangle.grid.1x2",
                 keywords: ["new", "create", "view", "kanban", "table", "list", "calendar"],
-                acceptsTypedTitle: true, footerVerb: "create") { typedTitle, _ in
-                env.presentNewView(target.directoryPath, typedTitle ?? "")
+                acceptsTypedTitle: true, footerVerb: "create",
+                dispositionSupport: .allPaneTargets(default: .currentPane)) { typedTitle, disposition in
+                Task { @MainActor in
+                    let arguments = typedTitle.map { [NewNoteCommandArgs.title: CommandValue.string($0)] } ?? [:]
+                    _ = await dispatcher.routeWorkspaceCommand(scopedNewView, input: .interactive(arguments: arguments, disposition: disposition))
+                }
             }
-            add("create-contact", title: "New Contact", category: .create, systemImage: "person.crop.circle.badge.plus",
+            let scopedNewContact = CommandTarget.command(
+                id: CommandID.newContact,
+                boundArguments: [NewNoteCommandArgs.directory: .string(canonicalScope.rawValue)]
+            )
+            add(CommandID.newContact, target: scopedNewContact, title: "New Contact", category: .create, systemImage: "person.crop.circle.badge.plus",
                 keywords: ["new", "create", "contact", "person", "people"],
-                acceptsTypedTitle: true, footerVerb: "create") { typedTitle, _ in
-                env.presentNewContact(target.directoryPath, typedTitle ?? "")
+                acceptsTypedTitle: true, footerVerb: "create",
+                dispositionSupport: .allPaneTargets(default: .currentPane)) { typedTitle, disposition in
+                Task { @MainActor in
+                    let arguments = typedTitle.map { [NewNoteCommandArgs.title: CommandValue.string($0)] } ?? [:]
+                    _ = await dispatcher.routeWorkspaceCommand(scopedNewContact, input: .interactive(arguments: arguments, disposition: disposition))
+                }
             }
-            let createTemplate = CommandTarget.boundCommand(id: CommandID.newTemplate, scope: canonicalScope)
-            add(CommandID.newTemplate, target: createTemplate, title: "New Template", category: .create,
+            let scopedNewTemplate = CommandTarget.command(
+                id: CommandID.newTemplate,
+                boundArguments: [NewNoteCommandArgs.directory: .string(canonicalScope.rawValue)]
+            )
+            add(CommandID.newTemplate, target: scopedNewTemplate, title: "New Template", category: .create,
                 systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
                 keywords: ["new", "create", "template"],
-                footerVerb: "create") { _, _ in
-                _ = env.createNewTemplate(canonicalScope, nil)
+                acceptsTypedTitle: true, footerVerb: "create",
+                dispositionSupport: .allPaneTargets(default: .currentPane)) { typedTitle, disposition in
+                Task { @MainActor in
+                    let arguments = typedTitle.map { [NewNoteCommandArgs.title: CommandValue.string($0)] } ?? [:]
+                    _ = await dispatcher.routeWorkspaceCommand(scopedNewTemplate, input: .interactive(arguments: arguments, disposition: disposition))
+                }
             }
             commands += TemplateChoice.options(from: store.allTemplates).map { template in
                 makeTemplateCommand(template, scope: canonicalScope, destination: target)
             }
-            for hostCmd in store.pluginHost.launcherCommands() where hostCmd.command.acceptsPathParameter {
+            for hostCmd in store.pluginHost.launcherCommands() where hostCmd.command.acceptsScopedCreationPath {
                 let pluginCmd = hostCmd.command
                 let pathParam = Self.firstPathParameter(in: pluginCmd.parameters)
                 add(hostCmd.canonicalCommandID, title: pluginCmd.title,
@@ -329,7 +352,7 @@ struct WorkspaceCommandCatalog {
         ) {
             guard CommandRegistry.builtInsByID[id]?.availability?.unavailableReason(
                 hasWindow: true,
-                capabilities: env.commandMenuCapabilities
+                capabilities: env.commandMenuCapabilities()
             ) == nil else { return }
             add(
                 id,
@@ -384,8 +407,9 @@ struct WorkspaceCommandCatalog {
                 pathCatalog: store.pathCatalog
             )
 
-        for definition in BuiltInExecutableCommands.definitions {
-            let command = definition.descriptor
+        for builtIn in CommandRegistry.builtIns {
+            guard let definition = builtIn.executable else { continue }
+            let command = builtIn.executableDescriptor()
             let destination = definition.showsCreationLocation ? activeCreateTarget : nil
             let subtitle = definition.showsCreationLocation && destination == nil
                 ? "Create in workspace root" : command.subtitle
@@ -396,12 +420,6 @@ struct WorkspaceCommandCatalog {
                 dispositionSupport: command.dispositionSupport ?? .none
             )
         }
-
-        addDispatched(CommandID.newTemplate, title: "New Template",
-            subtitle: activeCreateTarget == nil ? "Create in workspace root" : nil,
-            category: .note, systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
-            keywords: ["create", "template", "add"],
-            boundTarget: activeCreateTarget, footerVerb: "create")
 
         commands += TemplateChoice.options(from: store.allTemplates).map { makeTemplateCommand($0, scope: nil, destination: activeCreateTarget) }
 
@@ -553,11 +571,14 @@ struct WorkspaceCommandCatalog {
 
         for hostCmd in store.pluginHost.launcherCommands() {
             let cmd = hostCmd.command
+            if cmd.requiresMountedEditor && !env.commandMenuCapabilities().canEditPersistedNote {
+                continue
+            }
             add(
                 hostCmd.canonicalCommandID,
                 title: cmd.title,
                 subtitle: cmd.subtitle,
-                category: cmd.acceptsPathParameter ? .create : .navigation,
+                category: cmd.acceptsScopedCreationPath ? .create : .navigation,
                 systemImage: cmd.systemImage,
                 keywords: ["plugin", cmd.title],
                 footerVerb: cmd.parameters.isEmpty ? (cmd.dispositionSupport != nil ? "open" : "run") : "compose",

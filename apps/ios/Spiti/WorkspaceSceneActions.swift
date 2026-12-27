@@ -158,7 +158,7 @@ extension WorkspaceRootView {
         case .note, .empty, .search:
             openDeepLinkSelection(selection, disposition: disposition)
         case .newDraft(let draft):
-            return openNewDraft(draft, disposition: disposition)
+            return openNewDraft(draft, disposition: disposition).didOpen
         case .web(let address):
             guard let url = URL(string: address) else { return false }
             openInAppBrowser(url: url, disposition: disposition)
@@ -291,13 +291,14 @@ extension WorkspaceRootView {
         #endif
     }
 
+    @discardableResult
     func openPluginTarget(
         _ target: PluginNavigationTarget,
         disposition: PluginOpenDisposition?,
         revealIfOpen: Bool
-    ) {
+    ) -> String? {
         #if targetEnvironment(macCatalyst)
-        WorkspaceNavigator.openPluginTarget(
+        let placement = WorkspaceNavigator.openPluginTarget(
             target,
             disposition: disposition,
             revealIfOpen: revealIfOpen,
@@ -311,11 +312,13 @@ extension WorkspaceRootView {
             }
         )
         sidebarSelection = layoutController.activeSelection
+        return placement.paneID.flatMap { layoutController.paneHandle(for: $0) }
         #else
         let selection = WorkspaceSidebarSelection.pluginPane(target.descriptor)
         compactNavPath = []
         splitDetailNavPath = []
         navigateSidebar(to: selection)
+        return nil
         #endif
     }
 
@@ -401,13 +404,13 @@ extension WorkspaceRootView {
         }
         showingTreeSheet = false
         launcherSession.dismiss()
-        return openDeepLinkSelection(target, disposition: link.disposition, sourcePaneID: sourcePaneID)
+        return openDeepLinkSelection(target, disposition: link.disposition, sourcePaneID: sourcePaneID).didOpen
     }
 
     @discardableResult
     func openDeepLinkSelection(
         _ target: WorkspaceSidebarSelection, disposition: OpenDisposition?, sourcePaneID: UUID? = nil
-    ) -> Bool {
+    ) -> NavigationPlacement {
         let isDraft: Bool
         if case .newDraft = target {
             isDraft = true
@@ -417,7 +420,7 @@ extension WorkspaceRootView {
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {
             if let disposition {
-                let opened = WorkspaceNavigator.execute(
+                let placement = WorkspaceNavigator.execute(
                     selection: target,
                     autoFocus: isDraft,
                     disposition: disposition,
@@ -428,11 +431,11 @@ extension WorkspaceRootView {
                     openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
                 )
                 sidebarSelection = layoutController.activeSelection
-                return opened
+                return placement
             }
             if layoutController.revealSelectionIfOpen(target) {
                 sidebarSelection = layoutController.activeSelection
-                return true
+                return .placed(paneID: layoutController.activePaneID)
             }
         }
         #endif
@@ -444,7 +447,11 @@ extension WorkspaceRootView {
         } else {
             navigateSidebar(to: target)
         }
-        return true
+        #if targetEnvironment(macCatalyst)
+        return .placed(paneID: layoutController.activePaneID)
+        #else
+        return .openedWithoutPane
+        #endif
     }
 
     func presentNewLayoutSheet(initialRootPath: String?) {
@@ -508,10 +515,11 @@ extension WorkspaceRootView {
         sidebarSelection = layoutController.activeSelection
     }
 
+    @discardableResult
     func openEntry(
         _ selectedPath: String, autoFocus: Bool = false,
         disposition: OpenDisposition? = nil, sourcePaneID: UUID? = nil
-    ) {
+    ) -> NavigationPlacement {
         let target: WorkspaceSidebarSelection = .note(path: selectedPath)
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {
@@ -528,7 +536,7 @@ extension WorkspaceRootView {
                 )
             }
             if resolvedDisposition != .currentPane || sourcePaneID != nil {
-                WorkspaceNavigator.execute(
+                let placement = WorkspaceNavigator.execute(
                     selection: target,
                     autoFocus: autoFocus,
                     disposition: resolvedDisposition,
@@ -539,7 +547,7 @@ extension WorkspaceRootView {
                     openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
                 )
                 sidebarSelection = layoutController.activeSelection
-                return
+                return placement
             }
         }
         #endif
@@ -547,6 +555,11 @@ extension WorkspaceRootView {
         splitDetailNavPath = []
         compactNavPath = []
         navigateSidebar(to: target)
+        #if targetEnvironment(macCatalyst)
+        return .placed(paneID: layoutController.activePaneID)
+        #else
+        return .openedWithoutPane
+        #endif
     }
 
     func handleJumpToHierarchy(_ target: WorkspaceHierarchyTarget) {
@@ -581,6 +594,60 @@ extension WorkspaceRootView {
         }
     }
 
+    func presentNewContactAndAwait(
+        inDirectory directory: String,
+        initialTitle: String = "",
+        disposition: OpenDisposition? = nil,
+        sourcePaneID: UUID? = nil
+    ) async -> CreatedNoteResult? {
+        newContactTarget?.onComplete?(nil)
+        let action = SingleShotAction<CreatedNoteResult>()
+        newContactTarget = CreationDirectoryTarget(
+            directory: directory,
+            initialTitle: initialTitle,
+            disposition: disposition,
+            sourcePaneID: sourcePaneID,
+            onComplete: { result in action.finish(result) }
+        )
+        return await action.wait()
+    }
+
+    func presentNewViewAndAwait(
+        inDirectory directory: String,
+        initialTitle: String = "",
+        disposition: OpenDisposition? = nil,
+        sourcePaneID: UUID? = nil
+    ) async -> CreatedNoteResult? {
+        newViewTarget?.onComplete?(nil)
+        let action = SingleShotAction<CreatedNoteResult>()
+        newViewTarget = CreationDirectoryTarget(
+            directory: directory,
+            initialTitle: initialTitle,
+            disposition: disposition,
+            sourcePaneID: sourcePaneID,
+            onComplete: { result in action.finish(result) }
+        )
+        return await action.wait()
+    }
+
+    func presentLayoutEditorAndAwait(
+        existingLayout: WorkspaceLayoutDefinition?,
+        initialRootPath: String?
+    ) async -> WorkspaceLayoutDefinition? {
+        let prior = pendingLayoutEditorCompletion
+        pendingLayoutEditorCompletion = nil
+        prior?(nil)
+        let action = SingleShotAction<WorkspaceLayoutDefinition>()
+        let presentation = LayoutEditorPresentation(
+            existingLayout: existingLayout,
+            initialRootPath: initialRootPath,
+            onComplete: { saved in action.finish(saved) }
+        )
+        pendingLayoutEditorCompletion = presentation.onComplete
+        layoutEditorPresentation = presentation
+        return await action.wait()
+    }
+
     func presentNewContact(inDirectory directory: String) {
         newContactTarget = CreationDirectoryTarget(directory: directory)
     }
@@ -594,14 +661,14 @@ extension WorkspaceRootView {
         _ draft: NewNoteDraft,
         disposition: OpenDisposition? = nil,
         sourcePaneID: UUID? = nil
-    ) -> Bool {
+    ) -> NavigationPlacement {
         let target = WorkspaceSidebarSelection.newDraft(draft)
         if usesSidebarNavigation {
             splitDetailNavPath = []
             compactNavPath = []
             #if targetEnvironment(macCatalyst)
             if disposition != nil || sourcePaneID != nil {
-                return WorkspaceNavigator.execute(
+                let placement = WorkspaceNavigator.execute(
                     selection: target,
                     autoFocus: true,
                     disposition: disposition ?? .currentPane,
@@ -611,13 +678,20 @@ extension WorkspaceRootView {
                     openExternalURL: { openURL($0) },
                     openInNewWindow: { selection, focus in openTargetInDetachedWindow(selection, autoFocus: focus) }
                 )
+                sidebarSelection = layoutController.activeSelection
+                return placement
             }
             #endif
             navigateSidebar(to: target)
+            #if targetEnvironment(macCatalyst)
+            return .placed(paneID: layoutController.activePaneID)
+            #else
+            return .openedWithoutPane
+            #endif
         } else {
             compactNavPath.append(.newDraft(draft))
+            return .openedWithoutPane
         }
-        return true
     }
 
     var macLayoutController: WorkspaceLayoutController? {
@@ -655,12 +729,12 @@ extension WorkspaceRootView {
         #endif
     }
 
-    var macReopenClosedTabAction: (() -> Void)? {
+    var macReopenClosedTabAction: (() -> Bool)? {
         #if targetEnvironment(macCatalyst)
         layoutController.canReopenClosedTab ? {
-            if layoutController.reopenClosedTab() {
-                sidebarSelection = layoutController.activeSelection
-            }
+            guard layoutController.reopenClosedTab() else { return false }
+            sidebarSelection = layoutController.activeSelection
+            return true
         } : nil
         #else
         nil
@@ -699,26 +773,26 @@ extension WorkspaceRootView {
         #endif
     }
 
-    var macSplitVerticallyAction: (() -> Void)? {
+    var macSplitVerticallyAction: (() -> Bool)? {
         #if targetEnvironment(macCatalyst)
         layoutController.activeSelection != .empty ? {
             let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
-            if layoutController.splitActivePane(axis: .vertical, availableSize: size) {
-                sidebarSelection = layoutController.activeSelection
-            }
+            guard layoutController.splitActivePane(axis: .vertical, availableSize: size) else { return false }
+            sidebarSelection = layoutController.activeSelection
+            return true
         } : nil
         #else
         nil
         #endif
     }
 
-    var macSplitHorizontallyAction: (() -> Void)? {
+    var macSplitHorizontallyAction: (() -> Bool)? {
         #if targetEnvironment(macCatalyst)
         layoutController.activeSelection != .empty ? {
             let size = macSplitContainerSize.height > 0 ? macSplitContainerSize : nil
-            if layoutController.splitActivePane(axis: .horizontal, availableSize: size) {
-                sidebarSelection = layoutController.activeSelection
-            }
+            guard layoutController.splitActivePane(axis: .horizontal, availableSize: size) else { return false }
+            sidebarSelection = layoutController.activeSelection
+            return true
         } : nil
         #else
         nil
@@ -738,45 +812,48 @@ extension WorkspaceRootView {
         #endif
     }
 
-    var macFocusPaneAction: ((SplitDirection) -> Void)? {
+    var macFocusPaneAction: ((SplitDirection) -> Bool)? {
         #if targetEnvironment(macCatalyst)
         layoutController.hasMultiplePanesInActiveTab ? { direction in
-            if layoutController.focusPane(in: direction, rects: macPaneFrames) {
-                sidebarSelection = layoutController.activeSelection
-            }
+            guard layoutController.focusPane(in: direction, rects: macPaneFrames) else { return false }
+            sidebarSelection = layoutController.activeSelection
+            return true
         } : nil
         #else
         nil
         #endif
     }
 
-    var macPreviousTabAction: (() -> Void)? {
+    var macPreviousTabAction: (() -> Bool)? {
         #if targetEnvironment(macCatalyst)
         layoutController.hasMultipleTabs ? {
-            layoutController.selectAdjacentTab(delta: -1)
+            guard layoutController.selectAdjacentTab(delta: -1) else { return false }
             sidebarSelection = layoutController.activeSelection
+            return true
         } : nil
         #else
         nil
         #endif
     }
 
-    var macNextTabAction: (() -> Void)? {
+    var macNextTabAction: (() -> Bool)? {
         #if targetEnvironment(macCatalyst)
         layoutController.hasMultipleTabs ? {
-            layoutController.selectAdjacentTab(delta: 1)
+            guard layoutController.selectAdjacentTab(delta: 1) else { return false }
             sidebarSelection = layoutController.activeSelection
+            return true
         } : nil
         #else
         nil
         #endif
     }
 
-    var macSelectTabAtIndexAction: ((Int) -> Void)? {
+    var macSelectTabAtIndexAction: ((Int) -> Bool)? {
         #if targetEnvironment(macCatalyst)
-        (!isLauncherOpen && layoutController.hasMultipleTabs) ? { index in
-            layoutController.selectTab(at: index)
+        layoutController.hasMultipleTabs ? { index in
+            guard layoutController.selectTab(at: index) else { return false }
             sidebarSelection = layoutController.activeSelection
+            return true
         } : nil
         #else
         nil
@@ -849,20 +926,21 @@ extension WorkspaceRootView {
         sidebarHistoryIndex = sidebarHistory.count - 1
     }
 
-    func goBackInSidebar() {
+    @discardableResult
+    func goBackInSidebar() -> Bool {
         pendingAutoFocusPath = nil
         #if targetEnvironment(macCatalyst)
         if layoutController.activeSelection.isWeb,
            webViewPool.existingSession(for: layoutController.activePaneID)?.goBack() == true {
-            return
+            return true
         }
-        if layoutController.goBackInActivePane() {
-            sidebarSelection = layoutController.activeSelection
-        }
+        guard layoutController.goBackInActivePane() else { return false }
+        sidebarSelection = layoutController.activeSelection
+        return true
         #else
         if let activeID = activeIOSWebPaneID,
            webViewPool.existingSession(for: activeID)?.goBack() == true {
-            return
+            return true
         }
         if sidebarHistoryIndex > 0 {
             isNavigatingSidebarHistory = true
@@ -870,6 +948,7 @@ extension WorkspaceRootView {
             let entry = sidebarHistory[sidebarHistoryIndex]
             sidebarSelection = entry.selection
             isNavigatingSidebarHistory = false
+            return true
         } else if sidebarSelection != (store.defaultSelection) {
             let fallback = store.defaultSelection
             isNavigatingSidebarHistory = true
@@ -877,32 +956,36 @@ extension WorkspaceRootView {
             sidebarHistoryIndex = 0
             sidebarSelection = fallback
             isNavigatingSidebarHistory = false
+            return true
         }
+        return false
         #endif
     }
 
-    func goForwardInSidebar() {
+    @discardableResult
+    func goForwardInSidebar() -> Bool {
         #if targetEnvironment(macCatalyst)
         pendingAutoFocusPath = nil
         if layoutController.activeSelection.isWeb,
            webViewPool.existingSession(for: layoutController.activePaneID)?.goForward() == true {
-            return
+            return true
         }
-        if layoutController.goForwardInActivePane() {
-            sidebarSelection = layoutController.activeSelection
-        }
+        guard layoutController.goForwardInActivePane() else { return false }
+        sidebarSelection = layoutController.activeSelection
+        return true
         #else
         if let activeID = activeIOSWebPaneID,
            webViewPool.existingSession(for: activeID)?.goForward() == true {
-            return
+            return true
         }
-        guard sidebarHistoryIndex < sidebarHistory.count - 1 else { return }
+        guard sidebarHistoryIndex < sidebarHistory.count - 1 else { return false }
         pendingAutoFocusPath = nil
         isNavigatingSidebarHistory = true
         sidebarHistoryIndex += 1
         let entry = sidebarHistory[sidebarHistoryIndex]
         sidebarSelection = entry.selection
         isNavigatingSidebarHistory = false
+        return true
         #endif
     }
 
@@ -952,16 +1035,16 @@ extension WorkspaceRootView {
         _ request: TemplateLaunchRequest,
         disposition: OpenDisposition = .currentPane,
         sourcePaneID: UUID? = nil
-    ) -> Bool {
+    ) -> NavigationPlacement {
         let launch = PendingTemplateLaunch(request: request, disposition: disposition, sourcePaneID: sourcePaneID)
         if request.variables.isEmpty { return finishTemplateLaunch(launch, variableValues: [:]) }
         pendingTemplateLaunch = launch
-        return true
+        return .openedWithoutPane
     }
 
     @discardableResult
-    func finishTemplateLaunch(_ launch: PendingTemplateLaunch, variableValues: [String: String]) -> Bool {
-        guard let draft = store.prepareDraft(for: launch.request, variableValues: variableValues) else { return false }
+    func finishTemplateLaunch(_ launch: PendingTemplateLaunch, variableValues: [String: String]) -> NavigationPlacement {
+        guard let draft = store.prepareDraft(for: launch.request, variableValues: variableValues) else { return .failed }
         return openNewDraft(draft, disposition: launch.disposition, sourcePaneID: launch.sourcePaneID)
     }
 }

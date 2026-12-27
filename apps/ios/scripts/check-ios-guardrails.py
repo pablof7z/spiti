@@ -2347,6 +2347,38 @@ def check_effect_dep_graph(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_no_composite_command_ui_jargon(root: pathlib.Path) -> list[str]:
+    """Forbid deleted Settings -> Composite Commands UI views and 'Composite Command' UI jargon."""
+    errors: list[str] = []
+    banned_patterns = [
+        (re.compile(r"\bComposite\s+Commands?\b", re.IGNORECASE), "Composite Command(s) UI jargon"),
+        (re.compile(r"\bCommandPipelineSettingsView\b"), "deleted CommandPipelineSettingsView"),
+        (re.compile(r"\bCommandStepEditorView\b"), "deleted CommandStepEditorView"),
+        (re.compile(r"settings-composite-commands-row"), "deleted Settings Composite Commands row"),
+        (re.compile(r"\bcase\s+compositeCommands\b"), "deleted SettingsDestination.compositeCommands"),
+    ]
+    roots = [
+        root / "apps" / "ios" / "Spiti",
+        root / "apps" / "ios" / "SpitiPluginKit",
+        root / "plugins",
+    ]
+    for base in roots:
+        if not base.exists():
+            continue
+        for swift_file in base.rglob("*.swift"):
+            if ".build" in swift_file.parts:
+                continue
+            rel = swift_file.relative_to(root).as_posix()
+            for lineno, line in enumerate(swift_file.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+                for pattern, label in banned_patterns:
+                    if pattern.search(line):
+                        errors.append(
+                            f"{rel}:{lineno}: [no-composite-command-ui-jargon] Found {label}. "
+                            "Use Cmd+P piping and Save as Command without Composite Command UI jargon or Settings screens."
+                        )
+    return errors
+
+
 def main(argv: list[str]) -> int:
     args = argv[1:]
     inventory_mode = False
@@ -2398,6 +2430,7 @@ def main(argv: list[str]) -> int:
         + check_swift_file_line_ceiling(root)
         + check_big_o_perf_heuristics(root)
         + check_effect_dep_graph(root)
+        + check_no_composite_command_ui_jargon(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)

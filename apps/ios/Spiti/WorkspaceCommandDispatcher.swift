@@ -12,7 +12,7 @@ struct WorkspaceCommandEnvironment {
     let commandBridge: WorkspaceSceneCommandBridge
     let windowSceneID: String?
     let showsSidebar: Bool
-    let commandMenuCapabilities: CommandMenuCapabilities
+    let commandMenuCapabilities: () -> CommandMenuCapabilities
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
     let openAddDevice: (() -> Void)?
@@ -25,20 +25,19 @@ struct WorkspaceCommandEnvironment {
     let defaultScopedNewNoteDirectory: () -> String
     let commandCreationDirectory: (String?, Bool) -> String?
     let canInsertDocumentBlockInScene: () -> Bool
-    let openEntry: (String, Bool, OpenDisposition?, UUID?) -> Void
-    let openNewDraft: (NewNoteDraft, OpenDisposition?, UUID?) -> Bool
+    let openEntry: (String, Bool, OpenDisposition?, UUID?) -> NavigationPlacement
+    let openNewDraft: (NewNoteDraft, OpenDisposition?, UUID?) -> NavigationPlacement
     let openSearch: (String?, Bool) -> Void
     let openSettings: () -> Void
-    let goBackInSidebar: () -> Void
-    let goForwardInSidebar: () -> Void
+    let goBackInSidebar: () -> Bool
+    let goForwardInSidebar: () -> Bool
     let saveActiveNote: () -> Void
     let showToast: (String) -> Void
-    let presentNewContact: (String, String) -> Void
-    let presentNewView: (String, String) -> Void
-    let createNewTemplate: (CanonicalLogicalPath?, String?) -> CommandDispatchResult
-    let startTemplateLaunch: (TemplateLaunchRequest, OpenDisposition, UUID?) -> Bool
-    let presentNewLayoutSheet: (String?) -> Void
-    let presentEditCurrentLayout: () -> Void
+    let presentNewContactAsync: (String, String, OpenDisposition?, UUID?) async -> CreatedNoteResult?
+    let presentNewViewAsync: (String, String, OpenDisposition?, UUID?) async -> CreatedNoteResult?
+    let startTemplateLaunch: (TemplateLaunchRequest, OpenDisposition, UUID?) -> NavigationPlacement
+    let presentNewLayoutAsync: (String?) async -> WorkspaceLayoutDefinition?
+    let presentEditCurrentLayoutAsync: () async -> WorkspaceLayoutDefinition?
     let confirmDeleteCurrentLayout: () -> Void
     let selectLayout: (WorkspaceLayoutID) -> Void
     let presentPageSettings: (String) -> Void
@@ -55,14 +54,14 @@ struct WorkspaceCommandEnvironment {
     let macToggleSidebarAction: (() -> Void)?
     let macTogglePropertiesAction: (() -> Void)?
     let macNewTabAction: (() -> Void)?
-    let macReopenClosedTabAction: (() -> Void)?
-    let macPreviousTabAction: (() -> Void)?
-    let macNextTabAction: (() -> Void)?
-    let macSplitVerticallyAction: (() -> Void)?
-    let macSplitHorizontallyAction: (() -> Void)?
+    let macReopenClosedTabAction: (() -> Bool)?
+    let macPreviousTabAction: (() -> Bool)?
+    let macNextTabAction: (() -> Bool)?
+    let macSplitVerticallyAction: (() -> Bool)?
+    let macSplitHorizontallyAction: (() -> Bool)?
     let macClosePaneOrTabAction: (() -> Void)?
-    let macFocusPaneAction: ((SplitDirection) -> Void)?
-    let macSelectTabAtIndexAction: ((Int) -> Void)?
+    let macFocusPaneAction: ((SplitDirection) -> Bool)?
+    let macSelectTabAtIndexAction: ((Int) -> Bool)?
 }
 
 @MainActor
@@ -80,7 +79,7 @@ struct WorkspaceSceneCommandDispatcher {
         await WorkspaceCommandRouter.shared.dispatch(
             target,
             input: input,
-            sceneID: commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
+            sceneID: commandBridge.registeredSceneID ?? ActiveSceneTracker.registrationID(for: windowSceneID)
         )
     }
 
@@ -112,48 +111,178 @@ struct WorkspaceSceneCommandDispatcher {
         }
     }
 
-    func dispatchNewContactCommand(_ input: CommandInvocationInput) -> CommandDispatchResult {
-        presentCreationForm(input) { directory in
-            environment.presentNewContact(directory, "")
-        }
+    func workspaceObjectOutput(forStoragePath storagePath: String, placement: NavigationPlacement) -> CommandValue {
+        let resolved = CommandOutputSchemas.noteLogicalPathAndURI(forStoragePath: storagePath, store: store)
+        let pane = placement.paneID.flatMap { layoutController.paneHandle(for: $0) }
+        return CommandOutputSchemas.workspaceObjectValue(path: resolved.path, uri: resolved.uri, pane: pane)
     }
 
-    func dispatchNewViewCommand(_ input: CommandInvocationInput) -> CommandDispatchResult {
-        presentCreationForm(input) { directory in
-            environment.presentNewView(directory, "")
-        }
+    func activeSelectionOutput() -> CommandValue {
+        #if targetEnvironment(macCatalyst)
+        let paneID = layoutController.activePaneID
+        let selection = layoutController.activeSelection
+        let pane = layoutController.paneHandle(for: paneID)
+        #else
+        let selection = environment.currentSelectedLogicalPath().flatMap { store.pathCatalog.resolveStoragePath(forLogical: $0) }.map { WorkspaceSidebarSelection.note(path: $0) } ?? .empty
+        let pane: String? = nil
+        #endif
+        let target = CommandOutputSchemas.selectionTarget(for: selection, store: store)
+        return CommandOutputSchemas.workspaceObjectValue(path: target.path, uri: target.uri, pane: pane)
     }
 
-    private func presentCreationForm(
-        _ input: CommandInvocationInput,
-        present: (String) -> Void
-    ) -> CommandDispatchResult {
-        let directory = input.pipelineExecution.map { $0.snapshot.creationDirectory }
-            ?? environment.commandCreationDirectory(input.logicalPath, input.allowsAmbientEditorContext)
-        guard let directory else {
-            return .unavailable(reason: "The original note location is unavailable.")
-        }
-        launcherSession.dismiss()
-        present(directory)
-        return .executed(nil)
+    func activePaneOutput() -> CommandValue? {
+        #if targetEnvironment(macCatalyst)
+        guard let pane = layoutController.paneHandle(for: layoutController.activePaneID) else { return nil }
+        let target = CommandOutputSchemas.selectionTarget(for: layoutController.activeSelection, store: store)
+        return CommandOutputSchemas.paneValue(pane: pane, path: target.path, uri: target.uri)
+        #else
+        return nil
+        #endif
     }
 
-    func dispatchNewNoteCommand(_ input: CommandInvocationInput) -> CommandDispatchResult {
+    func activeTabOutput() -> CommandValue {
+        #if targetEnvironment(macCatalyst)
+        let tab = layoutController.tabHandle(for: layoutController.activeTabID)
+        let pane = layoutController.paneHandle(for: layoutController.activePaneID)
+        let target = CommandOutputSchemas.selectionTarget(for: layoutController.activeSelection, store: store)
+        return CommandOutputSchemas.tabValue(tab: tab, pane: pane, path: target.path, uri: target.uri)
+        #else
+        return CommandOutputSchemas.tabValue(tab: nil, pane: nil, path: nil, uri: nil)
+        #endif
+    }
+
+    private func creationFallbackDirectory(for input: CommandInvocationInput) -> (anchorScope: CanonicalLogicalPath?, fallbackDirectory: String?) {
         let contextScope = input.logicalPath.map { CanonicalLogicalPath($0) }
         let fallbackDirectory: String?
         if let execution = input.pipelineExecution {
             fallbackDirectory = execution.snapshot.creationDirectory
+        } else if let logicalPath = input.logicalPath {
+            switch store.resolveTarget(forLogicalPath: logicalPath) {
+            case .root:
+                fallbackDirectory = ""
+            case .note(let storagePath, let isArchived) where !isArchived:
+                fallbackDirectory = store.pathCatalog.resolveScope(forStorageOwner: storagePath).directory
+            case .folder:
+                fallbackDirectory = store.pathCatalog.resolveScope(CanonicalLogicalPath(logicalPath))?.directory
+            default:
+                fallbackDirectory = nil
+            }
         } else {
-            fallbackDirectory = contextScope.flatMap { store.pathCatalog.storageDirectory(for: $0) }
-                ?? (input.allowsAmbientEditorContext ? environment.activeNewNoteDirectory() : environment.defaultScopedNewNoteDirectory())
+            fallbackDirectory = input.allowsAmbientEditorContext
+                ? environment.activeNewNoteDirectory()
+                : environment.defaultScopedNewNoteDirectory()
         }
         let anchorScope = contextScope ?? fallbackDirectory.map { store.pathCatalog.scope(forStorageDirectory: $0) }
+        return (anchorScope, fallbackDirectory)
+    }
+
+    private func openOrPublishDraft(
+        _ draft: NewNoteDraft,
+        input: CommandInvocationInput
+    ) -> CommandDispatchResult {
+        let shouldPublish = input.mode == .programmatic || input.pipelineExecution?.isMultiStep == true
+        if shouldPublish {
+            do {
+                let draftPath = try store.createDraft(draft, initialMarkdown: draft.initialMarkdown)
+                let publishedPath = try store.publishDraft(at: draftPath, preferredSlug: draft.fallbackSlug)
+                input.pipelineExecution?.onFailure { [weak store] in
+                    try? store?.softDelete(publishedPath)
+                }
+                let placement = environment.openEntry(publishedPath, true, input.disposition, input.sourcePaneID)
+                guard placement.didOpen else {
+                    try? store.softDelete(publishedPath)
+                    return .unavailable(reason: "Could not open the created note in the requested pane.")
+                }
+                return .executed(workspaceObjectOutput(forStoragePath: publishedPath, placement: placement))
+            } catch {
+                if input.mode == .interactive { environment.showToast(error.localizedDescription) }
+                return .failed(reason: error.localizedDescription)
+            }
+        }
+        let placement = environment.openNewDraft(draft, input.disposition, input.sourcePaneID)
+        guard placement.didOpen else {
+            return .unavailable(reason: "Could not open the note draft in the requested pane.")
+        }
+        let pane = placement.paneID.flatMap { layoutController.paneHandle(for: $0) }
+        return .executed(CommandOutputSchemas.workspaceObjectValue(path: nil, uri: nil, pane: pane))
+    }
+
+    func dispatchNewContactCommand(_ input: CommandInvocationInput) async -> CommandDispatchResult {
+        let (anchorScope, fallbackDirectory) = creationFallbackDirectory(for: input)
+        let directory: String
+        switch store.commandCatalog.resolveCreationDirectory(
+            boundArguments: input.arguments,
+            anchorScope: anchorScope,
+            fallbackDirectory: fallbackDirectory
+        ) {
+        case .directory(let dir): directory = dir
+        case .unavailable(let reason): return .unavailable(reason: reason)
+        }
+        let initialTitle = input.stringArgument(NewNoteCommandArgs.title) ?? ""
+        await environment.dismissLauncherBeforeCommand()
+        guard let created = await environment.presentNewContactAsync(directory, initialTitle, input.disposition, input.sourcePaneID) else {
+            return .unavailable(reason: "Cancelled")
+        }
+        return .executed(workspaceObjectOutput(forStoragePath: created.storagePath, placement: created.placement))
+    }
+
+    func dispatchNewViewCommand(_ input: CommandInvocationInput) async -> CommandDispatchResult {
+        let (anchorScope, fallbackDirectory) = creationFallbackDirectory(for: input)
+        let directory: String
+        switch store.commandCatalog.resolveCreationDirectory(
+            boundArguments: input.arguments,
+            anchorScope: anchorScope,
+            fallbackDirectory: fallbackDirectory
+        ) {
+        case .directory(let dir): directory = dir
+        case .unavailable(let reason): return .unavailable(reason: reason)
+        }
+        let initialTitle = input.stringArgument(NewNoteCommandArgs.title) ?? ""
+        await environment.dismissLauncherBeforeCommand()
+        guard let created = await environment.presentNewViewAsync(directory, initialTitle, input.disposition, input.sourcePaneID) else {
+            return .unavailable(reason: "Cancelled")
+        }
+        return .executed(workspaceObjectOutput(forStoragePath: created.storagePath, placement: created.placement))
+    }
+
+    func dispatchNewTemplateCommand(_ input: CommandInvocationInput) -> CommandDispatchResult {
+        let (anchorScope, fallbackDirectory) = creationFallbackDirectory(for: input)
+        let directory: String
+        switch store.commandCatalog.resolveCreationDirectory(
+            boundArguments: input.arguments,
+            anchorScope: anchorScope,
+            fallbackDirectory: fallbackDirectory
+        ) {
+        case .directory(let dir): directory = dir
+        case .unavailable(let reason): return .unavailable(reason: reason)
+        }
+        do {
+            var draft = try store.prepareNewTemplateDraft(scope: nil, inDirectory: directory)
+            if let title = input.stringArgument(NewNoteCommandArgs.title) {
+                let updatedMarkdown = setLeadingMarkdownH1(markdown: draft.initialMarkdown, title: title, replaceExisting: true)
+                draft = NewNoteDraft(
+                    directory: draft.directory,
+                    explicitPath: draft.explicitPath,
+                    fallbackSlug: WorkspacePath.slugify(title),
+                    initialMarkdown: updatedMarkdown,
+                    displayTitle: title
+                )
+            }
+            launcherSession.dismiss()
+            return openOrPublishDraft(draft, input: input)
+        } catch {
+            if input.mode == .interactive { environment.showToast(error.localizedDescription) }
+            return .failed(reason: error.localizedDescription)
+        }
+    }
+
+    func dispatchNewNoteCommand(_ input: CommandInvocationInput) -> CommandDispatchResult {
+        let (anchorScope, fallbackDirectory) = creationFallbackDirectory(for: input)
         let resolution = store.commandCatalog.resolveNewNote(
             boundArguments: input.arguments,
             anchorScope: anchorScope,
             fallbackDirectory: fallbackDirectory
         )
-        let opened: Bool
         switch resolution {
         case .unavailable(let reason):
             if input.mode == .interactive { environment.showToast(reason) }
@@ -163,7 +292,16 @@ struct WorkspaceSceneCommandDispatcher {
                 return .unavailable(reason: "This template requires values in the New Note dialog.")
             }
             launcherSession.dismiss()
-            opened = environment.startTemplateLaunch(request, input.disposition ?? .currentPane, input.sourcePaneID)
+            if request.variables.isEmpty,
+               let draft = store.prepareDraft(for: request, variableValues: [:]) {
+                return openOrPublishDraft(draft, input: input)
+            }
+            let placement = environment.startTemplateLaunch(request, input.disposition ?? .currentPane, input.sourcePaneID)
+            guard placement.didOpen else {
+                return .unavailable(reason: "Could not open the note draft in the requested pane.")
+            }
+            let pane = placement.paneID.flatMap { layoutController.paneHandle(for: $0) }
+            return .executed(CommandOutputSchemas.workspaceObjectValue(path: nil, uri: nil, pane: pane))
         case .blank(let targetDirectory, let effectiveTitle):
             launcherSession.dismiss()
             let draft: NewNoteDraft
@@ -179,9 +317,8 @@ struct WorkspaceSceneCommandDispatcher {
             } else {
                 draft = .blank(inDirectory: targetDirectory)
             }
-            opened = environment.openNewDraft(draft, input.disposition, input.sourcePaneID)
+            return openOrPublishDraft(draft, input: input)
         }
-        return opened ? .executed() : .unavailable(reason: "Could not open the note draft in the requested pane.")
     }
 
     @discardableResult
@@ -195,6 +332,7 @@ struct WorkspaceSceneCommandDispatcher {
         switch target {
         case .command(let id):
             if let capturedContext,
+               (invocation.pipelineStepIndex ?? 0) == 0,
                let requirement = CommandRegistry.definition(for: target)?.contextRequirement,
                requirement != .none {
                 guard let originalPath = capturedContext.logicalPath,
@@ -208,7 +346,7 @@ struct WorkspaceSceneCommandDispatcher {
             }
             if let reason = CommandRegistry.builtInsByID[id]?.availability?.unavailableReason(
                 hasWindow: true,
-                capabilities: environment.commandMenuCapabilities
+                capabilities: environment.commandMenuCapabilities()
             ) {
                 return .unavailable(reason: reason)
             }
@@ -227,6 +365,7 @@ struct WorkspaceSceneCommandDispatcher {
             return dispatchBuiltInSyncCommand(
                 id: id,
                 target: target,
+                invocation: invocation,
                 disposition: disposition,
                 sourcePaneID: sourcePaneID,
                 capturedContext: capturedContext
@@ -239,18 +378,19 @@ struct WorkspaceSceneCommandDispatcher {
             switch store.resolveTarget(forLogicalPath: canonicalPath.rawValue) {
             case .note(let storagePath, let isArchived) where !isArchived:
                 launcherSession.dismiss()
-                environment.openEntry(storagePath, false, disposition, sourcePaneID)
-                return .executed(nil)
+                let placement = environment.openEntry(storagePath, false, disposition, sourcePaneID)
+                return .executed(workspaceObjectOutput(forStoragePath: storagePath, placement: placement))
             case .root:
                 launcherSession.dismiss()
                 if let startPath = store.resolvedStartPageStoragePath {
-                    environment.openEntry(startPath, false, disposition, sourcePaneID)
+                    let placement = environment.openEntry(startPath, false, disposition, sourcePaneID)
+                    return .executed(workspaceObjectOutput(forStoragePath: startPath, placement: placement))
                 }
-                return .executed(nil)
+                return .executed(CommandOutputSchemas.workspaceObjectValue(path: nil, uri: nil, pane: nil))
             case .virtualPlugin(let logicalPath):
                 launcherSession.dismiss()
-                environment.openEntry(logicalPath, false, disposition, nil)
-                return .executed(nil)
+                let placement = environment.openEntry(logicalPath, false, disposition, nil)
+                return .executed(workspaceObjectOutput(forStoragePath: logicalPath, placement: placement))
             case .folder:
                 launcherSession.open(LauncherPresentationState(
                     spec: LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: canonicalPath), query: ""),
@@ -293,15 +433,12 @@ struct WorkspaceSceneCommandDispatcher {
     private func dispatchBuiltInSyncCommand(
         id: String,
         target: CommandTarget,
+        invocation: CommandInvocationInput,
         disposition: OpenDisposition?,
         sourcePaneID: UUID?,
         capturedContext: CommandPipelineRunner.SnapshotContext?
     ) -> CommandDispatchResult {
         switch id {
-        case CommandID.newTemplate:
-            let directory = capturedContext == nil ? environment.activeNewNoteDirectory() : capturedContext?.creationDirectory
-            guard let directory else { return .unavailable(reason: "The original note location is unavailable.") }
-            return environment.createNewTemplate(nil, directory)
         case CommandID.saveNote:
             environment.saveActiveNote()
             return .executed(nil)
@@ -314,9 +451,10 @@ struct WorkspaceSceneCommandDispatcher {
             return .executed(nil)
         case CommandID.goHome:
             if let startPath = store.resolvedStartPageStoragePath {
-                environment.openEntry(startPath, false, disposition, sourcePaneID)
+                let placement = environment.openEntry(startPath, false, disposition, sourcePaneID)
+                return .executed(workspaceObjectOutput(forStoragePath: startPath, placement: placement))
             }
-            return .executed(nil)
+            return .executed(CommandOutputSchemas.workspaceObjectValue(path: nil, uri: nil, pane: nil))
         #if !targetEnvironment(macCatalyst)
         case CommandID.settings:
             environment.openSettings()
@@ -329,14 +467,14 @@ struct WorkspaceSceneCommandDispatcher {
         case CommandID.addDevice:
             guard let openAddDevice = environment.openAddDevice else { return .unavailable(reason: "Device pairing unavailable") }
             openAddDevice()
-            return .executed(nil)
+            return .executed(CommandOutputSchemas.pairingURIValue(uri: nil))
         #endif
         case CommandID.back:
-            environment.goBackInSidebar()
-            return .executed(nil)
+            guard environment.goBackInSidebar() else { return .unavailable(reason: "No back history") }
+            return .executed(activeSelectionOutput())
         case CommandID.forward:
-            environment.goForwardInSidebar()
-            return .executed(nil)
+            guard environment.goForwardInSidebar() else { return .unavailable(reason: "No forward history") }
+            return .executed(activeSelectionOutput())
         case CommandID.toggleHiddenPaths:
             store.toggleShowHiddenPaths()
             return .executed(nil)
@@ -354,28 +492,46 @@ struct WorkspaceSceneCommandDispatcher {
             return .executed(nil)
         case CommandID.newTab:
             guard let action = environment.macNewTabAction else { return .unavailable(reason: "Tabs unavailable") }
+            if invocation.mode == .programmatic || invocation.pipelineExecution?.isMultiStep == true {
+                #if targetEnvironment(macCatalyst)
+                let tabID = layoutController.createTab(opening: .empty)
+                invocation.pipelineExecution?.onFailure { [weak layoutController] in
+                    layoutController?.closePendingTab(id: tabID)
+                }
+                let tab = layoutController.tabHandle(for: tabID)
+                let pane = layoutController.paneHandle(for: layoutController.activePaneID)
+                return .executed(CommandOutputSchemas.newTabValue(tab: tab, pane: pane))
+                #else
+                return .unavailable(reason: "Tabs unavailable")
+                #endif
+            }
             action()
-            return .executed(nil)
+            return .executed(CommandOutputSchemas.newTabValue(tab: nil, pane: nil))
         case CommandID.reopenClosedTab:
-            guard let action = environment.macReopenClosedTabAction else { return .unavailable(reason: "No recently closed tab") }
-            action()
-            return .executed(nil)
+            guard let action = environment.macReopenClosedTabAction, action() else {
+                return .unavailable(reason: "No recently closed tab")
+            }
+            return .executed(activeTabOutput())
         case CommandID.previousTab:
-            guard let action = environment.macPreviousTabAction else { return .unavailable(reason: "Tabs unavailable") }
-            action()
-            return .executed(nil)
+            guard let action = environment.macPreviousTabAction, action() else {
+                return .unavailable(reason: "Tabs unavailable")
+            }
+            return .executed(activeTabOutput())
         case CommandID.nextTab:
-            guard let action = environment.macNextTabAction else { return .unavailable(reason: "Tabs unavailable") }
-            action()
-            return .executed(nil)
+            guard let action = environment.macNextTabAction, action() else {
+                return .unavailable(reason: "Tabs unavailable")
+            }
+            return .executed(activeTabOutput())
         case CommandID.splitVertically:
-            guard let action = environment.macSplitVerticallyAction else { return .unavailable(reason: "Split unavailable") }
-            action()
-            return .executed(nil)
+            guard let action = environment.macSplitVerticallyAction, action(), let output = activePaneOutput() else {
+                return .unavailable(reason: "Split unavailable")
+            }
+            return .executed(output)
         case CommandID.splitHorizontally:
-            guard let action = environment.macSplitHorizontallyAction else { return .unavailable(reason: "Split unavailable") }
-            action()
-            return .executed(nil)
+            guard let action = environment.macSplitHorizontallyAction, action(), let output = activePaneOutput() else {
+                return .unavailable(reason: "Split unavailable")
+            }
+            return .executed(output)
         case CommandID.close:
             if let action = environment.macClosePaneOrTabAction {
                 action()
@@ -391,29 +547,25 @@ struct WorkspaceSceneCommandDispatcher {
             return .unavailable(reason: "Close unavailable")
             #endif
         case CommandID.focusPaneLeft:
-            guard let action = environment.macFocusPaneAction else { return .unavailable(reason: "Split panes unavailable") }
-            action(.left)
-            return .executed(nil)
+            guard let action = environment.macFocusPaneAction, action(.left), let output = activePaneOutput() else {
+                return .unavailable(reason: "No pane to the left")
+            }
+            return .executed(output)
         case CommandID.focusPaneRight:
-            guard let action = environment.macFocusPaneAction else { return .unavailable(reason: "Split panes unavailable") }
-            action(.right)
-            return .executed(nil)
+            guard let action = environment.macFocusPaneAction, action(.right), let output = activePaneOutput() else {
+                return .unavailable(reason: "No pane to the right")
+            }
+            return .executed(output)
         case CommandID.focusPaneUp:
-            guard let action = environment.macFocusPaneAction else { return .unavailable(reason: "Split panes unavailable") }
-            action(.up)
-            return .executed(nil)
+            guard let action = environment.macFocusPaneAction, action(.up), let output = activePaneOutput() else {
+                return .unavailable(reason: "No pane above")
+            }
+            return .executed(output)
         case CommandID.focusPaneDown:
-            guard let action = environment.macFocusPaneAction else { return .unavailable(reason: "Split panes unavailable") }
-            action(.down)
-            return .executed(nil)
-        case CommandID.layoutNew:
-            launcherSession.dismiss()
-            environment.presentNewLayoutSheet(nil)
-            return .executed(nil)
-        case CommandID.layoutEditCurrent:
-            launcherSession.dismiss()
-            environment.presentEditCurrentLayout()
-            return .executed(nil)
+            guard let action = environment.macFocusPaneAction, action(.down), let output = activePaneOutput() else {
+                return .unavailable(reason: "No pane below")
+            }
+            return .executed(output)
         case CommandID.layoutDeleteCurrent:
             guard !layoutController.activeLayoutID.isDefault else {
                 return .unavailable(reason: "Default layout cannot be deleted")
@@ -429,9 +581,10 @@ struct WorkspaceSceneCommandDispatcher {
                 return .unavailable(reason: "Open an editable note to run editor commands")
             }
             if let tabIdx = CommandID.tabIndex(for: id) {
-                guard let action = environment.macSelectTabAtIndexAction else { return .unavailable(reason: "Tabs unavailable") }
-                action(tabIdx)
-                return .executed(nil)
+                guard let action = environment.macSelectTabAtIndexAction, action(tabIdx) else {
+                    return .unavailable(reason: "Tab \(tabIdx + 1) is unavailable")
+                }
+                return .executed(activeTabOutput())
             }
             if capturedContext == nil,
                let cmd = catalog.globalCommand(for: target) {
@@ -469,6 +622,7 @@ extension WorkspaceRootView {
             isLauncherOpen: isLauncherOpen,
             hasFocusLocationBar: focusLocationBarAction != nil,
             canEditActiveNote: activeEditorTarget.canEdit,
+            canEditPersistedNote: activeEditorTarget.canEdit && activeNotePathForCommands != nil,
             canFormatProse: activeEditorTarget.canFormatProse,
             canTakePhoto: activeEditorTarget.canTakePhoto,
             isEditorToolbarVisible: EditorPreferencesStore.shared.toolbarPlacement.isVisible
@@ -549,7 +703,7 @@ extension WorkspaceRootView {
             commandBridge: commandBridge,
             windowSceneID: windowSceneID,
             showsSidebar: showsSidebar,
-            commandMenuCapabilities: commandMenuCapabilities,
+            commandMenuCapabilities: { commandMenuCapabilities },
             joinedGroups: joinedGroups,
             activeGroupLocation: activeGroupLocation,
             openAddDevice: openAddDevice,
@@ -574,19 +728,20 @@ extension WorkspaceRootView {
             goForwardInSidebar: { goForwardInSidebar() },
             saveActiveNote: { saveActiveNote() },
             showToast: { showCommandPaletteToast($0) },
-            presentNewContact: { dir, title in
-                newContactTarget = CreationDirectoryTarget(directory: dir, initialTitle: title)
+            presentNewContactAsync: { dir, title, disposition, sourcePaneID in
+                await presentNewContactAndAwait(inDirectory: dir, initialTitle: title, disposition: disposition, sourcePaneID: sourcePaneID)
             },
-            presentNewView: { dir, title in
-                newViewTarget = CreationDirectoryTarget(directory: dir, initialTitle: title)
+            presentNewViewAsync: { dir, title, disposition, sourcePaneID in
+                await presentNewViewAndAwait(inDirectory: dir, initialTitle: title, disposition: disposition, sourcePaneID: sourcePaneID)
             },
-            createNewTemplate: { scope, dir in createNewTemplate(in: scope, directory: dir) },
             startTemplateLaunch: { request, disposition, sourcePaneID in
                 startTemplateLaunch(request, disposition: disposition, sourcePaneID: sourcePaneID)
             },
-            presentNewLayoutSheet: { presentNewLayoutSheet(initialRootPath: $0) },
-            presentEditCurrentLayout: {
-                layoutEditorPresentation = LayoutEditorPresentation(
+            presentNewLayoutAsync: { initialRootPath in
+                await presentLayoutEditorAndAwait(existingLayout: nil, initialRootPath: initialRootPath)
+            },
+            presentEditCurrentLayoutAsync: {
+                await presentLayoutEditorAndAwait(
                     existingLayout: store.layout(id: layoutController.activeLayoutID),
                     initialRootPath: nil
                 )

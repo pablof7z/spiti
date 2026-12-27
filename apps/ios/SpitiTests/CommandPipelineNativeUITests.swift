@@ -6,28 +6,6 @@ import XCTest
 
 @MainActor
 final class CommandPipelineNativeUITests: XCTestCase {
-    func testCommandPipelineSettingsViewMountsNativeUIKitList() async throws {
-        let store = try makeCommandPipelineTestStore()
-        let suite = "CommandPipelineTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let keymap = KeymapStore(defaults: defaults)
-        let saved = try await saveBuiltInPipelineFixture(CommandPipeline(title: "Open reference", steps: [
-            CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .ask])
-        ]), to: keymap.compositeCommands)
-        XCTAssertTrue(saved)
-
-        withMountedViews(NavigationStack {
-            CommandPipelineSettingsView(store: store, keymap: keymap)
-        }) { views in
-            XCTAssertTrue(views.contains { $0 is UICollectionView })
-            XCTAssertFalse(views.compactMap { $0 as? UICollectionViewListCell }.isEmpty)
-            #if !targetEnvironment(macCatalyst)
-            XCTAssertTrue(views.contains { $0 is UINavigationBar })
-            #endif
-        }
-    }
-
     #if !targetEnvironment(macCatalyst)
     func testEmptyCompactWorkspaceMountsItsNativeSidebarToolbar() {
         withMountedViews(NavigationStack {
@@ -68,110 +46,6 @@ final class CommandPipelineNativeUITests: XCTestCase {
         }
     }
 
-    func testOpeningCompositeCommandPresentsNativeEditorSheet() throws {
-        let store = try makeCommandPipelineTestStore()
-        let pipeline = CommandPipeline(title: "Open reference", steps: [
-            CommandPipelineStep(commandID: CommandID.openURI)
-        ])
-        let host = UIHostingController(rootView: NavigationStack {
-            CommandPipelineSettingsView(store: store, editing: pipeline)
-        })
-        let frame = CGRect(x: 0, y: 0, width: 680, height: 900)
-        let window: UIWindow
-        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
-            window = UIWindow(windowScene: scene)
-            window.frame = frame
-        } else {
-            window = UIWindow(frame: frame)
-        }
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true }
-        host.view.frame = window.bounds
-        host.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-
-        let editor = try XCTUnwrap(host.presentedViewController)
-        XCTAssertTrue(editor.presentationController?.presentedViewController === editor)
-        #if targetEnvironment(macCatalyst)
-        if editor.view.bounds.isEmpty { editor.view.frame = window.bounds }
-        #endif
-        editor.view.setNeedsLayout()
-        editor.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-        let views = descendants(of: editor.view)
-        XCTAssertTrue(views.contains { $0 is UICollectionView })
-        #if !targetEnvironment(macCatalyst)
-        XCTAssertNotNil(editor.sheetPresentationController)
-        XCTAssertTrue(views.contains { $0 is UINavigationBar })
-        #endif
-    }
-
-    func testEmptyCompositeCommandsUsesNativeUnavailableView() throws {
-        let store = try makeCommandPipelineTestStore()
-        let suite = "CommandPipelineTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        withMountedViews(NavigationStack {
-            CommandPipelineSettingsView(store: store, keymap: KeymapStore(defaults: defaults))
-        }) { views in
-            XCTAssertTrue(views.contains { $0 is UIContentUnavailableView })
-        }
-    }
-
-    func testPipelineEditorMountsNativeFormWithSeparateParameterRows() throws {
-        let store = try makeCommandPipelineTestStore()
-        let command = BuiltInExecutableCommands.openURI
-        let pipeline = CommandPipeline(title: "Open reference", steps: [
-            CommandPipelineStep(commandID: command.id),
-            CommandPipelineStep(commandID: command.id)
-        ])
-        withMountedViews(NavigationStack {
-            CommandPipelineEditorSheet(
-                initialPipeline: pipeline,
-                isNew: false,
-                commands: [command],
-                commandCatalog: store.commandCatalog,
-                onSave: { _, _ in },
-                onDelete: {},
-                onCancel: {}
-            )
-        }, height: 900) { views in
-            XCTAssertTrue(views.contains { $0 is UICollectionView })
-            XCTAssertGreaterThanOrEqual(views.filter { $0 is UICollectionViewListCell }.count, 4)
-            let fields = views.compactMap { $0 as? UITextField }
-            XCTAssertTrue(fields.contains { containsAccessibilityIdentifier("pipeline-step-0-value-uri", in: $0) || $0.placeholder == "path or URI" })
-            XCTAssertTrue(fields.contains { containsAccessibilityIdentifier("pipeline-name-field", in: $0) || $0.placeholder == "Name" })
-            guard let form = views.compactMap({ $0 as? UICollectionView }).first,
-                  form.numberOfSections >= 2 else {
-                return XCTFail("Expected a native form containing the editor actions")
-            }
-            for section in (form.numberOfSections - 2)..<form.numberOfSections {
-                XCTAssertEqual(form.numberOfItems(inSection: section), 1)
-                guard form.numberOfItems(inSection: section) > 0 else { continue }
-                let index = IndexPath(item: 0, section: section)
-                form.scrollToItem(at: index, at: .bottom, animated: false)
-                RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-                XCTAssertTrue(form.cellForItem(at: index) is UICollectionViewListCell)
-            }
-            XCTAssertTrue(hasNativeMenuAction("Open", views: views))
-            #if targetEnvironment(macCatalyst)
-            let dispositionAction = "New Tab"
-            #else
-            let dispositionAction = "Current Pane"
-            #endif
-            XCTAssertTrue(hasNativeMenuAction(dispositionAction, views: views))
-            let source = views.compactMap { $0 as? UIButton }.first {
-                $0.accessibilityIdentifier == "pipeline-step-0-source-uri" && $0.menu != nil
-            }
-            if let source {
-                XCTAssertTrue(hasNativeMenuAction("Fixed value", views: [source]))
-                XCTAssertTrue(hasNativeMenuAction("Ask when run", views: [source]))
-                XCTAssertTrue(hasNativeMenuAction("Unset", views: [source]))
-            }
-        }
-    }
-
     func testPipelineOmnibarMountsNativePickerListAndScrollableHeader() throws {
         let store = try makeCommandPipelineTestStore()
         let command = BuiltInExecutableCommands.openURI
@@ -195,8 +69,10 @@ final class CommandPipelineNativeUITests: XCTestCase {
                 LauncherPipelineHeaderView(
                     composition: composition,
                     commandCatalog: store.commandCatalog,
+                    canPipe: true,
                     onFocusSlot: { _, _ in },
-                    onBindOutput: { _, _, _ in }
+                    onBindOutput: { _, _, _ in },
+                    onBeginPipe: {}
                 )
             }
             PipeSelectionExample(command: command)

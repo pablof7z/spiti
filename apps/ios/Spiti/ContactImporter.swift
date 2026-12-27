@@ -150,6 +150,7 @@ enum ContactImportMapper {
 struct ContactPickerPresenter: UIViewControllerRepresentable {
     @Binding var isPresented: Bool
     let onSelect: (ImportedContact) -> Void
+    var onCancel: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -177,6 +178,13 @@ struct ContactPickerPresenter: UIViewControllerRepresentable {
         if presenter is CNContactPickerViewController {
             return
         }
+        if presenter.presentedViewController?.isBeingDismissed == true {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak host] in
+                guard let host, context.coordinator.parent.isPresented else { return }
+                self.updateUIViewController(host, context: context)
+            }
+            return
+        }
 
         let picker = CNContactPickerViewController()
         picker.delegate = context.coordinator
@@ -186,6 +194,14 @@ struct ContactPickerPresenter: UIViewControllerRepresentable {
         context.coordinator.activePicker = picker
 
         presenter.present(picker, animated: true)
+        if picker.presentingViewController == nil && presenter.presentedViewController !== picker {
+            context.coordinator.isPresenting = false
+            context.coordinator.activePicker = nil
+            DispatchQueue.main.async {
+                context.coordinator.parent.isPresented = false
+                context.coordinator.parent.onCancel?()
+            }
+        }
     }
 
     final class Coordinator: NSObject, CNContactPickerDelegate {
@@ -221,6 +237,8 @@ struct ContactPickerPresenter: UIViewControllerRepresentable {
                 }
                 if let imported {
                     self.parent.onSelect(imported)
+                } else {
+                    self.parent.onCancel?()
                 }
             }
 

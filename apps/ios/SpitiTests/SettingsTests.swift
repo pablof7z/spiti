@@ -357,14 +357,13 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(macShared[0].rows.map(\.accessibilityIdentifier), ["settings-profile-row"])
         XCTAssertEqual(
             macShared[1].rows.map(\.destination),
-            [.groups, .editor, .compositeCommands, .storage, .hooks, .nostr, .plugin("mosaico"), .advanced]
+            [.groups, .editor, .storage, .hooks, .nostr, .plugin("mosaico"), .advanced]
         )
         XCTAssertEqual(
             macShared[1].rows.map(\.accessibilityIdentifier),
             [
                 "settings-groups-row",
                 "settings-editor-row",
-                "settings-composite-commands-row",
                 "settings-storage-row",
                 "settings-hooks-row",
                 "settings-nostr-row",
@@ -390,7 +389,7 @@ final class SettingsTests: XCTestCase {
         )
         XCTAssertEqual(
             iosLocal[1].rows.map(\.destination),
-            [.editor, .quickCapture, .compositeCommands, .nostr, .advanced]
+            [.editor, .quickCapture, .nostr, .advanced]
         )
         if case .profile(_, let subtitle, _) = iosLocal[0].rows[0].presentation {
             XCTAssertEqual(subtitle, "Name & Avatar")

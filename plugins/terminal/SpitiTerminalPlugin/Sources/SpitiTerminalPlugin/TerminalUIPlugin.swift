@@ -56,16 +56,20 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
                 title: "New Terminal",
                 subtitle: "Open a persistent terminal in the active project directory",
                 systemImage: "terminal",
+                outputFields: [
+                    PluginCommandOutputField(id: "pane", label: "Pane Target", semanticType: .pane, mayBeMissing: true),
+                    PluginCommandOutputField(id: "cwd", label: "Working Directory", semanticType: .string),
+                ],
                 dispositionSupport: .allPaneTargets(default: .newTab),
                 perform: { [weak self] _, disposition in
-                    self?.openTerminal(disposition: disposition ?? .newTab, context: context)
-                    return nil
+                    guard let self else { return nil }
+                    return self.openTerminal(disposition: disposition ?? .newTab, context: context)
                 }
             ),
         ]
     }
 
-    private func openTerminal(disposition: PluginOpenDisposition, context: any PluginHostContext) {
+    private func openTerminal(disposition: PluginOpenDisposition, context: any PluginHostContext) -> CommandValue {
         let cwd = TerminalCwdResolver.resolve(
             selectedLogicalPath: context.selectedLogicalPath,
             context: context,
@@ -90,7 +94,7 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
             title: title,
             systemImage: "terminal"
         )
-        context.navigation.openPluginTarget(
+        let paneHandle = context.navigation.openPluginTarget(
             PluginNavigationTarget(
                 descriptor: descriptor,
                 dispositionSupport: .allPaneTargets(default: .newTab)
@@ -98,6 +102,10 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
             disposition: disposition,
             revealIfOpen: false
         )
+        return .object([
+            "pane": paneHandle.map(CommandValue.string) ?? .null,
+            "cwd": .string(cwd),
+        ])
     }
 
     // MARK: - PluginPaneProviding

@@ -290,7 +290,13 @@ public final class MosaicoUIPlugin:
                         implicitInput: .invocationPath
                     ),
                 ],
-                supportsPipelineExecution: false,
+                outputFields: [
+                    PluginCommandOutputField(id: "path", label: "Mount Path", semanticType: .path),
+                    PluginCommandOutputField(id: "uri", label: "URI", semanticType: .uri, mayBeMissing: true),
+                ],
+                supportsPipelineExecution: true,
+                requiresInteractiveUI: true,
+                acceptsScopedCreationPath: true,
                 perform: { invocation, _ in
                     guard let path = invocation.stringArgument("path") else {
                         throw MosaicoCommandError(errorDescription: "A mount path is required.")
@@ -299,6 +305,7 @@ public final class MosaicoUIPlugin:
                     guard !context.workspace.pathExists(targetPath) else {
                         throw MosaicoCommandError(errorDescription: "A workspace item already exists at \(targetPath).")
                     }
+                    let pending = SingleShotAction<String>()
                     context.presentSheet(
                         AnyView(
                             NavigationStack {
@@ -307,19 +314,30 @@ public final class MosaicoUIPlugin:
                                     suggestedMountPath: targetPath,
                                     context: context,
                                     onSave: { binding in
+                                        let savedPath = binding.mountPath ?? targetPath
+                                        pending.resolve(savedPath)
                                         context.dismissSheet()
-                                        if let path = binding.mountPath {
-                                            context.navigation.openPath(path)
-                                        }
+                                        context.navigation.openPath(savedPath)
                                     },
                                     onCancel: {
+                                        pending.cancel()
                                         context.dismissSheet()
                                     }
                                 )
                             }
-                        )
+                        ),
+                        onDismiss: {
+                            pending.cancel()
+                        }
                     )
-                    return nil
+                    guard let mountedPath = await pending.value() else {
+                        throw MosaicoCommandError(errorDescription: "Mount cancelled.")
+                    }
+                    let uri = context.workspace.workspaceURI(forLogicalPath: mountedPath)
+                    return .object([
+                        "path": .string(mountedPath),
+                        "uri": uri.isEmpty ? .null : .string(uri),
+                    ])
                 }
             ),
         ]

@@ -144,6 +144,8 @@ struct WorkspaceRootView: View {
     @State var macSplitContainerSize: CGSize = .zero
 
     @State var layoutEditorPresentation: LayoutEditorPresentation? = nil
+    @State var pendingLayoutEditorCompletion: (@MainActor (WorkspaceLayoutDefinition?) -> Void)? = nil
+    @State var pendingPluginSheetDismiss: (@MainActor () -> Void)? = nil
     @State var pendingDeleteLayoutID: WorkspaceLayoutID? = nil
     @State var showingTreeSheet = false
     @State var confirmingResetAllHotkeys = false
@@ -168,6 +170,9 @@ struct WorkspaceRootView: View {
     @State var commandPaletteAlertMessage: String? = nil
     @State var newContactTarget: CreationDirectoryTarget? = nil
     @State var pendingContactPickerDirectory: String? = nil
+    @State var pendingContactPickerCompletion: (@MainActor (CreatedNoteResult?) -> Void)? = nil
+    @State var pendingContactPickerDisposition: OpenDisposition? = nil
+    @State var pendingContactPickerSourcePaneID: UUID? = nil
     @State var showingWorkspaceContactPicker = false
     @State var newViewTarget: CreationDirectoryTarget? = nil
     @State var newViewErrorMessage: String? = nil
@@ -179,8 +184,11 @@ struct WorkspaceRootView: View {
     var body: some View {
         let capabilities = commandMenuCapabilities
         let _ = editorCapabilitiesRevision
-        let resolvedSceneID = windowSceneID ?? "default"
+        let resolvedSceneID = ActiveSceneTracker.registrationID(for: windowSceneID)
         let _ = {
+            launcherSession.captureInvocationSnapshot = {
+                capturePipelineContext(.interactive())
+            }
             activeEditorTarget.onStateChanged = {
                 editorCapabilitiesRevision &+= 1
             }
@@ -200,7 +208,7 @@ struct WorkspaceRootView: View {
             let sceneOpenURL: (URL) -> Void = { url in
                 openPluginExternalURL(url)
             }
-            let sceneOpenPluginTarget: (PluginNavigationTarget, PluginOpenDisposition?, Bool) -> Void = { target, disposition, revealIfOpen in
+            let sceneOpenPluginTarget: (PluginNavigationTarget, PluginOpenDisposition?, Bool) -> String? = { target, disposition, revealIfOpen in
                 openPluginTarget(target, disposition: disposition, revealIfOpen: revealIfOpen)
             }
             commandBridge.onOpenPluginPath = sceneOpenPath
@@ -222,10 +230,16 @@ struct WorkspaceRootView: View {
                 currentSelectedLogicalPath()
             }
             commandBridge.onPresentPluginSheet = { sheet in
+                let previous = pendingPluginSheetDismiss
+                pendingPluginSheetDismiss = sheet.onDismiss
                 presentedPluginSheet = sheet
+                previous?()
             }
             commandBridge.onDismissPluginSheet = {
                 presentedPluginSheet = nil
+                let dismiss = pendingPluginSheetDismiss
+                pendingPluginSheetDismiss = nil
+                dismiss?()
             }
             sceneNavigationBox.onOpenPath = sceneOpenPath
             sceneNavigationBox.onOpenURL = sceneOpenURL
@@ -248,7 +262,7 @@ struct WorkspaceRootView: View {
             compactNavigationBox.onOpenPluginTarget = sceneOpenPluginTarget
         }()
 
-        let workspace = Group {
+        let layoutWorkspace = Group {
             #if DEBUG && targetEnvironment(simulator)
             let _ = IdleRenderReview.record("workspace")
             #endif
@@ -269,7 +283,7 @@ struct WorkspaceRootView: View {
                     onOpenLauncher: {
                         launcherSession.open()
                     },
-                    onOpenEntry: { openEntry($0) },
+                    onOpenEntry: { _ = openEntry($0) },
                     onCreateNote: { createNewNote(inDirectory: $0) },
                     onCreateContact: presentNewContact(inDirectory:),
                     onCreateView: presentNewView(inDirectory:),
@@ -279,8 +293,8 @@ struct WorkspaceRootView: View {
                     onSelectHistoryTarget: navigateSidebar(to:),
                     canGoBack: canGoBack,
                     canGoForward: canGoForward,
-                    onGoBack: goBackInSidebar,
-                    onGoForward: goForwardInSidebar,
+                    onGoBack: { _ = goBackInSidebar() },
+                    onGoForward: { _ = goForwardInSidebar() },
                     layoutController: macLayoutController,
                     onPaneFramesChange: { macPaneFrames = $0 },
                     onSplitContainerSizeChange: { macSplitContainerSize = $0 },
@@ -303,9 +317,7 @@ struct WorkspaceRootView: View {
                 .environment(\.documentBlockRequests, documentBlockRequests)
                 .environment(\.activeEditorTarget, activeEditorTarget)
                 .environment(\.activeWorkspaceLayoutID, layoutController.activeLayoutID)
-                #if targetEnvironment(macCatalyst)
                 .environment(\.workspaceWindowSceneID, windowSceneID)
-                #endif
             } else {
                 ZStack {
                     compactUnifiedView
@@ -313,6 +325,7 @@ struct WorkspaceRootView: View {
                         .environment(\.documentBlockRequests, documentBlockRequests)
                         .environment(\.activeEditorTarget, activeEditorTarget)
                         .environment(\.activeWorkspaceLayoutID, layoutController.activeLayoutID)
+                        .environment(\.workspaceWindowSceneID, windowSceneID)
                         .environment(\.workspaceRunPinnedCommand, { resolved, notePath in
                             makeCommandDispatcher().executePinnedCommand(resolved, contextNotePath: notePath)
                         })
@@ -394,7 +407,11 @@ struct WorkspaceRootView: View {
                 }
             }
         }
-        .sheet(item: $layoutEditorPresentation) { presentation in
+        .sheet(item: $layoutEditorPresentation, onDismiss: {
+            let pending = pendingLayoutEditorCompletion
+            pendingLayoutEditorCompletion = nil
+            pending?(nil)
+        }) { presentation in
             let initialRootNode: WorkspaceSidebarNode? = presentation.initialRootPath.flatMap { rootPath in
                 WorkspaceSidebarTree.node(forLogicalPath: rootPath, in: store.sidebarTree)
             }
@@ -413,9 +430,17 @@ struct WorkspaceRootView: View {
                 noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
                 onSave: { definition in
                     saveLayoutDefinition(definition, switchAfterCreate: presentation.existingLayout == nil)
+                    let pending = pendingLayoutEditorCompletion
+                    pendingLayoutEditorCompletion = nil
+                    pending?(definition)
                 },
                 onDelete: presentation.existingLayout.map { _ in
-                    { id in performDeleteLayout(id: id) }
+                    { id in
+                        performDeleteLayout(id: id)
+                        let pending = pendingLayoutEditorCompletion
+                        pendingLayoutEditorCompletion = nil
+                        pending?(nil)
+                    }
                 }
             )
         }
@@ -524,7 +549,11 @@ struct WorkspaceRootView: View {
             layoutController.persistImmediately()
             #endif
             webViewPool.evictAll()
-            let registered = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
+            let dismiss = pendingPluginSheetDismiss; pendingPluginSheetDismiss = nil; dismiss?()
+            let layoutDone = pendingLayoutEditorCompletion; pendingLayoutEditorCompletion = nil; layoutDone?(nil)
+            let contactDone = pendingContactPickerCompletion; pendingContactPickerCompletion = nil; contactDone?(nil)
+            newContactTarget?.onComplete?(nil); newViewTarget?.onComplete?(nil)
+            let registered = commandBridge.registeredSceneID ?? ActiveSceneTracker.registrationID(for: windowSceneID)
             WorkspaceCommandRouter.shared.unregister(sceneID: registered, token: commandBridge.commandToken)
             store.pluginHost.unregisterScene(sceneID: registered, token: commandBridge.pluginToken)
             commandBridge.registeredSceneID = nil
@@ -550,7 +579,11 @@ struct WorkspaceRootView: View {
             syncSceneRegistrations(sceneID: resolvedSceneID, capabilities: newCapabilities)
         }
         .environment(\.pluginNavigation, sceneNavigationBox)
-        .sheet(item: $presentedPluginSheet) { sheet in
+        .sheet(item: $presentedPluginSheet, onDismiss: {
+            let dismiss = pendingPluginSheetDismiss
+            pendingPluginSheetDismiss = nil
+            dismiss?()
+        }) { sheet in
             sheet.view
                 .environment(\.pluginNavigation, sceneNavigationBox)
         }
@@ -567,7 +600,7 @@ struct WorkspaceRootView: View {
             consumePendingDeepLink()
         }
 
-        return workspace
+        let presentedWorkspace = layoutWorkspace
             .sheet(isPresented: compactLauncherSheetBinding, onDismiss: {
                 let action = pendingLauncherAction
                 pendingLauncherAction = nil
@@ -581,6 +614,9 @@ struct WorkspaceRootView: View {
                     activeNewNoteDirectory: activeNewNoteDirectory,
                     newContactTarget: $newContactTarget,
                     pendingContactPickerDirectory: $pendingContactPickerDirectory,
+                    pendingContactPickerCompletion: $pendingContactPickerCompletion,
+                    pendingContactPickerDisposition: $pendingContactPickerDisposition,
+                    pendingContactPickerSourcePaneID: $pendingContactPickerSourcePaneID,
                     showingWorkspaceContactPicker: $showingWorkspaceContactPicker,
                     newViewTarget: $newViewTarget,
                     newViewErrorMessage: $newViewErrorMessage,
@@ -588,7 +624,9 @@ struct WorkspaceRootView: View {
                     onFinishTemplateLaunch: { launch, values in
                         _ = finishTemplateLaunch(launch, variableValues: values)
                     },
-                    onOpenEntry: { openEntry($0) }
+                    onOpenEntry: { path, disposition, sourcePaneID in
+                        openEntry(path, disposition: disposition, sourcePaneID: sourcePaneID)
+                    }
                 )
             )
             .sheet(isPresented: Binding(
@@ -610,6 +648,8 @@ struct WorkspaceRootView: View {
                         .environment(\.activeWorkspaceLayoutID, layoutController.activeLayoutID)
                 }
             }
+
+        return presentedWorkspace
             .confirmationDialog(
                 "Delete this note?",
                 isPresented: Binding(

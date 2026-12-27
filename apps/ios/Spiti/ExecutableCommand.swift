@@ -4,8 +4,8 @@ import SpitiPluginKit
 /// Single authoritative descriptor for any parameterized or value-returning command
 /// (built-in, UI plugin, or daemon headless command).
 ///
-/// Consumed uniformly by Omnibar composition & `|` piping, `CommandPipelineSettingsView`,
-/// `MacHooksSettingsView`, and `WorkspaceCommandRouter.listCommandDescriptors()`.
+/// Consumed uniformly by Omnibar composition & `|` piping, `MacHooksSettingsView`,
+/// and `WorkspaceCommandRouter.listCommandDescriptors()`.
 struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable {
     let id: String
     let title: String
@@ -19,32 +19,16 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
     let executionMode: String
     let source: String
     var supportsPipelineExecution = true
-    var projectsScalarOutput = false
+    var requiresInteractiveUI = false
+    var requiresMountedEditor = false
     var headlessActionID: String? = nil
-
-    static func unparameterized(
-        id: String, title: String, subtitle: String?, scope: String, executionMode: String,
-        systemImage: String = "command",
-        dispositionSupport: DispositionSupport? = nil,
-        supportsPipelineExecution: Bool = true,
-        scalarOutput: PluginCommandOutputField? = nil
-    ) -> ExecutableCommandDescriptor {
-        ExecutableCommandDescriptor(
-            id: id, title: title, subtitle: subtitle, systemImage: systemImage,
-            parameterSummary: nil, parameters: [], outputFields: scalarOutput.map { [$0] } ?? [], dispositionSupport: dispositionSupport,
-            scope: scope, executionMode: executionMode, source: "mac_app",
-            supportsPipelineExecution: supportsPipelineExecution,
-            projectsScalarOutput: scalarOutput != nil
-        )
-    }
 
     var producesOutput: Bool {
         !outputFields.isEmpty
     }
 
     func outputValue(_ field: String, from result: CommandValue) -> CommandValue? {
-        if projectsScalarOutput, outputFields.first?.id == field { return result }
-        return result.field(field)
+        result.field(field)
     }
 
     var inputSchema: [String: CommandValue] {
@@ -93,11 +77,97 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
     }
 }
 
-/// Authoritative catalog of built-in parameterized commands (single source of truth).
+/// Authoritative catalog of built-in parameterized/executable commands (single source of truth).
 enum BuiltInExecutableCommands {
-    static let openURI = OpenURIArguments.descriptor
+    static var openURI: ExecutableCommandDescriptor {
+        CommandRegistry.builtInsByID[CommandID.openURI]!.executableDescriptor()
+    }
 
-    static let newNote = ExecutableCommandDescriptor(
+    static var newNote: ExecutableCommandDescriptor {
+        CommandRegistry.builtInsByID[CommandID.newNote]!.executableDescriptor()
+    }
+
+    static var newTemplate: ExecutableCommandDescriptor {
+        CommandRegistry.builtInsByID[CommandID.newTemplate]!.executableDescriptor()
+    }
+
+    static var newContact: ExecutableCommandDescriptor {
+        CommandRegistry.builtInsByID[CommandID.newContact]!.executableDescriptor()
+    }
+
+    static var newView: ExecutableCommandDescriptor {
+        CommandRegistry.builtInsByID[CommandID.newView]!.executableDescriptor()
+    }
+
+    static var layoutSwitch: ExecutableCommandDescriptor {
+        CommandRegistry.builtInsByID[CommandID.layoutSwitch]!.executableDescriptor()
+    }
+
+    struct Definition: Sendable {
+        let id: String
+        let title: String
+        let subtitle: String?
+        let systemImage: String
+        let parameterSummary: String?
+        let parameters: [PluginCommandParameter]
+        let dispositionSupport: DispositionSupport?
+        var scope: String = "window"
+        var executionMode: String = "ui"
+        let launcherCategory: LauncherCommandCategory
+        let launcherKeywords: [String]
+        let launcherFooterVerb: String
+        let showsCreationLocation: Bool
+        let composesInLauncher: Bool
+        let complete: @MainActor @Sendable (String, String, WorkspaceStore?) -> [PluginCommandCompletion]
+        let display: @MainActor @Sendable (String, CommandValue, WorkspaceStore?) -> String?
+        var formatTitle: (@MainActor @Sendable ([String: CommandValue], WorkspaceStore?) -> String)? = nil
+        var launcherTextParameterID: String? = nil
+        let dispatch: @MainActor @Sendable (WorkspaceSceneCommandDispatcher, CommandInvocationInput, Bool) async -> CommandDispatchResult
+    }
+
+    static let openURIDefinition = Definition(
+        id: CommandID.openURI,
+        title: "Open",
+        subtitle: "Open a path, URI, or current pane",
+        systemImage: "arrow.up.forward.app",
+        parameterSummary: "Open {\(OpenURIArguments.Parameter.uri.rawValue)}",
+        parameters: [
+            PluginCommandParameter(
+                id: OpenURIArguments.Parameter.uri.rawValue,
+                placeholder: "path or URI",
+                kind: .text,
+                semanticType: .uri,
+                isOptional: false
+            ),
+            PluginCommandParameter(
+                id: OpenURIArguments.Parameter.target.rawValue,
+                placeholder: "pane target",
+                kind: .text,
+                semanticType: .pane,
+                isOptional: true
+            ),
+            PluginCommandParameter(
+                id: OpenURIArguments.Parameter.width.rawValue,
+                placeholder: "width (px or fraction)",
+                kind: .text,
+                semanticType: .string,
+                isOptional: true
+            ),
+        ],
+        dispositionSupport: .navigable(default: .currentPane, supported: Set(OpenURIArguments.supportedDispositions)),
+        launcherCategory: .navigation,
+        launcherKeywords: ["url", "uri", "link", "open", "path", "browser", "web", "window"],
+        launcherFooterVerb: "open",
+        showsCreationLocation: false,
+        composesInLauncher: true,
+        complete: { _, _, _ in [] },
+        display: { parameter, value, _ in displayOpenURIArgument(parameterID: parameter, value: value) },
+        dispatch: { dispatcher, input, canPrompt in
+            await dispatcher.dispatchOpenURICommand(input, canPrompt: canPrompt)
+        }
+    )
+
+    static let newNoteDefinition = Definition(
         id: CommandID.newNote,
         title: "New Note",
         subtitle: "Create a blank note or use a template",
@@ -112,69 +182,7 @@ enum BuiltInExecutableCommands {
                 id: NewNoteCommandArgs.title, placeholder: "title", kind: .text, isOptional: true, reuse: .perInvocation
             ),
         ],
-        outputFields: [],
         dispositionSupport: .allPaneTargets(default: .currentPane),
-        scope: "window",
-        executionMode: "ui",
-        source: "mac_app"
-    )
-
-    static let newContact = ExecutableCommandDescriptor.unparameterized(
-        id: CommandID.newContact, title: "New Contact", subtitle: "Open the New Contact form",
-        scope: "window", executionMode: "ui", systemImage: "person.badge.plus", supportsPipelineExecution: false
-    )
-
-    static let newView = ExecutableCommandDescriptor.unparameterized(
-        id: CommandID.newView, title: "New View", subtitle: "Open the New View form",
-        scope: "window", executionMode: "ui", systemImage: "doc.text.magnifyingglass", supportsPipelineExecution: false
-    )
-
-    static let layoutSwitch = ExecutableCommandDescriptor(
-        id: CommandID.layoutSwitch,
-        title: "Layout: Switch to",
-        subtitle: "Switch workspace layout",
-        systemImage: "square.grid.2x2",
-        parameterSummary: "Layout: Switch to {layout}",
-        parameters: [
-            PluginCommandParameter(id: LayoutSwitchArgs.layout, placeholder: "layout", kind: .entity, isOptional: false)
-        ],
-        outputFields: [],
-        dispositionSupport: nil,
-        scope: "window",
-        executionMode: "ui",
-        source: "mac_app"
-    )
-
-    struct Definition: Sendable {
-        let descriptor: ExecutableCommandDescriptor
-        let launcherCategory: LauncherCommandCategory
-        let launcherKeywords: [String]
-        let launcherFooterVerb: String
-        let showsCreationLocation: Bool
-        let composesInLauncher: Bool
-        let complete: @MainActor @Sendable (String, String, WorkspaceStore?) -> [PluginCommandCompletion]
-        let display: @MainActor @Sendable (String, CommandValue, WorkspaceStore?) -> String?
-        var formatTitle: (@MainActor @Sendable ([String: CommandValue], WorkspaceStore?) -> String)? = nil
-        var launcherTextParameterID: String? = nil
-        let dispatch: @MainActor @Sendable (WorkspaceSceneCommandDispatcher, CommandInvocationInput, Bool) async -> CommandDispatchResult
-    }
-
-    static let openURIDefinition = Definition(
-        descriptor: openURI,
-        launcherCategory: .navigation,
-        launcherKeywords: ["url", "uri", "link", "open", "path", "browser", "web", "window"],
-        launcherFooterVerb: "open",
-        showsCreationLocation: false,
-        composesInLauncher: true,
-        complete: { _, _, _ in [] },
-        display: { parameter, value, _ in displayOpenURIArgument(parameterID: parameter, value: value) },
-        dispatch: { dispatcher, input, canPrompt in
-            await dispatcher.dispatchOpenURICommand(input, canPrompt: canPrompt)
-        }
-    )
-
-    static let newNoteDefinition = Definition(
-        descriptor: newNote,
         launcherCategory: .note,
         launcherKeywords: ["create", "draft", "document", "add"],
         launcherFooterVerb: "create",
@@ -194,24 +202,118 @@ enum BuiltInExecutableCommands {
         dispatch: { dispatcher, input, _ in dispatcher.dispatchNewNoteCommand(input) }
     )
 
+    static let newTemplateDefinition = Definition(
+        id: CommandID.newTemplate,
+        title: "New Template",
+        subtitle: "Create a new template note",
+        systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
+        parameterSummary: "New Template in {directory}",
+        parameters: [
+            PluginCommandParameter(id: NewNoteCommandArgs.directory, placeholder: "folder", kind: .path, isOptional: true),
+            PluginCommandParameter(
+                id: NewNoteCommandArgs.title, placeholder: "title", kind: .text, isOptional: true, reuse: .perInvocation
+            ),
+        ],
+        dispositionSupport: .allPaneTargets(default: .currentPane),
+        launcherCategory: .note,
+        launcherKeywords: ["create", "template", "add"],
+        launcherFooterVerb: "create",
+        showsCreationLocation: true,
+        composesInLauncher: false,
+        complete: { parameter, query, store in
+            NewNoteCommandArgs.completions(parameterID: parameter, query: query, store: store)
+        },
+        display: { parameter, value, store in
+            guard let path = value.stringValue else { return nil }
+            return NewNoteCommandArgs.displayTitle(parameterID: parameter, value: path, store: store) ?? path
+        },
+        formatTitle: { arguments, store in
+            NewNoteCommandArgs.formattedScopedCreationTitle(base: "New Template", boundArguments: arguments, store: store)
+        },
+        launcherTextParameterID: NewNoteCommandArgs.title,
+        dispatch: { dispatcher, input, _ in dispatcher.dispatchNewTemplateCommand(input) }
+    )
+
     static let newContactDefinition = Definition(
-        descriptor: newContact, launcherCategory: .note,
-        launcherKeywords: ["create", "person", "contact", "add"], launcherFooterVerb: "create",
-        showsCreationLocation: true, composesInLauncher: false,
-        complete: { _, _, _ in [] }, display: { _, _, _ in nil },
-        dispatch: { dispatcher, input, _ in dispatcher.dispatchNewContactCommand(input) }
+        id: CommandID.newContact,
+        title: "New Contact",
+        subtitle: "Create a new contact note",
+        systemImage: "person.badge.plus",
+        parameterSummary: "New Contact in {directory}",
+        parameters: [
+            PluginCommandParameter(id: NewNoteCommandArgs.directory, placeholder: "folder", kind: .path, isOptional: true),
+            PluginCommandParameter(
+                id: NewNoteCommandArgs.title, placeholder: "name", kind: .text, isOptional: true, reuse: .perInvocation
+            ),
+        ],
+        dispositionSupport: .allPaneTargets(default: .currentPane),
+        launcherCategory: .note,
+        launcherKeywords: ["create", "person", "contact", "add"],
+        launcherFooterVerb: "create",
+        showsCreationLocation: true,
+        composesInLauncher: false,
+        complete: { parameter, query, store in
+            NewNoteCommandArgs.completions(parameterID: parameter, query: query, store: store)
+        },
+        display: { parameter, value, store in
+            guard let path = value.stringValue else { return nil }
+            return NewNoteCommandArgs.displayTitle(parameterID: parameter, value: path, store: store) ?? path
+        },
+        formatTitle: { arguments, store in
+            NewNoteCommandArgs.formattedScopedCreationTitle(base: "New Contact", boundArguments: arguments, store: store)
+        },
+        launcherTextParameterID: NewNoteCommandArgs.title,
+        dispatch: { dispatcher, input, _ in await dispatcher.dispatchNewContactCommand(input) }
     )
 
     static let newViewDefinition = Definition(
-        descriptor: newView, launcherCategory: .views,
-        launcherKeywords: ["create", "view", "kanban", "calendar", "todos", "contacts", "add"], launcherFooterVerb: "create",
-        showsCreationLocation: true, composesInLauncher: false,
-        complete: { _, _, _ in [] }, display: { _, _, _ in nil },
-        dispatch: { dispatcher, input, _ in dispatcher.dispatchNewViewCommand(input) }
+        id: CommandID.newView,
+        title: "New View",
+        subtitle: "Create a new View note",
+        systemImage: "doc.text.magnifyingglass",
+        parameterSummary: "New View in {directory}",
+        parameters: [
+            PluginCommandParameter(id: NewNoteCommandArgs.directory, placeholder: "folder", kind: .path, isOptional: true),
+            PluginCommandParameter(
+                id: NewNoteCommandArgs.title, placeholder: "title", kind: .text, isOptional: true, reuse: .perInvocation
+            ),
+        ],
+        dispositionSupport: .allPaneTargets(default: .currentPane),
+        launcherCategory: .views,
+        launcherKeywords: ["create", "view", "kanban", "calendar", "todos", "contacts", "add"],
+        launcherFooterVerb: "create",
+        showsCreationLocation: true,
+        composesInLauncher: false,
+        complete: { parameter, query, store in
+            NewNoteCommandArgs.completions(parameterID: parameter, query: query, store: store)
+        },
+        display: { parameter, value, store in
+            guard let path = value.stringValue else { return nil }
+            return NewNoteCommandArgs.displayTitle(parameterID: parameter, value: path, store: store) ?? path
+        },
+        formatTitle: { arguments, store in
+            NewNoteCommandArgs.formattedScopedCreationTitle(base: "New View", boundArguments: arguments, store: store)
+        },
+        launcherTextParameterID: NewNoteCommandArgs.title,
+        dispatch: { dispatcher, input, _ in await dispatcher.dispatchNewViewCommand(input) }
     )
 
     static let layoutSwitchDefinition = Definition(
-        descriptor: layoutSwitch,
+        id: CommandID.layoutSwitch,
+        title: "Layout: Switch to",
+        subtitle: "Switch workspace layout",
+        systemImage: "square.grid.2x2",
+        parameterSummary: "Layout: Switch to {layout}",
+        parameters: [
+            PluginCommandParameter(
+                id: LayoutSwitchArgs.layout,
+                placeholder: "layout",
+                kind: .entity,
+                semanticType: .layout,
+                isOptional: false
+            )
+        ],
+        dispositionSupport: nil,
         launcherCategory: .navigation,
         launcherKeywords: ["layout", "workspace", "space", "switch"],
         launcherFooterVerb: "switch",
@@ -230,14 +332,18 @@ enum BuiltInExecutableCommands {
     )
 
     static var definitions: [Definition] { CommandRegistry.builtIns.compactMap(\.executable) }
-    static var all: [ExecutableCommandDescriptor] { definitions.map(\.descriptor) }
+    static var all: [ExecutableCommandDescriptor] {
+        CommandRegistry.builtIns.compactMap { $0.executable != nil ? $0.executableDescriptor() : nil }
+    }
 
     static func definition(for id: String) -> Definition? {
         CommandRegistry.builtInsByID[CommandID.normalize(id)]?.executable
     }
 
     static func descriptor(for id: String) -> ExecutableCommandDescriptor? {
-        definition(for: id)?.descriptor
+        guard let builtIn = CommandRegistry.builtInsByID[CommandID.normalize(id)],
+              builtIn.executable != nil else { return nil }
+        return builtIn.executableDescriptor()
     }
 
     private static func displayOpenURIArgument(parameterID: String, value: CommandValue) -> String? {
@@ -339,6 +445,18 @@ private extension NewNoteCommandArgs {
         }
 
         if let dirVal, !dirVal.isEmpty {
+            let dirLabel = displayTitle(parameterID: directory, value: dirVal, store: store) ?? dirVal
+            return "\(base) in \(dirLabel)"
+        }
+        return base
+    }
+
+    static func formattedScopedCreationTitle(
+        base: String,
+        boundArguments: [String: CommandValue],
+        store: WorkspaceStore?
+    ) -> String {
+        if let dirVal = boundArguments[directory]?.nonEmptyTrimmedString, !dirVal.isEmpty {
             let dirLabel = displayTitle(parameterID: directory, value: dirVal, store: store) ?? dirVal
             return "\(base) in \(dirLabel)"
         }
