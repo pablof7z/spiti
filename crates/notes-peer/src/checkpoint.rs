@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use iroh::EndpointId;
-use loro::{ExportMode, LoroDoc, VersionVector};
+use loro::{ExportMode, LoroDoc, LoroValue, VersionVector};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -1121,6 +1121,7 @@ impl CheckpointStore {
             &[(room, checkpoint)],
             &[],
             &[],
+            &[],
             Some(source),
             broadcast_change,
         )
@@ -1128,6 +1129,15 @@ impl CheckpointStore {
 
     pub fn save_all(&mut self, checkpoints: &[(&str, &RoomCheckpoint)]) -> Result<()> {
         self.save_with_projection(checkpoints, None)
+    }
+
+    /// Atomically saves `checkpoints` and deletes `deleted_rooms` in a single SQLite transaction.
+    pub fn save_and_delete_rooms(
+        &mut self,
+        checkpoints: &[(&str, &RoomCheckpoint)],
+        deleted_rooms: &[&str],
+    ) -> Result<()> {
+        self.commit_with_source(checkpoints, &[], &[], deleted_rooms, None, true)
     }
 
     pub fn projection(&self, room: &str) -> Result<Option<FileProjection>> {
@@ -1220,7 +1230,7 @@ impl CheckpointStore {
         projection: Option<&FileProjection>,
     ) -> Result<()> {
         let slice = projection.map(std::slice::from_ref).unwrap_or(&[]);
-        self.commit_with_source(checkpoints, slice, &[], None, true)
+        self.commit_with_source(checkpoints, slice, &[], &[], None, true)
     }
 
     pub fn save_with_projections(
@@ -1228,7 +1238,7 @@ impl CheckpointStore {
         checkpoints: &[(&str, &RoomCheckpoint)],
         projections: &[FileProjection],
     ) -> Result<()> {
-        self.commit_with_source(checkpoints, projections, &[], None, true)
+        self.commit_with_source(checkpoints, projections, &[], &[], None, true)
     }
 
     pub fn reset_folder_projections(&mut self, folder_id: &[u8]) -> Result<()> {
@@ -1248,7 +1258,7 @@ impl CheckpointStore {
         checkpoints: &[(&str, &RoomCheckpoint)],
         settings: &[(&str, &[u8])],
     ) -> Result<()> {
-        self.commit_with_source(checkpoints, &[], settings, None, true)
+        self.commit_with_source(checkpoints, &[], settings, &[], None, true)
     }
 
     fn commit_with_source(
@@ -1256,6 +1266,7 @@ impl CheckpointStore {
         checkpoints: &[(&str, &RoomCheckpoint)],
         projections: &[FileProjection],
         settings: &[(&str, &[u8])],
+        deleted_rooms: &[&str],
         source: Option<EndpointId>,
         broadcast_change: bool,
     ) -> Result<()> {
@@ -1306,15 +1317,37 @@ impl CheckpointStore {
                 ],
             )?;
         }
-        // Keep search index atomically in sync: process CATALOG_ROOM before note/<uuid> rooms.
+        for room in deleted_rooms {
+            transaction
+                .prepare_cached("DELETE FROM room_checkpoint WHERE room = ?1")?
+                .execute([room])?;
+            if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(room) {
+                let note_room = format!("note/{note_id}");
+                transaction
+                    .prepare_cached(
+                        "DELETE FROM search_property WHERE room = ?1 AND source != 'frontmatter'",
+                    )?
+                    .execute([&note_room])?;
+            }
+        }
+        // Keep search index and plugin sidecar storage atomically in sync:
+        // process CATALOG_ROOM before note/<uuid> and plugin/<uuid> rooms.
+        let mut plugin_data_catalog_pruned = false;
         if catalog_written {
             for (room, checkpoint) in checkpoints {
                 if *room == CATALOG_ROOM {
                     search_index::sync_catalog_in_tx(&transaction, &checkpoint.document)?;
+                    plugin_data_catalog_pruned |= prune_tombstoned_plugin_data_in_tx(
+                        &transaction,
+                        self.author,
+                        &checkpoint.document,
+                        source.is_none(),
+                    )?;
                 }
             }
-            // Backfill `search_note` for any `note/<uuid>` checkpoints that arrived before
-            // `CATALOG_ROOM` was saved (e.g. out-of-order P2P sync or separate saves).
+            // Backfill `search_note` (and sibling `plugin/<uuid>` properties) for any
+            // `note/<uuid>` checkpoints that arrived before `CATALOG_ROOM` was saved
+            // (e.g. out-of-order P2P sync or separate saves).
             let unindexed_rooms: Vec<String> = {
                 let mut stmt = transaction.prepare_cached(
                     "SELECT sc.room
@@ -1333,6 +1366,28 @@ impl CheckpointStore {
                 let cp = load_room_from_conn(&transaction, self.author, &room)?;
                 let has_doc = !cp.document.oplog_vv().is_empty();
                 search_index::index_note_in_tx(&transaction, &room, &cp.document, has_doc)?;
+                if let Some(note_id) = room
+                    .strip_prefix("note/")
+                    .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
+                {
+                    let plugin_room = crate::plugins::note_data::plugin_data_room(note_id);
+                    if !checkpoints.iter().any(|(r, _)| *r == plugin_room) {
+                        let has_plugin: bool = transaction
+                            .prepare_cached(
+                                "SELECT EXISTS(SELECT 1 FROM room_checkpoint WHERE room = ?1)",
+                            )?
+                            .query_row([&plugin_room], |row| row.get(0))?;
+                        if has_plugin {
+                            let plugin_cp =
+                                load_room_from_conn(&transaction, self.author, &plugin_room)?;
+                            search_index::index_plugin_data_in_tx(
+                                &transaction,
+                                note_id,
+                                &plugin_cp.document,
+                            )?;
+                        }
+                    }
+                }
             }
         }
         for (room, checkpoint) in checkpoints {
@@ -1364,14 +1419,19 @@ impl CheckpointStore {
             )?;
         }
         transaction.commit()?;
-        if broadcast_change && !checkpoints.is_empty() {
-            self.changes.record(
-                checkpoints
+        if broadcast_change && (!checkpoints.is_empty() || plugin_data_catalog_pruned) {
+            let mut recorded: Vec<String> = checkpoints
+                .iter()
+                .map(|(room, _)| (*room).to_owned())
+                .collect();
+            if plugin_data_catalog_pruned
+                && !recorded
                     .iter()
-                    .map(|(room, _)| (*room).to_owned())
-                    .collect(),
-                source,
-            );
+                    .any(|room| room == crate::plugins::note_data::PLUGIN_DATA_ROOM)
+            {
+                recorded.push(crate::plugins::note_data::PLUGIN_DATA_ROOM.to_owned());
+            }
+            self.changes.record(recorded, source);
         }
         if checkpoints
             .iter()
@@ -1400,7 +1460,14 @@ impl CheckpointStore {
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             mapped
         };
+        let mut active_note_ids: HashSet<uuid::Uuid> = HashSet::with_capacity(catalog_rooms.len());
         for room in catalog_rooms {
+            if let Some(note_id) = room
+                .strip_prefix("note/")
+                .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
+            {
+                active_note_ids.insert(note_id);
+            }
             let has_doc = self.has_document(&room)?;
             let cp = self.load(&room)?;
             rooms_to_index.push((room, cp, has_doc));
@@ -1415,7 +1482,9 @@ impl CheckpointStore {
             drop(stmt);
             let mut loaded = Vec::new();
             for room in names {
-                if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(&room) {
+                if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(&room)
+                    && active_note_ids.contains(&note_id)
+                {
                     let cp = self.load(&room)?;
                     loaded.push((note_id, cp));
                 }
@@ -1495,4 +1564,117 @@ impl CheckpointStore {
         self.ensure_search_index_populated()?;
         search_index::checklist_link_candidates(&self.db)
     }
+}
+
+/// Removes `plugin/<note_id>` checkpoints and (for local catalog writes) `PLUGIN_DATA_ROOM`
+/// entries belonging to permanently tombstoned notes inside the same SQLite transaction.
+/// Returns `true` if `PLUGIN_DATA_ROOM` was modified and should be pushed to peers.
+fn prune_tombstoned_plugin_data_in_tx(
+    tx: &Transaction<'_>,
+    author: u64,
+    catalog_doc: &LoroDoc,
+    prune_plugin_catalog: bool,
+) -> Result<bool> {
+    use crate::plugins::note_data::{
+        PLUGIN_DATA_ROOM, PluginDataCatalog, parse_plugin_data_room, plugin_data_room,
+    };
+
+    let has_plugin_state: bool = tx
+        .prepare_cached(
+            "SELECT EXISTS(
+                SELECT 1 FROM room_checkpoint
+                WHERE room = ?1 OR room LIKE 'plugin/%'
+            )",
+        )?
+        .query_row([PLUGIN_DATA_ROOM], |row| row.get(0))?;
+    if !has_plugin_state {
+        return Ok(false);
+    }
+
+    let LoroValue::Map(tombstones) = catalog_doc.get_map("tombstones").get_deep_value() else {
+        return Ok(false);
+    };
+    if tombstones.is_empty() {
+        return Ok(false);
+    }
+
+    let is_tombstoned = |note_id: uuid::Uuid| {
+        matches!(
+            tombstones.get(&note_id.to_string()),
+            Some(LoroValue::Bool(true))
+        )
+    };
+
+    let mut dead_ids: Vec<uuid::Uuid> = Vec::new();
+    {
+        let mut stmt =
+            tx.prepare_cached("SELECT room FROM room_checkpoint WHERE room LIKE 'plugin/%'")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            let room = row?;
+            if let Some(note_id) = parse_plugin_data_room(&room)
+                && is_tombstoned(note_id)
+            {
+                dead_ids.push(note_id);
+            }
+        }
+    }
+
+    let mut plugin_catalog_changed = false;
+    if prune_plugin_catalog {
+        let has_plugin_catalog: bool = tx
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM room_checkpoint WHERE room = ?1)")?
+            .query_row([PLUGIN_DATA_ROOM], |row| row.get(0))?;
+        if has_plugin_catalog {
+            let plugin_catalog = load_room_from_conn(tx, author, PLUGIN_DATA_ROOM)?;
+            for note_id in PluginDataCatalog::active_note_ids(&plugin_catalog.document) {
+                if is_tombstoned(note_id) {
+                    if PluginDataCatalog::remove(&plugin_catalog.document, note_id)? {
+                        plugin_catalog_changed = true;
+                    }
+                    if !dead_ids.contains(&note_id) {
+                        dead_ids.push(note_id);
+                    }
+                }
+            }
+            if plugin_catalog_changed {
+                let snapshot = plugin_catalog.document.export(ExportMode::Snapshot)?;
+                let pending = plugin_catalog.document.export_pending_updates()?;
+                let applied = plugin_catalog.document.oplog_vv();
+                let applied_bytes = applied.encode();
+                tx.execute(
+                    "INSERT INTO room_checkpoint (room, snapshot, pending, applied_version, confirmed_coverage)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(room) DO UPDATE SET
+                         snapshot = excluded.snapshot,
+                         pending = excluded.pending,
+                         applied_version = excluded.applied_version,
+                         confirmed_coverage = excluded.confirmed_coverage",
+                    params![
+                        PLUGIN_DATA_ROOM,
+                        snapshot,
+                        pending,
+                        applied_bytes,
+                        plugin_catalog
+                            .confirmed_coverage
+                            .as_ref()
+                            .map(VersionVector::encode)
+                    ],
+                )?;
+            }
+        }
+    }
+
+    if !dead_ids.is_empty() {
+        let mut del_room = tx.prepare_cached("DELETE FROM room_checkpoint WHERE room = ?1")?;
+        let mut del_prop = tx.prepare_cached(
+            "DELETE FROM search_property WHERE room = ?1 AND source != 'frontmatter'",
+        )?;
+        for note_id in dead_ids {
+            del_room.execute([plugin_data_room(note_id)])?;
+            del_prop.execute([format!("note/{note_id}")])?;
+        }
+    }
+
+    Ok(plugin_catalog_changed)
 }

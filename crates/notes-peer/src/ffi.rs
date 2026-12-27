@@ -3761,42 +3761,91 @@ impl LocalNotes {
         let catalog_version = catalog_doc.document.oplog_vv();
         let mut claims = catalog.all_claims();
         let mut deleted_entries = Vec::new();
-        let mut deleted_created_by_key: HashMap<String, i64> = HashMap::new();
-        let mut deleted_created_by_hash: HashMap<String, Vec<i64>> = HashMap::new();
-        let mut all_deleted_created: Vec<i64> = Vec::new();
+        let mut moved_disk_paths: Vec<(String, WorkspacePath)> = Vec::new();
+        let mut pending_delete_primaries: Vec<CatalogEntry> = Vec::new();
         for path in &parsed_deletes {
             let key = path.comparison_key();
             if let Some(matches) = claims.remove(&key) {
-                for entry in matches {
-                    let old_room = format!("note/{}", entry.document);
-                    if let Ok(cp) = store.load(&old_room) {
-                        let created = crate::history::note_created_at_ms(&cp.document);
-                        if created > 0 {
-                            deleted_created_by_key.entry(key.clone()).or_insert(created);
-                            let text = cp.document.get_text("content").to_string();
-                            let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
-                            deleted_created_by_hash
-                                .entry(hash)
-                                .or_default()
-                                .push(created);
-                            all_deleted_created.push(created);
-                        }
-                    }
-                    catalog.delete(&catalog_doc.document, entry.document)?;
-                    catalog.record_delete(entry.document);
-                    deleted_entries.push((old_room, entry.path));
+                let mut iter = matches.into_iter();
+                if let Some(primary) = iter.next() {
+                    pending_delete_primaries.push(primary);
+                }
+                for extra in iter {
+                    let old_room = format!("note/{}", extra.document);
+                    catalog.delete(&catalog_doc.document, extra.document)?;
+                    catalog.record_delete(extra.document);
+                    deleted_entries.push((old_room, extra.path));
                 }
             }
         }
-        let new_write_count = parsed_notes
-            .iter()
-            .filter(|(path, _)| !claims.contains_key(&path.comparison_key()))
-            .count();
-        let single_move_created_at_ms = if all_deleted_created.len() == 1 && new_write_count == 1 {
-            all_deleted_created.first().copied()
-        } else {
-            None
-        };
+        // Pair deleted primary notes with newly created writes in the same batch so
+        // `Catalog::move_path` preserves UUID, prose history, `created_at_ms`, `created_by`,
+        // and sibling `plugin/<note_uuid>` sidecar data atomically in place.
+        let mut matched_moves: HashMap<String, workspace_ops::DeletedNoteMoveCandidate> =
+            HashMap::new();
+        if !pending_delete_primaries.is_empty() {
+            let mut seen_new_keys = HashSet::new();
+            let mut new_writes: Vec<(WorkspacePath, String)> = Vec::new();
+            for (path, markdown) in &parsed_notes {
+                let key = path.comparison_key();
+                if !claims.contains_key(&key) && seen_new_keys.insert(key) {
+                    let content_hash = blake3::hash(markdown.as_bytes()).to_hex().to_string();
+                    new_writes.push((path.clone(), content_hash));
+                }
+            }
+            if !new_writes.is_empty() {
+                let candidates: Vec<workspace_ops::DeletedNoteMoveCandidate> =
+                    pending_delete_primaries
+                        .iter()
+                        .map(|entry| {
+                            let old_room = format!("note/{}", entry.document);
+                            let content_hash = store
+                                .load(&old_room)
+                                .ok()
+                                .map(|cp| {
+                                    let text = cp.document.get_text("content").to_string();
+                                    blake3::hash(text.as_bytes()).to_hex().to_string()
+                                })
+                                .unwrap_or_default();
+                            workspace_ops::DeletedNoteMoveCandidate {
+                                document: entry.document,
+                                path: entry.path.clone(),
+                                content_hash,
+                            }
+                        })
+                        .collect();
+                matched_moves = workspace_ops::match_implicit_note_moves(&candidates, &new_writes);
+            }
+        }
+        let matched_doc_ids: HashSet<Uuid> =
+            matched_moves.values().map(|cand| cand.document).collect();
+        for entry in pending_delete_primaries {
+            if !matched_doc_ids.contains(&entry.document) {
+                let old_room = format!("note/{}", entry.document);
+                catalog.delete(&catalog_doc.document, entry.document)?;
+                catalog.record_delete(entry.document);
+                deleted_entries.push((old_room, entry.path));
+            }
+        }
+        for (path, _) in &parsed_notes {
+            let key = path.comparison_key();
+            if let Some(cand) = matched_moves.remove(&key) {
+                if cand.path != *path {
+                    catalog.move_path(
+                        &catalog_doc.document,
+                        cand.document,
+                        path,
+                        commit_message,
+                    )?;
+                    catalog.record_move(cand.document, path.clone());
+                    moved_disk_paths.push((format!("note/{}", cand.document), cand.path));
+                }
+                claims.entry(key).or_default().push(CatalogEntry {
+                    document: cand.document,
+                    path: path.clone(),
+                });
+            }
+        }
         let mut changed = Vec::with_capacity(parsed_notes.len());
         let mut edited_for_checked_sync: Vec<(WorkspacePath, Option<String>, String)> =
             Vec::with_capacity(parsed_notes.len());
@@ -3807,40 +3856,30 @@ impl LocalNotes {
                 .get(&key)
                 .and_then(|matches| matches.first())
                 .cloned();
-            let (id, preserved_created_at_ms) = if let Some(entry) = existing {
+            let id = if let Some(entry) = existing {
                 if entry.path == path {
-                    (entry.document, None)
+                    entry.document
                 } else {
-                    let old_room = format!("note/{}", entry.document);
-                    let preserved = store
-                        .load(&old_room)
-                        .ok()
-                        .map(|cp| crate::history::note_created_at_ms(&cp.document))
-                        .filter(|ts| *ts > 0);
-                    catalog.delete(&catalog_doc.document, entry.document)?;
-                    catalog.record_delete(entry.document);
+                    // Case-only rename without an explicit delete entry: update path in place
+                    // so UUID, history, `created_by`, and `plugin/<note_uuid>` survive.
+                    catalog.move_path(
+                        &catalog_doc.document,
+                        entry.document,
+                        &path,
+                        commit_message,
+                    )?;
+                    catalog.record_move(entry.document, path.clone());
                     if let Some(group) = claims.get_mut(&key) {
-                        group.retain(|item| item.document != entry.document);
+                        for item in group.iter_mut() {
+                            if item.document == entry.document {
+                                item.path = path.clone();
+                            }
+                        }
                     }
-                    let id = Uuid::new_v4();
-                    catalog.insert(&catalog_doc.document, id, &path)?;
-                    catalog.record_insert(id, path.clone());
-                    claims.entry(key).or_default().push(CatalogEntry {
-                        document: id,
-                        path: path.clone(),
-                    });
-                    (id, preserved)
+                    moved_disk_paths.push((format!("note/{}", entry.document), entry.path));
+                    entry.document
                 }
             } else {
-                let content_hash = blake3::hash(markdown.as_bytes()).to_hex().to_string();
-                let preserved = deleted_created_by_key
-                    .remove(&key)
-                    .or_else(|| {
-                        deleted_created_by_hash
-                            .get_mut(&content_hash)
-                            .and_then(|list| (!list.is_empty()).then(|| list.remove(0)))
-                    })
-                    .or(single_move_created_at_ms);
                 let id = Uuid::new_v4();
                 catalog.insert(&catalog_doc.document, id, &path)?;
                 catalog.record_insert(id, path.clone());
@@ -3848,7 +3887,7 @@ impl LocalNotes {
                     document: id,
                     path: path.clone(),
                 });
-                (id, preserved)
+                id
             };
             let room = format!("note/{id}");
             let checkpoint = store.load(&room)?;
@@ -3858,7 +3897,7 @@ impl LocalNotes {
                 // Even an empty note needs a CRDT operation to transfer its existence.
                 let note_map = checkpoint.document.get_map("note");
                 note_map.insert("created", true)?;
-                note_map.insert("created_at_ms", preserved_created_at_ms.unwrap_or(now_ms))?;
+                note_map.insert("created_at_ms", now_ms)?;
                 let creator_npub = crate::group_mobile::load_store_nostr_keypair(&store)
                     .map(|k| k.npub())
                     .or_else(|| {
@@ -3923,6 +3962,9 @@ impl LocalNotes {
                             projection.remove_deleted_note(room, entry_path)?;
                         }
                     }
+                }
+                for (room, old_path) in &moved_disk_paths {
+                    projection.remove_deleted_note(room, old_path)?;
                 }
                 for (room, path, checkpoint, is_draft) in &changed {
                     if *is_draft {

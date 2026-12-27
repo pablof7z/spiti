@@ -2294,3 +2294,77 @@ fn property_get_uses_the_registered_type_with_bom_frontmatter() -> anyhow::Resul
     assert_eq!(result["properties"][0]["value"], "42");
     Ok(())
 }
+
+#[test]
+fn cli_apply_delete_and_create_preserves_plugin_sidecar_and_rm_cleans_orphans() -> anyhow::Result<()>
+{
+    let d = TestDaemon::start();
+    let db = d
+        .state_dir
+        .join("groups")
+        .join(&d.group_id)
+        .join("workspace.sqlite");
+
+    // Create note with plugin-owned properties.
+    let (code, stdout, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/work/alpha",
+            "--prop",
+            "mosaico=true",
+            "--prop",
+            "mosaico-agent=flint-agy",
+            "--content-file",
+            "-",
+        ],
+        Some("# Alpha\n\nBody.\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "create failed: {stdout} {stderr}");
+    let (code, stdout, _) = d.run_spiti(&["read", "/work/alpha", "--json"], None, Some("s1"));
+    assert_eq!(code, 0);
+    let before: Value = serde_json::from_str(&stdout)?;
+    let original_id = before["note_id"].as_str().unwrap().to_string();
+
+    // Rename via `spiti apply` delete + create (no explicit `mv` op).
+    let batch = r##"{
+        "/work/alpha": {"delete": true},
+        "/work/renamed": {"content": "# Renamed Alpha\n\nBody.\n"}
+    }"##;
+    let (code, stdout, stderr) = d.run_spiti(&["apply", "-"], Some(batch), Some("s1"));
+    assert_eq!(code, 0, "apply failed: {stdout} {stderr}");
+
+    let (code, stdout, _) = d.run_spiti(&["read", "/work/renamed", "--json"], None, Some("s1"));
+    assert_eq!(code, 0);
+    let after: Value = serde_json::from_str(&stdout)?;
+    assert_eq!(
+        after["note_id"], original_id,
+        "spiti apply delete+create must preserve note UUID in place"
+    );
+    assert_eq!(after["mosaico"], true);
+    assert_eq!(after["mosaico-agent"], "flint-agy");
+
+    // Delete via `spiti edit --delete` and verify PLUGIN_DATA_ROOM & CheckpointStore have zero orphans.
+    let (code, stdout, stderr) =
+        d.run_spiti(&["edit", "/work/renamed", "--delete"], None, Some("s1"));
+    assert_eq!(code, 0, "edit --delete failed: {stdout} {stderr}");
+
+    let original_uuid = uuid::Uuid::parse_str(&original_id)?;
+    let store = notes_peer::checkpoint::CheckpointStore::open(&db)?;
+    let active = notes_peer::plugins::note_data::PluginDataCatalog::active_note_ids(
+        &store
+            .load(notes_peer::plugins::note_data::PLUGIN_DATA_ROOM)?
+            .document,
+    );
+    assert!(
+        active.is_empty(),
+        "PLUGIN_DATA_ROOM must be empty after delete, found {active:?}"
+    );
+    assert!(
+        !store.contains(&notes_peer::plugins::note_data::plugin_data_room(
+            original_uuid
+        ))?,
+        "plugin/<uuid> checkpoint must be deleted after edit --delete"
+    );
+    Ok(())
+}

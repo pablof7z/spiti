@@ -577,3 +577,270 @@ fn adv_repro_7a_move_note_tree_collides_with_draft_and_hides_it_from_editor_snap
     );
     Ok(())
 }
+
+#[test]
+fn plugin_sidecar_preserved_across_apply_workspace_changes_and_case_only_renames() -> Result<()> {
+    use notes_peer::{
+        PeerNoteWrite,
+        checkpoint::CheckpointStore,
+        plugins::note_data::{PLUGIN_DATA_ROOM, PluginDataCatalog, plugin_data_room},
+        workspace::{CATALOG_ROOM, Catalog},
+    };
+    use rusqlite::Connection;
+    use uuid::Uuid;
+
+    let note_id = |db: &std::path::Path, storage_path: &str| -> Result<Uuid> {
+        let store = CheckpointStore::open(db)?;
+        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        catalog
+            .entries()
+            .find(|e| e.path.as_str() == storage_path)
+            .map(|e| e.document)
+            .ok_or_else(|| anyhow::anyhow!("missing catalog entry {storage_path}"))
+    };
+    let plugin_room_count = |db: &std::path::Path| -> Result<i64> {
+        let conn = Connection::open(db)?;
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM room_checkpoint WHERE room LIKE 'plugin/%'",
+            [],
+            |r| r.get(0),
+        )?)
+    };
+
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("rename.sqlite");
+    let local = LocalNotes::open(db.to_string_lossy().into_owned())?;
+
+    local.save_note(
+        "projects/spiti/browser-session-2026-12-27.md".into(),
+        "---\ntype: browser-session\n---\n# Browser session 2026-12-27\n".into(),
+    )?;
+    let original_id = note_id(&db, "projects/spiti/browser-session-2026-12-27.md")?;
+    local.upsert_plugin_note_entry(
+        "/projects/spiti/browser-session-2026-12-27".into(),
+        "browser".into(),
+        "tab:t1".into(),
+        r#"{"url":"https://example.com","title":"Example"}"#.into(),
+    )?;
+    local.upsert_plugin_note_entry(
+        "/projects/spiti/browser-session-2026-12-27".into(),
+        "browser".into(),
+        "visit:v1".into(),
+        r#"{"url":"https://example.com","ts":1700000000}"#.into(),
+    )?;
+
+    // 1. Rename + title edit via apply_workspace_changes (delete old + write new)
+    local.apply_workspace_changes(
+        vec![PeerNoteWrite {
+            path: "projects/spiti/researching-competitors.md".into(),
+            markdown: "---\ntype: browser-session\n---\n# Researching competitors\n".into(),
+        }],
+        vec!["projects/spiti/browser-session-2026-12-27.md".into()],
+    )?;
+    let moved_id = note_id(&db, "projects/spiti/researching-competitors.md")?;
+    assert_eq!(
+        moved_id, original_id,
+        "rename via apply_workspace_changes must preserve note UUID in place"
+    );
+    let after_move = local.read_plugin_note_entries(
+        "/projects/spiti/researching-competitors".into(),
+        "browser".into(),
+    )?;
+    assert_eq!(after_move.len(), 2);
+    assert_eq!(plugin_room_count(&db)?, 1);
+
+    // 2. Case-only rename without explicit delete
+    local.apply_workspace_changes(
+        vec![PeerNoteWrite {
+            path: "projects/spiti/Researching-Competitors.md".into(),
+            markdown: "---\ntype: browser-session\n---\n# Researching competitors\n".into(),
+        }],
+        vec![],
+    )?;
+    let case_id = note_id(&db, "projects/spiti/Researching-Competitors.md")?;
+    assert_eq!(
+        case_id, original_id,
+        "case-only rename without delete must preserve note UUID in place"
+    );
+    let after_case = local.read_plugin_note_entries(
+        "/projects/spiti/Researching-Competitors".into(),
+        "browser".into(),
+    )?;
+    assert_eq!(after_case.len(), 2);
+    assert_eq!(plugin_room_count(&db)?, 1);
+
+    // 3. Case-only rename WITH explicit delete + write
+    local.apply_workspace_changes(
+        vec![PeerNoteWrite {
+            path: "projects/spiti/researching-competitors.md".into(),
+            markdown: "---\ntype: browser-session\n---\n# Researching competitors updated\n".into(),
+        }],
+        vec!["projects/spiti/Researching-Competitors.md".into()],
+    )?;
+    assert_eq!(
+        note_id(&db, "projects/spiti/researching-competitors.md")?,
+        original_id
+    );
+    assert_eq!(
+        local
+            .read_plugin_note_entries(
+                "/projects/spiti/researching-competitors".into(),
+                "browser".into()
+            )?
+            .len(),
+        2
+    );
+
+    // 4. move_note_tree preserves UUID and plugin data with zero orphans
+    let move_outcome = local.move_note_tree(
+        "projects/spiti/researching-competitors.md".into(),
+        None,
+        false,
+        "archive".into(),
+    )?;
+    assert_eq!(
+        move_outcome.primary_new_path,
+        "archive/researching-competitors.md"
+    );
+    assert_eq!(
+        note_id(&db, "archive/researching-competitors.md")?,
+        original_id
+    );
+    assert_eq!(
+        local
+            .read_plugin_note_entries("/archive/researching-competitors".into(), "browser".into())?
+            .len(),
+        2
+    );
+    let store = CheckpointStore::open(&db)?;
+    let active_ids = PluginDataCatalog::active_note_ids(&store.load(PLUGIN_DATA_ROOM)?.document);
+    assert_eq!(active_ids, vec![original_id]);
+    assert!(store.contains(&plugin_data_room(original_id))?);
+    assert_eq!(plugin_room_count(&db)?, 1);
+    Ok(())
+}
+
+#[test]
+fn plugin_sidecar_orphans_cleaned_on_delete_copy_and_search_rebuild() -> Result<()> {
+    use notes_peer::{
+        checkpoint::CheckpointStore,
+        plugins::note_data::{
+            PLUGIN_DATA_ROOM, PluginDataCatalog, copy_plugin_data_on_move, plugin_data_room,
+        },
+        workspace::{CATALOG_ROOM, Catalog},
+    };
+    use rusqlite::Connection;
+    use uuid::Uuid;
+
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("cleanup.sqlite");
+    let local = LocalNotes::open(db.to_string_lossy().into_owned())?;
+
+    let mut created_ids = Vec::new();
+    for i in 0..5 {
+        let sp = format!("projects/spiti/session-{i}.md");
+        let lp = format!("/projects/spiti/session-{i}");
+        local.save_note(sp.clone(), format!("# Session {i}\n"))?;
+        let store = CheckpointStore::open(&db)?;
+        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        let id = catalog
+            .entries()
+            .find(|e| e.path.as_str() == sp)
+            .map(|e| e.document)
+            .unwrap();
+        created_ids.push(id);
+        local.upsert_plugin_note_entry(
+            lp.clone(),
+            "browser".into(),
+            format!("visit:{i}"),
+            format!(r#"{{"url":"https://site-{i}.example.com"}}"#),
+        )?;
+        local.upsert_plugin_note_entry(
+            lp,
+            "mosaico".into(),
+            "prop:mosaico".into(),
+            r#""true""#.into(),
+        )?;
+    }
+
+    // Delete 3 via delete_notes_with_assets, 2 via apply_workspace_changes.
+    local.delete_notes_with_assets(
+        (0..3)
+            .map(|i| format!("projects/spiti/session-{i}.md"))
+            .collect(),
+    )?;
+    local.apply_workspace_changes(
+        vec![],
+        (3..5)
+            .map(|i| format!("projects/spiti/session-{i}.md"))
+            .collect(),
+    )?;
+
+    assert!(local.notes()?.is_empty());
+    let conn = Connection::open(&db)?;
+    let plugin_rows: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM room_checkpoint WHERE room LIKE 'plugin/%'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(
+        plugin_rows, 0,
+        "deleted notes must not leave orphaned plugin/<uuid> rows in SQLite"
+    );
+    let prop_rows: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM search_property WHERE source != 'frontmatter'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(prop_rows, 0);
+
+    let mut store = CheckpointStore::open(&db)?;
+    let active_ids = PluginDataCatalog::active_note_ids(&store.load(PLUGIN_DATA_ROOM)?.document);
+    assert!(
+        active_ids.is_empty(),
+        "PLUGIN_DATA_ROOM must remove all dead UUIDs on delete, found {active_ids:?}"
+    );
+
+    // Force a full search index rebuild and verify zero orphan properties resurface.
+    conn.execute(
+        "DELETE FROM peer_setting WHERE name = 'search_index_version'",
+        [],
+    )?;
+    store.ensure_search_index_populated()?;
+    let prop_rows_after_rebuild: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM search_property WHERE source != 'frontmatter'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(prop_rows_after_rebuild, 0);
+
+    // Verify copy_plugin_data_on_move atomically moves data AND removes old_id from catalog & SQLite.
+    local.save_note("projects/spiti/live.md".into(), "# Live\n".into())?;
+    local.upsert_plugin_note_entry(
+        "/projects/spiti/live".into(),
+        "browser".into(),
+        "tab:1".into(),
+        r#"{"url":"https://docs.rs"}"#.into(),
+    )?;
+    let old_id = Catalog::load(&store.load(CATALOG_ROOM)?.document)?
+        .entries()
+        .find(|e| e.path.as_str() == "projects/spiti/live.md")
+        .map(|e| e.document)
+        .unwrap();
+    let new_id = Uuid::new_v4();
+    let moved = copy_plugin_data_on_move(&mut store, old_id, new_id)?;
+    assert!(moved);
+    let active_after_copy =
+        PluginDataCatalog::active_note_ids(&store.load(PLUGIN_DATA_ROOM)?.document);
+    assert!(
+        !active_after_copy.contains(&old_id),
+        "copy_plugin_data_on_move must remove old_id from PLUGIN_DATA_ROOM"
+    );
+    assert!(active_after_copy.contains(&new_id));
+    assert!(
+        !store.contains(&plugin_data_room(old_id))?,
+        "copy_plugin_data_on_move must delete orphaned plugin/<old_id> room"
+    );
+    assert!(store.contains(&plugin_data_room(new_id))?);
+    Ok(())
+}

@@ -453,14 +453,16 @@ impl<'a> FolderProjection<'a> {
         changed |= self.reconcile_remote_moves()?;
 
         let catalog_doc = self.store.load(CATALOG_ROOM)?;
-        let catalog_vv = catalog_doc.document.oplog_vv().encode();
-        let catalog = Catalog::load(&catalog_doc.document)?;
+        let mut catalog = Catalog::load(&catalog_doc.document)?;
         let mut disk_keys = BTreeSet::new();
         for path in &disk_paths {
             if let Ok(parsed) = WorkspacePath::parse(path) {
                 disk_keys.insert(parsed.comparison_key());
             }
         }
+        changed |=
+            self.reconcile_disk_renames(&catalog_doc, &mut catalog, &disk_paths, &disk_keys)?;
+        let catalog_vv = catalog_doc.document.oplog_vv().encode();
         let mut paths = disk_paths;
         for entry in catalog.entries() {
             if !disk_keys.contains(&entry.path.comparison_key()) {
@@ -468,6 +470,102 @@ impl<'a> FolderProjection<'a> {
             }
         }
         Ok((changed, paths.into_iter().collect(), catalog_vv))
+    }
+
+    /// Detects on-disk note renames/moves (e.g. Finder or shell `mv`) where a previously
+    /// projected note vanished from its old path and a new disk file appeared with the exact
+    /// same content hash, updating `Catalog` in place so note UUID, edit history, `created_by`,
+    /// and sibling `plugin/<note_uuid>` sidecar data survive without copying or orphaning.
+    fn reconcile_disk_renames(
+        &mut self,
+        catalog_doc: &RoomCheckpoint,
+        catalog: &mut Catalog,
+        disk_paths: &BTreeSet<String>,
+        disk_keys: &BTreeSet<String>,
+    ) -> Result<bool> {
+        let claims = catalog.claims();
+        let mut missing_by_hash: BTreeMap<
+            String,
+            std::collections::VecDeque<(Uuid, WorkspacePath, FileProjection)>,
+        > = BTreeMap::new();
+        for group in claims.values() {
+            if group.len() != 1 {
+                continue;
+            }
+            let entry = &group[0];
+            if disk_keys.contains(&entry.path.comparison_key()) {
+                continue;
+            }
+            let room = format!("note/{}", entry.document);
+            let Some(job) = self.store.projection(&room)? else {
+                continue;
+            };
+            if job.pending || job.path != entry.path.as_str() {
+                continue;
+            }
+            let Some(expected_hash) = job.expected.clone() else {
+                continue;
+            };
+            missing_by_hash
+                .entry(expected_hash)
+                .or_default()
+                .push_back((entry.document, entry.path.clone(), job));
+        }
+        if missing_by_hash.is_empty() {
+            return Ok(false);
+        }
+
+        let mut new_disk_paths: Vec<WorkspacePath> = Vec::new();
+        for raw_path in disk_paths {
+            let Ok(parsed) = WorkspacePath::parse(raw_path) else {
+                continue;
+            };
+            if !claims.contains_key(&parsed.comparison_key()) {
+                new_disk_paths.push(parsed);
+            }
+        }
+        if new_disk_paths.is_empty() {
+            return Ok(false);
+        }
+
+        let mut claimed_new_keys: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut planned_moves: Vec<(Uuid, WorkspacePath, FileProjection)> = Vec::new();
+        for new_path in new_disk_paths {
+            let Some(text) = self.files.read(&new_path)? else {
+                continue;
+            };
+            let disk_hash = blake3::hash(text.as_bytes()).to_hex().to_string();
+            let Some(candidates) = missing_by_hash.get_mut(&disk_hash) else {
+                continue;
+            };
+            while let Some((doc_id, old_path, mut job)) = candidates.pop_front() {
+                if self.files.read(&old_path)?.is_some() {
+                    continue;
+                }
+                claimed_new_keys.insert(new_path.comparison_key());
+                job.path = new_path.as_str().to_owned();
+                job.job = Uuid::new_v4();
+                job.expected = Some(disk_hash);
+                job.pending = false;
+                planned_moves.push((doc_id, new_path, job));
+                break;
+            }
+        }
+        if planned_moves.is_empty() {
+            return Ok(false);
+        }
+
+        let _ = catalog.evict_colliding_drafts(&catalog_doc.document, &claimed_new_keys, None)?;
+        let mut moved_projections: Vec<FileProjection> = Vec::with_capacity(planned_moves.len());
+        for (doc_id, new_path, job) in planned_moves {
+            catalog.move_path(&catalog_doc.document, doc_id, &new_path, None)?;
+            catalog.record_move(doc_id, new_path);
+            moved_projections.push(job);
+        }
+        self.store
+            .save_with_projections(&[(CATALOG_ROOM, catalog_doc)], &moved_projections)?;
+        Ok(true)
     }
 
     pub(crate) fn reconcile_note_batch(

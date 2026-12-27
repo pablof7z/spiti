@@ -43,9 +43,10 @@ pub fn parse_plugin_data_room(room: &str) -> Option<Uuid> {
     (room == plugin_data_room(id)).then_some(id)
 }
 
-/// Copies a note's sibling `plugin/<old_note_id>` CRDT room to `plugin/<new_note_id>`
-/// when a note is moved/renamed to a new catalog document UUID, updating `PLUGIN_DATA_ROOM`
-/// and the SQLite search index atomically.
+/// Atomically moves a note's sibling `plugin/<old_note_id>` CRDT room to `plugin/<new_note_id>`
+/// when a note changes catalog document UUID, updating `PLUGIN_DATA_ROOM` (adding `new_note_id`
+/// and removing `old_note_id`), deleting the orphaned `plugin/<old_note_id>` checkpoint, and
+/// keeping the SQLite search index in sync in one transaction.
 pub fn copy_plugin_data_on_move(
     store: &mut CheckpointStore,
     old_note_id: Uuid,
@@ -71,14 +72,18 @@ pub fn copy_plugin_data_on_move(
         .context("import plugin data snapshot for moved note")?;
 
     let catalog_doc = store.load(PLUGIN_DATA_ROOM)?;
-    let catalog_changed = PluginDataCatalog::mark_active(&catalog_doc.document, new_note_id)?;
-    if catalog_changed {
-        store.save_all(&[
-            (PLUGIN_DATA_ROOM, &catalog_doc),
-            (new_room.as_str(), &new_cp),
-        ])?;
+    let added = PluginDataCatalog::mark_active(&catalog_doc.document, new_note_id)?;
+    let removed = PluginDataCatalog::remove(&catalog_doc.document, old_note_id)?;
+    if added || removed {
+        store.save_and_delete_rooms(
+            &[
+                (PLUGIN_DATA_ROOM, &catalog_doc),
+                (new_room.as_str(), &new_cp),
+            ],
+            &[old_room.as_str()],
+        )?;
     } else {
-        store.save(&new_room, &new_cp)?;
+        store.save_and_delete_rooms(&[(new_room.as_str(), &new_cp)], &[old_room.as_str()])?;
     }
     Ok(true)
 }

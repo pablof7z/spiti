@@ -1032,3 +1032,168 @@ fn reconcile_folder_yields_store_mutex_across_chunks() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn folder_disk_rename_and_delete_preserve_or_prune_plugin_sidecar_data() -> Result<()> {
+    use notes_peer::{
+        checkpoint::CheckpointStore,
+        plugins::note_data::{PLUGIN_DATA_ROOM, PluginDataCatalog, plugin_data_room},
+        workspace::{CATALOG_ROOM, Catalog},
+    };
+    use rusqlite::Connection;
+
+    let fixture = tempdir()?;
+    let alex_db = fixture.path().join("alex.sqlite");
+    let alex_folder = fixture.path().join("alex-notes");
+    let casey_db = fixture.path().join("casey.sqlite");
+    fs::create_dir_all(alex_folder.join("projects/spiti"))?;
+
+    let alex = LocalNotes::open_with_folder(
+        alex_db.to_string_lossy().into_owned(),
+        alex_folder.to_string_lossy().into_owned(),
+    )?;
+    alex.create_group("Home".into(), "Alex".into(), true)?;
+    alex.synchronize().await?;
+    alex.save_note(
+        "projects/spiti/browser-session-2026-12-27.md".into(),
+        "---\ntype: browser-session\n---\n# Browser session 2026-12-27\n".into(),
+    )?;
+    alex.upsert_plugin_note_entry(
+        "/projects/spiti/browser-session-2026-12-27".into(),
+        "browser".into(),
+        "tab:t1".into(),
+        r#"{"url":"https://example.com"}"#.into(),
+    )?;
+
+    let original_id = {
+        let store = CheckpointStore::open(&alex_db)?;
+        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        catalog
+            .entries()
+            .find(|e| e.path.as_str() == "projects/spiti/browser-session-2026-12-27.md")
+            .map(|e| e.document)
+            .unwrap()
+    };
+
+    // Enroll a second peer so we also verify rename + delete cleanup replicate cleanly.
+    let invite = alex.issue_invite("Casey".into())?;
+    let casey = LocalNotes::open(casey_db.to_string_lossy().into_owned())?;
+    casey.enroll(invite, true).await?;
+    casey.synchronize().await?;
+    alex.synchronize().await?;
+    assert_eq!(
+        casey
+            .read_plugin_note_entries(
+                "/projects/spiti/browser-session-2026-12-27".into(),
+                "browser".into(),
+            )?
+            .len(),
+        1
+    );
+
+    // 1. User renames the .md file on disk (Finder / shell mv) and reconciles.
+    fs::rename(
+        alex_folder.join("projects/spiti/browser-session-2026-12-27.md"),
+        alex_folder.join("projects/spiti/researching-competitors.md"),
+    )?;
+    let changed = alex.reconcile_folder()?;
+    assert!(changed, "disk rename should report changed=true");
+    assert!(
+        !alex.reconcile_folder()?,
+        "second reconcile_folder after disk rename must be idempotent"
+    );
+
+    let moved_id = {
+        let store = CheckpointStore::open(&alex_db)?;
+        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        catalog
+            .entries()
+            .find(|e| e.path.as_str() == "projects/spiti/researching-competitors.md")
+            .map(|e| e.document)
+            .unwrap()
+    };
+    assert_eq!(
+        moved_id, original_id,
+        "disk rename + reconcile_folder must preserve note UUID"
+    );
+    let after_rename = alex.read_plugin_note_entries(
+        "/projects/spiti/researching-competitors".into(),
+        "browser".into(),
+    )?;
+    assert_eq!(after_rename.len(), 1);
+    assert_eq!(after_rename[0].key, "tab:t1");
+
+    // 2. Rename the entire parent folder on disk and reconcile.
+    fs::rename(
+        alex_folder.join("projects/spiti"),
+        alex_folder.join("projects/spiti-renamed"),
+    )?;
+    assert!(alex.reconcile_folder()?);
+    assert!(!alex.reconcile_folder()?);
+    assert_eq!(
+        alex.read_plugin_note_entries(
+            "/projects/spiti-renamed/researching-competitors".into(),
+            "browser".into(),
+        )?
+        .len(),
+        1
+    );
+
+    // Sync rename to Casey and confirm Casey sees plugin data at the new path.
+    casey.synchronize().await?;
+    alex.synchronize().await?;
+    assert_eq!(
+        casey
+            .read_plugin_note_entries(
+                "/projects/spiti-renamed/researching-competitors".into(),
+                "browser".into(),
+            )?
+            .len(),
+        1
+    );
+
+    // 3. Delete the .md file on disk, reconcile, and sync to Casey.
+    fs::remove_file(alex_folder.join("projects/spiti-renamed/researching-competitors.md"))?;
+    assert!(alex.reconcile_folder()?);
+
+    for (label, db_path) in [("alex", &alex_db)] {
+        let store = CheckpointStore::open(db_path)?;
+        assert!(
+            !store.contains(&plugin_data_room(original_id))?,
+            "{label} must remove orphaned plugin/<uuid> checkpoint on disk delete"
+        );
+        let active = PluginDataCatalog::active_note_ids(&store.load(PLUGIN_DATA_ROOM)?.document);
+        assert!(
+            active.is_empty(),
+            "{label} PLUGIN_DATA_ROOM must be empty after delete, found {active:?}"
+        );
+    }
+
+    // Sync delete to Casey -> Casey drops plugin/<uuid> and dead UUID from PLUGIN_DATA_ROOM too.
+    casey.synchronize().await?;
+    alex.synchronize().await?;
+    casey.synchronize().await?;
+    {
+        let store = CheckpointStore::open(&casey_db)?;
+        assert!(
+            !store.contains(&plugin_data_room(original_id))?,
+            "remote peer must prune orphaned plugin/<uuid> checkpoint when tombstone syncs"
+        );
+        let active = PluginDataCatalog::active_note_ids(&store.load(PLUGIN_DATA_ROOM)?.document);
+        assert!(
+            active.is_empty(),
+            "remote peer PLUGIN_DATA_ROOM must remove dead UUID, found {active:?}"
+        );
+        let conn = Connection::open(&casey_db)?;
+        let rows: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM room_checkpoint WHERE room LIKE 'plugin/%'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(rows, 0);
+    }
+
+    alex.pause().await;
+    casey.pause().await;
+    Ok(())
+}

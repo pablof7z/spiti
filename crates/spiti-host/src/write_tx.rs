@@ -546,16 +546,60 @@ pub(crate) fn commit_staged_writes(
             disk_deletes.push((old_p.clone(), old_expected));
         }
     }
-    let mut deleted_created_by_key: HashMap<String, i64> = HashMap::new();
-    let mut deleted_created_by_hash: HashMap<String, Vec<i64>> = HashMap::new();
-    let mut all_deleted_created: Vec<i64> = Vec::new();
-    let mut deleted_doc_by_key: HashMap<String, Uuid> = HashMap::new();
-    let mut deleted_doc_by_hash: HashMap<String, Vec<Uuid>> = HashMap::new();
-    let mut all_deleted_docs: Vec<Uuid> = Vec::new();
-    let mut moved_plugin_pairs: Vec<(Uuid, Uuid)> = Vec::new();
+    // Pair non-explicit deletes with newly created writes in the same atomic batch using
+    // `notes-peer`'s shared move matcher so `Catalog::move_path` preserves UUID, edit history,
+    // `created_at_ms`, `created_by`, and sibling `plugin/<note_uuid>` sidecar data in place.
+    let mut non_moved_delete_keys: HashSet<String> = HashSet::new();
+    let mut delete_candidates: Vec<notes_peer::workspace_ops::DeletedNoteMoveCandidate> =
+        Vec::new();
+    for write in writes.iter().filter(|w| w.current.is_none()) {
+        let key = write.path.comparison_key();
+        if moved_old_keys.contains(&key) {
+            continue;
+        }
+        if let Some(entry) = claims.get(&key).and_then(|entries| entries.first()) {
+            non_moved_delete_keys.insert(key);
+            let room = format!("note/{}", entry.document);
+            let content_hash = store
+                .load(&room)
+                .ok()
+                .map(|cp| sha256_hex(&cp.document.get_text("content").to_string()))
+                .unwrap_or_default();
+            delete_candidates.push(notes_peer::workspace_ops::DeletedNoteMoveCandidate {
+                document: entry.document,
+                path: entry.path.clone(),
+                content_hash,
+            });
+        }
+    }
+    let mut implicit_moved_doc_by_new_key: HashMap<String, Uuid> = HashMap::new();
+    let mut implicit_moved_new_path_by_doc: HashMap<Uuid, WorkspacePath> = HashMap::new();
+    if !delete_candidates.is_empty() {
+        let mut seen_new_keys: HashSet<String> = HashSet::new();
+        let mut new_writes: Vec<(WorkspacePath, String)> = Vec::new();
+        for write in writes.iter().filter(|w| w.current.is_some()) {
+            let key = write.path.comparison_key();
+            let is_new_target = !moved_doc_by_new_key.contains_key(&key)
+                && (!claims.contains_key(&key) || non_moved_delete_keys.contains(&key));
+            if is_new_target && seen_new_keys.insert(key) {
+                let text = write.current.expect("filtered to Some");
+                new_writes.push((write.path.clone(), sha256_hex(text)));
+            }
+        }
+        let matched =
+            notes_peer::workspace_ops::match_implicit_note_moves(&delete_candidates, &new_writes);
+        for (new_path, _) in new_writes {
+            let new_key = new_path.comparison_key();
+            if let Some(cand) = matched.get(&new_key) {
+                implicit_moved_doc_by_new_key.insert(new_key, cand.document);
+                implicit_moved_new_path_by_doc.insert(cand.document, new_path);
+            }
+        }
+    }
 
-    // Process deletes before creates/updates so case-only renames (same comparison_key,
-    // different casing) tombstone the old UUID before inserting the new UUID.
+    // Process deletes before creates/updates. Implicitly paired renames move in place via
+    // `Catalog::move_path` while true deletes tombstone the document (and `notes-peer`
+    // atomically cleans up `PLUGIN_DATA_ROOM` and `plugin/<doc_id>` when `CATALOG_ROOM` saves).
     for write in writes.iter().filter(|w| w.current.is_none()) {
         let key = write.path.comparison_key();
         if moved_old_keys.contains(&key) {
@@ -567,31 +611,24 @@ pub(crate) fn commit_staged_writes(
             .map(|e| e.document);
         if let Some(doc_id) = existing_doc_id {
             let room = format!("note/{doc_id}");
-            deleted_doc_by_key.entry(key.clone()).or_insert(doc_id);
-            all_deleted_docs.push(doc_id);
-            if let Ok(cp) = store.load(&room) {
-                let text = cp.document.get_text("content").to_string();
-                let hash = sha256_hex(&text);
-                deleted_doc_by_hash
-                    .entry(hash.clone())
-                    .or_default()
-                    .push(doc_id);
-                let created = notes_peer::note_created_at_ms(&cp.document);
-                if created > 0 {
-                    deleted_created_by_key.entry(key).or_insert(created);
-                    deleted_created_by_hash
-                        .entry(hash)
-                        .or_default()
-                        .push(created);
-                    all_deleted_created.push(created);
-                }
-            }
-            catalog.delete_with_message(&catalog_doc.document, doc_id, commit_message)?;
-            tombstoned_docs.insert(doc_id);
             let prev_expected = store
                 .projection(&room)?
                 .and_then(|p| p.expected)
                 .and_then(|hex| blake3::Hash::from_hex(&hex).ok());
+            if let Some(new_wp) = implicit_moved_new_path_by_doc.get(&doc_id) {
+                if *new_wp != *write.path {
+                    catalog.move_path(&catalog_doc.document, doc_id, new_wp, commit_message)?;
+                }
+                disk_deletes.push((write.path.clone(), prev_expected));
+                results.push(CommittedWrite {
+                    path: write.path.clone(),
+                    status: "deleted",
+                    change_id: None,
+                });
+                continue;
+            }
+            catalog.delete_with_message(&catalog_doc.document, doc_id, commit_message)?;
+            tombstoned_docs.insert(doc_id);
             let job_id = Uuid::new_v4();
             projections.push(FileProjection {
                 room,
@@ -610,28 +647,6 @@ pub(crate) fn commit_staged_writes(
         }
     }
 
-    let new_write_count = writes
-        .iter()
-        .filter(|w| w.current.is_some())
-        .filter(|w| {
-            claims
-                .get(&w.path.comparison_key())
-                .and_then(|entries| entries.first())
-                .filter(|e| !tombstoned_docs.contains(&e.document))
-                .is_none()
-        })
-        .count();
-    let single_move_created_at_ms = if all_deleted_created.len() == 1 && new_write_count == 1 {
-        all_deleted_created.first().copied()
-    } else {
-        None
-    };
-    let single_move_doc_id = if all_deleted_docs.len() == 1 && new_write_count == 1 {
-        all_deleted_docs.first().copied()
-    } else {
-        None
-    };
-
     for write in writes.iter().filter(|w| w.current.is_some()) {
         let new_text = write.current.expect("filtered to Some");
         let key = write.path.comparison_key();
@@ -640,62 +655,43 @@ pub(crate) fn commit_staged_writes(
             .and_then(|entries| entries.first())
             .filter(|e| !tombstoned_docs.contains(&e.document));
 
-        let (doc_id, is_create, path_changed, preserved_created_at_ms) = if let Some(&moved_id) =
-            moved_doc_by_new_key.get(&key)
-        {
-            (moved_id, false, true, None)
-        } else {
-            match existing_entry {
-                Some(entry) if entry.path == *write.path => (entry.document, false, false, None),
-                Some(entry) => {
-                    // Case-only path change without an explicit delete entry: update path in place
-                    // so UUID, history, created_by, and plugin data stay attached.
-                    let old_room = format!("note/{}", entry.document);
-                    catalog.move_path(
-                        &catalog_doc.document,
-                        entry.document,
-                        write.path,
-                        commit_message,
-                    )?;
-                    let old_expected = store
-                        .projection(&old_room)?
-                        .and_then(|p| p.expected)
-                        .and_then(|hex| blake3::Hash::from_hex(&hex).ok());
-                    disk_deletes.push((entry.path.clone(), old_expected));
-                    (entry.document, false, true, None)
-                }
-                None => {
-                    let content_hash = sha256_hex(new_text);
-                    let preserved = deleted_created_by_key
-                        .remove(&key)
-                        .or_else(|| {
-                            deleted_created_by_hash
-                                .get_mut(&content_hash)
-                                .and_then(|list| (!list.is_empty()).then(|| list.remove(0)))
-                        })
-                        .or(single_move_created_at_ms);
-                    let moved_from_doc = deleted_doc_by_key
-                        .remove(&key)
-                        .or_else(|| {
-                            deleted_doc_by_hash
-                                .get_mut(&content_hash)
-                                .and_then(|list| (!list.is_empty()).then(|| list.remove(0)))
-                        })
-                        .or(single_move_doc_id);
-                    let id = Uuid::new_v4();
-                    catalog.insert_with_message(
-                        &catalog_doc.document,
-                        id,
-                        write.path,
-                        commit_message,
-                    )?;
-                    if let Some(old_id) = moved_from_doc {
-                        moved_plugin_pairs.push((old_id, id));
+        let (doc_id, is_create, path_changed) =
+            if let Some(&moved_id) = moved_doc_by_new_key.get(&key) {
+                (moved_id, false, true)
+            } else if let Some(&moved_id) = implicit_moved_doc_by_new_key.get(&key) {
+                (moved_id, true, true)
+            } else {
+                match existing_entry {
+                    Some(entry) if entry.path == *write.path => (entry.document, false, false),
+                    Some(entry) => {
+                        // Case-only path change without an explicit delete entry: update path in place
+                        // so UUID, history, created_by, and plugin data stay attached.
+                        let old_room = format!("note/{}", entry.document);
+                        catalog.move_path(
+                            &catalog_doc.document,
+                            entry.document,
+                            write.path,
+                            commit_message,
+                        )?;
+                        let old_expected = store
+                            .projection(&old_room)?
+                            .and_then(|p| p.expected)
+                            .and_then(|hex| blake3::Hash::from_hex(&hex).ok());
+                        disk_deletes.push((entry.path.clone(), old_expected));
+                        (entry.document, false, true)
                     }
-                    (id, true, false, preserved)
+                    None => {
+                        let id = Uuid::new_v4();
+                        catalog.insert_with_message(
+                            &catalog_doc.document,
+                            id,
+                            write.path,
+                            commit_message,
+                        )?;
+                        (id, true, false)
+                    }
                 }
-            }
-        };
+            };
         let room = format!("note/{doc_id}");
         let previous = store.projection(&room)?;
         ensure!(
@@ -748,10 +744,7 @@ pub(crate) fn commit_staged_writes(
             let meta = note_cp.document.get_map("note");
             if is_empty_doc {
                 meta.insert("created", true)?;
-                meta.insert(
-                    "created_at_ms",
-                    LoroValue::I64(preserved_created_at_ms.unwrap_or(ts)),
-                )?;
+                meta.insert("created_at_ms", LoroValue::I64(ts))?;
                 if let Some(ref creator) = default_creator_npub {
                     meta.insert("created_by", creator.clone())?;
                 }
@@ -835,9 +828,6 @@ pub(crate) fn commit_staged_writes(
     for (room, _) in &owned_checkpoints {
         // A failed disk write leaves a pending job for the normal folder reconciler.
         let _ = folder.load_room(room);
-    }
-    for (old_id, new_id) in moved_plugin_pairs {
-        notes_peer::plugins::note_data::copy_plugin_data_on_move(store, old_id, new_id)?;
     }
 
     if let Some(sid) = session_id {

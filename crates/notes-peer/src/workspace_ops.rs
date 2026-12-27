@@ -34,6 +34,86 @@ pub struct WorkspaceMoveOutcome {
     pub asset_mapping: BTreeMap<String, String>,
 }
 
+/// A note being deleted in a batch write that may be paired with a newly created path
+/// in the same batch so `Catalog::move_path` can preserve its UUID, edit history,
+/// `created_at_ms`, `created_by`, and sibling `plugin/<note_uuid>` sidecar room in place.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeletedNoteMoveCandidate {
+    pub document: Uuid,
+    pub path: WorkspacePath,
+    pub content_hash: String,
+}
+
+/// Pairs newly created writes `(new_path, content_hash)` against deleted note candidates
+/// in the same atomic batch, consuming each candidate at most once:
+/// 1. Exact case-folded path key match (case-only rename with explicit delete + create).
+/// 2. Exact content hash match (verbatim rename/move of one or more notes).
+/// 3. Single-move fallback when exactly 1 deleted candidate and 1 new write remain unmatched
+///    (rename paired with a simultaneous edit such as updating the note title).
+///
+/// Returns a map from `new_path.comparison_key()` to the matched `DeletedNoteMoveCandidate`.
+pub fn match_implicit_note_moves(
+    candidates: &[DeletedNoteMoveCandidate],
+    new_writes: &[(WorkspacePath, String)],
+) -> HashMap<String, DeletedNoteMoveCandidate> {
+    let mut matched = HashMap::new();
+    if candidates.is_empty() || new_writes.is_empty() {
+        return matched;
+    }
+
+    let mut used_candidates = vec![false; candidates.len()];
+    let mut matched_writes = vec![false; new_writes.len()];
+
+    // Pass 1: exact case-folded key match (case-only rename with explicit delete + create).
+    for (write_idx, (new_path, _)) in new_writes.iter().enumerate() {
+        let new_key = new_path.comparison_key();
+        if let Some((cand_idx, cand)) = candidates
+            .iter()
+            .enumerate()
+            .find(|(idx, c)| !used_candidates[*idx] && c.path.comparison_key() == new_key)
+        {
+            used_candidates[cand_idx] = true;
+            matched_writes[write_idx] = true;
+            matched.insert(new_key, cand.clone());
+        }
+    }
+
+    // Pass 2: exact content hash match.
+    for (write_idx, (new_path, new_hash)) in new_writes.iter().enumerate() {
+        if matched_writes[write_idx] {
+            continue;
+        }
+        if let Some((cand_idx, cand)) = candidates
+            .iter()
+            .enumerate()
+            .find(|(idx, c)| !used_candidates[*idx] && c.content_hash == *new_hash)
+        {
+            used_candidates[cand_idx] = true;
+            matched_writes[write_idx] = true;
+            matched.insert(new_path.comparison_key(), cand.clone());
+        }
+    }
+
+    // Pass 3: single-move fallback (1 unmatched delete + 1 unmatched create in the same batch).
+    let remaining_cands: Vec<usize> = used_candidates
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, used)| (!used).then_some(idx))
+        .collect();
+    let remaining_writes: Vec<usize> = matched_writes
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, is_matched)| (!is_matched).then_some(idx))
+        .collect();
+    if remaining_cands.len() == 1 && remaining_writes.len() == 1 {
+        let cand = &candidates[remaining_cands[0]];
+        let (new_path, _) = &new_writes[remaining_writes[0]];
+        matched.insert(new_path.comparison_key(), cand.clone());
+    }
+
+    matched
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ResolvedNoteAttachment {
     pub label: String,

@@ -457,6 +457,12 @@ pub(crate) fn index_plugin_data_in_tx(
     let note_room = format!("note/{note_id}");
     tx.prepare_cached("DELETE FROM search_property WHERE room = ?1 AND source != 'frontmatter'")?
         .execute([&note_room])?;
+    let in_catalog: bool = tx
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM search_catalog WHERE room = ?1)")?
+        .query_row([&note_room], |row| row.get(0))?;
+    if !in_catalog {
+        return Ok(());
+    }
     let registry = crate::plugins::PluginRegistry::compiled();
     let extracted = registry.extract_note_properties_from_doc(plugin_doc);
     if !extracted.is_empty() {
