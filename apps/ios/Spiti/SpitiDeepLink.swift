@@ -2,23 +2,22 @@ import Foundation
 import NotesPeer
 import SpitiPluginKit
 
-/// Opaque workspace address decoded from a canonical `spiti://` deep link.
-/// Raw group UUID representation stays behind the codec / `GroupRegistry` boundary.
+/// Canonical workspace host address decoded from a `spiti://<slug>/<logical-path>` deep link.
 enum SpitiWorkspaceAddress: Equatable, Hashable, Sendable {
-    case opaque(String)
+    case slug(String)
     case defaultLocal
 
-    static func forGroupID(_ groupID: UUID) -> SpitiWorkspaceAddress {
-        guard let host = workspaceAddressForGroupId(groupId: groupID.uuidString.lowercased()) else {
-            preconditionFailure("notes_peer::workspaceAddressForGroupId rejected valid UUID \(groupID.uuidString)")
+    static func forWorkspaceName(_ name: String?) -> SpitiWorkspaceAddress {
+        guard let name, let slug = workspaceSlugForName(name: name) else {
+            return .defaultLocal
         }
-        return .opaque(host)
+        return .slug(slug)
     }
 
     var ffiValue: FfiWorkspaceAddress {
         switch self {
-        case .opaque(let host):
-            return .opaque(host: host)
+        case .slug(let slug):
+            return .slug(slug: slug)
         case .defaultLocal:
             return .defaultLocal
         }
@@ -26,8 +25,8 @@ enum SpitiWorkspaceAddress: Equatable, Hashable, Sendable {
 
     init(ffi: FfiWorkspaceAddress) {
         switch ffi {
-        case .opaque(let host):
-            self = .opaque(host)
+        case .slug(let slug):
+            self = .slug(slug)
         case .defaultLocal:
             self = .defaultLocal
         }
@@ -40,21 +39,12 @@ enum SpitiWorkspaceAddress: Equatable, Hashable, Sendable {
         self.init(ffi: ffi)
     }
 
-    /// Resolves back to a group UUID strictly inside the workspace-owner (`GroupRegistry`) boundary.
-    func resolveGroupID() -> UUID? {
-        guard case .opaque(let host) = self,
-              let raw = groupIdForWorkspaceAddress(host: host) else {
-            return nil
-        }
-        return UUID(uuidString: raw)
-    }
-
     var hostString: String {
         formatWorkspaceAddressWireHost(address: ffiValue)
     }
 }
 
-/// Canonical `spiti://<opaque-workspace-host>/<logical-path>[?item=...][&disposition=...]` note link.
+/// Canonical `spiti://<workspace-slug>/<logical-path>[?item=...][&disposition=...]` note link.
 /// Delegates all parsing and formatting to the shared `notes-peer` UniFFI codec.
 struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
     let workspaceAddress: SpitiWorkspaceAddress
@@ -95,12 +85,12 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
     }
 
     init?(
-        groupID: UUID?,
+        workspaceName: String?,
         path: String,
         itemID: String? = nil,
         disposition: Disposition? = nil
     ) {
-        let address: SpitiWorkspaceAddress = groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal
+        let address = SpitiWorkspaceAddress.forWorkspaceName(workspaceName)
         self.init(workspaceAddress: address, path: path, itemID: itemID, disposition: disposition)
     }
 
@@ -124,9 +114,8 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
         workspaceAddress == target
     }
 
-    func matches(groupID: UUID?) -> Bool {
-        let target: SpitiWorkspaceAddress = groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal
-        return workspaceAddress == target
+    func matches(workspaceName: String?) -> Bool {
+        workspaceAddress == SpitiWorkspaceAddress.forWorkspaceName(workspaceName)
     }
 
     var uri: URL {

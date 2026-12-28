@@ -185,17 +185,16 @@ struct GroupRegistry: Codable, Equatable {
         groups.first { $0.groupID == groupID }
     }
 
-    /// Resolves an opaque `SpitiWorkspaceAddress` strictly by immutable workspace identity.
+    /// Resolves a canonical `SpitiWorkspaceAddress` (`local` or workspace slug like `personal`).
     /// Returns `nil` when no registered workspace matches (never falls back to another workspace).
     func entry(forWorkspaceAddress address: SpitiWorkspaceAddress) -> JoinedGroupEntry? {
         switch address {
         case .defaultLocal:
             return groups.first { $0.isLocalOnly && !$0.location.isLocalFolder }
-        case .opaque:
-            if let groupID = address.resolveGroupID() {
-                return entry(forGroupID: groupID)
+        case .slug:
+            return groups.first {
+                !$0.isLocalOnly && SpitiWorkspaceAddress.forWorkspaceName($0.name) == address
             }
-            return nil
         }
     }
 

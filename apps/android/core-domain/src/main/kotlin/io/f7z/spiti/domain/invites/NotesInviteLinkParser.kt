@@ -4,7 +4,7 @@ import io.f7z.spiti.domain.views.Disposition
 
 sealed class SpitiWorkspaceAddress {
     data object DefaultLocal : SpitiWorkspaceAddress()
-    data class Opaque(val host: String) : SpitiWorkspaceAddress()
+    data class Slug(val slug: String) : SpitiWorkspaceAddress()
 }
 
 /**
@@ -12,8 +12,7 @@ sealed class SpitiWorkspaceAddress {
  * Implemented in `core-peer` by `SpitiDeepLinkNativeCodec` (UniFFI -> `notes_peer::workspace_url`).
  */
 interface SpitiDeepLinkCodec {
-    fun workspaceAddressForGroupId(groupId: String?): SpitiWorkspaceAddress
-    fun groupIdForWorkspaceAddress(address: SpitiWorkspaceAddress): String?
+    fun workspaceAddressForName(workspaceName: String?): SpitiWorkspaceAddress
     fun formatWorkspaceAddressWireHost(address: SpitiWorkspaceAddress): String
     fun parseSpitiUrl(rawUrl: String): ParsedSpitiLink?
     fun formatNoteUrl(
@@ -58,12 +57,12 @@ object NotesInviteLinkParser {
         requireNotNull(deepLinkCodec.formatPairAppUrl(token)) { "Invalid pairing token" }
 
     fun buildNoteUrl(
-        groupId: String?,
+        workspaceName: String?,
         logicalPath: String,
         itemId: String? = null,
         disposition: Disposition? = null,
     ): String? {
-        val address = deepLinkCodec.workspaceAddressForGroupId(groupId)
+        val address = deepLinkCodec.workspaceAddressForName(workspaceName)
         return deepLinkCodec.formatNoteUrl(address, logicalPath, itemId, disposition)
     }
 
@@ -95,8 +94,7 @@ private object UninitializedDeepLinkCodec : SpitiDeepLinkCodec {
         "NotesInviteLinkParser.deepLinkCodec must be wired to SpitiDeepLinkNativeCodec before use."
     )
 
-    override fun workspaceAddressForGroupId(groupId: String?): SpitiWorkspaceAddress = unconfigured()
-    override fun groupIdForWorkspaceAddress(address: SpitiWorkspaceAddress): String? = unconfigured()
+    override fun workspaceAddressForName(workspaceName: String?): SpitiWorkspaceAddress = unconfigured()
     override fun formatWorkspaceAddressWireHost(address: SpitiWorkspaceAddress): String = unconfigured()
     override fun parseSpitiUrl(rawUrl: String): ParsedSpitiLink? = unconfigured()
     override fun formatNoteUrl(

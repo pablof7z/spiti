@@ -943,7 +943,7 @@ private struct WorkspaceWindowHost: View {
         }
         if ProcessInfo.isBenchmarkIsolated {
             if let openPath = ProcessInfo.benchmarkOpenPath {
-                pendingDeepLink = SpitiNoteDeepLink(groupID: session.store.groupID, path: openPath)
+                pendingDeepLink = SpitiNoteDeepLink(workspaceName: session.store.groupName, path: openPath)
             }
             if let seconds = ProcessInfo.benchmarkAutotypeSeconds {
                 SpitiBenchmarkDriver.startIfNeeded(seconds: seconds)
@@ -952,7 +952,7 @@ private struct WorkspaceWindowHost: View {
         #if DEBUG
         if let reviewOpenPath = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_OPEN_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !reviewOpenPath.isEmpty {
-            pendingDeepLink = SpitiNoteDeepLink(groupID: session.store.groupID, path: reviewOpenPath)
+            pendingDeepLink = SpitiNoteDeepLink(workspaceName: session.store.groupName, path: reviewOpenPath)
         }
         #endif
         #endif
@@ -1556,7 +1556,7 @@ private struct SpitiRoot: View {
                         }
                         if case .note(let link) = route,
                            let entry = joinedGroups.first(where: {
-                               ($0.groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal) == link.workspaceAddress
+                               ($0.isLocalOnly ? SpitiWorkspaceAddress.defaultLocal : SpitiWorkspaceAddress.forWorkspaceName($0.name)) == link.workspaceAddress
                            }),
                            !(await existingNoteIsAvailable(link, entry.location)) {
                             return .unavailable(reason: "That note is unavailable.")
@@ -1666,10 +1666,10 @@ private struct SpitiRoot: View {
             return unavailable("Note Unavailable", "Join or open a household workspace before opening a note link.")
         }
         closeSettings()
-        let currentAddress = sync.store.groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal
+        let currentAddress = SpitiWorkspaceAddress.forWorkspaceName(sync.store.groupName)
         if deepLink.workspaceAddress != currentAddress {
             guard let entry = joinedGroups.first(where: {
-                ($0.groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal) == deepLink.workspaceAddress
+                ($0.isLocalOnly ? SpitiWorkspaceAddress.defaultLocal : SpitiWorkspaceAddress.forWorkspaceName($0.name)) == deepLink.workspaceAddress
             }) else {
                 return unavailable("Workspace Not Linked", "That household isn’t linked on this device.")
             }

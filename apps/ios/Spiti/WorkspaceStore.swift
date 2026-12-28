@@ -2582,7 +2582,7 @@ final class WorkspaceStore {
         if url.scheme?.lowercased() == "spiti" {
             let brandIcon = SpitiBrandIcon.linkIcon
             if let deepLink = SpitiNoteDeepLink(url: url),
-               deepLink.matches(groupID: groupID),
+               deepLink.matches(workspaceName: groupName),
                case .note(let storagePath) = resolveSelection(forDeepLinkPath: deepLink.path),
                let entry = linkMetadataEntry(forPath: storagePath) {
                 let noteIcon = pluginNoteIcon(forPath: entry.path, frontmatterIcon: entry.icon)

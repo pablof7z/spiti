@@ -8,7 +8,6 @@ use crate::placement_vocabulary::{DISPOSITION_PARAM_ID, Disposition};
 use crate::property_schema::MEMBER_REFERENCE_SCHEME;
 
 pub const LOCAL_WORKSPACE_HOST: &str = "local";
-const SYNCED_GROUP_HOST_PREFIX: &str = "g-";
 const RESERVED_HOSTS: &[&str] = &["invite", "pair", "folder", "note"];
 
 const CAPABILITY_HTTPS_HOST: &str = "notes.f7z.io";
@@ -23,12 +22,12 @@ const CLIPBOARD_TRIM_PUNCTUATION: &[char] = &[
     '.', ',', ';', ':', '!', '?', '(', ')', '"', '\'', '<', '>', '[', ']', '{', '}',
 ];
 
-/// Canonical opaque workspace host address encoded in `spiti://<host>/<logical-path>`.
-/// Synced groups derive a roster-independent opaque host (`g-<32-lowercase-hex>`) from their
-/// immutable UUID; `"local"` is reserved strictly for the default unnamed local workspace.
+/// Canonical workspace host address encoded in `spiti://<slug>/<logical-path>`.
+/// Synced groups use their lowercased ASCII workspace slug (e.g., `"personal"`, `"spitimas"`);
+/// `"local"` is reserved strictly for the default unnamed local workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum FfiWorkspaceAddress {
-    Opaque { host: String },
+    Slug { slug: String },
     DefaultLocal,
 }
 
@@ -87,27 +86,68 @@ pub enum FfiSpitiUrlParseResult {
     NotSpiti,
 }
 
-/// Derives the stable, roster-independent opaque workspace host address for an immutable synced group UUID.
-#[uniffi::export]
-pub fn workspace_address_for_group_id(group_id: String) -> Option<String> {
-    let parsed = uuid::Uuid::parse_str(group_id.trim()).ok()?;
-    Some(format!("{SYNCED_GROUP_HOST_PREFIX}{}", parsed.simple()))
-}
-
-/// Resolves an opaque workspace host address back to its canonical hyphenated lowercase UUID
-/// (strictly behind the workspace-owner boundary).
-#[uniffi::export]
-pub fn group_id_for_workspace_address(host: String) -> Option<String> {
-    let trimmed = host.trim().to_ascii_lowercase();
-    let hex = trimmed.strip_prefix(SYNCED_GROUP_HOST_PREFIX)?;
-    if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
+/// Converts a workspace/group display name into a lowercased ASCII slug (e.g. `"Personal"` -> `"personal"`).
+pub fn slugify_workspace_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
     }
-    let parsed = uuid::Uuid::parse_str(hex).ok()?;
-    Some(parsed.hyphenated().to_string())
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
 }
 
-/// Parses a canonical workspace address wire host (`"local"` or `"g-<32-hex>"`).
+fn is_rejected_uuid_or_opaque_host(host: &str) -> bool {
+    if let Some(hex) = host.strip_prefix("g-")
+        && hex.len() == 32
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return true;
+    }
+    uuid::Uuid::parse_str(host).is_ok()
+}
+
+fn is_valid_workspace_slug(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.is_empty() || bytes.len() > 128 {
+        return false;
+    }
+    if !bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        || !bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+    {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+    {
+        return false;
+    }
+    if raw == LOCAL_WORKSPACE_HOST
+        || RESERVED_HOSTS.contains(&raw)
+        || is_rejected_uuid_or_opaque_host(raw)
+    {
+        return false;
+    }
+    true
+}
+
+/// Derives the canonical workspace URI slug from a workspace/group display name.
+#[uniffi::export]
+pub fn workspace_slug_for_name(name: String) -> Option<String> {
+    let slug = slugify_workspace_name(&name);
+    is_valid_workspace_slug(&slug).then_some(slug)
+}
+
+/// Parses a canonical workspace address wire host (`"local"` or a workspace slug like `"personal"`).
 #[uniffi::export]
 pub fn parse_workspace_address_wire_host(raw: String) -> Option<FfiWorkspaceAddress> {
     let trimmed = raw.trim().to_ascii_lowercase();
@@ -117,16 +157,18 @@ pub fn parse_workspace_address_wire_host(raw: String) -> Option<FfiWorkspaceAddr
     if trimmed == LOCAL_WORKSPACE_HOST {
         return Some(FfiWorkspaceAddress::DefaultLocal);
     }
-    group_id_for_workspace_address(trimmed.clone())?;
-    Some(FfiWorkspaceAddress::Opaque { host: trimmed })
+    if !is_valid_workspace_slug(&trimmed) {
+        return None;
+    }
+    Some(FfiWorkspaceAddress::Slug { slug: trimmed })
 }
 
-/// Formats a canonical workspace address wire host (`"local"` or `"g-<32-hex>"`).
+/// Formats a canonical workspace address wire host (`"local"` or workspace slug).
 #[uniffi::export]
 pub fn format_workspace_address_wire_host(address: FfiWorkspaceAddress) -> String {
     match address {
         FfiWorkspaceAddress::DefaultLocal => LOCAL_WORKSPACE_HOST.to_owned(),
-        FfiWorkspaceAddress::Opaque { host } => host.trim().to_ascii_lowercase(),
+        FfiWorkspaceAddress::Slug { slug } => slug.trim().to_ascii_lowercase(),
     }
 }
 
@@ -349,9 +391,11 @@ pub fn parse_spiti_url(raw: String) -> FfiSpitiUrlParseResult {
 fn format_spiti_note_url_inner(link: &FfiSpitiNoteDeepLink) -> Option<String> {
     let host = match &link.workspace_address {
         FfiWorkspaceAddress::DefaultLocal => LOCAL_WORKSPACE_HOST.to_owned(),
-        FfiWorkspaceAddress::Opaque { host } => {
-            let lowered = host.trim().to_ascii_lowercase();
-            group_id_for_workspace_address(lowered.clone())?;
+        FfiWorkspaceAddress::Slug { slug } => {
+            let lowered = slug.trim().to_ascii_lowercase();
+            if !is_valid_workspace_slug(&lowered) {
+                return None;
+            }
             lowered
         }
     };
@@ -630,14 +674,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn canonical_note_url_round_trips_opaque_workspace_host_and_placement() {
-        let group_id = "11111111-2222-3333-4444-555555555555";
-        let host = workspace_address_for_group_id(group_id.to_owned()).unwrap();
-        assert_eq!(host, "g-11111111222233334444555555555555");
-        assert_eq!(
-            group_id_for_workspace_address(host.clone()).as_deref(),
-            Some(group_id)
-        );
+    fn canonical_note_url_round_trips_workspace_slug_and_placement() {
+        let slug = workspace_slug_for_name("Personal".to_owned()).unwrap();
+        assert_eq!(slug, "personal");
         assert_eq!(
             parse_workspace_address_wire_host("LOCAL".to_owned()),
             Some(FfiWorkspaceAddress::DefaultLocal)
@@ -648,7 +687,7 @@ mod tests {
         );
 
         let link = FfiSpitiNoteDeepLink {
-            workspace_address: FfiWorkspaceAddress::Opaque { host: host.clone() },
+            workspace_address: FfiWorkspaceAddress::Slug { slug: slug.clone() },
             path: "/projects/spiti/architecture".to_owned(),
             item_id: Some("item-42".to_owned()),
             disposition: Some("split-right:33%".to_owned()),
@@ -656,9 +695,7 @@ mod tests {
         let encoded = format_spiti_url(FfiSpitiUrl::Note { link: link.clone() }).unwrap();
         assert_eq!(
             encoded,
-            format!(
-                "spiti://{host}/projects/spiti/architecture?item=item-42&disposition=split-right%3A33%25"
-            )
+            "spiti://personal/projects/spiti/architecture?item=item-42&disposition=split-right%3A33%25"
         );
         assert_eq!(
             parse_spiti_url(encoded),
@@ -669,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn canonical_note_url_rejects_invalid_hosts_and_non_split_sizes() {
+    fn canonical_note_url_rejects_legacy_note_query_and_opaque_uuid_hosts() {
         assert_eq!(
             parse_spiti_url(
                 "spiti://note?group=11111111-2222-3333-4444-555555555555&path=/inbox/a".to_owned()
@@ -677,7 +714,11 @@ mod tests {
             FfiSpitiUrlParseResult::InvalidSpiti
         );
         assert_eq!(
-            parse_spiti_url("spiti://personal/inbox/a".to_owned()),
+            parse_spiti_url("spiti://g-11111111222233334444555555555555/inbox/a".to_owned()),
+            FfiSpitiUrlParseResult::InvalidSpiti
+        );
+        assert_eq!(
+            parse_spiti_url("spiti://11111111-2222-3333-4444-555555555555/inbox/a".to_owned()),
             FfiSpitiUrlParseResult::InvalidSpiti
         );
         assert_eq!(
@@ -777,7 +818,13 @@ mod tests {
 
     #[test]
     fn apply_spiti_uri_placement_rejects_invalid_spiti_uris() {
-        assert!(apply_spiti_uri_placement("spiti://personal/foo", Disposition::NewTab).is_err());
+        assert!(
+            apply_spiti_uri_placement(
+                "spiti://g-11111111222233334444555555555555/foo",
+                Disposition::NewTab
+            )
+            .is_err()
+        );
         assert_eq!(
             apply_spiti_uri_placement("spiti://invite#peer.abc123", Disposition::NewTab).unwrap(),
             "spiti://invite#peer.abc123"

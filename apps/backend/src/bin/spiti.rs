@@ -1285,12 +1285,7 @@ async fn run_read(socket: &Path, args: ReadArgs) -> Result<()> {
             );
             let url_group = match parsed.workspace_address {
                 notes_peer::workspace_url::FfiWorkspaceAddress::DefaultLocal => None,
-                notes_peer::workspace_url::FfiWorkspaceAddress::Opaque { host } => {
-                    let uuid_str =
-                        notes_peer::workspace_url::group_id_for_workspace_address(host.clone())
-                            .with_context(|| format!("unknown workspace address '{host}'"))?;
-                    Some(uuid_str)
-                }
+                notes_peer::workspace_url::FfiWorkspaceAddress::Slug { slug } => Some(slug),
             };
             if let Some(flag) = args.group.explicit_flag() {
                 let (selected, _) = spiti_commands::resolve_group(socket, Some(&flag)).await?;

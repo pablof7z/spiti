@@ -200,13 +200,12 @@ final class AppleCalendarMirrorTests: XCTestCase {
     // MARK: - SpitiNoteDeepLink
 
     func testNoteDeepLinkRoundTripWithGroupAndItem() {
-        let groupID = UUID()
-        let link = SpitiNoteDeepLink(groupID: groupID, path: "trips/crete summer.md", itemID: "due:trips/crete summer.md")
+        let link = SpitiNoteDeepLink(workspaceName: "Personal", path: "trips/crete summer.md", itemID: "due:trips/crete summer.md")
         XCTAssertNotNil(link)
 
         let url = link!.url
         XCTAssertEqual(url.scheme, "spiti")
-        XCTAssertTrue(url.host?.hasPrefix("g-") == true)
+        XCTAssertEqual(url.host, "personal")
         XCTAssertTrue(SpitiNoteDeepLink.isSpitiNoteURL(url))
 
         let parsed = SpitiNoteDeepLink(url: url)
@@ -214,7 +213,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
     }
 
     func testNoteDeepLinkLocalGroupAndInvalidURLRejection() {
-        let link = SpitiNoteDeepLink(groupID: nil, path: "home.md")
+        let link = SpitiNoteDeepLink(workspaceName: nil, path: "home.md")
         XCTAssertNotNil(link)
         let parsed = SpitiNoteDeepLink(url: link!.url)
         XCTAssertEqual(parsed?.workspaceAddress, .defaultLocal)
@@ -223,38 +222,38 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://pair#abc")!))
         XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "https://example.com/note?path=home.md")!))
         XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://note?group=local&path=home.md")!))
-        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://not-a-uuid.md")!))
+        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://g-11111111222233334444555555555555/home.md")!))
+        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://11111111-2222-3333-4444-555555555555/home.md")!))
         XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://local/../secret.md")!))
         XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://local/a?disposition=bogus")!))
     }
 
-    func testNoteDeepLinkSupportsOpaqueLogicalPathsAndDispositions() throws {
-        let groupID = UUID()
-        let addr = SpitiWorkspaceAddress.forGroupID(groupID).hostString
-        let rootURL = try XCTUnwrap(URL(string: "spiti://\(addr)/?disposition=new-window"))
+    func testNoteDeepLinkSupportsSlugLogicalPathsAndDispositions() throws {
+        let rootURL = try XCTUnwrap(URL(string: "spiti://personal/?disposition=new-window"))
         let rootLink = try XCTUnwrap(SpitiNoteDeepLink(url: rootURL))
-        XCTAssertTrue(rootLink.matches(groupID: groupID))
+        XCTAssertTrue(rootLink.matches(workspaceName: "Personal"))
         XCTAssertEqual(rootLink.path, "/")
         XCTAssertEqual(rootLink.disposition, .newWindow)
         XCTAssertEqual(SpitiNoteDeepLink(url: rootLink.url), rootLink)
 
-        let viewURL = try XCTUnwrap(URL(string: "spiti://\(addr)/views/todos?disposition=split-right%3A33%25"))
+        let viewURL = try XCTUnwrap(URL(string: "spiti://personal/views/todos?disposition=split-right%3A33%25"))
         let viewLink = try XCTUnwrap(SpitiNoteDeepLink(url: viewURL))
         XCTAssertEqual(viewLink.path, "/views/todos")
         XCTAssertEqual(viewLink.disposition, .splitRight(.fraction(0.33)))
         XCTAssertEqual(viewLink.disposition?.splitSize, .fraction(0.33))
         XCTAssertEqual(SpitiNoteDeepLink(url: viewLink.url), viewLink)
 
-        let draftURL = try XCTUnwrap(URL(string: "spiti://\(addr)/path1/non-existent?disposition=background-tab"))
+        let draftURL = try XCTUnwrap(URL(string: "spiti://personal/path1/non-existent?disposition=background-tab"))
         let draftLink = try XCTUnwrap(SpitiNoteDeepLink(url: draftURL))
         XCTAssertEqual(draftLink.path, "/path1/non-existent")
         XCTAssertEqual(draftLink.disposition, .backgroundTab)
     }
 
-    func testOpaqueWorkspaceURIRoundTripAndRegistryResolution() throws {
+    func testWorkspaceSlugURIRoundTripAndRegistryResolution() throws {
         let personalID = UUID()
         let familyID = UUID()
-        let personalLink = try XCTUnwrap(SpitiNoteDeepLink(groupID: personalID, path: "/projects/spiti/work/uri"))
+        let personalLink = try XCTUnwrap(SpitiNoteDeepLink(workspaceName: "Personal", path: "/projects/spiti/work/uri"))
+        XCTAssertEqual(personalLink.uri.absoluteString, "spiti://personal/projects/spiti/work/uri")
         XCTAssertTrue(SpitiNoteDeepLink.isSpitiNoteURL(personalLink.uri))
         XCTAssertFalse(SpitiNoteDeepLink.isSpitiNoteURL(URL(string: "spiti://invite#peer.abc")))
         XCTAssertFalse(SpitiNoteDeepLink.isSpitiNoteURL(URL(string: "spiti://pair#pair.abc")))
@@ -264,8 +263,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertEqual(parsed, personalLink)
         XCTAssertEqual(parsed.path, "/projects/spiti/work/uri")
 
-        let familyAddr = SpitiWorkspaceAddress.forGroupID(familyID).hostString
-        let spacedURL = try XCTUnwrap(URL(string: "spiti://\(familyAddr)/trips/crete%20summer?disposition=split-right"))
+        let spacedURL = try XCTUnwrap(URL(string: "spiti://family-notes/trips/crete%20summer?disposition=split-right"))
         let spacedLink = try XCTUnwrap(SpitiNoteDeepLink(url: spacedURL))
         XCTAssertEqual(spacedLink.path, "/trips/crete summer")
         XCTAssertEqual(spacedLink.disposition, .splitRight)
@@ -751,7 +749,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         let data = try XCTUnwrap(ICalendarExporter.export(
             items: [allDay, timed],
             viewTitle: "Summer\rTrip",
-            groupID: nil,
+            workspaceName: nil,
             now: start,
             calendar: utc
         ))
@@ -781,7 +779,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         let data = try XCTUnwrap(ICalendarExporter.export(
             items: [item],
             viewTitle: "Calendar",
-            groupID: nil,
+            workspaceName: nil,
             now: start,
             calendar: buddhist
         ))
@@ -789,7 +787,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertTrue(text.contains("DTSTART;VALUE=DATE:20260710\r\n"))
         XCTAssertTrue(text.contains("DTEND;VALUE=DATE:20260711\r\n"))
 
-        XCTAssertNil(ICalendarExporter.export(items: [], viewTitle: "Empty", groupID: nil, now: start))
+        XCTAssertNil(ICalendarExporter.export(items: [], viewTitle: "Empty", workspaceName: nil, now: start))
     }
 
     func testTimedSegmentUsesWallClockMinutesAcrossSpringForwardDST() throws {
@@ -811,12 +809,10 @@ final class AppleCalendarMirrorTests: XCTestCase {
         let start = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 7, day: 10)))
         let longPath = "projects/summer-vacation-2026/crete-itinerary/very-long-note-filename-exceeding-seventy-five-octets.md"
         let item = makeItem(id: "date:\(longPath)", path: longPath, title: "Trip", start: start, end: start, isAllDay: true)
-        let groupID = UUID()
-
         let data = try XCTUnwrap(ICalendarExporter.export(
             items: [item],
             viewTitle: "Calendar",
-            groupID: groupID,
+            workspaceName: "Personal",
             now: start,
             calendar: cal
         ))
@@ -825,7 +821,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
             XCTAssertLessThanOrEqual(rawLine.utf8.count, 75, "Line exceeded 75 octets: \(rawLine)")
         }
         let unfolded = text.replacingOccurrences(of: "\r\n ", with: "")
-        XCTAssertTrue(unfolded.contains("URL:spiti://g-"))
+        XCTAssertTrue(unfolded.contains("URL:spiti://personal/"))
         let uidLine = try XCTUnwrap(unfolded.components(separatedBy: "\r\n").first { $0.hasPrefix("UID:") })
         XCTAssertFalse(uidLine.contains("/"))
         XCTAssertFalse(uidLine.contains(" "))

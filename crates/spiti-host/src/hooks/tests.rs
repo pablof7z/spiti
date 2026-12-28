@@ -2772,13 +2772,7 @@ async fn execute_hook_dispatches_ui_command_via_bridge_and_handles_unavailable()
     assert_eq!(captured_json["params"]["id"], "workspace.new-note");
     assert_eq!(captured_json["params"]["activate"], false);
     assert_eq!(captured_json["params"]["path"], "/notes/trigger");
-    assert_eq!(
-        captured_json["params"]["workspace_address"],
-        notes_peer::workspace_url::workspace_address_for_group_id(
-            workspace_group_id.hyphenated().to_string()
-        )
-        .unwrap()
-    );
+    assert_eq!(captured_json["params"]["workspace_address"], "personal");
     assert_eq!(
         captured_json["params"]["arguments"]["note"],
         "/notes/trigger"

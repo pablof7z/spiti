@@ -775,6 +775,7 @@ object IcsExporter {
         items: List<WorkspaceCalendarItem>,
         viewTitle: String,
         groupId: String?,
+        workspaceName: String? = groupId,
         now: Instant = Instant.now(),
         zoneId: ZoneId = ZoneId.systemDefault()
     ): ByteArray? {
@@ -800,7 +801,7 @@ object IcsExporter {
             }
             val uid = "$groupToken-${item.id}".replace(" ", "_") + "@spiti.app"
             val deepLink = NotesInviteLinkParser.buildNoteUrl(
-                groupId = groupId,
+                workspaceName = workspaceName,
                 logicalPath = item.pagePath,
                 itemId = item.id
             )

@@ -133,7 +133,7 @@ extension WorkspaceRootView {
 
         let rawURI = address.rawValue
         let shouldDismissOverlays = input.mode == .interactive || input.dismissNavigationOverlays
-        let currentWorkspaceAddress = store.groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal
+        let currentWorkspaceAddress = SpitiWorkspaceAddress.forWorkspaceName(store.groupName)
         if case .workspace(let owned) = address.destination {
             switch WorkspaceNavigator.ownedURIDestination(
                 owned,

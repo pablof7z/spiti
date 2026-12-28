@@ -160,7 +160,7 @@ class DeviceCalendarMirror(
                 ),
             ).calendarItems
             provider.reconcile(key, "Spiti+ · ${state.resolvedGroupTitle} · ${view.title}", items.map {
-                it.toCalendarMirrorEvent(key.groupId)
+                it.toCalendarMirrorEvent(state.activeGroupName)
             })
             setMessage(key, null)
         } catch (cancelled: CancellationException) {

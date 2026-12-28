@@ -403,7 +403,7 @@ private actor EventKitMirrorWorker {
         claimedCalendarIDs: Set<String>,
         viewTitle: String,
         items: [WorkspaceCalendarItem],
-        groupID: UUID?,
+        workspaceName: String?,
         now: Date,
         calendar: Calendar
     ) throws -> AppleCalendarReconcileOutcome {
@@ -474,7 +474,7 @@ private actor EventKitMirrorWorker {
             let record = AppleCalendarMirrorCoordinator.desiredEventRecord(
                 for: item,
                 viewTitle: viewTitle,
-                groupID: groupID
+                workspaceName: workspaceName
             )
             if let key = record.url?.absoluteString {
                 desiredByURL[key] = record
@@ -620,11 +620,11 @@ final class AppleCalendarMirrorCoordinator {
     nonisolated static func desiredEventRecord(
         for item: WorkspaceCalendarItem,
         viewTitle: String,
-        groupID: UUID?
+        workspaceName: String?
     ) -> ManagedCalendarEventRecord {
         let formattedTitle = item.title
         let deepLinkURL = SpitiNoteDeepLink(
-            groupID: groupID,
+            workspaceName: workspaceName,
             path: item.pagePath,
             itemID: item.id
         )?.url
@@ -813,7 +813,7 @@ final class AppleCalendarMirrorCoordinator {
                 claimedCalendarIDs: claimedCalendarIDs,
                 viewTitle: view.title,
                 items: items,
-                groupID: groupID,
+                workspaceName: groupName,
                 now: now,
                 calendar: calendar
             )
@@ -1047,7 +1047,7 @@ enum ICalendarExporter {
     static func export(
         items: [WorkspaceCalendarItem],
         viewTitle: String,
-        groupID: UUID?,
+        workspaceName: String?,
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> Data? {
@@ -1063,10 +1063,10 @@ enum ICalendarExporter {
         let dtStamp = utcDateTimeString(now)
         for item in items {
             let summary = item.title
-            let uidSeed = "\(groupID?.uuidString.lowercased() ?? "local")-\(item.id)"
+            let uidSeed = "\(SpitiWorkspaceAddress.forWorkspaceName(workspaceName).hostString)-\(item.id)"
             let safeSeed = sanitizeUIDComponent(uidSeed)
             let uid = "\(safeSeed)@spiti.app"
-            let deepLink = SpitiNoteDeepLink(groupID: groupID, path: item.pagePath, itemID: item.id)?.url
+            let deepLink = SpitiNoteDeepLink(workspaceName: workspaceName, path: item.pagePath, itemID: item.id)?.url
 
             lines.append("BEGIN:VEVENT")
             lines.append("UID:\(uid)")

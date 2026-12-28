@@ -13,9 +13,8 @@ import uniffi.notes_peer.extractSpitiCapabilityUrl
 import uniffi.notes_peer.formatSpitiCapabilityHttpsUrl
 import uniffi.notes_peer.formatSpitiUrl
 import uniffi.notes_peer.formatWorkspaceAddressWireHost
-import uniffi.notes_peer.groupIdForWorkspaceAddress
 import uniffi.notes_peer.parseSpitiUrl
-import uniffi.notes_peer.workspaceAddressForGroupId
+import uniffi.notes_peer.workspaceSlugForName
 
 /**
  * UniFFI adapter in `core-peer` implementing `core-domain`'s `SpitiDeepLinkCodec`
@@ -25,20 +24,14 @@ object SpitiDeepLinkNativeCodec : SpitiDeepLinkCodec {
     private fun SpitiWorkspaceAddress.toFfi(): FfiWorkspaceAddress =
         when (this) {
             is SpitiWorkspaceAddress.DefaultLocal -> FfiWorkspaceAddress.DefaultLocal
-            is SpitiWorkspaceAddress.Opaque -> FfiWorkspaceAddress.Opaque(host)
+            is SpitiWorkspaceAddress.Slug -> FfiWorkspaceAddress.Slug(slug)
         }
 
-    override fun workspaceAddressForGroupId(groupId: String?): SpitiWorkspaceAddress {
-        val raw = groupId?.trim()?.takeIf { it.isNotEmpty() } ?: return SpitiWorkspaceAddress.DefaultLocal
-        val host = workspaceAddressForGroupId(raw) ?: return SpitiWorkspaceAddress.DefaultLocal
-        return SpitiWorkspaceAddress.Opaque(host)
+    override fun workspaceAddressForName(workspaceName: String?): SpitiWorkspaceAddress {
+        val raw = workspaceName?.trim()?.takeIf { it.isNotEmpty() } ?: return SpitiWorkspaceAddress.DefaultLocal
+        val slug = workspaceSlugForName(raw) ?: return SpitiWorkspaceAddress.DefaultLocal
+        return SpitiWorkspaceAddress.Slug(slug)
     }
-
-    override fun groupIdForWorkspaceAddress(address: SpitiWorkspaceAddress): String? =
-        when (address) {
-            is SpitiWorkspaceAddress.DefaultLocal -> null
-            is SpitiWorkspaceAddress.Opaque -> groupIdForWorkspaceAddress(address.host)
-        }
 
     override fun formatWorkspaceAddressWireHost(address: SpitiWorkspaceAddress): String =
         formatWorkspaceAddressWireHost(address.toFfi())
@@ -82,7 +75,7 @@ object SpitiDeepLinkNativeCodec : SpitiDeepLinkCodec {
                 val ffi = parsed.link
                 val address = when (val addr = ffi.workspaceAddress) {
                     is FfiWorkspaceAddress.DefaultLocal -> SpitiWorkspaceAddress.DefaultLocal
-                    is FfiWorkspaceAddress.Opaque -> SpitiWorkspaceAddress.Opaque(addr.host)
+                    is FfiWorkspaceAddress.Slug -> SpitiWorkspaceAddress.Slug(addr.slug)
                 }
                 val explicitDisp = ffi.disposition?.let(Disposition::parseWire)
                 val canonical = formatNoteUrl(address, ffi.path, ffi.itemId, explicitDisp) ?: return null

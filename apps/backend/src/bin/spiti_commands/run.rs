@@ -20,7 +20,6 @@ use tokio::time::timeout;
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
 use super::mac_app::{exchange_connect_only, resolve_app_socket_path};
 use super::{
-    group_selector_id,
     mac_app::{ResponseWait, send_app_command},
     resolve_group, rpc,
 };
@@ -150,13 +149,9 @@ pub(crate) async fn run_app_command(
 
     let workspace_address = match selector {
         Some(group) => {
-            let group_id = match group_selector_id(group) {
-                Some(id) => id,
-                None => resolve_group(daemon_socket, Some(group)).await?.0,
-            };
-            notes_peer::workspace_url::workspace_address_for_group_id(
-                group_id.hyphenated().to_string(),
-            )
+            let (_, group_name) = resolve_group(daemon_socket, Some(group)).await?;
+            notes_peer::workspace_url::workspace_slug_for_name(group_name)
+                .or_else(|| notes_peer::workspace_url::workspace_slug_for_name(group.to_owned()))
         }
         None => None,
     };

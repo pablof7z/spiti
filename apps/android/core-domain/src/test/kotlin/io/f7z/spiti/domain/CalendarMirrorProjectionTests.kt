@@ -54,7 +54,7 @@ class CalendarMirrorProjectionTests {
         assertEquals("Coffee", revised.title)
         val link = revised.description.substringAfterLast("\n\n")
         val decoded = NotesInviteLinkParser.parseNoteDeepLink(link)
-        assertEquals(StubCalendarCodec.workspaceAddressForGroupId(group), decoded?.workspaceAddress)
+        assertEquals(StubCalendarCodec.workspaceAddressForName(group), decoded?.workspaceAddress)
         assertEquals("/event.md", decoded?.path)
         assertFalse(revised.description.contains("Private body"))
     }
@@ -66,15 +66,14 @@ class CalendarMirrorProjectionTests {
     ).calendar.items.single().toCalendarMirrorEvent(group, zone)
 
     private object StubCalendarCodec : SpitiDeepLinkCodec {
-        override fun workspaceAddressForGroupId(groupId: String?): SpitiWorkspaceAddress =
-            if (groupId == null) SpitiWorkspaceAddress.DefaultLocal
-            else SpitiWorkspaceAddress.Opaque("g-${groupId.replace("-", "")}")
+        override fun workspaceAddressForName(workspaceName: String?): SpitiWorkspaceAddress =
+            if (workspaceName.isNullOrBlank()) SpitiWorkspaceAddress.DefaultLocal
+            else SpitiWorkspaceAddress.Slug(workspaceName.lowercase())
 
-        override fun groupIdForWorkspaceAddress(address: SpitiWorkspaceAddress): String? = null
         override fun formatWorkspaceAddressWireHost(address: SpitiWorkspaceAddress): String =
             when (address) {
                 is SpitiWorkspaceAddress.DefaultLocal -> "stub-local"
-                is SpitiWorkspaceAddress.Opaque -> address.host
+                is SpitiWorkspaceAddress.Slug -> address.slug
             }
 
         override fun formatNoteUrl(
@@ -96,7 +95,7 @@ class CalendarMirrorProjectionTests {
             val host = rest.substring(0, slash)
             val path = rest.substring(slash)
             return ParsedSpitiLink.NoteDeepLink(
-                workspaceAddress = SpitiWorkspaceAddress.Opaque(host),
+                workspaceAddress = SpitiWorkspaceAddress.Slug(host),
                 path = path,
                 canonicalUrl = rawUrl,
             )

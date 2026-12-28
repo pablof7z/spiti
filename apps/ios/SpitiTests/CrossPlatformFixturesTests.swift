@@ -172,11 +172,11 @@ final class CrossPlatformFixturesTests: XCTestCase {
             if let rawUrl = item["rawUrl"] as? String, let url = URL(string: rawUrl) {
                 XCTAssertNil(SpitiNoteDeepLink(url: url), "Expected rejection for \(rawUrl)")
             } else {
-                let groupID = (item["groupId"] as? String).flatMap(UUID.init(uuidString:))
+                let workspaceName = item["workspaceName"] as? String
                 let path = try XCTUnwrap(item["path"] as? String)
                 let itemID = item["itemId"] as? String
                 let expected = try XCTUnwrap(item["expectedUrl"] as? String)
-                let built = try XCTUnwrap(SpitiNoteDeepLink(groupID: groupID, path: path, itemID: itemID))
+                let built = try XCTUnwrap(SpitiNoteDeepLink(workspaceName: workspaceName, path: path, itemID: itemID))
                 XCTAssertEqual(built.uri.absoluteString, expected)
                 XCTAssertEqual(SpitiNoteDeepLink(url: built.uri), built)
             }

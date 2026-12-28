@@ -170,7 +170,7 @@ extension WorkspaceSceneCommandDispatcher {
         if let raw = rawGroup, let address = SpitiWorkspaceAddress(wireHost: raw) {
             let byAddress = Dictionary(
                 environment.joinedGroups.map { entry in
-                    (entry.groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal, entry)
+                    (entry.isLocalOnly ? .defaultLocal : SpitiWorkspaceAddress.forWorkspaceName(entry.name), entry)
                 },
                 uniquingKeysWith: { first, _ in first }
             )

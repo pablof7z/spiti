@@ -682,8 +682,8 @@ private fun ShellMainContent(
                                         )
                                     }
                                 }
-                                val noteDeepLink = state.activeGroupId?.let { gid ->
-                                    NotesInviteLinkParser.buildNoteUrl(groupId = gid, logicalPath = activeNotePath)
+                                val noteDeepLink = state.activeGroupName.takeIf { it.isNotBlank() }?.let { groupName ->
+                                    NotesInviteLinkParser.buildNoteUrl(workspaceName = groupName, logicalPath = activeNotePath)
                                 }
                                 if (noteDeepLink != null) {
                                     DropdownMenuItem(

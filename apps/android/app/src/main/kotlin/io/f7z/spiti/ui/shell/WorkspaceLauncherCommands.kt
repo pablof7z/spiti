@@ -53,7 +53,7 @@ internal fun workspaceLauncherCommands(
             addCommand(WorkspaceCommandID.PAGE_SETTINGS, "Page Settings", "Note") { onPageAction(LauncherPageAction.SETTINGS) }
             addCommand(WorkspaceCommandID.NOTE_HISTORY, "Changes", "Note") { onPageAction(LauncherPageAction.CHANGES) }
             addCommand(WorkspaceCommandID.COPY_MARKDOWN, "Copy Markdown", "Clipboard") { onCopy(currentNote) }
-            NotesInviteLinkParser.buildNoteUrl(groupId, logicalPath)?.let { uri ->
+            NotesInviteLinkParser.buildNoteUrl(state.activeGroupName, logicalPath)?.let { uri ->
                 addCommand(WorkspaceCommandID.COPY_URI, "Copy URI", "Clipboard") { onCopy(uri) }
             }
         }

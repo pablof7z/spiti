@@ -542,22 +542,18 @@ final class LauncherTests: XCTestCase {
             "/Users/pablo/SpitiMirror/projects/spiti/ideas/launcher.md"
         )
 
-        let personalID = UUID()
-        let personalAddr = SpitiWorkspaceAddress.forGroupID(personalID).hostString
-        let uri = CommandPalettePathFormatter.uri(for: rawPath, groupID: personalID)
-        XCTAssertEqual(uri, "spiti://\(personalAddr)/projects/spiti/ideas/launcher")
+        let uri = CommandPalettePathFormatter.uri(for: rawPath, workspaceName: "Personal")
+        XCTAssertEqual(uri, "spiti://personal/projects/spiti/ideas/launcher")
         let parsed = uri.flatMap(URL.init(string:)).flatMap { SpitiNoteDeepLink(url: $0) }
-        XCTAssertTrue(parsed?.matches(groupID: personalID) == true)
+        XCTAssertTrue(parsed?.matches(workspaceName: "Personal") == true)
         XCTAssertEqual(parsed?.path, "/projects/spiti/ideas/launcher")
 
-        let familyID = UUID()
-        let familyAddr = SpitiWorkspaceAddress.forGroupID(familyID).hostString
         XCTAssertEqual(
-            CommandPalettePathFormatter.uri(for: "home.md", groupID: familyID),
-            "spiti://\(familyAddr)/home"
+            CommandPalettePathFormatter.uri(for: "home.md", workspaceName: "Family"),
+            "spiti://family/home"
         )
         XCTAssertEqual(
-            CommandPalettePathFormatter.uri(for: rawPath, groupID: nil),
+            CommandPalettePathFormatter.uri(for: rawPath, workspaceName: nil),
             "spiti://local/projects/spiti/ideas/launcher"
         )
     }
@@ -1822,7 +1818,7 @@ final class LauncherTests: XCTestCase {
         let mailItem = try XCTUnwrap(LauncherRanker.urlActionItems(for: mailTarget).first)
         let groupCmd = LauncherItem(kind: .command(
             descriptor: LauncherCommandDescriptor(
-                target: CommandTarget.switchGroupTarget(id: UUID()),
+                target: CommandTarget.switchGroupTarget(workspaceName: "Personal"),
                 title: "Switch Group: Personal",
                 category: .groups,
                 systemImage: "person.2"

@@ -1671,18 +1671,18 @@ class WorkspaceStore(
                 setError("This note belongs to a workspace on another device.")
                 return@launch
             }
-            val targetGroupId = NotesInviteLinkParser.deepLinkCodec.groupIdForWorkspaceAddress(link.workspaceAddress)
+            val matchedEntry = _uiState.value.joinedGroups.firstOrNull {
+                NotesInviteLinkParser.deepLinkCodec.workspaceAddressForName(it.name) == link.workspaceAddress
+            }
+            val targetGroupId = matchedEntry?.id
+            if (targetGroupId == null) {
+                setError("That household isn't linked on this device.")
+                return@launch
+            }
             val currentGroupId = _uiState.value.activeGroupId
-            if (targetGroupId != null && !targetGroupId.equals(currentGroupId, ignoreCase = true)) {
-                val entry = _uiState.value.joinedGroups.firstOrNull {
-                    it.id.equals(targetGroupId, ignoreCase = true)
-                }
-                if (entry == null) {
-                    setError("That household isn't linked on this device.")
-                    return@launch
-                }
-                switchGroupInternal(entry.id)
-                if (_uiState.value.activeGroupId != entry.id) return@launch
+            if (!targetGroupId.equals(currentGroupId, ignoreCase = true)) {
+                switchGroupInternal(targetGroupId)
+                if (_uiState.value.activeGroupId != targetGroupId) return@launch
             }
             val normalized = normalizeNotePath(link.path) ?: link.path
             storeMutex.withLock {

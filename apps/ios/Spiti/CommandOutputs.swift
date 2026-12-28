@@ -215,7 +215,7 @@ enum CommandOutputSchemas {
         return CommandPalettePathFormatter.uri(
             for: canonical,
             in: .empty,
-            groupID: store.groupID
+            workspaceName: store.groupName
         )
     }
 

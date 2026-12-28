@@ -79,7 +79,7 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
     func workspaceURI(forLogicalPath logicalPath: String) -> String? {
         guard let store = host?.hostStore else {
             let canonical = CanonicalLogicalPath(logicalPath).rawValue
-            return CommandPalettePathFormatter.uri(for: canonical, in: .empty, groupID: nil)
+            return CommandPalettePathFormatter.uri(for: canonical, in: .empty, workspaceName: nil)
         }
         return CommandOutputSchemas.workspaceURI(forLogicalPath: logicalPath, store: store)
     }

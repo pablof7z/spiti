@@ -80,9 +80,9 @@ internal object WorkspaceCommandID {
     const val FORWARD = "navigation.forward"
     const val SETTINGS = "app.settings"
 
-    fun switchGroupTarget(groupId: String?): LauncherTarget.Command {
+    fun switchGroupTarget(workspaceName: String?): LauncherTarget.Command {
         val codec = io.f7z.spiti.domain.invites.NotesInviteLinkParser.deepLinkCodec
-        val address = codec.workspaceAddressForGroupId(groupId)
+        val address = codec.workspaceAddressForName(workspaceName)
         return LauncherTarget.Command(SWITCH_GROUP, mapOf("group" to codec.formatWorkspaceAddressWireHost(address)))
     }
 }

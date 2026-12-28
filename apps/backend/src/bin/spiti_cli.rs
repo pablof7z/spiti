@@ -223,7 +223,7 @@ pub(crate) enum Command {
     #[command(
         display_order = 102,
         after_long_help = styled_examples(&[
-            "spiti read spiti://g-<workspace-id>/projects/spiti",
+            "spiti read spiti://personal/projects/spiti",
             "spiti read /projects/spiti -g personal",
             "spiti read /projects/spiti --json --depth 2 -g personal",
         ])
@@ -300,7 +300,7 @@ pub(crate) enum Command {
         long_about = "Open any logical Spiti+ path, local file/folder, or URI (`spiti://`, `file://`, `https://`, plugin URIs, or OS-handled URIs like `mailto:`) in the Spiti+ Mac app.\n\nDefaults to revealing an already-open tab or pane for workspace paths. Opening a path that does not exist yet opens an empty draft buffer that is created only when you write to it.",
         after_long_help = styled_examples(&[
             "spiti open /projects/spiti -g personal",
-            "spiti open spiti://g-<workspace-id>/projects/spiti --new-tab",
+            "spiti open spiti://personal/projects/spiti --new-tab",
             "spiti open https://example.com --split=right",
             "spiti open /views/todos --new-tab -g personal",
         ])

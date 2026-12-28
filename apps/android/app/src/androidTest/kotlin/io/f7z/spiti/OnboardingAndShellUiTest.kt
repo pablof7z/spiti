@@ -275,20 +275,21 @@ class OnboardingAndShellUiTest {
         createGroupFromOnboarding(groupName = "Linked Group", displayName = "Elena")
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as SpitiApplication
         val store = app.workspaceStore
-        val targetGroup = requireNotNull(store.uiState.value.activeGroupId)
+        val targetGroupId = requireNotNull(store.uiState.value.activeGroupId)
+        val targetGroupName = store.uiState.value.activeGroupName
         store.createNoteAtPath("home.md", "# Linked Group\n")
         composeRule.waitUntil(10_000) { "home.md" in store.uiState.value.notesMap }
         store.createGroup("Other Group", "Elena")
         composeRule.waitUntil(10_000) { store.uiState.value.activeGroupName == "Other Group" }
 
         runBlocking { store.resetForTest(localFixture = true) }
-        val link = requireNotNull(NotesInviteLinkParser.buildNoteUrl(targetGroup, "home.md"))
+        val link = requireNotNull(NotesInviteLinkParser.buildNoteUrl(targetGroupName, "home.md"))
         composeRule.runOnIdle {
             store.handleIncomingLink(link)
             assertNull(store.uiState.value.errorMessage)
         }
         runBlocking { store.reloadAfterTestReset() }
-        composeRule.waitUntil(10_000) { store.uiState.value.activeGroupId == targetGroup }
+        composeRule.waitUntil(10_000) { store.uiState.value.activeGroupId == targetGroupId }
         assertEquals("# Linked Group\n", store.uiState.value.notesMap["home.md"])
     }
 

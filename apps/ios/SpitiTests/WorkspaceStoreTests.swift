@@ -1221,11 +1221,9 @@ final class WorkspaceStoreTests: XCTestCase {
         )
         let project1Node = try XCTUnwrap(checklistTree.first(where: { $0.notePath == "project1.md" }))
         XCTAssertNil(project1Node.children)
-        let groupID = UUID()
-        let expectedHost = SpitiWorkspaceAddress.forGroupID(groupID).hostString
         XCTAssertEqual(
-            CommandPalettePathFormatter.uri(for: "projects/workout.md.md", in: index.pathCatalog, groupID: groupID),
-            "spiti://\(expectedHost)/projects/workout.md"
+            CommandPalettePathFormatter.uri(for: "projects/workout.md.md", in: index.pathCatalog, workspaceName: "Personal"),
+            "spiti://personal/projects/workout.md"
         )
     }
 

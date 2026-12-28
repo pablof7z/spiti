@@ -2587,7 +2587,7 @@ final class PluginHostTests: XCTestCase {
 
     func testSpitiDeepLinkPresentationRespectsLocalGroupAndRootPath() throws {
         let localLink = try XCTUnwrap(SpitiNoteDeepLink(url: URL(string: "spiti://local/books")!))
-        XCTAssertFalse(localLink.matches(groupID: UUID()))
+        XCTAssertFalse(localLink.matches(workspaceName: "Family"))
 
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-deeplink-pres-\(UUID().uuidString)")

@@ -73,13 +73,13 @@
   ],
   "noteDeepLinkCases": [
     {
-      "groupId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "workspaceName": "Personal",
       "path": "/trips/crete summer+fun.md",
       "itemId": "due:trips/crete summer+fun.md",
-      "expectedUrl": "spiti://g-aaaaaaaabbbb4ccc8dddeeeeeeeeeeee/trips/crete%20summer+fun.md?item=due%3Atrips%2Fcrete+summer%2Bfun.md"
+      "expectedUrl": "spiti://personal/trips/crete%20summer+fun.md?item=due%3Atrips%2Fcrete+summer%2Bfun.md"
     },
     {
-      "groupId": null,
+      "workspaceName": null,
       "path": "/home.md",
       "itemId": null,
       "expectedUrl": "spiti://local/home.md"
@@ -89,11 +89,11 @@
       "expectedValid": false
     },
     {
-      "rawUrl": "spiti://not-a-uuid/home.md",
+      "rawUrl": "spiti://g-aaaaaaaabbbb4ccc8dddeeeeeeeeeeee/home.md",
       "expectedValid": false
     },
     {
-      "rawUrl": "spiti://personal/projects/spiti",
+      "rawUrl": "spiti://aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/home.md",
       "expectedValid": false
     },
     {

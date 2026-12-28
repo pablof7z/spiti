@@ -750,7 +750,7 @@ mod tests {
     fn uris_resolve_without_default_workspace_and_reject_workspace_flag() {
         let tmp = tempdir().unwrap();
         for uri in [
-            "spiti://g-11111111222233334444555555555555/projects/spiti",
+            "spiti://personal/projects/spiti",
             "spiti://folder?path=/tmp/foo",
             "https://example.com/docs?q=1",
             "mosaico://channel/household",
@@ -798,7 +798,7 @@ mod tests {
 
         let bad_err = resolve_open_target(
             &OpenResolveInput {
-                raw_target: "spiti://personal/projects/spiti",
+                raw_target: "spiti://g-11111111222233334444555555555555/projects/spiti",
                 cwd: tmp.path(),
                 home_dir: Some(tmp.path()),
                 explicit_workspace_flag: None,
@@ -1006,7 +1006,7 @@ mod tests {
             None
         ));
         assert!(!needs_default_workspace_probe(
-            "spiti://g-11111111222233334444555555555555/projects/spiti",
+            "spiti://personal/projects/spiti",
             tmp.path(),
             None
         ));

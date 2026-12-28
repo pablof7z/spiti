@@ -308,11 +308,8 @@ enum CommandTarget: Codable, Hashable, Sendable {
         command(id: CommandID.layoutSwitch, boundArguments: [LayoutSwitchArgs.layout: .string(id.rawValue)])
     }
 
-    static func switchGroupTarget(id: UUID) -> CommandTarget {
-        command(
-            id: CommandID.switchGroup,
-            boundArguments: [SwitchGroupCommandArgs.group: .string(SpitiWorkspaceAddress.forGroupID(id).hostString)]
-        )
+    static func switchGroupTarget(workspaceName: String?) -> CommandTarget {
+        switchGroupTarget(address: SpitiWorkspaceAddress.forWorkspaceName(workspaceName))
     }
 
     static func switchGroupTarget(address: SpitiWorkspaceAddress) -> CommandTarget {

@@ -20,26 +20,25 @@ class SpitiUriConformanceTest {
 
     @Test
     fun nativeCodecRoundTripsCanonicalNotesInvitesAndPairing() {
-        val groupId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
         val noteUrl = NotesInviteLinkParser.buildNoteUrl(
-            groupId = groupId,
+            workspaceName = "Personal",
             logicalPath = "/trips/crete summer+fun.md",
             itemId = "due:trips/crete summer+fun.md",
         )
         assertEquals(
-            "spiti://g-aaaaaaaabbbb4ccc8dddeeeeeeeeeeee/trips/crete%20summer+fun.md?item=due%3Atrips%2Fcrete+summer%2Bfun.md",
+            "spiti://personal/trips/crete%20summer+fun.md?item=due%3Atrips%2Fcrete+summer%2Bfun.md",
             noteUrl,
         )
         val parsedNote = NotesInviteLinkParser.parseNoteDeepLink(noteUrl!!)
         assertNotNull(parsedNote)
         assertEquals(
-            groupId,
-            NotesInviteLinkParser.deepLinkCodec.groupIdForWorkspaceAddress(parsedNote!!.workspaceAddress),
+            NotesInviteLinkParser.deepLinkCodec.workspaceAddressForName("Personal"),
+            parsedNote!!.workspaceAddress,
         )
         assertEquals("/trips/crete summer+fun.md", parsedNote.path)
         assertEquals("due:trips/crete summer+fun.md", parsedNote.itemId)
 
-        assertNull(NotesInviteLinkParser.parseNoteDeepLink("spiti://personal/projects/spiti"))
+        assertNull(NotesInviteLinkParser.parseNoteDeepLink("spiti://g-aaaaaaaabbbb4ccc8dddeeeeeeeeeeee/projects/spiti"))
         assertNull(NotesInviteLinkParser.parse("https://notes.f7z.io/invite?extra=1#peer.abc123"))
 
         val invite = NotesInviteLinkParser.parseGroupInvite("https://notes.f7z.io/invite#peer.abc123_XYZ-9")

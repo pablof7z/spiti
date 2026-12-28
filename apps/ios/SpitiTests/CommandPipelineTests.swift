@@ -1550,10 +1550,8 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     func testWorkspaceURINavigationTypedRelocationAndPruning() throws {
-        let groupID = UUID()
-        let otherGroupID = UUID()
-        let currentAddress = SpitiWorkspaceAddress.forGroupID(groupID)
-        let otherAddress = SpitiWorkspaceAddress.forGroupID(otherGroupID)
+        let currentAddress = SpitiWorkspaceAddress.forWorkspaceName("Personal")
+        let otherAddress = SpitiWorkspaceAddress.forWorkspaceName("Spitimas")
         let relocation = try XCTUnwrap(CanonicalLogicalPath.Relocation([
             CanonicalLogicalPath("/projects/old"): CanonicalLogicalPath("/projects/new"),
         ]))

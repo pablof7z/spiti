@@ -10,7 +10,7 @@ use notes_peer::{
     placement_vocabulary::{DISPOSITION_PARAM_ID, Disposition},
     workspace_url::{
         FfiSpitiFolderDeepLink, FfiSpitiNoteDeepLink, FfiSpitiUrl, FfiWorkspaceAddress,
-        apply_spiti_uri_placement, format_spiti_url, workspace_address_for_group_id,
+        apply_spiti_uri_placement, format_spiti_url, workspace_slug_for_name,
     },
 };
 use spiti_host::{
@@ -72,10 +72,15 @@ pub(crate) async fn open(
             selector,
             logical_path,
         } => {
-            let resolved_group_id = match group_id.or(default_group_id) {
-                Some(id) if selector.is_none() => Some(id),
+            let resolved_group = match group_id.or(default_group_id) {
+                Some(id) if selector.is_none() => {
+                    let (_, name) = resolve_group(socket, Some(&id.to_string()))
+                        .await
+                        .unwrap_or((id, String::new()));
+                    Some((id, name))
+                }
                 _ => match resolve_group(socket, selector.as_deref()).await {
-                    Ok((id, _)) => Some(id),
+                    Ok((id, name)) => Some((id, name)),
                     // Allow `spiti open /` without -w when daemon is stopped (Mac app navigates active workspace).
                     Err(_)
                         if explicit_flag.is_none()
@@ -88,17 +93,23 @@ pub(crate) async fn open(
                 },
             };
 
-            if args.print_url && resolved_group_id.is_none() {
+            if args.print_url && resolved_group.is_none() {
                 bail!(
                     "could not resolve workspace for --print-url; pass -w <workspace> or start `spiti headless`"
                 );
             }
 
-            let workspace_address = match resolved_group_id {
-                Some(id) => FfiWorkspaceAddress::Opaque {
-                    host: workspace_address_for_group_id(id.hyphenated().to_string())
-                        .context("could not derive workspace address")?,
-                },
+            let workspace_address = match resolved_group {
+                Some((_, name)) => {
+                    let slug = workspace_slug_for_name(name)
+                        .or_else(|| {
+                            selector
+                                .as_deref()
+                                .and_then(|s| workspace_slug_for_name(s.to_owned()))
+                        })
+                        .context("could not derive workspace slug")?;
+                    FfiWorkspaceAddress::Slug { slug }
+                }
                 None => FfiWorkspaceAddress::DefaultLocal,
             };
             format_spiti_url(FfiSpitiUrl::Note {
@@ -284,15 +295,14 @@ mod tests {
 
     #[test]
     fn builds_run_rpc_for_split_with_size() {
-        let group_id = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
-        let addr = workspace_address_for_group_id(group_id.hyphenated().to_string()).unwrap();
+        let slug = workspace_slug_for_name("Personal".to_owned()).unwrap();
         let split_disp = Disposition::Split {
             direction: SplitDirection::Right,
             size: Some(SplitPaneSize::Fraction(0.33)),
         };
         let uri = format_spiti_url(FfiSpitiUrl::Note {
             link: FfiSpitiNoteDeepLink {
-                workspace_address: FfiWorkspaceAddress::Opaque { host: addr.clone() },
+                workspace_address: FfiWorkspaceAddress::Slug { slug: slug.clone() },
                 path: "/projects/spiti".to_owned(),
                 item_id: None,
                 disposition: Some(split_disp.wire_value()),
@@ -301,7 +311,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             uri,
-            format!("spiti://{addr}/projects/spiti?disposition=split-right%3A33%25")
+            format!("spiti://{slug}/projects/spiti?disposition=split-right%3A33%25")
         );
         let req = build_open_run_request(&uri, Some(split_disp), true);
         assert_eq!(req.command, "run");
@@ -315,12 +325,11 @@ mod tests {
 
     #[test]
     fn formats_uri_for_print_with_and_without_placement() {
-        let group_id = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
-        let addr = workspace_address_for_group_id(group_id.hyphenated().to_string()).unwrap();
-        let base = format!("spiti://{addr}/projects/spiti");
+        let slug = workspace_slug_for_name("Personal".to_owned()).unwrap();
+        let base = format!("spiti://{slug}/projects/spiti");
         assert_eq!(
             format_uri_for_print(&base, Some(Disposition::NewTab)).unwrap(),
-            format!("spiti://{addr}/projects/spiti?disposition=new-tab")
+            format!("spiti://{slug}/projects/spiti?disposition=new-tab")
         );
         let split_disp = Disposition::Split {
             direction: SplitDirection::Right,
@@ -328,7 +337,7 @@ mod tests {
         };
         assert_eq!(
             format_uri_for_print(&base, Some(split_disp)).unwrap(),
-            format!("spiti://{addr}/projects/spiti?disposition=split-right%3A33%25")
+            format!("spiti://{slug}/projects/spiti?disposition=split-right%3A33%25")
         );
         assert_eq!(
             format_uri_for_print("https://example.com/docs", Some(Disposition::NewTab)).unwrap(),

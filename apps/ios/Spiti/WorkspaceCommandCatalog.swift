@@ -449,7 +449,7 @@ struct WorkspaceCommandCatalog {
         if env.showsSidebar {
             for entry in env.joinedGroups where entry.location != env.activeGroupLocation {
                 let target: CommandTarget = .switchGroupTarget(
-                    address: entry.groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal
+                    address: entry.isLocalOnly ? .defaultLocal : SpitiWorkspaceAddress.forWorkspaceName(entry.name)
                 )
                 add(
                     CommandID.switchGroup,

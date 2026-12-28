@@ -380,7 +380,7 @@ extension WorkspaceRootView {
 
     func consumePendingDeepLink() {
         guard let deepLink = pendingDeepLink else { return }
-        if !deepLink.matches(groupID: store.groupID) {
+        if !deepLink.matches(workspaceName: store.groupName) {
             // Wait until the target group's WorkspaceRootView mounts.
             return
         }

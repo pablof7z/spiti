@@ -259,7 +259,7 @@ fn absolute_links_resolve_externally_with_or_without_a_source_note() {
     for target in [
         "tts29://transport-first",
         "custom-plugin://item/42",
-        "spiti://g-11111111222233334444555555555555/books",
+        "spiti://personal/books",
         "mailto:test@example.com",
     ] {
         for source in [None, Some(&source)] {
@@ -350,7 +350,7 @@ fn shared_uri_conformance_fixture_matches_workspace_url_codec() {
         FfiSpitiCapabilityLink, FfiSpitiFolderDeepLink, FfiSpitiNoteDeepLink, FfiSpitiUrl,
         FfiSpitiUrlParseResult, FfiWorkspaceAddress, extract_spiti_capability_url,
         format_spiti_capability_https_url, format_spiti_url, parse_spiti_url,
-        workspace_address_for_group_id,
+        workspace_slug_for_name,
     };
 
     let raw = include_str!("../../../tests/fixtures/views/invites-links-cases.json");
@@ -432,9 +432,9 @@ fn shared_uri_conformance_fixture_matches_workspace_url_codec() {
                 "expected rejection for {raw_url}"
             );
         } else {
-            let address = match case["groupId"].as_str() {
-                Some(gid) => FfiWorkspaceAddress::Opaque {
-                    host: workspace_address_for_group_id(gid.to_owned()).unwrap(),
+            let address = match case["workspaceName"].as_str() {
+                Some(name) => FfiWorkspaceAddress::Slug {
+                    slug: workspace_slug_for_name(name.to_owned()).unwrap(),
                 },
                 None => FfiWorkspaceAddress::DefaultLocal,
             };

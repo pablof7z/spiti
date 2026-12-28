@@ -17,7 +17,7 @@ data class CalendarMirrorEvent(
 )
 
 fun WorkspaceCalendarItem.toCalendarMirrorEvent(
-    groupId: String,
+    workspaceName: String,
     zone: ZoneId = ZoneId.systemDefault(),
 ): CalendarMirrorEvent {
     val start = Instant.ofEpochMilli(startEpochMs)
@@ -42,7 +42,7 @@ fun WorkspaceCalendarItem.toCalendarMirrorEvent(
         },
         description = listOfNotNull(
             "Synced from Spiti+. Edit in Spiti+.",
-            NotesInviteLinkParser.buildNoteUrl(groupId, pagePath, id),
+            NotesInviteLinkParser.buildNoteUrl(workspaceName, pagePath, id),
         ).joinToString("\n\n"),
         startMs = startMs,
         endMs = endMs,

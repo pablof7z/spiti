@@ -262,11 +262,11 @@ enum CommandPalettePathFormatter {
     static func uri(
         for rawPath: String,
         in catalog: LogicalPathCatalog = .empty,
-        groupID: UUID?
+        workspaceName: String?
     ) -> String? {
         let relative = relativePath(for: rawPath)
         let logical = catalog.logicalPath(forStorage: relative)
-        let address: SpitiWorkspaceAddress = groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal
+        let address = SpitiWorkspaceAddress.forWorkspaceName(workspaceName)
         return SpitiNoteDeepLink(workspaceAddress: address, path: logical)?.uri.absoluteString
     }
 }

@@ -72,7 +72,7 @@ final class MacAppLifecycleHost: PluginAppLifecycleHost {
         let resolvedDisposition = disposition ?? .newTab
         let deepLink: SpitiNoteDeepLink?
         if let entry {
-            deepLink = SpitiNoteDeepLink(groupID: entry.groupID, path: logicalPath, disposition: resolvedDisposition)
+            deepLink = SpitiNoteDeepLink(workspaceName: entry.isLocalOnly ? nil : entry.name, path: logicalPath, disposition: resolvedDisposition)
         } else {
             deepLink = SpitiNoteDeepLink(workspaceAddress: .defaultLocal, path: logicalPath, disposition: resolvedDisposition)
         }

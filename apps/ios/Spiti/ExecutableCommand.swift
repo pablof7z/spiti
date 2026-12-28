@@ -604,8 +604,7 @@ private extension SwitchGroupCommandArgs {
         guard parameterID == SwitchGroupCommandArgs.group else { return [] }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return GroupRegistry.activeGroups.compactMap { entry in
-            let addressString = entry.groupID.map(SpitiWorkspaceAddress.forGroupID)?.hostString
-                ?? SpitiWorkspaceAddress.defaultLocal.hostString
+            let addressString = (entry.isLocalOnly ? SpitiWorkspaceAddress.defaultLocal : SpitiWorkspaceAddress.forWorkspaceName(entry.name)).hostString
             if !q.isEmpty,
                !entry.name.lowercased().contains(q),
                !addressString.lowercased().contains(q) {
@@ -626,7 +625,7 @@ private extension SwitchGroupCommandArgs {
         let groups = GroupRegistry.activeGroups
         if let address = SpitiWorkspaceAddress(wireHost: value) {
             if let entry = groups.first(where: {
-                ($0.groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal) == address
+                ($0.isLocalOnly ? SpitiWorkspaceAddress.defaultLocal : SpitiWorkspaceAddress.forWorkspaceName($0.name)) == address
             }) {
                 return entry.name
             }

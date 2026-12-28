@@ -258,14 +258,14 @@ fn cli_read_accepts_workspace_urls_and_preserves_logical_path_behavior() {
     let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&setup.to_string()), None);
     assert_eq!(code, 0, "{stdout}\n{stderr}");
 
-    // Canonical opaque workspace address from `spiti open --print-url`
+    // Canonical workspace slug address from `spiti open --print-url`
     let (code, printed_url, stderr) =
         d.run_spiti(&["open", "/test/my note", "--print-url"], None, None);
     assert_eq!(code, 0, "{printed_url}\n{stderr}");
     let base_url = printed_url.trim();
-    assert!(
-        base_url.starts_with("spiti://g-") && base_url.ends_with("/test/my%20note"),
-        "expected canonical opaque group URL, got: {base_url}"
+    assert_eq!(
+        base_url, "spiti://household/test/my%20note",
+        "expected canonical workspace slug URL, got: {base_url}"
     );
     let url = format!("{base_url}?disposition=new-tab#heading");
     let out = Command::new(env!("CARGO_BIN_EXE_spiti"))
@@ -287,16 +287,12 @@ fn cli_read_accepts_workspace_urls_and_preserves_logical_path_behavior() {
     assert_eq!(code, 0, "{stderr}");
     assert!(outline.contains("Linked note"));
 
-    let unknown_addr = notes_peer::workspace_url::workspace_address_for_group_id(
-        "00000000-0000-0000-0000-000000000000".to_owned(),
-    )
-    .unwrap();
-    let conflict = format!("spiti://{unknown_addr}/test/my%20note");
-    let (code, _, stderr) = d.run_spiti(&["read", &conflict], None, None);
+    let conflict = "spiti://unknown-workspace/test/my%20note";
+    let (code, _, stderr) = d.run_spiti(&["read", conflict], None, None);
     assert_ne!(code, 0, "{stderr}");
     for invalid in [
         "spiti:///test/my%20note",
-        "spiti://household/test/my%20note",
+        "spiti://g-11111111222233334444555555555555/test/my%20note",
         "spiti://household",
         "spiti://household/%FF",
     ] {

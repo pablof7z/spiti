@@ -593,14 +593,14 @@ struct ViewDetailView: View {
             guard activeView.viewAs == .calendar else { return nil }
             let items = evaluation.calendarItems
             let title = activeView.title
-            let gid = store.groupID
+            let wsName = store.groupName
             return ICalendarExportItem(
                 filename: ICalendarExporter.suggestedFilename(for: title),
                 makeData: {
                     ICalendarExporter.export(
                         items: items,
                         viewTitle: title,
-                        groupID: gid
+                        workspaceName: wsName
                     ) ?? Data()
                 }
             )
@@ -766,14 +766,14 @@ struct ViewDetailView: View {
             guard activeView.viewAs == .calendar else { return nil }
             let items = evaluation.calendarItems
             let title = activeView.title
-            let gid = store.groupID
+            let wsName = store.groupName
             return ICalendarExportItem(
                 filename: ICalendarExporter.suggestedFilename(for: title),
                 makeData: {
                     ICalendarExporter.export(
                         items: items,
                         viewTitle: title,
-                        groupID: gid
+                        workspaceName: wsName
                     ) ?? Data()
                 }
             )

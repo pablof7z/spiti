@@ -224,12 +224,11 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             windowSceneID: "local-dir-uri-test-\(primaryID.uuidString)"
         )
 
-        // 3. Explicit unlinked opaque workspace returns failure instead of falling back to active workspace.
-        let unknownAddr = SpitiWorkspaceAddress.forGroupID(UUID()).hostString
+        // 3. Explicit unlinked workspace slug returns failure instead of falling back to active workspace.
         let unlinked = await pool.handleCommand(.run(MacAppRunCommand(
             id: CommandID.openURI,
             activate: false,
-            arguments: ["uri": .string("spiti://\(unknownAddr)/projects/spiti")]
+            arguments: ["uri": .string("spiti://unlinked-workspace/projects/spiti")]
         )))
         XCTAssertFalse(unlinked.ok)
         XCTAssertTrue(unlinked.error?.contains("not linked") == true)
