@@ -168,6 +168,13 @@ extension WorkspacePool {
         sceneID: String?,
         activate: Bool
     ) async -> CommandDispatchResult {
+        if let sceneID, let dispatcher = commandRouter.dispatcher(forSceneID: sceneID) {
+            let result = await dispatcher.dispatch(.command(id: CommandID.openURI), input: input)
+            if activate, OpenURIArguments.placedPane(result) {
+                MacMenuBarBridge.shared.activateApp()
+            }
+            return result
+        }
         let parsed: OpenURIArguments
         do {
             parsed = try OpenURIArguments(input.arguments)

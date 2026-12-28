@@ -306,5 +306,85 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         XCTAssertEqual(recorder.opened.last?.disposition, .splitRight)
         XCTAssertEqual(recorder.opened.last?.splitSize, .fraction(0.33))
     }
+
+    @MainActor
+    func testMacSceneOpenURIDispatchesLogicalPathDirectlyToSceneDispatcher() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-scene-open-uri-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        final class SceneRecordingDispatcher: WorkspaceCommandDispatcher, CommandTargetCatalog {
+            var dispatched: [(target: CommandTarget, input: CommandInvocationInput)] = []
+            func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
+                dispatched.append((target, input))
+                let uri = input.stringArgument("uri")
+                return .executed(CommandOutputSchemas.workspaceObjectValue(path: uri, uri: uri, pane: "pane-1"))
+            }
+            func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
+                ResolvedCommandTargetInfo(title: "Scene", subtitle: nil, systemImage: "command", isStale: false)
+            }
+        }
+
+        let pool = WorkspacePool(storageDirectory: dir, sharingEnabled: false)
+        let isolatedRouter = WorkspaceCommandRouter()
+        pool.commandRouter = isolatedRouter
+        pool.registerPoolAppCommands()
+
+        let windowID = UUID()
+        let sceneID = "scene-open-uri-\(windowID.uuidString)"
+        // Simulate applySession running before WindowSceneAccessor delivers windowSceneID.
+        pool.registerWindow(windowID, location: .legacyRoot, isActive: true, windowSceneID: nil)
+
+        let recorder = SceneRecordingDispatcher()
+        let token = isolatedRouter.register(
+            sceneID: sceneID,
+            dispatcher: recorder,
+            capabilities: CommandMenuCapabilities(hasActiveWorkspace: true),
+            catalog: recorder
+        )
+        defer { isolatedRouter.unregister(sceneID: sceneID, token: token) }
+
+        let sourcePaneID = UUID()
+        var input = CommandInvocationInput.interactive(arguments: [
+            OpenURIArguments.Parameter.uri.rawValue: .string("/projects/cauce/work/workflows/stop-hook-irk-logger"),
+            OpenURIArguments.Parameter.target.rawValue: .string("notes-pane"),
+            CommandParameterID.disposition: .string(OpenDisposition.splitRight.wireValue),
+            CommandParameterID.splitSize: .string("40%"),
+        ])
+        input.sourcePaneID = sourcePaneID
+
+        let result = await isolatedRouter.dispatch(
+            .command(id: CommandID.openURI),
+            input: input,
+            sceneID: sceneID
+        )
+        XCTAssertTrue(result.isExecuted)
+        XCTAssertEqual(recorder.dispatched.count, 1)
+        XCTAssertEqual(recorder.dispatched.first?.target, .command(id: CommandID.openURI))
+        XCTAssertEqual(
+            recorder.dispatched.first?.input.stringArgument(OpenURIArguments.Parameter.uri.rawValue),
+            "/projects/cauce/work/workflows/stop-hook-irk-logger"
+        )
+        XCTAssertEqual(
+            recorder.dispatched.first?.input.stringArgument(OpenURIArguments.Parameter.target.rawValue),
+            "notes-pane"
+        )
+        XCTAssertEqual(
+            recorder.dispatched.first?.input.stringArgument(CommandParameterID.disposition),
+            OpenDisposition.splitRight.wireValue
+        )
+        XCTAssertEqual(
+            recorder.dispatched.first?.input.stringArgument(CommandParameterID.splitSize),
+            "40%"
+        )
+        XCTAssertEqual(recorder.dispatched.first?.input.sourcePaneID, sourcePaneID)
+
+        // Late windowSceneID binding updates windowRegistry reverse lookup.
+        XCTAssertNil(pool.windowRegistry.windowID(for: sceneID))
+        pool.registerWindow(windowID, location: .legacyRoot, isActive: true, windowSceneID: sceneID)
+        XCTAssertEqual(pool.windowRegistry.windowID(for: sceneID), windowID)
+        XCTAssertEqual(pool.windowRegistry.sceneID(for: windowID), sceneID)
+    }
     #endif
 }

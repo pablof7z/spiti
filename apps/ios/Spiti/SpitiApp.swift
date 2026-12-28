@@ -728,6 +728,14 @@ private struct WorkspaceWindowHost: View {
                 hostedScene = scene
                 let sceneID = scene.session.persistentIdentifier
                 windowSceneID = sceneID
+                if case .ready(let session) = loadState {
+                    pool.registerWindow(
+                        windowID,
+                        location: session.location,
+                        isActive: phase == .active,
+                        windowSceneID: sceneID
+                    )
+                }
                 if phase == .active {
                     ActiveSceneTracker.shared.markActive(sceneID: sceneID)
                 }
