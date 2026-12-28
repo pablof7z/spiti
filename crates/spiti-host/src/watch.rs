@@ -1,7 +1,7 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use anyhow::{Result, bail};
@@ -10,9 +10,8 @@ use loro::{LoroDoc, VersionVector};
 use notes_peer::{
     LocalNotes,
     checkpoint::{CheckpointStore, FileCatalog, RoomChangeLog, RoomDelta},
-    history::{
-        extract_note_changes_with_limit, latest_commit_attribution, parse_agent_session_message,
-    },
+    group::People,
+    history::{extract_note_changes_with_limit, latest_commit_attribution},
     logical_path::LogicalPath,
     plugins::note_data::{parse_plugin_data_room, plugin_data_room},
     workspace::{CATALOG_ROOM, SETTINGS_ROOM, parse_note_room_uuid},
@@ -23,8 +22,11 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::{
+    change_attribution::{
+        CatalogAgentAttribution, catalog_agent_attribution_since, has_non_agent_change_since,
+        hook_frontmatter, load_plugin_room_doc, now_epoch_ms,
+    },
     daemon::RunningGroup,
-    hooks::{has_non_agent_change_since, hook_frontmatter, load_plugin_room_doc},
     plugin_prop_delta::{
         diff_indexed_plugin_props, read_all_indexed_plugin_props_by_uuid,
         read_indexed_plugin_props_for_note, resolve_current_plugin_version,
@@ -121,8 +123,8 @@ impl WatcherState {
 
         let files = store.file_catalog()?;
         let visible = visible_documents(&files, &watch_path);
-        let catalog = WatchCatalog::load(store, &files, None)?;
         let projection = peer.property_read_context_preloaded(store, false)?;
+        let catalog = WatchCatalog::load(store, &files, None, projection.people())?;
         let mut all_plugin_props = read_all_indexed_plugin_props_by_uuid(store)?;
         let mut known_notes = HashMap::new();
         for (uuid, logical_path) in &catalog.logical_paths {
@@ -171,39 +173,29 @@ impl WatcherState {
         Ok((state, change_log, change_rx, cursor))
     }
 
-    fn process_delta(
+    fn classify_delta(
         &mut self,
         store: &mut CheckpointStore,
         change_log: &RoomChangeLog,
         prev_cursor: u64,
         delta: RoomDelta,
-    ) -> Result<Option<WatchEvent>> {
-        let (
-            catalog_changed,
-            settings_changed,
-            catalog_remote,
-            is_full_sync,
-            mut changed_notes,
-            hidden_plugin_notes,
-        ) = match delta {
+    ) -> Result<ClassifiedDelta> {
+        match delta {
             RoomDelta::Rooms { rooms, .. } => {
-                let mut catalog_changed = false;
-                let mut settings_changed = false;
-                let mut catalog_remote = false;
-                let mut changed_notes: HashMap<Uuid, bool> = HashMap::new();
-                let mut hidden_plugin_notes: Vec<(Uuid, bool)> = Vec::new();
+                let mut batch = ClassifiedDelta::default();
                 for room in rooms {
                     if room == CATALOG_ROOM {
-                        catalog_changed = true;
-                        catalog_remote |=
+                        batch.catalog_changed = true;
+                        batch.catalog_remote |=
                             change_log.has_remote_change_since(prev_cursor, CATALOG_ROOM);
                     } else if room == SETTINGS_ROOM {
-                        settings_changed = true;
-                        catalog_remote |=
+                        batch.settings_changed = true;
+                        batch.catalog_remote |=
                             change_log.has_remote_change_since(prev_cursor, SETTINGS_ROOM);
                     } else if let Some(uuid) = parse_note_room_uuid(&room) {
                         let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
-                        changed_notes
+                        batch
+                            .changed_notes
                             .entry(uuid)
                             .and_modify(|r| *r |= saw_remote)
                             .or_insert(saw_remote);
@@ -220,54 +212,56 @@ impl WatcherState {
                             }
                         } else if !self.known_visible.contains(&uuid) {
                             let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
-                            hidden_plugin_notes.push((uuid, saw_remote));
+                            batch.hidden_plugin_notes.push((uuid, saw_remote));
                             continue;
                         }
                         let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
-                        changed_notes
+                        batch
+                            .changed_notes
                             .entry(uuid)
                             .and_modify(|r| *r |= saw_remote)
                             .or_insert(saw_remote);
                     }
                 }
-                (
-                    catalog_changed,
-                    settings_changed,
-                    catalog_remote,
-                    false,
-                    changed_notes,
-                    hidden_plugin_notes,
-                )
+                Ok(batch)
             }
-            RoomDelta::FullSync { .. } => (true, false, true, true, HashMap::new(), Vec::new()),
-        };
-
-        if !catalog_changed && !settings_changed && changed_notes.is_empty() {
-            return Ok(None);
+            RoomDelta::FullSync { .. } => Ok(ClassifiedDelta {
+                catalog_changed: true,
+                catalog_remote: true,
+                is_full_sync: true,
+                ..Default::default()
+            }),
         }
+    }
 
-        let files = store.file_catalog()?;
-        let visible = visible_documents(&files, &self.watch_path);
+    fn diff_catalog_and_visibility(
+        &mut self,
+        store: &CheckpointStore,
+        files: &FileCatalog,
+        people: Option<&People>,
+        batch: ClassifiedDelta,
+    ) -> Result<CatalogDiffResult> {
+        let visible = visible_documents(files, &self.watch_path);
         let previous_visibility = std::mem::replace(&mut self.known_visible, visible);
-        for (uuid, saw_remote) in hidden_plugin_notes {
+        let mut candidate_notes = batch.changed_notes;
+        for (uuid, saw_remote) in batch.hidden_plugin_notes {
             if self.known_visible.contains(&uuid) {
-                changed_notes
+                candidate_notes
                     .entry(uuid)
                     .and_modify(|r| *r |= saw_remote)
                     .or_insert(saw_remote);
             }
         }
-        let direct_room_ids: HashSet<Uuid> = changed_notes.keys().copied().collect();
-        let mut candidate_notes: HashMap<Uuid, bool> = changed_notes;
+        let direct_room_ids: HashSet<Uuid> = candidate_notes.keys().copied().collect();
         let mut moved_into_watch: HashSet<Uuid> = HashSet::new();
         let mut deleted_candidates: Vec<(Uuid, LogicalPath)> = Vec::new();
         let mut new_catalog_version = self.catalog_version.clone();
-        let mut catalog_agent_session: Option<String> = None;
+        let mut catalog_agent = CatalogAgentAttribution::default();
 
-        if catalog_changed || settings_changed {
-            let catalog = WatchCatalog::load(store, &files, Some(&self.catalog_version))?;
+        if batch.catalog_changed || batch.settings_changed {
+            let catalog = WatchCatalog::load(store, files, Some(&self.catalog_version), people)?;
             let current_catalog = catalog.logical_paths;
-            catalog_agent_session = catalog.agent_session;
+            catalog_agent = catalog.agent_attribution;
             new_catalog_version = catalog.version;
 
             for (uuid, new_path) in &current_catalog {
@@ -276,8 +270,8 @@ impl WatcherState {
                         if new_path.is_at_or_below(&self.watch_path) {
                             candidate_notes
                                 .entry(*uuid)
-                                .and_modify(|r| *r |= catalog_remote)
-                                .or_insert(catalog_remote);
+                                .and_modify(|r| *r |= batch.catalog_remote)
+                                .or_insert(batch.catalog_remote);
                         }
                     }
                     Some(old_path) if old_path != new_path => {
@@ -289,18 +283,18 @@ impl WatcherState {
                             }
                             candidate_notes
                                 .entry(*uuid)
-                                .and_modify(|r| *r |= catalog_remote)
-                                .or_insert(catalog_remote);
+                                .and_modify(|r| *r |= batch.catalog_remote)
+                                .or_insert(batch.catalog_remote);
                         } else if old_matched {
                             deleted_candidates.push((*uuid, old_path.clone()));
                         }
                     }
-                    Some(_) if is_full_sync || settings_changed => {
+                    Some(_) if batch.is_full_sync || batch.settings_changed => {
                         if new_path.is_at_or_below(&self.watch_path) {
                             candidate_notes
                                 .entry(*uuid)
-                                .and_modify(|r| *r |= catalog_remote)
-                                .or_insert(catalog_remote);
+                                .and_modify(|r| *r |= batch.catalog_remote)
+                                .or_insert(batch.catalog_remote);
                         }
                     }
                     Some(_) => {}
@@ -316,7 +310,6 @@ impl WatcherState {
         }
         self.catalog_version = new_catalog_version;
 
-        // Deterministic order across changed notes in the same batch.
         let mut ordered_notes: Vec<(String, Uuid, bool)> = candidate_notes
             .into_iter()
             .filter_map(|(uuid, saw_remote)| {
@@ -329,11 +322,167 @@ impl WatcherState {
             })
             .collect();
         ordered_notes.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        deleted_candidates.sort_by(|a, b| a.1.as_str().cmp(b.1.as_str()));
 
+        Ok(CatalogDiffResult {
+            previous_visibility,
+            direct_room_ids,
+            moved_into_watch,
+            ordered_notes,
+            deleted_candidates,
+            catalog_agent,
+            catalog_remote: batch.catalog_remote,
+            is_full_sync: batch.is_full_sync,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_note_attribution(
+        &self,
+        store: &CheckpointStore,
+        doc: &LoroDoc,
+        current_plugin_doc: Option<&LoroDoc>,
+        people: Option<&People>,
+        note_advanced: bool,
+        plugin_advanced: bool,
+        path_changed: bool,
+        props_changed: bool,
+        catalog_only_move_in: bool,
+        saw_remote: bool,
+        catalog_remote: bool,
+        prev_version: Option<&VersionVector>,
+        prev_plugin_version: Option<&VersionVector>,
+        catalog_agent: &CatalogAgentAttribution,
+    ) -> NoteAttribution {
+        if !note_advanced && plugin_advanced {
+            if let Some(plugin_doc) = current_plugin_doc {
+                let (ts, aid, aname, mut sid, is_local) = if let Some(attr) =
+                    latest_commit_attribution(
+                        plugin_doc,
+                        store.author(),
+                        self.local_endpoint,
+                        people,
+                    ) {
+                    (
+                        if attr.timestamp_ms > 0 {
+                            attr.timestamp_ms
+                        } else {
+                            now_epoch_ms()
+                        },
+                        attr.author_id,
+                        attr.author_name,
+                        attr.agent_session_id,
+                        !saw_remote && attr.is_local_device,
+                    )
+                } else {
+                    (now_epoch_ms(), None, None, None, !saw_remote)
+                };
+                let mut is_agent_author = people
+                    .zip(aid.as_deref())
+                    .is_some_and(|(roster, id)| roster.is_agent_npub(id));
+                if (sid.is_some() || is_agent_author)
+                    && has_non_agent_change_since(plugin_doc, prev_plugin_version, people)
+                {
+                    sid = None;
+                    is_agent_author = false;
+                }
+                return NoteAttribution {
+                    timestamp_ms: ts,
+                    author_id: aid,
+                    author_name: aname,
+                    agent_session_id: sid,
+                    is_local_device: is_local,
+                    is_agent_author,
+                };
+            }
+            return NoteAttribution {
+                timestamp_ms: now_epoch_ms(),
+                author_id: None,
+                author_name: None,
+                agent_session_id: None,
+                is_local_device: !saw_remote,
+                is_agent_author: false,
+            };
+        }
+
+        if (!note_advanced && (path_changed || props_changed)) || catalog_only_move_in {
+            let is_catalog_move = path_changed || catalog_only_move_in;
+            return NoteAttribution {
+                timestamp_ms: now_epoch_ms(),
+                author_id: None,
+                author_name: None,
+                agent_session_id: if is_catalog_move {
+                    catalog_agent.session_id.clone()
+                } else {
+                    None
+                },
+                is_local_device: !catalog_remote,
+                is_agent_author: is_catalog_move && catalog_agent.agent_only,
+            };
+        }
+
+        let latest =
+            extract_note_changes_with_limit(doc, store.author(), self.local_endpoint, people, 1)
+                .ok()
+                .and_then(|mut list| list.pop());
+
+        let (ts, aid, aname, mut sid, is_local) = if let Some(change) = latest {
+            (
+                if change.timestamp_ms > 0 {
+                    change.timestamp_ms
+                } else {
+                    now_epoch_ms()
+                },
+                change.author_id,
+                change.author_name,
+                change.agent_session_id,
+                !saw_remote && change.is_local_device,
+            )
+        } else {
+            (now_epoch_ms(), None, None, None, !saw_remote)
+        };
+
+        // If any commit in either changed room since our last seen version came from
+        // a human, do not let a trailing agent edit suppress the human edit.
+        let mut is_agent_author = people
+            .zip(aid.as_deref())
+            .is_some_and(|(roster, id)| roster.is_agent_npub(id));
+        let human_in_note = has_non_agent_change_since(doc, prev_version, people);
+        let human_in_plugin = plugin_advanced
+            && current_plugin_doc
+                .is_some_and(|pd| has_non_agent_change_since(pd, prev_plugin_version, people));
+        if (sid.is_some() || is_agent_author) && (human_in_note || human_in_plugin) {
+            sid = None;
+            is_agent_author = false;
+        }
+        NoteAttribution {
+            timestamp_ms: ts,
+            author_id: aid,
+            author_name: aname,
+            agent_session_id: sid,
+            is_local_device: is_local,
+            is_agent_author,
+        }
+    }
+
+    fn process_delta(
+        &mut self,
+        store: &mut CheckpointStore,
+        change_log: &RoomChangeLog,
+        prev_cursor: u64,
+        delta: RoomDelta,
+    ) -> Result<Option<WatchEvent>> {
+        let batch = self.classify_delta(store, change_log, prev_cursor, delta)?;
+        if !batch.catalog_changed && !batch.settings_changed && batch.changed_notes.is_empty() {
+            return Ok(None);
+        }
+
+        let files = store.file_catalog()?;
         let projection = self.peer.property_read_context(store)?;
+        let diff = self.diff_catalog_and_visibility(store, &files, projection.people(), batch)?;
 
-        for (_, uuid, saw_remote) in ordered_notes {
-            let Some(logical_path) = self.known_catalog.get(&uuid).cloned() else {
+        for (_, uuid, saw_remote) in &diff.ordered_notes {
+            let Some(logical_path) = self.known_catalog.get(uuid).cloned() else {
                 continue;
             };
             let room = format!("note/{uuid}");
@@ -348,8 +497,8 @@ impl WatcherState {
                 self.peer
                     .project_note_properties(store, &projection, &room, &text, &doc)?;
             let new_props = hook_frontmatter(&properties.values);
-            let new_plugin_props = read_indexed_plugin_props_for_note(store, uuid)?;
-            let plugin_room = plugin_data_room(uuid);
+            let new_plugin_props = read_indexed_plugin_props_for_note(store, *uuid)?;
+            let plugin_room = plugin_data_room(*uuid);
             let current_plugin_version = resolve_current_plugin_version(store, &plugin_room)?;
 
             let (
@@ -361,7 +510,7 @@ impl WatcherState {
                 plugin_advanced,
                 prev_version,
                 prev_plugin_version,
-            ) = if let Some(prev) = self.known_notes.get(&uuid) {
+            ) = if let Some(prev) = self.known_notes.get(uuid) {
                 let body_changed = prev.content_sha256 != new_sha;
                 let path_changed = prev.logical_path != logical_path;
                 let props_changed = prev.resolved_properties != new_props;
@@ -391,7 +540,7 @@ impl WatcherState {
                 )
             };
 
-            if let Some(prev) = self.known_notes.get_mut(&uuid)
+            if let Some(prev) = self.known_notes.get_mut(uuid)
                 && !body_changed
                 && !path_changed
                 && !props_changed
@@ -403,129 +552,34 @@ impl WatcherState {
             }
 
             let current_plugin_doc = if plugin_advanced {
-                load_plugin_room_doc(store, uuid)?
+                load_plugin_room_doc(store, *uuid)?
             } else {
                 None
             };
-
             let catalog_only_move_in = kind == WatchEventKind::Created
-                && !is_full_sync
-                && moved_into_watch.contains(&uuid)
-                && !direct_room_ids.contains(&uuid);
+                && !diff.is_full_sync
+                && diff.moved_into_watch.contains(uuid)
+                && !diff.direct_room_ids.contains(uuid);
 
-            let (
-                timestamp_ms,
-                author_id,
-                author_name,
-                agent_session_id,
-                is_local_device,
-                is_agent_author,
-            ) = if !note_advanced && plugin_advanced {
-                if let Some(plugin_doc) = current_plugin_doc.as_ref() {
-                    let (ts, aid, aname, mut sid, is_local) = if let Some(attr) =
-                        latest_commit_attribution(
-                            plugin_doc,
-                            store.author(),
-                            self.local_endpoint,
-                            projection.people(),
-                        ) {
-                        (
-                            if attr.timestamp_ms > 0 {
-                                attr.timestamp_ms
-                            } else {
-                                now_epoch_ms()
-                            },
-                            attr.author_id,
-                            attr.author_name,
-                            attr.agent_session_id,
-                            !saw_remote && attr.is_local_device,
-                        )
-                    } else {
-                        (now_epoch_ms(), None, None, None, !saw_remote)
-                    };
-                    let mut is_agent_author = projection
-                        .people()
-                        .zip(aid.as_deref())
-                        .is_some_and(|(roster, id)| roster.is_agent_npub(id));
-                    if (sid.is_some() || is_agent_author)
-                        && has_non_agent_change_since(
-                            plugin_doc,
-                            prev_plugin_version.as_ref(),
-                            projection.people(),
-                        )
-                    {
-                        sid = None;
-                        is_agent_author = false;
-                    }
-                    (ts, aid, aname, sid, is_local, is_agent_author)
-                } else {
-                    (now_epoch_ms(), None, None, None, !saw_remote, false)
-                }
-            } else if (!note_advanced && (path_changed || props_changed)) || catalog_only_move_in {
-                (
-                    now_epoch_ms(),
-                    None,
-                    None,
-                    if path_changed || catalog_only_move_in {
-                        catalog_agent_session.clone()
-                    } else {
-                        None
-                    },
-                    !catalog_remote,
-                    false,
-                )
-            } else {
-                let latest = extract_note_changes_with_limit(
-                    &doc,
-                    store.author(),
-                    self.local_endpoint,
-                    projection.people(),
-                    1,
-                )
-                .ok()
-                .and_then(|mut list| list.pop());
-
-                let (ts, aid, aname, mut sid, is_local) = if let Some(change) = latest {
-                    (
-                        if change.timestamp_ms > 0 {
-                            change.timestamp_ms
-                        } else {
-                            now_epoch_ms()
-                        },
-                        change.author_id,
-                        change.author_name,
-                        change.agent_session_id,
-                        !saw_remote && change.is_local_device,
-                    )
-                } else {
-                    (now_epoch_ms(), None, None, None, !saw_remote)
-                };
-
-                // If any commit in either changed room since our last seen version came from
-                // a human, do not let a trailing agent edit suppress the human edit.
-                let mut is_agent_author = projection
-                    .people()
-                    .zip(aid.as_deref())
-                    .is_some_and(|(roster, id)| roster.is_agent_npub(id));
-                let human_in_note =
-                    has_non_agent_change_since(&doc, prev_version.as_ref(), projection.people());
-                let human_in_plugin = plugin_advanced
-                    && current_plugin_doc.as_ref().is_some_and(|pd| {
-                        has_non_agent_change_since(
-                            pd,
-                            prev_plugin_version.as_ref(),
-                            projection.people(),
-                        )
-                    });
-                if (sid.is_some() || is_agent_author) && (human_in_note || human_in_plugin) {
-                    sid = None;
-                    is_agent_author = false;
-                }
-                (ts, aid, aname, sid, is_local, is_agent_author)
-            };
+            let attr = self.resolve_note_attribution(
+                store,
+                &doc,
+                current_plugin_doc.as_ref(),
+                projection.people(),
+                note_advanced,
+                plugin_advanced,
+                path_changed,
+                props_changed,
+                catalog_only_move_in,
+                *saw_remote,
+                diff.catalog_remote,
+                prev_version.as_ref(),
+                prev_plugin_version.as_ref(),
+                &diff.catalog_agent,
+            );
 
             self.known_notes.insert(
-                uuid,
+                *uuid,
                 WatchedNoteState {
                     logical_path: logical_path.clone(),
                     content_sha256: new_sha.clone(),
@@ -536,7 +590,8 @@ impl WatcherState {
                 },
             );
 
-            if self.ignore_agent_edits && (agent_session_id.is_some() || is_agent_author) {
+            if self.ignore_agent_edits && (attr.agent_session_id.is_some() || attr.is_agent_author)
+            {
                 continue;
             }
 
@@ -546,23 +601,22 @@ impl WatcherState {
                 watch_path: self.watch_path.as_str().to_owned(),
                 path: logical_path.as_str().to_owned(),
                 event: kind,
-                timestamp_ms,
+                timestamp_ms: attr.timestamp_ms,
                 content_sha256: Some(new_sha),
-                author_id,
-                author_name,
-                agent_session_id,
-                is_local_device,
+                author_id: attr.author_id,
+                author_name: attr.author_name,
+                agent_session_id: attr.agent_session_id,
+                is_local_device: attr.is_local_device,
             }));
         }
 
         // Check deletions / moves out of the watched subtree.
-        deleted_candidates.sort_by(|a, b| a.1.as_str().cmp(b.1.as_str()));
-        for (uuid, old_path) in deleted_candidates {
+        for (uuid, old_path) in diff.deleted_candidates {
             self.known_notes.remove(&uuid);
-            if !previous_visibility.contains(&uuid) {
+            if !diff.previous_visibility.contains(&uuid) {
                 continue;
             }
-            if self.ignore_agent_edits && catalog_agent_session.is_some() {
+            if self.ignore_agent_edits && diff.catalog_agent.agent_only {
                 continue;
             }
             return Ok(Some(WatchEvent {
@@ -575,13 +629,43 @@ impl WatcherState {
                 content_sha256: None,
                 author_id: None,
                 author_name: None,
-                agent_session_id: catalog_agent_session.clone(),
-                is_local_device: !catalog_remote,
+                agent_session_id: diff.catalog_agent.session_id.clone(),
+                is_local_device: !diff.catalog_remote,
             }));
         }
 
         Ok(None)
     }
+}
+
+#[derive(Default)]
+struct ClassifiedDelta {
+    catalog_changed: bool,
+    settings_changed: bool,
+    catalog_remote: bool,
+    is_full_sync: bool,
+    changed_notes: HashMap<Uuid, bool>,
+    hidden_plugin_notes: Vec<(Uuid, bool)>,
+}
+
+struct CatalogDiffResult {
+    previous_visibility: HashSet<Uuid>,
+    direct_room_ids: HashSet<Uuid>,
+    moved_into_watch: HashSet<Uuid>,
+    ordered_notes: Vec<(String, Uuid, bool)>,
+    deleted_candidates: Vec<(Uuid, LogicalPath)>,
+    catalog_agent: CatalogAgentAttribution,
+    catalog_remote: bool,
+    is_full_sync: bool,
+}
+
+struct NoteAttribution {
+    timestamp_ms: i64,
+    author_id: Option<String>,
+    author_name: Option<String>,
+    agent_session_id: Option<String>,
+    is_local_device: bool,
+    is_agent_author: bool,
 }
 
 /// Blocks until `raw_path` or any descendant changes in `entry`, or until `timeout` elapses,
@@ -694,7 +778,7 @@ pub async fn watch_path(
 struct WatchCatalog {
     logical_paths: HashMap<Uuid, LogicalPath>,
     version: VersionVector,
-    agent_session: Option<String>,
+    agent_attribution: CatalogAgentAttribution,
 }
 
 impl WatchCatalog {
@@ -702,6 +786,7 @@ impl WatchCatalog {
         store: &CheckpointStore,
         files: &FileCatalog,
         changes_since: Option<&VersionVector>,
+        people: Option<&People>,
     ) -> Result<Self> {
         if !store.contains(CATALOG_ROOM)? {
             return Ok(Self::default());
@@ -719,8 +804,9 @@ impl WatchCatalog {
         Ok(Self {
             logical_paths,
             version: document.oplog_vv(),
-            agent_session: changes_since
-                .and_then(|version| agent_only_session_since(&document, version)),
+            agent_attribution: changes_since
+                .map(|version| catalog_agent_attribution_since(&document, version, people))
+                .unwrap_or_default(),
         })
     }
 }
@@ -730,47 +816,6 @@ fn visible_documents(files: &FileCatalog, watch_path: &LogicalPath) -> HashSet<U
         .discoverable_claims(Some(watch_path))
         .map(|entry| entry.document)
         .collect()
-}
-
-/// Returns `Some(session_id)` only if every commit since `prev_version` carries an
-/// `agent-session:` attribution (so mixed human+agent bursts are never suppressed).
-fn agent_only_session_since(doc: &LoroDoc, prev_version: &VersionVector) -> Option<String> {
-    let tips: Vec<loro::ID> = doc.oplog_frontiers().iter().collect();
-    if tips.is_empty() {
-        return None;
-    }
-    let mut saw_human = false;
-    let mut sessions: BTreeSet<String> = BTreeSet::new();
-    let _ = doc.travel_change_ancestors(&tips, &mut |meta| {
-        let end_counter = meta.id.counter.saturating_add(meta.len as i32);
-        let prev_counter = prev_version.get(&meta.id.peer).copied().unwrap_or(0);
-        if end_counter <= prev_counter {
-            return std::ops::ControlFlow::Continue(());
-        }
-        let (agent_id, _) = parse_agent_session_message(Some(meta.message()));
-        match agent_id {
-            Some(id) => {
-                sessions.insert(id);
-            }
-            None => {
-                saw_human = true;
-                return std::ops::ControlFlow::Break(());
-            }
-        }
-        std::ops::ControlFlow::Continue(())
-    });
-    if saw_human {
-        None
-    } else {
-        sessions.into_iter().next()
-    }
-}
-
-fn now_epoch_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

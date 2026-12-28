@@ -649,7 +649,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                             .first()
                             .map(|view| view.path.clone()),
                         time_zone: None,
-                        now_ms: crate::hooks::now_epoch_ms(),
+                        now_ms: crate::change_attribution::now_epoch_ms(),
                     });
                     body["group"] = serde_json::Value::String(group_label);
                     ControlResponse::Ok { ok: true, body }

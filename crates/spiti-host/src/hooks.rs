@@ -32,6 +32,9 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
+    change_attribution::{
+        has_non_agent_change_since, hook_frontmatter, load_plugin_room_doc, now_epoch_ms,
+    },
     cli_path::{display_path_without_catalog, missing_note_error, resolve_existing_with_hint},
     config::{
         HookAction, HookAppCommand, HookConfig, HookContextField, HookEvent, slugify_group_name,
@@ -1297,13 +1300,6 @@ fn truncate_utf8(input: &str, max_bytes: usize) -> String {
     format!("{}...", &input[..end])
 }
 
-pub(crate) fn now_epoch_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 #[cfg(any(target_os = "macos", target_abi = "macabi", test))]
 fn enrich_hook_path(current_path: Option<&str>, home: Option<&str>) -> String {
     let mut parts: Vec<String> = current_path
@@ -2074,17 +2070,6 @@ pub fn build_note_context_from_store(
     )
 }
 
-pub(crate) fn load_plugin_room_doc(
-    store: &CheckpointStore,
-    note_uuid: Uuid,
-) -> Result<Option<loro::LoroDoc>> {
-    let plugin_room = notes_peer::plugins::note_data::plugin_data_room(note_uuid);
-    if !store.contains(&plugin_room)? {
-        return Ok(None);
-    }
-    Ok(Some(store.load(&plugin_room)?.document))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn build_note_context(
     peer: &LocalNotes,
@@ -2302,28 +2287,6 @@ fn capture_event_mappings(
         .collect()
 }
 
-pub(crate) fn hook_frontmatter(
-    properties: &HashMap<String, notes_peer::property_schema::PropertyObservation>,
-) -> BTreeMap<String, Value> {
-    use notes_peer::property_schema::PropertyProvider;
-    properties
-        .iter()
-        .filter(|(_, observed)| {
-            matches!(
-                observed.provider,
-                PropertyProvider::Authored | PropertyProvider::Plugin
-            )
-        })
-        .map(|(key, observed)| {
-            let value = match observed.provider {
-                PropertyProvider::Plugin => Value::String(observed.raw.clone()),
-                _ => observed.json_scalar(),
-            };
-            (key.clone(), value)
-        })
-        .collect()
-}
-
 #[derive(Clone, Debug)]
 struct KnownNoteState {
     path: String,
@@ -2342,40 +2305,6 @@ struct KnownNoteState {
     archived: bool,
     last_plugin_version: Option<loro::VersionVector>,
     attachment_kinds: Option<Vec<notes_peer::workspace_path::AttachmentKind>>,
-}
-
-pub(crate) fn has_non_agent_change_since(
-    doc: &loro::LoroDoc,
-    prev_version: Option<&loro::VersionVector>,
-    people: Option<&notes_peer::group::People>,
-) -> bool {
-    let tips: Vec<loro::ID> = doc.oplog_frontiers().iter().collect();
-    if tips.is_empty() {
-        return false;
-    }
-    let mut saw_human = false;
-    let _ = doc.travel_change_ancestors(&tips, &mut |meta| {
-        let end_counter = meta.id.counter.saturating_add(meta.len as i32);
-        let prev_counter = prev_version
-            .and_then(|vv| vv.get(&meta.id.peer).copied())
-            .unwrap_or(0);
-        if end_counter <= prev_counter {
-            return std::ops::ControlFlow::Continue(());
-        }
-        let (agent_id, _) = parse_agent_session_message(Some(meta.message()));
-        let is_agent_peer = people.is_some_and(|p| {
-            matches!(
-                p.author_for_peer_id(meta.id.peer),
-                Some(notes_peer::group::PeerAuthor::Nostr(member)) if member.is_agent
-            )
-        });
-        if agent_id.is_none() && !is_agent_peer {
-            saw_human = true;
-            return std::ops::ControlFlow::Break(());
-        }
-        std::ops::ControlFlow::Continue(())
-    });
-    saw_human
 }
 
 #[derive(Clone, Debug)]

@@ -1,5 +1,6 @@
 uniffi::setup_scaffolding!();
 
+pub(crate) mod change_attribution;
 pub mod cli_path;
 pub mod cli_session;
 pub mod config;
