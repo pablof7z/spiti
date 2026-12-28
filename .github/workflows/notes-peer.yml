@@ -14,10 +14,16 @@ on:
       - .bazelversion
       - rust-toolchain.toml
       - tools/bazelw
-      - tools/build_slot.py
+      - tools/_host_admission.py
+      - tools/build
       - tools/build_notes_peer.py
+      - tools/rust-fmt
+      - tools/test
       - tools/test_build_notes_peer.py
       - tools/test_bazelw.py
+      - tools/test_domain_scripts.py
+      - tools/testflight
+      - tools/verify
       - tools/worktree-rm
       - tools/xcode-verify
       - tools/xcode_test_results.py
@@ -93,6 +99,7 @@ jobs:
       - run: python3 -m unittest discover -s tools -p test_xcode_verify.py
       - run: python3 -m unittest discover -s tools -p test_bazelw.py
       - run: python3 -m unittest discover -s tools -p test_build_notes_peer.py
+      - run: python3 -m unittest discover -s tools -p test_domain_scripts.py
 
   apple-framework:
     runs-on: macos-26
@@ -102,6 +109,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Smoke-test build wrappers with macOS system Python
         run: |
+          /usr/bin/python3 -m py_compile tools/_host_admission.py tools/test tools/build tools/verify tools/testflight tools/rust-fmt tools/xcode-verify tools/bazelw tools/build_notes_peer.py
           SPITI_BAZEL_BIN=/usr/bin/true /usr/bin/python3 tools/bazelw info
           /usr/bin/python3 tools/xcode-verify --help
       - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-ios-macabi

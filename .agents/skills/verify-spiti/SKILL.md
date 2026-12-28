@@ -9,7 +9,7 @@ Spiti+ is a native iOS 26 and Mac Catalyst collaborative household notes app (`a
 
 Read [`features/README.md`](./features/README.md) first, then follow the matching feature file as the verification recipe.
 
-Route routine iOS simulator tests to M1 with `~/.agents/skills/m1-simulator-tests/SKILL.md`. For local M3 review, use that skill’s “M3 interactive review” section and hold its single lease through shutdown and evidence capture. The iOS `drive` command resolves the shared iPhone by exact name on M3. Pass the current shared iPad UUID with `--simulator-id` to review iPad behavior. Local M3 XCTest disables parallel worker clones. Use M1 for cases that need another device or a clean simulator.
+Route routine iOS simulator tests to M1 with `~/.agents/skills/m1-simulator-tests/SKILL.md`. For local M3 review, use that skill’s “M3 interactive review” section and hold its single lease through shutdown and evidence capture. `tools/verify` and `tools/test` resolve the canonical shared iPhone or iPad simulator automatically per host (`--ios` / `--ipad`; no simulator UUID flag). Local M3 XCTest disables parallel worker clones. Use M1 for cases that need another device or a clean simulator.
 
 ## Launch
 
@@ -58,10 +58,10 @@ Spiti+ is a brand-new codebase and **NEVER** keeps backwards-compatibility shims
 
 ## Drive
 
-Drive any mapped feature through the helper script:
+Drive any mapped feature through `tools/verify` (defaults to BOTH Mac Catalyst and canonical iOS Simulator; pass `--mac`, `--ios`, or `--ipad` to narrow):
 
 ```sh
-.agents/skills/verify-spiti/scripts/verify-spiti.sh drive <feature> [--platform ios|mac] [--config Debug|Release] [--simulator-id <UUID>]
+sira run --task "<task>" --action "verify <feature>" --claim spiti.xcode -- tools/verify <feature> [--mac|--ios|--ipad] [--release] [--snapshot-db=<path>]
 ```
 
 Mapped `<feature>` names (see [`features/README.md`](./features/README.md)):
@@ -80,7 +80,7 @@ Mapped `<feature>` names (see [`features/README.md`](./features/README.md)):
 
 For Release-mode timing probes (recommended before reporting latency numbers):
 ```sh
-.agents/skills/verify-spiti/scripts/verify-spiti.sh drive prose-typing --platform ios --config Release
+sira run --task "<task>" --action "verify prose-typing release" --claim spiti.xcode -- tools/verify prose-typing --ios --release
 ```
 
 For **end-to-end Mac Catalyst typing macrobenchmarks** (real `Spiti+.app` shell, 200+ seeded notes, open-loop `CGEvent` keystrokes, keystroke-to-presented-frame **INP**, `CADisplayLink` **Hitch Time Ratio**, and concurrent `sample` stack attribution):
@@ -93,14 +93,7 @@ tools/perf/spiti-typing-bench --host auto --label <run-label>
 
 For interactive simulator UI review with screenshots and accessibility audits (see `apps/ios/DESIGN.md`):
 ```sh
-SIM_ID="<simulator-uuid>"
-tools/xcode-verify test \
-  -project apps/ios/Spiti.xcodeproj \
-  -scheme SpitiUIReview \
-  -configuration Debug \
-  -destination "platform=iOS Simulator,id=$SIM_ID" \
-  -resultBundlePath /tmp/verify-spiti-evidence/ui-review.xcresult \
-  -only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/<testName>
+sira run --task "<task>" --action "ui review" --claim spiti.xcode -- tools/test SpitiUIReviewTests/BlockWorkspaceWorkflowTests/<testName> --ios --ui-review
 ```
 Prefer stable accessibility identifiers (`note-edit-toggle`, `note-actions`, `settings-devices-row`, `settings-editor-row`) and accessible button/cell labels over screen coordinates.
 

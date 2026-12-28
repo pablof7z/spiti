@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Build Spiti+ Apple targets through tools/xcode-verify with deterministic exports.
+
+Usage:
+  tools/build <mac|mac-release|mac-debug-o|mac-bft|iphone|ios-sim|ios-ui|all> [--udid=<UDID>] [--export=<path>] [--clean]
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+TOOLS_DIR = pathlib.Path(__file__).resolve().parent
+REPO_ROOT = TOOLS_DIR.parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from _host_admission import is_m3_host, require_sira_slot, resolve_simulator_udid  # noqa: E402
+
+
+PROJECT_PATH = REPO_ROOT / "apps" / "ios" / "Spiti.xcodeproj"
+XCODE_VERIFY = TOOLS_DIR / "xcode-verify"
+DEFAULT_MAC_EXPORT = REPO_ROOT / "build" / "dist" / "Spiti-mac.app"
+DEFAULT_IOS_EXPORT = REPO_ROOT / "build" / "dist" / "Spiti-ios.app"
+VALID_MODES = ("mac", "mac-release", "mac-debug-o", "mac-bft", "iphone", "ios-sim", "ios-ui", "all")
+
+
+def usage() -> str:
+    return (
+        "Usage: tools/build <mac|mac-release|mac-debug-o|mac-bft|iphone|ios-sim|ios-ui|all> "
+        "[--udid=<UDID>] [--export=<path>] [--clean]\n"
+        "\n"
+        "Modes:\n"
+        "  mac          Debug Mac Catalyst build -> build/dist/Spiti-mac.app\n"
+        "  mac-release  Signed Release Mac Catalyst build -> build/dist/Spiti-mac.app\n"
+        "  mac-debug-o  Debug -O Mac Catalyst build -> build/dist/Spiti-mac.app\n"
+        "  mac-bft      build-for-testing Mac Catalyst (Spiti scheme)\n"
+        "  iphone       Signed Debug iPhone build -> build/dist/Spiti-ios.app\n"
+        "  ios-sim      Debug iOS Simulator build -> build/dist/Spiti-ios.app\n"
+        "  ios-ui       build-for-testing iOS Simulator (SpitiUIReview scheme)\n"
+        "  all          mac-release + ios-sim\n"
+    )
+
+
+def parse_args(argv: list[str]) -> tuple[str, str | None, pathlib.Path | None, bool]:
+    if not argv:
+        raise ValueError("Missing build mode.\n" + usage())
+    if argv[0] in ("-h", "--help"):
+        print(usage(), end="")
+        raise SystemExit(0)
+
+    mode = argv[0]
+    if mode not in VALID_MODES:
+        raise ValueError(f"Unknown build mode {mode!r}; expected one of {', '.join(VALID_MODES)}.")
+
+    udid: str | None = None
+    export_path: pathlib.Path | None = None
+    clean = False
+
+    for arg in argv[1:]:
+        if arg in ("-h", "--help"):
+            print(usage(), end="")
+            raise SystemExit(0)
+        if arg.startswith("--udid="):
+            udid = arg.split("=", 1)[1].strip()
+            if not udid:
+                raise ValueError("--udid requires a non-empty device UDID.")
+        elif arg.startswith("--export="):
+            raw = arg.split("=", 1)[1].strip()
+            if not raw:
+                raise ValueError("--export requires a non-empty path.")
+            export_path = pathlib.Path(raw).expanduser()
+            if not export_path.is_absolute():
+                export_path = REPO_ROOT / export_path
+        elif arg == "--clean":
+            clean = True
+        else:
+            raise ValueError(f"Unknown option: {arg}")
+
+    if udid is not None and mode != "iphone":
+        raise ValueError("--udid is only valid with the 'iphone' mode.")
+    if export_path is not None and mode in ("mac-bft", "ios-ui", "all"):
+        raise ValueError(f"--export is not supported with mode {mode!r}.")
+
+    return mode, udid, export_path, clean
+
+
+def discover_iphone_udid() -> str:
+    """Auto-discover Pablo's iPhone via xcrun devicectl."""
+    with tempfile.TemporaryDirectory() as tmp:
+        out_json = pathlib.Path(tmp) / "devices.json"
+        subprocess.run(
+            ["xcrun", "devicectl", "list", "devices", "--json-output", str(out_json)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=True,
+        )
+        data = json.loads(out_json.read_text(encoding="utf-8"))
+
+    devices = data.get("result", {}).get("devices", [])
+    preferred: list[str] = []
+    fallback: list[str] = []
+    for device in devices:
+        props = device.get("deviceProperties", {})
+        hw = device.get("hardwareProperties", {})
+        if hw.get("platform") != "iOS" or hw.get("reality") != "physical":
+            continue
+        udid = hw.get("udid") or device.get("identifier")
+        if not udid:
+            continue
+        name = str(props.get("name", ""))
+        normalized = name.replace("\u2019", "'").lower()
+        if "pablo's iphone" in normalized:
+            preferred.append(str(udid))
+        else:
+            fallback.append(str(udid))
+
+    if len(preferred) == 1:
+        return preferred[0]
+    if len(preferred) > 1:
+        return preferred[0]
+    if len(fallback) == 1:
+        return fallback[0]
+    raise RuntimeError(
+        "Could not discover Pablo's iPhone via `xcrun devicectl list devices`. "
+        "Connect the device or pass --udid=<UDID>."
+    )
+
+
+def build_commands(
+    mode: str,
+    udid: str | None,
+    export_path: pathlib.Path | None,
+    clean: bool,
+    *,
+    host_is_m3: bool,
+) -> list[list[str]]:
+    if mode == "all":
+        cmds = build_commands("mac-release", None, None, clean, host_is_m3=host_is_m3)
+        cmds.extend(build_commands("ios-sim", None, None, False, host_is_m3=host_is_m3))
+        return cmds
+
+    cmd = [str(XCODE_VERIFY)]
+    if clean:
+        cmd.append("--clean")
+
+    if mode == "mac":
+        dest = export_path or DEFAULT_MAC_EXPORT
+        cmd.extend(
+            [
+                "--export-product",
+                f"Debug-maccatalyst/Spiti.app={dest}",
+                "build",
+                "-project",
+                str(PROJECT_PATH),
+                "-scheme",
+                "Spiti",
+                "-configuration",
+                "Debug",
+                "-destination",
+                "platform=macOS,arch=arm64,variant=Mac Catalyst",
+                "CODE_SIGNING_ALLOWED=NO",
+            ]
+        )
+    elif mode == "mac-release":
+        dest = export_path or DEFAULT_MAC_EXPORT
+        cmd.extend(
+            [
+                "--export-product",
+                f"Release-maccatalyst/Spiti.app={dest}",
+                "build",
+                "-project",
+                str(PROJECT_PATH),
+                "-scheme",
+                "Spiti",
+                "-configuration",
+                "Release",
+                "-destination",
+                "platform=macOS,arch=arm64,variant=Mac Catalyst",
+                "-allowProvisioningUpdates",
+            ]
+        )
+    elif mode == "mac-debug-o":
+        dest = export_path or DEFAULT_MAC_EXPORT
+        cmd.extend(
+            [
+                "--export-product",
+                f"Debug-maccatalyst/Spiti.app={dest}",
+                "build",
+                "-project",
+                str(PROJECT_PATH),
+                "-scheme",
+                "Spiti",
+                "-configuration",
+                "Debug",
+                "-destination",
+                "platform=macOS,arch=arm64,variant=Mac Catalyst",
+                "SWIFT_OPTIMIZATION_LEVEL=-O",
+                "CODE_SIGNING_ALLOWED=NO",
+            ]
+        )
+    elif mode == "mac-bft":
+        cmd.extend(
+            [
+                "build-for-testing",
+                "-project",
+                str(PROJECT_PATH),
+                "-scheme",
+                "Spiti",
+                "-configuration",
+                "Debug",
+                "-destination",
+                "platform=macOS,arch=arm64,variant=Mac Catalyst",
+                "CODE_SIGNING_ALLOWED=NO",
+            ]
+        )
+    elif mode == "iphone":
+        device_udid = udid or discover_iphone_udid()
+        dest = export_path or DEFAULT_IOS_EXPORT
+        cmd.extend(
+            [
+                "--export-product",
+                f"Debug-iphoneos/Spiti.app={dest}",
+                "build",
+                "-project",
+                str(PROJECT_PATH),
+                "-scheme",
+                "Spiti",
+                "-configuration",
+                "Debug",
+                "-destination",
+                f"id={device_udid}",
+                "-allowProvisioningUpdates",
+            ]
+        )
+    elif mode == "ios-sim":
+        sim_udid = resolve_simulator_udid("iphone", host_is_m3=host_is_m3)
+        dest = export_path or DEFAULT_IOS_EXPORT
+        cmd.extend(
+            [
+                "--export-product",
+                f"Debug-iphonesimulator/Spiti.app={dest}",
+                "build",
+                "-project",
+                str(PROJECT_PATH),
+                "-scheme",
+                "Spiti",
+                "-configuration",
+                "Debug",
+                "-destination",
+                f"platform=iOS Simulator,id={sim_udid}",
+                "CODE_SIGNING_ALLOWED=NO",
+            ]
+        )
+    elif mode == "ios-ui":
+        sim_udid = resolve_simulator_udid("iphone", host_is_m3=host_is_m3)
+        cmd.extend(
+            [
+                "build-for-testing",
+                "-project",
+                str(PROJECT_PATH),
+                "-scheme",
+                "SpitiUIReview",
+                "-configuration",
+                "Debug",
+                "-destination",
+                f"platform=iOS Simulator,id={sim_udid}",
+                "CODE_SIGNING_ALLOWED=NO",
+            ]
+        )
+    return [cmd]
+
+
+def main(argv: list[str], *, host_is_m3: bool | None = None) -> int:
+    try:
+        mode, udid, export_path, clean = parse_args(argv)
+    except ValueError as exc:
+        print(f"tools/build: {exc}", file=sys.stderr)
+        return 2
+
+    m3 = is_m3_host(None) if host_is_m3 is None else host_is_m3
+    suggested = " ".join(["tools/build", *argv])
+    rc = require_sira_slot(suggested, host_is_m3=m3, claim="spiti.xcode")
+    if rc != 0:
+        return rc
+
+    try:
+        commands = build_commands(mode, udid, export_path, clean, host_is_m3=m3)
+    except (RuntimeError, subprocess.CalledProcessError, OSError) as exc:
+        print(f"tools/build: {exc}", file=sys.stderr)
+        return 2
+
+    for cmd in commands:
+        result = subprocess.run(cmd, cwd=str(REPO_ROOT), check=False)
+        if result.returncode != 0:
+            return result.returncode
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

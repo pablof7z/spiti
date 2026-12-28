@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Run Spiti+ XCTest suites through tools/xcode-verify.
+
+Usage:
+  tools/test [Suite1,Suite2,...] [--all|--ios|--ipad] [--ui-review] [--clean]
+"""
+
+from __future__ import annotations
+
+import pathlib
+import subprocess
+import sys
+
+TOOLS_DIR = pathlib.Path(__file__).resolve().parent
+REPO_ROOT = TOOLS_DIR.parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from _host_admission import is_m3_host, require_sira_slot, resolve_simulator_udid  # noqa: E402
+
+
+PROJECT_PATH = REPO_ROOT / "apps" / "ios" / "Spiti.xcodeproj"
+XCODE_VERIFY = TOOLS_DIR / "xcode-verify"
+
+
+def usage() -> str:
+    return (
+        "Usage: tools/test [Suite1,Suite2,...] [--all|--ios|--ipad] [--ui-review] [--clean]\n"
+        "\n"
+        "Defaults to Mac Catalyst (Spiti scheme, Debug) for fast inner-loop testing.\n"
+        "  Suite1,Suite2,...  Comma-separated -only-testing selectors.\n"
+        "  --all              Run Mac Catalyst + canonical iOS Simulator.\n"
+        "  --ios              Run on canonical iOS iPhone Simulator.\n"
+        "  --ipad             Run on canonical iOS iPad Simulator.\n"
+        "  --ui-review        Target the SpitiUIReview scheme.\n"
+        "  --clean            Reset the warm DerivedData slot before building.\n"
+    )
+
+
+def parse_args(argv: list[str]) -> tuple[list[str], str, bool, bool]:
+    suites: list[str] = []
+    platform = "mac"
+    platform_set = False
+    ui_review = False
+    clean = False
+
+    for arg in argv:
+        if arg in ("-h", "--help"):
+            print(usage(), end="")
+            raise SystemExit(0)
+        if arg in ("--all", "--ios", "--ipad"):
+            if platform_set:
+                raise ValueError("Specify at most one of --all, --ios, or --ipad.")
+            platform = arg[2:]
+            platform_set = True
+        elif arg == "--ui-review":
+            ui_review = True
+        elif arg == "--clean":
+            clean = True
+        elif arg.startswith("-"):
+            raise ValueError(f"Unknown option: {arg}")
+        else:
+            if suites:
+                raise ValueError(
+                    f"Unexpected positional argument {arg!r}; pass comma-separated suites in one token."
+                )
+            parts = [part.strip() for part in arg.split(",") if part.strip()]
+            if not parts:
+                raise ValueError("Suite selector list must not be empty.")
+            suites.extend(parts)
+
+    return suites, platform, ui_review, clean
+
+
+def build_xcode_verify_commands(
+    suites: list[str],
+    platform: str,
+    ui_review: bool,
+    clean: bool,
+    *,
+    host_is_m3: bool,
+) -> list[list[str]]:
+    scheme = "SpitiUIReview" if ui_review else "Spiti"
+    only_testing = [f"-only-testing:{suite}" for suite in suites]
+    targets = ["mac", "ios"] if platform == "all" else [platform]
+    commands: list[list[str]] = []
+
+    for idx, target in enumerate(targets):
+        cmd = [str(XCODE_VERIFY)]
+        if clean and idx == 0:
+            cmd.append("--clean")
+        cmd.extend(
+            [
+                "test",
+                "-project",
+                str(PROJECT_PATH),
+                "-scheme",
+                scheme,
+                "-configuration",
+                "Debug",
+            ]
+        )
+        if target == "mac":
+            cmd.extend(
+                [
+                    "-destination",
+                    "platform=macOS,variant=Mac Catalyst",
+                    "CODE_SIGNING_ALLOWED=NO",
+                ]
+            )
+        else:
+            form_factor = "ipad" if target == "ipad" else "iphone"
+            udid = resolve_simulator_udid(form_factor, host_is_m3=host_is_m3)
+            cmd.extend(["-destination", f"platform=iOS Simulator,id={udid}"])
+            if host_is_m3:
+                cmd.extend(["-parallel-testing-enabled", "NO"])
+        cmd.extend(only_testing)
+        commands.append(cmd)
+
+    return commands
+
+
+def main(argv: list[str], *, host_is_m3: bool | None = None) -> int:
+    try:
+        suites, platform, ui_review, clean = parse_args(argv)
+    except ValueError as exc:
+        print(f"tools/test: {exc}", file=sys.stderr)
+        return 2
+
+    m3 = is_m3_host(None) if host_is_m3 is None else host_is_m3
+    suggested = " ".join(["tools/test", *argv]) if argv else "tools/test"
+    rc = require_sira_slot(suggested, host_is_m3=m3, claim="spiti.xcode")
+    if rc != 0:
+        return rc
+
+    try:
+        commands = build_xcode_verify_commands(
+            suites, platform, ui_review, clean, host_is_m3=m3
+        )
+    except RuntimeError as exc:
+        print(f"tools/test: {exc}", file=sys.stderr)
+        return 2
+
+    for cmd in commands:
+        result = subprocess.run(cmd, cwd=str(REPO_ROOT), check=False)
+        if result.returncode != 0:
+            return result.returncode
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

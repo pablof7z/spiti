@@ -34,7 +34,7 @@ EOF
 }
 
 is_m3_host() {
-  PYTHONPATH="$REPO_ROOT/tools" python3 -c 'from build_slot import is_m3_host; raise SystemExit(0 if is_m3_host(None) else 1)'
+  PYTHONPATH="$REPO_ROOT/tools" python3 -c 'from _host_admission import is_m3_host; raise SystemExit(0 if is_m3_host(None) else 1)'
 }
 
 resolve_simulator_id() {

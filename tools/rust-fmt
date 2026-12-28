@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Check Rust formatting through Bazel.
+
+Usage:
+  tools/rust-fmt [targets]
+"""
+
+from __future__ import annotations
+
+import pathlib
+import subprocess
+import sys
+
+TOOLS_DIR = pathlib.Path(__file__).resolve().parent
+REPO_ROOT = TOOLS_DIR.parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from _host_admission import is_m3_host, require_sira_slot  # noqa: E402
+
+
+BAZELW = TOOLS_DIR / "bazelw"
+
+
+def usage() -> str:
+    return (
+        "Usage: tools/rust-fmt [targets]\n"
+        "\n"
+        "Runs `tools/bazelw build --config=fmt-check <targets>` (default: //...).\n"
+    )
+
+
+def main(argv: list[str], *, host_is_m3: bool | None = None) -> int:
+    if len(argv) == 1 and argv[0] in ("-h", "--help"):
+        print(usage(), end="")
+        return 0
+    if len(argv) > 1:
+        print(
+            "tools/rust-fmt: pass at most one target token (use commas for multiple targets).",
+            file=sys.stderr,
+        )
+        return 2
+
+    targets = argv[0] if argv else "//..."
+    m3 = is_m3_host(None) if host_is_m3 is None else host_is_m3
+    suggested = f"tools/rust-fmt {targets}" if argv else "tools/rust-fmt"
+    rc = require_sira_slot(suggested, host_is_m3=m3)
+    if rc != 0:
+        return rc
+
+    result = subprocess.run(
+        [str(BAZELW), "build", "--config=fmt-check", targets],
+        cwd=str(REPO_ROOT),
+        check=False,
+    )
+    return result.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

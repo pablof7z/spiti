@@ -15,16 +15,15 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest import mock
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 STANDALONE = REPO_ROOT / "crates" / "notes-peer" / "scripts" / "notes-peer-standalone.py"
 GIB = 1024**3
-ADMITTED_ENTRY = (
+M3_ENTRY = (
     "import runpy, sys; "
     "entry = runpy.run_path(sys.argv[1]); "
-    "raise SystemExit(entry['main'](sys.argv[2:], admitted=True, host_is_m3=True))"
+    "raise SystemExit(entry['main'](sys.argv[2:], host_is_m3=True))"
 )
 
 STANDALONE_SPEC = importlib.util.spec_from_file_location("notes_peer_standalone", STANDALONE)
@@ -34,35 +33,20 @@ STANDALONE_SPEC.loader.exec_module(STANDALONE_MODULE)
 
 
 def write_executable(path: pathlib.Path, source: str) -> pathlib.Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(source, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return path
 
 
-def install_fake_build_slot(bin_dir: pathlib.Path) -> pathlib.Path:
+def install_fake_sira(home: pathlib.Path) -> pathlib.Path:
     return write_executable(
-        bin_dir / "build-slot",
-        """#!/usr/bin/env python3
-import fcntl, os, pathlib, signal, subprocess, sys
-
-action, label_flag, _label, separator, *worker = sys.argv[1:]
-assert (action, label_flag, separator) == ("run", "--label", "--")
-state = pathlib.Path(os.environ["BUILD_SLOT_STATE_DIR"])
-state.mkdir(parents=True, exist_ok=True)
-with (state / "build.lock").open("a+") as lock:
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    child = subprocess.Popen(worker, start_new_session=True)
-
-    def forward(signum, _frame):
-        try:
-            os.killpg(child.pid, signum)
-        except ProcessLookupError:
-            pass
-
-    for forwarded in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
-        signal.signal(forwarded, forward)
-    returncode = child.wait()
-sys.exit(128 - returncode if returncode < 0 else returncode)
+        home / ".local" / "bin" / "sira",
+        """#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = "check-context" ]; then
+    exit "${FAKE_SIRA_CHECK_RC:-0}"
+fi
+exit 2
 """,
     )
 
@@ -106,10 +90,10 @@ class NotesPeerStandaloneTests(unittest.TestCase):
         self.root = pathlib.Path(self.tmp.name)
         self.bin_dir = self.root / "bin"
         self.bin_dir.mkdir()
-        self.slot = install_fake_build_slot(self.bin_dir)
+        self.fake_home = self.root / "fake-home"
+        install_fake_sira(self.fake_home)
         install_fake_cargo(self.bin_dir)
         self.target = self.root / "cargo-target"
-        self.slot_state = self.root / "slot-state"
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -117,27 +101,18 @@ class NotesPeerStandaloneTests(unittest.TestCase):
     def env(self, **extra: str) -> dict[str, str]:
         env = os.environ.copy()
         env.update(
+            HOME=str(self.fake_home),
+            FAKE_SIRA_CHECK_RC="0",
             PATH=f"{self.bin_dir}:{env.get('PATH', '')}",
-            BUILD_SLOT_STATE_DIR=str(self.slot_state),
             NOTES_PEER_STANDALONE_CARGO_TARGET_DIR=str(self.target),
-            SPITI_NOTES_PEER_BUILD_SLOT_BIN=str(self.slot),
             SPITI_NOTES_PEER_TEST_FREE_BYTES=str(80 * GIB),
         )
+        env.pop("WORKLOAD_QUEUE_JOB", None)
         env.update(extra)
         return env
 
     def command(self, *argv: str) -> list[str]:
-        return [sys.executable, "-c", ADMITTED_ENTRY, str(STANDALONE), *argv]
-
-    def slot_command(self, *argv: str) -> list[str]:
-        return [
-            str(self.slot),
-            "run",
-            "--label",
-            "NotesPeer Standalone Test",
-            "--",
-            *self.command(*argv),
-        ]
+        return [sys.executable, "-c", M3_ENTRY, str(STANDALONE), *argv]
 
     def run_wrapper(
         self, *argv: str, env: dict[str, str] | None = None
@@ -172,43 +147,46 @@ class NotesPeerStandaloneTests(unittest.TestCase):
         finally:
             os.close(fd)
 
-    def test_signals_retain_build_slot_and_cargo_lock_until_compiler_group_exits(self) -> None:
-        for mode, argv in (("xcframework", [str(self.root / "output")]),):
-            for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-                with self.subTest(mode=mode, signal=signal.Signals(signum).name):
-                    ready = self.root / f"{mode}-{signum}-ready"
-                    draining = self.root / f"{mode}-{signum}-draining"
-                    process = subprocess.Popen(
-                        self.slot_command(*argv),
-                        env=self.env(
-                            FAKE_COMPILER_READY=str(ready),
-                            FAKE_COMPILER_DRAINING=str(draining),
-                        ),
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                    )
-                    try:
-                        self.wait_for(lambda: ready.exists() or process.poll() is not None, "compiler start")
-                        if not ready.exists():
-                            stdout, stderr = process.communicate(timeout=1)
-                            self.fail(f"compiler did not start: {stdout}{stderr}")
-                        process.send_signal(signum)
-                        self.wait_for(lambda: draining.exists(), "compiler signal handling")
-                        time.sleep(0.15)
+    def test_m3_outside_sira_fails_with_sira_command(self) -> None:
+        res = self.run_wrapper("--dry-run", env=self.env(FAKE_SIRA_CHECK_RC="1"))
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn('sira run --task "<task>" --action "<action>"', res.stderr)
+        self.assertIn("build-standalone-xcframework.sh", res.stderr)
 
-                        self.assertIsNone(process.poll(), "admission exited while compiler group was live")
-                        self.assert_lock_held(self.slot_state / "build.lock")
-                        self.assert_lock_held(self.target.parent / f"{self.target.name}.lock")
+    def test_signals_retain_cargo_lock_until_compiler_group_exits(self) -> None:
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            with self.subTest(signal=signal.Signals(signum).name):
+                ready = self.root / f"xcframework-{signum}-ready"
+                draining = self.root / f"xcframework-{signum}-draining"
+                process = subprocess.Popen(
+                    self.command(str(self.root / "output")),
+                    env=self.env(
+                        FAKE_COMPILER_READY=str(ready),
+                        FAKE_COMPILER_DRAINING=str(draining),
+                    ),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                try:
+                    self.wait_for(lambda: ready.exists() or process.poll() is not None, "compiler start")
+                    if not ready.exists():
+                        stdout, stderr = process.communicate(timeout=1)
+                        self.fail(f"compiler did not start: {stdout}{stderr}")
+                    process.send_signal(signum)
+                    self.wait_for(lambda: draining.exists(), "compiler signal handling")
+                    time.sleep(0.15)
 
-                        stdout, stderr = process.communicate(timeout=5)
-                        self.assertEqual(process.returncode, 128 + signum, stdout + stderr)
-                        self.assert_lock_released(self.slot_state / "build.lock")
-                        self.assert_lock_released(self.target.parent / f"{self.target.name}.lock")
-                    finally:
-                        if process.poll() is None:
-                            process.kill()
-                            process.wait(timeout=5)
+                    self.assertIsNone(process.poll(), "wrapper exited while compiler group was live")
+                    self.assert_lock_held(self.target.parent / f"{self.target.name}.lock")
+
+                    stdout, stderr = process.communicate(timeout=5)
+                    self.assertEqual(process.returncode, 128 + signum, stdout + stderr)
+                    self.assert_lock_released(self.target.parent / f"{self.target.name}.lock")
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=5)
 
     def test_warm_xcframework_admission_needs_all_slices(self) -> None:
         env = self.env(SPITI_NOTES_PEER_TEST_FREE_BYTES=str(40 * GIB))
@@ -222,19 +200,6 @@ class NotesPeerStandaloneTests(unittest.TestCase):
         warm = self.run_wrapper("--dry-run", env=env)
         self.assertEqual(warm.returncode, 0, warm.stderr)
         self.assertIn("aarch64-apple-ios-macabi", warm.stdout)
-
-    def test_cpu_brand_environment_cannot_bypass_m3_detection(self) -> None:
-        env = self.env(SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M1 Max")
-        with (
-            mock.patch.dict(os.environ, env, clear=True),
-            mock.patch.object(STANDALONE_MODULE, "is_m3_host", return_value=True) as detect,
-            mock.patch.object(STANDALONE_MODULE, "enter_build_slot", return_value=73) as enter,
-        ):
-            returncode = STANDALONE_MODULE.main(["--dry-run"])
-
-        self.assertEqual(returncode, 73)
-        detect.assert_called_once_with(None)
-        enter.assert_called_once()
 
     def test_dry_run_is_preserved_after_test_mode_flag(self) -> None:
         result = self.run_wrapper("--test", "--dry-run", "specific_test")

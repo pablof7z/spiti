@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Run Spiti+ feature verification drives via verify-spiti.sh.
+
+Usage:
+  tools/verify <feature> [--mac|--ios|--ipad] [--release] [--snapshot-db=<path>]
+"""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import subprocess
+import sys
+
+TOOLS_DIR = pathlib.Path(__file__).resolve().parent
+REPO_ROOT = TOOLS_DIR.parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from _host_admission import is_m3_host, require_sira_slot, resolve_simulator_udid  # noqa: E402
+
+
+VERIFY_SCRIPT = REPO_ROOT / ".agents" / "skills" / "verify-spiti" / "scripts" / "verify-spiti.sh"
+
+
+def usage() -> str:
+    return (
+        "Usage: tools/verify <feature> [--mac|--ios|--ipad] [--release] [--snapshot-db=<path>]\n"
+        "\n"
+        "Defaults to BOTH Mac Catalyst and iOS Simulator unless narrowed with --mac, --ios, or --ipad.\n"
+        "  --mac                 Run Mac Catalyst only.\n"
+        "  --ios                 Run canonical iPhone Simulator only.\n"
+        "  --ipad                Run canonical iPad Simulator only.\n"
+        "  --release             Use Release-speed (-O) configuration.\n"
+        "  --snapshot-db=<path>  Pass isolated SQLite snapshot path via env to the drive.\n"
+    )
+
+
+def parse_args(argv: list[str]) -> tuple[str, str, bool, str | None]:
+    if not argv:
+        raise ValueError("Missing <feature>.\n" + usage())
+    if argv[0] in ("-h", "--help"):
+        print(usage(), end="")
+        raise SystemExit(0)
+
+    feature = argv[0]
+    if feature.startswith("-"):
+        raise ValueError(f"Expected <feature> as first argument, got {feature!r}.")
+
+    platform = "both"
+    platform_set = False
+    release = False
+    snapshot_db: str | None = None
+
+    for arg in argv[1:]:
+        if arg in ("-h", "--help"):
+            print(usage(), end="")
+            raise SystemExit(0)
+        if arg in ("--mac", "--ios", "--ipad"):
+            if platform_set:
+                raise ValueError("Specify at most one of --mac, --ios, or --ipad.")
+            platform = arg[2:]
+            platform_set = True
+        elif arg == "--release":
+            release = True
+        elif arg.startswith("--snapshot-db="):
+            snapshot_db = arg.split("=", 1)[1].strip()
+            if not snapshot_db:
+                raise ValueError("--snapshot-db requires a non-empty path.")
+        else:
+            raise ValueError(f"Unknown option: {arg}")
+
+    return feature, platform, release, snapshot_db
+
+
+def build_drive_commands(
+    feature: str,
+    platform: str,
+    release: bool,
+    *,
+    host_is_m3: bool,
+) -> list[list[str]]:
+    config = "Release" if release else "Debug"
+    targets = ["mac", "ios"] if platform == "both" else [platform]
+    commands: list[list[str]] = []
+
+    for target in targets:
+        cmd = [str(VERIFY_SCRIPT), "drive", feature, "--config", config]
+        if target == "mac":
+            cmd.extend(["--platform", "mac"])
+        else:
+            form_factor = "ipad" if target == "ipad" else "iphone"
+            udid = resolve_simulator_udid(form_factor, host_is_m3=host_is_m3)
+            cmd.extend(["--platform", "ios", "--simulator-id", udid])
+        commands.append(cmd)
+
+    return commands
+
+
+def main(argv: list[str], *, host_is_m3: bool | None = None) -> int:
+    try:
+        feature, platform, release, snapshot_db = parse_args(argv)
+    except ValueError as exc:
+        print(f"tools/verify: {exc}", file=sys.stderr)
+        return 2
+
+    m3 = is_m3_host(None) if host_is_m3 is None else host_is_m3
+    suggested = " ".join(["tools/verify", *argv])
+    rc = require_sira_slot(suggested, host_is_m3=m3, claim="spiti.xcode")
+    if rc != 0:
+        return rc
+
+    try:
+        commands = build_drive_commands(feature, platform, release, host_is_m3=m3)
+    except RuntimeError as exc:
+        print(f"tools/verify: {exc}", file=sys.stderr)
+        return 2
+
+    env = os.environ.copy()
+    if snapshot_db is not None:
+        env["SPITI_LAUNCHER_BENCH_SNAPSHOT_DB"] = snapshot_db
+
+    for cmd in commands:
+        result = subprocess.run(cmd, cwd=str(REPO_ROOT), env=env, check=False)
+        if result.returncode != 0:
+            return result.returncode
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

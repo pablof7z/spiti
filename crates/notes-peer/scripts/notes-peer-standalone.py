@@ -5,7 +5,7 @@ Usage:
   notes-peer-standalone.py [--dry-run] [out_dir]
   notes-peer-standalone.py [--dry-run] --test [Bazel test args...]
 
-Enforces M3 host build-slot admission (`tools/build_slot.py`), target-dir `flock`,
+Enforces M3 Sira slot admission (`tools/_host_admission.py`), target-dir `flock`,
 and 40 GiB warm / 60 GiB cold disk headroom before Cargo starts.
 """
 
@@ -26,7 +26,7 @@ TOOLS_DIR = ROOT / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from build_slot import M3_MIN_WARM_FREE_GIB, enter_build_slot, is_m3_host  # noqa: E402
+from _host_admission import M3_MIN_WARM_FREE_GIB, is_m3_host, require_sira_slot  # noqa: E402
 
 REQUIRED_WARM_XCFRAMEWORK_ARTIFACTS = (
     "debug/libnotes_peer.dylib",
@@ -182,8 +182,6 @@ def run_supervised(command: list[str], env: dict[str, str]) -> int:
 
 
 def check_disk_admission(target_dir: pathlib.Path, m3: bool) -> int:
-    if os.environ.get("SPITI_NOTES_PEER_SKIP_DISK_CHECK", "").strip() in ("1", "true", "yes"):
-        return 0
     if not m3:
         return 0
     try:
@@ -204,8 +202,7 @@ def check_disk_admission(target_dir: pathlib.Path, m3: bool) -> int:
         avail_gb = avail_bytes / (1024 ** 3)
         print(
             f"notes-peer-standalone: refusing {kind} standalone NotesPeer XCFramework build on M3: "
-            f"{avail_gb:.1f} GiB free < {required_gb:g} GiB required on {existing_ancestor(target_dir)} "
-            "(set SPITI_NOTES_PEER_SKIP_DISK_CHECK=1 to override).",
+            f"{avail_gb:.1f} GiB free < {required_gb:g} GiB required on {existing_ancestor(target_dir)}.",
             file=sys.stderr,
             flush=True,
         )
@@ -329,9 +326,7 @@ let package = Package(
     return 0
 
 
-def main(
-    argv: list[str], *, admitted: bool = False, host_is_m3: bool | None = None
-) -> int:
+def main(argv: list[str], *, host_is_m3: bool | None = None) -> int:
     try:
         dry_run, out_dir, test_args = parse_cli(argv)
     except ValueError as err:
@@ -347,17 +342,15 @@ def main(
 
     # Production always detects the physical host. Tests inject this value through
     # the Python entry point so no environment variable can bypass M3 admission.
-    m3 = admitted or (is_m3_host(None) if host_is_m3 is None else host_is_m3)
+    m3 = is_m3_host(None) if host_is_m3 is None else host_is_m3
 
-    # Enter M3 host build-slot first (no env bypass) so waiters queue behind holders
-    # that may warm the cache or free space, and disk admission runs under the slot.
-    if m3 and not admitted:
-        return enter_build_slot(
-            pathlib.Path(__file__).resolve(),
-            "NotesPeer Standalone XCFramework",
-            "SPITI_NOTES_PEER_BUILD_SLOT_BIN",
-            argv,
+    if m3:
+        rc = require_sira_slot(
+            "crates/notes-peer/scripts/build-standalone-xcframework.sh",
+            host_is_m3=m3,
         )
+        if rc != 0:
+            return rc
 
     target_dir = default_target_dir()
 

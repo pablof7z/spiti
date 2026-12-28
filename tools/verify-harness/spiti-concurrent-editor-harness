@@ -363,7 +363,7 @@ def main() -> int:
     parser.add_argument("--app", type=Path, default=None, help="Prebuilt Mac Catalyst Spiti.app path")
     parser.add_argument("--spiti-bin", type=str, default=shutil.which("spiti") or "spiti", help="Path to spiti CLI binary")
     parser.add_argument("--fixture-bin", type=Path,
-                        default=REPO_ROOT / "bazel-bin/tools/verify/concurrent_editor_fixture",
+                        default=REPO_ROOT / "bazel-bin/tools/verify-harness/concurrent_editor_fixture",
                         help="Bazel-built concurrency loopback fixture")
     parser.add_argument("--app-revision", help="Source revision for a prebuilt --app")
     parser.add_argument("--label", type=str, default="run", help="Label for evidence directory")
@@ -376,7 +376,7 @@ def main() -> int:
     if args.app and not args.app_revision:
         parser.error("--app requires --app-revision for the evidence report")
     if not args.fixture_bin.is_file():
-        parser.error("Build //tools/verify:concurrent_editor_fixture or pass --fixture-bin")
+        parser.error("Build //tools/verify-harness:concurrent_editor_fixture or pass --fixture-bin")
 
     selected_scenarios = [s.strip() for s in args.scenarios.split(",") if s.strip()]
     if not selected_scenarios or set(selected_scenarios) - {"disjoint-paragraphs", "same-paragraph", "clear-during-burst"}:

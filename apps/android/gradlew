@@ -116,7 +116,7 @@ esac
 
 
 
-# Admit the repository-local Gradle wrapper on M3 before starting Java.
+# Require an active Sira slot for Gradle builds on M3; non-M3 hosts run directly.
 if "$darwin"; then
     case "$(/usr/sbin/sysctl -n machdep.cpu.brand_string 2>/dev/null || true)" in
         'Apple M3'|'Apple M3 '*)
@@ -124,8 +124,10 @@ if "$darwin"; then
             # Queries keep Gradle's normal fast path.
             if [ "$#" -ne 1 ] || { [ "$1" != --version ] && [ "$1" != -v ] &&
                 [ "$1" != --help ] && [ "$1" != -h ] && [ "$1" != --status ] && [ "$1" != --stop ]; }; then
-                if ! "$queue" check-context; then
-                    exec "$queue" run --external-worker --title "Household Gradle" -- "$APP_HOME/gradlew" "$@"
+                if ! "$queue" check-context >/dev/null 2>&1; then
+                    printf 'ERROR: M3 requires running Gradle inside a Sira slot.\n' >&2
+                    printf 'Run:\n  sira run --task "<task>" --action "<action>" -- apps/android/gradlew %s\n' "$*" >&2
+                    exit 2
                 fi
             fi
             ;;

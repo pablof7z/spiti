@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from build_slot import M3_MIN_WARM_FREE_GIB, enter_build_slot, is_m3_host
+from _host_admission import M3_MIN_WARM_FREE_GIB, is_m3_host, require_sira_slot
 
 
 REQUIRED_WARM_ARTIFACTS = (
@@ -143,14 +143,14 @@ def wait_for_build_group(group: int) -> None:
         time.sleep(0.1)
 
 
-def run_framework(command: list[str], env: dict[str, str], lock_fd: int, *, admitted: bool) -> int:
-    # Build Slot and interactive shells put the worker in its own job group.
+def run_framework(command: list[str], env: dict[str, str], lock_fd: int) -> int:
+    # Sira and interactive shells put the worker in its own job group.
     # Keep that group (and the controlling terminal) for Cargo and xcodebuild.
     # Headless non-M3 callers may share a group with unrelated processes.
     pgid = os.getpgrp()
     group = pgid if pgid == os.getpid() else None
     private_session = group is None and not has_controlling_terminal()
-    coordinator_signals_group = admitted and group is not None
+    coordinator_signals_group = bool(os.environ.get("WORKLOAD_QUEUE_JOB")) and group is not None
     child = None
     interrupted = None
     forwarded = False
@@ -215,13 +215,16 @@ def run_framework(command: list[str], env: dict[str, str], lock_fd: int, *, admi
         return 128 - result if result < 0 else result
 
 
-def main(
-    argv: list[str], *, admitted: bool = False, host_is_m3: bool | None = None
-) -> int:
-    m3_host = admitted or (is_m3_host(None) if host_is_m3 is None else host_is_m3)
+def main(argv: list[str], *, host_is_m3: bool | None = None) -> int:
+    m3_host = is_m3_host(None) if host_is_m3 is None else host_is_m3
     script = pathlib.Path(__file__).resolve()
-    if m3_host and not admitted:
-        return enter_build_slot(script, "Household NotesPeer", "SPITI_NOTES_PEER_TEST_BUILD_SLOT", argv)
+    if m3_host:
+        rc = require_sira_slot(
+            "apps/ios/scripts/build-notes-peer.sh",
+            host_is_m3=m3_host,
+        )
+        if rc != 0:
+            return rc
 
     framework_script = script.parent.parent / "apps/ios/scripts/build-notes-peer-framework.sh"
     if sys.platform == "darwin":
@@ -258,7 +261,6 @@ def main(
     min_warm_free_bytes = max(0, int(min_warm_free_gb * 1024 * 1024 * 1024))
 
     clean_requested = os.environ.get("SPITI_NOTES_PEER_CLEAN", "").strip() in ("1", "true", "yes")
-    skip_disk_check = os.environ.get("SPITI_NOTES_PEER_SKIP_DISK_CHECK", "").strip() in ("1", "true", "yes")
 
     target_dir.parent.mkdir(parents=True, exist_ok=True)
     lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
@@ -275,23 +277,21 @@ def main(
 
         will_reset = clean_requested or would_reset_for_budget(target_dir, max_bytes)
 
-        if not skip_disk_check:
-            warm = (not will_reset) and is_warm_target(target_dir)
-            required_bytes = min_warm_free_bytes if warm else min_cold_free_bytes
-            required_gb = min_warm_free_gb if warm else min_cold_free_gb
-            avail_bytes = available_free_bytes(target_dir)
-            if avail_bytes < required_bytes:
-                kind = "warm" if warm else "cold"
-                avail_gb = avail_bytes / (1024 ** 3)
-                print(
-                    f"build-notes-peer.sh: refusing to start {kind} NotesPeer Cargo build: "
-                    f"{avail_gb:.1f} GiB free < {required_gb:g} GiB required on {target_dir.parent} "
-                    "Existing shared target left intact. Free disk space, use M1, or set "
-                    "SPITI_NOTES_PEER_SKIP_DISK_CHECK=1 to override.",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                return 2
+        warm = (not will_reset) and is_warm_target(target_dir)
+        required_bytes = min_warm_free_bytes if warm else min_cold_free_bytes
+        required_gb = min_warm_free_gb if warm else min_cold_free_gb
+        avail_bytes = available_free_bytes(target_dir)
+        if avail_bytes < required_bytes:
+            kind = "warm" if warm else "cold"
+            avail_gb = avail_bytes / (1024 ** 3)
+            print(
+                f"build-notes-peer.sh: refusing to start {kind} NotesPeer Cargo build: "
+                f"{avail_gb:.1f} GiB free < {required_gb:g} GiB required on {target_dir.parent} "
+                "Existing shared target left intact. Free disk space or use M1.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return 2
 
         if clean_requested:
             remove_tree(target_dir)
@@ -311,7 +311,7 @@ def main(
             env["CARGO_BUILD_JOBS"] = str(min(8, max(2, cpus - 4)))
 
         result = run_framework(
-            ["/bin/sh", str(framework_script), *argv], env, lock_fd, admitted=admitted,
+            ["/bin/sh", str(framework_script), *argv], env, lock_fd,
         )
         enforce_budget(target_dir, max_bytes, max_gb, "post-export")
         return result

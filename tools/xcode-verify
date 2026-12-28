@@ -28,7 +28,7 @@ import sys
 import time
 import uuid
 
-from build_slot import M3_MIN_WARM_FREE_GIB, enter_build_slot, is_m3_host
+from _host_admission import M3_MIN_WARM_FREE_GIB, is_m3_host, require_sira_slot
 from xcode_test_results import missing_test_selectors, test_cases
 
 
@@ -36,6 +36,7 @@ LIVE_CONTAINER = (pathlib.Path.home() / "Library" / "Containers" / "app.pfer.spi
 DEFAULT_CACHE_DIR = pathlib.Path.home() / "Library" / "Caches" / "spiti-xcode-verify"
 DEFAULT_MAX_SLOT_BYTES = 6 * 1024 * 1024 * 1024  # 6 GiB
 DEFAULT_MIN_COLD_FREE_GB = 60.0
+LOCK_HEARTBEAT_SECONDS = 60.0
 MODULE_CONTEXT_FILENAME = ".xcode-verify-module-context.json"
 INSPECTION_FLAGS = frozenset(
     {
@@ -74,10 +75,9 @@ def usage() -> str:
         "  SPITI_XCODE_VERIFY_CACHE_DIR=<DIR>     Override cache directory.\n"
         "  SPITI_XCODE_VERIFY_MAX_CACHE_GB=<GB>   Auto-wipe warm slot when larger than GB (default 6).\n"
         "  SPITI_XCODE_VERIFY_MIN_COLD_FREE_GB=<GB> M3 cold-start free-space reserve (default 60).\n"
-        "  SPITI_XCODE_VERIFY_SKIP_DISK_CHECK=1   Bypass M3 free-space admission checks.\n"
         "\n"
         "Notes:\n"
-        "  - Heavy builds and tests on M3 require ~/.local/bin/build-slot.\n"
+        "  - Heavy builds and tests on M3 require running inside a Sira slot (`sira run --claim spiti.xcode -- ...`).\n"
         f"  - Warm builds on M3 require {M3_MIN_WARM_FREE_GIB} GiB free.\n"
         "  - Do not pass -derivedDataPath (managed automatically).\n"
         "  - A targeted test run requires a passed test for every -only-testing selector.\n"
@@ -129,13 +129,6 @@ def is_inspection_invocation(xcode_args: list[str]) -> bool:
 
 
 def is_m3_disk_admission_enabled(m3_host: bool) -> bool:
-    if os.environ.get("SPITI_XCODE_VERIFY_SKIP_DISK_CHECK", "").strip() in ("1", "true", "yes"):
-        return False
-    force = os.environ.get("SPITI_XCODE_VERIFY_ADMISSION_FORCE", "").strip()
-    if force in ("0", "false", "no"):
-        return False
-    if force in ("1", "true", "yes"):
-        return True
     return m3_host
 
 
@@ -552,9 +545,7 @@ def check_selected_tests(result_bundle: pathlib.Path, selectors: list[str]) -> b
     return not missing
 
 
-def main(
-    argv: list[str], *, admitted: bool = False, host_is_m3: bool | None = None
-) -> int:
+def main(argv: list[str], *, host_is_m3: bool | None = None) -> int:
     if not argv or (len(argv) == 1 and argv[0] in ("-h", "--help")):
         print(usage(), end="")
         return 0 if argv else 2
@@ -613,12 +604,15 @@ def main(
 
     # Production always classifies the physical host. Tests inject the
     # classification through the Python entry point, never the environment.
-    m3_host = admitted or (is_m3_host(None) if host_is_m3 is None else host_is_m3)
-    if m3_host and not admitted:
-        return enter_build_slot(
-            pathlib.Path(__file__).resolve(), "Household Xcode",
-            "SPITI_XCODE_VERIFY_TEST_BUILD_SLOT", argv,
+    m3_host = is_m3_host(None) if host_is_m3 is None else host_is_m3
+    if m3_host:
+        rc = require_sira_slot(
+            "tools/xcode-verify " + " ".join(argv[:3]),
+            host_is_m3=m3_host,
+            claim="spiti.xcode",
         )
+        if rc != 0:
+            return rc
 
     try:
         cache_dir = resolve_cache_dir()
@@ -672,13 +666,29 @@ def main(
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            wait_start = time.monotonic()
+            last_heartbeat = wait_start
             print(
                 f"tools/xcode-verify: waiting for active Xcode build slot ({lock_path})...",
                 file=sys.stderr,
                 flush=True,
             )
             try:
-                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+                while True:
+                    time.sleep(0.25)
+                    try:
+                        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        now = time.monotonic()
+                        if now - last_heartbeat >= LOCK_HEARTBEAT_SECONDS:
+                            elapsed = int(now - wait_start)
+                            print(
+                                f"tools/xcode-verify: still waiting for active Xcode build slot ({elapsed}s elapsed)...",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                            last_heartbeat = now
             except _InterruptedBySignal as exc:
                 return 128 + exc.signum
 
@@ -715,8 +725,7 @@ def main(
                     f"tools/xcode-verify: refusing {kind} Xcode build on M3, below the {reserve_gib:g} GiB reserve. "
                     f"Available space is {avail_gib:.1f} GiB ({avail_bytes:,} bytes) ({reason}). "
                     f"Existing warm slot left intact. "
-                    f"{reuse_hint}Free disk space, use M1, or set "
-                    f"SPITI_XCODE_VERIFY_SKIP_DISK_CHECK=1 to override.",
+                    f"{reuse_hint}Free disk space or use M1.",
                     file=sys.stderr,
                     flush=True,
                 )

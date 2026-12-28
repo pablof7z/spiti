@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Archive and upload Spiti+ iOS builds to TestFlight.
+
+Usage:
+  tools/testflight <archive|upload|all> [--dir=<path>]
+"""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import plistlib
+import subprocess
+import sys
+
+TOOLS_DIR = pathlib.Path(__file__).resolve().parent
+REPO_ROOT = TOOLS_DIR.parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from _host_admission import is_m3_host, require_sira_slot  # noqa: E402
+
+
+PROJECT_PATH = REPO_ROOT / "apps" / "ios" / "Spiti.xcodeproj"
+DEFAULT_STAGE_DIR = REPO_ROOT / "build" / "dist" / "testflight"
+TEAM_ID = "456SHKPP26"
+VALID_MODES = ("archive", "upload", "all")
+
+
+def usage() -> str:
+    return (
+        "Usage: tools/testflight <archive|upload|all> [--dir=<path>]\n"
+        "\n"
+        "Modes:\n"
+        "  archive  Build generic/platform=iOS Release .xcarchive into <dir>/Spiti.xcarchive\n"
+        "  upload   Export and upload <dir>/Spiti.xcarchive to App Store Connect / TestFlight\n"
+        "  all      Run archive followed by upload\n"
+        "\n"
+        "Default --dir: build/dist/testflight\n"
+    )
+
+
+def parse_args(argv: list[str]) -> tuple[str, pathlib.Path]:
+    if not argv:
+        raise ValueError("Missing mode.\n" + usage())
+    if argv[0] in ("-h", "--help"):
+        print(usage(), end="")
+        raise SystemExit(0)
+
+    mode = argv[0]
+    if mode not in VALID_MODES:
+        raise ValueError(f"Unknown mode {mode!r}; expected one of {', '.join(VALID_MODES)}.")
+
+    stage_dir = DEFAULT_STAGE_DIR
+    for arg in argv[1:]:
+        if arg in ("-h", "--help"):
+            print(usage(), end="")
+            raise SystemExit(0)
+        if arg.startswith("--dir="):
+            raw = arg.split("=", 1)[1].strip()
+            if not raw:
+                raise ValueError("--dir requires a non-empty path.")
+            path = pathlib.Path(raw).expanduser()
+            stage_dir = path if path.is_absolute() else (REPO_ROOT / path)
+        else:
+            raise ValueError(f"Unknown option: {arg}")
+
+    return mode, stage_dir
+
+
+def export_path_env() -> str:
+    """Keep Sira's ~/.local/bin shim active while excluding Homebrew rsync."""
+    local_bin = str(pathlib.Path.home() / ".local" / "bin")
+    return f"{local_bin}:/usr/bin:/bin:/usr/sbin:/sbin"
+
+
+def write_export_options(plist_path: pathlib.Path) -> None:
+    payload = {
+        "method": "app-store",
+        "destination": "upload",
+        "teamID": TEAM_ID,
+        "signingStyle": "automatic",
+    }
+    plist_path.parent.mkdir(parents=True, exist_ok=True)
+    with plist_path.open("wb") as handle:
+        plistlib.dump(payload, handle)
+
+
+def main(argv: list[str], *, host_is_m3: bool | None = None) -> int:
+    try:
+        mode, stage_dir = parse_args(argv)
+    except ValueError as exc:
+        print(f"tools/testflight: {exc}", file=sys.stderr)
+        return 2
+
+    m3 = is_m3_host(None) if host_is_m3 is None else host_is_m3
+    suggested = " ".join(["tools/testflight", *argv])
+    rc = require_sira_slot(suggested, host_is_m3=m3, claim="spiti.xcode")
+    if rc != 0:
+        return rc
+
+    xcodebuild_bin = os.environ.get("SPITI_XCODEBUILD_BIN", "xcodebuild")
+    archive_path = stage_dir / "Spiti.xcarchive"
+    export_dir = stage_dir / "export"
+    export_plist = stage_dir / "ExportOptions.plist"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+
+    if mode in ("archive", "all"):
+        archive_cmd = [
+            xcodebuild_bin,
+            "archive",
+            "-project",
+            str(PROJECT_PATH),
+            "-scheme",
+            "Spiti",
+            "-configuration",
+            "Release",
+            "-destination",
+            "generic/platform=iOS",
+            "-archivePath",
+            str(archive_path),
+            "-allowProvisioningUpdates",
+        ]
+        res = subprocess.run(archive_cmd, cwd=str(REPO_ROOT), check=False)
+        if res.returncode != 0:
+            return res.returncode
+
+    if mode in ("upload", "all"):
+        write_export_options(export_plist)
+        env = os.environ.copy()
+        env["PATH"] = export_path_env()
+        upload_cmd = [
+            xcodebuild_bin,
+            "-exportArchive",
+            "-archivePath",
+            str(archive_path),
+            "-exportOptionsPlist",
+            str(export_plist),
+            "-exportPath",
+            str(export_dir),
+            "-allowProvisioningUpdates",
+        ]
+        res = subprocess.run(upload_cmd, cwd=str(REPO_ROOT), env=env, check=False)
+        if res.returncode != 0:
+            return res.returncode
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

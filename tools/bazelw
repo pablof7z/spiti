@@ -11,7 +11,7 @@ import shutil
 import signal
 import sys
 
-from build_slot import M3_MIN_WARM_FREE_GIB, enter_build_slot, is_m3_host
+from _host_admission import M3_MIN_WARM_FREE_GIB, is_m3_host, require_sira_slot
 
 
 # Value-taking startup flags from Bazel's client parser. A space-separated
@@ -75,13 +75,46 @@ def parse_startup(argv: list[str]) -> tuple[str | None, str | None, str | None]:
     return command, output_base_arg, output_user_root_arg
 
 
+def expand_comma_targets(argv: list[str]) -> list[str]:
+    """Expand comma-separated Bazel target tokens after the subcommand and before `--`."""
+    expanded: list[str] = []
+    seen_command = False
+    after_double_dash = False
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if after_double_dash:
+            expanded.append(tok)
+            i += 1
+            continue
+        if tok == "--":
+            after_double_dash = True
+            expanded.append(tok)
+            i += 1
+            continue
+        if not seen_command:
+            expanded.append(tok)
+            if tok.startswith("-"):
+                if tok in STARTUP_VALUE_FLAGS and i + 1 < len(argv):
+                    expanded.append(argv[i + 1])
+                    i += 1
+            else:
+                seen_command = True
+            i += 1
+            continue
+        if not tok.startswith("-") and "," in tok:
+            parts = [p for p in tok.split(",") if p]
+            if parts and any(p.startswith(("//", ":", "@")) for p in parts):
+                expanded.extend(parts)
+                i += 1
+                continue
+        expanded.append(tok)
+        i += 1
+    return expanded
+
+
 def disk_admission_enabled(m3_host: bool) -> bool:
-    if os.environ.get("SPITI_BAZEL_SKIP_DISK_CHECK", "").strip() in ("1", "true", "yes"):
-        return False
-    force = os.environ.get("SPITI_BAZEL_ADMISSION_FORCE", "").strip()
-    if force in ("0", "false", "no"):
-        return False
-    return force in ("1", "true", "yes") or m3_host
+    return m3_host
 
 
 def resolve_output_base(
@@ -163,8 +196,7 @@ def check_disk(command: str, output_base: pathlib.Path) -> int:
         f"tools/bazelw: refusing {kind} Bazel `{command}` on M3, below the {min_free_gib:g} GiB reserve. "
         f"Available space is {avail_bytes / GIB:.1f} GiB ({avail_bytes:,} bytes) "
         f"(output_base={output_base}{cache_detail}). "
-        f"{reuse_hint}Free disk space, reclaim stopped worktrees via tools/worktree-rm, "
-        f"or set SPITI_BAZEL_SKIP_DISK_CHECK=1 to override.",
+        f"{reuse_hint}Free disk space or reclaim stopped worktrees via tools/worktree-rm.",
         file=sys.stderr,
         flush=True,
     )
@@ -205,32 +237,34 @@ cd -- "$workspace"
 """
 
 
-def main(
-    argv: list[str], *, admitted: bool = False, host_is_m3: bool | None = None
-) -> int:
+def main(argv: list[str], *, host_is_m3: bool | None = None) -> int:
     script = pathlib.Path(__file__).resolve()
     workspace = str(script.parent.parent)
     command, output_base, output_user_root = parse_startup(argv)
     if command in ALLOCATING_COMMANDS:
         # Production always classifies the physical host. Tests inject the
         # classification through the Python entry point, never the environment.
-        m3_host = admitted or (is_m3_host(None) if host_is_m3 is None else host_is_m3)
-        if m3_host and not admitted:
-            return enter_build_slot(
-                script, "Household Bazel", "SPITI_BAZEL_TEST_BUILD_SLOT", argv,
-                interactive=command == "run",
+        m3_host = is_m3_host(None) if host_is_m3 is None else host_is_m3
+        if m3_host:
+            rc = require_sira_slot(
+                "tools/bazelw " + " ".join(argv),
+                host_is_m3=m3_host,
+                interactive=(command == "run"),
             )
+            if rc != 0:
+                return rc
         if disk_admission_enabled(m3_host):
             result = check_disk(command, resolve_output_base(workspace, output_base, output_user_root))
             if result:
                 return result
+    expanded_argv = expand_comma_targets(argv)
     # Restore the Unix signal dispositions CPython ignores at startup before
     # replacing it with the foreground shell and its Bazel client.
     for name in ("SIGPIPE", "SIGXFZ", "SIGXFSZ"):
         signum = getattr(signal, name, None)
         if signum is not None:
             signal.signal(signum, signal.SIG_DFL)
-    os.execv("/bin/sh", ["/bin/sh", "-c", BAZEL_WORKER, str(script), workspace, *argv])
+    os.execv("/bin/sh", ["/bin/sh", "-c", BAZEL_WORKER, str(script), workspace, *expanded_argv])
 
 
 if __name__ == "__main__":
