@@ -9,7 +9,6 @@ use notes_peer::{
         LogicalPath, PathResolver, ResolvedWrite, WorkspaceLinkTarget, format_markdown_destination,
     },
     markdown::{parse_validated_frontmatter, write_leading_h1},
-    presence::PresenceActivity,
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::{AssetPath, WorkspacePath, slugify_label},
 };
@@ -27,9 +26,9 @@ use crate::{
     },
     workspace_peer::FolderWorkspace,
     write_tx::{
-        EditSession, ExpandedStagedWrite, LocatedReplacement, NoteEdit, StagedWrite,
-        commit_staged_writes, expand_staged_writes_with_checked_sync, sha256_hex,
-        validate_staged_writes,
+        CommitOptions, EditSession, ExpandedStagedWrite, LocatedReplacement, NoteEdit, StagedWrite,
+        commit_staged_writes, expand_staged_writes_with_checked_sync,
+        publish_session_external_presence, sha256_hex, validate_staged_writes,
     },
 };
 
@@ -118,27 +117,6 @@ enum ResolvedTarget {
         message: String,
         candidates: Option<Vec<String>>,
     },
-}
-
-const CLI_EXTERNAL_PRESENCE_TTL_SECS: u64 = 5;
-
-pub(crate) fn publish_session_external_presence(
-    peer: &LocalNotes,
-    path: &str,
-    session: Option<&EditSession>,
-) {
-    let Some(session) = session.filter(|s| s.id != crate::hooks::HOOK_LOOPBACK_SESSION_ID) else {
-        return;
-    };
-    let actor = session.display_actor();
-    let _ = peer.publish_external_presence(
-        path.to_owned(),
-        actor.system,
-        actor.id,
-        actor.handle,
-        PresenceActivity::Editing,
-        CLI_EXTERNAL_PRESENCE_TTL_SECS,
-    );
 }
 
 fn join_tree_path(note_path: &WorkspacePath, suffix: &str) -> String {
@@ -1716,11 +1694,13 @@ async fn apply_tree_changes(
             store,
             files,
             &staged,
-            commit_message.as_deref(),
-            effective_baseline_session_id,
-            attachment,
-            &all_moved_pairs,
-            verified_agent_npub.as_deref(),
+            &CommitOptions {
+                commit_message: commit_message.as_deref(),
+                session_id: effective_baseline_session_id,
+                attachment,
+                moved_pairs: &all_moved_pairs,
+                actor_npub: verified_agent_npub.as_deref(),
+            },
         )?;
         let moved_assets = !overlay.moved_assets.is_empty();
         if moved_assets {
@@ -3034,11 +3014,13 @@ pub async fn apply_move(
                 store,
                 files,
                 &staged,
-                commit_message.as_deref(),
-                effective_baseline_session_id,
-                None,
-                &staged_outcome.moved_pairs,
-                verified_agent_npub.as_deref(),
+                &CommitOptions {
+                    commit_message: commit_message.as_deref(),
+                    session_id: effective_baseline_session_id,
+                    moved_pairs: &staged_outcome.moved_pairs,
+                    actor_npub: verified_agent_npub.as_deref(),
+                    ..Default::default()
+                },
             )?;
             notes_peer::workspace_ops::relocate_assets(store, Some(files), &overlay.moved_assets)?;
             let primary = staged_outcome

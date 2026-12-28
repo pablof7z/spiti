@@ -200,7 +200,7 @@ pub(crate) async fn execute(
                 })
                 .unwrap_or_else(|error| Receipt::error(&display_path, error));
             if result.change_id.is_some() {
-                crate::tree_edit::publish_session_external_presence(
+                crate::write_tx::publish_session_external_presence(
                     peer,
                     storage_path.as_str(),
                     session.as_ref(),

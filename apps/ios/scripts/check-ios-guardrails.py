@@ -1448,10 +1448,17 @@ def check_no_cli_member_presence_or_v1_only_commit_msg(root: pathlib.Path) -> li
     """Rule 39: CLI host edits must publish Presentity::External and CommitAttribution (v2) instead of set_open_note or v1-only format_agent_session_message."""
     today = datetime.date.today()
     errors: list[str] = []
-    targets = [
+    targets: list[pathlib.Path] = [
         root / "crates" / "spiti-host" / "src" / "tree_edit.rs",
         root / "crates" / "spiti-host" / "src" / "guarded_edit.rs",
     ]
+    for sub in ("tree_edit", "write_tx"):
+        sub_dir = root / "crates" / "spiti-host" / "src" / sub
+        if sub_dir.is_dir():
+            targets.extend(
+                p for p in sorted(sub_dir.rglob("*.rs"))
+                if not p.name.endswith("_tests.rs") and p.name != "tests.rs"
+            )
     member_presence_re = re.compile(r"\.set_open_note\s*\(")
     v1_commit_re = re.compile(r"\bformat_agent_session_message\s*\(")
     for path in targets:
