@@ -1,21 +1,27 @@
 import Foundation
+import NotesPeer
 import SpitiPluginKit
 
 /// URLs owned by the workspace lifecycle, independent of the way they were invoked.
-enum WorkspaceOwnedURI {
+enum WorkspaceOwnedURI: Equatable, Hashable, Sendable {
     case folder(SpitiFolderDeepLink)
     case note(SpitiNoteDeepLink)
-    case invitation(URL)
+    case groupInvite(NotesInvite)
+    case devicePairing(DevicePairingLink)
 
     init?(url: URL) {
-        if let folder = SpitiFolderDeepLink(url: url) {
-            self = .folder(folder)
-        } else if let note = SpitiNoteDeepLink(url: url) {
-            self = .note(note)
-        } else if NotesInvite(url: url) != nil || DevicePairingLink(url: url) != nil {
-            self = .invitation(url)
-        } else {
+        guard case .valid(url: let parsed) = parseSpitiUrl(raw: url.absoluteString) else {
             return nil
+        }
+        switch parsed {
+        case .folder(link: let folder):
+            self = .folder(SpitiFolderDeepLink(ffi: folder))
+        case .note(link: let note):
+            self = .note(SpitiNoteDeepLink(ffi: note))
+        case .capability(link: .groupInvite(token: let token)):
+            self = .groupInvite(NotesInvite(validatedToken: token))
+        case .capability(link: .devicePairing(token: let token)):
+            self = .devicePairing(DevicePairingLink(validatedToken: token))
         }
     }
 }
@@ -86,7 +92,7 @@ enum WorkspaceURINavigation {
                 placement: link.placement
             ) else { return argument }
             return .string(updated.uri.absoluteString)
-        case .workspace(.folder), .workspace(.invitation), .url:
+        case .workspace(.folder), .workspace(.groupInvite), .workspace(.devicePairing), .url:
             return argument
         }
     }
@@ -108,7 +114,7 @@ enum WorkspaceURINavigation {
             guard link.workspaceAddress == workspaceAddress else { return false }
             let current = CanonicalLogicalPath(link.path)
             return !existingPaths.contains(current)
-        case .workspace(.folder), .workspace(.invitation), .url:
+        case .workspace(.folder), .workspace(.groupInvite), .workspace(.devicePairing), .url:
             return false
         }
     }

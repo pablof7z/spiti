@@ -353,6 +353,26 @@ def check_plugin_registry_sync(errors: list[str], root: pathlib.Path = REPO_ROOT
         )
 
 
+def check_no_manual_spiti_uri_codec(errors: list[str], root: pathlib.Path = REPO_ROOT) -> None:
+    forbidden_re = re.compile(
+        r'"(?:spiti://[^"]*|https://notes\.f7z\.io/(?:invite|pair)[^"]*|#(?:peer|pair)\.[^"]*)"|\bLOCAL_GROUP_TOKEN\b'
+    )
+    allowed_paths = {
+        "apps/android/app/src/main/kotlin/io/f7z/spiti/ui/onboarding/OnboardingScreen.kt",
+    }
+    for kt in iter_kotlin_files(root / "apps/android", *plugin_source_roots(root)):
+        rel = kt.relative_to(root).as_posix()
+        if rel in allowed_paths:
+            continue
+        for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
+            code = line.split("//", 1)[0]
+            if forbidden_re.search(code):
+                errors.append(
+                    f"[no-manual-spiti-uri-codec] {rel}:{idx}: do not hand-parse or hand-format spiti:// or "
+                    "notes.f7z.io/{invite,pair} URIs in Kotlin; delegate to SpitiDeepLinkCodec / SpitiDeepLinkNativeCodec"
+                )
+
+
 def check_placement_vocabulary_sync(errors: list[str], root: pathlib.Path = REPO_ROOT) -> None:
     gen_script = root / "tools" / "gen_placement_vocabulary.py"
     if not gen_script.is_file():
@@ -387,6 +407,7 @@ def main() -> int:
     check_path_layer_guardrails(errors)
     check_no_uniffi_error_message_field(errors)
     check_plugin_registry_sync(errors)
+    check_no_manual_spiti_uri_codec(errors)
     check_placement_vocabulary_sync(errors)
 
     if errors:

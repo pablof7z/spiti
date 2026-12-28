@@ -1,4 +1,5 @@
 import Foundation
+import SpitiPluginKit
 import XCTest
 @testable import Spiti
 
@@ -125,6 +126,82 @@ final class CrossPlatformFixturesTests: XCTestCase {
                         XCTAssertEqual(NSMaxRange(actual.range), endExclusive, "Span end mismatch for: \(name)")
                     }
                 }
+            }
+        }
+    }
+
+    func testInvitesAndLinksConformanceFixtureInSwift() throws {
+        let obj = try loadJSONObject("views/invites-links-cases.json")
+
+        for item in (obj["inviteAndPairCases"] as? [[String: Any]]) ?? [] {
+            let raw = try XCTUnwrap(item["raw"] as? String)
+            let url = try XCTUnwrap(URL(string: raw))
+            let expectedKind = item["expectedKind"] as? String
+            let owned = WorkspaceOwnedURI(url: url)
+            switch expectedKind {
+            case "groupInvite":
+                let token = try XCTUnwrap(item["expectedToken"] as? String)
+                guard case .groupInvite(let invite) = owned else {
+                    return XCTFail("Expected .groupInvite for \(raw), got \(String(describing: owned))")
+                }
+                XCTAssertEqual(invite.token, token)
+                XCTAssertEqual(invite.link.absoluteString, item["expectedHttps"] as? String)
+                XCTAssertEqual(invite.deepLink.absoluteString, item["expectedDeepLink"] as? String)
+            case "devicePairing":
+                let token = try XCTUnwrap(item["expectedToken"] as? String)
+                guard case .devicePairing(let pair) = owned else {
+                    return XCTFail("Expected .devicePairing for \(raw), got \(String(describing: owned))")
+                }
+                XCTAssertEqual(pair.token, token)
+                XCTAssertEqual(pair.link.absoluteString, item["expectedHttps"] as? String)
+                XCTAssertEqual(pair.deepLink.absoluteString, item["expectedDeepLink"] as? String)
+            case nil:
+                XCTAssertNil(owned, "Expected nil for \(raw)")
+            default:
+                XCTFail("Unexpected expectedKind \(expectedKind ?? "")")
+            }
+        }
+
+        for item in (obj["clipboardExtractCases"] as? [[String: Any]]) ?? [] {
+            let text = try XCTUnwrap(item["text"] as? String)
+            let expected = item["expectedUrl"] as? String
+            XCTAssertEqual(NotesInvite.extract(from: text)?.absoluteString, expected, "Clipboard mismatch for \(text)")
+        }
+
+        for item in (obj["noteDeepLinkCases"] as? [[String: Any]]) ?? [] {
+            if let rawUrl = item["rawUrl"] as? String, let url = URL(string: rawUrl) {
+                XCTAssertNil(SpitiNoteDeepLink(url: url), "Expected rejection for \(rawUrl)")
+            } else {
+                let groupID = (item["groupId"] as? String).flatMap(UUID.init(uuidString:))
+                let path = try XCTUnwrap(item["path"] as? String)
+                let itemID = item["itemId"] as? String
+                let expected = try XCTUnwrap(item["expectedUrl"] as? String)
+                let built = try XCTUnwrap(SpitiNoteDeepLink(groupID: groupID, path: path, itemID: itemID))
+                XCTAssertEqual(built.uri.absoluteString, expected)
+                XCTAssertEqual(SpitiNoteDeepLink(url: built.uri), built)
+            }
+        }
+
+        for item in (obj["folderDeepLinkCases"] as? [[String: Any]]) ?? [] {
+            if let rawUrl = item["rawUrl"] as? String, let url = URL(string: rawUrl) {
+                XCTAssertNil(SpitiFolderDeepLink(url: url), "Expected rejection for \(rawUrl)")
+            } else {
+                let folderPath = try XCTUnwrap(item["folderPath"] as? String)
+                let relativePath = item["relativePath"] as? String
+                let createIfMissing = item["createIfMissing"] as? Bool ?? false
+                let disp = (item["disposition"] as? String).flatMap(OpenDisposition.init(wireValue:))
+                let size = SplitPaneSize.parse(item["splitSize"] as? String)
+                let placement = disp.map { PanePlacement(disposition: $0, splitSize: size) }
+                let expected = try XCTUnwrap(item["expectedUrl"] as? String)
+                let built = SpitiFolderDeepLink(
+                    folderPath: folderPath,
+                    relativePath: relativePath,
+                    createIfMissing: createIfMissing,
+                    placement: placement
+                )
+                let formatted = try XCTUnwrap(built.url)
+                XCTAssertEqual(formatted.absoluteString, expected)
+                XCTAssertEqual(SpitiFolderDeepLink(url: formatted), built)
             }
         }
     }

@@ -2482,6 +2482,61 @@ def check_no_deleted_code_tombstone_tests(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_no_manual_spiti_uri_codec(root: pathlib.Path) -> list[str]:
+    """Ban manual spiti://, notes.f7z.io/{invite,pair}, and triple-slash plugin URI shims outside workspace_url.rs."""
+    errors: list[str] = []
+    forbidden_re = re.compile(
+        r'"(?:spiti://[^"]*|https://notes\.f7z\.io/(?:invite|pair)[^"]*|#(?:peer|pair)\.[^"]*|tts29:///[^"]*|mosaico:///[^"]*)"'
+    )
+    allowed_paths = {
+        "crates/notes-peer/src/workspace_url.rs",
+        "apps/backend/src/bin/spiti_cli.rs",
+        "apps/ios/Spiti/ExecutableCommand.swift",
+        "apps/ios/Spiti/SpitiReviewFixtures.swift",
+    }
+    scan_roots = [
+        root / "apps/ios/Spiti",
+        root / "apps/ios/SpitiPluginKit/Sources",
+        root / "crates",
+        root / "apps/backend/src",
+    ]
+    plugins_dir = root / "plugins"
+    if plugins_dir.is_dir():
+        for p in sorted(plugins_dir.iterdir()):
+            for sub in (p / "ios/Sources", p / "rust/src"):
+                if sub.is_dir():
+                    scan_roots.append(sub)
+            for swift_pkg in sorted(p.glob("Spiti*Plugin/Sources")):
+                if swift_pkg.is_dir():
+                    scan_roots.append(swift_pkg)
+
+    for base in scan_roots:
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            if path.suffix not in (".swift", ".rs"):
+                continue
+            rel = path.relative_to(root).as_posix()
+            if rel in allowed_paths:
+                continue
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            in_cfg_test = False
+            for lineno, line in enumerate(lines, start=1):
+                stripped = line.strip()
+                if path.suffix == ".rs" and stripped.startswith("#[cfg(test)]"):
+                    in_cfg_test = True
+                if in_cfg_test:
+                    break
+                code = line.split("//", 1)[0]
+                if forbidden_re.search(code):
+                    errors.append(
+                        f"{rel}:{lineno}: [no-manual-spiti-uri-codec] "
+                        "Do not hand-parse or hand-format spiti://, notes.f7z.io/{invite,pair}, or triple-slash plugin URIs; "
+                        "delegate to crates/notes-peer/src/workspace_url.rs (parse_spiti_url / format_spiti_url) or the scheme owner's codec."
+                    )
+    return errors
+
+
 def check_placement_vocabulary_sync(root: pathlib.Path) -> list[str]:
     gen_script = root / "tools" / "gen_placement_vocabulary.py"
     if not gen_script.is_file():
@@ -2551,6 +2606,7 @@ def main(argv: list[str]) -> int:
         + check_effect_dep_graph(root)
         + check_no_composite_command_ui_jargon(root)
         + check_no_deleted_code_tombstone_tests(root)
+        + check_no_manual_spiti_uri_codec(root)
         + check_placement_vocabulary_sync(root)
     )
     if errors:

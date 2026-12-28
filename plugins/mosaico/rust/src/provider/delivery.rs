@@ -565,3 +565,21 @@ impl MosaicoPathProvider {
         }
     }
 }
+
+#[cfg(test)]
+mod uri_conformance_tests {
+    use super::format_mosaico_channel_uri;
+
+    #[test]
+    fn mosaico_uri_conformance_fixture_matches_formatter() {
+        let raw = include_str!("../../../tests/uri-conformance.json");
+        let fixture: serde_json::Value = serde_json::from_str(raw).unwrap();
+        for case in fixture["validCases"].as_array().unwrap() {
+            let channel = case["channel"].as_str().unwrap();
+            let agent = case["agent"].as_str();
+            let relay = case["relay"].as_str();
+            let expected = case["canonicalUri"].as_str().unwrap();
+            assert_eq!(format_mosaico_channel_uri(channel, agent, relay), expected);
+        }
+    }
+}

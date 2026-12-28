@@ -2462,7 +2462,7 @@ final class PluginHostTests: XCTestCase {
 
         // Plugin scheme presentation + non-objectWillChange invalidator revision bump
         let beforeRev = customHost.linkPresentationInvalidator.revision
-        let ttsPres = try XCTUnwrap(customHost.linkPresentation(for: URL(string: "tts29:///item-1")!))
+        let ttsPres = try XCTUnwrap(customHost.linkPresentation(for: URL(string: "tts29://item-1")!))
         XCTAssertEqual(ttsPres.title, "Morning Brief")
         XCTAssertEqual(ttsPres.icon, .systemSymbol("waveform"))
         customHost.invalidateLinkPresentations()
@@ -2470,7 +2470,7 @@ final class PluginHostTests: XCTestCase {
 
         // Inline prose styling embeds InlineLinkIconAttachment with value-based equality
         let styled = MarkdownProseStyler.style(
-            markdown: "Read [[books]] and [[plain]] and [[tts29:///item-1]]",
+            markdown: "Read [[books]] and [[plain]] and [[tts29://item-1]]",
             accentColor: .systemOrange,
             resolveLinkPresentation: { target in
                 if target.hasPrefix("tts29:") {
@@ -2598,7 +2598,7 @@ final class PluginHostTests: XCTestCase {
         try store.notes.saveNote(path: "projects/alpha.md", markdown: "# Alpha\n")
         try store.reload()
 
-        let pres = try XCTUnwrap(store.linkPresentation(for: "spiti://local/books.md", from: "projects/alpha.md"))
+        let pres = try XCTUnwrap(store.linkPresentation(for: "spiti://local/books", from: "projects/alpha.md"))
         XCTAssertEqual(pres.title, "Root Books")
         XCTAssertEqual(pres.icon, .text("📚"))
     }

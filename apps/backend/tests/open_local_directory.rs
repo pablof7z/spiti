@@ -75,7 +75,12 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
     assert_eq!(msg1["params"]["id"], "workspace.open-uri");
     assert!(msg1["params"]["workspace_address"].is_null());
     let uri1 = msg1["params"]["arguments"]["uri"].as_str().unwrap();
-    let parsed1 = notes_peer::workspace_url::parse_spiti_folder_url(uri1.to_owned()).unwrap();
+    let notes_peer::workspace_url::FfiSpitiUrlParseResult::Valid {
+        url: notes_peer::workspace_url::FfiSpitiUrl::Folder { link: parsed1 },
+    } = notes_peer::workspace_url::parse_spiti_url(uri1.to_owned())
+    else {
+        panic!("expected valid folder URI, got {uri1}");
+    };
     assert_eq!(parsed1.folder_path, canonical_work.to_string_lossy());
     assert_eq!(parsed1.relative_path, None);
     assert!(!parsed1.create_if_missing);
@@ -99,7 +104,12 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
     assert_eq!(msg2["command"], "run");
     assert_eq!(msg2["params"]["id"], "workspace.open-uri");
     let uri2 = msg2["params"]["arguments"]["uri"].as_str().unwrap();
-    let parsed2 = notes_peer::workspace_url::parse_spiti_folder_url(uri2.to_owned()).unwrap();
+    let notes_peer::workspace_url::FfiSpitiUrlParseResult::Valid {
+        url: notes_peer::workspace_url::FfiSpitiUrl::Folder { link: parsed2 },
+    } = notes_peer::workspace_url::parse_spiti_url(uri2.to_owned())
+    else {
+        panic!("expected valid folder URI, got {uri2}");
+    };
     assert_eq!(parsed2.folder_path, canonical_work.to_string_lossy());
     assert_eq!(parsed2.relative_path.as_deref(), Some("README.md"));
     assert!(!parsed2.create_if_missing);
@@ -124,7 +134,12 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
     assert_eq!(msg3["params"]["id"], "workspace.open-uri");
     assert_eq!(msg3["params"]["arguments"]["disposition"], "new-window");
     let uri3 = msg3["params"]["arguments"]["uri"].as_str().unwrap();
-    let parsed3 = notes_peer::workspace_url::parse_spiti_folder_url(uri3.to_owned()).unwrap();
+    let notes_peer::workspace_url::FfiSpitiUrlParseResult::Valid {
+        url: notes_peer::workspace_url::FfiSpitiUrl::Folder { link: parsed3 },
+    } = notes_peer::workspace_url::parse_spiti_url(uri3.to_owned())
+    else {
+        panic!("expected valid folder URI, got {uri3}");
+    };
     assert_eq!(parsed3.relative_path.as_deref(), Some("draft.md"));
     assert!(parsed3.create_if_missing);
     assert_eq!(parsed3.disposition.as_deref(), Some("new-window"));

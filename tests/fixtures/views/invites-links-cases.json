@@ -37,6 +37,18 @@
       "expectedKind": null
     },
     {
+      "raw": "https://notes.f7z.io/pair?extra=1#pair.abc123",
+      "expectedKind": null
+    },
+    {
+      "raw": "https://notes.f7z.io/invite#pair.abc123",
+      "expectedKind": null
+    },
+    {
+      "raw": "https://notes.f7z.io/pair#peer.abc123",
+      "expectedKind": null
+    },
+    {
       "raw": "spiti://invite#wrong.abc123",
       "expectedKind": null
     },
@@ -64,7 +76,7 @@
       "groupId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
       "path": "/trips/crete summer+fun.md",
       "itemId": "due:trips/crete summer+fun.md",
-      "expectedUrl": "spiti://g-aaaaaaaabbbb4ccc8dddeeeeeeeeeeee/trips/crete%20summer%2Bfun.md?item=due%3Atrips%2Fcrete%20summer%2Bfun.md"
+      "expectedUrl": "spiti://g-aaaaaaaabbbb4ccc8dddeeeeeeeeeeee/trips/crete%20summer+fun.md?item=due%3Atrips%2Fcrete+summer%2Bfun.md"
     },
     {
       "groupId": null,
@@ -81,11 +93,37 @@
       "expectedValid": false
     },
     {
+      "rawUrl": "spiti://personal/projects/spiti",
+      "expectedValid": false
+    },
+    {
       "rawUrl": "spiti://local/../secret.md",
       "expectedValid": false
     },
     {
       "rawUrl": "https://example.com/note?path=README.md",
+      "expectedValid": false
+    }
+  ],
+  "folderDeepLinkCases": [
+    {
+      "folderPath": "/Users/pablo/Work/alpha",
+      "relativePath": "inbox/note.md",
+      "createIfMissing": false,
+      "disposition": "split-down",
+      "splitSize": "240px",
+      "expectedUrl": "spiti://folder?path=%2FUsers%2Fpablo%2FWork%2Falpha&file=inbox%2Fnote.md&disposition=split-down&split-size=240px"
+    },
+    {
+      "folderPath": "/Users/pablo/Work/beta",
+      "relativePath": "draft.md",
+      "createIfMissing": true,
+      "disposition": null,
+      "splitSize": null,
+      "expectedUrl": "spiti://folder?path=%2FUsers%2Fpablo%2FWork%2Fbeta&file=draft.md&create=1"
+    },
+    {
+      "rawUrl": "spiti://folder",
       "expectedValid": false
     }
   ]

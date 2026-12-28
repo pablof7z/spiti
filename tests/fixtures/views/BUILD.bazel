@@ -1,1 +1,7 @@
-exports_files(["workspace-path-and-tree-cases.json"], visibility = ["//visibility:public"])
+exports_files(
+    [
+        "invites-links-cases.json",
+        "workspace-path-and-tree-cases.json",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -1579,7 +1579,7 @@ private struct SpitiRoot: View {
             if let route = WorkspaceOwnedURI(url: url) {
                 Task { _ = await handleOwnedURI(route, placement: nil) }
             } else {
-                handleExternalInviteURL(url)
+                alertState = RootAlert(title: "Spiti+ Invite", message: "This code or link isn’t a Spiti+ invite.")
             }
         }
         .alert(alertState?.title ?? "Spiti+", isPresented: Binding(
@@ -1652,8 +1652,11 @@ private struct SpitiRoot: View {
         switch route {
         case .note(let link):
             return await handleNoteDeepLink(link.withPlacement(placement ?? link.placement))
-        case .invitation(let url):
-            handleExternalInviteURL(url)
+        case .groupInvite(let invite):
+            handleGroupInvite(invite)
+            return .unavailable(reason: "Complete the invitation in Spiti+.")
+        case .devicePairing(let pairingLink):
+            handleDevicePairing(pairingLink)
             return .unavailable(reason: "Complete the invitation in Spiti+.")
         case .folder:
             return .unavailable(reason: "Opening a local folder is available on Mac.")
@@ -1691,13 +1694,18 @@ private struct SpitiRoot: View {
         return .executed(nil)
     }
 
-    private func handleExternalInviteURL(_ url: URL) {
+    private func handleDevicePairing(_ pairingLink: DevicePairingLink) {
         guard !joining else { return }
-        if sync.sharingEnabled, let pairingLink = DevicePairingLink(url: url) {
-            performPair(pairingLink)
+        guard sync.sharingEnabled else {
+            alertState = RootAlert(title: "Spiti+ Invite", message: "This code or link isn’t a Spiti+ invite.")
             return
         }
-        guard sync.sharingEnabled, let invite = NotesInvite(url: url) else {
+        performPair(pairingLink)
+    }
+
+    private func handleGroupInvite(_ invite: NotesInvite) {
+        guard !joining else { return }
+        guard sync.sharingEnabled else {
             alertState = RootAlert(title: "Spiti+ Invite", message: "This code or link isn’t a Spiti+ invite.")
             return
         }

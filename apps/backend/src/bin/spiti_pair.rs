@@ -28,12 +28,15 @@ pub(super) async fn run_pair(cfg: &ResolvedConfig, args: DevicePairArgs) -> Resu
         None | Some("-") => read_stdin_string()?,
         Some(raw) => raw.to_owned(),
     };
-    let token = link
-        .trim()
-        .strip_prefix("https://notes.f7z.io/pair#pair.")
-        .or_else(|| link.trim().strip_prefix("spiti://pair#pair."))
-        .filter(|token| is_valid_pairing_token((*token).to_owned()))
-        .context("expected a pairing link from Spiti+ Settings → Devices → Add a Device")?;
+    let token = match notes_peer::workspace_url::parse_spiti_url(link.trim().to_owned()) {
+        notes_peer::workspace_url::FfiSpitiUrlParseResult::Valid {
+            url:
+                notes_peer::workspace_url::FfiSpitiUrl::Capability {
+                    link: notes_peer::workspace_url::FfiSpitiCapabilityLink::DevicePairing { token },
+                },
+        } if is_valid_pairing_token(token.clone()) => token,
+        _ => bail!("expected a pairing link from Spiti+ Settings → Devices → Add a Device"),
+    };
 
     let _lock = lock_group_changes(&cfg.groups_dir)?;
     let staging = Staging::new(&cfg.groups_dir)?;

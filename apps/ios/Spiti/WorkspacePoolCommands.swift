@@ -308,10 +308,21 @@ extension WorkspacePool {
                 receivingWindowID: receivingWindowID,
                 existingNoteOnly: existingNoteOnly
             )
-        case .invitation(let url):
+        case .groupInvite(let invite):
             switch await ensurePrimaryWindow(activate: activate) {
             case .ready(let id):
-                pendingIncomingURL = PendingIncomingURL(windowID: id, url: url, activate: activate)
+                pendingIncomingURL = PendingIncomingURL(windowID: id, url: invite.link, activate: activate)
+                if activate {
+                    MacMenuBarBridge.shared.activateApp()
+                }
+                return .executed(nil)
+            case .failed(let reason):
+                return .failed(reason: reason)
+            }
+        case .devicePairing(let pairing):
+            switch await ensurePrimaryWindow(activate: activate) {
+            case .ready(let id):
+                pendingIncomingURL = PendingIncomingURL(windowID: id, url: pairing.link, activate: activate)
                 if activate {
                     MacMenuBarBridge.shared.activateApp()
                 }

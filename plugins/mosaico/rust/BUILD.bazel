@@ -16,6 +16,7 @@ rust_test(
     name = "unit_test",
     crate = ":lib",
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    compile_data = ["//plugins/mosaico/tests:uri-conformance.json"],
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
     deps = ["//crates/spiti-plugin-api:lib"] + all_crate_deps(normal_dev = True),
 )

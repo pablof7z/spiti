@@ -540,7 +540,7 @@ final class LauncherTests: XCTestCase {
         let personalAddr = SpitiWorkspaceAddress.forGroupID(personalID).hostString
         let uri = CommandPalettePathFormatter.uri(for: rawPath, groupID: personalID)
         XCTAssertEqual(uri, "spiti://\(personalAddr)/projects/spiti/ideas/launcher")
-        let parsed = URL(string: uri).flatMap { SpitiNoteDeepLink(url: $0) }
+        let parsed = uri.flatMap(URL.init(string:)).flatMap { SpitiNoteDeepLink(url: $0) }
         XCTAssertTrue(parsed?.matches(groupID: personalID) == true)
         XCTAssertEqual(parsed?.path, "/projects/spiti/ideas/launcher")
 

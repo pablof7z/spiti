@@ -711,7 +711,7 @@ public enum PluginWorkspaceError: Error, Equatable, Sendable {
 @MainActor
 public protocol PluginWorkspaceHost: AnyObject {
     func pathExists(_ logicalPath: String) -> Bool
-    func workspaceURI(forLogicalPath logicalPath: String) -> String
+    func workspaceURI(forLogicalPath logicalPath: String) -> String?
     func noteSummary(for logicalPath: String) -> PluginNoteSummary?
     func noteBody(for logicalPath: String) -> String?
     func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)]
@@ -734,7 +734,7 @@ public protocol PluginWorkspaceHost: AnyObject {
 public final class NoopPluginWorkspaceHost: PluginWorkspaceHost {
     nonisolated public init() {}
     public func pathExists(_ logicalPath: String) -> Bool { false }
-    public func workspaceURI(forLogicalPath logicalPath: String) -> String { logicalPath }
+    public func workspaceURI(forLogicalPath logicalPath: String) -> String? { nil }
     public func noteSummary(for logicalPath: String) -> PluginNoteSummary? { nil }
     public func noteBody(for logicalPath: String) -> String? { nil }
     public func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] { [] }
@@ -1327,7 +1327,7 @@ public protocol PluginSidebarAccessoryProviding: SpitiUIPlugin {
 }
 
 /// Opt-in capability for plugins that supply display titles, subtitles, and icons
-/// for custom-scheme links (for example, `tts29://<id>` or `tts29:///<id>`).
+/// for custom-scheme links (for example, `tts29://<id>`).
 ///
 /// Implementations MUST stay non-blocking on `@MainActor`: return cached or static
 /// presentation immediately, resolve missing metadata off `@MainActor`, cache it,

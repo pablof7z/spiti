@@ -28,7 +28,7 @@ public struct MosaicoChannelPanePayload: Codable, Equatable, Hashable, Sendable 
     }
 }
 
-/// Pure parser for `mosaico://<channel>[/<subchannel>][/?agent=<handle>]` (and triple-slash form).
+/// Pure parser for canonical `mosaico://<channel>[/<subchannel>][/?agent=<handle>&relay=<wss>]`.
 public enum MosaicoURLParser {
     public static let scheme = "mosaico"
     public static let channelPaneKind = "channel"
@@ -39,10 +39,11 @@ public enum MosaicoURLParser {
             return nil
         }
 
-        var segments: [String] = []
-        if let host = components.host, !host.isEmpty {
-            segments.append(host)
+        // Strict canonical form: non-empty host carries the root channel (reject `mosaico:///`).
+        guard let rawHost = components.host, !rawHost.isEmpty else {
+            return nil
         }
+        var segments: [String] = [rawHost]
         let pathSegments = components.path
             .split(separator: "/")
             .map(String.init)
@@ -50,14 +51,10 @@ public enum MosaicoURLParser {
         segments.append(contentsOf: pathSegments)
 
         let cleanedSegments = segments
-            .map { seg in
-                var s = seg.trimmingCharacters(in: .whitespacesAndNewlines)
-                while s.hasPrefix("#") { s.removeFirst() }
-                return s
-            }
-            .filter { !$0.isEmpty }
-
-        guard !cleanedSegments.isEmpty else { return nil }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard cleanedSegments.allSatisfy({ !$0.isEmpty && !$0.hasPrefix("#") }) else {
+            return nil
+        }
         let channel = cleanedSegments.joined(separator: "/")
 
         let rawAgent = components.queryItems?

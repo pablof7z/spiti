@@ -347,10 +347,20 @@ async fn run_join(cfg: &ResolvedConfig, args: GroupJoinArgs) -> Result<()> {
     };
     let invite_trimmed = raw_invite.trim();
     ensure!(!invite_trimmed.is_empty(), "invite token is empty");
-    let token = invite_trimmed
-        .split_once("#peer.")
-        .map_or(invite_trimmed, |(_, t)| t);
-    let parsed = GroupInvite::decode(token).context("invalid Spiti invite")?;
+    let token = match notes_peer::workspace_url::parse_spiti_url(invite_trimmed.to_owned()) {
+        notes_peer::workspace_url::FfiSpitiUrlParseResult::Valid {
+            url:
+                notes_peer::workspace_url::FfiSpitiUrl::Capability {
+                    link: notes_peer::workspace_url::FfiSpitiCapabilityLink::GroupInvite { token },
+                },
+        } => token,
+        notes_peer::workspace_url::FfiSpitiUrlParseResult::NotSpiti => invite_trimmed.to_owned(),
+        notes_peer::workspace_url::FfiSpitiUrlParseResult::InvalidSpiti
+        | notes_peer::workspace_url::FfiSpitiUrlParseResult::Valid { .. } => {
+            bail!("invalid Spiti invite URL")
+        }
+    };
+    let parsed = GroupInvite::decode(&token).context("invalid Spiti invite")?;
     let group_id = parsed.group.id;
     let group_name = parsed.group.name.clone();
 
@@ -1273,35 +1283,43 @@ async fn run_list(socket: &Path, group: Option<String>, args: ListArgs) -> Resul
 
 async fn run_read(socket: &Path, args: ReadArgs) -> Result<()> {
     let path = args.path.context("specify a note path or a Notes query")?;
-    let (group, path) = if path.trim().starts_with("spiti://") {
-        let parsed = notes_peer::workspace_url::parse_spiti_note_url(path.trim().to_owned())
-            .context("expected canonical spiti://<workspace-address>/<path> URL")?;
-        ensure!(
-            parsed.path != "/",
-            "expected spiti://<workspace-address>/<path>"
-        );
-        let url_group = match parsed.workspace_address {
-            notes_peer::workspace_url::FfiWorkspaceAddress::DefaultLocal => None,
-            notes_peer::workspace_url::FfiWorkspaceAddress::Opaque { host } => {
-                let uuid_str =
-                    notes_peer::workspace_url::group_id_for_workspace_address(host.clone())
-                        .with_context(|| format!("unknown workspace address '{host}'"))?;
-                Some(uuid_str)
+    let (group, path) = match notes_peer::workspace_url::parse_spiti_url(path.trim().to_owned()) {
+        notes_peer::workspace_url::FfiSpitiUrlParseResult::Valid {
+            url: notes_peer::workspace_url::FfiSpitiUrl::Note { link: parsed },
+        } => {
+            ensure!(
+                parsed.path != "/",
+                "expected spiti://<workspace-address>/<path>"
+            );
+            let url_group = match parsed.workspace_address {
+                notes_peer::workspace_url::FfiWorkspaceAddress::DefaultLocal => None,
+                notes_peer::workspace_url::FfiWorkspaceAddress::Opaque { host } => {
+                    let uuid_str =
+                        notes_peer::workspace_url::group_id_for_workspace_address(host.clone())
+                            .with_context(|| format!("unknown workspace address '{host}'"))?;
+                    Some(uuid_str)
+                }
+            };
+            if let Some(flag) = args.group.explicit_flag() {
+                let (selected, _) = spiti_commands::resolve_group(socket, Some(&flag)).await?;
+                if let Some(ref linked_id) = url_group {
+                    let (linked, _) =
+                        spiti_commands::resolve_group(socket, Some(linked_id)).await?;
+                    ensure!(
+                        selected == linked,
+                        "workspace flag conflicts with Spiti URL"
+                    );
+                }
             }
-        };
-        if let Some(flag) = args.group.explicit_flag() {
-            let (selected, _) = spiti_commands::resolve_group(socket, Some(&flag)).await?;
-            if let Some(ref linked_id) = url_group {
-                let (linked, _) = spiti_commands::resolve_group(socket, Some(linked_id)).await?;
-                ensure!(
-                    selected == linked,
-                    "workspace flag conflicts with Spiti URL"
-                );
-            }
+            (url_group, parsed.path)
         }
-        (url_group, parsed.path)
-    } else {
-        (args.group.resolved(), path)
+        notes_peer::workspace_url::FfiSpitiUrlParseResult::NotSpiti => {
+            (args.group.resolved(), path)
+        }
+        notes_peer::workspace_url::FfiSpitiUrlParseResult::InvalidSpiti
+        | notes_peer::workspace_url::FfiSpitiUrlParseResult::Valid { .. } => {
+            bail!("expected canonical spiti://<workspace-address>/<path> URL")
+        }
     };
     let as_json = args.json;
     let session_id = resolved_cli_session().map(|s| s.baseline_session_id);

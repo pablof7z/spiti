@@ -289,7 +289,7 @@ fn absolute_uris_must_be_openable_before_mobile_dispatch() {
     for target in [
         "https://example.org/a",
         "tts29://transport-first",
-        "tts29:///triple-42",
+        "other-scheme:///triple-42",
         "tel:5551234",
         "other-app://sample",
         "https://bücher.de/café",
@@ -328,9 +328,8 @@ fn absolute_links_resolve_externally_with_or_without_a_source_note() {
     let resolver = PathResolver::new(std::slice::from_ref(&source));
     for target in [
         "tts29://transport-first",
-        "tts29:///transport-first",
         "custom-plugin://item/42",
-        "spiti://personal/books",
+        "spiti://g-11111111222233334444555555555555/books",
         "mailto:test@example.com",
     ] {
         for source in [None, Some(&source)] {
@@ -443,4 +442,145 @@ fn resolve_for_write_returns_typed_storage_collision_and_ffi_enum() {
             ..
         } if occupied_storage_path == "projects/README.md" && owner_logical_path == "/projects"
     ));
+}
+
+#[test]
+fn shared_uri_conformance_fixture_matches_workspace_url_codec() {
+    use notes_peer::workspace_url::{
+        FfiSpitiCapabilityLink, FfiSpitiFolderDeepLink, FfiSpitiNoteDeepLink, FfiSpitiUrl,
+        FfiSpitiUrlParseResult, FfiWorkspaceAddress, extract_spiti_capability_url,
+        format_spiti_capability_https_url, format_spiti_url, parse_spiti_url,
+        workspace_address_for_group_id,
+    };
+
+    let raw = include_str!("../../../tests/fixtures/views/invites-links-cases.json");
+    let fixture: serde_json::Value = serde_json::from_str(raw).unwrap();
+
+    for case in fixture["inviteAndPairCases"].as_array().unwrap() {
+        let input = case["raw"].as_str().unwrap();
+        let expected_kind = case["expectedKind"].as_str();
+        let parsed = parse_spiti_url(input.to_owned());
+        match expected_kind {
+            Some("groupInvite") => {
+                let expected_token = case["expectedToken"].as_str().unwrap();
+                let link = FfiSpitiCapabilityLink::GroupInvite {
+                    token: expected_token.to_owned(),
+                };
+                assert_eq!(
+                    parsed,
+                    FfiSpitiUrlParseResult::Valid {
+                        url: FfiSpitiUrl::Capability { link: link.clone() }
+                    },
+                    "case {input}"
+                );
+                assert_eq!(
+                    format_spiti_capability_https_url(link.clone()).as_deref(),
+                    case["expectedHttps"].as_str()
+                );
+                assert_eq!(
+                    format_spiti_url(FfiSpitiUrl::Capability { link }).as_deref(),
+                    case["expectedDeepLink"].as_str()
+                );
+            }
+            Some("devicePairing") => {
+                let expected_token = case["expectedToken"].as_str().unwrap();
+                let link = FfiSpitiCapabilityLink::DevicePairing {
+                    token: expected_token.to_owned(),
+                };
+                assert_eq!(
+                    parsed,
+                    FfiSpitiUrlParseResult::Valid {
+                        url: FfiSpitiUrl::Capability { link: link.clone() }
+                    },
+                    "case {input}"
+                );
+                assert_eq!(
+                    format_spiti_capability_https_url(link.clone()).as_deref(),
+                    case["expectedHttps"].as_str()
+                );
+                assert_eq!(
+                    format_spiti_url(FfiSpitiUrl::Capability { link }).as_deref(),
+                    case["expectedDeepLink"].as_str()
+                );
+            }
+            None => {
+                assert!(
+                    !matches!(parsed, FfiSpitiUrlParseResult::Valid { .. }),
+                    "expected invalid/non-spiti for {input}, got {parsed:?}"
+                );
+            }
+            other => panic!("unexpected expectedKind {other:?}"),
+        }
+    }
+
+    for case in fixture["clipboardExtractCases"].as_array().unwrap() {
+        let text = case["text"].as_str().unwrap();
+        assert_eq!(
+            extract_spiti_capability_url(text.to_owned()).as_deref(),
+            case["expectedUrl"].as_str(),
+            "clipboard case {text}"
+        );
+    }
+
+    for case in fixture["noteDeepLinkCases"].as_array().unwrap() {
+        if let Some(raw_url) = case.get("rawUrl").and_then(|v| v.as_str()) {
+            assert!(
+                !matches!(
+                    parse_spiti_url(raw_url.to_owned()),
+                    FfiSpitiUrlParseResult::Valid { .. }
+                ),
+                "expected rejection for {raw_url}"
+            );
+        } else {
+            let address = match case["groupId"].as_str() {
+                Some(gid) => FfiWorkspaceAddress::Opaque {
+                    host: workspace_address_for_group_id(gid.to_owned()).unwrap(),
+                },
+                None => FfiWorkspaceAddress::DefaultLocal,
+            };
+            let link = FfiSpitiNoteDeepLink {
+                workspace_address: address,
+                path: case["path"].as_str().unwrap().to_owned(),
+                item_id: case["itemId"].as_str().map(str::to_owned),
+                disposition: None,
+                split_size: None,
+            };
+            let expected = case["expectedUrl"].as_str().unwrap();
+            let formatted = format_spiti_url(FfiSpitiUrl::Note { link: link.clone() }).unwrap();
+            assert_eq!(formatted, expected);
+            assert_eq!(
+                parse_spiti_url(formatted),
+                FfiSpitiUrlParseResult::Valid {
+                    url: FfiSpitiUrl::Note { link }
+                }
+            );
+        }
+    }
+
+    for case in fixture["folderDeepLinkCases"].as_array().unwrap() {
+        if let Some(raw_url) = case.get("rawUrl").and_then(|v| v.as_str()) {
+            assert_eq!(
+                parse_spiti_url(raw_url.to_owned()),
+                FfiSpitiUrlParseResult::InvalidSpiti,
+                "expected InvalidSpiti for {raw_url}"
+            );
+        } else {
+            let link = FfiSpitiFolderDeepLink {
+                folder_path: case["folderPath"].as_str().unwrap().to_owned(),
+                relative_path: case["relativePath"].as_str().map(str::to_owned),
+                create_if_missing: case["createIfMissing"].as_bool().unwrap(),
+                disposition: case["disposition"].as_str().map(str::to_owned),
+                split_size: case["splitSize"].as_str().map(str::to_owned),
+            };
+            let expected = case["expectedUrl"].as_str().unwrap();
+            let formatted = format_spiti_url(FfiSpitiUrl::Folder { link: link.clone() }).unwrap();
+            assert_eq!(formatted, expected);
+            assert_eq!(
+                parse_spiti_url(formatted),
+                FfiSpitiUrlParseResult::Valid {
+                    url: FfiSpitiUrl::Folder { link }
+                }
+            );
+        }
+    }
 }

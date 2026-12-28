@@ -365,10 +365,12 @@ struct WorkspaceSceneCommandDispatcher {
             environment.presentPageSettings(storagePath)
             return .executed(nil)
         case CommandID.copyURI:
-            let uri = CommandOutputSchemas.workspaceURI(
+            guard let uri = CommandOutputSchemas.workspaceURI(
                 forLogicalPath: store.pathCatalog.canonicalLogicalPath(forStorage: storagePath).authoredPath,
                 store: store
-            )
+            ) else {
+                return .failed(reason: "Could not format canonical URI for note.")
+            }
             #if canImport(UIKit)
             UIPasteboard.general.string = uri
             #endif

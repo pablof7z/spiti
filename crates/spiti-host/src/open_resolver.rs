@@ -7,7 +7,8 @@ use anyhow::{Context, Result, bail};
 use notes_peer::{
     logical_path::LogicalPath,
     workspace_url::{
-        file_uri_to_path, workspace_link_has_document_local_scheme, workspace_link_openable_uri,
+        FfiSpitiUrlParseResult, file_uri_to_path, parse_spiti_url,
+        workspace_link_has_document_local_scheme, workspace_link_openable_uri,
     },
 };
 use uuid::Uuid;
@@ -61,6 +62,10 @@ pub fn needs_default_workspace_probe(
         return false;
     }
     if file_uri_to_path(raw).is_some()
+        || !matches!(
+            parse_spiti_url(raw.to_owned()),
+            FfiSpitiUrlParseResult::NotSpiti
+        )
         || workspace_link_openable_uri(raw.to_owned()).is_some()
         || workspace_link_has_document_local_scheme(raw.to_owned())
     {
@@ -148,6 +153,20 @@ where
             .is_some_and(|candidate| fs::metadata(&candidate).is_ok());
 
     if !existing_opaque_local_file {
+        match parse_spiti_url(raw.to_owned()) {
+            FfiSpitiUrlParseResult::Valid { .. } => {
+                if explicit_flag.is_some() {
+                    bail!("cannot combine -w/--workspace with a URI");
+                }
+                return Ok(ResolvedOpenTarget::Uri {
+                    uri: raw.to_owned(),
+                });
+            }
+            FfiSpitiUrlParseResult::InvalidSpiti => {
+                bail!("unsupported or invalid URI: {raw:?}");
+            }
+            FfiSpitiUrlParseResult::NotSpiti => {}
+        }
         if let Some(uri) = workspace_link_openable_uri(raw.to_owned()) {
             if explicit_flag.is_some() {
                 bail!("cannot combine -w/--workspace with a URI");
@@ -731,7 +750,7 @@ mod tests {
     fn uris_resolve_without_default_workspace_and_reject_workspace_flag() {
         let tmp = tempdir().unwrap();
         for uri in [
-            "spiti://personal/projects/spiti",
+            "spiti://g-11111111222233334444555555555555/projects/spiti",
             "spiti://folder?path=/tmp/foo",
             "https://example.com/docs?q=1",
             "mosaico://channel/household",
@@ -776,6 +795,24 @@ mod tests {
                 "unexpected error for {uri}: {err}"
             );
         }
+
+        let bad_err = resolve_open_target(
+            &OpenResolveInput {
+                raw_target: "spiti://personal/projects/spiti",
+                cwd: tmp.path(),
+                home_dir: Some(tmp.path()),
+                explicit_workspace_flag: None,
+                env_workspace: None,
+                known_roots: &[],
+                has_default_workspace: false,
+            },
+            |_| false,
+        )
+        .unwrap_err();
+        assert!(
+            bad_err.to_string().contains("unsupported or invalid URI"),
+            "unexpected error for malformed spiti URI: {bad_err}"
+        );
     }
 
     #[test]
@@ -969,7 +1006,7 @@ mod tests {
             None
         ));
         assert!(!needs_default_workspace_probe(
-            "spiti://personal/projects/spiti",
+            "spiti://g-11111111222233334444555555555555/projects/spiti",
             tmp.path(),
             None
         ));

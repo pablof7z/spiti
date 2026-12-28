@@ -1,0 +1,41 @@
+{
+  "validCases": [
+    {
+      "channel": "household",
+      "agent": null,
+      "relay": null,
+      "canonicalUri": "mosaico://household/"
+    },
+    {
+      "channel": "household/android",
+      "agent": null,
+      "relay": null,
+      "canonicalUri": "mosaico://household/android/"
+    },
+    {
+      "channel": "household/android",
+      "agent": "nova-988-agy",
+      "relay": null,
+      "canonicalUri": "mosaico://household/android/?agent=nova-988-agy"
+    },
+    {
+      "channel": "household",
+      "agent": "agent+test",
+      "relay": null,
+      "canonicalUri": "mosaico://household/?agent=agent%2Btest"
+    },
+    {
+      "channel": "household",
+      "agent": "nova-988-agy",
+      "relay": "wss://relay.example.com",
+      "canonicalUri": "mosaico://household/?agent=nova-988-agy&relay=wss%3A%2F%2Frelay.example.com"
+    }
+  ],
+  "invalidUris": [
+    "mosaico:///",
+    "mosaico:///household",
+    "mosaico:///household/android?agent=nova-988-agy",
+    "mosaico://",
+    "mosaico://household/?relay=https://not-ws.example.com"
+  ]
+}

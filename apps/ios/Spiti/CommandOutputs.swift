@@ -210,7 +210,7 @@ enum CommandOutputSchemas {
     }
 
     @MainActor
-    static func workspaceURI(forLogicalPath logicalPath: String, store: WorkspaceStore) -> String {
+    static func workspaceURI(forLogicalPath logicalPath: String, store: WorkspaceStore) -> String? {
         let canonical = CanonicalLogicalPath(logicalPath).rawValue
         return CommandPalettePathFormatter.uri(
             for: canonical,
@@ -223,7 +223,7 @@ enum CommandOutputSchemas {
     static func noteLogicalPathAndURI(
         forStoragePath storagePath: String,
         store: WorkspaceStore
-    ) -> (path: String, uri: String) {
+    ) -> (path: String, uri: String?) {
         let logicalPath: String
         if store.pluginHost.isKnownVirtualOrUnavailablePath(storagePath) {
             logicalPath = CanonicalLogicalPath(storagePath).rawValue

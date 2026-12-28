@@ -272,7 +272,7 @@ class OnboardingAndShellUiTest {
         composeRule.waitUntil(10_000) { store.uiState.value.activeGroupName == "Other Group" }
 
         runBlocking { store.resetForTest(localFixture = true) }
-        val link = requireNotNull(NotesInviteLinkParser.buildNoteDeepLinkUrl(targetGroup, "README.md"))
+        val link = requireNotNull(NotesInviteLinkParser.buildNoteUrl(targetGroup, "README.md"))
         composeRule.runOnIdle {
             store.handleIncomingLink(link)
             assertNull(store.uiState.value.errorMessage)

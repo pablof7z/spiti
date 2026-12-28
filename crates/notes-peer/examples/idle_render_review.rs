@@ -28,7 +28,13 @@ async fn main() -> Result<()> {
     notes.start_presence().await?;
     let invite = notes.issue_invite("Casey".into())?;
     let pending_invite = dir.join("invite.tmp");
-    std::fs::write(&pending_invite, format!("spiti://invite#peer.{invite}"))?;
+    let invite_url = notes_peer::workspace_url::format_spiti_url(
+        notes_peer::workspace_url::FfiSpitiUrl::Capability {
+            link: notes_peer::workspace_url::FfiSpitiCapabilityLink::GroupInvite { token: invite },
+        },
+    )
+    .context("format invite URL")?;
+    std::fs::write(&pending_invite, invite_url)?;
     std::fs::rename(pending_invite, dir.join("invite"))?;
 
     let edit = dir.join("edit");

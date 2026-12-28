@@ -11,9 +11,8 @@ use notes_peer::{
         DISPOSITION_PARAM_ID, OpenDisposition, SPLIT_SIZE_PARAM_ID, SplitPaneSize,
     },
     workspace_url::{
-        FfiSpitiFolderDeepLink, FfiSpitiNoteDeepLink, FfiWorkspaceAddress,
-        apply_spiti_uri_placement, format_spiti_folder_url, format_spiti_note_url,
-        workspace_address_for_group_id,
+        FfiSpitiFolderDeepLink, FfiSpitiNoteDeepLink, FfiSpitiUrl, FfiWorkspaceAddress,
+        apply_spiti_uri_placement, format_spiti_url, workspace_address_for_group_id,
     },
 };
 use spiti_host::{
@@ -115,12 +114,14 @@ pub(crate) async fn open(
                 },
                 None => FfiWorkspaceAddress::DefaultLocal,
             };
-            format_spiti_note_url(FfiSpitiNoteDeepLink {
-                workspace_address,
-                path: logical_path.as_str().to_owned(),
-                item_id: None,
-                disposition: disposition.map(|d| d.wire_value().to_owned()),
-                split_size: split_size.clone(),
+            format_spiti_url(FfiSpitiUrl::Note {
+                link: FfiSpitiNoteDeepLink {
+                    workspace_address,
+                    path: logical_path.as_str().to_owned(),
+                    item_id: None,
+                    disposition: disposition.map(|d| d.wire_value().to_owned()),
+                    split_size: split_size.clone(),
+                },
             })
             .context("could not format canonical spiti:// note URL")?
         }
@@ -130,17 +131,19 @@ pub(crate) async fn open(
             create_if_missing,
         } => {
             let folder_str = canonical_dir.to_string_lossy().into_owned();
-            format_spiti_folder_url(FfiSpitiFolderDeepLink {
-                folder_path: folder_str,
-                relative_path,
-                create_if_missing,
-                disposition: disposition.map(|d| d.wire_value().to_owned()),
-                split_size: split_size.clone(),
+            format_spiti_url(FfiSpitiUrl::Folder {
+                link: FfiSpitiFolderDeepLink {
+                    folder_path: folder_str,
+                    relative_path,
+                    create_if_missing,
+                    disposition: disposition.map(|d| d.wire_value().to_owned()),
+                    split_size: split_size.clone(),
+                },
             })
             .context("could not format canonical spiti:// folder URL")?
         }
         ResolvedOpenTarget::Uri { uri } => {
-            format_uri_for_print(&uri, disposition, split_size.as_deref())
+            format_uri_for_print(&uri, disposition, split_size.as_deref())?
         }
     };
 
@@ -197,12 +200,13 @@ fn format_uri_for_print(
     uri: &str,
     disposition: Option<OpenDisposition>,
     split_size: Option<&str>,
-) -> String {
+) -> Result<String> {
     match disposition {
         Some(disp) => {
             apply_spiti_uri_placement(uri, disp, split_size.and_then(SplitPaneSize::parse))
+                .map_err(anyhow::Error::msg)
         }
-        None => uri.to_owned(),
+        None => Ok(uri.to_owned()),
     }
 }
 
@@ -318,12 +322,14 @@ mod tests {
     fn builds_run_rpc_for_split_with_size() {
         let group_id = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
         let addr = workspace_address_for_group_id(group_id.hyphenated().to_string()).unwrap();
-        let uri = format_spiti_note_url(FfiSpitiNoteDeepLink {
-            workspace_address: FfiWorkspaceAddress::Opaque { host: addr.clone() },
-            path: "/projects/spiti".to_owned(),
-            item_id: None,
-            disposition: Some("split-right".to_owned()),
-            split_size: Some("33%".to_owned()),
+        let uri = format_spiti_url(FfiSpitiUrl::Note {
+            link: FfiSpitiNoteDeepLink {
+                workspace_address: FfiWorkspaceAddress::Opaque { host: addr.clone() },
+                path: "/projects/spiti".to_owned(),
+                item_id: None,
+                disposition: Some("split-right".to_owned()),
+                split_size: Some("33%".to_owned()),
+            },
         })
         .unwrap();
         assert_eq!(
@@ -347,11 +353,11 @@ mod tests {
         let addr = workspace_address_for_group_id(group_id.hyphenated().to_string()).unwrap();
         let base = format!("spiti://{addr}/projects/spiti");
         assert_eq!(
-            format_uri_for_print(&base, Some(OpenDisposition::NewTab), None),
+            format_uri_for_print(&base, Some(OpenDisposition::NewTab), None).unwrap(),
             format!("spiti://{addr}/projects/spiti?disposition=new-tab")
         );
         assert_eq!(
-            format_uri_for_print(&base, Some(OpenDisposition::SplitRight), Some("33%")),
+            format_uri_for_print(&base, Some(OpenDisposition::SplitRight), Some("33%")).unwrap(),
             format!("spiti://{addr}/projects/spiti?disposition=split-right&split-size=33%25")
         );
         assert_eq!(
@@ -359,7 +365,8 @@ mod tests {
                 "https://example.com/docs",
                 Some(OpenDisposition::NewTab),
                 None
-            ),
+            )
+            .unwrap(),
             "https://example.com/docs"
         );
     }

@@ -78,9 +78,9 @@ internal object WorkspaceCommandID {
     const val SETTINGS = "app.settings"
 
     fun switchGroupTarget(groupId: String?): LauncherTarget.Command {
-        val address = io.f7z.spiti.domain.invites.NotesInviteLinkParser.deepLinkCodec
-            .workspaceAddressForGroupId(groupId)
-        return LauncherTarget.Command(SWITCH_GROUP, mapOf("group" to address.wireHost))
+        val codec = io.f7z.spiti.domain.invites.NotesInviteLinkParser.deepLinkCodec
+        val address = codec.workspaceAddressForGroupId(groupId)
+        return LauncherTarget.Command(SWITCH_GROUP, mapOf("group" to codec.formatWorkspaceAddressWireHost(address)))
     }
 }
 

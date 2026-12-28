@@ -139,11 +139,3 @@ public extension PluginHostContext {
         presentSheet(view, onDismiss: nil)
     }
 }
-
-public extension PluginWorkspaceHost {
-    func workspaceURI(forLogicalPath logicalPath: String) -> String {
-        let trimmed = logicalPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
-        return "spiti://local\(normalized)"
-    }
-}

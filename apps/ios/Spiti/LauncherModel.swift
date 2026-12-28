@@ -244,14 +244,11 @@ enum CommandPalettePathFormatter {
         for rawPath: String,
         in catalog: LogicalPathCatalog = .empty,
         groupID: UUID?
-    ) -> String {
+    ) -> String? {
         let relative = relativePath(for: rawPath)
         let logical = relative.lowercased() == "readme.md" ? "/" : catalog.logicalPath(forStorage: relative)
         let address: SpitiWorkspaceAddress = groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal
-        if let deepLink = SpitiNoteDeepLink(workspaceAddress: address, path: logical) {
-            return deepLink.uri.absoluteString
-        }
-        return logical
+        return SpitiNoteDeepLink(workspaceAddress: address, path: logical)?.uri.absoluteString
     }
 }
 

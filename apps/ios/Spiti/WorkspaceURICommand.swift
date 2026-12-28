@@ -252,7 +252,7 @@ extension WorkspaceRootView {
             resolvedURI = CommandOutputSchemas.workspaceURI(
                 forLogicalPath: CanonicalLogicalPath(rawURI).authoredPath,
                 store: store
-            )
+            ) ?? rawURI
         } else {
             return .failed(reason: "Unsupported or invalid URI: \(rawURI)")
         }

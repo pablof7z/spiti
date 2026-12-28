@@ -1670,11 +1670,11 @@ class WorkspaceStore(
 
     private fun handleNoteDeepLink(link: ParsedSpitiLink.NoteDeepLink) {
         scope.launch {
-            val targetGroupId = link.groupId
-            if (targetGroupId.equals("local", ignoreCase = true)) {
+            if (link.workspaceAddress is io.f7z.spiti.domain.invites.SpitiWorkspaceAddress.DefaultLocal) {
                 setError("This note belongs to a workspace on another device.")
                 return@launch
             }
+            val targetGroupId = NotesInviteLinkParser.deepLinkCodec.groupIdForWorkspaceAddress(link.workspaceAddress)
             val currentGroupId = _uiState.value.activeGroupId
             if (targetGroupId != null && !targetGroupId.equals(currentGroupId, ignoreCase = true)) {
                 val entry = _uiState.value.joinedGroups.firstOrNull {

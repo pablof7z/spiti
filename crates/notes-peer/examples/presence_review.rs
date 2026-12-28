@@ -26,10 +26,13 @@ async fn main() -> Result<()> {
         Some(11),
     );
     let invite = notes.issue_invite("Casey".into())?;
-    std::fs::write(
-        dir.join("invite"),
-        format!("household-notes://invite#peer.{invite}"),
-    )?;
+    let invite_url = notes_peer::workspace_url::format_spiti_url(
+        notes_peer::workspace_url::FfiSpitiUrl::Capability {
+            link: notes_peer::workspace_url::FfiSpitiCapabilityLink::GroupInvite { token: invite },
+        },
+    )
+    .context("format invite URL")?;
+    std::fs::write(dir.join("invite"), invite_url)?;
     tokio::time::timeout(Duration::from_secs(180), async {
         while !dir.join("leave").exists() {
             tokio::time::sleep(Duration::from_millis(20)).await;

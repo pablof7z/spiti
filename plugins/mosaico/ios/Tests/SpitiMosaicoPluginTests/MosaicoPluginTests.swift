@@ -11,6 +11,7 @@ private final class MockMosaicoWorkspaceHost: PluginWorkspaceHost {
     init(owner: MockMosaicoHostContext) { self.owner = owner }
 
     func pathExists(_ logicalPath: String) -> Bool { owner.existingPaths.contains(logicalPath) }
+    func workspaceURI(forLogicalPath logicalPath: String) -> String? { nil }
     func noteSummary(for logicalPath: String) -> PluginNoteSummary? {
         guard let props = owner.properties[logicalPath] else { return nil }
         return PluginNoteSummary(logicalPath: logicalPath, title: logicalPath, properties: props)
@@ -352,14 +353,54 @@ final class MosaicoPluginTests: XCTestCase {
         let payload = MosaicoChannelPanePayload.decode(from: pane.descriptor.payloadJSON)
         XCTAssertEqual(payload, MosaicoChannelPanePayload(channel: "infrastructure", agent: "delta-123-agy"))
 
-        let nested = URL(string: "mosaico:///household/android?agent=nova-988-agy")!
+        let nested = URL(string: "mosaico://household/android/?agent=nova-988-agy")!
         guard case .pane(let nestedPane) = plugin.resolveURL(nested) else {
-            return XCTFail("Expected triple-slash nested mosaico:/// URL to resolve")
+            return XCTFail("Expected canonical nested mosaico:// URL to resolve")
         }
         let nestedPayload = MosaicoChannelPanePayload.decode(from: nestedPane.descriptor.payloadJSON)
         XCTAssertEqual(nestedPayload, MosaicoChannelPanePayload(channel: "household/android", agent: "nova-988-agy"))
 
+        let tripleSlash = URL(string: "mosaico:///household/android?agent=nova-988-agy")!
+        XCTAssertEqual(plugin.resolveURL(tripleSlash), .invalid)
+
         XCTAssertEqual(plugin.resolveURL(URL(string: "https://example.com")!), .unhandled)
+
+        // Verify shared plugin-local conformance fixture.
+        let fixtureURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // SpitiMosaicoPluginTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // ios
+            .deletingLastPathComponent() // mosaico
+            .appendingPathComponent("tests/uri-conformance.json")
+        if let data = try? Data(contentsOf: fixtureURL),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            for entry in (json["validCases"] as? [[String: Any]]) ?? [] {
+                guard let uriStr = entry["canonicalUri"] as? String,
+                      let uri = URL(string: uriStr),
+                      let expectedChannel = entry["channel"] as? String else {
+                    XCTFail("Malformed validCase in uri-conformance.json")
+                    continue
+                }
+                let expectedAgent = entry["agent"] as? String
+                let expectedRelay = entry["relay"] as? String
+                XCTAssertEqual(
+                    MosaicoURLParser.parseChannelURL(uri),
+                    MosaicoChannelPanePayload(
+                        channel: expectedChannel,
+                        agent: expectedAgent,
+                        relay: expectedRelay
+                    ),
+                    "Mismatch for \(uriStr)"
+                )
+            }
+            for invalid in (json["invalidUris"] as? [String]) ?? [] {
+                if let uri = URL(string: invalid) {
+                    XCTAssertNil(MosaicoURLParser.parseChannelURL(uri), "Expected nil for \(invalid)")
+                }
+            }
+        } else {
+            XCTFail("Missing plugin-local fixture at \(fixtureURL.path)")
+        }
     }
 
     func testMosaicoActionsSettingsAndEditorMountNativeControls() {

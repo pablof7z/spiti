@@ -378,18 +378,11 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
 
     #if canImport(TTS29PlaybackUI)
     private static func route(from url: URL) -> AppDeepLinkRoute? {
-        let canonicalPrefix = "\(ItemDeepLink.scheme)://"
-        let alternatePrefix = canonicalPrefix + "/"
-        let spelling = url.absoluteString
-        guard spelling.prefix(alternatePrefix.count).lowercased() == alternatePrefix else {
-            return ItemDeepLink.route(from: url)
+        guard let route = ItemDeepLink.route(from: url) else { return nil }
+        if case .item(let uri) = route, let id = ItemDeepLink.itemIdentifier(from: uri) {
+            return .item(id)
         }
-        // Existing Spiti notes also use a triple-slash item URL.
-        let canonicalSpelling = canonicalPrefix + String(spelling.dropFirst(alternatePrefix.count))
-        guard let canonicalURL = URL(string: canonicalSpelling, encodingInvalidCharacters: false),
-              canonicalURL.user == nil, canonicalURL.password == nil, canonicalURL.port == nil,
-              case .item(let itemID) = ItemDeepLink.route(from: canonicalURL) else { return nil }
-        return .item(itemID)
+        return route
     }
     #endif
 

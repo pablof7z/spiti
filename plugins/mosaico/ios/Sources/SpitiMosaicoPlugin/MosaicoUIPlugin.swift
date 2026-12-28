@@ -336,7 +336,7 @@ public final class MosaicoUIPlugin:
                     let uri = context.workspace.workspaceURI(forLogicalPath: mountedPath)
                     return .object([
                         "path": .string(mountedPath),
-                        "uri": uri.isEmpty ? .null : .string(uri),
+                        "uri": uri.map { .string($0) } ?? .null,
                     ])
                 }
             ),
