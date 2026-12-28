@@ -14,7 +14,7 @@ use notes_peer::{
         extract_note_changes_with_limit, latest_commit_attribution, parse_agent_session_message,
     },
     logical_path::LogicalPath,
-    plugins::note_data::parse_plugin_data_room,
+    plugins::note_data::{parse_plugin_data_room, plugin_data_room},
     workspace::{CATALOG_ROOM, SETTINGS_ROOM, parse_note_room_uuid},
 };
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,10 @@ use uuid::Uuid;
 use crate::{
     daemon::RunningGroup,
     hooks::{has_non_agent_change_since, hook_frontmatter, load_plugin_room_doc},
+    plugin_prop_delta::{
+        diff_indexed_plugin_props, read_all_indexed_plugin_props_by_uuid,
+        read_indexed_plugin_props_for_note, resolve_current_plugin_version,
+    },
     write_tx::sha256_hex,
 };
 
@@ -83,6 +87,7 @@ struct WatchedNoteState {
     logical_path: LogicalPath,
     content_sha256: String,
     resolved_properties: BTreeMap<String, Value>,
+    plugin_properties: BTreeMap<String, String>,
     last_version: VersionVector,
     last_plugin_version: Option<VersionVector>,
 }
@@ -118,6 +123,7 @@ impl WatcherState {
         let visible = visible_documents(&files, &watch_path);
         let catalog = WatchCatalog::load(store, &files, None)?;
         let projection = peer.property_read_context_preloaded(store, false)?;
+        let mut all_plugin_props = read_all_indexed_plugin_props_by_uuid(store)?;
         let mut known_notes = HashMap::new();
         for (uuid, logical_path) in &catalog.logical_paths {
             if !visible.contains(uuid) || !logical_path.is_at_or_below(&watch_path) {
@@ -132,16 +138,18 @@ impl WatcherState {
             let (properties, _) =
                 peer.project_note_properties(store, &projection, &room, &text, &doc)?;
             let resolved_properties = hook_frontmatter(&properties.values);
-            let last_plugin_version = load_plugin_room_doc(store, *uuid)
+            let plugin_properties = all_plugin_props.remove(uuid).unwrap_or_default();
+            let plugin_room = plugin_data_room(*uuid);
+            let last_plugin_version = resolve_current_plugin_version(store, &plugin_room)
                 .ok()
-                .flatten()
-                .map(|plugin_doc| plugin_doc.oplog_vv());
+                .flatten();
             known_notes.insert(
                 *uuid,
                 WatchedNoteState {
                     logical_path: logical_path.clone(),
                     content_sha256: sha256_hex(&text),
                     resolved_properties,
+                    plugin_properties,
                     last_version: doc.oplog_vv(),
                     last_plugin_version,
                 },
@@ -193,6 +201,18 @@ impl WatcherState {
                                 .and_modify(|r| *r |= saw_remote)
                                 .or_insert(saw_remote);
                         } else if let Some(uuid) = parse_plugin_data_room(&room) {
+                            let Some(watched) = self.known_notes.get_mut(&uuid) else {
+                                continue;
+                            };
+                            if !diff_indexed_plugin_props(
+                                store,
+                                uuid,
+                                &mut watched.plugin_properties,
+                            )? {
+                                watched.last_plugin_version =
+                                    resolve_current_plugin_version(store, &room)?;
+                                continue;
+                            }
                             let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
                             changed_notes
                                 .entry(uuid)
@@ -309,8 +329,9 @@ impl WatcherState {
                 self.peer
                     .project_note_properties(store, &projection, &room, &text, &doc)?;
             let new_props = hook_frontmatter(&properties.values);
-            let current_plugin_doc = load_plugin_room_doc(store, uuid)?;
-            let current_plugin_version = current_plugin_doc.as_ref().map(|d| d.oplog_vv());
+            let new_plugin_props = read_indexed_plugin_props_for_note(store, uuid)?;
+            let plugin_room = plugin_data_room(uuid);
+            let current_plugin_version = resolve_current_plugin_version(store, &plugin_room)?;
 
             let (
                 kind,
@@ -358,8 +379,15 @@ impl WatcherState {
             {
                 prev.last_version = current_version;
                 prev.last_plugin_version = current_plugin_version;
+                prev.plugin_properties = new_plugin_props;
                 continue;
             }
+
+            let current_plugin_doc = if plugin_advanced {
+                load_plugin_room_doc(store, uuid)?
+            } else {
+                None
+            };
 
             let catalog_only_move_in = kind == WatchEventKind::Created
                 && !is_full_sync
@@ -483,6 +511,7 @@ impl WatcherState {
                     logical_path: logical_path.clone(),
                     content_sha256: new_sha.clone(),
                     resolved_properties: new_props,
+                    plugin_properties: new_plugin_props,
                     last_version: current_version,
                     last_plugin_version: current_plugin_version,
                 },
@@ -1227,5 +1256,181 @@ mod tests {
         assert_eq!(event.event, WatchEventKind::Created);
         assert_eq!(event.path, "/projects/plan/human-moved");
         assert!(event.agent_session_id.is_none());
+    }
+
+    #[test]
+    fn out_of_subtree_and_non_property_plugin_writes_skip_catalog_and_preserve_ignore_agent_edits()
+    {
+        use notes_peer::plugins::note_data::LoroPluginNoteStore;
+        use notes_peer::spiti_plugin_api::PluginNoteStore;
+        use std::sync::Mutex;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db_path = tmp.path().join("state.db");
+        let store = Mutex::new(CheckpointStore::open(&db_path).unwrap());
+        let (watched_id, outside_id) = {
+            let mut guard = store.lock().unwrap();
+            let watched =
+                create_note_in_store(&mut guard, "projects/plan/note.md", "# Note\n", None);
+            let outside = create_note_in_store(&mut guard, "other/outside.md", "# Outside\n", None);
+            (watched, outside)
+        };
+
+        let (mut state, change_log, _rx, mut cursor) = {
+            let mut guard = store.lock().unwrap();
+            WatcherState::snapshot_initial(
+                &mut guard,
+                test_peer(tmp.path()),
+                "g1".into(),
+                None,
+                test_endpoint_id(),
+                LogicalPath::parse("/projects/plan").unwrap(),
+                true,
+            )
+            .unwrap()
+        };
+
+        // Sentinel: clearing `known_visible` lets us prove deterministically (without global
+        // counters) that `process_delta` returns early before `store.file_catalog()?` and
+        // `visible_documents(...)`.
+        let saved_visible = std::mem::take(&mut state.known_visible);
+
+        // 1. Out-of-subtree plugin property write is skipped without calling file_catalog().
+        let outside_plugin = LoroPluginNoteStore::new(&store, outside_id, "/other/outside".into());
+        outside_plugin
+            .upsert_entry("mosaico", "enabled", "true")
+            .unwrap();
+        let delta = change_log.since(cursor, None);
+        let next_cursor = match &delta {
+            RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
+        };
+        let out_event = {
+            let mut guard = store.lock().unwrap();
+            state
+                .process_delta(&mut guard, &change_log, cursor, delta)
+                .unwrap()
+        };
+        cursor = next_cursor;
+        assert!(
+            out_event.is_none(),
+            "out-of-subtree plugin write must not wake watch"
+        );
+        assert!(
+            state.known_visible.is_empty(),
+            "out-of-subtree plugin write must return early before file_catalog()"
+        );
+
+        // 2. Human non-property `pad` write on watched note is skipped without calling file_catalog(),
+        //    advances `last_plugin_version`, and leaves prose `last_version` untouched.
+        let prev_prose_vv = state
+            .known_notes
+            .get(&watched_id)
+            .unwrap()
+            .last_version
+            .clone();
+        let prev_plugin_vv = state
+            .known_notes
+            .get(&watched_id)
+            .unwrap()
+            .last_plugin_version
+            .clone();
+        let watched_plugin =
+            LoroPluginNoteStore::new(&store, watched_id, "/projects/plan/note".into());
+        watched_plugin
+            .upsert_entry("pad", "thread-1", r#"{"status":"open"}"#)
+            .unwrap();
+        let delta = change_log.since(cursor, None);
+        let next_cursor = match &delta {
+            RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
+        };
+        let pad_event = {
+            let mut guard = store.lock().unwrap();
+            state
+                .process_delta(&mut guard, &change_log, cursor, delta)
+                .unwrap()
+        };
+        cursor = next_cursor;
+        assert!(
+            pad_event.is_none(),
+            "non-property pad write must not wake watch"
+        );
+        assert!(
+            state.known_visible.is_empty(),
+            "non-property pad write must return early before file_catalog()"
+        );
+        assert_eq!(
+            state.known_notes.get(&watched_id).unwrap().last_version,
+            prev_prose_vv,
+            "non-property plugin write must never mutate prose last_version"
+        );
+        assert_ne!(
+            state
+                .known_notes
+                .get(&watched_id)
+                .unwrap()
+                .last_plugin_version,
+            prev_plugin_vv,
+            "non-property plugin write must advance last_plugin_version"
+        );
+
+        // Restore visibility before exercising property & prose paths that call file_catalog().
+        state.known_visible = saved_visible;
+
+        // 3. Agent-attributed plugin property write after human pad write is still ignored.
+        let agent_plugin =
+            LoroPluginNoteStore::new(&store, watched_id, "/projects/plan/note".into())
+                .with_commit_message(Some(notes_peer::history::format_agent_session_message(
+                    "mosaico-hook",
+                    None,
+                )));
+        agent_plugin
+            .upsert_entry("mosaico", "agent", r#""lumen-815-agy""#)
+            .unwrap();
+        let delta = change_log.since(cursor, None);
+        let next_cursor = match &delta {
+            RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
+        };
+        let agent_event = {
+            let mut guard = store.lock().unwrap();
+            state
+                .process_delta(&mut guard, &change_log, cursor, delta)
+                .unwrap()
+        };
+        cursor = next_cursor;
+        assert!(
+            agent_event.is_none(),
+            "agent-attributed plugin property write after human pad write must remain ignored"
+        );
+
+        // 4. Prose human edit followed by trailing agent edit in same batch still wakes watch
+        //    (proving prose `last_version` was never corrupted by plugin-room skipping).
+        {
+            let mut guard = store.lock().unwrap();
+            let note_room = format!("note/{watched_id}");
+            let cp = guard.load(&note_room).unwrap();
+            cp.document
+                .get_text("content")
+                .update("# Note\n\nHuman line\n", Default::default())
+                .unwrap();
+            cp.document.commit();
+            cp.document
+                .get_text("content")
+                .update("# Note\n\nHuman line\nAgent line\n", Default::default())
+                .unwrap();
+            cp.document
+                .set_next_commit_message("agent-session: trailing-agent");
+            cp.document.commit();
+            guard.save(&note_room, &cp).unwrap();
+        }
+        let delta = change_log.since(cursor, None);
+        let prose_event = {
+            let mut guard = store.lock().unwrap();
+            state
+                .process_delta(&mut guard, &change_log, cursor, delta)
+                .unwrap()
+                .expect("human prose edit followed by trailing agent edit must wake watch")
+        };
+        assert_eq!(prose_event.event, WatchEventKind::Updated);
+        assert!(prose_event.agent_session_id.is_none());
     }
 }

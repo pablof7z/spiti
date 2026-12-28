@@ -16,6 +16,7 @@ pub mod mac_ipc;
 pub mod node_launch;
 pub mod open_resolver;
 pub mod outline;
+pub(crate) mod plugin_prop_delta;
 pub mod search_engine;
 pub mod tree_edit;
 pub mod watch;
