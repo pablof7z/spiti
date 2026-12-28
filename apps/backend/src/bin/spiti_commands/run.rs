@@ -300,7 +300,8 @@ async fn execute_daemon_plugin_action(
     )
     .await?;
     let ok = resp
-        .get("ok")
+        .get("action_ok")
+        .or_else(|| resp.get("ok"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(true);
     let inner = resp.get("result");
