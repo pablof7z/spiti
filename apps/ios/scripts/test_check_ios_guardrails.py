@@ -338,6 +338,68 @@ class GuardrailsTests(unittest.TestCase):
             for _, _, symbol in cases:
                 self.assertTrue(any(f"`{symbol}`" in err for err in errors), f"Missing error for {symbol}: {errors}")
 
+    def test_json_decoding_boundaries_guardrails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Clean files: Bridges, plugin Transports, comments, and pure Foundation codecs.
+            bridge = root / "apps" / "ios" / "Spiti" / "Bridges" / "Bridge.swift"
+            bridge.parent.mkdir(parents=True)
+            bridge.write_text(
+                "import Foundation\n"
+                "import NotesPeer\n"
+                "import SpitiHost\n"
+                "@_spi(SpitiHostTransport) import SpitiPluginKit\n"
+                "func f(n: LocalNotes) throws { _ = try n.pathSettings(); _ = JSONDecoder() }\n",
+                encoding="utf-8",
+            )
+            transport = root / "plugins" / "demo" / "ios" / "Sources" / "DemoPlugin" / "Transports" / "Client.swift"
+            transport.parent.mkdir(parents=True)
+            transport.write_text(
+                "import Foundation\n"
+                "func decode(_ d: Data) throws -> Int { try JSONDecoder().decode(Int.self, from: d) }\n",
+                encoding="utf-8",
+            )
+            comment_only = root / "apps" / "ios" / "Spiti" / "SafeView.swift"
+            comment_only.write_text(
+                "import SwiftUI\n"
+                "// JSONDecoder() in a comment must not trigger\n"
+                "struct SafeView: View { var body: some View { EmptyView() } }\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(MOD.check_json_decoding_boundaries(root), [])
+
+            # Violations for all 5 rules.
+            bad_view = root / "apps" / "ios" / "Spiti" / "BadView.swift"
+            bad_view.write_text("import SwiftUI\nlet d = JSONDecoder()\n", encoding="utf-8")
+
+            bad_plugin = root / "plugins" / "demo" / "ios" / "Sources" / "DemoPlugin" / "Bad.swift"
+            bad_plugin.write_text("import Foundation\nlet d = JSONDecoder()\n", encoding="utf-8")
+
+            bad_transport = root / "plugins" / "demo" / "ios" / "Sources" / "DemoPlugin" / "Transports" / "BadTransport.swift"
+            bad_transport.write_text("import SpitiPluginKit\n", encoding="utf-8")
+
+            bad_host_import = root / "apps" / "ios" / "Spiti" / "BadHost.swift"
+            bad_host_import.write_text("import SpitiHost\n", encoding="utf-8")
+
+            bad_spi = root / "plugins" / "demo" / "ios" / "Tests" / "BadTests.swift"
+            bad_spi.parent.mkdir(parents=True)
+            bad_spi.write_text("@_spi(SpitiHostTransport) import SpitiPluginKit\n", encoding="utf-8")
+
+            bad_notes_peer = root / "apps" / "ios" / "Spiti" / "BadNotesPeer.swift"
+            bad_notes_peer.write_text("import NotesPeer\nfunc f(n: LocalNotes) throws { _ = try n.pathSettings() }\n", encoding="utf-8")
+
+            errors = MOD.check_json_decoding_boundaries(root)
+            joined = "\n".join(errors)
+            self.assertEqual(len(errors), 6, joined)
+            for rule in (
+                "no-json-codec-in-swiftui",
+                "no-json-codec-outside-plugin-transports",
+                "no-spiti-host-import-outside-bridges",
+                "no-spi-host-transport-outside-bridges",
+                "no-raw-notes-peer-json-outside-bridges",
+            ):
+                self.assertIn(f"[{rule}]", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

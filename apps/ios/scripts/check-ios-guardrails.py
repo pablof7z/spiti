@@ -2665,6 +2665,152 @@ def check_no_deleted_omnibar_placement_abstractions(root: pathlib.Path) -> list[
     return errors
 
 
+def check_json_decoding_boundaries(root: pathlib.Path) -> list[str]:
+    """Enforce single-boundary JSON decoding and UniFFI transport isolation (069-json-decoding-boundaries)."""
+    today = datetime.date.today()
+    errors: list[str] = []
+    skip_dirs = {"build", ".build", ".swiftpm", "target", "DerivedData"}
+
+    json_codec_re = re.compile(r"\b(?:JSONDecoder|JSONEncoder|JSONSerialization)\b")
+    import_swiftui_re = re.compile(r"^\s*(?:@[\w()]+\s+)*import\s+SwiftUI\b")
+    import_plugin_kit_re = re.compile(r"^\s*(?:@[\w()]+\s+)*import\s+SpitiPluginKit\b")
+    import_spiti_host_re = re.compile(r"^\s*(?:@[\w()]+\s+)*import\s+SpitiHost\b")
+    import_notes_peer_re = re.compile(r"^\s*(?:@[\w()]+\s+)*import\s+NotesPeer\b")
+    spi_host_transport_re = re.compile(r"@_spi\(\s*SpitiHostTransport\s*\)\s+import\b")
+    raw_notes_peer_json_re = re.compile(
+        r"\b[a-z]\w*Json\s*\("
+        r"|\b[a-z]\w*Json\s*:"
+        r"|\.\w*Json\b"
+        r"|\.readVirtualResource\s*\(\s*logicalPath\s*:"
+        r"|\.pollVirtualDelta\s*\(\s*logicalPath\s*:"
+        r"|\.invokeVirtualAction\s*\(\s*logicalPath\s*:"
+        r"|\.invokePluginAction\s*\(\s*pluginId\s*:"
+        r"|\.queryPlugin\s*\(\s*pluginId\s*:"
+        r"|\.invokePluginNoteAction\s*\("
+        r"|\.setPluginLocalConfig\s*\(\s*pluginId\s*:"
+        r"|\.setPluginGroupSettingsJson\s*\("
+        r"|\.savePluginMountOptions\s*\("
+        r"|\.setPathSettings(?:IfUnchanged)?\s*\("
+        r"|\.pathSettings\s*\(\s*\)"
+        r"|\.pluginMounts\s*\(\s*\)"
+        r"|\.pluginGroupSettings\s*\(\s*\)"
+        r"|\.upsertPluginMount\s*\("
+        r"|\b(?:FfiMountBinding|FfiArtifactPayload|FfiProviderDelta|FfiProviderActionResult|FfiPluginNoteActionResult)\b"
+    )
+
+    def _is_in_bridges(rel: str) -> bool:
+        return rel.startswith("apps/ios/Spiti/Bridges/")
+
+    def _is_plugin_transport(rel_parts: tuple[str, ...]) -> bool:
+        # plugins/**/Sources/<Module>/Transports/...
+        try:
+            idx = rel_parts.index("Sources")
+        except ValueError:
+            return False
+        return len(rel_parts) > idx + 3 and rel_parts[idx + 2] == "Transports"
+
+    for swift_file in iter_ios_swift_files(root):
+        rel = swift_file.relative_to(root).as_posix()
+        rel_parts = swift_file.relative_to(root).parts
+        raw_text = swift_file.read_text(encoding="utf-8", errors="replace")
+        raw_lines = raw_text.splitlines()
+        stripped_lines = _strip_swift_comments_and_strings(raw_text).splitlines()
+        if len(stripped_lines) < len(raw_lines):
+            stripped_lines.extend([""] * (len(raw_lines) - len(stripped_lines)))
+
+        imports_swiftui = any(import_swiftui_re.match(l) for l in stripped_lines)
+        imports_notes_peer = any(import_notes_peer_re.match(l) for l in stripped_lines)
+        in_plugins_sources = rel_parts[0] == "plugins" and "Sources" in rel_parts
+        in_plugin_transport = in_plugins_sources and _is_plugin_transport(rel_parts)
+        in_bridges = _is_in_bridges(rel)
+
+        for lineno, (raw_line, code) in enumerate(zip(raw_lines, stripped_lines), start=1):
+            if not code.strip():
+                continue
+
+            if imports_swiftui and json_codec_re.search(code):
+                allowed, allow_err = is_allowed(raw_line, "no-json-codec-in-swiftui", today)
+                if allow_err:
+                    errors.append(f"{rel}:{lineno}: [no-json-codec-in-swiftui] {allow_err}")
+                elif not allowed:
+                    errors.append(
+                        f"{rel}:{lineno}: [no-json-codec-in-swiftui] Do not use JSONDecoder/JSONEncoder/JSONSerialization in a SwiftUI-importing file; move decoding to a non-SwiftUI boundary store, codec, or bridge."
+                    )
+
+            if in_plugins_sources:
+                if in_plugin_transport:
+                    if import_swiftui_re.match(code) or import_plugin_kit_re.match(code):
+                        allowed, allow_err = is_allowed(raw_line, "no-json-codec-outside-plugin-transports", today)
+                        if allow_err:
+                            errors.append(f"{rel}:{lineno}: [no-json-codec-outside-plugin-transports] {allow_err}")
+                        elif not allowed:
+                            errors.append(
+                                f"{rel}:{lineno}: [no-json-codec-outside-plugin-transports] Plugin transport files under Sources/*/Transports/ must not import SwiftUI or SpitiPluginKit."
+                            )
+                elif json_codec_re.search(code):
+                    allowed, allow_err = is_allowed(raw_line, "no-json-codec-outside-plugin-transports", today)
+                    if allow_err:
+                        errors.append(f"{rel}:{lineno}: [no-json-codec-outside-plugin-transports] {allow_err}")
+                    elif not allowed:
+                        errors.append(
+                            f"{rel}:{lineno}: [no-json-codec-outside-plugin-transports] Do not use JSONDecoder/JSONEncoder/JSONSerialization in plugin sources outside Sources/*/Transports/; use SpitiPluginKit typed APIs."
+                        )
+
+            if not in_bridges and import_spiti_host_re.match(code):
+                allowed, allow_err = is_allowed(raw_line, "no-spiti-host-import-outside-bridges", today)
+                if allow_err:
+                    errors.append(f"{rel}:{lineno}: [no-spiti-host-import-outside-bridges] {allow_err}")
+                elif not allowed:
+                    errors.append(
+                        f"{rel}:{lineno}: [no-spiti-host-import-outside-bridges] Do not import SpitiHost outside apps/ios/Spiti/Bridges/; route through MacControlHostBridge or MacAppCommandServer."
+                    )
+
+            if not in_bridges and spi_host_transport_re.search(code):
+                allowed, allow_err = is_allowed(raw_line, "no-spi-host-transport-outside-bridges", today)
+                if allow_err:
+                    errors.append(f"{rel}:{lineno}: [no-spi-host-transport-outside-bridges] {allow_err}")
+                elif not allowed:
+                    errors.append(
+                        f"{rel}:{lineno}: [no-spi-host-transport-outside-bridges] Do not import @_spi(SpitiHostTransport) outside apps/ios/Spiti/Bridges/."
+                    )
+
+            if imports_notes_peer and not in_bridges and raw_notes_peer_json_re.search(code):
+                allowed, allow_err = is_allowed(raw_line, "no-raw-notes-peer-json-outside-bridges", today)
+                if allow_err:
+                    errors.append(f"{rel}:{lineno}: [no-raw-notes-peer-json-outside-bridges] {allow_err}")
+                elif not allowed:
+                    errors.append(
+                        f"{rel}:{lineno}: [no-raw-notes-peer-json-outside-bridges] Do not touch raw NotesPeer JSON FFI methods or wire types outside apps/ios/Spiti/Bridges/; route through PathSettingsBridge, SpitiPluginHostTransport, or SpitiPluginNoteDataBridge."
+                    )
+
+    # Also enforce no @_spi(SpitiHostTransport) import in plugins/**/Tests/.
+    plugins_dir = root / "plugins"
+    if plugins_dir.is_dir():
+        for tests_dir in sorted(plugins_dir.rglob("Tests")):
+            if not tests_dir.is_dir():
+                continue
+            if any(part in skip_dirs for part in tests_dir.relative_to(root).parts):
+                continue
+            for swift_file in sorted(tests_dir.rglob("*.swift")):
+                rel = swift_file.relative_to(root).as_posix()
+                raw_text = swift_file.read_text(encoding="utf-8", errors="replace")
+                raw_lines = raw_text.splitlines()
+                stripped_lines = _strip_swift_comments_and_strings(raw_text).splitlines()
+                if len(stripped_lines) < len(raw_lines):
+                    stripped_lines.extend([""] * (len(raw_lines) - len(stripped_lines)))
+                for lineno, (raw_line, code) in enumerate(zip(raw_lines, stripped_lines), start=1):
+                    if spi_host_transport_re.search(code):
+                        allowed, allow_err = is_allowed(raw_line, "no-spi-host-transport-outside-bridges", today)
+                        if allow_err:
+                            errors.append(f"{rel}:{lineno}: [no-spi-host-transport-outside-bridges] {allow_err}")
+                        elif not allowed:
+                            errors.append(
+                                f"{rel}:{lineno}: [no-spi-host-transport-outside-bridges] Do not import @_spi(SpitiHostTransport) in plugin tests; use SpitiPluginKit public typed APIs."
+                            )
+
+    return errors
+
+
 def check_placement_vocabulary_sync(root: pathlib.Path) -> list[str]:
     gen_script = root / "tools" / "gen_placement_vocabulary.py"
     if not gen_script.is_file():
@@ -2938,6 +3084,7 @@ def main(argv: list[str]) -> int:
         + check_no_deleted_code_tombstone_tests(root)
         + check_no_manual_spiti_uri_codec(root)
         + check_no_deleted_omnibar_placement_abstractions(root)
+        + check_json_decoding_boundaries(root)
         + check_placement_vocabulary_sync(root)
     )
     if errors:

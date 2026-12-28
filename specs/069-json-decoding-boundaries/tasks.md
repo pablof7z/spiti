@@ -24,5 +24,5 @@
 - [X] T015 Regenerate `Spiti.xcodeproj` via `xcodegen` and verify Linux `spiti-search-engine` compatibility + Mac Catalyst / iOS test suites via `tools/test`
 
 ## Phase 4: Wave 4 — Structural Guardrails & Final Verification
-- [ ] T016 Add all 5 zero-allowlist guardrails (`no-json-codec-in-swiftui`, `no-json-codec-outside-plugin-transports`, `no-spiti-host-import-outside-bridges`, `no-spi-host-transport-outside-bridges`, `no-raw-notes-peer-json-outside-bridges`) to `apps/ios/scripts/check-ios-guardrails.py`, add unit tests in `apps/ios/scripts/test_check_ios_guardrails.py`, and update `AGENTS.md`
-- [ ] T017 Run full verification (`check-ios-guardrails.py`, `test_check_ios_guardrails.py`, `check-android-guardrails.py`, `tools/bazelw test //...`, `tools/rust-fmt`, `tools/test`) and mandatory `after_implement` hooks
+- [X] T016 Add all 5 zero-allowlist guardrails (`no-json-codec-in-swiftui`, `no-json-codec-outside-plugin-transports`, `no-spiti-host-import-outside-bridges`, `no-spi-host-transport-outside-bridges`, `no-raw-notes-peer-json-outside-bridges`) to `apps/ios/scripts/check-ios-guardrails.py`, add unit tests in `apps/ios/scripts/test_check_ios_guardrails.py`, and update `AGENTS.md`
+- [X] T017 Run full verification (`check-ios-guardrails.py`, `test_check_ios_guardrails.py`, `check-android-guardrails.py`, `tools/bazelw test //...`, `tools/rust-fmt`, `tools/test`) and mandatory `after_implement` hooks
