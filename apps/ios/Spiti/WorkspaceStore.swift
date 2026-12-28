@@ -106,17 +106,22 @@ final class WorkspaceStore: ObservableObject {
 
     private(set) var pathMetadataTick: UInt64 = 0
     @Published private(set) var assetRevisionTick = 0
-    @Published private(set) var displayName = ""
-    @Published private(set) var avatarData: Data?
-    @Published private(set) var roster: HouseholdRoster? {
-        didSet {
-            func memberNames(_ roster: HouseholdRoster?) -> [UUID: String] {
-                Dictionary(
-                    (roster?.members ?? []).map { ($0.id, $0.name) },
-                    uniquingKeysWith: { first, _ in first }
-                )
-            }
-            guard memberNames(oldValue) != memberNames(roster) else { return }
+    let identity = WorkspaceIdentityStore()
+
+    var displayName: String {
+        get { identity.displayName }
+        set { identity.displayName = newValue }
+    }
+    var avatarData: Data? {
+        get { identity.avatarData }
+        set { identity.avatarData = newValue }
+    }
+    var roster: HouseholdRoster? {
+        get { identity.roster }
+        set {
+            let oldNames = WorkspaceIdentityStore.memberNames(for: identity.roster)
+            identity.roster = newValue
+            guard oldNames != WorkspaceIdentityStore.memberNames(for: newValue) else { return }
             sidebarRevisionTick += 1
             todosRevisionTick += 1
             linkMetadataTick += 1
@@ -130,13 +135,19 @@ final class WorkspaceStore: ObservableObject {
     lazy var commandCatalog = ParameterizedCommandCatalog(store: self)
     let settings = WorkspaceSettingsStore()
 
-    @Published private(set) var groupID: UUID? {
-        didSet {
-            if groupID != oldValue { templateWorkspaceSession = UUID() }
+    var groupID: UUID? {
+        get { identity.groupID }
+        set {
+            let oldValue = identity.groupID
+            identity.groupID = newValue
+            if newValue != oldValue { templateWorkspaceSession = UUID() }
             settings.invalidateCaches()
         }
     }
-    @Published private(set) var groupName: String?
+    var groupName: String? {
+        get { identity.groupName }
+        set { identity.groupName = newValue }
+    }
 
     var autoHidePropertyKeys: [String] {
         get { settings.autoHidePropertyKeys }

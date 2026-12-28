@@ -18,16 +18,6 @@
     [
       "inverted-signal-fanout",
       "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceStore.groupID"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceStore.groupName"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
       "broadcast::WorkspaceStore.objectWillChange"
     ],
     [
@@ -39,11 +29,6 @@
       "inverted-signal-fanout",
       "swift::WorkspaceSyncCoordinator.restart",
       "broadcast::WorkspaceStore.propertyRegistry"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceStore.roster"
     ],
     [
       "inverted-signal-fanout",
