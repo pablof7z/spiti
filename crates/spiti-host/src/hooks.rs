@@ -2379,10 +2379,43 @@ pub(crate) fn has_non_agent_change_since(
 }
 
 #[derive(Clone, Debug)]
+struct RecordedPluginPropChange {
+    has_non_agent: bool,
+    is_agent_author: bool,
+    attribution: Option<notes_peer::history::CommitAttribution>,
+}
+
+#[derive(Clone, Debug)]
 struct PendingNote {
     deadline: tokio::time::Instant,
     saw_remote: bool,
     is_explicit_save: bool,
+    plugin_props_changed: bool,
+    plugin_props_has_non_agent: bool,
+    plugin_props_is_agent_author: bool,
+    plugin_props_attribution: Option<notes_peer::history::CommitAttribution>,
+}
+
+impl PendingNote {
+    fn new(deadline: tokio::time::Instant, saw_remote: bool, is_explicit_save: bool) -> Self {
+        Self {
+            deadline,
+            saw_remote,
+            is_explicit_save,
+            plugin_props_changed: false,
+            plugin_props_has_non_agent: false,
+            plugin_props_is_agent_author: false,
+            plugin_props_attribution: None,
+        }
+    }
+
+    fn recorded_plugin_props(&self) -> Option<RecordedPluginPropChange> {
+        self.plugin_props_changed.then(|| RecordedPluginPropChange {
+            has_non_agent: self.plugin_props_has_non_agent,
+            is_agent_author: self.plugin_props_is_agent_author,
+            attribution: self.plugin_props_attribution.clone(),
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -2929,9 +2962,9 @@ fn spawn_group_hook_watcher_inner(
                         let Some(&new_idx) = next_idx_by_id.get(hook_id.as_str()) else {
                             continue;
                         };
-                        pending
-                            .entry((uuid, new_idx))
-                            .and_modify(|existing| {
+                        match pending.entry((uuid, new_idx)) {
+                            std::collections::hash_map::Entry::Occupied(mut occupied) => {
+                                let existing = occupied.get_mut();
                                 if entry.is_explicit_save && !existing.is_explicit_save {
                                     existing.deadline = entry.deadline;
                                     existing.is_explicit_save = true;
@@ -2940,8 +2973,22 @@ fn spawn_group_hook_watcher_inner(
                                         std::cmp::min(existing.deadline, entry.deadline);
                                 }
                                 existing.saw_remote |= entry.saw_remote;
-                            })
-                            .or_insert(entry);
+                                if entry.plugin_props_changed {
+                                    existing.plugin_props_changed = true;
+                                    existing.plugin_props_has_non_agent |=
+                                        entry.plugin_props_has_non_agent;
+                                    if entry.plugin_props_attribution.is_some() {
+                                        existing.plugin_props_attribution =
+                                            entry.plugin_props_attribution;
+                                        existing.plugin_props_is_agent_author =
+                                            entry.plugin_props_is_agent_author;
+                                    }
+                                }
+                            }
+                            std::collections::hash_map::Entry::Vacant(vacant) => {
+                                vacant.insert(entry);
+                            }
+                        }
                     }
                 }
                 res = change_rx.changed() => {
@@ -3051,10 +3098,12 @@ fn spawn_group_hook_watcher_inner(
                                             }
                                             p.saw_remote |= saw_remote;
                                         })
-                                        .or_insert(PendingNote {
-                                            deadline,
-                                            saw_remote,
-                                            is_explicit_save: fire_saved_immediately,
+                                        .or_insert_with(|| {
+                                            PendingNote::new(
+                                                deadline,
+                                                saw_remote,
+                                                fire_saved_immediately,
+                                            )
                                         });
                                 }
                                 if !plugin_subscribers.is_empty() {
@@ -3078,21 +3127,15 @@ fn spawn_group_hook_watcher_inner(
                                             Err(_) => continue,
                                         };
                                         if !changed {
-                                            let any_non_pending = (0..hooks.len()).any(|hook_idx| {
-                                                !pending.contains_key(&(uuid, hook_idx))
-                                                    && hook_known[hook_idx].contains_key(&uuid)
-                                            });
-                                            if any_non_pending
+                                            let any_known = hook_known
+                                                .iter()
+                                                .any(|known_map| known_map.contains_key(&uuid));
+                                            if any_known
                                                 && let Ok(current_plugin_version) =
                                                     resolve_current_plugin_version(store, &room)
                                             {
-                                                for (hook_idx, known_map) in
-                                                    hook_known.iter_mut().enumerate()
-                                                {
-                                                    if !pending.contains_key(&(uuid, hook_idx))
-                                                        && let Some(known) =
-                                                            known_map.get_mut(&uuid)
-                                                    {
+                                                for known_map in &mut hook_known {
+                                                    if let Some(known) = known_map.get_mut(&uuid) {
                                                         known.last_plugin_version =
                                                             current_plugin_version.clone();
                                                     }
@@ -3100,25 +3143,80 @@ fn spawn_group_hook_watcher_inner(
                                             }
                                             continue;
                                         }
-                                        for (hook_idx, hook) in hooks.iter().enumerate() {
-                                            if !hook.enabled {
-                                                continue;
-                                            }
-                                            let deadline =
-                                                now + Duration::from_secs(hook.debounce_secs);
-                                            pending
-                                                .entry((uuid, hook_idx))
-                                                .and_modify(|p| {
-                                                    if !p.is_explicit_save {
-                                                        p.deadline = deadline;
-                                                    }
-                                                    p.saw_remote |= saw_remote;
-                                                })
-                                                .or_insert(PendingNote {
-                                                    deadline,
-                                                    saw_remote,
-                                                    is_explicit_save: false,
+                                        if hooks.iter().any(|h| h.enabled) {
+                                            let current_plugin_version =
+                                                resolve_current_plugin_version(store, &room)
+                                                    .ok()
+                                                    .flatten();
+                                            let plugin_doc =
+                                                load_plugin_room_doc(store, uuid).ok().flatten();
+                                            let projection = peer.property_read_context(store).ok();
+                                            let people =
+                                                projection.as_ref().and_then(|p| p.people());
+                                            let attr = plugin_doc.as_ref().and_then(|doc| {
+                                                latest_commit_attribution(
+                                                    doc,
+                                                    store.author(),
+                                                    local_endpoint,
+                                                    people,
+                                                )
+                                            });
+                                            let is_agent_author = people
+                                                .zip(
+                                                    attr.as_ref()
+                                                        .and_then(|a| a.author_id.as_deref()),
+                                                )
+                                                .is_some_and(|(roster, id)| {
+                                                    roster.is_agent_npub(id)
                                                 });
+                                            for (hook_idx, hook) in hooks.iter().enumerate() {
+                                                if !hook.enabled {
+                                                    continue;
+                                                }
+                                                let prev_plugin_version = hook_known[hook_idx]
+                                                    .get(&uuid)
+                                                    .and_then(|k| k.last_plugin_version.as_ref());
+                                                let has_non_agent =
+                                                    plugin_doc.as_ref().is_some_and(|doc| {
+                                                        has_non_agent_change_since(
+                                                            doc,
+                                                            prev_plugin_version,
+                                                            people,
+                                                        )
+                                                    });
+                                                if let Some(known) =
+                                                    hook_known[hook_idx].get_mut(&uuid)
+                                                {
+                                                    known.last_plugin_version =
+                                                        current_plugin_version.clone();
+                                                }
+                                                let deadline =
+                                                    now + Duration::from_secs(hook.debounce_secs);
+                                                pending
+                                                    .entry((uuid, hook_idx))
+                                                    .and_modify(|p| {
+                                                        if !p.is_explicit_save {
+                                                            p.deadline = deadline;
+                                                        }
+                                                        p.saw_remote |= saw_remote;
+                                                        p.plugin_props_changed = true;
+                                                        p.plugin_props_has_non_agent |=
+                                                            has_non_agent;
+                                                        p.plugin_props_is_agent_author =
+                                                            is_agent_author;
+                                                        p.plugin_props_attribution = attr.clone();
+                                                    })
+                                                    .or_insert_with(|| PendingNote {
+                                                        deadline,
+                                                        saw_remote,
+                                                        is_explicit_save: false,
+                                                        plugin_props_changed: true,
+                                                        plugin_props_has_non_agent: has_non_agent,
+                                                        plugin_props_is_agent_author:
+                                                            is_agent_author,
+                                                        plugin_props_attribution: attr.clone(),
+                                                    });
+                                            }
                                         }
                                         if !plugin_subscribers.is_empty() {
                                             enqueue_plugin_subscriber(
@@ -3245,6 +3343,7 @@ fn spawn_group_hook_watcher_inner(
                         let hook = &hooks[hook_idx];
                         let emit_note_saved = pending_info.is_explicit_save
                             && hook.events.contains(&HookEvent::NoteSaved);
+                        let recorded_plugin_props = pending_info.recorded_plugin_props();
                         let prepared = workspace.with_checkpoint(|store, _| {
                             let catalog = HookSearchCatalog::cached(&mut search_catalog, store)?;
                             let compute_attachment_kinds =
@@ -3261,6 +3360,7 @@ fn spawn_group_hook_watcher_inner(
                                 pending_info.saw_remote,
                                 emit_note_saved,
                                 compute_attachment_kinds,
+                                recorded_plugin_props.as_ref(),
                                 &mut hook_known[hook_idx],
                             )? else {
                                 return Ok(None);
@@ -3472,11 +3572,7 @@ fn schedule_catalog_diff(
                         }
                         p.saw_remote |= saw_remote;
                     })
-                    .or_insert(PendingNote {
-                        deadline,
-                        saw_remote,
-                        is_explicit_save: false,
-                    });
+                    .or_insert_with(|| PendingNote::new(deadline, saw_remote, false));
             }
         }
         for uuid in known_notes.keys() {
@@ -3489,11 +3585,7 @@ fn schedule_catalog_diff(
                         }
                         p.saw_remote |= saw_remote;
                     })
-                    .or_insert(PendingNote {
-                        deadline,
-                        saw_remote,
-                        is_explicit_save: false,
-                    });
+                    .or_insert_with(|| PendingNote::new(deadline, saw_remote, false));
             }
         }
     }
@@ -3603,11 +3695,7 @@ fn schedule_attachment_diff(
                 }
                 p.saw_remote |= saw_remote;
             })
-            .or_insert(PendingNote {
-                deadline,
-                saw_remote,
-                is_explicit_save: false,
-            });
+            .or_insert_with(|| PendingNote::new(deadline, saw_remote, false));
     }
 }
 
@@ -3624,6 +3712,7 @@ fn process_ready_note(
     saw_remote: bool,
     emit_note_saved: bool,
     compute_attachment_kinds: bool,
+    recorded_plugin_props: Option<&RecordedPluginPropChange>,
     known_notes: &mut HashMap<Uuid, KnownNoteState>,
 ) -> Result<Option<NoteEventContext>> {
     let files = &catalog.files;
@@ -3748,7 +3837,9 @@ fn process_ready_note(
         let explicit_save =
             emit_note_saved && last_saved_advanced(current_last_saved_ms, prev.last_saved_ms);
         let note_advanced = prev.last_version != current_version;
-        let plugin_advanced = props_changed && prev.last_plugin_version != current_plugin_version;
+        let plugin_advanced = props_changed
+            && (recorded_plugin_props.is_some()
+                || prev.last_plugin_version != current_plugin_version);
         (
             body_changed,
             path_changed,
@@ -3788,14 +3879,43 @@ fn process_ready_note(
         return Ok(None);
     }
 
-    let current_plugin_doc = if plugin_advanced {
+    let current_plugin_doc = if plugin_advanced && recorded_plugin_props.is_none() {
         load_plugin_room_doc(store, note_uuid)?
     } else {
         None
     };
 
     if !note_advanced && plugin_advanced {
-        if let Some(plugin_doc) = current_plugin_doc.as_ref() {
+        if let Some(recorded) = recorded_plugin_props {
+            if let Some(attr) = recorded.attribution.as_ref() {
+                ctx.timestamp_ms = if attr.timestamp_ms > 0 {
+                    attr.timestamp_ms
+                } else {
+                    now_epoch_ms()
+                };
+                ctx.author_id = attr.author_id.clone();
+                ctx.author_name = attr.author_name.clone();
+                ctx.agent_session_id = attr.agent_session_id.clone();
+                ctx.is_local_device = !saw_remote && attr.is_local_device;
+            } else {
+                ctx.timestamp_ms = now_epoch_ms();
+                ctx.author_id = None;
+                ctx.author_name = None;
+                ctx.agent_session_id = None;
+                ctx.is_local_device = !saw_remote;
+            }
+            if recorded.is_agent_author {
+                ctx.edit_origin = EditOrigin::CliAgent;
+            }
+            if (ctx.agent_session_id.is_some() || ctx.edit_origin == EditOrigin::CliAgent)
+                && recorded.has_non_agent
+            {
+                ctx.agent_session_id = None;
+                if ctx.edit_origin == EditOrigin::CliAgent {
+                    ctx.edit_origin = EditOrigin::Unknown;
+                }
+            }
+        } else if let Some(plugin_doc) = current_plugin_doc.as_ref() {
             let projection = peer.property_read_context(store)?;
             if let Some(attr) = latest_commit_attribution(
                 plugin_doc,
@@ -3864,9 +3984,16 @@ fn process_ready_note(
         let human_in_note =
             has_non_agent_change_since(&current_doc, prev_version.as_ref(), projection.people());
         let human_in_plugin = plugin_advanced
-            && current_plugin_doc.as_ref().is_some_and(|pd| {
-                has_non_agent_change_since(pd, prev_plugin_version.as_ref(), projection.people())
-            });
+            && match recorded_plugin_props {
+                Some(recorded) => recorded.has_non_agent,
+                None => current_plugin_doc.as_ref().is_some_and(|pd| {
+                    has_non_agent_change_since(
+                        pd,
+                        prev_plugin_version.as_ref(),
+                        projection.people(),
+                    )
+                }),
+            };
         if (ctx.agent_session_id.is_some() || ctx.edit_origin == EditOrigin::CliAgent)
             && (human_in_note || human_in_plugin)
         {
@@ -4098,6 +4225,7 @@ mod tests {
                     true,
                     false,
                     true,
+                    None,
                     &mut known,
                 )
             })?
@@ -4123,6 +4251,7 @@ mod tests {
                     true,
                     false,
                     true,
+                    None,
                     &mut known,
                 )
             })?
@@ -4192,6 +4321,7 @@ mod tests {
                     true,
                     false,
                     true,
+                    None,
                     &mut known,
                 )
             })?
@@ -5584,6 +5714,7 @@ esac
                 true,
                 false,
                 false,
+                None,
                 &mut known,
             )?
             else {
@@ -5626,6 +5757,7 @@ esac
             true,
             false,
             false,
+            None,
             &mut known,
         )?
         .expect("genuine deletion should dispatch");
@@ -5674,6 +5806,7 @@ esac
                 false,
                 false,
                 false,
+                None,
                 &mut known,
             )?
             .expect("deletion should retain the previous observation");
@@ -5740,6 +5873,7 @@ esac
                     true,
                     false,
                     false,
+                    None,
                     known,
                 )
             })
@@ -7521,6 +7655,165 @@ esac
             pending[&uuid].saw_remote,
             "saw_remote must stay sticky across coalesced enqueues"
         );
+    }
+
+    #[tokio::test]
+    async fn human_pad_write_inside_debounce_window_does_not_defeat_ignore_agent_edits()
+    -> Result<()> {
+        use notes_peer::spiti_plugin_api::PluginNoteStore;
+
+        let dir = tempfile::TempDir::new()?;
+        let state_path = dir.path().join("state.loro");
+        let md_dir = dir.path().join("markdown");
+        fs::create_dir_all(&md_dir)?;
+        let ws = Arc::new(FolderWorkspace::open(&state_path, &md_dir)?);
+        let peer = Arc::new(ws.peer()?);
+        let group_id = peer
+            .group_id()?
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .unwrap_or_else(Uuid::new_v4);
+
+        peer.save_note(
+            "notes/task.md".into(),
+            "---\nstatus: planning\n---\n# Task\n\nInitial body.\n".into(),
+        )?;
+        let note_id = ws.with_checkpoint(|store, _| {
+            let catalog = store.file_catalog()?;
+            let wp = catalog
+                .resolver()
+                .resolve_existing(&LogicalPath::parse("/notes/task")?)
+                .expect("task note must exist");
+            Ok(catalog.winning_claim_at(&wp).unwrap().document)
+        })?;
+
+        let capture_file = dir.path().join("captured.jsonl");
+        let script = dir.path().join("capture.sh");
+        write_executable(
+            &script,
+            &format!(
+                "#!/bin/sh\ncat >> '{}'\necho >> '{}'\n",
+                capture_file.display(),
+                capture_file.display()
+            ),
+        )?;
+
+        let mut hook = sample_hook(
+            "debounce-agent-guard",
+            vec![script.to_string_lossy().into()],
+        );
+        hook.paths = vec!["notes/task.md".to_owned()];
+        hook.frontmatter.clear();
+        hook.events = vec![HookEvent::NoteUpdated];
+        hook.ignore_local = false;
+        hook.ignore_agent_edits = true;
+        hook.debounce_secs = 1;
+
+        let log_file = dir.path().join("hooks.log.jsonl");
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let handle = spawn_group_hook_watcher(
+            group_id,
+            Arc::new(RwLock::new(Some("Personal".into()))),
+            md_dir.clone(),
+            ws.clone(),
+            peer.clone(),
+            vec![hook],
+            log_file,
+            Arc::new(Semaphore::new(4)),
+            stop_rx,
+        );
+        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // Repro 1: Agent edits frontmatter in note/<uuid>, then 150ms later (inside the 1s
+        // debounce window) a human writes a non-property `pad` annotation.
+        ws.with_checkpoint(|store, _| {
+            let note_room = format!("note/{note_id}");
+            let cp = store.load(&note_room)?;
+            cp.document.get_text("content").update(
+                "---\nstatus: in-progress\n---\n# Task\n\nInitial body.\n",
+                Default::default(),
+            )?;
+            cp.document
+                .set_next_commit_message("agent-session: agent-bot-1");
+            cp.document.commit();
+            store.save(&note_room, &cp)?;
+            Ok(())
+        })?;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        notes_peer::plugins::note_data::LoroPluginNoteStore::new(
+            ws.store_mutex(),
+            note_id,
+            "/notes/task".to_owned(),
+        )
+        .upsert_entry("pad", "thread-1", r#"{"body":"Looks good"}"#)?;
+
+        tokio::time::sleep(Duration::from_millis(1400)).await;
+        assert!(
+            !capture_file.exists(),
+            "human non-property pad write inside debounce window must not cause agent frontmatter edit to fire"
+        );
+
+        // Repro 2: Agent writes a plugin property (`mosaico.set_agent`), then 150ms later
+        // (inside the 1s debounce window) a human writes another non-property `pad` annotation.
+        peer.invoke_plugin_note_action(
+            "/notes/task".into(),
+            "mosaico".into(),
+            "set_agent".into(),
+            r#"{"agent":"lumen-815-agy"}"#.into(),
+            "mosaico-hook".into(),
+            "agent".into(),
+            None,
+        )?;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        notes_peer::plugins::note_data::LoroPluginNoteStore::new(
+            ws.store_mutex(),
+            note_id,
+            "/notes/task".to_owned(),
+        )
+        .upsert_entry("pad", "thread-2", r#"{"body":"Second review note"}"#)?;
+
+        tokio::time::sleep(Duration::from_millis(1400)).await;
+        assert!(
+            !capture_file.exists(),
+            "human non-property pad write inside debounce window must not cause agent plugin property write to fire"
+        );
+
+        // Control: Human sets a plugin property, then 150ms later an agent updates another
+        // plugin property inside the same debounce window -> hook MUST still fire!
+        peer.invoke_plugin_note_action(
+            "/notes/task".into(),
+            "mosaico".into(),
+            "set_enabled".into(),
+            r#"{"enabled":true}"#.into(),
+            "Pablo".into(),
+            "human".into(),
+            None,
+        )?;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        peer.invoke_plugin_note_action(
+            "/notes/task".into(),
+            "mosaico".into(),
+            "set_agent".into(),
+            r#"{"agent":"agent-followup"}"#.into(),
+            "mosaico-hook".into(),
+            "agent".into(),
+            None,
+        )?;
+
+        let raw = wait_for_test_lines(&capture_file, 1).await?;
+        let first_line = raw
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .expect("captured payload line");
+        let payload: Value = serde_json::from_str(first_line)?;
+        assert_eq!(payload["event"], "note.updated");
+        assert_eq!(payload["frontmatter"]["mosaico"], "true");
+        assert!(payload["agent_session_id"].is_null());
+
+        let _ = stop_tx.send(true);
+        let _ = handle.await;
+        Ok(())
     }
 
     #[tokio::test]

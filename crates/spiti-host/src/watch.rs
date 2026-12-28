@@ -178,32 +178,37 @@ impl WatcherState {
         prev_cursor: u64,
         delta: RoomDelta,
     ) -> Result<Option<WatchEvent>> {
-        let (catalog_changed, settings_changed, catalog_remote, is_full_sync, changed_notes) =
-            match delta {
-                RoomDelta::Rooms { rooms, .. } => {
-                    let mut catalog_changed = false;
-                    let mut settings_changed = false;
-                    let mut catalog_remote = false;
-                    let mut changed_notes: HashMap<Uuid, bool> = HashMap::new();
-                    for room in rooms {
-                        if room == CATALOG_ROOM {
-                            catalog_changed = true;
-                            catalog_remote |=
-                                change_log.has_remote_change_since(prev_cursor, CATALOG_ROOM);
-                        } else if room == SETTINGS_ROOM {
-                            settings_changed = true;
-                            catalog_remote |=
-                                change_log.has_remote_change_since(prev_cursor, SETTINGS_ROOM);
-                        } else if let Some(uuid) = parse_note_room_uuid(&room) {
-                            let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
-                            changed_notes
-                                .entry(uuid)
-                                .and_modify(|r| *r |= saw_remote)
-                                .or_insert(saw_remote);
-                        } else if let Some(uuid) = parse_plugin_data_room(&room) {
-                            let Some(watched) = self.known_notes.get_mut(&uuid) else {
-                                continue;
-                            };
+        let (
+            catalog_changed,
+            settings_changed,
+            catalog_remote,
+            is_full_sync,
+            mut changed_notes,
+            hidden_plugin_notes,
+        ) = match delta {
+            RoomDelta::Rooms { rooms, .. } => {
+                let mut catalog_changed = false;
+                let mut settings_changed = false;
+                let mut catalog_remote = false;
+                let mut changed_notes: HashMap<Uuid, bool> = HashMap::new();
+                let mut hidden_plugin_notes: Vec<(Uuid, bool)> = Vec::new();
+                for room in rooms {
+                    if room == CATALOG_ROOM {
+                        catalog_changed = true;
+                        catalog_remote |=
+                            change_log.has_remote_change_since(prev_cursor, CATALOG_ROOM);
+                    } else if room == SETTINGS_ROOM {
+                        settings_changed = true;
+                        catalog_remote |=
+                            change_log.has_remote_change_since(prev_cursor, SETTINGS_ROOM);
+                    } else if let Some(uuid) = parse_note_room_uuid(&room) {
+                        let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
+                        changed_notes
+                            .entry(uuid)
+                            .and_modify(|r| *r |= saw_remote)
+                            .or_insert(saw_remote);
+                    } else if let Some(uuid) = parse_plugin_data_room(&room) {
+                        if let Some(watched) = self.known_notes.get_mut(&uuid) {
                             if !diff_indexed_plugin_props(
                                 store,
                                 uuid,
@@ -213,23 +218,29 @@ impl WatcherState {
                                     resolve_current_plugin_version(store, &room)?;
                                 continue;
                             }
+                        } else if !self.known_visible.contains(&uuid) {
                             let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
-                            changed_notes
-                                .entry(uuid)
-                                .and_modify(|r| *r |= saw_remote)
-                                .or_insert(saw_remote);
+                            hidden_plugin_notes.push((uuid, saw_remote));
+                            continue;
                         }
+                        let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
+                        changed_notes
+                            .entry(uuid)
+                            .and_modify(|r| *r |= saw_remote)
+                            .or_insert(saw_remote);
                     }
-                    (
-                        catalog_changed,
-                        settings_changed,
-                        catalog_remote,
-                        false,
-                        changed_notes,
-                    )
                 }
-                RoomDelta::FullSync { .. } => (true, false, true, true, HashMap::new()),
-            };
+                (
+                    catalog_changed,
+                    settings_changed,
+                    catalog_remote,
+                    false,
+                    changed_notes,
+                    hidden_plugin_notes,
+                )
+            }
+            RoomDelta::FullSync { .. } => (true, false, true, true, HashMap::new(), Vec::new()),
+        };
 
         if !catalog_changed && !settings_changed && changed_notes.is_empty() {
             return Ok(None);
@@ -238,6 +249,14 @@ impl WatcherState {
         let files = store.file_catalog()?;
         let visible = visible_documents(&files, &self.watch_path);
         let previous_visibility = std::mem::replace(&mut self.known_visible, visible);
+        for (uuid, saw_remote) in hidden_plugin_notes {
+            if self.known_visible.contains(&uuid) {
+                changed_notes
+                    .entry(uuid)
+                    .and_modify(|r| *r |= saw_remote)
+                    .or_insert(saw_remote);
+            }
+        }
         let direct_room_ids: HashSet<Uuid> = changed_notes.keys().copied().collect();
         let mut candidate_notes: HashMap<Uuid, bool> = changed_notes;
         let mut moved_into_watch: HashSet<Uuid> = HashSet::new();
@@ -1432,5 +1451,156 @@ mod tests {
         };
         assert_eq!(prose_event.event, WatchEventKind::Updated);
         assert!(prose_event.agent_session_id.is_none());
+    }
+
+    #[test]
+    fn plugin_property_update_wakes_watch_after_ancestor_folder_unarchive() {
+        use notes_peer::plugins::note_data::LoroPluginNoteStore;
+        use notes_peer::spiti_plugin_api::PluginNoteStore;
+        use std::sync::Mutex;
+
+        // Case A: ancestor unarchived in batch 1, plugin property written in batch 2.
+        {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let db_path = tmp.path().join("state.db");
+            let store = Mutex::new(CheckpointStore::open(&db_path).unwrap());
+            let (readme_id, task_id) = {
+                let mut guard = store.lock().unwrap();
+                let readme = create_note_in_store(
+                    &mut guard,
+                    "projects/plan/README.md",
+                    "---\narchived: true\n---\n# Plan\n",
+                    None,
+                );
+                let task =
+                    create_note_in_store(&mut guard, "projects/plan/sub/task.md", "# Task\n", None);
+                (readme, task)
+            };
+
+            let (mut state, change_log, _rx, mut cursor) = {
+                let mut guard = store.lock().unwrap();
+                WatcherState::snapshot_initial(
+                    &mut guard,
+                    test_peer(tmp.path()),
+                    "g1".into(),
+                    None,
+                    test_endpoint_id(),
+                    LogicalPath::parse("/projects/plan/sub").unwrap(),
+                    true,
+                )
+                .unwrap()
+            };
+            assert!(!state.known_notes.contains_key(&task_id));
+            assert!(!state.known_visible.contains(&task_id));
+
+            // Unarchive ancestor README outside watched subtree.
+            {
+                let mut guard = store.lock().unwrap();
+                let room = format!("note/{readme_id}");
+                let cp = guard.load(&room).unwrap();
+                cp.document
+                    .get_text("content")
+                    .update("---\narchived: false\n---\n# Plan\n", Default::default())
+                    .unwrap();
+                cp.document.commit();
+                guard.save(&room, &cp).unwrap();
+            }
+            let delta = change_log.since(cursor, None);
+            let next_cursor = match &delta {
+                RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
+            };
+            {
+                let mut guard = store.lock().unwrap();
+                assert!(
+                    state
+                        .process_delta(&mut guard, &change_log, cursor, delta)
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            cursor = next_cursor;
+            assert!(
+                state.known_visible.contains(&task_id),
+                "unarchiving ancestor must expose descendant in known_visible"
+            );
+            assert!(!state.known_notes.contains_key(&task_id));
+
+            // Now write a plugin property on the newly unarchived descendant.
+            let plugin_store =
+                LoroPluginNoteStore::new(&store, task_id, "/projects/plan/sub/task".into());
+            plugin_store
+                .upsert_entry("mosaico", "enabled", "true")
+                .unwrap();
+            let delta = change_log.since(cursor, None);
+            let event = {
+                let mut guard = store.lock().unwrap();
+                state
+                    .process_delta(&mut guard, &change_log, cursor, delta)
+                    .unwrap()
+                    .expect("plugin property update after ancestor unarchive must wake watch")
+            };
+            assert_eq!(event.path, "/projects/plan/sub/task");
+            assert!(state.known_notes.contains_key(&task_id));
+        }
+
+        // Case B: ancestor unarchive and descendant plugin property arrive in the SAME delta batch.
+        {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let db_path = tmp.path().join("state.db");
+            let store = Mutex::new(CheckpointStore::open(&db_path).unwrap());
+            let (readme_id, task_id) = {
+                let mut guard = store.lock().unwrap();
+                let readme = create_note_in_store(
+                    &mut guard,
+                    "projects/plan/README.md",
+                    "---\narchived: true\n---\n# Plan\n",
+                    None,
+                );
+                let task =
+                    create_note_in_store(&mut guard, "projects/plan/sub/task.md", "# Task\n", None);
+                (readme, task)
+            };
+
+            let (mut state, change_log, _rx, cursor) = {
+                let mut guard = store.lock().unwrap();
+                WatcherState::snapshot_initial(
+                    &mut guard,
+                    test_peer(tmp.path()),
+                    "g1".into(),
+                    None,
+                    test_endpoint_id(),
+                    LogicalPath::parse("/projects/plan/sub").unwrap(),
+                    true,
+                )
+                .unwrap()
+            };
+
+            {
+                let mut guard = store.lock().unwrap();
+                let room = format!("note/{readme_id}");
+                let cp = guard.load(&room).unwrap();
+                cp.document
+                    .get_text("content")
+                    .update("---\narchived: false\n---\n# Plan\n", Default::default())
+                    .unwrap();
+                cp.document.commit();
+                guard.save(&room, &cp).unwrap();
+            }
+            let plugin_store =
+                LoroPluginNoteStore::new(&store, task_id, "/projects/plan/sub/task".into());
+            plugin_store
+                .upsert_entry("mosaico", "enabled", "true")
+                .unwrap();
+
+            let delta = change_log.since(cursor, None);
+            let event = {
+                let mut guard = store.lock().unwrap();
+                state
+                    .process_delta(&mut guard, &change_log, cursor, delta)
+                    .unwrap()
+                    .expect("same-batch ancestor unarchive + plugin property must wake watch")
+            };
+            assert_eq!(event.path, "/projects/plan/sub/task");
+        }
     }
 }
