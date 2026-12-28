@@ -892,9 +892,12 @@ struct WorkspaceRootView: View {
                 }
                 return .dismissed
             case .failed(let reason), .unavailable(let reason):
+                if !launcherSession.isOpen, !reason.isEmpty { showCommandPaletteToast(reason) }
                 return .failed(reason)
             case .staleTarget(let label):
-                return .failed("Target unavailable: \(label)")
+                let message = "Target unavailable: \(label)"
+                if !launcherSession.isOpen { showCommandPaletteToast(message) }
+                return .failed(message)
             }
 
         case .pipeline(let steps, let snapshot, let validate):
