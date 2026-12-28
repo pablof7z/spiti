@@ -150,7 +150,7 @@ def run_framework(command: list[str], env: dict[str, str], lock_fd: int) -> int:
     pgid = os.getpgrp()
     group = pgid if pgid == os.getpid() else None
     private_session = group is None and not has_controlling_terminal()
-    coordinator_signals_group = bool(os.environ.get("WORKLOAD_QUEUE_JOB")) and group is not None
+    coordinator_signals_group = bool(os.environ.get("SIRA_JOB")) and group is not None
     child = None
     interrupted = None
     forwarded = False

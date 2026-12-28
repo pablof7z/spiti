@@ -107,7 +107,7 @@ class NotesPeerStandaloneTests(unittest.TestCase):
             NOTES_PEER_STANDALONE_CARGO_TARGET_DIR=str(self.target),
             SPITI_NOTES_PEER_TEST_FREE_BYTES=str(80 * GIB),
         )
-        env.pop("WORKLOAD_QUEUE_JOB", None)
+        env.pop("SIRA_JOB", None)
         env.update(extra)
         return env
 

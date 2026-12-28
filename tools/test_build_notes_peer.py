@@ -146,7 +146,7 @@ class BuildNotesPeerTests(unittest.TestCase):
         env.pop("SPITI_NOTES_PEER_MAX_CACHE_GB", None)
         env.pop("SPITI_NOTES_PEER_MIN_COLD_FREE_GB", None)
         env.pop("SPITI_NOTES_PEER_MIN_WARM_FREE_GB", None)
-        env.pop("WORKLOAD_QUEUE_JOB", None)
+        env.pop("SIRA_JOB", None)
         env.update(extra)
         return env
 

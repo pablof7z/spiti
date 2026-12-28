@@ -751,7 +751,7 @@ def main(argv: list[str], *, host_is_m3: bool | None = None) -> int:
             result_bundle.parent.mkdir(parents=True, exist_ok=True)
             cmd.extend(["-resultBundlePath", str(result_bundle)])
 
-        own_group = not bool(os.environ.get("WORKLOAD_QUEUE_JOB"))
+        own_group = not bool(os.environ.get("SIRA_JOB"))
         proc = subprocess.Popen(cmd, start_new_session=own_group)
         launched_xcodebuild = True
         try:

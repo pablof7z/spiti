@@ -127,7 +127,7 @@ def wait_for_process_group_exit(process_group: int) -> None:
 
 def run_supervised(command: list[str], env: dict[str, str]) -> int:
     """Forward termination to a private process group and retain admission until it drains."""
-    own_group = not bool(os.environ.get("WORKLOAD_QUEUE_JOB"))
+    own_group = not bool(os.environ.get("SIRA_JOB"))
     process: subprocess.Popen[bytes] | None = None
     process_group: int | None = None
     interrupted_by: int | None = None
