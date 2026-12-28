@@ -1,5 +1,11 @@
+use std::collections::BTreeMap;
+
 use super::*;
-use notes_peer::nostr_identity::NostrKeypair;
+use crate::outline::ContentInput;
+use notes_peer::{
+    nostr_identity::NostrKeypair,
+    workspace::{CATALOG_ROOM, Catalog},
+};
 use tempfile::tempdir;
 
 #[tokio::test]
