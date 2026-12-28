@@ -790,6 +790,7 @@ public protocol PluginHostContext: AnyObject {
     var navigation: any PluginNavigationHost { get }
     var noteData: any PluginNoteDataHost { get }
     var editor: any PluginEditorHost { get }
+    var appLifecycle: any PluginAppLifecycleHost { get }
     var localStore: SpitiLocalStore { get }
 }
 
@@ -801,6 +802,7 @@ public extension PluginHostContext {
     var navigation: any PluginNavigationHost { NoopPluginNavigationHost() }
     var noteData: any PluginNoteDataHost { NoopPluginNoteDataHost() }
     var editor: any PluginEditorHost { NoopPluginEditorHost() }
+    var appLifecycle: any PluginAppLifecycleHost { NoopPluginAppLifecycleHost() }
     var localStore: SpitiLocalStore { .shared }
     func pluginGroupSettingsJSON(for pluginID: String) -> String? { nil }
     func setPluginGroupSettingsJSON(_ settingsJSON: String, for pluginID: String) throws {}

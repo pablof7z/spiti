@@ -950,7 +950,7 @@ final class WorkspaceLayoutController: ObservableObject {
                         updated.navigate(to: fallback, recordHistory: false)
                         changed = true
                     }
-                case .search, .pluginPane, .pendingURI, .whatsNew, .pendingUpdates:
+                case .search, .pluginPane, .pendingURI:
                     break
                 }
                 return updated
@@ -1054,7 +1054,7 @@ final class WorkspaceLayoutController: ObservableObject {
 
     func currentSnapshot() -> WorkspaceLayoutSnapshot {
         let persistentTabs: [WorkspaceTab] = tabs.compactMap { tab in
-            tab.strippingLeaves(where: { $0.selection.isTransientUpdatePane || $0.selection.isPendingURI })
+            tab.strippingLeaves(where: { $0.selection.isPendingURI })
         }
         let resolvedTabs = persistentTabs.isEmpty
             ? [WorkspaceTab(id: activeTabID, root: .leaf(WorkspacePaneState(id: activePaneID)), activePaneID: activePaneID)]

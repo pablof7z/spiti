@@ -502,24 +502,6 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
                 visibility: visibility,
                 excludedModifiers: excludedModifiers
             )
-        case .whatsNew:
-            return NavigationHoverTarget(
-                id: id,
-                destinationLabel: "What's New",
-                capabilities: .allPaneTargets(),
-                surface: surface,
-                visibility: visibility,
-                excludedModifiers: excludedModifiers
-            )
-        case .pendingUpdates:
-            return NavigationHoverTarget(
-                id: id,
-                destinationLabel: "Pending Updates",
-                capabilities: .allPaneTargets(),
-                surface: surface,
-                visibility: visibility,
-                excludedModifiers: excludedModifiers
-            )
         case .empty, .pendingURI:
             return NavigationHoverTarget(
                 id: id,

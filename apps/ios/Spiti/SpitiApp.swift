@@ -112,11 +112,7 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
         else {
             return
         }
-        MacRestartCoordinator.shared.isHeadlessBackgroundProvider = { [weak pool] in
-            guard let pool else { return true }
-            return !pool.hasOpenWindow
-        }
-        MacRestartCoordinator.shared.startIfNeeded()
+        SpitiAppLifecycleRegistry.shared.current = MacAppLifecycleHost(pool: pool)
         Task { @MainActor [weak pool] in
             // Open and register all joined groups BEFORE binding the control socket so
             // cold-start and post-restart CLI callers never observe an empty group list.
@@ -543,16 +539,6 @@ struct SpitiApp: App {
         }
         .defaultSize(width: 720, height: 520)
 
-        WindowGroup("Pending Updates", id: "pending-updates") {
-            NavigationStack {
-                MacPendingUpdatesPaneView(
-                    appearance: pool.focusedSession?.store.appAppearanceSettings ?? .default
-                )
-            }
-            .frame(minWidth: 520, minHeight: 380)
-        }
-        .defaultSize(width: 640, height: 520)
-
         WindowGroup("Performance Dashboard", id: "performance-dashboard") {
             NavigationStack {
                 PerformanceDiagnosticsView()
@@ -748,9 +734,6 @@ private struct WorkspaceWindowHost: View {
         #if targetEnvironment(macCatalyst)
         .frame(minWidth: 640, minHeight: 480)
         .onAppear {
-            if !ProcessInfo.isBenchmarkIsolated {
-                MacRestartCoordinator.shared.startIfNeeded()
-            }
             if let hostedScene {
                 configureMacWindow(hostedScene)
             }

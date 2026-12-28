@@ -646,7 +646,7 @@ extension WorkspaceRootView {
             switch sidebarSelection ?? (store.defaultSelection) {
             case .note(let path):
                 return store.exists(path) ? path : nil
-            case .empty, .newDraft, .search, .web, .pluginPane, .pendingURI, .whatsNew, .pendingUpdates:
+            case .empty, .newDraft, .search, .web, .pluginPane, .pendingURI:
                 return nil
             }
         }
@@ -670,7 +670,7 @@ extension WorkspaceRootView {
         switch currentSelection {
         case .note(let path):
             return store.exists(path) ? path : nil
-        case .empty, .newDraft, .search, .web, .pluginPane, .pendingURI, .whatsNew, .pendingUpdates:
+        case .empty, .newDraft, .search, .web, .pluginPane, .pendingURI:
             return nil
         }
     }

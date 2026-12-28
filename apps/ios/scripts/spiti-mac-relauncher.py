@@ -3,7 +3,9 @@
 
 Bridges the macOS App Sandbox + TCC boundary cleanly:
 - External state lives in ~/.spiti/mac-restart/ (never inside ~/Library/Containers/).
-- Spiti+.app communicates with this helper over 127.0.0.1 loopback HTTP.
+- Changelogs are real Spiti+ notes (e.g. /changelog/YYYY-MM/DD-<slug> in Personal);
+  this helper tracks only their logical paths in pending.json / applied.json.
+- Spiti+.app (via SpitiMacRelauncherPlugin) communicates over 127.0.0.1 loopback HTTP.
 - Deploy notifications use Darwin notifications (/usr/bin/notifyutil -p) for zero polling.
 - Bundle swaps use macOS renamex_np(..., RENAME_SWAP) under flock serialization.
 """
@@ -18,7 +20,6 @@ import json
 import os
 import pathlib
 import plistlib
-import re
 import shutil
 import signal
 import socket as pysocket
@@ -28,12 +29,13 @@ import threading
 import time
 import urllib.error
 import urllib.request
-import uuid
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 DEFAULT_PORT = 47291
+DEFAULT_GROUP = "personal"
+SINCE_LAST_LAUNCH_PATH = "/changelog/since-last-launch"
 DARWIN_NOTIFICATION_NAME = "app.pfer.spiti.restart-requested"
 LAUNCH_AGENT_LABEL = "app.pfer.spiti.relauncher"
 RENAME_SWAP = 0x00000002
@@ -68,12 +70,36 @@ def pending_json_path() -> pathlib.Path:
     return state_dir() / "pending.json"
 
 
-def applied_md_path() -> pathlib.Path:
-    return state_dir() / "applied-changes.md"
+def applied_json_path() -> pathlib.Path:
+    return state_dir() / "applied.json"
 
 
 def lock_file_path() -> pathlib.Path:
     return state_dir() / "deploy.lock"
+
+
+def normalize_changelog_path(raw: str) -> str:
+    cleaned = raw.strip()
+    if cleaned.lower().endswith(".md"):
+        cleaned = cleaned[:-3]
+    cleaned = cleaned.strip("/")
+    if not cleaned:
+        return ""
+    return f"/{cleaned}"
+
+
+def merge_unique_paths(existing: list[str], incoming: list[str]) -> list[str]:
+    merged: list[str] = []
+    seen: set[str] = set()
+    for raw in [*existing, *incoming]:
+        norm = normalize_changelog_path(str(raw))
+        if not norm:
+            continue
+        key = norm.lower()
+        if key not in seen:
+            seen.add(key)
+            merged.append(norm)
+    return merged
 
 
 @contextmanager
@@ -88,21 +114,53 @@ def deploy_lock():
             fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
 
+def _empty_pending() -> dict[str, Any]:
+    return {
+        "generation": 0,
+        "requestedAt": None,
+        "stagedBuild": None,
+        "group": DEFAULT_GROUP,
+        "changelogPaths": [],
+    }
+
+
 def read_pending() -> dict[str, Any]:
     path = pending_json_path()
     if not path.exists():
-        return {"generation": 0, "requestedAt": None, "stagedBuild": None, "changes": []}
+        return _empty_pending()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError("pending.json root must be object")
-        data.setdefault("generation", 0)
-        data.setdefault("requestedAt", None)
-        data.setdefault("stagedBuild", None)
-        data.setdefault("changes", [])
-        return data
+        return {
+            "generation": int(data.get("generation") or 0),
+            "requestedAt": data.get("requestedAt"),
+            "stagedBuild": data.get("stagedBuild"),
+            "group": str(data.get("group") or DEFAULT_GROUP).strip() or DEFAULT_GROUP,
+            "changelogPaths": merge_unique_paths([], list(data.get("changelogPaths") or [])),
+        }
     except Exception:
-        return {"generation": 0, "requestedAt": None, "stagedBuild": None, "changes": []}
+        return _empty_pending()
+
+
+def read_applied() -> dict[str, Any] | None:
+    path = applied_json_path()
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        paths = merge_unique_paths([], list(data.get("changelogPaths") or []))
+        if not paths:
+            return None
+        return {
+            "group": str(data.get("group") or DEFAULT_GROUP).strip() or DEFAULT_GROUP,
+            "changelogPaths": paths,
+            "sinceLastLaunchPath": str(data.get("sinceLastLaunchPath") or SINCE_LAST_LAUNCH_PATH),
+        }
+    except Exception:
+        return None
 
 
 def write_json_atomic(path: pathlib.Path, payload: dict[str, Any]) -> None:
@@ -111,63 +169,56 @@ def write_json_atomic(path: pathlib.Path, payload: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
-def write_text_atomic(path: pathlib.Path, text: str) -> None:
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+def render_since_last_launch_note(changelog_paths: list[str]) -> str:
+    view_spec = {
+        "title": "Changes Since Last Launch",
+        "viewAs": "notes",
+        "notesLayout": "list",
+        "sort": "-createdAt",
+        "rowProperties": ["author", "created_at"],
+        "where": {
+            "all": [
+                ["path", "in", changelog_paths],
+            ]
+        },
+    }
+    return (
+        "# Changes Since Last Launch\n\n"
+        "Updates applied since Spiti+ last restarted.\n\n"
+        "```spiti-view\n"
+        f"{json.dumps(view_spec, indent=2)}\n"
+        "```\n"
+    )
 
 
-_CODE_SPAN_OR_FENCE_RE = re.compile(
-    r"(?P<fence>(?:^|\n)(?:```|~~~)[^\n]*\n[\s\S]*?\n(?:```|~~~)(?=\n|$))"
-    r"|(?P<inline>(?P<ticks>`+)[^`\n]*?(?P=ticks))"
-)
-_LITERAL_NEWLINE_RE = re.compile(r"(?<!\\)(?:\\r)?\\n")
-
-
-def normalize_notes_markdown(text: str) -> str:
-    """Convert shell-escaped literal \\n / \\r\\n sequences into real newlines
-    outside Markdown fenced code blocks and inline code spans."""
-    if not text:
-        return ""
-    if "\\n" not in text and "\\r\\n" not in text:
-        return text.strip()
-
-    parts: list[str] = []
-    last_end = 0
-    for match in _CODE_SPAN_OR_FENCE_RE.finditer(text):
-        segment = text[last_end : match.start()]
-        parts.append(_LITERAL_NEWLINE_RE.sub("\n", segment))
-        parts.append(match.group(0))
-        last_end = match.end()
-    parts.append(_LITERAL_NEWLINE_RE.sub("\n", text[last_end:]))
-    return "".join(parts).strip()
-
-
-def render_changes_markdown(changes: list[dict[str, Any]], existing: str | None = None) -> str:
-    if not changes:
-        return existing or ""
-    lines: list[str] = []
-    if existing and existing.strip():
-        lines.append(existing.rstrip())
-        lines.append("")
-        lines.append("---")
-        lines.append("")
-    else:
-        lines.append("# What Changed in Spiti+")
-        lines.append("")
-    for entry in changes:
-        title = str(entry.get("title") or "Update").strip()
-        notes = normalize_notes_markdown(str(entry.get("notes") or ""))
-        ts = str(entry.get("timestamp") or "").strip()
-        heading = f"## {title}"
-        lines.append(heading)
-        if ts:
-            lines.append(f"*{ts}*")
-        lines.append("")
-        if notes:
-            lines.append(notes)
-            lines.append("")
-    return "\n".join(lines).rstrip() + "\n"
+def update_since_last_launch_view(group: str, changelog_paths: list[str]) -> None:
+    if os.environ.get("SPITI_MAC_RESTART_SKIP_SPITI_SYNC") == "1":
+        return
+    if len(changelog_paths) <= 2:
+        return
+    spiti_bin = shutil.which("spiti") or str(pathlib.Path.home() / ".local" / "bin" / "spiti")
+    if not os.path.exists(spiti_bin):
+        return
+    logical_key = SINCE_LAST_LAUNCH_PATH.lstrip("/")
+    patch = {
+        logical_key: {
+            "content": render_since_last_launch_note(changelog_paths),
+            "properties": {
+                "short-description": "Changelog notes applied since last Spiti+ launch",
+            },
+        }
+    }
+    try:
+        subprocess.run(
+            [spiti_bin, "apply", "-g", group],
+            input=json.dumps(patch),
+            text=True,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except Exception as exc:
+        print(f"[relauncher] failed updating {SINCE_LAST_LAUNCH_PATH}: {exc}", file=sys.stderr, flush=True)
 
 
 def app_executable_match_pattern(target: pathlib.Path) -> str:
@@ -220,7 +271,6 @@ def atomic_swap_app(staged: pathlib.Path, target: pathlib.Path) -> None:
         if rc != 0:
             err = ctypes.get_errno()
             raise OSError(err, os.strerror(err), str(staged), None, str(target))
-        # `staged` now points to the previous bundle; unregister and remove it cleanly.
         old_trash = target.parent / f".{target.name}.old.{os.getpid()}"
         os.rename(staged, old_trash)
         if has_lsregister:
@@ -232,8 +282,6 @@ def atomic_swap_app(staged: pathlib.Path, target: pathlib.Path) -> None:
         if has_lsregister:
             subprocess.run([lsregister, "-u", str(staged)], capture_output=True, check=False)
 
-    # Refresh LaunchServices metadata for the swapped bundle (best-effort) so
-    # nehelper/Local Network Privacy maps app.pfer.spiti to the live bundle UUID.
     if has_lsregister:
         if os.environ.get("SPITI_MAC_RESTART_NO_LAUNCHD") != "1":
             _unregister_stale_ls_bundles(target, lsregister)
@@ -241,8 +289,6 @@ def atomic_swap_app(staged: pathlib.Path, target: pathlib.Path) -> None:
 
 
 def _unregister_stale_ls_bundles(target: pathlib.Path, lsregister: str) -> None:
-    """Unregister stale DerivedData / /tmp Spiti.app bundles so LaunchServices
-    maps app.pfer.spiti unambiguously to the installed target bundle."""
     try:
         keep = str(target.resolve())
         proc = subprocess.run(
@@ -264,7 +310,6 @@ def _unregister_stale_ls_bundles(target: pathlib.Path, lsregister: str) -> None:
                 if not stripped.startswith("path:"):
                     continue
                 raw_path = stripped[len("path:"):].strip()
-                # Strip trailing "(0x...)" if present.
                 if " (0x" in raw_path:
                     raw_path = raw_path.split(" (0x", 1)[0].strip()
                 if not (raw_path.endswith("/Spiti.app") or raw_path.endswith("/Spiti+.app")):
@@ -280,16 +325,22 @@ def _unregister_stale_ls_bundles(target: pathlib.Path, lsregister: str) -> None:
 
 def promote_pending_to_applied_locked() -> None:
     pending = read_pending()
-    changes = pending.get("changes") or []
-    if changes:
-        applied_path = applied_md_path()
-        existing = applied_path.read_text(encoding="utf-8") if applied_path.exists() else None
-        rendered = render_changes_markdown(changes, existing=existing)
-        write_text_atomic(applied_path, rendered)
-    write_json_atomic(
-        pending_json_path(),
-        {"generation": 0, "requestedAt": None, "stagedBuild": None, "changes": []},
-    )
+    incoming_paths = pending.get("changelogPaths") or []
+    group = pending.get("group") or DEFAULT_GROUP
+    if incoming_paths:
+        existing = read_applied()
+        existing_paths = existing.get("changelogPaths", []) if existing else []
+        merged_paths = merge_unique_paths(existing_paths, incoming_paths)
+        write_json_atomic(
+            applied_json_path(),
+            {
+                "group": group,
+                "changelogPaths": merged_paths,
+                "sinceLastLaunchPath": SINCE_LAST_LAUNCH_PATH,
+            },
+        )
+        update_since_last_launch_view(group, merged_paths)
+    write_json_atomic(pending_json_path(), _empty_pending())
 
 
 def apply_staged_update_locked(target: pathlib.Path) -> bool:
@@ -382,7 +433,6 @@ def copy_bundle_atomic(src: pathlib.Path, dst: pathlib.Path) -> None:
     tmp = dst.parent / f".{dst.name}.copy.{os.getpid()}"
     if tmp.exists():
         shutil.rmtree(tmp)
-    # Use ditto on macOS to preserve signatures, symlinks, and extended attributes.
     if shutil.which("ditto"):
         subprocess.run(["ditto", str(src), str(tmp)], check=True)
     else:
@@ -429,7 +479,7 @@ def install_launch_agent(script_source: pathlib.Path | None = None) -> pathlib.P
         "StandardErrorPath": str(log_dir / "relauncher.err.log"),
         "EnvironmentVariables": {
             "HOME": str(pathlib.Path.home()),
-            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "PATH": f"{pathlib.Path.home() / '.local' / 'bin'}:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         },
     }
     with open(plist_path, "wb") as f:
@@ -475,33 +525,38 @@ class RelauncherCoordinator:
             staged = staged_app_path(self.target).exists()
             pending = read_pending()
             if not staged:
-                return {"generation": 0, "requestedAt": None, "stagedBuild": None, "changes": [], "staged": False}
-            normalized_changes = [
-                {**entry, "notes": normalize_notes_markdown(str(entry.get("notes") or ""))}
-                if isinstance(entry, dict)
-                else entry
-                for entry in pending.get("changes", [])
-            ]
+                return {
+                    "generation": 0,
+                    "requestedAt": None,
+                    "stagedBuild": None,
+                    "group": DEFAULT_GROUP,
+                    "changelogPaths": [],
+                    "staged": False,
+                }
             return {
-                "generation": pending.get("generation", 0),
-                "requestedAt": pending.get("requestedAt"),
-                "stagedBuild": pending.get("stagedBuild"),
-                "changes": normalized_changes,
+                "generation": pending["generation"],
+                "requestedAt": pending["requestedAt"],
+                "stagedBuild": pending["stagedBuild"],
+                "group": pending["group"],
+                "changelogPaths": pending["changelogPaths"],
                 "staged": True,
             }
 
     def consume_applied_changes(self, consume: bool) -> dict[str, Any]:
         with deploy_lock():
-            path = applied_md_path()
-            if not path.exists():
-                return {"markdown": None}
-            content = path.read_text(encoding="utf-8")
+            payload = read_applied()
+            if payload is None:
+                return {
+                    "group": DEFAULT_GROUP,
+                    "changelogPaths": [],
+                    "sinceLastLaunchPath": SINCE_LAST_LAUNCH_PATH,
+                }
             if consume:
                 try:
-                    path.unlink()
+                    applied_json_path().unlink()
                 except FileNotFoundError:
                     pass
-            return {"markdown": content if content.strip() else None}
+            return payload
 
     def trigger_restart_now(self, headless: bool = False) -> bool:
         with self._restart_lock:
@@ -518,8 +573,6 @@ class RelauncherCoordinator:
 
     def _run_restart_sequence(self, headless: bool = False) -> None:
         try:
-            # Record relauncher PID and socket paths in the restart marker so concurrent CLI
-            # invocations wait for the replacement sockets instead of double-launching.
             sock_path = mac_app_socket_path()
             ctrl_sock_path = control_socket_path()
             marker = {
@@ -534,12 +587,10 @@ class RelauncherCoordinator:
             except Exception:
                 pass
 
-            # Wait up to 5s for the app to flush and exit cleanly.
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline and is_app_running(self.target):
                 time.sleep(0.1)
 
-            # Fallback gentle SIGTERM if the app hung during exit.
             if is_app_running(self.target):
                 for pid in running_app_pids(self.target):
                     try:
@@ -554,8 +605,6 @@ class RelauncherCoordinator:
                 apply_staged_update_locked(self.target)
 
             launch_app(self.target, headless=headless)
-            # Wait for the replacement app's Unix sockets to become connectable before
-            # clearing restarting.json so CLI callers never double-launch during startup.
             wait_deadline = time.monotonic() + 8.0
             while time.monotonic() < wait_deadline and not (
                 is_socket_connectable(sock_path) and is_socket_connectable(ctrl_sock_path)
@@ -567,8 +616,6 @@ class RelauncherCoordinator:
                 self._restarting = False
 
     def watch_normal_quit_loop(self) -> None:
-        """If the user quits Spiti+ via Cmd+Q while an update is staged,
-        swap the staged bundle in without auto-relaunching."""
         while True:
             time.sleep(2.0)
             with self._restart_lock:
@@ -579,7 +626,6 @@ class RelauncherCoordinator:
                 continue
             if is_app_running(self.target):
                 continue
-            # Double-check under lock so we never race with stage or restart-now.
             with self._restart_lock:
                 if self._restarting:
                     continue
@@ -656,16 +702,12 @@ def cmd_stage(args: argparse.Namespace) -> int:
         print(f"error: app bundle not found: {src_app}", file=sys.stderr)
         return 2
 
-    notes = args.notes or ""
-    if args.notes_file:
-        notes = pathlib.Path(args.notes_file).expanduser().read_text(encoding="utf-8")
-    notes = normalize_notes_markdown(notes)
-
-    title = args.title.strip()
-    if not title:
-        print("error: --title must not be empty", file=sys.stderr)
+    changelog_path = normalize_changelog_path(args.changelog)
+    if not changelog_path:
+        print("error: --changelog must be a non-empty logical note path (e.g. changelog/2026-12/28-slug)", file=sys.stderr)
         return 2
 
+    group = (args.group or DEFAULT_GROUP).strip() or DEFAULT_GROUP
     target = target_app_path()
     staged = staged_app_path(target)
     port = server_port()
@@ -676,23 +718,16 @@ def cmd_stage(args: argparse.Namespace) -> int:
     with deploy_lock():
         copy_bundle_atomic(src_app, staged)
         pending = read_pending()
-        changes = list(pending.get("changes") or [])
-        changes.append(
-            {
-                "id": str(uuid.uuid4()),
-                "title": title,
-                "notes": notes,
-                "timestamp": now_iso,
-            }
-        )
-        generation = int(pending.get("generation") or 0) + 1
+        paths = merge_unique_paths(pending["changelogPaths"], [changelog_path])
+        generation = int(pending["generation"]) + 1
         write_json_atomic(
             pending_json_path(),
             {
                 "generation": generation,
                 "requestedAt": now_iso,
                 "stagedBuild": args.build or now_iso,
-                "changes": changes,
+                "group": group,
+                "changelogPaths": paths,
             },
         )
 
@@ -706,7 +741,8 @@ def cmd_stage(args: argparse.Namespace) -> int:
                         "status": "installed-and-launched",
                         "target": str(target),
                         "generation": generation,
-                        "changesCount": len(changes),
+                        "group": group,
+                        "changelogPaths": paths,
                     }
                 )
             )
@@ -721,7 +757,8 @@ def cmd_stage(args: argparse.Namespace) -> int:
                 "staged": str(staged),
                 "target": str(target),
                 "generation": generation,
-                "changesCount": len(changes),
+                "group": group,
+                "changelogPaths": paths,
             }
         )
     )
@@ -736,42 +773,26 @@ def cmd_notify(args: argparse.Namespace) -> int:
         return 2
     port = server_port()
     now_iso = datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(timespec="seconds")
-    title = args.title.strip()
-    notes = normalize_notes_markdown(args.notes or "")
+    changelog_path = normalize_changelog_path(args.changelog or "")
+    group = (args.group or DEFAULT_GROUP).strip() or DEFAULT_GROUP
     with deploy_lock():
         pending = read_pending()
-        changes = list(pending.get("changes") or [])
-        if title:
-            changes.append(
-                {
-                    "id": str(uuid.uuid4()),
-                    "title": title,
-                    "notes": notes,
-                    "timestamp": now_iso,
-                }
-            )
-        elif not changes:
-            changes.append(
-                {
-                    "id": str(uuid.uuid4()),
-                    "title": "Update ready",
-                    "notes": notes,
-                    "timestamp": now_iso,
-                }
-            )
-        generation = int(pending.get("generation") or 0) + 1
+        incoming = [changelog_path] if changelog_path else []
+        paths = merge_unique_paths(pending["changelogPaths"], incoming)
+        generation = int(pending["generation"]) + 1
         write_json_atomic(
             pending_json_path(),
             {
                 "generation": generation,
                 "requestedAt": now_iso,
                 "stagedBuild": pending.get("stagedBuild") or now_iso,
-                "changes": changes,
+                "group": group,
+                "changelogPaths": paths,
             },
         )
     ensure_relauncher_running(port)
     post_darwin_notification()
-    print(json.dumps({"status": "notified", "generation": generation, "changesCount": len(changes)}))
+    print(json.dumps({"status": "notified", "generation": generation, "group": group, "changelogPaths": paths}))
     return 0
 
 
@@ -790,18 +811,21 @@ def main() -> int:
 
     p_stage = sub.add_parser("stage", help="Stage a built Spiti.app and request graceful restart")
     p_stage.add_argument("--app", required=True, help="Path to built Release Mac Catalyst Spiti.app")
-    p_stage.add_argument("--title", required=True, help="Short change summary shown in Spiti+")
-    p_stage.add_argument("--notes", default="", help="Optional markdown details / what to test")
-    p_stage.add_argument("--notes-file", default=None, help="Optional path to markdown notes file")
+    p_stage.add_argument(
+        "--changelog",
+        required=True,
+        help="Logical path of the authored Spiti+ changelog note (e.g. changelog/2026-12/28-slug)",
+    )
+    p_stage.add_argument("--group", default=DEFAULT_GROUP, help="Spiti+ group slug (default: personal)")
     p_stage.add_argument("--build", default=None, help="Optional build/commit identifier")
     p_stage.set_defaults(func=cmd_stage)
 
     p_notify = sub.add_parser("notify", help="Bump generation and re-notify running Spiti+ without re-copying the app bundle")
-    p_notify.add_argument("--title", default="", help="Optional change summary to append")
-    p_notify.add_argument("--notes", default="", help="Optional markdown details")
+    p_notify.add_argument("--changelog", default="", help="Optional logical changelog path to append")
+    p_notify.add_argument("--group", default=DEFAULT_GROUP, help="Spiti+ group slug (default: personal)")
     p_notify.set_defaults(func=cmd_notify)
 
-    p_install = sub.add_parser("install-agent", help="Install and start the user LaunchAgent")
+    p_install = sub.add_parser("install-agent", help="Install or refresh the LaunchAgent")
     p_install.set_defaults(func=cmd_install_agent)
 
     args = parser.parse_args()

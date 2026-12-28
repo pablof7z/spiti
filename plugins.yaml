@@ -55,3 +55,12 @@ plugins:
     macos_entitlements:
       home_relative_read_only: ["/Library/Application Support/TTS29/"]
     test_only: false
+
+  - id: mac-relauncher
+    swift_package: plugins/mac-relauncher/SpitiMacRelauncherPlugin
+    swift_module: SpitiMacRelauncherPlugin
+    swift_class: MacRelauncherUIPlugin
+    swift_process_state_class: ProcessState
+    swift_tests: plugins/mac-relauncher/SpitiMacRelauncherPlugin/Tests/SpitiMacRelauncherPluginTests
+    platforms: [macos]
+    test_only: false

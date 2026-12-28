@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import os
@@ -18,92 +19,92 @@ relauncher = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(relauncher)
 
 
-class NormalizeNotesMarkdownTests(unittest.TestCase):
-    def test_unescapes_shell_escaped_bullet_newlines(self) -> None:
-        raw = (
-            r"- Unified App Command hook action\n"
-            r"- Hook-controlled event context fields\n"
-            r"- In-process Mac UI command bridge"
+class SpitiMacRelauncherTests(unittest.TestCase):
+    def test_normalize_and_merge_unique_paths(self) -> None:
+        self.assertEqual(
+            relauncher.normalize_changelog_path("changelog/2026-12/28-foo.md"),
+            "/changelog/2026-12/28-foo",
         )
-        expected = (
-            "- Unified App Command hook action\n"
-            "- Hook-controlled event context fields\n"
-            "- In-process Mac UI command bridge"
+        self.assertEqual(
+            relauncher.merge_unique_paths(
+                ["/changelog/2026-12/28-a"],
+                ["changelog/2026-12/28-a.md", "changelog/2026-12/28-b"],
+            ),
+            ["/changelog/2026-12/28-a", "/changelog/2026-12/28-b"],
         )
-        self.assertEqual(relauncher.normalize_notes_markdown(raw), expected)
 
-    def test_unescapes_crlf_and_blank_lines(self) -> None:
-        raw = r"Paragraph 1\r\n\r\nParagraph 2\n- Item"
-        expected = "Paragraph 1\n\nParagraph 2\n- Item"
-        self.assertEqual(relauncher.normalize_notes_markdown(raw), expected)
+    def test_render_since_last_launch_note_uses_path_in_filter(self) -> None:
+        paths = ["/changelog/2026-12/28-a", "/changelog/2026-12/28-b", "/changelog/2026-12/28-c"]
+        md = relauncher.render_since_last_launch_note(paths)
+        self.assertIn("```spiti-view", md)
+        self.assertIn('"in"', md)
+        for path in paths:
+            self.assertIn(path, md)
 
-    def test_preserves_inline_code_and_fenced_code_blocks(self) -> None:
-        raw = (
-            r"- Fixed `\n` rendering in What Changed notices\n"
-            "- Preserves fenced blocks:\n"
-            "```bash\n"
-            r'printf "a\nb"'
-            "\n```\n"
-            r"- Preserves escaped \\n outside code"
-        )
-        expected = (
-            "- Fixed `\\n` rendering in What Changed notices\n"
-            "- Preserves fenced blocks:\n"
-            "```bash\n"
-            'printf "a\\nb"\n'
-            "```\n"
-            "- Preserves escaped \\\\n outside code"
-        )
-        self.assertEqual(relauncher.normalize_notes_markdown(raw), expected)
-
-    def test_render_changes_markdown_normalizes_legacy_entries(self) -> None:
-        rendered = relauncher.render_changes_markdown(
-            [
-                {
-                    "title": "Hook palette commands & event context",
-                    "timestamp": "2026-12-23T03:35:34+02:00",
-                    "notes": r"- First\n- Second\n- Third",
-                }
-            ]
-        )
-        self.assertIn("- First\n- Second\n- Third\n", rendered)
-        self.assertNotIn(r"\n", rendered)
-
-    def test_stage_persists_normalized_notes_in_pending_and_status(self) -> None:
+    def test_stage_swap_and_consume_applied_changes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = pathlib.Path(tmp)
-            state_dir = tmp_path / "state"
-            target_app = tmp_path / "Applications" / "Spiti+.app"
-            src_app = tmp_path / "src" / "Spiti.app"
-            src_app.mkdir(parents=True)
-            (src_app / "Info.plist").write_text("stub", encoding="utf-8")
+            root = pathlib.Path(tmp)
+            state = root / "state"
+            apps_dir = root / "apps"
+            src_app = root / "built" / "Spiti.app"
+            (src_app / "Contents" / "MacOS").mkdir(parents=True)
+            (src_app / "Contents" / "MacOS" / "Spiti").write_text("binary", encoding="utf-8")
+            target_app = apps_dir / "Spiti+.app"
 
-            env = {
-                "SPITI_MAC_RESTART_DIR": str(state_dir),
+            env_patch = {
+                "SPITI_MAC_RESTART_DIR": str(state),
                 "SPITI_MAC_APP_PATH": str(target_app),
-                "SPITI_MAC_RESTART_SKIP_CODESIGN": "1",
                 "SPITI_MAC_RESTART_NO_LAUNCHD": "1",
+                "SPITI_MAC_RESTART_SKIP_CODESIGN": "1",
+                "SPITI_MAC_RESTART_SKIP_OPEN": "1",
+                "SPITI_MAC_RESTART_SKIP_SPITI_SYNC": "1",
             }
-            args = mock.Mock(
-                app=str(src_app),
-                title="Test update",
-                notes=r"- One\n- Two",
-                notes_file=None,
-                build="test-build",
-            )
-            with (
-                mock.patch.dict(os.environ, env, clear=False),
-                mock.patch.object(relauncher, "is_app_running", return_value=True),
-                mock.patch.object(relauncher, "post_darwin_notification"),
-            ):
-                rc = relauncher.cmd_stage(args)
-                self.assertEqual(rc, 0)
-                pending = json.loads((state_dir / "pending.json").read_text(encoding="utf-8"))
-                self.assertEqual(pending["changes"][0]["notes"], "- One\n- Two")
+            with mock.patch.dict(os.environ, env_patch, clear=False), \
+                mock.patch.object(relauncher, "is_app_running", return_value=True), \
+                mock.patch.object(relauncher, "post_darwin_notification"):
+                for slug in ["28-one", "28-two", "28-three"]:
+                    args = argparse.Namespace(
+                        app=str(src_app),
+                        changelog=f"changelog/2026-12/{slug}.md",
+                        group="personal",
+                        build="abc123",
+                    )
+                    self.assertEqual(relauncher.cmd_stage(args), 0)
 
                 coordinator = relauncher.RelauncherCoordinator(target_app)
                 status = coordinator.status_payload()
-                self.assertEqual(status["changes"][0]["notes"], "- One\n- Two")
+                self.assertTrue(status["staged"])
+                self.assertEqual(status["generation"], 3)
+                self.assertEqual(status["group"], "personal")
+                self.assertEqual(
+                    status["changelogPaths"],
+                    [
+                        "/changelog/2026-12/28-one",
+                        "/changelog/2026-12/28-two",
+                        "/changelog/2026-12/28-three",
+                    ],
+                )
+
+                with mock.patch.object(relauncher, "update_since_last_launch_view") as sync_mock:
+                    with relauncher.deploy_lock():
+                        self.assertTrue(relauncher.apply_staged_update_locked(target_app))
+                    sync_mock.assert_called_once_with(
+                        "personal",
+                        [
+                            "/changelog/2026-12/28-one",
+                            "/changelog/2026-12/28-two",
+                            "/changelog/2026-12/28-three",
+                        ],
+                    )
+
+                consumed = coordinator.consume_applied_changes(consume=True)
+                self.assertEqual(consumed["group"], "personal")
+                self.assertEqual(len(consumed["changelogPaths"]), 3)
+                self.assertEqual(consumed["sinceLastLaunchPath"], "/changelog/since-last-launch")
+
+                # Consuming a second time returns empty list.
+                empty = coordinator.consume_applied_changes(consume=True)
+                self.assertEqual(empty["changelogPaths"], [])
 
 
 if __name__ == "__main__":

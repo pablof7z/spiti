@@ -161,6 +161,7 @@ struct MacDetailLeadingToolbarModifier: ViewModifier {
     let showsLeadingSpacer: Bool
     let leadingToolbar: EquatableToolbarContent?
     let actions: WorkspaceSplitToolbarActionsBox?
+    var pluginHost: SpitiPluginHost? = nil
 
     func body(content: Content) -> some View {
         content
@@ -198,7 +199,7 @@ struct MacDetailLeadingToolbarModifier: ViewModifier {
                         .sharedBackgroundVisibility(.hidden)
                 }
             }
-            .modifier(MacRestartToolbarModifier())
+            .modifier(MacPluginWindowToolbarModifier(pluginHost: pluginHost))
     }
 }
 

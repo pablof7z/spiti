@@ -548,9 +548,9 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertTrue(controller.closeTab(id: emptyTab))
         XCTAssertFalse(controller.canReopenClosedTab, "Empty tab must not be recorded")
 
-        let whatsNewTab = controller.createTab(opening: .whatsNew(markdown: "# What's New"))
-        XCTAssertTrue(controller.closeTab(id: whatsNewTab))
-        XCTAssertFalse(controller.canReopenClosedTab, "Transient update tab must not be recorded")
+        let pendingTab = controller.createTab(opening: .pendingURI(title: "Loading"))
+        XCTAssertTrue(controller.closeTab(id: pendingTab))
+        XCTAssertFalse(controller.canReopenClosedTab, "Transient tab must not be recorded")
 
         let total = WorkspaceLayoutController.maxClosedHistoryCount + 5
         for idx in 0..<total {

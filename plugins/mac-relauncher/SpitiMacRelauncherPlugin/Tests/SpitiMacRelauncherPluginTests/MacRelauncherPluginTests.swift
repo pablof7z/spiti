@@ -1,0 +1,169 @@
+#if targetEnvironment(macCatalyst) || os(macOS)
+import Foundation
+import SpitiPluginKit
+import XCTest
+@testable import SpitiMacRelauncherPlugin
+
+@MainActor
+private final class MockLifecycleHost: PluginAppLifecycleHost {
+    var isLiveAppSession: Bool = true
+    var isHeadlessBackground: Bool = false
+    var exitCount: Int = 0
+    var openedNotes: [(group: String, path: String, placement: PanePlacement?)] = []
+
+    func requestGracefulExit() {
+        exitCount += 1
+    }
+
+    func openNote(inGroup groupIdentifier: String, logicalPath: String, placement: PanePlacement?) {
+        openedNotes.append((groupIdentifier, logicalPath, placement))
+    }
+}
+
+@MainActor
+final class MacRelauncherPluginTests: XCTestCase {
+    func testTargetPathsOpensDirectlyForOneOrTwoAndViewForMoreThanTwo() {
+        XCTAssertEqual(
+            MacRelauncherCoordinator.targetPathsToOpen(
+                changelogPaths: ["/changelog/2026-12/28-one"],
+                multiFallbackPath: "/changelog/since-last-launch"
+            ),
+            ["/changelog/2026-12/28-one"]
+        )
+        XCTAssertEqual(
+            MacRelauncherCoordinator.targetPathsToOpen(
+                changelogPaths: ["/changelog/2026-12/28-one", "/changelog/2026-12/28-two"],
+                multiFallbackPath: "/changelog/since-last-launch"
+            ),
+            ["/changelog/2026-12/28-one", "/changelog/2026-12/28-two"]
+        )
+        XCTAssertEqual(
+            MacRelauncherCoordinator.targetPathsToOpen(
+                changelogPaths: [
+                    "/changelog/2026-12/28-one",
+                    "/changelog/2026-12/28-two",
+                    "/changelog/2026-12/28-three"
+                ],
+                multiFallbackPath: "/changelog/since-last-launch"
+            ),
+            ["/changelog/since-last-launch"]
+        )
+    }
+
+    func testConsumeAppliedChangesOpensSingleNoteInTargetGroup() async {
+        let lifecycle = MockLifecycleHost()
+        let coordinator = MacRelauncherCoordinator(
+            consumeAppliedChangesAction: {
+                MacRelauncherAppliedChangesPayload(
+                    group: "personal",
+                    changelogPaths: ["/changelog/2026-12/28-plugin-refactor"],
+                    sinceLastLaunchPath: "/changelog/since-last-launch"
+                )
+            }
+        )
+        coordinator.bind(lifecycle: lifecycle, onStateChanged: {})
+
+        await coordinator.consumeAndOpenAppliedChangesIfNeeded()
+
+        XCTAssertEqual(lifecycle.openedNotes.count, 1)
+        XCTAssertEqual(lifecycle.openedNotes.first?.group, "personal")
+        XCTAssertEqual(lifecycle.openedNotes.first?.path, "/changelog/2026-12/28-plugin-refactor")
+        XCTAssertEqual(lifecycle.openedNotes.first?.placement, PanePlacement(disposition: .newTab))
+    }
+
+    func testConsumeAppliedChangesSkipsWhenHeadless() async {
+        let lifecycle = MockLifecycleHost()
+        lifecycle.isHeadlessBackground = true
+        var consumed = false
+        let coordinator = MacRelauncherCoordinator(
+            consumeAppliedChangesAction: {
+                consumed = true
+                return MacRelauncherAppliedChangesPayload(
+                    group: "personal",
+                    changelogPaths: ["/changelog/2026-12/28-a"]
+                )
+            }
+        )
+        coordinator.bind(lifecycle: lifecycle, onStateChanged: {})
+
+        await coordinator.consumeAndOpenAppliedChangesIfNeeded()
+
+        XCTAssertFalse(consumed)
+        XCTAssertTrue(lifecycle.openedNotes.isEmpty)
+    }
+
+    func testSnoozeCancelAndGenerationBumpRestartCountdown() {
+        let lifecycle = MockLifecycleHost()
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+        var stateChanges = 0
+        let coordinator = MacRelauncherCoordinator(
+            countdownDuration: 60,
+            snoozeDuration: 300,
+            nowProvider: { fixedNow }
+        )
+        coordinator.bind(lifecycle: lifecycle) { stateChanges += 1 }
+
+        coordinator.applyStatus(
+            MacRelauncherStatusPayload(
+                generation: 1,
+                group: "personal",
+                changelogPaths: ["/changelog/2026-12/28-a"],
+                staged: true
+            )
+        )
+        guard case .countdown(let startedAt, let deadline) = coordinator.state else {
+            return XCTFail("Expected countdown state")
+        }
+        XCTAssertEqual(startedAt, fixedNow)
+        XCTAssertEqual(deadline, fixedNow.addingTimeInterval(60))
+
+        coordinator.snooze()
+        guard case .snoozed(let until) = coordinator.state else {
+            return XCTFail("Expected snoozed state")
+        }
+        XCTAssertEqual(until, fixedNow.addingTimeInterval(300))
+
+        coordinator.openPendingChangelog()
+        XCTAssertEqual(lifecycle.openedNotes.map(\.path), ["/changelog/2026-12/28-a"])
+
+        coordinator.cancel()
+        XCTAssertEqual(coordinator.state, .cancelled)
+
+        // New generation resets countdown even after cancel.
+        coordinator.applyStatus(
+            MacRelauncherStatusPayload(
+                generation: 2,
+                group: "personal",
+                changelogPaths: ["/changelog/2026-12/28-a", "/changelog/2026-12/28-b"],
+                staged: true
+            )
+        )
+        guard case .countdown = coordinator.state else {
+            return XCTFail("Expected generation bump to restart countdown")
+        }
+        XCTAssertGreaterThan(stateChanges, 0)
+    }
+
+    func testRestartNowPostsRestartAndInvokesGracefulExit() async {
+        let lifecycle = MockLifecycleHost()
+        let restartExpectation = expectation(description: "restart-now posted")
+        var receivedHeadless: Bool?
+        let coordinator = MacRelauncherCoordinator(
+            requestRestartNowAction: { headless in
+                receivedHeadless = headless
+                restartExpectation.fulfill()
+                return true
+            }
+        )
+        coordinator.bind(lifecycle: lifecycle, onStateChanged: {})
+
+        coordinator.restartNow()
+        await fulfillment(of: [restartExpectation], timeout: 1.0)
+        await Task.yield()
+
+        XCTAssertEqual(coordinator.state, .restarting)
+        XCTAssertEqual(receivedHeadless, false)
+        XCTAssertEqual(lifecycle.exitCount, 1)
+    }
+}
+#endif

@@ -502,17 +502,11 @@ struct WorkspaceRootView: View {
             if phase != .active {
                 layoutController.flushAllPanes()
                 layoutController.persistImmediately()
-            } else {
-                openPendingWhatsNewTabIfNeeded()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .spitiFlushBeforeRestart)) { _ in
             layoutController.flushAllPanes()
             layoutController.persistImmediately()
-        }
-        .onReceive(MacRestartCoordinator.shared.$pendingWhatsNewMarkdown) { markdown in
-            guard markdown != nil, scenePhase == .active else { return }
-            openPendingWhatsNewTabIfNeeded()
         }
         .onReceive(EditorPreferencesStore.shared.$toolbarPlacement.dropFirst()) { _ in
             editorCapabilitiesRevision &+= 1
@@ -569,9 +563,6 @@ struct WorkspaceRootView: View {
             }
             sidebarSelection = layoutController.activeSelection
             publishDetachedTitleIfNeeded()
-            if scenePhase == .active {
-                openPendingWhatsNewTabIfNeeded()
-            }
             #endif
             consumePendingDeepLink()
         }

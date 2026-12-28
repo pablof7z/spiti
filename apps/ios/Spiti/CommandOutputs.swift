@@ -245,7 +245,7 @@ enum CommandOutputSchemas {
         case .web(let urlString):
             let resolvedURL = WorkspacePath.webURL(from: urlString)?.absoluteString ?? urlString
             return (nil, resolvedURL)
-        case .empty, .newDraft, .search, .pluginPane, .pendingURI, .whatsNew, .pendingUpdates:
+        case .empty, .newDraft, .search, .pluginPane, .pendingURI:
             return (nil, nil)
         }
     }

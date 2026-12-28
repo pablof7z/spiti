@@ -114,7 +114,7 @@ extension WorkspaceRootView {
             return store.pathCatalog.companionDirectory(forStorage: path)
         case .newDraft(let draft):
             return draft.directory
-        case .empty, .search, .web, .pluginPane, .pendingURI, .whatsNew, .pendingUpdates:
+        case .empty, .search, .web, .pluginPane, .pendingURI:
             return defaultScopedNewNoteDirectory
         }
     }
@@ -212,7 +212,7 @@ extension WorkspaceRootView {
                 return path
             }
             return store.pathCatalog.logicalPath(forStorage: path)
-        case .empty, .newDraft, .search, .web, .pluginPane, .pendingURI, .whatsNew, .pendingUpdates:
+        case .empty, .newDraft, .search, .web, .pluginPane, .pendingURI:
             return nil
         }
     }
@@ -323,13 +323,6 @@ extension WorkspaceRootView {
     }
 
     #if targetEnvironment(macCatalyst)
-    func openPendingWhatsNewTabIfNeeded() {
-        guard showsSidebar else { return }
-        guard let markdown = MacRestartCoordinator.shared.takePendingWhatsNew() else { return }
-        layoutController.createTab(opening: .whatsNew(markdown: markdown))
-        sidebarSelection = layoutController.activeSelection
-    }
-
     func publishDetachedTitleIfNeeded() {
         guard !showsSidebar else { return }
         onDetachedTitleChange?(layoutController.activePane.displayTitle(using: store))

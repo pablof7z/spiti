@@ -43,7 +43,7 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
 
     var persistedSelection: WorkspaceSidebarSelection {
         switch self {
-        case .empty, .newDraft, .pendingURI, .whatsNew, .pendingUpdates:
+        case .empty, .newDraft, .pendingURI:
             return .empty
         case .search:
             return .search
@@ -88,7 +88,7 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch persistedSelection {
-        case .empty, .newDraft, .pendingURI, .whatsNew, .pendingUpdates:
+        case .empty, .newDraft, .pendingURI:
             try container.encode("empty", forKey: .kind)
         case .search:
             try container.encode("search", forKey: .kind)
@@ -210,7 +210,7 @@ struct WorkspacePaneState: Equatable, Identifiable {
     }
 
     var isRestorableInClosedHistory: Bool {
-        selection.persistedSelection != .empty && !selection.isTransientUpdatePane
+        selection.persistedSelection != .empty
     }
 
     func sanitizedForClosedHistory() -> WorkspacePaneState? {
@@ -300,10 +300,6 @@ struct WorkspacePaneState: Equatable, Identifiable {
             return title.isEmpty ? "Loading…" : title
         case .empty:
             return "Home"
-        case .whatsNew:
-            return "What’s New"
-        case .pendingUpdates:
-            return "Pending Updates"
         }
     }
 }

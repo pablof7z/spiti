@@ -115,28 +115,6 @@ struct WorkspaceSelectionContentView: View {
 
         case .pendingURI(let title):
             PendingCommandPane(title: title)
-
-        case .whatsNew(let markdown):
-            #if targetEnvironment(macCatalyst)
-            if surface != .compactRoot {
-                MacWhatsNewTabView(markdown: markdown, store: store)
-            } else {
-                EmptyView()
-            }
-            #else
-            EmptyView()
-            #endif
-
-        case .pendingUpdates:
-            #if targetEnvironment(macCatalyst)
-            if surface != .compactRoot {
-                MacPendingUpdatesPaneView(store: store)
-            } else {
-                EmptyView()
-            }
-            #else
-            EmptyView()
-            #endif
         }
     }
 

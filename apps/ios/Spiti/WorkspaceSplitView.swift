@@ -449,7 +449,8 @@ struct WorkspaceSplitView: View {
                         canGoForward: canGoForward,
                         showsLeadingSpacer: canGoBack || canGoForward,
                         leadingToolbar: leadingToolbar,
-                        actions: toolbarActions
+                        actions: toolbarActions,
+                        pluginHost: store.pluginHost
                     )
                 )
         }
@@ -706,7 +707,8 @@ struct WorkspaceSplitView: View {
                 canGoForward: false,
                 showsLeadingSpacer: true,
                 leadingToolbar: macBreadcrumbView(for: destination),
-                actions: nil
+                actions: nil,
+                pluginHost: store.pluginHost
             )
         )
         #endif
