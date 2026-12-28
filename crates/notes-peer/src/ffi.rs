@@ -369,6 +369,9 @@ pub struct PeerInviteInfo {
     pub group_name: String,
 }
 
+static NEXT_LOCAL_NOTES_ORIGIN_ID: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
 #[derive(uniffi::Object)]
 pub struct LocalNotes {
     store: Arc<Mutex<CheckpointStore>>,
@@ -376,6 +379,9 @@ pub struct LocalNotes {
     peer: Arc<GroupMobile>,
     folder: Option<Arc<MarkdownRoot>>,
     plugins: crate::plugins::PluginRegistry,
+    origin_id: u64,
+    plugin_changes: Arc<crate::checkpoint::BoundedRing<crate::checkpoint::PluginChange>>,
+    last_drained_plugin_seq: Mutex<u64>,
 }
 
 type LivePeerEntry = (
@@ -405,6 +411,26 @@ fn register_live_peer(
 }
 
 impl LocalNotes {
+    fn build_local_notes(
+        store: Arc<Mutex<CheckpointStore>>,
+        peer: Arc<GroupMobile>,
+        folder: Option<Arc<MarkdownRoot>>,
+        plugin_changes: Arc<crate::checkpoint::BoundedRing<crate::checkpoint::PluginChange>>,
+    ) -> Self {
+        let initial_plugin_seq = plugin_changes.current_seq();
+        Self {
+            store,
+            reconcile_lock: Mutex::new(()),
+            peer,
+            folder,
+            plugins: crate::plugins::PluginRegistry::from_compiled(),
+            origin_id: NEXT_LOCAL_NOTES_ORIGIN_ID
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            plugin_changes,
+            last_drained_plugin_seq: Mutex::new(initial_plugin_seq),
+        }
+    }
+
     /// Attaches to an already-open in-process `LocalNotes` for `state_path`, sharing
     /// the exact `CheckpointStore`, `SyncHub`, `Presence`, and `LocalBlobStore`.
     pub fn attach_live_peer(
@@ -417,14 +443,23 @@ impl LocalNotes {
             let (weak_store, weak_peer) = map.get(&key)?;
             (weak_store.upgrade()?, weak_peer.upgrade()?)
         };
-        let local = Self {
-            store: store.clone(),
-            reconcile_lock: Mutex::new(()),
-            peer,
-            folder,
-            plugins: crate::plugins::PluginRegistry::from_compiled(),
-        };
+        let plugin_changes = store.lock().ok()?.plugin_change_log();
+        let local = Self::build_local_notes(store.clone(), peer, folder, plugin_changes);
         Some((store, local))
+    }
+
+    pub(crate) fn origin_id(&self) -> u64 {
+        self.origin_id
+    }
+
+    pub(crate) fn plugin_changes(
+        &self,
+    ) -> &crate::checkpoint::BoundedRing<crate::checkpoint::PluginChange> {
+        self.plugin_changes.as_ref()
+    }
+
+    pub(crate) fn last_drained_plugin_seq(&self) -> &Mutex<u64> {
+        &self.last_drained_plugin_seq
     }
     pub(crate) fn store_lock(
         &self,
@@ -2438,10 +2473,16 @@ impl LocalNotes {
         self.peer.presence.preview_ready(preview, markdown)
     }
 
-    /// Publishes a local control-socket or plugin write to `SyncHub.data_revision` so
+    /// Publishes a local control-socket write to `SyncHub.data_revision` so
     /// co-hosted UI observers (`wait_for_sync_change`) reload immediately without a relay round trip.
     pub fn notify_local_data_changed(&self) {
         self.peer.sync.note_local_data(&self.store, false);
+    }
+
+    /// Publishes a local plugin sidecar write to `SyncHub.plugin_data_revision` so
+    /// co-hosted UI observers drain scoped plugin changes without triggering a full workspace reload.
+    pub fn notify_local_plugin_data_changed(&self) {
+        self.peer.sync.note_local_plugin_data(&self.store);
     }
 
     fn current_person_key(&self, people: Option<&People>) -> Result<String, WorkspaceError> {
@@ -2723,7 +2764,7 @@ impl LocalNotes {
         store: Arc<Mutex<CheckpointStore>>,
         folder: Option<Arc<MarkdownRoot>>,
     ) -> Result<Self> {
-        let peer = {
+        let (peer, plugin_changes) = {
             let mut checkpoint = store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("could not open notes"))?;
@@ -2731,15 +2772,15 @@ impl LocalNotes {
             let blobs = checkpoint.blob_store().clone();
             let peer = GroupMobile::new(&checkpoint, blobs)?;
             let _ = group::register_peer_author(&mut checkpoint, peer.endpoint_id());
-            peer
+            let plugin_changes = checkpoint.plugin_change_log();
+            (peer, plugin_changes)
         };
-        Ok(Self {
+        Ok(Self::build_local_notes(
             store,
-            reconcile_lock: Mutex::new(()),
-            peer: Arc::new(peer),
+            Arc::new(peer),
             folder,
-            plugins: crate::plugins::PluginRegistry::from_compiled(),
-        })
+            plugin_changes,
+        ))
     }
 
     pub fn issue_folder_invite(&self) -> Result<String> {

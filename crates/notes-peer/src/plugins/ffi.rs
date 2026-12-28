@@ -116,6 +116,19 @@ pub struct FfiPluginNoteActionResult {
     pub updated_properties: Vec<FfiPluginNoteProperty>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiPluginSyncNote {
+    pub logical_path: String,
+    pub storage_path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiPluginSyncDelta {
+    pub full_refresh: bool,
+    pub changed_notes: Vec<FfiPluginSyncNote>,
+    pub updated_properties: Vec<FfiPluginNoteProperty>,
+}
+
 impl From<PluginNoteActionResult> for FfiPluginNoteActionResult {
     fn from(r: PluginNoteActionResult) -> Self {
         Self {
@@ -1075,6 +1088,168 @@ impl LocalNotes {
         Ok(out)
     }
 
+    /// Drains foreign plugin sidecar changes since the last drain on this `LocalNotes` handle.
+    ///
+    /// Own-origin commits (stamped via `LoroPluginNoteStore::with_local_origin`) are skipped
+    /// in O(1) without touching SQLite or `file_catalog()`. Foreign or un-suppressed changes
+    /// are resolved in a single `file_catalog()` pass and filtered through `own_scope`.
+    pub fn drain_plugin_data_changes(&self) -> Result<FfiPluginSyncDelta, FfiPluginError> {
+        let mut last_seq =
+            self.last_drained_plugin_seq()
+                .lock()
+                .map_err(|_| FfiPluginError::ProviderFailure {
+                    detail: "plugin change sequence lock poisoned".to_string(),
+                })?;
+        let own_origin = Some(self.origin_id());
+        match self.plugin_changes().since(*last_seq) {
+            crate::checkpoint::RingDelta::Entries { next_seq, entries } => {
+                let mut seen_ids = std::collections::HashSet::new();
+                let mut foreign_note_ids = Vec::new();
+                for entry in entries {
+                    if entry.local_origin == own_origin {
+                        continue;
+                    }
+                    if seen_ids.insert(entry.note_id) {
+                        foreign_note_ids.push(entry.note_id);
+                    }
+                }
+                if foreign_note_ids.is_empty() {
+                    *last_seq = next_seq;
+                    return Ok(FfiPluginSyncDelta {
+                        full_refresh: false,
+                        changed_notes: Vec::new(),
+                        updated_properties: Vec::new(),
+                    });
+                }
+
+                let mut store = self
+                    .store_lock()
+                    .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
+                let own_scope =
+                    self.own_scope_locked(&store)
+                        .map_err(|e| FfiPluginError::ProviderFailure {
+                            detail: e.to_string(),
+                        })?;
+                let file_catalog =
+                    store
+                        .file_catalog()
+                        .map_err(|e| FfiPluginError::ProviderFailure {
+                            detail: e.to_string(),
+                        })?;
+                let resolver = file_catalog.resolver();
+                let mut changed_notes = Vec::with_capacity(foreign_note_ids.len());
+                let mut rooms = Vec::with_capacity(foreign_note_ids.len());
+                for note_id in foreign_note_ids {
+                    let storage_path = file_catalog
+                        .winning_claim_for(note_id)
+                        .filter(|entry| entry.document == note_id)
+                        .map(|entry| &entry.path)
+                        .or_else(|| file_catalog.draft_for(note_id).map(|draft| &draft.path));
+                    let Some(storage_path) = storage_path else {
+                        continue;
+                    };
+                    if !own_scope.matches_workspace_path(storage_path, resolver) {
+                        continue;
+                    }
+                    let logical_path = resolver
+                        .logical_for_storage(storage_path)
+                        .as_str()
+                        .to_string();
+                    changed_notes.push(FfiPluginSyncNote {
+                        logical_path,
+                        storage_path: storage_path.as_str().to_string(),
+                    });
+                    rooms.push(crate::workspace::note_room(note_id));
+                }
+
+                let updated_properties = if rooms.is_empty() {
+                    Vec::new()
+                } else {
+                    let room_refs: Vec<&str> = rooms.iter().map(String::as_str).collect();
+                    let indexed = store
+                        .read_indexed_plugin_properties_for_rooms(&room_refs, false)
+                        .map_err(|e| FfiPluginError::ProviderFailure {
+                            detail: e.to_string(),
+                        })?;
+                    let registry = self.plugin_registry();
+                    indexed
+                        .into_iter()
+                        .filter_map(|prop| {
+                            let desc = registry.property_descriptor(&prop.plugin_id, &prop.key)?;
+                            Some(FfiPluginNoteProperty {
+                                storage_path: prop.storage_path,
+                                plugin_id: prop.plugin_id,
+                                key: prop.key,
+                                label: desc.label.to_string(),
+                                value: prop.value,
+                                property_type: desc.kind.into(),
+                            })
+                        })
+                        .collect()
+                };
+
+                *last_seq = next_seq;
+                Ok(FfiPluginSyncDelta {
+                    full_refresh: false,
+                    changed_notes,
+                    updated_properties,
+                })
+            }
+            crate::checkpoint::RingDelta::Overflow { next_seq } => {
+                let mut store = self
+                    .store_lock()
+                    .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
+                let own_scope =
+                    self.own_scope_locked(&store)
+                        .map_err(|e| FfiPluginError::ProviderFailure {
+                            detail: e.to_string(),
+                        })?;
+                let file_catalog =
+                    store
+                        .file_catalog()
+                        .map_err(|e| FfiPluginError::ProviderFailure {
+                            detail: e.to_string(),
+                        })?;
+                let indexed = store
+                    .read_all_indexed_plugin_properties(true)
+                    .map_err(|e| FfiPluginError::ProviderFailure {
+                        detail: e.to_string(),
+                    })?;
+                let registry = self.plugin_registry();
+                let mut updated_properties = Vec::with_capacity(indexed.len());
+                for prop in indexed {
+                    if !own_scope.is_unrestricted() {
+                        let Ok(wp) = WorkspacePath::parse(&prop.storage_path) else {
+                            continue;
+                        };
+                        if !own_scope.matches_workspace_path(&wp, file_catalog.resolver()) {
+                            continue;
+                        }
+                    }
+                    let Some(desc) = registry.property_descriptor(&prop.plugin_id, &prop.key)
+                    else {
+                        continue;
+                    };
+                    updated_properties.push(FfiPluginNoteProperty {
+                        storage_path: prop.storage_path,
+                        plugin_id: prop.plugin_id,
+                        key: prop.key,
+                        label: desc.label.to_string(),
+                        value: prop.value,
+                        property_type: desc.kind.into(),
+                    });
+                }
+
+                *last_seq = next_seq;
+                Ok(FfiPluginSyncDelta {
+                    full_refresh: true,
+                    changed_notes: Vec::new(),
+                    updated_properties,
+                })
+            }
+        }
+    }
+
     pub fn invoke_plugin_note_action(
         &self,
         logical_path: String,
@@ -1149,7 +1324,8 @@ impl LocalNotes {
         };
         let note_store =
             LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path.clone())
-                .with_commit_message(commit_message);
+                .with_commit_message(commit_message)
+                .with_local_origin(self.origin_id());
         let group_settings_json = self.plugin_group_settings_json(plugin_id.clone())?;
         let ctx = PluginNoteActionContext {
             group_id,
@@ -1168,7 +1344,12 @@ impl LocalNotes {
         );
         let did_mutate = note_store.did_mutate();
         if did_mutate {
-            self.notify_local_data_changed();
+            if action_result.is_err()
+                && let Ok(store) = self.store_lock()
+            {
+                store.record_unsuppressed_plugin_change(note_id);
+            }
+            self.notify_local_plugin_data_changed();
             self.nudge_sync();
         }
         let result = action_result?;
@@ -1796,5 +1977,352 @@ mod tests {
             .resolve_note_for_plugin_action("/projects/beta", false)
             .expect("resolve folder readme");
         assert_eq!(canonical_beta, "/Projects/Beta");
+    }
+
+    struct PropertyTestPlugin;
+
+    impl SpitiRustPlugin for PropertyTestPlugin {
+        fn descriptor(&self) -> PluginDescriptor {
+            PluginDescriptor {
+                id: "prop-test",
+                display_name: "Property Test",
+                capabilities: PluginCapabilities {
+                    provides_paths: false,
+                    supports_write_back: false,
+                    provides_hooks: false,
+                    provides_note_actions: true,
+                },
+            }
+        }
+
+        fn owned_property_descriptors(&self) -> Vec<spiti_plugin_api::PluginPropertyDescriptor> {
+            vec![spiti_plugin_api::PluginPropertyDescriptor {
+                key: "owner",
+                label: "Owner",
+                kind: spiti_plugin_api::PluginPropertyKind::Text,
+                live_only: false,
+            }]
+        }
+
+        fn extract_note_properties(
+            &self,
+            entries: &[spiti_plugin_api::PluginNoteEntry],
+        ) -> Vec<(String, String)> {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    if entry.key == "owner" {
+                        serde_json::from_str::<String>(&entry.value_json)
+                            .ok()
+                            .map(|val| ("owner".to_string(), val))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        }
+
+        fn invoke_note_action(
+            &self,
+            _ctx: &PluginNoteActionContext,
+            store: &dyn PluginNoteStore,
+            action_id: &str,
+            payload_json: &str,
+        ) -> Result<PluginNoteActionResult, PluginError> {
+            match action_id {
+                "set" => {
+                    store.upsert_entry("prop-test", "owner", payload_json)?;
+                    Ok(PluginNoteActionResult {
+                        ok: true,
+                        payload_json: r#"{"ok":true}"#.to_string(),
+                    })
+                }
+                "invalid-after-write" => {
+                    store.upsert_entry("prop-test", "owner", payload_json)?;
+                    Err(PluginError::InvalidAction(
+                        "post-write validation failed".to_string(),
+                    ))
+                }
+                "panic-after-write" => {
+                    store.upsert_entry("prop-test", "owner", payload_json)?;
+                    panic!("panic after partial write")
+                }
+                other => Err(PluginError::NotFound(other.to_string())),
+            }
+        }
+    }
+
+    #[test]
+    fn drain_plugin_data_changes_skips_own_origin_recovers_partial_failures_and_survives_300_prose_saves()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("workspace.sqlite");
+        let ui_peer = LocalNotes::open(state_path.to_string_lossy().into_owned())
+            .unwrap()
+            .with_plugin_registry(PluginRegistry::new(vec![Arc::new(PropertyTestPlugin)]));
+        ui_peer
+            .create_group("Drain test".into(), "Alex".into(), true)
+            .unwrap();
+        ui_peer
+            .save_note("note.md".into(), "# Note\nInitial".into())
+            .unwrap();
+
+        let (_shared_store, cli_peer) =
+            LocalNotes::attach_live_peer(&state_path, None).expect("attach co-hosted peer");
+        let cli_peer =
+            cli_peer.with_plugin_registry(PluginRegistry::new(vec![Arc::new(PropertyTestPlugin)]));
+
+        // 1. UI peer writes plugin data -> skipped on UI peer's drain, visible on co-hosted CLI peer.
+        let res = ui_peer
+            .invoke_plugin_note_action(
+                "/note".into(),
+                "prop-test".into(),
+                "set".into(),
+                r#""alice""#.into(),
+                "Alex".into(),
+                "human".into(),
+                None,
+            )
+            .unwrap();
+        assert!(res.ok && res.did_mutate);
+        let ui_self_delta = ui_peer.drain_plugin_data_changes().unwrap();
+        assert!(!ui_self_delta.full_refresh);
+        assert!(ui_self_delta.changed_notes.is_empty());
+        assert!(ui_self_delta.updated_properties.is_empty());
+
+        let cli_delta = cli_peer.drain_plugin_data_changes().unwrap();
+        assert!(!cli_delta.full_refresh);
+        assert_eq!(
+            cli_delta.changed_notes,
+            vec![FfiPluginSyncNote {
+                logical_path: "/note".into(),
+                storage_path: "note.md".into(),
+            }]
+        );
+        assert_eq!(cli_delta.updated_properties.len(), 1);
+        assert_eq!(cli_delta.updated_properties[0].value, "alice");
+
+        // 2. Typed PluginError after mutation preserves the exact error variant (NOT ProviderFailure)
+        // AND records an un-suppressed entry so the same peer recovers it on drain.
+        let rev_before_err = ui_peer.sync_snapshot();
+        let typed_err = ui_peer
+            .invoke_plugin_note_action(
+                "/note".into(),
+                "prop-test".into(),
+                "invalid-after-write".into(),
+                r#""bob""#.into(),
+                "Alex".into(),
+                "human".into(),
+                None,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                typed_err,
+                FfiPluginError::InvalidAction { ref detail } if detail.contains("post-write validation failed")
+            ),
+            "typed error must stay InvalidAction, got: {typed_err:?}"
+        );
+        let rev_after_err = ui_peer.sync_snapshot();
+        assert!(rev_after_err.plugin_data_revision > rev_before_err.plugin_data_revision);
+        assert_eq!(rev_after_err.data_revision, rev_before_err.data_revision);
+        let recovery_delta = ui_peer.drain_plugin_data_changes().unwrap();
+        assert!(!recovery_delta.full_refresh);
+        assert_eq!(recovery_delta.changed_notes.len(), 1);
+        assert_eq!(recovery_delta.updated_properties[0].value, "bob");
+        let _ = cli_peer.drain_plugin_data_changes().unwrap();
+
+        // 3. Panic after mutation also records an un-suppressed recovery entry.
+        let panic_err = ui_peer
+            .invoke_plugin_note_action(
+                "/note".into(),
+                "prop-test".into(),
+                "panic-after-write".into(),
+                r#""carol""#.into(),
+                "Alex".into(),
+                "human".into(),
+                None,
+            )
+            .unwrap_err();
+        assert!(matches!(panic_err, FfiPluginError::ProviderFailure { .. }));
+        let panic_recovery = ui_peer.drain_plugin_data_changes().unwrap();
+        assert!(!panic_recovery.full_refresh);
+        assert_eq!(panic_recovery.changed_notes.len(), 1);
+        assert_eq!(panic_recovery.updated_properties[0].value, "carol");
+        let _ = cli_peer.drain_plugin_data_changes().unwrap();
+
+        // 4. 300 prose autosaves overflow RoomChangeLog (> 256) without overflowing plugin_changes.
+        let cli_write = cli_peer
+            .invoke_plugin_note_action(
+                "/note".into(),
+                "prop-test".into(),
+                "set".into(),
+                r#""dave""#.into(),
+                "agent".into(),
+                "agent".into(),
+                None,
+            )
+            .unwrap();
+        assert!(cli_write.did_mutate);
+        for i in 0..300 {
+            ui_peer
+                .save_note("note.md".into(), format!("# Note\nAutosave {i}"))
+                .unwrap();
+        }
+        let after_autosaves = ui_peer.drain_plugin_data_changes().unwrap();
+        assert!(
+            !after_autosaves.full_refresh,
+            "300 prose autosaves must not overflow dedicated plugin_changes ring"
+        );
+        assert_eq!(
+            after_autosaves.changed_notes,
+            vec![FfiPluginSyncNote {
+                logical_path: "/note".into(),
+                storage_path: "note.md".into(),
+            }]
+        );
+        assert_eq!(after_autosaves.updated_properties[0].value, "dave");
+    }
+
+    #[test]
+    fn drain_plugin_data_changes_enforces_path_scope_on_incremental_and_full_refresh_and_drafts() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("scoped.sqlite");
+        let notes = LocalNotes::open(state_path.to_string_lossy().into_owned())
+            .unwrap()
+            .with_plugin_registry(PluginRegistry::new(vec![Arc::new(PropertyTestPlugin)]));
+        notes
+            .create_group("Scoped drain".into(), "Alex".into(), true)
+            .unwrap();
+        notes
+            .save_note("allowed/in-scope.md".into(), "# Allowed".into())
+            .unwrap();
+        notes
+            .save_note("secret/hidden.md".into(), "# Secret".into())
+            .unwrap();
+
+        // Create an active draft in allowed/ as well as a losing published claim at allowed/in-scope.md.
+        let draft_id = uuid::Uuid::new_v4();
+        let loser_id = uuid::Uuid::max();
+        let (allowed_id, secret_id) = {
+            let mut store = notes.store_lock().unwrap();
+            let catalog_cp = store.load(crate::workspace::CATALOG_ROOM).unwrap();
+            let catalog = crate::workspace::Catalog::load(&catalog_cp.document).unwrap();
+            let allowed_id = catalog
+                .entries()
+                .find(|e| e.path.as_str() == "allowed/in-scope.md")
+                .unwrap()
+                .document;
+            let secret_id = catalog
+                .entries()
+                .find(|e| e.path.as_str() == "secret/hidden.md")
+                .unwrap()
+                .document;
+            // Insert losing claim (larger UUID than allowed_id) at the same path.
+            catalog
+                .insert(
+                    &catalog_cp.document,
+                    loser_id,
+                    &WorkspacePath::parse("allowed/in-scope.md").unwrap(),
+                )
+                .unwrap();
+            // Insert active draft in allowed/.
+            catalog
+                .insert_draft(
+                    &catalog_cp.document,
+                    draft_id,
+                    &WorkspacePath::parse("allowed/draft.md").unwrap(),
+                    None,
+                )
+                .unwrap();
+            let draft_room = crate::workspace::note_room(draft_id);
+            let draft_cp = store.load(&draft_room).unwrap();
+            crate::workspace::write_note_content(&draft_cp.document, "# Draft").unwrap();
+            store
+                .save_all(&[
+                    (crate::workspace::CATALOG_ROOM, &catalog_cp),
+                    (draft_room.as_str(), &draft_cp),
+                ])
+                .unwrap();
+            (allowed_id, secret_id)
+        };
+
+        // Restrict this peer to /allowed.
+        notes.set_path_scope(vec!["/allowed".into()]).unwrap();
+        let _ = notes.drain_plugin_data_changes().unwrap();
+
+        // Helper to write a foreign (local_origin: None) plugin room directly into store.
+        let write_foreign_plugin = |note_id: uuid::Uuid, val: &str| {
+            let mut store = notes.store_lock().unwrap();
+            let room = crate::plugins::note_data::plugin_data_room(note_id);
+            let cp = store.load(&room).unwrap();
+            cp.document
+                .get_map("plugin:prop-test")
+                .insert("owner", val)
+                .unwrap();
+            cp.document.commit();
+            store.save(&room, &cp).unwrap();
+        };
+
+        // 1. Incremental drain: write to allowed published note, allowed draft, loser claim, and secret note.
+        write_foreign_plugin(allowed_id, r#""in-scope-owner""#);
+        write_foreign_plugin(draft_id, r#""draft-owner""#);
+        write_foreign_plugin(loser_id, r#""loser-owner""#);
+        write_foreign_plugin(secret_id, r#""secret-owner""#);
+
+        let inc = notes.drain_plugin_data_changes().unwrap();
+        assert!(!inc.full_refresh);
+        let paths: Vec<&str> = inc
+            .changed_notes
+            .iter()
+            .map(|n| n.storage_path.as_str())
+            .collect();
+        assert_eq!(paths, vec!["allowed/in-scope.md", "allowed/draft.md"]);
+        assert!(
+            inc.changed_notes
+                .iter()
+                .all(|n| !n.storage_path.starts_with("secret/")),
+            "incremental drain must filter out-of-scope notes"
+        );
+        let prop_values: BTreeSet<(&str, &str)> = inc
+            .updated_properties
+            .iter()
+            .map(|p| (p.storage_path.as_str(), p.value.as_str()))
+            .collect();
+        assert_eq!(
+            prop_values,
+            BTreeSet::from([
+                ("allowed/in-scope.md", "in-scope-owner"),
+                ("allowed/draft.md", "draft-owner"),
+            ])
+        );
+
+        // 2. Full refresh (overflow > 256 foreign plugin writes): must STILL enforce PathScope.
+        for i in 0..270 {
+            let target = if i % 2 == 0 { allowed_id } else { secret_id };
+            write_foreign_plugin(target, &format!(r#""rev-{i}""#));
+        }
+        let full = notes.drain_plugin_data_changes().unwrap();
+        assert!(full.full_refresh);
+        assert!(full.changed_notes.is_empty());
+        assert!(
+            full.updated_properties
+                .iter()
+                .all(|p| !p.storage_path.starts_with("secret/")),
+            "full_refresh drain must enforce PathScope, leaked: {:?}",
+            full.updated_properties
+        );
+        assert!(
+            full.updated_properties
+                .iter()
+                .any(|p| p.storage_path == "allowed/in-scope.md"),
+            "full_refresh must include in-scope published note"
+        );
+        assert!(
+            full.updated_properties
+                .iter()
+                .any(|p| p.storage_path == "allowed/draft.md"),
+            "full_refresh must include in-scope active draft"
+        );
     }
 }

@@ -153,6 +153,7 @@ pub struct LoroPluginNoteStore<'a> {
     note_id: Uuid,
     logical_path: String,
     commit_message: Option<String>,
+    local_origin: Option<u64>,
     mutated: std::sync::atomic::AtomicBool,
 }
 
@@ -163,12 +164,18 @@ impl<'a> LoroPluginNoteStore<'a> {
             note_id,
             logical_path,
             commit_message: None,
+            local_origin: None,
             mutated: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
     pub fn with_commit_message(mut self, commit_message: Option<String>) -> Self {
         self.commit_message = commit_message;
+        self
+    }
+
+    pub fn with_local_origin(mut self, origin_id: u64) -> Self {
+        self.local_origin = Some(origin_id);
         self
     }
 
@@ -289,14 +296,17 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
 
         if catalog_changed {
             guard
-                .save_all(&[
-                    (PLUGIN_DATA_ROOM, &catalog_doc),
-                    (room.as_str(), &checkpoint),
-                ])
+                .save_all_with_local_origin(
+                    &[
+                        (PLUGIN_DATA_ROOM, &catalog_doc),
+                        (room.as_str(), &checkpoint),
+                    ],
+                    self.local_origin,
+                )
                 .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
         } else {
             guard
-                .save(&room, &checkpoint)
+                .save_with_local_origin(&room, &checkpoint, self.local_origin)
                 .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
         }
         self.mutated
@@ -332,7 +342,7 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
         }
         checkpoint.document.commit();
         guard
-            .save(&room, &checkpoint)
+            .save_with_local_origin(&room, &checkpoint, self.local_origin)
             .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
         self.mutated
             .store(true, std::sync::atomic::Ordering::Relaxed);

@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import uniffi.notes_peer.FfiPluginSyncDelta
 import uniffi.notes_peer.LocalNotes
 import uniffi.notes_peer.PeerNotePresence
 import uniffi.notes_peer.PeerPresence
@@ -33,6 +34,7 @@ class WorkspaceSyncCoordinator(
     private val notes: LocalNotes,
     private val onDataRevisionChanged: suspend () -> Unit,
     private val onCoverageRevisionChanged: suspend () -> Unit,
+    private val onPluginDataChanged: suspend (FfiPluginSyncDelta) -> Unit = {},
 ) : DefaultLifecycleObserver {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -121,10 +123,16 @@ class WorkspaceSyncCoordinator(
         _collaborators.value = notes.collaborators()
         _groupPresence.value = runCatching { notes.groupPresence() }.getOrDefault(emptyList())
 
+        val initialPluginDelta = runCatching { notes.drainPluginDataChanges() }.getOrNull()
+        if (initialPluginDelta != null && hasPluginSyncChanges(initialPluginDelta)) {
+            onPluginDataChanged(initialPluginDelta)
+        }
+
         syncLoopJob = scope.launch {
             var afterRevision = initial.revision
             var lastDataRevision = initial.dataRevision
             var lastCoverageRevision = initial.coverageRevision
+            var lastPluginDataRevision = initial.pluginDataRevision
             while (isActive) {
                 try {
                     afterRevision = notes.waitForSyncChange(afterRevision)
@@ -137,6 +145,13 @@ class WorkspaceSyncCoordinator(
                     } else if (next.coverageRevision != lastCoverageRevision) {
                         lastCoverageRevision = next.coverageRevision
                         onCoverageRevisionChanged()
+                    }
+                    if (next.pluginDataRevision != lastPluginDataRevision) {
+                        lastPluginDataRevision = next.pluginDataRevision
+                        val pluginDelta = runCatching { notes.drainPluginDataChanges() }.getOrNull()
+                        if (pluginDelta != null && hasPluginSyncChanges(pluginDelta)) {
+                            onPluginDataChanged(pluginDelta)
+                        }
                     }
                 } catch (e: CancellationException) {
                     runCatching { notes.interruptSyncWait() }
@@ -178,4 +193,7 @@ class WorkspaceSyncCoordinator(
         pJob?.join()
         runCatching { notes.pause() }
     }
+
+    private fun hasPluginSyncChanges(delta: FfiPluginSyncDelta): Boolean =
+        delta.fullRefresh || delta.changedNotes.isNotEmpty() || delta.updatedProperties.isNotEmpty()
 }

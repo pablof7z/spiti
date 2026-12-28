@@ -22,9 +22,101 @@ use crate::{
 
 const MAX_CHANGE_LOG: usize = 256;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RingDelta<T> {
+    Entries { next_seq: u64, entries: Vec<T> },
+    Overflow { next_seq: u64 },
+}
+
+struct RingBuffer<T> {
+    seq: u64,
+    entries: VecDeque<(u64, T)>,
+}
+
+impl<T> Default for RingBuffer<T> {
+    fn default() -> Self {
+        Self {
+            seq: 0,
+            entries: VecDeque::new(),
+        }
+    }
+}
+
+pub struct BoundedRing<T> {
+    capacity: usize,
+    state: Mutex<RingBuffer<T>>,
+}
+
+impl<T> Default for BoundedRing<T> {
+    fn default() -> Self {
+        Self::new(MAX_CHANGE_LOG)
+    }
+}
+
+impl<T> BoundedRing<T> {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            state: Mutex::default(),
+        }
+    }
+
+    pub fn current_seq(&self) -> u64 {
+        self.state.lock().map(|state| state.seq).unwrap_or(0)
+    }
+
+    pub fn record(&self, item: T) -> Option<u64> {
+        let Ok(mut state) = self.state.lock() else {
+            return None;
+        };
+        state.seq = state.seq.wrapping_add(1);
+        let seq = state.seq;
+        if state.entries.len() == self.capacity {
+            state.entries.pop_front();
+        }
+        state.entries.push_back((seq, item));
+        Some(seq)
+    }
+
+    pub fn since(&self, after_seq: u64) -> RingDelta<T>
+    where
+        T: Clone,
+    {
+        let Ok(state) = self.state.lock() else {
+            return RingDelta::Overflow {
+                next_seq: after_seq,
+            };
+        };
+        let next_seq = state.seq;
+        if next_seq == after_seq {
+            return RingDelta::Entries {
+                next_seq,
+                entries: Vec::new(),
+            };
+        }
+        if let Some((oldest, _)) = state.entries.front()
+            && after_seq.saturating_add(1) < *oldest
+        {
+            return RingDelta::Overflow { next_seq };
+        }
+        let entries = state
+            .entries
+            .iter()
+            .filter(|(seq, _)| *seq > after_seq)
+            .map(|(_, item)| item.clone())
+            .collect();
+        RingDelta::Entries { next_seq, entries }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginChange {
+    pub note_id: uuid::Uuid,
+    pub local_origin: Option<u64>,
+}
+
 #[derive(Clone, Debug)]
 struct RoomChange {
-    seq: u64,
     rooms: Vec<String>,
     source: Option<EndpointId>,
 }
@@ -36,20 +128,14 @@ pub enum RoomDelta {
 }
 
 pub struct RoomChangeLog {
-    state: Mutex<ChangeBuffer>,
+    ring: BoundedRing<RoomChange>,
     notify: watch::Sender<u64>,
-}
-
-#[derive(Default)]
-struct ChangeBuffer {
-    seq: u64,
-    entries: VecDeque<RoomChange>,
 }
 
 impl Default for RoomChangeLog {
     fn default() -> Self {
         Self {
-            state: Mutex::default(),
+            ring: BoundedRing::default(),
             notify: watch::Sender::new(0),
         }
     }
@@ -57,7 +143,7 @@ impl Default for RoomChangeLog {
 
 impl RoomChangeLog {
     pub fn current_seq(&self) -> u64 {
-        self.state.lock().map(|state| state.seq).unwrap_or(0)
+        self.ring.current_seq()
     }
 
     pub fn subscribe(&self) -> watch::Receiver<u64> {
@@ -68,71 +154,41 @@ impl RoomChangeLog {
         if rooms.is_empty() {
             return;
         }
-        let next_seq = {
-            let Ok(mut state) = self.state.lock() else {
-                return;
-            };
-            state.seq = state.seq.wrapping_add(1);
-            let seq = state.seq;
-            if state.entries.len() == MAX_CHANGE_LOG {
-                state.entries.pop_front();
-            }
-            state.entries.push_back(RoomChange { seq, rooms, source });
-            seq
-        };
-        self.notify.send_replace(next_seq);
+        if let Some(next_seq) = self.ring.record(RoomChange { rooms, source }) {
+            self.notify.send_replace(next_seq);
+        }
     }
 
     pub fn since(&self, after_seq: u64, exclude_source: Option<EndpointId>) -> RoomDelta {
-        let Ok(state) = self.state.lock() else {
-            return RoomDelta::FullSync {
-                next_seq: after_seq,
-            };
-        };
-        let next_seq = state.seq;
-        if next_seq == after_seq {
-            return RoomDelta::Rooms {
-                next_seq,
-                rooms: Vec::new(),
-            };
-        }
-        let oldest = state.entries.front().map(|entry| entry.seq);
-        if let Some(oldest) = oldest
-            && after_seq + 1 < oldest
-        {
-            return RoomDelta::FullSync { next_seq };
-        }
-        let mut unique = BTreeSet::new();
-        for entry in state.entries.iter().filter(|entry| entry.seq > after_seq) {
-            if exclude_source.is_some() && entry.source == exclude_source {
-                continue;
-            }
-            for room in &entry.rooms {
-                unique.insert(room.clone());
+        match self.ring.since(after_seq) {
+            RingDelta::Overflow { next_seq } => RoomDelta::FullSync { next_seq },
+            RingDelta::Entries { next_seq, entries } => {
+                let mut unique = BTreeSet::new();
+                for entry in entries {
+                    if exclude_source.is_some() && entry.source == exclude_source {
+                        continue;
+                    }
+                    for room in entry.rooms {
+                        unique.insert(room);
+                    }
+                }
+                let mut rooms: Vec<String> = unique.into_iter().collect();
+                rooms.sort_by_key(|room| (room_sync_order(room), room.clone()));
+                RoomDelta::Rooms { next_seq, rooms }
             }
         }
-        let mut rooms: Vec<String> = unique.into_iter().collect();
-        rooms.sort_by_key(|room| (room_sync_order(room), room.clone()));
-        RoomDelta::Rooms { next_seq, rooms }
     }
 
     /// Returns true if any recorded change after `after_seq` touching `room`
     /// originated from a remote peer (`source.is_some()`), or if the change log
     /// wrapped around so provenance is unknown.
     pub fn has_remote_change_since(&self, after_seq: u64, room: &str) -> bool {
-        let Ok(state) = self.state.lock() else {
-            return true;
-        };
-        if let Some(oldest) = state.entries.front().map(|entry| entry.seq)
-            && after_seq + 1 < oldest
-        {
-            return true;
+        match self.ring.since(after_seq) {
+            RingDelta::Overflow { .. } => true,
+            RingDelta::Entries { entries, .. } => entries
+                .iter()
+                .any(|entry| entry.source.is_some() && entry.rooms.iter().any(|r| r == room)),
         }
-        state
-            .entries
-            .iter()
-            .filter(|entry| entry.seq > after_seq)
-            .any(|entry| entry.source.is_some() && entry.rooms.iter().any(|r| r == room))
     }
 }
 
@@ -215,6 +271,7 @@ pub struct FileCatalog {
     paths: Vec<WorkspacePath>,
     notes: Vec<CatalogNote>,
     by_path: HashMap<String, usize>,
+    drafts_by_id: HashMap<uuid::Uuid, usize>,
     archived_roots: HashMap<String, WorkspacePath>,
     winners: HashMap<String, crate::workspace::CatalogEntry>,
     claim_paths: HashMap<uuid::Uuid, String>,
@@ -256,6 +313,7 @@ impl FileCatalog {
         let mut direct_archives = Vec::new();
         let mut winners = HashMap::new();
         let mut claim_paths = HashMap::new();
+        let mut drafts_by_id = HashMap::new();
         for row in rows {
             let (room, raw_path, is_draft, exists, directly_archived, timestamps) = row?;
             let path = WorkspacePath::parse(&raw_path)?;
@@ -298,12 +356,14 @@ impl FileCatalog {
                     });
                 }
             } else if exists && seen_note_keys.insert(key) {
+                let draft_index = notes.len();
                 notes.push(CatalogNote {
                     room,
                     path,
                     is_draft: true,
                     timestamps,
                 });
+                drafts_by_id.insert(document, draft_index);
             }
         }
 
@@ -326,6 +386,7 @@ impl FileCatalog {
             paths,
             notes,
             by_path,
+            drafts_by_id,
             archived_roots: archive_roots,
             winners,
             claim_paths,
@@ -357,6 +418,12 @@ impl FileCatalog {
         document: uuid::Uuid,
     ) -> Option<&crate::workspace::CatalogEntry> {
         self.winners.get(self.claim_paths.get(&document)?)
+    }
+
+    pub fn draft_for(&self, document: uuid::Uuid) -> Option<&CatalogNote> {
+        self.drafts_by_id
+            .get(&document)
+            .map(|index| &self.notes[*index])
     }
 
     pub fn winning_claims(&self) -> impl Iterator<Item = &crate::workspace::CatalogEntry> {
@@ -681,6 +748,7 @@ pub struct CheckpointStore {
     author: u64,
     access: watch::Sender<()>,
     changes: Arc<RoomChangeLog>,
+    plugin_changes: Arc<BoundedRing<PluginChange>>,
     blobs: crate::blobs::LocalBlobStore,
     #[cfg(test)]
     plugin_registry: Option<Arc<crate::plugins::PluginRegistry>>,
@@ -904,6 +972,7 @@ impl CheckpointStore {
             author,
             access: watch::Sender::new(()),
             changes: Arc::new(RoomChangeLog::default()),
+            plugin_changes: Arc::new(BoundedRing::default()),
             blobs,
             #[cfg(test)]
             plugin_registry: None,
@@ -996,6 +1065,17 @@ impl CheckpointStore {
 
     pub fn change_log(&self) -> Arc<RoomChangeLog> {
         self.changes.clone()
+    }
+
+    pub fn plugin_change_log(&self) -> Arc<BoundedRing<PluginChange>> {
+        self.plugin_changes.clone()
+    }
+
+    pub(crate) fn record_unsuppressed_plugin_change(&self, note_id: uuid::Uuid) {
+        self.plugin_changes.record(PluginChange {
+            note_id,
+            local_origin: None,
+        });
     }
 
     pub fn contains(&self, room: &str) -> Result<bool> {
@@ -1203,6 +1283,23 @@ impl CheckpointStore {
         self.save_all(&[(room, checkpoint)])
     }
 
+    pub(crate) fn save_with_local_origin(
+        &mut self,
+        room: &str,
+        checkpoint: &RoomCheckpoint,
+        local_origin: Option<u64>,
+    ) -> Result<()> {
+        self.save_all_with_local_origin(&[(room, checkpoint)], local_origin)
+    }
+
+    pub(crate) fn save_all_with_local_origin(
+        &mut self,
+        checkpoints: &[(&str, &RoomCheckpoint)],
+        local_origin: Option<u64>,
+    ) -> Result<()> {
+        self.commit_with_source(checkpoints, &[], &[], &[], None, local_origin, true)
+    }
+
     pub fn save_from_peer(
         &mut self,
         room: &str,
@@ -1216,6 +1313,7 @@ impl CheckpointStore {
             &[],
             &[],
             Some(source),
+            None,
             broadcast_change,
         )
     }
@@ -1230,7 +1328,7 @@ impl CheckpointStore {
         checkpoints: &[(&str, &RoomCheckpoint)],
         deleted_rooms: &[&str],
     ) -> Result<()> {
-        self.commit_with_source(checkpoints, &[], &[], deleted_rooms, None, true)
+        self.commit_with_source(checkpoints, &[], &[], deleted_rooms, None, None, true)
     }
 
     pub fn projection(&self, room: &str) -> Result<Option<FileProjection>> {
@@ -1323,7 +1421,7 @@ impl CheckpointStore {
         projection: Option<&FileProjection>,
     ) -> Result<()> {
         let slice = projection.map(std::slice::from_ref).unwrap_or(&[]);
-        self.commit_with_source(checkpoints, slice, &[], &[], None, true)
+        self.commit_with_source(checkpoints, slice, &[], &[], None, None, true)
     }
 
     pub fn save_with_projections(
@@ -1331,7 +1429,7 @@ impl CheckpointStore {
         checkpoints: &[(&str, &RoomCheckpoint)],
         projections: &[FileProjection],
     ) -> Result<()> {
-        self.commit_with_source(checkpoints, projections, &[], &[], None, true)
+        self.commit_with_source(checkpoints, projections, &[], &[], None, None, true)
     }
 
     pub fn reset_folder_projections(&mut self, folder_id: &[u8]) -> Result<()> {
@@ -1351,9 +1449,10 @@ impl CheckpointStore {
         checkpoints: &[(&str, &RoomCheckpoint)],
         settings: &[(&str, &[u8])],
     ) -> Result<()> {
-        self.commit_with_source(checkpoints, &[], settings, &[], None, true)
+        self.commit_with_source(checkpoints, &[], settings, &[], None, None, true)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn commit_with_source(
         &mut self,
         checkpoints: &[(&str, &RoomCheckpoint)],
@@ -1361,6 +1460,7 @@ impl CheckpointStore {
         settings: &[(&str, &[u8])],
         deleted_rooms: &[&str],
         source: Option<EndpointId>,
+        local_origin: Option<u64>,
         broadcast_change: bool,
     ) -> Result<()> {
         #[cfg(test)]
@@ -1565,6 +1665,14 @@ impl CheckpointStore {
                 recorded.push(crate::plugins::note_data::PLUGIN_DATA_ROOM.to_owned());
             }
             self.changes.record(recorded, source);
+            for (room, _) in checkpoints {
+                if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(room) {
+                    self.plugin_changes.record(PluginChange {
+                        note_id,
+                        local_origin,
+                    });
+                }
+            }
         }
         if checkpoints
             .iter()

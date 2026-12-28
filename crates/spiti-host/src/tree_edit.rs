@@ -1722,9 +1722,12 @@ async fn apply_tree_changes(
             &all_moved_pairs,
             verified_agent_npub.as_deref(),
         )?;
-        if !overlay.moved_assets.is_empty() {
+        let moved_assets = !overlay.moved_assets.is_empty();
+        if moved_assets {
             notes_peer::workspace_ops::relocate_assets(store, Some(files), &overlay.moved_assets)?;
         }
+        let has_note_or_catalog_mutations =
+            !committed.is_empty() || attachment.is_some() || moved_assets;
         let presence_paths: Vec<String> = committed
             .iter()
             .filter(|w| w.status != "deleted")
@@ -1762,6 +1765,7 @@ async fn apply_tree_changes(
             results,
             presence_paths,
             plugin_mutations,
+            has_note_or_catalog_mutations,
         })
     })
     };
@@ -1800,6 +1804,7 @@ async fn apply_tree_changes(
             mut results,
             presence_paths,
             plugin_mutations,
+            has_note_or_catalog_mutations,
         } => {
             if !plugin_mutations.is_empty() {
                 let author = session
@@ -1832,8 +1837,10 @@ async fn apply_tree_changes(
             for p in presence_paths {
                 publish_session_external_presence(peer, &p, session);
             }
-            peer.notify_local_data_changed();
-            peer.nudge_sync();
+            if has_note_or_catalog_mutations {
+                peer.notify_local_data_changed();
+                peer.nudge_sync();
+            }
             Ok(TreeEditResponse { results })
         }
     }
@@ -2272,6 +2279,7 @@ enum PlanResult {
         results: Vec<TreeEditResult>,
         presence_paths: Vec<String>,
         plugin_mutations: Vec<(String, String, String, Value)>,
+        has_note_or_catalog_mutations: bool,
     },
 }
 

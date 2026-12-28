@@ -180,10 +180,11 @@ async fn shared_local_notes_bumps_data_revision_on_note_and_plugin_writes() {
     peer.create_group("Personal".into(), "Pablo".into(), false)
         .unwrap();
 
-    let rev0 = peer.sync_snapshot().data_revision;
-    assert_eq!(rev0, 0);
+    let snap0 = peer.sync_snapshot();
+    assert_eq!(snap0.data_revision, 0);
+    assert_eq!(snap0.plugin_data_revision, 0);
 
-    // 1. Local tree_edit note write bumps SyncHub.data_revision immediately.
+    // 1. Local tree_edit note write bumps SyncHub.data_revision (not plugin_data_revision).
     let patches: OrderedPatches = serde_json::from_value(serde_json::json!({
         "/inbox/wakeup": { "content": "# Wakeup\n\nHello world.\n" }
     }))
@@ -202,13 +203,19 @@ async fn shared_local_notes_bumps_data_revision_on_note_and_plugin_writes() {
     .await
     .unwrap();
     assert!(!resp.has_blocked());
-    let rev1 = peer.sync_snapshot().data_revision;
+    let snap1 = peer.sync_snapshot();
     assert!(
-        rev1 > rev0,
-        "local note write must bump SyncHub.data_revision ({rev0} -> {rev1})"
+        snap1.data_revision > snap0.data_revision,
+        "local note write must bump SyncHub.data_revision ({} -> {})",
+        snap0.data_revision,
+        snap1.data_revision
+    );
+    assert_eq!(
+        snap1.plugin_data_revision, snap0.plugin_data_revision,
+        "prose-only note write must not bump plugin_data_revision"
     );
 
-    // 2. Local plugin write (pad create) ALSO bumps SyncHub.data_revision immediately.
+    // 2. Local plugin write (pad create) bumps SyncHub.plugin_data_revision WITHOUT bumping data_revision.
     let pad_res = peer
         .invoke_plugin_note_action(
             "/inbox/wakeup".to_owned(),
@@ -221,10 +228,47 @@ async fn shared_local_notes_bumps_data_revision_on_note_and_plugin_writes() {
         )
         .unwrap();
     assert!(pad_res.ok && pad_res.did_mutate);
-    let rev2 = peer.sync_snapshot().data_revision;
+    let snap2 = peer.sync_snapshot();
     assert!(
-        rev2 > rev1,
-        "local plugin write must bump SyncHub.data_revision ({rev1} -> {rev2})"
+        snap2.plugin_data_revision > snap1.plugin_data_revision,
+        "local plugin write must bump SyncHub.plugin_data_revision ({} -> {})",
+        snap1.plugin_data_revision,
+        snap2.plugin_data_revision
+    );
+    assert_eq!(
+        snap2.data_revision, snap1.data_revision,
+        "local plugin write must not bump SyncHub.data_revision"
+    );
+
+    // 3. Plugin-only CLI tree_edit (setting a plugin-owned property with no markdown/catalog changes)
+    // bumps plugin_data_revision WITHOUT bumping data_revision.
+    let plugin_only_patches: OrderedPatches = serde_json::from_value(serde_json::json!({
+        "/inbox/wakeup": { "properties": { "mosaico": true } }
+    }))
+    .unwrap();
+    let plugin_only_resp = apply_tree_edit(
+        &ws,
+        &peer,
+        &edit_lock,
+        plugin_only_patches,
+        false,
+        &ForceFlags::default(),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!plugin_only_resp.has_blocked());
+    let snap3 = peer.sync_snapshot();
+    assert!(
+        snap3.plugin_data_revision > snap2.plugin_data_revision,
+        "plugin-only CLI tree_edit must bump plugin_data_revision ({} -> {})",
+        snap2.plugin_data_revision,
+        snap3.plugin_data_revision
+    );
+    assert_eq!(
+        snap3.data_revision, snap2.data_revision,
+        "plugin-only CLI tree_edit must not bump data_revision"
     );
 }
 

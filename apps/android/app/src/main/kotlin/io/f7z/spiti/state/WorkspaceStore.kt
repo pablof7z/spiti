@@ -844,6 +844,15 @@ class WorkspaceStore(
                     }
                 }
             },
+            onPluginDataChanged = { _ ->
+                scope.launch {
+                    storeMutex.withLock {
+                        if (activeNotes === notes) {
+                            pluginHost.refreshFromPeer()
+                        }
+                    }
+                }
+            },
         )
 
     private suspend fun startCoordinatorForLocked(notes: LocalNotes) {
