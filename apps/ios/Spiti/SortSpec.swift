@@ -249,6 +249,7 @@ struct SortSpec: Codable, Equatable, Hashable, Sendable {
     static let defaultFolder = SortSpec(key: .title, direction: .ascending)
     static let defaultRecent = SortSpec(key: .updatedAt, direction: .descending)
     static let defaultTitle = SortSpec(key: .title, direction: .ascending)
+    static let presetLimits: [Int] = [5, 10, 20, 50]
 
     // Todos presets (replaces standalone TodoSortOption)
     static let todoMostRecent = SortSpec(key: .updatedAt, direction: .descending)
@@ -502,20 +503,32 @@ struct SortSpec: Codable, Equatable, Hashable, Sendable {
         default:
             base = "\(primary.key.shortName) \(arrow)"
         }
+        let ordered: String
         if let second = secondary {
             let sArrow = second.direction == .ascending ? "↑" : "↓"
-            return "\(base), \(second.key.shortName) \(sArrow)"
+            ordered = "\(base), \(second.key.shortName) \(sArrow)"
+        } else {
+            ordered = base
         }
-        return base
+        if let limit {
+            return "\(ordered) · Top \(limit)"
+        }
+        return ordered
     }
 
     var accessibilityDescription: String {
         let primaryDesc = "\(primary.key.folderDisplayName), \(primary.key.directionDisplayName(primary.direction))"
+        let orderedDesc: String
         if let second = secondary {
             let secondDesc = "\(second.key.folderDisplayName), \(second.key.directionDisplayName(second.direction))"
-            return "\(primaryDesc), then \(secondDesc)"
+            orderedDesc = "\(primaryDesc), then \(secondDesc)"
+        } else {
+            orderedDesc = primaryDesc
         }
-        return primaryDesc
+        if let limit {
+            return "\(orderedDesc), limit \(limit)"
+        }
+        return orderedDesc
     }
 
     /// Decodes a persisted Todo sort preference string (preset token or JSON `SortSpec`).
@@ -1021,7 +1034,7 @@ struct CustomSortSubmenu: View {
             next.direction = currentSort.direction.toggled
             onSelectSort(next)
         } else {
-            var next = SortSpec(key: key, direction: key.defaultDirection)
+            var next = currentSort.withPrimary(key, direction: key.defaultDirection)
             if let secondary = currentSort.secondary, secondary.key != key {
                 next = next.withSecondary(secondary)
             }

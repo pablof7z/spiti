@@ -1,6 +1,143 @@
 import SwiftUI
 
-/// Single clean native toolbar menu consolidating Sort (with direction flip), View As, Layout, and Sidebar options.
+/// Shared Sort + Limit menu used by Search (`ViewDisplayToolbarControls`) and Views (`ViewDetailView`).
+struct ViewSortMenu: View {
+    @Binding var sort: SortSpec
+    var propertyOptions: [CustomSortKeyOption] = []
+    var onRequestCustomLimit: (() -> Void)? = nil
+
+    var body: some View {
+        Menu {
+            ForEach(SortKey.standardViewKeys) { key in
+                Button {
+                    if sort.primary.key == key && !sort.isCompound {
+                        sort.direction = sort.direction.toggled
+                    } else {
+                        sort = sort.withPrimary(key, direction: key.defaultDirection)
+                    }
+                } label: {
+                    if sort.primary.key == key && !sort.isCompound {
+                        Label(
+                            key.label,
+                            systemImage: sort.direction.systemImage
+                        )
+                    } else {
+                        Text(key.label)
+                    }
+                }
+            }
+
+            Divider()
+
+            CustomSortSubmenu(
+                currentSort: sort,
+                standardKeys: SortKey.standardViewKeys,
+                propertyOptions: propertyOptions,
+                onSelectSort: { sort = $0 }
+            )
+
+            Divider()
+
+            Menu {
+                Button {
+                    sort = sort.withLimit(nil)
+                } label: {
+                    if sort.limit == nil {
+                        Label("No Limit", systemImage: "checkmark")
+                    } else {
+                        Text("No Limit")
+                    }
+                }
+                .accessibilityIdentifier("sort-limit-none")
+
+                Divider()
+
+                ForEach(SortSpec.presetLimits, id: \.self) { value in
+                    Button {
+                        sort = sort.withLimit(value)
+                    } label: {
+                        if sort.limit == value {
+                            Label("Top \(value)", systemImage: "checkmark")
+                        } else {
+                            Text("Top \(value)")
+                        }
+                    }
+                    .accessibilityIdentifier("sort-limit-\(value)")
+                }
+
+                if let currentLimit = sort.limit, !SortSpec.presetLimits.contains(currentLimit) {
+                    Divider()
+                    Button {
+                        sort = sort.withLimit(currentLimit)
+                    } label: {
+                        Label("Top \(currentLimit)", systemImage: "checkmark")
+                    }
+                }
+
+                if let onRequestCustomLimit {
+                    Divider()
+                    Button("Custom…", action: onRequestCustomLimit)
+                        .accessibilityIdentifier("sort-limit-custom")
+                }
+            } label: {
+                if let limit = sort.limit {
+                    Label("Limit: Top \(limit)", systemImage: "number.circle.fill")
+                } else {
+                    Label("Limit: None", systemImage: "number.circle")
+                }
+            }
+            .accessibilityIdentifier("sort-limit-menu")
+        } label: {
+            Label(
+                "Sort: \(sort.shortSummary)",
+                systemImage: sort.direction.systemImage
+            )
+        }
+    }
+}
+
+private struct CustomSortLimitAlertModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    @Binding var sort: SortSpec
+    @State private var limitText = ""
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: isPresented) { _, presented in
+                if presented {
+                    limitText = sort.limit.map(String.init) ?? ""
+                }
+            }
+            .alert("Result Limit", isPresented: $isPresented) {
+                TextField("Max results (blank for no limit)", text: $limitText)
+                    .keyboardType(.numberPad)
+                Button("Apply") {
+                    let trimmed = limitText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty {
+                        sort = sort.withLimit(nil)
+                    } else if let value = Int(trimmed), value > 0 {
+                        sort = sort.withLimit(value)
+                    }
+                }
+                if sort.limit != nil {
+                    Button("Remove Limit", role: .destructive) {
+                        sort = sort.withLimit(nil)
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Show at most this many sorted results.")
+            }
+    }
+}
+
+extension View {
+    func customSortLimitAlert(isPresented: Binding<Bool>, sort: Binding<SortSpec>) -> some View {
+        modifier(CustomSortLimitAlertModifier(isPresented: isPresented, sort: sort))
+    }
+}
+
+/// Single clean native toolbar menu consolidating Sort (with direction flip and limit), View As, Layout, and Sidebar options.
 struct ViewDisplayToolbarControls: View {
     @Binding var sort: SortSpec
     @Binding var viewAs: ViewPresentation
@@ -8,13 +145,12 @@ struct ViewDisplayToolbarControls: View {
     @Binding var todoLayout: TodoViewLayout
     @Binding var calendarLayout: CalendarViewLayout
     var propertyOptions: [CustomSortKeyOption] = []
+    var onRequestCustomLimit: (() -> Void)? = nil
     var showSidebarToggles: Bool = false
     @Binding var showMatchingCount: Bool
     @Binding var showUnreadIndicator: Bool
     var showFilterPillsToggle: Bool = false
     @Binding var isShowingFilterPills: Bool
-    var isPinned: Bool? = nil
-    var onTogglePinned: (() -> Void)? = nil
     var onRenameCalendar: (() -> Void)?
     var onEditCalendarIcon: (() -> Void)?
     var isAppleCalendarMirrored: Bool = false
@@ -32,13 +168,12 @@ struct ViewDisplayToolbarControls: View {
         todoLayout: Binding<TodoViewLayout>,
         calendarLayout: Binding<CalendarViewLayout>,
         propertyOptions: [CustomSortKeyOption] = [],
+        onRequestCustomLimit: (() -> Void)? = nil,
         showSidebarToggles: Bool = false,
         showMatchingCount: Binding<Bool> = .constant(true),
         showUnreadIndicator: Binding<Bool> = .constant(false),
         showFilterPillsToggle: Bool = false,
         isShowingFilterPills: Binding<Bool> = .constant(false),
-        isPinned: Bool? = nil,
-        onTogglePinned: (() -> Void)? = nil,
         onRenameCalendar: (() -> Void)? = nil,
         onEditCalendarIcon: (() -> Void)? = nil,
         isAppleCalendarMirrored: Bool = false,
@@ -55,13 +190,12 @@ struct ViewDisplayToolbarControls: View {
         self._todoLayout = todoLayout
         self._calendarLayout = calendarLayout
         self.propertyOptions = propertyOptions
+        self.onRequestCustomLimit = onRequestCustomLimit
         self.showSidebarToggles = showSidebarToggles
         self._showMatchingCount = showMatchingCount
         self._showUnreadIndicator = showUnreadIndicator
         self.showFilterPillsToggle = showFilterPillsToggle
         self._isShowingFilterPills = isShowingFilterPills
-        self.isPinned = isPinned
-        self.onTogglePinned = onTogglePinned
         self.onRenameCalendar = onRenameCalendar
         self.onEditCalendarIcon = onEditCalendarIcon
         self.isAppleCalendarMirrored = isAppleCalendarMirrored
@@ -89,40 +223,11 @@ struct ViewDisplayToolbarControls: View {
                 Divider()
             }
 
-            Menu {
-                ForEach(SortKey.standardViewKeys) { key in
-                    Button {
-                        if sort.primary.key == key && !sort.isCompound {
-                            sort.direction = sort.direction.toggled
-                        } else {
-                            sort = SortSpec(key: key, direction: key.defaultDirection)
-                        }
-                    } label: {
-                        if sort.primary.key == key && !sort.isCompound {
-                            Label(
-                                key.label,
-                                systemImage: sort.direction.systemImage
-                            )
-                        } else {
-                            Text(key.label)
-                        }
-                    }
-                }
-
-                Divider()
-
-                CustomSortSubmenu(
-                    currentSort: sort,
-                    standardKeys: SortKey.standardViewKeys,
-                    propertyOptions: propertyOptions,
-                    onSelectSort: { sort = $0 }
-                )
-            } label: {
-                Label(
-                    "Sort: \(sort.shortSummary)",
-                    systemImage: sort.direction.systemImage
-                )
-            }
+            ViewSortMenu(
+                sort: $sort,
+                propertyOptions: propertyOptions,
+                onRequestCustomLimit: onRequestCustomLimit
+            )
 
             Menu {
                 ForEach(ViewPresentation.allCases) { mode in
@@ -240,17 +345,6 @@ struct ViewDisplayToolbarControls: View {
                 Toggle("Show Count", isOn: $showMatchingCount)
                 Toggle("Unread Dot", isOn: $showUnreadIndicator)
             }
-
-            if let isPinned, let onTogglePinned {
-                Divider()
-                Button(action: onTogglePinned) {
-                    Label(
-                        isPinned ? "Unpin from Sidebar" : "Pin to Sidebar",
-                        systemImage: isPinned ? "pin.slash" : "pin"
-                    )
-                }
-                .accessibilityIdentifier("view-toggle-pin-button")
-            }
         } label: {
             Label("View Options", systemImage: "ellipsis.circle")
         }
@@ -259,13 +353,12 @@ struct ViewDisplayToolbarControls: View {
 }
 
 struct SaveViewNameSheet: View {
-    let onSave: (_ title: String, _ pinToSidebar: Bool) -> Void
+    let onSave: (_ title: String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
-    @State private var pinToSidebar = false
 
-    init(initialTitle: String, onSave: @escaping (_ title: String, _ pinToSidebar: Bool) -> Void) {
+    init(initialTitle: String, onSave: @escaping (_ title: String) -> Void) {
         self.onSave = onSave
         _title = State(initialValue: initialTitle)
     }
@@ -284,12 +377,6 @@ struct SaveViewNameSheet: View {
                         .lineLimit(1...3)
                         .accessibilityIdentifier("save-view-title-field")
                 }
-
-                Section {
-                    Toggle("Pin to sidebar", isOn: $pinToSidebar)
-                        .toggleStyle(.switch)
-                        .accessibilityIdentifier("save-view-pin-to-sidebar")
-                }
             }
             .navigationTitle("Save View")
             .navigationBarTitleDisplayMode(.inline)
@@ -299,7 +386,7 @@ struct SaveViewNameSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        onSave(trimmedTitle, pinToSidebar)
+                        onSave(trimmedTitle)
                         dismiss()
                     }
                     .buttonStyle(.borderedProminent)
@@ -317,19 +404,18 @@ struct SaveViewNameSheet: View {
 
 struct NewViewSheet: View {
     let directory: String
-    let onCreate: (_ view: WorkspaceView, _ pinToSidebar: Bool) -> Void
+    let onCreate: (_ view: WorkspaceView) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @FocusState private var isTitleFocused: Bool
     @State private var title: String
     @State private var viewAs: ViewPresentation = .notes
     @State private var scopeToDirectory: Bool = true
-    @State private var pinToSidebar: Bool = false
 
     init(
         directory: String,
         initialTitle: String = "",
-        onCreate: @escaping (_ view: WorkspaceView, _ pinToSidebar: Bool) -> Void
+        onCreate: @escaping (_ view: WorkspaceView) -> Void
     ) {
         self.directory = directory
         self.onCreate = onCreate
@@ -363,15 +449,12 @@ struct NewViewSheet: View {
                     .accessibilityIdentifier("new-view-layout-picker")
                 }
 
-                Section {
-                    if !cleanDirectory.isEmpty {
+                if !cleanDirectory.isEmpty {
+                    Section {
                         Toggle("Filter to \(cleanDirectory)", isOn: $scopeToDirectory)
                             .toggleStyle(.switch)
                             .accessibilityIdentifier("new-view-scope-toggle")
                     }
-                    Toggle("Pin to sidebar", isOn: $pinToSidebar)
-                        .toggleStyle(.switch)
-                        .accessibilityIdentifier("new-view-pin-to-sidebar")
                 }
             }
             .navigationTitle("New View")
@@ -388,7 +471,7 @@ struct NewViewSheet: View {
                             directory: cleanDirectory,
                             scopeToDirectory: scopeToDirectory
                         )
-                        onCreate(view, pinToSidebar)
+                        onCreate(view)
                         dismiss()
                     }
                     .buttonStyle(.borderedProminent)

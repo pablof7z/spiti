@@ -18,6 +18,7 @@ struct WorkspaceSearchView: View {
     @State private var showingFilterPopover = false
     @State private var compactFilterEditor: CompactFilterEditor?
     @State private var showingSaveViewSheet = false
+    @State private var showingCustomSortLimitAlert = false
     @State private var filterGroup = FilterGroup()
     @State private var sort = SortSpec.defaultRecent
     @State private var viewAs = ViewPresentation.notes
@@ -249,6 +250,7 @@ struct WorkspaceSearchView: View {
                     todoLayout: $todoLayout,
                     calendarLayout: $calendarLayout,
                     propertyOptions: store.availableCustomSortOptions,
+                    onRequestCustomLimit: { showingCustomSortLimitAlert = true },
                     showSidebarToggles: false,
                     onEditKanbanColumns: viewAs == .kanban
                         ? {
@@ -281,9 +283,10 @@ struct WorkspaceSearchView: View {
             onFilterChanged: recordCurrentSearchIfMeaningful
         )
         .environment(\.filterPresentation, viewAs)
+        .customSortLimitAlert(isPresented: $showingCustomSortLimitAlert, sort: $sort)
         .sheet(isPresented: $showingSaveViewSheet) {
             let summary = englishSummary
-            SaveViewNameSheet(initialTitle: summary.isEmpty ? viewAs.label : summary) { title, pinToSidebar in
+            SaveViewNameSheet(initialTitle: summary.isEmpty ? viewAs.label : summary) { title in
                 var view = WorkspaceView(
                     title: title,
                     filter: composedFilterGroup(includingTextQuery: query),
@@ -295,7 +298,7 @@ struct WorkspaceSearchView: View {
                     kanbanConfig: viewAs == .kanban ? kanbanConfig : nil
                 )
                 do {
-                    let createdPath = try store.createViewNote(view, folder: "views", pinForMe: pinToSidebar, pinLayoutID: activeWorkspaceLayoutID)
+                    let createdPath = try store.createViewNote(view, folder: "views")
                     view.id = createdPath
                     onViewCreated?(view)
                 } catch {

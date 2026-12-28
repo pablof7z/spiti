@@ -959,7 +959,6 @@ struct WorkspaceDocumentScreen: View {
             }
             let overflowTarget: PathShellTarget?
             let overflowCapabilities: PathCapabilities
-            let isPinned: Bool
             let isDirectlyArchived: Bool
             let archivedAncestorPath: String?
             let showsContactEdit: Bool
@@ -967,21 +966,18 @@ struct WorkspaceDocumentScreen: View {
                 let shellTarget: PathShellTarget = .note(path: path, hasSavedDocument: hasSavedDocument)
                 overflowTarget = shellTarget
                 overflowCapabilities = PathActionPolicy.capabilities(for: shellTarget, in: store)
-                isPinned = store.isPinned(path: path, in: activeWorkspaceLayoutID)
                 isDirectlyArchived = store.isDirectlyArchived(path: path)
                 archivedAncestorPath = store.archivedAncestorPath(for: path)
                 showsContactEdit = documentIsContact && !isDraft && !isEditing
             } else if draft != nil {
                 overflowTarget = .draft
                 overflowCapabilities = PathActionPolicy.capabilities(for: .draft, in: store)
-                isPinned = false
                 isDirectlyArchived = false
                 archivedAncestorPath = nil
                 showsContactEdit = false
             } else {
                 overflowTarget = nil
                 overflowCapabilities = .none
-                isPinned = false
                 isDirectlyArchived = false
                 archivedAncestorPath = nil
                 showsContactEdit = false
@@ -998,7 +994,6 @@ struct WorkspaceDocumentScreen: View {
                 showsDoneButton: !isDraft && (isEditorFocused || (documentIsContact && isEditing)),
                 overflowTarget: overflowTarget,
                 overflowCapabilities: overflowCapabilities,
-                isPinned: isPinned,
                 isDirectlyArchived: isDirectlyArchived,
                 archivedAncestorPath: archivedAncestorPath,
                 usesInspectorSidebar: usesInspectorSidebar,
@@ -1039,13 +1034,6 @@ struct WorkspaceDocumentScreen: View {
                 isEditing = false
             }
             toolbarActions.onToggleProperties = togglePropertiesInspector
-            toolbarActions.onTogglePinned = { capturedPath, nextPinned in
-                let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
-                guard PathActionPolicy.authorize(.pin, for: capturedTarget, in: store) else { return }
-                performNoteAction {
-                    try store.setPinned(nextPinned, path: capturedPath, in: activeWorkspaceLayoutID)
-                }
-            }
             toolbarActions.onSetArchived = { capturedPath, archived in
                 let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
                 guard PathActionPolicy.authorize(.archive, for: capturedTarget, in: store) else { return }
@@ -1802,7 +1790,6 @@ private struct DocumentToolbarState: Equatable {
     let showsDoneButton: Bool
     let overflowTarget: PathShellTarget?
     let overflowCapabilities: PathCapabilities
-    let isPinned: Bool
     let isDirectlyArchived: Bool
     let archivedAncestorPath: String?
     let usesInspectorSidebar: Bool
@@ -1821,7 +1808,6 @@ private struct DocumentToolbarState: Equatable {
         showsDoneButton: false,
         overflowTarget: nil,
         overflowCapabilities: .none,
-        isPinned: false,
         isDirectlyArchived: false,
         archivedAncestorPath: nil,
         usesInspectorSidebar: false,
@@ -1844,7 +1830,6 @@ private final class DocumentToolbarActionsBox {
     var avatarForCollaborator: (String, String) -> UIImage? = { _, _ in nil }
     var onDone: () -> Void = {}
     var onToggleProperties: () -> Void = {}
-    var onTogglePinned: (String, Bool) -> Void = { _, _ in }
     var onSetArchived: (String, Bool) -> Void = { _, _ in }
     var onOpenArchivedParent: (String) -> Void = { _ in }
     var onOpenSettings: () -> Void = {}
@@ -1910,14 +1895,12 @@ private struct DocumentToolbarModifier: ViewModifier {
                         PathOverflowMenu(
                             target: target,
                             capabilities: state.overflowCapabilities,
-                            isPinned: state.isPinned,
                             isDirectlyArchived: state.isDirectlyArchived,
                             archivedAncestorPath: state.archivedAncestorPath,
                             usesInspectorSidebar: state.usesInspectorSidebar,
                             hasViewContributions: state.showsContactEdit,
                             pluginActions: pluginMenuActions,
                             onToggleProperties: { actions.onToggleProperties() },
-                            onTogglePinned: { path, pinned in actions.onTogglePinned(path, pinned) },
                             onSetArchived: { path, archived in actions.onSetArchived(path, archived) },
                             onOpenArchivedParent: { ancestor in actions.onOpenArchivedParent(ancestor) },
                             onOpenSettings: { actions.onOpenSettings() },

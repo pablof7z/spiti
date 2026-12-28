@@ -27,6 +27,7 @@ struct ViewDetailView: View {
     @State private var liveSignalRevision: UInt64 = 0
     @State private var saveErrorMessage: String?
     @State private var showingSaveTargetDialog = false
+    @State private var showingCustomSortLimitAlert = false
     @State private var showingKanbanColumnsEditor = false
     @State private var kanbanEditorInitialSelection: KanbanEditorSelection? = nil
     @State private var kanbanAlertTitle = ""
@@ -259,6 +260,7 @@ struct ViewDetailView: View {
                     filter: $draftView.filter,
                     onFilterChanged: showFilterPillsIfNeeded
                 )
+                .customSortLimitAlert(isPresented: $showingCustomSortLimitAlert, sort: $draftView.sort)
                 .environment(\.filterPresentation, activeView.viewAs)
                 .onAppear {
                     let wasLoaded = (lastSyncedView?.id == original.id)
@@ -607,21 +609,11 @@ struct ViewDetailView: View {
         PathOverflowMenu(
             target: shellTarget,
             capabilities: capabilities,
-            isPinned: store.isPinned(path: path, in: activeWorkspaceLayoutID),
             isDirectlyArchived: store.isDirectlyArchived(path: path),
             archivedAncestorPath: store.archivedAncestorPath(for: path),
             usesInspectorSidebar: usesInspectorSidebar,
             hasViewContributions: true,
             onToggleProperties: onToggleProperties,
-            onTogglePinned: { capturedPath, nextPinned in
-                let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
-                guard PathActionPolicy.authorize(.pin, for: capturedTarget, in: store) else { return }
-                do {
-                    try store.setPinned(nextPinned, path: capturedPath, in: activeWorkspaceLayoutID)
-                } catch {
-                    saveErrorMessage = error.localizedDescription
-                }
-            },
             onSetArchived: { capturedPath, archived in
                 let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
                 guard PathActionPolicy.authorize(.archive, for: capturedTarget, in: store) else { return }
@@ -646,40 +638,11 @@ struct ViewDetailView: View {
                 .accessibilityIdentifier("view-show-filter-bar-toggle")
             }
 
-            Menu {
-                ForEach(SortKey.standardViewKeys) { key in
-                    Button {
-                        if draftView.sort.primary.key == key && !draftView.sort.isCompound {
-                            draftView.sort.direction = draftView.sort.direction.toggled
-                        } else {
-                            draftView.sort = SortSpec(key: key, direction: key.defaultDirection)
-                        }
-                    } label: {
-                        if draftView.sort.primary.key == key && !draftView.sort.isCompound {
-                            Label(
-                                key.label,
-                                systemImage: draftView.sort.direction.systemImage
-                            )
-                        } else {
-                            Text(key.label)
-                        }
-                    }
-                }
-
-                Divider()
-
-                CustomSortSubmenu(
-                    currentSort: draftView.sort,
-                    standardKeys: SortKey.standardViewKeys,
-                    propertyOptions: store.availableCustomSortOptions,
-                    onSelectSort: { draftView.sort = $0 }
-                )
-            } label: {
-                Label(
-                    "Sort: \(draftView.sort.shortSummary)",
-                    systemImage: draftView.sort.direction.systemImage
-                )
-            }
+            ViewSortMenu(
+                sort: $draftView.sort,
+                propertyOptions: store.availableCustomSortOptions,
+                onRequestCustomLimit: { showingCustomSortLimitAlert = true }
+            )
 
             Menu {
                 ForEach(ViewPresentation.allCases) { mode in
@@ -1509,6 +1472,23 @@ private struct ViewDisplaySettingsContentView: View {
                     Text("Descending").tag(SortDirection.descending)
                     Text("Ascending").tag(SortDirection.ascending)
                 }
+
+                Picker(
+                    "Limit",
+                    selection: Binding<Int?>(
+                        get: { draftView.sort.limit },
+                        set: { draftView.sort = draftView.sort.withLimit($0) }
+                    )
+                ) {
+                    Text("No Limit").tag(Optional<Int>.none)
+                    ForEach(SortSpec.presetLimits, id: \.self) { value in
+                        Text("Top \(value)").tag(Optional(value))
+                    }
+                    if let current = draftView.sort.limit, !SortSpec.presetLimits.contains(current) {
+                        Text("Top \(current)").tag(Optional(current))
+                    }
+                }
+                .accessibilityIdentifier("view-settings-limit-picker")
             }
 
             Section("Sidebar") {

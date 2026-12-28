@@ -236,4 +236,16 @@ final class SortSpecTests: XCTestCase {
         let unlimited = ItemSorter.sort(items, by: .defaultRecent) { $0 }
         XCTAssertEqual(unlimited.count, 4)
     }
+
+    func testShortSummaryAndAccessibilityDescriptionIncludeLimit() {
+        let base = SortSpec(key: .updatedAt, direction: .descending)
+        XCTAssertEqual(base.shortSummary, "Changed ↓")
+        XCTAssertEqual(base.withLimit(10).shortSummary, "Changed ↓ · Top 10")
+        XCTAssertEqual(base.withLimit(10).accessibilityDescription, "Last Changed, Newest First, limit 10")
+
+        let titleLimited = SortSpec(key: .title, direction: .ascending, limit: 5)
+        XCTAssertEqual(titleLimited.shortSummary, "A–Z · Top 5")
+        XCTAssertEqual(titleLimited.withPrimary(.createdAt).limit, 5)
+        XCTAssertEqual(titleLimited.withPrimary(.createdAt).shortSummary, "Created ↓ · Top 5")
+    }
 }

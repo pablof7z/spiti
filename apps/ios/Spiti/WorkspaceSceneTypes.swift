@@ -123,13 +123,11 @@ struct WorkspaceCreationSheetsModifier: ViewModifier {
                     pending.onComplete?(nil)
                 }
             }) { target in
-                NewViewSheet(directory: target.directory, initialTitle: target.initialTitle) { view, pinToSidebar in
+                NewViewSheet(directory: target.directory, initialTitle: target.initialTitle) { view in
                     do {
                         let createdPath = try store.createViewNote(
                             view,
-                            folder: target.directory,
-                            pinForMe: pinToSidebar,
-                            pinLayoutID: activeWorkspaceLayoutID
+                            folder: target.directory
                         )
                         let placement = onOpenEntry(createdPath, target.disposition, target.sourcePaneID)
                         lastViewTarget = nil

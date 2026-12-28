@@ -180,14 +180,12 @@ struct PathSettingsSectionItem: Identifiable {
 struct PathOverflowMenu<ViewContributions: View>: View {
     let target: PathShellTarget
     let capabilities: PathCapabilities
-    let isPinned: Bool
     let isDirectlyArchived: Bool
     let archivedAncestorPath: String?
     let usesInspectorSidebar: Bool
     let hasViewContributions: Bool
     let pluginActions: [PluginPathOverflowAction]
     let onToggleProperties: (() -> Void)?
-    let onTogglePinned: ((String, Bool) -> Void)?
     let onSetArchived: ((String, Bool) -> Void)?
     let onOpenArchivedParent: ((String) -> Void)?
     let onOpenSettings: (() -> Void)?
@@ -197,14 +195,12 @@ struct PathOverflowMenu<ViewContributions: View>: View {
     init(
         target: PathShellTarget,
         capabilities: PathCapabilities,
-        isPinned: Bool = false,
         isDirectlyArchived: Bool = false,
         archivedAncestorPath: String? = nil,
         usesInspectorSidebar: Bool = false,
         hasViewContributions: Bool = false,
         pluginActions: [PluginPathOverflowAction] = [],
         onToggleProperties: (() -> Void)? = nil,
-        onTogglePinned: ((String, Bool) -> Void)? = nil,
         onSetArchived: ((String, Bool) -> Void)? = nil,
         onOpenArchivedParent: ((String) -> Void)? = nil,
         onOpenSettings: (() -> Void)? = nil,
@@ -213,14 +209,12 @@ struct PathOverflowMenu<ViewContributions: View>: View {
     ) {
         self.target = target
         self.capabilities = capabilities
-        self.isPinned = isPinned
         self.isDirectlyArchived = isDirectlyArchived
         self.archivedAncestorPath = archivedAncestorPath
         self.usesInspectorSidebar = usesInspectorSidebar
         self.hasViewContributions = hasViewContributions
         self.pluginActions = pluginActions
         self.onToggleProperties = onToggleProperties
-        self.onTogglePinned = onTogglePinned
         self.onSetArchived = onSetArchived
         self.onOpenArchivedParent = onOpenArchivedParent
         self.onOpenSettings = onOpenSettings
