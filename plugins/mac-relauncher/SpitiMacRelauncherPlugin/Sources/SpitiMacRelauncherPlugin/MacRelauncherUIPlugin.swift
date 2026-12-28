@@ -55,8 +55,8 @@ public enum MacRelauncherBannerState: Equatable, Sendable {
 public final class MacRelauncherCoordinator: ObservableObject {
     public static let darwinNotificationName = "app.pfer.spiti.restart-requested"
     public static let defaultPort = 47291
-    public static let defaultChangelogRootPath = "/changelog"
-    public static let defaultSinceLastLaunchPath = "/changelog/since-last-launch"
+    public static let defaultChangelogRootPath = "/projects/spiti/changelog"
+    public static let defaultSinceLastLaunchPath = "/projects/spiti/changelog/since-last-launch"
 
     @Published public private(set) var state: MacRelauncherBannerState = .idle
     @Published public private(set) var changelogGroup: String = "personal"

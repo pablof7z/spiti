@@ -3,7 +3,7 @@
 
 Bridges the macOS App Sandbox + TCC boundary cleanly:
 - External state lives in ~/.spiti/mac-restart/ (never inside ~/Library/Containers/).
-- Changelogs are real Spiti+ notes (e.g. /changelog/YYYY-MM/DD-<slug> in Personal);
+- Changelogs are real Spiti+ notes (e.g. /projects/spiti/changelog/YYYY-MM/DD-<slug> in Personal);
   this helper tracks only their logical paths in pending.json / applied.json.
 - Spiti+.app (via SpitiMacRelauncherPlugin) communicates over 127.0.0.1 loopback HTTP.
 - Deploy notifications use Darwin notifications (/usr/bin/notifyutil -p) for zero polling.
@@ -35,7 +35,7 @@ from typing import Any
 
 DEFAULT_PORT = 47291
 DEFAULT_GROUP = "personal"
-SINCE_LAST_LAUNCH_PATH = "/changelog/since-last-launch"
+SINCE_LAST_LAUNCH_PATH = "/projects/spiti/changelog/since-last-launch"
 DARWIN_NOTIFICATION_NAME = "app.pfer.spiti.restart-requested"
 LAUNCH_AGENT_LABEL = "app.pfer.spiti.relauncher"
 RENAME_SWAP = 0x00000002
@@ -704,7 +704,7 @@ def cmd_stage(args: argparse.Namespace) -> int:
 
     changelog_path = normalize_changelog_path(args.changelog)
     if not changelog_path:
-        print("error: --changelog must be a non-empty logical note path (e.g. changelog/2026-12/28-slug)", file=sys.stderr)
+        print("error: --changelog must be a non-empty logical note path (e.g. projects/spiti/changelog/2026-12/28-slug)", file=sys.stderr)
         return 2
 
     group = (args.group or DEFAULT_GROUP).strip() or DEFAULT_GROUP
@@ -814,7 +814,7 @@ def main() -> int:
     p_stage.add_argument(
         "--changelog",
         required=True,
-        help="Logical path of the authored Spiti+ changelog note (e.g. changelog/2026-12/28-slug)",
+        help="Logical path of the authored Spiti+ changelog note (e.g. projects/spiti/changelog/2026-12/28-slug)",
     )
     p_stage.add_argument("--group", default=DEFAULT_GROUP, help="Spiti+ group slug (default: personal)")
     p_stage.add_argument("--build", default=None, help="Optional build/commit identifier")

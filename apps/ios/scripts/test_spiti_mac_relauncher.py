@@ -22,19 +22,23 @@ SPEC.loader.exec_module(relauncher)
 class SpitiMacRelauncherTests(unittest.TestCase):
     def test_normalize_and_merge_unique_paths(self) -> None:
         self.assertEqual(
-            relauncher.normalize_changelog_path("changelog/2026-12/28-foo.md"),
-            "/changelog/2026-12/28-foo",
+            relauncher.normalize_changelog_path("projects/spiti/changelog/2026-12/28-foo.md"),
+            "/projects/spiti/changelog/2026-12/28-foo",
         )
         self.assertEqual(
             relauncher.merge_unique_paths(
-                ["/changelog/2026-12/28-a"],
-                ["changelog/2026-12/28-a.md", "changelog/2026-12/28-b"],
+                ["/projects/spiti/changelog/2026-12/28-a"],
+                ["projects/spiti/changelog/2026-12/28-a.md", "projects/spiti/changelog/2026-12/28-b"],
             ),
-            ["/changelog/2026-12/28-a", "/changelog/2026-12/28-b"],
+            ["/projects/spiti/changelog/2026-12/28-a", "/projects/spiti/changelog/2026-12/28-b"],
         )
 
     def test_render_since_last_launch_note_uses_path_in_filter(self) -> None:
-        paths = ["/changelog/2026-12/28-a", "/changelog/2026-12/28-b", "/changelog/2026-12/28-c"]
+        paths = [
+            "/projects/spiti/changelog/2026-12/28-a",
+            "/projects/spiti/changelog/2026-12/28-b",
+            "/projects/spiti/changelog/2026-12/28-c",
+        ]
         md = relauncher.render_since_last_launch_note(paths)
         self.assertIn("```spiti-view", md)
         self.assertIn('"in"', md)
@@ -65,7 +69,7 @@ class SpitiMacRelauncherTests(unittest.TestCase):
                 for slug in ["28-one", "28-two", "28-three"]:
                     args = argparse.Namespace(
                         app=str(src_app),
-                        changelog=f"changelog/2026-12/{slug}.md",
+                        changelog=f"projects/spiti/changelog/2026-12/{slug}.md",
                         group="personal",
                         build="abc123",
                     )
@@ -79,9 +83,9 @@ class SpitiMacRelauncherTests(unittest.TestCase):
                 self.assertEqual(
                     status["changelogPaths"],
                     [
-                        "/changelog/2026-12/28-one",
-                        "/changelog/2026-12/28-two",
-                        "/changelog/2026-12/28-three",
+                        "/projects/spiti/changelog/2026-12/28-one",
+                        "/projects/spiti/changelog/2026-12/28-two",
+                        "/projects/spiti/changelog/2026-12/28-three",
                     ],
                 )
 
@@ -91,16 +95,16 @@ class SpitiMacRelauncherTests(unittest.TestCase):
                     sync_mock.assert_called_once_with(
                         "personal",
                         [
-                            "/changelog/2026-12/28-one",
-                            "/changelog/2026-12/28-two",
-                            "/changelog/2026-12/28-three",
+                            "/projects/spiti/changelog/2026-12/28-one",
+                            "/projects/spiti/changelog/2026-12/28-two",
+                            "/projects/spiti/changelog/2026-12/28-three",
                         ],
                     )
 
                 consumed = coordinator.consume_applied_changes(consume=True)
                 self.assertEqual(consumed["group"], "personal")
                 self.assertEqual(len(consumed["changelogPaths"]), 3)
-                self.assertEqual(consumed["sinceLastLaunchPath"], "/changelog/since-last-launch")
+                self.assertEqual(consumed["sinceLastLaunchPath"], "/projects/spiti/changelog/since-last-launch")
 
                 # Consuming a second time returns empty list.
                 empty = coordinator.consume_applied_changes(consume=True)

@@ -25,28 +25,28 @@ final class MacRelauncherPluginTests: XCTestCase {
     func testTargetPathsOpensDirectlyForOneOrTwoAndViewForMoreThanTwo() {
         XCTAssertEqual(
             MacRelauncherCoordinator.targetPathsToOpen(
-                changelogPaths: ["/changelog/2026-12/28-one"],
-                multiFallbackPath: "/changelog/since-last-launch"
+                changelogPaths: ["/projects/spiti/changelog/2026-12/28-one"],
+                multiFallbackPath: "/projects/spiti/changelog/since-last-launch"
             ),
-            ["/changelog/2026-12/28-one"]
+            ["/projects/spiti/changelog/2026-12/28-one"]
         )
         XCTAssertEqual(
             MacRelauncherCoordinator.targetPathsToOpen(
-                changelogPaths: ["/changelog/2026-12/28-one", "/changelog/2026-12/28-two"],
-                multiFallbackPath: "/changelog/since-last-launch"
+                changelogPaths: ["/projects/spiti/changelog/2026-12/28-one", "/projects/spiti/changelog/2026-12/28-two"],
+                multiFallbackPath: "/projects/spiti/changelog/since-last-launch"
             ),
-            ["/changelog/2026-12/28-one", "/changelog/2026-12/28-two"]
+            ["/projects/spiti/changelog/2026-12/28-one", "/projects/spiti/changelog/2026-12/28-two"]
         )
         XCTAssertEqual(
             MacRelauncherCoordinator.targetPathsToOpen(
                 changelogPaths: [
-                    "/changelog/2026-12/28-one",
-                    "/changelog/2026-12/28-two",
-                    "/changelog/2026-12/28-three"
+                    "/projects/spiti/changelog/2026-12/28-one",
+                    "/projects/spiti/changelog/2026-12/28-two",
+                    "/projects/spiti/changelog/2026-12/28-three"
                 ],
-                multiFallbackPath: "/changelog/since-last-launch"
+                multiFallbackPath: "/projects/spiti/changelog/since-last-launch"
             ),
-            ["/changelog/since-last-launch"]
+            ["/projects/spiti/changelog/since-last-launch"]
         )
     }
 
@@ -56,8 +56,8 @@ final class MacRelauncherPluginTests: XCTestCase {
             consumeAppliedChangesAction: {
                 MacRelauncherAppliedChangesPayload(
                     group: "personal",
-                    changelogPaths: ["/changelog/2026-12/28-plugin-refactor"],
-                    sinceLastLaunchPath: "/changelog/since-last-launch"
+                    changelogPaths: ["/projects/spiti/changelog/2026-12/28-plugin-refactor"],
+                    sinceLastLaunchPath: "/projects/spiti/changelog/since-last-launch"
                 )
             }
         )
@@ -67,7 +67,7 @@ final class MacRelauncherPluginTests: XCTestCase {
 
         XCTAssertEqual(lifecycle.openedNotes.count, 1)
         XCTAssertEqual(lifecycle.openedNotes.first?.group, "personal")
-        XCTAssertEqual(lifecycle.openedNotes.first?.path, "/changelog/2026-12/28-plugin-refactor")
+        XCTAssertEqual(lifecycle.openedNotes.first?.path, "/projects/spiti/changelog/2026-12/28-plugin-refactor")
         XCTAssertEqual(lifecycle.openedNotes.first?.placement, PanePlacement(disposition: .newTab))
     }
 
@@ -80,7 +80,7 @@ final class MacRelauncherPluginTests: XCTestCase {
                 consumed = true
                 return MacRelauncherAppliedChangesPayload(
                     group: "personal",
-                    changelogPaths: ["/changelog/2026-12/28-a"]
+                    changelogPaths: ["/projects/spiti/changelog/2026-12/28-a"]
                 )
             }
         )
@@ -107,7 +107,7 @@ final class MacRelauncherPluginTests: XCTestCase {
             MacRelauncherStatusPayload(
                 generation: 1,
                 group: "personal",
-                changelogPaths: ["/changelog/2026-12/28-a"],
+                changelogPaths: ["/projects/spiti/changelog/2026-12/28-a"],
                 staged: true
             )
         )
@@ -124,7 +124,7 @@ final class MacRelauncherPluginTests: XCTestCase {
         XCTAssertEqual(until, fixedNow.addingTimeInterval(300))
 
         coordinator.openPendingChangelog()
-        XCTAssertEqual(lifecycle.openedNotes.map(\.path), ["/changelog/2026-12/28-a"])
+        XCTAssertEqual(lifecycle.openedNotes.map(\.path), ["/projects/spiti/changelog/2026-12/28-a"])
 
         coordinator.cancel()
         XCTAssertEqual(coordinator.state, .cancelled)
@@ -134,7 +134,7 @@ final class MacRelauncherPluginTests: XCTestCase {
             MacRelauncherStatusPayload(
                 generation: 2,
                 group: "personal",
-                changelogPaths: ["/changelog/2026-12/28-a", "/changelog/2026-12/28-b"],
+                changelogPaths: ["/projects/spiti/changelog/2026-12/28-a", "/projects/spiti/changelog/2026-12/28-b"],
                 staged: true
             )
         )
