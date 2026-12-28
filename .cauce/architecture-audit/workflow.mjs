@@ -211,13 +211,12 @@ export function buildAuditBrief({
       : '3. **Review-Mode Concrete Diff Bar:** You are auditing a concrete code diff. Ground every blocker in actual diff lines (and called handlers when tracing FFI/IPC wakeup work). Do NOT block on unrelated pre-existing code outside the diff.'
 
   const priorRoundBlock =
-    round > 1
+    round > 1 && Array.isArray(priorBlockers) && priorBlockers.length > 0
       ? [
           `## Audit Round Context (Round ${round} of ${maxRounds})`,
           'Focus on verifying that prior blockers were resolved without introducing new in-scope architectural defects. Do NOT re-litigate settled design choices or widen scope into new subsystems.',
-          ...(Array.isArray(priorBlockers) && priorBlockers.length > 0
-            ? ['Prior round blockers to verify:', ...priorBlockers.map(b => `- ${b}`)]
-            : []),
+          'Prior round blockers to verify:',
+          ...priorBlockers.map(b => `- ${b}`),
         ].join('\n')
       : ''
 
@@ -344,7 +343,7 @@ function writeBriefFile(attrs, ctx) {
     depGraphMermaid: attrs.checks?.depGraph?.mermaid ?? '',
     round: ctx.round,
     maxRounds: attrs.target.max_rounds ?? DEFAULT_MAX_ROUNDS,
-    priorBlockers: attrs.review?.blockers ?? [],
+    priorBlockers: attrs.review?.prior_blockers ?? [],
   })
   writeFileSync(briefPath, content, 'utf8')
   return briefPath
@@ -366,13 +365,23 @@ export default {
       'target.label': targetLabelFor({ mode: cfg.mode, repo: cfg.repo, planPath: cfg.planPath, key: ctx.key }),
     }
   },
-  onContinue: (_attrs, [rawArg]) => {
-    if (!rawArg) return {}
-    const cfg = parseInitConfig(rawArg)
-    return {
-      'target.auditor_cmd': cfg.auditorCmd,
-      'target.max_rounds': cfg.maxRounds,
+  onContinue: (attrs, [rawArg], ctx) => {
+    const patch = {}
+    if (Array.isArray(attrs.review?.blockers) && attrs.review.blockers.length > 0) {
+      patch['review.prior_blockers'] = attrs.review.blockers
     }
+    if (rawArg) {
+      const cfg = parseInitConfig(rawArg)
+      patch['target.mode'] = cfg.mode
+      patch['target.repo'] = cfg.repo
+      patch['target.base_ref'] = cfg.baseRef
+      patch['target.plan_path'] = cfg.planPath
+      patch['target.spec_path'] = cfg.specPath
+      patch['target.auditor_cmd'] = cfg.auditorCmd
+      patch['target.max_rounds'] = cfg.maxRounds
+      patch['target.label'] = targetLabelFor({ mode: cfg.mode, repo: cfg.repo, planPath: cfg.planPath, key: ctx.key })
+    }
+    return patch
   },
   attributes: {
     'target.mode': {},
@@ -480,6 +489,7 @@ export default {
     },
     'review.verdict': {},
     'review.blockers': { initial: [] },
+    'review.prior_blockers': { initial: [] },
     'review.follow_ups': { initial: [] },
     'review.signal_trace': { initial: [] },
   },
@@ -521,7 +531,7 @@ export default {
     },
     audit: {
       description: 'Run zero-context hostile architecture auditor.',
-      reset: ['review.verdict'],
+      reset: ['review.verdict', 'review.blockers', 'review.follow_ups', 'review.signal_trace'],
       commands: [
         {
           name: 'hostile-auditor',
