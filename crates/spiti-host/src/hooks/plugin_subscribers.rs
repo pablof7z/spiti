@@ -169,20 +169,19 @@ pub(super) fn dispatch_plugin_hook_subscribers(
                         &text,
                         &document,
                     )?;
-                    let properties_json =
-                        serde_json::to_string(&hook_frontmatter(&observed.values))?;
-                    Ok(Some((logical_path, properties_json)))
+                    let properties = hook_frontmatter(&observed.values);
+                    Ok(Some((logical_path, properties)))
                 })
                 .ok()
                 .flatten();
-            let Some((logical_path, properties_json)) = resolved else {
+            let Some((logical_path, properties)) = resolved else {
                 return;
             };
             let ctx = notes_peer::spiti_plugin_api::PluginHookContext {
                 group_id: group_id.to_string(),
                 event: "note.updated".to_string(),
                 logical_path,
-                properties_json,
+                properties,
                 is_local_edit: !saw_remote,
                 is_agent_edit: false,
             };

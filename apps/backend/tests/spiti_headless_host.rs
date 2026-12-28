@@ -227,7 +227,7 @@ async fn shared_local_notes_bumps_data_revision_on_note_and_plugin_writes() {
             None,
         )
         .unwrap();
-    assert!(pad_res.ok && pad_res.did_mutate);
+    assert!(pad_res.did_mutate);
     let snap2 = peer.sync_snapshot();
     assert!(
         snap2.plugin_data_revision > snap1.plugin_data_revision,

@@ -1,4 +1,4 @@
-use std::{path::Path, process::Command, time::Duration};
+use std::{path::Path, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use iroh::EndpointId;
@@ -25,7 +25,7 @@ use crate::{
 
 use super::{
     context::{build_note_context_from_store, note_attachment_kinds},
-    journal::{MAX_ERROR_SNIPPET_BYTES, truncate_utf8},
+    journal::MAX_ERROR_SNIPPET_BYTES,
     matcher::{EditOrigin, HOOK_LOOPBACK_SESSION_ID, HookPayload, NoteEventContext, evaluate_hook},
 };
 
@@ -258,61 +258,26 @@ pub async fn evaluate_search_query_with_engine(
     let engine = engine_path.to_path_buf();
     let target_path = ctx.path.clone();
 
-    tokio::task::spawn_blocking(move || {
-        let cmd = Command::new(&engine);
-        let (status, stdout_bytes, stderr_bytes) = match super::subprocess::run_bounded_subprocess(
-            cmd,
-            super::subprocess::SubprocessRequest {
-                stdin_bytes: input_bytes,
-                timeout: SEARCH_ENGINE_TIMEOUT,
+    let result = tokio::task::spawn_blocking(move || {
+        crate::search_engine::evaluate_bytes(
+            &engine,
+            input_bytes,
+            crate::search_engine::SearchEnginePolicy {
+                timeout: Some(SEARCH_ENGINE_TIMEOUT),
                 max_stdout_bytes: Some(MAX_SEARCH_STDOUT_BYTES),
-                max_stderr_bytes: MAX_SEARCH_STDERR_BYTES,
+                stderr_mode: crate::search_engine::StderrMode::Capture {
+                    max_bytes: MAX_SEARCH_STDERR_BYTES,
+                    snippet_bytes: MAX_ERROR_SNIPPET_BYTES,
+                },
             },
-        ) {
-            super::subprocess::SubprocessOutcome::SpawnError(err) => {
-                return Err(err)
-                    .with_context(|| format!("spawn spiti-search-engine at {}", engine.display()));
-            }
-            super::subprocess::SubprocessOutcome::TimedOut { .. } => {
-                bail!(
-                    "spiti-search-engine timed out after {}s",
-                    SEARCH_ENGINE_TIMEOUT.as_secs()
-                );
-            }
-            super::subprocess::SubprocessOutcome::WaitFailed { .. } => {
-                bail!("failed waiting for spiti-search-engine");
-            }
-            super::subprocess::SubprocessOutcome::Exited {
-                status,
-                stdout,
-                stderr,
-                ..
-            } => (status, stdout, stderr),
-        };
-        let stderr_text = String::from_utf8_lossy(&stderr_bytes).trim().to_owned();
-
-        if !status.success() {
-            let detail = if stderr_text.is_empty() {
-                format!("exited with status {}", status.code().unwrap_or(-1))
-            } else {
-                truncate_utf8(&stderr_text, MAX_ERROR_SNIPPET_BYTES)
-            };
-            bail!("spiti-search-engine failed: {detail}");
-        }
-
-        let result: Value = serde_json::from_slice(&stdout_bytes)
-            .context("invalid JSON from spiti-search-engine")?;
-        let matching_paths = result
-            .get("matchingNotePaths")
-            .and_then(Value::as_array)
-            .context("spiti-search-engine response missing matchingNotePaths")?;
-        Ok(matching_paths.iter().any(|p| {
-            p.as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case(&target_path))
-        }))
+        )
     })
     .await
-    .context("spiti-search-engine worker task failed")?
+    .context("spiti-search-engine worker task failed")??;
+    Ok(result
+        .matching_note_paths
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(&target_path)))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -76,16 +76,6 @@ impl ActionRenderContext {
     }
 }
 
-/// Parses `MosaicoGroupSettings` from optional synced JSON.
-pub fn parse_group_settings(raw: Option<&str>) -> Result<MosaicoGroupSettings, PluginError> {
-    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(MosaicoGroupSettings::default());
-    };
-    serde_json::from_str::<MosaicoGroupSettings>(s).map_err(|e| {
-        PluginError::InvalidConfig(format!("invalid Mosaico group settings JSON: {e}"))
-    })
-}
-
 /// Extracts all `{ask:<question>}` slots in template order.
 pub fn extract_ask_prompts(template: &str) -> Vec<AskPromptSpec> {
     let mut prompts = Vec::new();

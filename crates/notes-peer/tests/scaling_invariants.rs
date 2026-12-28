@@ -558,7 +558,7 @@ fn plugin_resolution_and_actions_avoid_catalog_room_loro_decodes() -> Result<()>
         "human".into(),
         None,
     )?;
-    assert!(first.ok && first.did_mutate);
+    assert!(first.did_mutate);
     assert_eq!(first.updated_properties.len(), 1);
     assert_eq!(
         first.updated_properties[0].storage_path,
@@ -581,7 +581,7 @@ fn plugin_resolution_and_actions_avoid_catalog_room_loro_decodes() -> Result<()>
         "human".into(),
         None,
     )?;
-    assert!(second.ok && !second.did_mutate);
+    assert!(!second.did_mutate);
     assert!(second.updated_properties.is_empty());
 
     let all_props = local.read_all_plugin_note_properties()?;

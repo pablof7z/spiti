@@ -531,12 +531,11 @@ fn apply_post_commit_effects(
             .unwrap_or_else(|| "cli".to_string());
         let role = if session.is_some() { "agent" } else { "human" }.to_string();
         for (display_path, plugin_id, key, val) in plugin_mutations {
-            let payload_json = serde_json::json!({ "key": key, "value": val }).to_string();
-            peer.invoke_plugin_note_action(
-                display_path.clone(),
-                plugin_id,
-                "set_property".to_string(),
-                payload_json,
+            peer.invoke_plugin_note_action_internal(
+                &display_path,
+                &plugin_id,
+                "set_property",
+                serde_json::json!({ "key": key, "value": val }),
                 author.clone(),
                 role.clone(),
                 None,

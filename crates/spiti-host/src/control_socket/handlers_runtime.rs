@@ -22,7 +22,7 @@ pub(super) async fn handle_runtime(
             plugin_id,
             action,
             path,
-            payload_json,
+            payload,
             author,
             role,
         } => {
@@ -40,22 +40,19 @@ pub(super) async fn handle_runtime(
                 };
                 let canonical_logical = resolver.logical_for_storage(&storage).as_str().to_owned();
                 let res = peer
-                    .invoke_plugin_note_action(
-                        canonical_logical.clone(),
-                        plugin_id,
-                        action,
-                        payload_json,
+                    .invoke_plugin_note_action_internal(
+                        &canonical_logical,
+                        &plugin_id,
+                        &action,
+                        payload,
                         author,
                         role,
                         None,
                     )
                     .map_err(|err| anyhow::anyhow!("{err}"))?;
-                let payload: serde_json::Value = serde_json::from_str(&res.payload_json)
-                    .unwrap_or_else(|_| serde_json::Value::String(res.payload_json));
                 Ok(serde_json::json!({
                     "path": canonical_logical,
-                    "action_ok": res.ok,
-                    "result": payload,
+                    "result": res.payload,
                 }))
             })
             .await

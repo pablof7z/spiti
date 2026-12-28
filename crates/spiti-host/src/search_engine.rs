@@ -2,7 +2,11 @@ use std::{
     collections::{HashMap, HashSet},
     env,
     ffi::OsStr,
+    io::{Read, Write},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -20,8 +24,8 @@ use crate::{
 };
 
 /// A member record passed to `spiti-search-engine` for `"me"` / `@mention` / `assigned` rules.
-#[derive(Clone, Debug, Default, Serialize)]
-pub(crate) struct SearchMember {
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SearchMember {
     pub id: String,
     pub name: String,
     pub detail: Option<String>,
@@ -66,7 +70,7 @@ impl SearchRoster {
 /// Note content as consumed by the evaluator. Storage metadata stays in notes-peer.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct SearchEngineNote {
+pub struct SearchEngineNote {
     pub path: String,
     #[serde(rename = "text")]
     pub markdown: String,
@@ -87,17 +91,296 @@ impl From<SearchNote> for SearchEngineNote {
     }
 }
 
-#[derive(Deserialize)]
+/// Owned snapshot payload exchanged between `ControlRequest::SearchSnapshot`, CLI search,
+/// and `spiti-search-engine`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct NoteSelectionSnapshot {
-    group: Value,
-    notes: Vec<SearchEngineNote>,
-    catalog_mappings: Vec<LogicalPathMapping>,
+pub struct SearchSnapshotPayload {
+    pub group: String,
+    #[serde(rename = "group_id")]
+    pub group_id: String,
+    #[serde(default)]
+    pub member_id: Option<String>,
+    #[serde(default)]
+    pub members: Vec<SearchMember>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence: Option<Vec<Value>>,
+    #[serde(default)]
+    pub property_types: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_property_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_path: Option<String>,
+    #[serde(default)]
+    pub notes: Vec<SearchEngineNote>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub view_definitions: Vec<notes_peer::view_definition::ViewDefinition>,
+    #[serde(default)]
+    pub catalog_mappings: Vec<notes_peer::LogicalPathMapping>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_query: Option<Value>,
+    pub now_ms: i64,
 }
 
-#[derive(Deserialize)]
-struct SelectedPath {
-    path: String,
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchEvalEntry {
+    pub path: String,
+    pub title: String,
+    pub kind: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub updated_at_ms: i64,
+    pub is_archived: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchEvalTodoItem {
+    pub id: String,
+    pub text: String,
+    pub level: i64,
+    pub is_checked: bool,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub link_target: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchEvalTodoGroup {
+    pub path: String,
+    pub title: String,
+    #[serde(default)]
+    pub items: Vec<SearchEvalTodoItem>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchEvalCalendarItem {
+    pub id: String,
+    pub path: String,
+    pub title: String,
+    pub property_key: String,
+    pub property_type: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub is_all_day: bool,
+}
+
+/// Typed 6-field response emitted by `spiti-search-engine`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchEvalResponse {
+    #[serde(default)]
+    pub matching_count: usize,
+    #[serde(default)]
+    pub matching_note_paths: Vec<String>,
+    #[serde(default)]
+    pub entries: Vec<SearchEvalEntry>,
+    #[serde(default)]
+    pub todo_groups: Vec<SearchEvalTodoGroup>,
+    #[serde(default)]
+    pub calendar_items: Vec<SearchEvalCalendarItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kanban_board: Option<Value>,
+}
+
+/// Typed CLI output for `spiti search`.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchCommandOutput {
+    pub group: String,
+    #[serde(flatten)]
+    pub result: SearchEvalResponse,
+}
+
+pub enum StderrMode {
+    Inherit,
+    Capture {
+        max_bytes: usize,
+        snippet_bytes: usize,
+    },
+}
+
+pub struct SearchEnginePolicy {
+    pub timeout: Option<Duration>,
+    pub max_stdout_bytes: Option<usize>,
+    pub stderr_mode: StderrMode,
+}
+
+/// Runs `spiti-search-engine` with the given serializable request and execution policy,
+/// decoding stdout once into `SearchEvalResponse`.
+pub fn evaluate<R: Serialize>(
+    engine_path: &Path,
+    request: &R,
+    policy: SearchEnginePolicy,
+) -> Result<SearchEvalResponse> {
+    let input_bytes =
+        serde_json::to_vec(request).context("serialize spiti-search-engine payload")?;
+    evaluate_bytes(engine_path, input_bytes, policy)
+}
+
+/// Runs `spiti-search-engine` with pre-serialized request bytes and execution policy,
+/// decoding stdout once into `SearchEvalResponse`.
+pub fn evaluate_bytes(
+    engine_path: &Path,
+    input_bytes: Vec<u8>,
+    policy: SearchEnginePolicy,
+) -> Result<SearchEvalResponse> {
+    let mut cmd = Command::new(engine_path);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+    match policy.stderr_mode {
+        StderrMode::Inherit => {
+            cmd.stderr(Stdio::inherit());
+        }
+        StderrMode::Capture { .. } => {
+            cmd.stderr(Stdio::piped());
+        }
+    }
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("spawn spiti-search-engine at {}", engine_path.display()))?;
+
+    let max_stdout = policy.max_stdout_bytes;
+    let stdout_handle = child.stdout.take().map(|mut stdout| {
+        thread::spawn(move || {
+            let mut captured = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match stdout.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if let Some(limit) = max_stdout {
+                            let remaining = limit.saturating_sub(captured.len());
+                            if remaining > 0 {
+                                captured.extend_from_slice(&chunk[..n.min(remaining)]);
+                            }
+                        } else {
+                            captured.extend_from_slice(&chunk[..n]);
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            captured
+        })
+    });
+
+    let stderr_capture_cfg = match policy.stderr_mode {
+        StderrMode::Inherit => None,
+        StderrMode::Capture {
+            max_bytes,
+            snippet_bytes,
+        } => Some((max_bytes, snippet_bytes)),
+    };
+    let stderr_handle = stderr_capture_cfg.and_then(|(max_bytes, _)| {
+        child.stderr.take().map(|mut stderr| {
+            thread::spawn(move || {
+                let mut captured = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match stderr.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            let remaining = max_bytes.saturating_sub(captured.len());
+                            if remaining > 0 {
+                                captured.extend_from_slice(&chunk[..n.min(remaining)]);
+                            }
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+                String::from_utf8_lossy(&captured).trim().to_owned()
+            })
+        })
+    });
+
+    let stdin_handle = child.stdin.take().map(|mut stdin| {
+        thread::spawn(move || stdin.write_all(&input_bytes).and_then(|_| stdin.flush()))
+    });
+
+    let status = if let Some(limit) = policy.timeout {
+        let deadline = Instant::now() + limit;
+        let mut timed_out = false;
+        let exit_status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        timed_out = true;
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        };
+        if timed_out {
+            bail!("spiti-search-engine timed out after {}s", limit.as_secs());
+        }
+        exit_status.context("failed waiting for spiti-search-engine")?
+    } else {
+        child
+            .wait()
+            .context("failed waiting for spiti-search-engine")?
+    };
+
+    let stdin_res = stdin_handle.and_then(|h| h.join().ok());
+    let stdout_bytes = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr_text = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    if !status.success() {
+        if let Some((_, snippet_bytes)) = stderr_capture_cfg {
+            let detail = if stderr_text.is_empty() {
+                format!("exited with status {}", status.code().unwrap_or(-1))
+            } else {
+                truncate_utf8_snippet(&stderr_text, snippet_bytes)
+            };
+            bail!("spiti-search-engine failed: {detail}");
+        }
+        bail!("Spiti search evaluator failed");
+    }
+
+    if let Some(Err(err)) = stdin_res {
+        return Err(err).context("send query to search evaluator");
+    }
+
+    serde_json::from_slice(&stdout_bytes).context("invalid JSON from spiti-search-engine")
+}
+
+fn truncate_utf8_snippet(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &s[..end])
 }
 
 pub enum QueryRead {
@@ -106,18 +389,19 @@ pub enum QueryRead {
 }
 
 pub struct EvaluatedSearch {
-    pub group: Value,
-    result: Value,
+    pub group: String,
+    result: SearchEvalResponse,
     resolver: PathResolver,
     active_paths: HashSet<String>,
     notes: HashMap<String, SearchEngineNote>,
 }
 
 impl EvaluatedSearch {
-    pub fn from_snapshot(snapshot: &Value, result: Value) -> Result<Self> {
-        let captured = NoteSelectionSnapshot::deserialize(snapshot)
-            .context("invalid captured notes from the peer")?;
-        let mappings = captured
+    pub fn from_snapshot(
+        snapshot: SearchSnapshotPayload,
+        result: SearchEvalResponse,
+    ) -> Result<Self> {
+        let mappings = snapshot
             .catalog_mappings
             .into_iter()
             .map(LogicalPathMapping::into_path_info)
@@ -126,13 +410,13 @@ impl EvaluatedSearch {
             .iter()
             .map(|mapping| mapping.storage_path.comparison_key())
             .collect();
-        let notes = captured
+        let notes = snapshot
             .notes
             .into_iter()
             .map(|note| (note.path.clone(), note))
             .collect();
         Ok(Self {
-            group: captured.group,
+            group: snapshot.group,
             result,
             resolver: PathResolver::from_resolved_paths(mappings),
             active_paths,
@@ -140,17 +424,17 @@ impl EvaluatedSearch {
         })
     }
 
-    pub fn into_search_result(self) -> Value {
-        let mut result = self.result;
-        sanitize_search_result(&mut result, &self.resolver);
-        result["group"] = self.group;
-        result
+    pub fn into_search_result(mut self) -> SearchCommandOutput {
+        sanitize_search_result(&mut self.result, &self.resolver);
+        SearchCommandOutput {
+            group: self.group,
+            result: self.result,
+        }
     }
 
     fn selected_notes(&self) -> Result<Vec<&SearchEngineNote>> {
-        let paths = Vec::<SelectedPath>::deserialize(&self.result["entries"])
-            .context("search evaluator did not return note entries")?;
-        paths
+        self.result
+            .entries
             .iter()
             .map(|entry| {
                 self.notes

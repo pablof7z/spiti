@@ -284,6 +284,13 @@ pub(crate) async fn send_rpc(socket: &Path, request: &ControlRequest) -> Result<
     rpc_call(socket, request).await
 }
 
+pub(crate) async fn send_rpc_typed<T: serde::de::DeserializeOwned>(
+    socket: &Path,
+    request: &ControlRequest,
+) -> Result<T> {
+    rpc_call_typed_inner(socket, request, Some(Duration::from_secs(60)), true).await
+}
+
 pub(crate) async fn send_rpc_connect_only(
     socket: &Path,
     request: &ControlRequest,
@@ -1119,6 +1126,78 @@ async fn rpc_call_inner(
     read_timeout: Option<Duration>,
     allow_autostart: bool,
 ) -> Result<serde_json::Value> {
+    let line = rpc_exchange_line(socket, request, read_timeout, allow_autostart).await?;
+    let value: serde_json::Value = serde_json::from_str(&line)?;
+    if value.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        Ok(value)
+    } else {
+        let code = value
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("error");
+        let msg = value
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("request failed");
+        bail!("{code}: {msg}");
+    }
+}
+
+struct TrueOnly;
+
+impl<'de> serde::Deserialize<'de> for TrueOnly {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = bool::deserialize(deserializer)?;
+        if value {
+            Ok(Self)
+        } else {
+            Err(serde::de::Error::custom("expected ok=true"))
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum RpcReply<T> {
+    Ok {
+        #[allow(dead_code)]
+        ok: TrueOnly,
+        #[serde(flatten)]
+        body: T,
+    },
+    Err {
+        #[allow(dead_code)]
+        ok: bool,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default)]
+        message: Option<String>,
+    },
+}
+
+async fn rpc_call_typed_inner<T: serde::de::DeserializeOwned>(
+    socket: &Path,
+    request: &ControlRequest,
+    read_timeout: Option<Duration>,
+    allow_autostart: bool,
+) -> Result<T> {
+    let line = rpc_exchange_line(socket, request, read_timeout, allow_autostart).await?;
+    match serde_json::from_str::<RpcReply<T>>(&line)? {
+        RpcReply::Ok { body, .. } => Ok(body),
+        RpcReply::Err { error, message, .. } => {
+            let code = error.as_deref().unwrap_or("error");
+            let msg = message.as_deref().unwrap_or("request failed");
+            bail!("{code}: {msg}");
+        }
+    }
+}
+
+async fn rpc_exchange_line(
+    socket: &Path,
+    request: &ControlRequest,
+    read_timeout: Option<Duration>,
+    allow_autostart: bool,
+) -> Result<String> {
     let stream = match timeout(Duration::from_secs(5), UnixStream::connect(socket)).await {
         Ok(Ok(stream)) => stream,
         Ok(Err(err))
@@ -1165,20 +1244,7 @@ async fn rpc_call_inner(
         None => reader.read_line(&mut line).await?,
     };
     ensure!(n > 0, "empty response from Spiti daemon socket");
-    let value: serde_json::Value = serde_json::from_str(&line)?;
-    if value.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-        Ok(value)
-    } else {
-        let code = value
-            .get("error")
-            .and_then(|v| v.as_str())
-            .unwrap_or("error");
-        let msg = value
-            .get("message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("request failed");
-        bail!("{code}: {msg}");
-    }
+    Ok(line)
 }
 
 async fn run_watch(socket: &Path, group: Option<String>, args: WatchArgs) -> Result<()> {

@@ -496,19 +496,22 @@ impl LocalNotes {
     pub(crate) fn path_settings_locked(
         store: &CheckpointStore,
         scope: &PathScope,
-    ) -> Result<std::collections::HashMap<String, String>, WorkspaceError> {
+    ) -> Result<
+        std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+        WorkspaceError,
+    > {
         if !store
             .contains(SETTINGS_ROOM)
             .map_err(|_| WorkspaceError::Read)?
         {
-            return Ok(std::collections::HashMap::new());
+            return Ok(std::collections::BTreeMap::new());
         }
         let catalog_doc = store
             .load(SETTINGS_ROOM)
             .map_err(|_| WorkspaceError::Read)?;
         let catalog =
             SettingsCatalog::load(&catalog_doc.document).map_err(|_| WorkspaceError::Read)?;
-        let mut out = std::collections::HashMap::new();
+        let mut out = std::collections::BTreeMap::new();
         for group in catalog.claims().into_values() {
             let Some(winner) = group.iter().min_by_key(|entry| entry.document) else {
                 continue;
@@ -520,9 +523,7 @@ impl LocalNotes {
             if merged.is_empty() {
                 continue;
             }
-            let json = serde_json::to_string(&serde_json::Value::Object(merged))
-                .map_err(|_| WorkspaceError::Read)?;
-            out.insert(winner.path.scope_path(), json);
+            out.insert(winner.path.scope_path(), merged);
         }
         Ok(out)
     }
@@ -535,25 +536,25 @@ impl LocalNotes {
             .unwrap_or_default()
     }
 
-    pub(crate) fn mutate_root_settings_json<E, F>(
+    pub(crate) fn mutate_root_settings_map<E, F>(
         &self,
         map_store_err: impl Fn(WorkspaceError) -> E,
         mutate: F,
     ) -> Result<(), E>
     where
-        F: FnOnce(Option<&str>) -> Result<String, E>,
+        F: FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<(), E>,
     {
-        self.mutate_settings_json(map_store_err, |_| Ok("/".to_string()), mutate)
+        self.mutate_settings_map(map_store_err, |_| Ok("/".to_string()), mutate)
     }
 
-    pub(crate) fn mutate_settings_json<E, F>(
+    pub(crate) fn mutate_settings_map<E, F>(
         &self,
         map_store_err: impl Fn(WorkspaceError) -> E,
         resolve_scope: impl FnOnce(&mut CheckpointStore) -> Result<String, E>,
         mutate: F,
     ) -> Result<(), E>
     where
-        F: FnOnce(Option<&str>) -> Result<String, E>,
+        F: FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<(), E>,
     {
         let mut store = self
             .store
@@ -565,24 +566,13 @@ impl LocalNotes {
         let mut mutation_err: Option<E> = None;
         let result =
             self.update_path_settings_locked(&mut store, settings_path, |store, entries, _| {
-                let existing_map = Self::read_settings_claims(store, entries, true)?;
-                let existing_json = if existing_map.is_empty() {
-                    None
-                } else {
-                    Some(
-                        serde_json::to_string(&serde_json::Value::Object(existing_map))
-                            .map_err(|_| WorkspaceError::Save)?,
-                    )
-                };
-                match mutate(existing_json.as_deref()) {
-                    Ok(updated) => {
-                        let value: serde_json::Value =
-                            serde_json::from_str(&updated).map_err(|_| WorkspaceError::Save)?;
-                        let serde_json::Value::Object(map) = value else {
-                            return Err(WorkspaceError::Save);
-                        };
-                        Ok(if map.is_empty() { None } else { Some(map) })
-                    }
+                let mut existing_map = Self::read_settings_claims(store, entries, true)?;
+                match mutate(&mut existing_map) {
+                    Ok(()) => Ok(if existing_map.is_empty() {
+                        None
+                    } else {
+                        Some(existing_map)
+                    }),
                     Err(err) => {
                         mutation_err = Some(err);
                         Err(WorkspaceError::Save)
@@ -1117,7 +1107,14 @@ impl LocalNotes {
         let scope = self
             .own_scope_locked(&store)
             .map_err(|_| WorkspaceError::Read)?;
-        Self::path_settings_locked(&store, &scope)
+        let parsed = Self::path_settings_locked(&store, &scope)?;
+        let mut out = std::collections::HashMap::with_capacity(parsed.len());
+        for (scope_path, map) in parsed {
+            let json = serde_json::to_string(&serde_json::Value::Object(map))
+                .map_err(|_| WorkspaceError::Read)?;
+            out.insert(scope_path, json);
+        }
+        Ok(out)
     }
 
     /// Reads the synced workspace property type registry from `PROPERTY_SCHEMA_ROOM`
@@ -1190,22 +1187,30 @@ impl LocalNotes {
         expected_json: Option<String>,
         settings_json: Option<String>,
     ) -> Result<bool, WorkspaceError> {
-        let expected: serde_json::Value =
-            serde_json::from_str(expected_json.as_deref().unwrap_or("{}"))
-                .map_err(|_| WorkspaceError::Save)?;
-        if !expected.is_object() {
-            return Err(WorkspaceError::Save);
-        }
-        match self.mutate_settings_json(
+        let parse_map = |raw: Option<&str>| -> Result<serde_json::Map<String, serde_json::Value>, WorkspaceError> {
+            match raw {
+                None => Ok(serde_json::Map::new()),
+                Some(s) => {
+                    let value: serde_json::Value =
+                        serde_json::from_str(s).map_err(|_| WorkspaceError::Save)?;
+                    match value {
+                        serde_json::Value::Object(map) => Ok(map),
+                        _ => Err(WorkspaceError::Save),
+                    }
+                }
+            }
+        };
+        let expected = parse_map(expected_json.as_deref())?;
+        let next = parse_map(settings_json.as_deref())?;
+        match self.mutate_settings_map(
             Some,
             |_| Ok(path),
             |current| {
-                let current: serde_json::Value = serde_json::from_str(current.unwrap_or("{}"))
-                    .map_err(|_| Some(WorkspaceError::Save))?;
-                if current != expected {
+                if *current != expected {
                     return Err(None);
                 }
-                Ok(settings_json.unwrap_or_else(|| "{}".to_owned()))
+                *current = next;
+                Ok(())
             },
         ) {
             Ok(()) => Ok(true),

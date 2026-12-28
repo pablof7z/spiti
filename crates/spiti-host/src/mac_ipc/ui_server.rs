@@ -125,14 +125,8 @@ impl MacHostServer {
                                     return;
                                 }
                                 let trimmed = line.trim();
-                                let response_json = if let Ok(val) =
-                                    serde_json::from_str::<serde_json::Value>(trimmed)
-                                    && val.get("command").and_then(|v| v.as_str()) == Some("ping")
-                                {
-                                    r#"{"ok":true}"#.to_owned()
-                                } else {
-                                    bridge.handle_command_json(trimmed.to_owned()).await
-                                };
+                                let response_json =
+                                    bridge.handle_command_json(trimmed.to_owned()).await;
                                 let mut bytes = response_json.into_bytes();
                                 if !bytes.ends_with(b"\n") {
                                     bytes.push(b'\n');

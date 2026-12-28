@@ -4114,7 +4114,7 @@ mod tests {
             "human".into(),
             None,
         )?;
-        assert!(action.ok && action.did_mutate);
+        assert!(action.did_mutate);
         // Own-origin write is skipped on guest's drain.
         let guest_delta = guest.drain_plugin_data_changes()?;
         assert!(!guest_delta.full_refresh);

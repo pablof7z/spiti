@@ -1,0 +1,16 @@
+# Implementation Plan: JSON Decoding Boundary Consolidation
+
+**Branch**: `069-json-decoding-boundaries` | **Date**: 2026-12-28 | **Spec**: [spec.md](spec.md)
+**Architecture Source**: `/projects/spiti/work/architecture/json-decoding-boundary-violations/architecture` (18 hostile-gate rounds + 2 `interrogate` adversaries)
+
+## Technical Context
+- **Rust (`crates/spiti-plugin-api`, `crates/notes-peer`, `crates/spiti-host`, `apps/backend`, `plugins/*/rust`)**: Host Rust built/tested via `sira run ... -- tools/bazelw test //...` and `tools/rust-fmt`. NotesPeer XCFramework rebuilt via `apps/ios/scripts/build-notes-peer.sh` when UniFFI signatures change.
+- **Swift (`apps/ios/SpitiPluginKit`, `apps/ios/Spiti`, `plugins/*/ios`, `apps/backend/search-engine`)**: Xcode project regenerated with `xcodegen generate --spec apps/ios/project.yml` when adding/moving/deleting Swift files; verified via `sira run ... --claim spiti.xcode -- tools/test`.
+- **Android (`apps/android/app/src/main/kotlin/...`)**: Kotlin callers of `FfiPluginNoteActionResult` / `FfiProviderActionResult` updated in sync with UniFFI changes; `check-android-guardrails.py` verified locally (`android: not-verified` runtime per `AGENTS.md`).
+- **Guardrails (`apps/ios/scripts/check-ios-guardrails.py`, `test_check_ios_guardrails.py`)**: All 5 structural guardrails with zero allowlists.
+
+## Compilable 4-Wave Architecture
+1. **Wave 1 (Rust + UniFFI + Android/Swift FFI glue)**: `JsonObject` in `spiti-plugin-api`, `mutate_settings_map`, `MountBinding.options: JsonObject`, bulk `plugin_group_settings()`, `SpitiRustPlugin::patch_mount_options`, `invoke_note_action` `&Value` + single `Result<Value, PluginError>` error channel (dropping dead `ok: bool` across Rust, CLI, Swift, Android), typed `SearchSnapshot` + `SearchEvalResponse` + `rpc_typed<T>`, Mosaico/Pad/echo-test/host Rust boundary cleanups, rebuild `NotesPeer` + `SpitiHost` XCFrameworks.
+2. **Wave 2 (`SpitiPluginKit` + Host Bridges + All 5 Swift Plugins atomically)**: `PluginJSONBoundary.swift`, `BlockingFFIRunner.swift`, `Bridges/SpitiPluginHostTransport.swift`, `Bridges/SpitiPluginNoteDataBridge.swift`, migrate Mosaico (3 typed collaborators, delete dead `MosaicoActionsSettingsView`), Pad (`PadAnnotationViews.swift`), TTS29 (`Transports/TTS29PlayerBridgeClient.swift`), MacRelauncher (`Transports/MacRelauncherClient.swift`), Terminal, and host/plugin test doubles.
+3. **Wave 3 (Core Mac & iOS non-plugin cleanups — Linux-safe)**: `LocalSettingsStore.swift`, `Bridges/PathSettingsBridge.swift`, `Bridges/MacControlHostBridge.swift` + `Bridges/MacAppCommandServer.swift`, `HookWhereClauseCodec.swift` + `HookRuleEditorDraft`, `DaemonHookErrorStore.swift`, `CustomSortSubmenuView.swift`, `TodoSortStore.swift`, `MacAppLifecycleHost.swift`, `CommandPreferencesFile.swift`, `ViewDocument.swift` (inline view parser/resolution), `PinnedCommand.swift`, `TypingPerfProbe.swift`, `SpitiReviewFixtures.swift`.
+4. **Wave 4 (Structural Guardrails)**: Add all 5 zero-allowlist guardrails (`no-json-codec-in-swiftui`, `no-json-codec-outside-plugin-transports`, `no-spiti-host-import-outside-bridges`, `no-spi-host-transport-outside-bridges`, `no-raw-notes-peer-json-outside-bridges`) to `check-ios-guardrails.py` + `test_check_ios_guardrails.py` + `AGENTS.md`.

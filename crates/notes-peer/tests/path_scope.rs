@@ -138,7 +138,7 @@ async fn full_and_scoped_peers_sync_in_scope_bidirectionally_and_exclude_out_of_
         "human".into(),
         None,
     )?;
-    assert!(in_scope_action.ok && in_scope_action.did_mutate);
+    assert!(in_scope_action.did_mutate);
     let secret_action = founder.invoke_plugin_note_action(
         "/secret/plan".into(),
         "pad".into(),
@@ -148,7 +148,7 @@ async fn full_and_scoped_peers_sync_in_scope_bidirectionally_and_exclude_out_of_
         "human".into(),
         None,
     )?;
-    assert!(secret_action.ok && secret_action.did_mutate);
+    assert!(secret_action.did_mutate);
 
     founder.start_sync().await?;
     let invite = founder.issue_invite("Rocking Life".into())?;
@@ -249,7 +249,7 @@ async fn full_and_scoped_peers_sync_in_scope_bidirectionally_and_exclude_out_of_
         "human".into(),
         None,
     )?;
-    assert!(scoped_action.ok && scoped_action.did_mutate);
+    assert!(scoped_action.did_mutate);
 
     scoped.synchronize().await?;
 
@@ -289,7 +289,7 @@ async fn full_and_scoped_peers_sync_in_scope_bidirectionally_and_exclude_out_of_
         "human".into(),
         None,
     )?;
-    assert!(founder_pad_list.ok && !founder_pad_list.did_mutate);
+    assert!(!founder_pad_list.did_mutate);
     assert!(
         founder_pad_list.payload_json.contains("from scoped"),
         "plugin sidecar entry from scoped peer must replicate to founder: {}",

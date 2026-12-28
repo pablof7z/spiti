@@ -482,12 +482,11 @@ impl MacControlHostServer {
                 serde_json::from_str(&hook_json).map_err(|err| MacHooksError::OperationFailed {
                     detail: format!("invalid hook draft: {err}"),
                 })?;
-            let event: crate::config::HookEvent =
-                serde_json::from_value(serde_json::Value::String(event)).map_err(|err| {
-                    MacHooksError::OperationFailed {
-                        detail: format!("invalid hook event: {err}"),
-                    }
-                })?;
+            let event = crate::config::HookEvent::parse(&event).map_err(|err| {
+                MacHooksError::OperationFailed {
+                    detail: format!("invalid hook event: {err}"),
+                }
+            })?;
             self.run_hook_async(move |manager| async move {
                 let outcome = crate::hooks::test_hook_match(
                     &manager,

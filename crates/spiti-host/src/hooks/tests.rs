@@ -2207,7 +2207,7 @@ fn plugin_hook_subscriber_panic_does_not_block_healthy_subscribers() {
         group_id: "g1".to_string(),
         event: "note.updated".to_string(),
         logical_path: "/notes/test".to_string(),
-        properties_json: "{}".to_string(),
+        properties: BTreeMap::new(),
         is_local_edit: true,
         is_agent_edit: false,
     };
@@ -2403,7 +2403,7 @@ async fn plugin_property_update_fires_note_updated_and_respects_noop_and_agent_a
         "human".into(),
         None,
     )?;
-    assert!(action_res.ok && action_res.did_mutate);
+    assert!(action_res.did_mutate);
     let mut payloads = Vec::new();
     for _ in 0..30 {
         let captured = fs::read_to_string(&capture_file).unwrap_or_default();
@@ -3083,10 +3083,10 @@ async fn non_property_plugin_writes_skip_hooks_and_subscribers_and_preserve_agen
             "recorder"
         }
         fn on_note_event(&self, ctx: &PluginHookContext) -> Result<(), PluginError> {
-            self.events
-                .lock()
-                .unwrap()
-                .push((ctx.logical_path.clone(), ctx.properties_json.clone()));
+            self.events.lock().unwrap().push((
+                ctx.logical_path.clone(),
+                serde_json::to_string(&ctx.properties).unwrap(),
+            ));
             Ok(())
         }
     }
@@ -3250,10 +3250,10 @@ async fn plugin_property_writes_coalesce_and_fire_with_same_batch_catalog_change
             "recorder"
         }
         fn on_note_event(&self, ctx: &PluginHookContext) -> Result<(), PluginError> {
-            self.events
-                .lock()
-                .unwrap()
-                .push((ctx.logical_path.clone(), ctx.properties_json.clone()));
+            self.events.lock().unwrap().push((
+                ctx.logical_path.clone(),
+                serde_json::to_string(&ctx.properties).unwrap(),
+            ));
             Ok(())
         }
     }
@@ -3415,10 +3415,10 @@ async fn full_sync_and_active_reload_preserve_plugin_subscribers_and_surviving_h
             "recorder"
         }
         fn on_note_event(&self, ctx: &PluginHookContext) -> Result<(), PluginError> {
-            self.events
-                .lock()
-                .unwrap()
-                .push((ctx.logical_path.clone(), ctx.properties_json.clone()));
+            self.events.lock().unwrap().push((
+                ctx.logical_path.clone(),
+                serde_json::to_string(&ctx.properties).unwrap(),
+            ));
             Ok(())
         }
     }

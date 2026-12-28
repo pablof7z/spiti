@@ -185,19 +185,18 @@ impl PathProvider for EchoPathProvider {
         rel_path: &str,
         action: ProviderAction,
     ) -> Result<ProviderActionResult, PluginError> {
+        #[derive(serde::Deserialize)]
+        struct EchoActionPayload {
+            message: String,
+        }
         if action.action_id != "echo" {
             return Err(PluginError::InvalidAction(action.action_id));
         }
-        let parsed: serde_json::Value = serde_json::from_str(&action.payload_json)
+        let parsed: EchoActionPayload = serde_json::from_str(&action.payload_json)
             .map_err(|e| PluginError::InvalidAction(e.to_string()))?;
-        let text = parsed
-            .get("message")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| PluginError::InvalidAction("missing message".to_string()))?;
-        self.messages.lock().unwrap().push(text.to_string());
+        self.messages.lock().unwrap().push(parsed.message);
         let updated = self.read(ctx, rel_path)?;
         Ok(ProviderActionResult {
-            ok: true,
             message: Some("echoed".to_string()),
             updated_payload: Some(updated),
         })

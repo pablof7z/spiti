@@ -9,7 +9,6 @@ use fava_nip19::Nip19;
 use fava_primitives::{Event, PublicKey};
 use fava_simple_groups::SimpleGroupMetadata;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use spiti_plugin_api::{
     ArtifactPayload, NodeCapabilities, PathProvider, PluginError, ProviderAction,
     ProviderActionResult, ProviderContext, ProviderDelta, StatusTone, VirtualNode, VirtualPage,
@@ -29,7 +28,7 @@ mod delivery;
 
 use conversation::MosaicoResourcePath;
 pub use delivery::DispatchActionPromptResult;
-use delivery::MosaicoActionOrigin;
+use delivery::MosaicoProviderAction;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -264,10 +263,7 @@ impl MosaicoPathProvider {
     }
 
     fn parse_options(ctx: &ProviderContext) -> MosaicoMountOptions {
-        if ctx.options_json.trim().is_empty() {
-            return MosaicoMountOptions::default();
-        }
-        serde_json::from_str(&ctx.options_json).unwrap_or_default()
+        ctx.options.deserialize().unwrap_or_default()
     }
 
     fn load_profiles(
@@ -1025,16 +1021,8 @@ impl PathProvider for MosaicoPathProvider {
         action: ProviderAction,
     ) -> Result<ProviderActionResult, PluginError> {
         let target = MosaicoResourcePath::mounted(validate_rel_path(rel_path)?);
-        let payload = serde_json::from_str(&action.payload_json).map_err(|error| {
-            PluginError::InvalidAction(format!("invalid payload_json: {error}"))
-        })?;
-        self.invoke_target(
-            &Self::parse_options(ctx),
-            target,
-            MosaicoActionOrigin::Mounted,
-            &action.action_id,
-            &payload,
-        )
+        let parsed = MosaicoProviderAction::decode_str(&action.action_id, &action.payload_json)?;
+        self.invoke_target(&Self::parse_options(ctx), target, parsed)
     }
 }
 
@@ -1202,6 +1190,12 @@ fn infer_agent_from_handle(handle: &str) -> String {
         .to_string()
 }
 
+#[derive(Deserialize)]
+struct NostrProfileContent {
+    display_name: Option<String>,
+    name: Option<String>,
+}
+
 pub(crate) fn decode_profile(event: &Event) -> DecodedProfile {
     let host = first_tag_value(event, "host")
         .unwrap_or_default()
@@ -1210,16 +1204,16 @@ pub(crate) fn decode_profile(event: &Event) -> DecodedProfile {
     let agent_slug = first_tag_value(event, "agent-slug")
         .unwrap_or_default()
         .to_string();
-    let name = serde_json::from_str::<Value>(&event.content)
+    let name = serde_json::from_str::<NostrProfileContent>(&event.content)
         .ok()
-        .and_then(|v| {
-            ["display_name", "name"].into_iter().find_map(|k| {
-                v.get(k)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-            })
+        .and_then(|c| {
+            [c.display_name, c.name]
+                .into_iter()
+                .flatten()
+                .find_map(|s| {
+                    let trimmed = s.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                })
         })
         .unwrap_or_default();
 
@@ -1542,7 +1536,8 @@ mod tests {
         let ctx = ProviderContext {
             group_id: "g1".to_string(),
             mount_id: "m1".to_string(),
-            options_json: r#"{"workspace":"household"}"#.to_string(),
+            options: spiti_plugin_api::JsonObject::from_json_str(r#"{"workspace":"household"}"#)
+                .unwrap(),
         };
 
         let root = provider.list_children(&ctx, "", None, 50).unwrap();
@@ -1581,7 +1576,7 @@ mod tests {
                 },
             )
             .unwrap();
-        assert!(send_res.ok);
+        assert!(send_res.message.is_some());
 
         // Catalog discovers workspaces and channels directly from the relay without a mount
         let catalog = provider.load_catalog(None).unwrap();
@@ -1742,7 +1737,8 @@ mod tests {
         let ctx = ProviderContext {
             group_id: "g1".to_string(),
             mount_id: "m1".to_string(),
-            options_json: r#"{"workspace":"household"}"#.to_string(),
+            options: spiti_plugin_api::JsonObject::from_json_str(r#"{"workspace":"household"}"#)
+                .unwrap(),
         };
 
         // Initial read: q1 is unanswered, orphan answer remains visible.
@@ -1912,7 +1908,8 @@ mod tests {
         let ctx = ProviderContext {
             group_id: "g1".to_string(),
             mount_id: "m1".to_string(),
-            options_json: r#"{"workspace":"household"}"#.to_string(),
+            options: spiti_plugin_api::JsonObject::from_json_str(r#"{"workspace":"household"}"#)
+                .unwrap(),
         };
 
         // 1. Validation failures: invalid option ID and duplicate question ID.
@@ -1962,7 +1959,6 @@ mod tests {
                 },
             )
             .unwrap();
-        assert!(ch_res.ok);
         let ch_dto: MosaicoChannelPayloadDto =
             serde_json::from_slice(&ch_res.updated_payload.unwrap().bytes).unwrap();
         assert_eq!(
@@ -1985,7 +1981,6 @@ mod tests {
                 },
             )
             .unwrap();
-        assert!(sess_res.ok);
         let sess_dto: MosaicoSessionPayloadDto =
             serde_json::from_slice(&sess_res.updated_payload.unwrap().bytes).unwrap();
         let android_msg = sess_dto
@@ -2096,7 +2091,8 @@ mod tests {
         let ctx = ProviderContext {
             group_id: "g1".to_string(),
             mount_id: "m1".to_string(),
-            options_json: r#"{"workspace":"household"}"#.to_string(),
+            options: spiti_plugin_api::JsonObject::from_json_str(r#"{"workspace":"household"}"#)
+                .unwrap(),
         };
 
         let long_answer = "x".repeat(3_995);
@@ -2114,7 +2110,7 @@ mod tests {
                 },
             )
             .expect("3,995-char freeform answer should succeed with truncated content");
-        assert!(res.ok);
+        assert!(res.message.is_some());
 
         let published: Vec<Event> = transport.events().into_iter().map(|(_, ev)| ev).collect();
         assert_eq!(published.len(), 1);
@@ -2193,7 +2189,8 @@ mod tests {
         let ctx = ProviderContext {
             group_id: "g1".to_string(),
             mount_id: "m1".to_string(),
-            options_json: r#"{"workspace":"household"}"#.to_string(),
+            options: spiti_plugin_api::JsonObject::from_json_str(r#"{"workspace":"household"}"#)
+                .unwrap(),
         };
 
         let initial = provider.read(&ctx, "channels/household").unwrap();
@@ -2303,7 +2300,7 @@ mod tests {
         let ctx = ProviderContext {
             group_id: "g1".to_string(),
             mount_id: "m1".to_string(),
-            options_json: "{}".to_string(),
+            options: spiti_plugin_api::JsonObject::empty(),
         };
 
         let artifact = provider.read(&ctx, "channels/digdig").unwrap();

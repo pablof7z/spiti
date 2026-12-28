@@ -2912,7 +2912,7 @@ final class PluginHostTests: XCTestCase {
             role: "agent",
             invocationContextJson: nil
         )
-        XCTAssertTrue(mosaicoRes.ok)
+        XCTAssertTrue(mosaicoRes.didMutate)
         try store.reload()
         XCTAssertGreaterThan(store.pluginHost.noteData.dataRevision(for: "/alpha"), alphaDataRev0)
         XCTAssertGreaterThan(store.pluginHost.noteData.documentRevision(for: "/alpha"), alphaDocRev0)
@@ -2940,7 +2940,7 @@ final class PluginHostTests: XCTestCase {
             role: "agent",
             invocationContextJson: nil
         )
-        XCTAssertTrue(padRes.ok)
+        XCTAssertTrue(padRes.didMutate)
         try store.reload()
 
         XCTAssertGreaterThan(store.pluginHost.noteData.dataRevision(for: "/alpha"), alphaDataRev1)

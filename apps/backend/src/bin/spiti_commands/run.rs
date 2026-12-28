@@ -274,7 +274,7 @@ async fn execute_daemon_plugin_action(
         .filter(|p| !p.is_empty())
         .with_context(|| format!("`spiti run {command_id}` requires `--path <PATH>`"))?
         .to_owned();
-    let payload_json = serde_json::Value::Object(parsed_arguments.clone()).to_string();
+    let payload = serde_json::Value::Object(parsed_arguments.clone());
     let author = args
         .author
         .clone()
@@ -288,26 +288,13 @@ async fn execute_daemon_plugin_action(
             plugin_id: plugin_id.to_owned(),
             action: action.to_owned(),
             path,
-            payload_json,
+            payload,
             author,
             role,
         },
     )
     .await?;
-    let ok = resp
-        .get("action_ok")
-        .or_else(|| resp.get("ok"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(true);
     let inner = resp.get("result");
-    if !ok {
-        let detail = inner
-            .and_then(|v| v.get("error").and_then(serde_json::Value::as_str))
-            .map(ToOwned::to_owned)
-            .or_else(|| inner.map(|v| v.to_string()))
-            .unwrap_or_else(|| format!("command '{command_id}' failed"));
-        bail!("{detail}");
-    }
     render_command_result(&command_id, inner, args.json)
 }
 

@@ -4566,6 +4566,7 @@ dependencies = [
 name = "spiti-plugin-echo-test"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
  "spiti-plugin-api",
 ]

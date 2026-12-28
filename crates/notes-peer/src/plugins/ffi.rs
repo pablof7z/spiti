@@ -2,16 +2,14 @@
 //!
 //! All `PathProvider` I/O executes strictly OUTSIDE `LocalNotes.store` mutex.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
 use spiti_plugin_api::{
-    ArtifactPayload, DeltaKind, NodeCapabilities, PluginCapabilities, PluginDescriptor,
-    PluginError, PluginNoteActionContext, PluginNoteActionResult, ProviderAction,
-    ProviderActionResult, ProviderDelta, StatusTone,
+    ArtifactPayload, DeltaKind, JsonObject, NodeCapabilities, PluginCapabilities, PluginDescriptor,
+    PluginError, PluginNoteActionContext, ProviderAction, ProviderActionResult, ProviderDelta,
+    StatusTone,
 };
-
-use spiti_plugin_api::PATCH_MOUNT_OPTIONS_QUERY;
 
 use crate::ffi::LocalNotes;
 use crate::logical_path::{LogicalPath, PathResolver};
@@ -19,8 +17,8 @@ use crate::path_scope::PathScope;
 use crate::plugins::config::{
     MountBinding, MountMatcher, MountOptionsUpdate, active_mount_scope, parse_exact_mount_path,
     parse_group_mounts, parse_group_mounts_from_map, parse_group_plugin_settings,
-    remove_mount_in_root_json, set_plugin_settings_in_root_json,
-    update_mount_options_in_settings_json, upsert_mount_in_root_json,
+    remove_mount_in_root_map, set_plugin_settings_in_root_map,
+    update_mount_options_in_settings_map, upsert_mount_in_root_map,
 };
 use crate::plugins::note_data::LoroPluginNoteStore;
 use crate::plugins::router::{MountPointNode, NamespaceRouter, ResolvedPath};
@@ -110,8 +108,15 @@ pub struct FfiPluginNoteProperty {
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiPluginNoteActionResult {
-    pub ok: bool,
     pub payload_json: String,
+    pub did_mutate: bool,
+    pub updated_properties: Vec<FfiPluginNoteProperty>,
+}
+
+/// Rust-internal parsed result of `LocalNotes::invoke_plugin_note_action_internal`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteActionExecutionResult {
+    pub payload: serde_json::Value,
     pub did_mutate: bool,
     pub updated_properties: Vec<FfiPluginNoteProperty>,
 }
@@ -127,17 +132,6 @@ pub struct FfiPluginSyncDelta {
     pub full_refresh: bool,
     pub changed_notes: Vec<FfiPluginSyncNote>,
     pub updated_properties: Vec<FfiPluginNoteProperty>,
-}
-
-impl From<PluginNoteActionResult> for FfiPluginNoteActionResult {
-    fn from(r: PluginNoteActionResult) -> Self {
-        Self {
-            ok: r.ok,
-            payload_json: r.payload_json,
-            did_mutate: false,
-            updated_properties: Vec::new(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -198,12 +192,16 @@ impl From<MountBinding> for FfiMountBinding {
             MountMatcher::Exact(p) => (Some(p.as_str().to_string()), None),
             MountMatcher::Pattern(pat) => (None, Some(pat)),
         };
+        let options_json = b
+            .options
+            .to_json_string()
+            .unwrap_or_else(|_| "{}".to_string());
         Self {
             id: b.id,
             mount_path,
             pattern,
             plugin_id: b.plugin_id,
-            options_json: b.options_json,
+            options_json,
             source_token: None,
         }
     }
@@ -213,12 +211,13 @@ impl TryFrom<FfiMountBinding> for MountBinding {
     type Error = FfiPluginError;
 
     fn try_from(b: FfiMountBinding) -> Result<Self, Self::Error> {
+        let options = JsonObject::from_json_str(&b.options_json)?;
         Ok(MountBinding::validated(
             &b.id,
             &b.plugin_id,
             b.mount_path.as_deref(),
             b.pattern.as_deref(),
-            &b.options_json,
+            options,
         )?)
     }
 }
@@ -380,7 +379,6 @@ impl From<ProviderDelta> for FfiProviderDelta {
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiProviderActionResult {
-    pub ok: bool,
     pub message: Option<String>,
     pub updated_payload: Option<FfiArtifactPayload>,
 }
@@ -388,7 +386,6 @@ pub struct FfiProviderActionResult {
 impl From<ProviderActionResult> for FfiProviderActionResult {
     fn from(r: ProviderActionResult) -> Self {
         Self {
-            ok: r.ok,
             message: r.message,
             updated_payload: r.updated_payload.map(Into::into),
         }
@@ -467,14 +464,62 @@ impl LocalNotes {
         Ok(())
     }
 
+    /// Returns synced plugin mounts visible within this peer's `PathScope` paired with their source tokens.
+    pub(crate) fn plugin_mounts_internal(
+        &self,
+    ) -> Result<Vec<(String, MountBinding)>, FfiPluginError> {
+        let store = self
+            .store_lock()
+            .map_err(|detail| FfiPluginError::ProviderFailure { detail })?;
+        let own_scope =
+            self.own_scope_locked(&store)
+                .map_err(|error| FfiPluginError::ProviderFailure {
+                    detail: error.to_string(),
+                })?;
+        let settings = Self::path_settings_locked(&store, &own_scope).map_err(|error| {
+            FfiPluginError::ProviderFailure {
+                detail: error.to_string(),
+            }
+        })?;
+        let group = Self::group_id_locked(&store);
+        let mounts = parse_group_mounts(&settings);
+        Ok(mounts
+            .into_values()
+            .filter(|(_, binding)| match &binding.matcher {
+                MountMatcher::Exact(lp) => own_scope.matches_logical(lp),
+                MountMatcher::Pattern(pat) => own_scope.matches_mount_pattern(pat),
+            })
+            .map(|(scope, binding)| (mount_source_token(&group, scope), binding))
+            .collect())
+    }
+
+    /// Returns parsed synced per-plugin settings objects for this group.
+    pub(crate) fn plugin_group_settings_internal(
+        &self,
+    ) -> Result<BTreeMap<String, JsonObject>, FfiPluginError> {
+        let store = self
+            .store_lock()
+            .map_err(|detail| FfiPluginError::ProviderFailure { detail })?;
+        let own_scope =
+            self.own_scope_locked(&store)
+                .map_err(|error| FfiPluginError::ProviderFailure {
+                    detail: error.to_string(),
+                })?;
+        let settings = Self::path_settings_locked(&store, &own_scope).map_err(|error| {
+            FfiPluginError::ProviderFailure {
+                detail: error.to_string(),
+            }
+        })?;
+        Ok(parse_group_plugin_settings(&settings))
+    }
+
     /// Replaces options only if the active binding still matches the caller's snapshot.
     fn update_plugin_mount_options(
         &self,
-        expected: FfiMountBinding,
-        options_json: String,
+        expected: &MountBinding,
+        source_token: Option<&str>,
+        options: &JsonObject,
     ) -> Result<(), FfiPluginError> {
-        let source_token = expected.source_token.clone();
-        let expected = MountBinding::try_from(expected)?;
         let store_failure = |e: crate::ffi::WorkspaceError| FfiPluginError::ProviderFailure {
             detail: e.to_string(),
         };
@@ -484,7 +529,7 @@ impl LocalNotes {
         let conflict = || FfiPluginError::Conflict {
             detail: "This mount changed. Reopen it before saving.".to_string(),
         };
-        self.mutate_settings_json(
+        self.mutate_settings_map(
             store_failure,
             |store| {
                 let own_scope =
@@ -494,19 +539,15 @@ impl LocalNotes {
                         })?;
                 let scopes =
                     Self::path_settings_locked(store, &own_scope).map_err(store_failure)?;
-                let scope = active_mount_scope(scopes, &expected.id).ok_or_else(missing)?;
+                let scope = active_mount_scope(&scopes, &expected.id).ok_or_else(missing)?;
                 let current_token = mount_source_token(&Self::group_id_locked(store), &scope);
-                if source_token.as_deref() != Some(current_token.as_str()) {
+                if source_token != Some(current_token.as_str()) {
                     return Err(conflict());
                 }
                 Ok(scope)
             },
-            |existing| match update_mount_options_in_settings_json(
-                existing,
-                &expected,
-                &options_json,
-            )? {
-                MountOptionsUpdate::Applied(updated) => Ok(updated),
+            |existing| match update_mount_options_in_settings_map(existing, expected, options)? {
+                MountOptionsUpdate::Applied => Ok(()),
                 MountOptionsUpdate::Conflict => Err(conflict()),
                 MountOptionsUpdate::Missing => Err(missing()),
             },
@@ -577,56 +618,30 @@ impl LocalNotes {
 
     /// Returns synced plugin mounts visible within this peer's `PathScope`.
     pub fn plugin_mounts(&self) -> Result<Vec<FfiMountBinding>, FfiPluginError> {
-        let store = self
-            .store_lock()
-            .map_err(|detail| FfiPluginError::ProviderFailure { detail })?;
-        let own_scope =
-            self.own_scope_locked(&store)
-                .map_err(|error| FfiPluginError::ProviderFailure {
-                    detail: error.to_string(),
-                })?;
-        let settings = Self::path_settings_locked(&store, &own_scope)
-            .map_err(|error| FfiPluginError::ProviderFailure {
-                detail: error.to_string(),
-            })?
+        Ok(self
+            .plugin_mounts_internal()?
             .into_iter()
-            .collect();
-        let group = Self::group_id_locked(&store);
-        let mounts = parse_group_mounts(&settings);
-        Ok(mounts
-            .into_values()
-            .filter(|(_, binding)| match &binding.matcher {
-                MountMatcher::Exact(lp) => own_scope.matches_logical(lp),
-                MountMatcher::Pattern(pat) => own_scope.matches_mount_pattern(pat),
-            })
-            .map(|(scope, binding)| {
-                let mut binding = FfiMountBinding::from(binding);
-                binding.source_token = Some(mount_source_token(&group, scope));
-                binding
+            .map(|(source_token, binding)| {
+                let mut ffi = FfiMountBinding::from(binding);
+                ffi.source_token = Some(source_token);
+                ffi
             })
             .collect())
     }
 
-    pub fn plugin_group_settings_json(
-        &self,
-        plugin_id: String,
-    ) -> Result<Option<String>, FfiPluginError> {
-        let store = self
-            .store_lock()
-            .map_err(|detail| FfiPluginError::ProviderFailure { detail })?;
-        let own_scope =
-            self.own_scope_locked(&store)
-                .map_err(|error| FfiPluginError::ProviderFailure {
-                    detail: error.to_string(),
+    /// Returns all synced per-plugin settings JSON objects for this group.
+    pub fn plugin_group_settings(&self) -> Result<HashMap<String, String>, FfiPluginError> {
+        let parsed = self.plugin_group_settings_internal()?;
+        let mut out = HashMap::with_capacity(parsed.len());
+        for (plugin_id, obj) in parsed {
+            let json = obj
+                .to_json_string()
+                .map_err(|e| FfiPluginError::ProviderFailure {
+                    detail: e.to_string(),
                 })?;
-        let settings = Self::path_settings_locked(&store, &own_scope)
-            .map_err(|error| FfiPluginError::ProviderFailure {
-                detail: error.to_string(),
-            })?
-            .into_iter()
-            .collect();
-        let plugin_settings = parse_group_plugin_settings(&settings);
-        Ok(plugin_settings.get(&plugin_id).cloned())
+            out.insert(plugin_id, json);
+        }
+        Ok(out)
     }
 
     pub fn set_plugin_group_settings_json(
@@ -634,15 +649,18 @@ impl LocalNotes {
         plugin_id: String,
         settings_json: String,
     ) -> Result<(), FfiPluginError> {
-        self.mutate_root_settings_json(
+        let parsed = if settings_json.trim().is_empty() {
+            None
+        } else {
+            Some(JsonObject::from_json_str(&settings_json)?)
+        };
+        self.mutate_root_settings_map(
             |e| FfiPluginError::ProviderFailure {
                 detail: e.to_string(),
             },
             |existing| {
-                Ok(set_plugin_settings_in_root_json(
-                    existing,
-                    &plugin_id,
-                    &settings_json,
+                Ok(set_plugin_settings_in_root_map(
+                    existing, &plugin_id, parsed,
                 )?)
             },
         )
@@ -650,11 +668,11 @@ impl LocalNotes {
 
     pub fn upsert_plugin_mount(&self, mount: FfiMountBinding) -> Result<(), FfiPluginError> {
         let binding = MountBinding::try_from(mount)?;
-        self.mutate_root_settings_json(
+        self.mutate_root_settings_map(
             |e| FfiPluginError::ProviderFailure {
                 detail: e.to_string(),
             },
-            |existing| Ok(upsert_mount_in_root_json(existing, &binding)?),
+            |existing| Ok(upsert_mount_in_root_map(existing, &binding)?),
         )
     }
 
@@ -678,70 +696,70 @@ impl LocalNotes {
                 return Err(changed_group());
             }
         }
-        let mut current = match original.as_ref() {
-            Some(original) => {
-                let active = self
-                    .plugin_mounts()?
+        let original_parsed = match original {
+            Some(orig) => {
+                let source_token = orig.source_token.clone();
+                let binding = MountBinding::try_from(orig)?;
+                Some((source_token, binding))
+            }
+            None => None,
+        };
+        let (mut source_token, mut current) = match original_parsed.as_ref() {
+            Some((orig_token, orig_binding)) => {
+                let (active_token, active) = self
+                    .plugin_mounts_internal()?
                     .into_iter()
-                    .find(|mount| mount.plugin_id == plugin_id && mount.id == original.id)
+                    .find(|(_, mount)| mount.plugin_id == plugin_id && mount.id == orig_binding.id)
                     .ok_or_else(|| FfiPluginError::NotFound {
                         detail: "This mount is no longer available.".to_owned(),
                     })?;
-                if active.source_token != original.source_token
-                    || active.mount_path != original.mount_path
-                    || active.pattern != original.pattern
+                if orig_token.as_deref() != Some(active_token.as_str())
+                    || active.matcher != orig_binding.matcher
                 {
                     return Err(FfiPluginError::Conflict {
                         detail: "This mount changed. Reopen it before saving.".to_owned(),
                     });
                 }
-                active
+                (Some(active_token), active)
             }
-            None => FfiMountBinding {
-                id: uuid::Uuid::new_v4().to_string(),
-                mount_path: Some(canonical_plugin_mount_path(path.unwrap_or_default(), None)?),
-                pattern: None,
-                plugin_id,
-                options_json: "{}".to_owned(),
-                source_token: None,
-            },
+            None => {
+                let logical_path = parse_exact_mount_path(&canonical_plugin_mount_path(
+                    path.unwrap_or_default(),
+                    None,
+                )?)?;
+                let binding = MountBinding::validated(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &plugin_id,
+                    Some(logical_path.as_str()),
+                    None,
+                    JsonObject::empty(),
+                )?;
+                (None, binding)
+            }
         };
 
-        let parse_json = |raw: &str| {
-            serde_json::from_str::<serde_json::Value>(raw).map_err(|error| {
-                FfiPluginError::InvalidConfig {
-                    detail: error.to_string(),
-                }
-            })
-        };
-        let request = serde_json::json!({
-            "original": parse_json(original.as_ref().map_or("{}", |binding| &binding.options_json))?,
-            "current": parse_json(&current.options_json)?,
-            "draft": parse_json(&edits_json)?,
-        });
-        let patched = self.query_plugin(
-            current.plugin_id.clone(),
-            PATCH_MOUNT_OPTIONS_QUERY.to_owned(),
-            request.to_string(),
+        let empty_original = JsonObject::empty();
+        let original_options = original_parsed
+            .as_ref()
+            .map_or(&empty_original, |(_, binding)| &binding.options);
+        let patched_options = self.plugin_registry().patch_mount_options(
+            &current.plugin_id,
+            original_options,
+            &current.options,
+            &edits_json,
         )?;
-        let options =
-            String::from_utf8(patched).map_err(|error| FfiPluginError::InvalidConfig {
-                detail: error.to_string(),
-            })?;
 
-        if original.is_some() {
-            self.update_plugin_mount_options(current.clone(), options.clone())?;
+        if original_parsed.is_some() {
+            self.update_plugin_mount_options(&current, source_token.as_deref(), &patched_options)?;
         } else {
-            let binding = MountBinding::try_from(FfiMountBinding {
-                options_json: options.clone(),
-                ..current.clone()
-            })?;
-            let MountMatcher::Exact(logical_path) = &binding.matcher else {
+            let mut created = current.clone();
+            created.options = patched_options.clone();
+            let MountMatcher::Exact(logical_path) = &created.matcher else {
                 return Err(FfiPluginError::InvalidConfig {
                     detail: "A new mount requires an exact path.".to_owned(),
                 });
             };
-            self.mutate_settings_json(
+            self.mutate_settings_map(
                 |error| FfiPluginError::ProviderFailure {
                     detail: error.to_string(),
                 },
@@ -752,23 +770,28 @@ impl LocalNotes {
                     self.check_unoccupied_mount_path(store, logical_path)?;
                     Ok("/".to_owned())
                 },
-                |existing| Ok(upsert_mount_in_root_json(existing, &binding)?),
+                |existing| Ok(upsert_mount_in_root_map(existing, &created)?),
             )?;
-            current.source_token = Some(mount_source_token(
+            source_token = Some(mount_source_token(
                 &expected_group_id.to_ascii_lowercase(),
                 "/",
             ));
         }
-        current.options_json = options;
-        Ok(current)
+        current.options = patched_options;
+        let mut ffi = FfiMountBinding::from(current);
+        ffi.source_token = source_token;
+        Ok(ffi)
     }
 
     pub fn remove_plugin_mount(&self, mount_id: String) -> Result<(), FfiPluginError> {
-        self.mutate_root_settings_json(
+        self.mutate_root_settings_map(
             |e| FfiPluginError::ProviderFailure {
                 detail: e.to_string(),
             },
-            |existing| Ok(remove_mount_in_root_json(existing, &mount_id)?),
+            |existing| {
+                remove_mount_in_root_map(existing, &mount_id);
+                Ok(())
+            },
         )
     }
 
@@ -811,7 +834,7 @@ impl LocalNotes {
                 mount_id,
                 rel_path,
                 logical_path,
-                options_json,
+                options,
                 ..
             }) => {
                 // Determine resource_kind lock-free via provider.stat
@@ -824,7 +847,7 @@ impl LocalNotes {
                 let ctx = spiti_plugin_api::ProviderContext {
                     group_id,
                     mount_id: mount_id.clone(),
-                    options_json,
+                    options,
                 };
                 let resource_kind = provider
                     .stat(&ctx, &rel_path)
@@ -1260,6 +1283,13 @@ impl LocalNotes {
         role: String,
         invocation_context_json: Option<String>,
     ) -> Result<FfiPluginNoteActionResult, FfiPluginError> {
+        let payload: serde_json::Value = if payload_json.trim().is_empty() {
+            serde_json::Value::Object(serde_json::Map::new())
+        } else {
+            serde_json::from_str(&payload_json).map_err(|e| FfiPluginError::InvalidAction {
+                detail: format!("invalid payload_json: {e}"),
+            })?
+        };
         let invocation_context = match invocation_context_json {
             Some(ref raw) if !raw.trim().is_empty() => {
                 let parsed: spiti_plugin_api::CommandInvocationContext = serde_json::from_str(raw)
@@ -1270,15 +1300,25 @@ impl LocalNotes {
             }
             _ => None,
         };
-        self.invoke_plugin_note_action_with_context(
-            logical_path,
-            plugin_id,
-            action_id,
-            payload_json,
+        let result = self.invoke_plugin_note_action_internal(
+            &logical_path,
+            &plugin_id,
+            &action_id,
+            payload,
             author,
             role,
             invocation_context,
-        )
+        )?;
+        let payload_json = serde_json::to_string(&result.payload).map_err(|e| {
+            FfiPluginError::ProviderFailure {
+                detail: format!("failed to serialize note action result: {e}"),
+            }
+        })?;
+        Ok(FfiPluginNoteActionResult {
+            payload_json,
+            did_mutate: result.did_mutate,
+            updated_properties: result.updated_properties,
+        })
     }
 }
 
@@ -1302,21 +1342,21 @@ impl LocalNotes {
 }
 
 impl LocalNotes {
-    /// Rust-internal variant of `invoke_plugin_note_action` that forwards a typed
-    /// `CommandInvocationContext` (for example `HookEvent` from `spiti-host` hooks).
+    /// Rust-internal parsed variant of `invoke_plugin_note_action` taking a parsed
+    /// `serde_json::Value` payload and returning a parsed `NoteActionExecutionResult`.
     #[allow(clippy::too_many_arguments)]
-    pub fn invoke_plugin_note_action_with_context(
+    pub fn invoke_plugin_note_action_internal(
         &self,
-        logical_path: String,
-        plugin_id: String,
-        action_id: String,
-        payload_json: String,
+        logical_path: &str,
+        plugin_id: &str,
+        action_id: &str,
+        payload: serde_json::Value,
         author: String,
         role: String,
         invocation_context: Option<spiti_plugin_api::CommandInvocationContext>,
-    ) -> Result<FfiPluginNoteActionResult, FfiPluginError> {
+    ) -> Result<NoteActionExecutionResult, FfiPluginError> {
         let (note_id, canonical_path, group_id) =
-            self.resolve_note_for_plugin_action(&logical_path, true)?;
+            self.resolve_note_for_plugin_action(logical_path, true)?;
         let commit_message = if role.eq_ignore_ascii_case("agent") && !author.trim().is_empty() {
             Some(crate::history::format_agent_session_message(&author, None))
         } else {
@@ -1326,21 +1366,21 @@ impl LocalNotes {
             LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path.clone())
                 .with_commit_message(commit_message)
                 .with_local_origin(self.origin_id());
-        let group_settings_json = self.plugin_group_settings_json(plugin_id.clone())?;
+        let group_settings = self.plugin_group_settings_internal()?.remove(plugin_id);
         let ctx = PluginNoteActionContext {
             group_id,
             logical_path: canonical_path,
             author,
             role,
-            group_settings_json,
+            group_settings,
             invocation_context,
         };
         let action_result = self.plugin_registry().invoke_note_action(
-            &plugin_id,
+            plugin_id,
             &ctx,
             &note_store,
-            &action_id,
-            &payload_json,
+            action_id,
+            &payload,
         );
         let did_mutate = note_store.did_mutate();
         if did_mutate {
@@ -1352,7 +1392,7 @@ impl LocalNotes {
             self.notify_local_plugin_data_changed();
             self.nudge_sync();
         }
-        let result = action_result?;
+        let result_payload = action_result?;
         let updated_properties = if did_mutate {
             let note_room = crate::workspace::note_room(note_id);
             let mut store = self
@@ -1381,9 +1421,8 @@ impl LocalNotes {
         } else {
             Vec::new()
         };
-        Ok(FfiPluginNoteActionResult {
-            ok: result.ok,
-            payload_json: result.payload_json,
+        Ok(NoteActionExecutionResult {
+            payload: result_payload,
             did_mutate,
             updated_properties,
         })
@@ -1444,9 +1483,9 @@ mod tests {
     use super::*;
     use spiti_plugin_api::{
         PathProvider, PluginActionDescriptor, PluginCapabilities, PluginDescriptor, PluginError,
-        PluginHookContext, PluginHookSubscriber, PluginNoteActionContext, PluginNoteActionResult,
-        PluginNoteStore, ProviderAction, ProviderActionResult, ProviderContext, ProviderDelta,
-        SpitiRustPlugin, VirtualNode, VirtualPage,
+        PluginHookContext, PluginHookSubscriber, PluginNoteActionContext, PluginNoteStore,
+        ProviderAction, ProviderActionResult, ProviderContext, ProviderDelta, SpitiRustPlugin,
+        VirtualNode, VirtualPage,
     };
     use std::sync::{Arc, Mutex};
 
@@ -1559,8 +1598,8 @@ mod tests {
             _ctx: &PluginNoteActionContext,
             store: &dyn PluginNoteStore,
             action_id: &str,
-            payload_json: &str,
-        ) -> Result<PluginNoteActionResult, PluginError> {
+            payload: &serde_json::Value,
+        ) -> Result<serde_json::Value, PluginError> {
             match action_id {
                 "panic-before-write" => panic!("boom before write"),
                 "panic-after-write" => {
@@ -1568,11 +1607,8 @@ mod tests {
                     panic!("boom after write")
                 }
                 "ok-write" => {
-                    store.upsert_entry("panic-plugin", "healthy", payload_json)?;
-                    Ok(PluginNoteActionResult {
-                        ok: true,
-                        payload_json: r#"{"status":"ok"}"#.to_string(),
-                    })
+                    store.upsert_entry("panic-plugin", "healthy", &payload.to_string())?;
+                    Ok(serde_json::json!({"status": "ok"}))
                 }
                 other => Err(PluginError::NotFound(other.to_string())),
             }
@@ -1703,8 +1739,14 @@ mod tests {
             "include_channels": ["#alpha/news"], "exclude_channels": ["#alpha/private"],
             "future": {"version": 1}
         });
+        let original_binding = MountBinding::try_from(original.clone()).unwrap();
+        let next_obj = JsonObject::from_value(next.clone()).unwrap();
         notes
-            .update_plugin_mount_options(original.clone(), next.to_string())
+            .update_plugin_mount_options(
+                &original_binding,
+                original.source_token.as_deref(),
+                &next_obj,
+            )
             .unwrap();
         nested["plugins"]["mounts"][1]["options"] = next;
         let settings = notes.path_settings().unwrap();
@@ -1718,7 +1760,11 @@ mod tests {
         );
 
         assert!(matches!(
-            notes.update_plugin_mount_options(original.clone(), "{}".to_string()),
+            notes.update_plugin_mount_options(
+                &original_binding,
+                original.source_token.as_deref(),
+                &JsonObject::empty(),
+            ),
             Err(FfiPluginError::Conflict { .. }),
         ));
         assert_eq!(notes.path_settings().unwrap(), settings);
@@ -1729,6 +1775,7 @@ mod tests {
             .into_iter()
             .find(|mount| mount.id == "shared")
             .unwrap();
+        let current_binding = MountBinding::try_from(current.clone()).unwrap();
         let fallback =
             serde_json::json!({"plugins": {"mounts": [nested["plugins"]["mounts"][1].clone()]}});
         notes
@@ -1739,14 +1786,22 @@ mod tests {
             .unwrap();
         let with_fallback = notes.path_settings().unwrap();
         assert!(matches!(
-            notes.update_plugin_mount_options(current, "{}".to_string()),
+            notes.update_plugin_mount_options(
+                &current_binding,
+                current.source_token.as_deref(),
+                &JsonObject::empty(),
+            ),
             Err(FfiPluginError::Conflict { .. }),
         ));
         assert_eq!(notes.path_settings().unwrap(), with_fallback);
         notes.remove_plugin_mount("shared".to_string()).unwrap();
         let after_removal = notes.path_settings().unwrap();
         assert!(matches!(
-            notes.update_plugin_mount_options(original, "{}".to_string()),
+            notes.update_plugin_mount_options(
+                &original_binding,
+                original.source_token.as_deref(),
+                &JsonObject::empty(),
+            ),
             Err(FfiPluginError::NotFound { .. }),
         ));
         assert_eq!(notes.path_settings().unwrap(), after_removal);
@@ -1858,7 +1913,7 @@ mod tests {
                 group_id: "g".to_string(),
                 event: "note.updated".to_string(),
                 logical_path: "/note".to_string(),
-                properties_json: "{}".to_string(),
+                properties: BTreeMap::new(),
                 is_local_edit: true,
                 is_agent_edit: false,
             })
@@ -1947,7 +2002,6 @@ mod tests {
                 None,
             )
             .expect("subsequent healthy action must succeed");
-        assert!(ok.ok);
         assert!(ok.did_mutate);
         let entries_after = note_store
             .read_entries("panic-plugin")
@@ -2024,24 +2078,22 @@ mod tests {
             _ctx: &PluginNoteActionContext,
             store: &dyn PluginNoteStore,
             action_id: &str,
-            payload_json: &str,
-        ) -> Result<PluginNoteActionResult, PluginError> {
+            payload: &serde_json::Value,
+        ) -> Result<serde_json::Value, PluginError> {
+            let encoded = payload.to_string();
             match action_id {
                 "set" => {
-                    store.upsert_entry("prop-test", "owner", payload_json)?;
-                    Ok(PluginNoteActionResult {
-                        ok: true,
-                        payload_json: r#"{"ok":true}"#.to_string(),
-                    })
+                    store.upsert_entry("prop-test", "owner", &encoded)?;
+                    Ok(serde_json::json!({"ok": true}))
                 }
                 "invalid-after-write" => {
-                    store.upsert_entry("prop-test", "owner", payload_json)?;
+                    store.upsert_entry("prop-test", "owner", &encoded)?;
                     Err(PluginError::InvalidAction(
                         "post-write validation failed".to_string(),
                     ))
                 }
                 "panic-after-write" => {
-                    store.upsert_entry("prop-test", "owner", payload_json)?;
+                    store.upsert_entry("prop-test", "owner", &encoded)?;
                     panic!("panic after partial write")
                 }
                 other => Err(PluginError::NotFound(other.to_string())),
@@ -2081,7 +2133,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert!(res.ok && res.did_mutate);
+        assert!(res.did_mutate);
         let ui_self_delta = ui_peer.drain_plugin_data_changes().unwrap();
         assert!(!ui_self_delta.full_refresh);
         assert!(ui_self_delta.changed_notes.is_empty());

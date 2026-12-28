@@ -240,7 +240,7 @@ class SpitiPluginHost(
                 adapter?.applyPersistedPluginPropertyDelta(peer, logicalPath, result.updatedProperties)
                 notifyScopedNoteDataMutation(logicalPath, pluginId)
             }
-            return PluginNoteActionResult(ok = result.ok, payloadJson = result.payloadJson)
+            return PluginNoteActionResult(ok = true, payloadJson = result.payloadJson)
         }
     }
 
@@ -742,7 +742,7 @@ class SpitiPluginHost(
             peer.invokeVirtualAction(logicalPath, actionId, payloadJson)
         }
         return PluginActionResult(
-            ok = result.ok,
+            ok = true,
             message = result.message,
             updatedPayload = result.updatedPayload?.let(::mapPayload),
         )

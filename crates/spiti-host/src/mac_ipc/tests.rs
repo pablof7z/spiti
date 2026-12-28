@@ -11,6 +11,11 @@ struct EchoBridge;
 #[async_trait::async_trait]
 impl MacUiCommandBridge for EchoBridge {
     async fn handle_command_json(&self, request_json: String) -> String {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&request_json)
+            && val.get("command").and_then(|v| v.as_str()) == Some("ping")
+        {
+            return r#"{"ok":true}"#.to_owned();
+        }
         serde_json::json!({ "ok": true, "result": request_json }).to_string()
     }
 }
@@ -23,7 +28,7 @@ async fn mac_host_server_serves_ping_forwards_commands_and_cleans_up_socket_on_s
     assert!(server.start(sock.to_string_lossy().into_owned(), Arc::new(EchoBridge)));
     assert!(sock.exists());
 
-    // 1. `ping` answered directly by Rust host.
+    // 1. `ping` forwarded to bridge and answered without Rust JSON pre-parsing.
     let mut s1 = UnixStream::connect(&sock).await.unwrap();
     s1.write_all(b"{\"command\":\"ping\"}\n").await.unwrap();
     let mut line = String::new();

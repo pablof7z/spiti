@@ -212,20 +212,38 @@ fn lookup_mosaico_session_by_pubkey(pubkey: &str) -> Option<MosaicoSessionLookup
     if !output.status.success() {
         return None;
     }
-    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
-    let session = parsed.get("sessions")?.as_array()?.iter().find(|row| {
-        row.get("pubkey").and_then(serde_json::Value::as_str) == Some(pubkey)
-            || row.get("npub").and_then(serde_json::Value::as_str) == Some(pubkey)
-    })?;
+    #[derive(serde::Deserialize)]
+    struct MosaicoCliSessionRow {
+        #[serde(default)]
+        pubkey: Option<String>,
+        #[serde(default)]
+        npub: Option<String>,
+        #[serde(default)]
+        handle: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct MosaicoCliSessionsResponse {
+        #[serde(default)]
+        sessions: Vec<MosaicoCliSessionRow>,
+    }
+
+    let parsed: MosaicoCliSessionsResponse = serde_json::from_slice(&output.stdout).ok()?;
+    let session = parsed
+        .sessions
+        .into_iter()
+        .find(|row| row.pubkey.as_deref() == Some(pubkey) || row.npub.as_deref() == Some(pubkey))?;
     let handle = session
-        .get("handle")
-        .and_then(|v| v.as_str())
+        .handle
+        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())?
         .to_owned();
     let title = session
-        .get("title")
-        .and_then(|v| v.as_str())
+        .title
+        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);

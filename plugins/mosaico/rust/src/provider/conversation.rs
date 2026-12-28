@@ -85,11 +85,12 @@ impl MosaicoPathProvider {
         &self,
         channel: &str,
         relay: Option<&str>,
-    ) -> Result<ArtifactPayload, PluginError> {
-        self.read_target(
-            &Self::direct_channel_options(relay),
-            MosaicoResourcePath::direct_channel(channel)?,
-        )
+    ) -> Result<(MosaicoChannelPayloadDto, String), PluginError> {
+        let target = MosaicoResourcePath::direct_channel(channel)?;
+        let ch = target
+            .channel()
+            .ok_or_else(|| PluginError::InvalidAction("A channel name is required.".into()))?;
+        self.read_channel_dto(&Self::direct_channel_options(relay), ch)
     }
 
     pub fn poll_direct_channel(
@@ -98,13 +99,15 @@ impl MosaicoPathProvider {
         relay: Option<&str>,
         since_cursor: Option<&str>,
         timeout: Duration,
-    ) -> Result<Option<ProviderDelta>, PluginError> {
-        self.poll_target(
-            &Self::direct_channel_options(relay),
-            MosaicoResourcePath::direct_channel(channel)?,
-            since_cursor,
-            timeout,
-        )
+    ) -> Result<Option<(MosaicoChannelPayloadDto, String)>, PluginError> {
+        let opts = Self::direct_channel_options(relay);
+        let target = MosaicoResourcePath::direct_channel(channel)?;
+        let ch = target
+            .channel()
+            .ok_or_else(|| PluginError::InvalidAction("A channel name is required.".into()))?;
+        self.poll_with_wait(&opts, target, since_cursor, timeout, || {
+            self.read_channel_dto(&opts, ch)
+        })
     }
 
     pub(super) fn find_session_conversation(
@@ -129,11 +132,11 @@ impl MosaicoPathProvider {
             .ok_or_else(|| PluginError::NotFound(format!("channel {}", ensure_hash_prefix(target))))
     }
 
-    pub(super) fn read_channel(
+    pub(super) fn read_channel_dto(
         &self,
         opts: &MosaicoMountOptions,
         target: &str,
-    ) -> Result<ArtifactPayload, PluginError> {
+    ) -> Result<(MosaicoChannelPayloadDto, String), PluginError> {
         let channels = self.load_channels(opts)?;
         let profiles = self.load_profiles(opts)?;
         let group_id = self.channel_group_id(target, &channels)?;
@@ -145,9 +148,9 @@ impl MosaicoPathProvider {
             .map(|c| c.display_path.clone())
             .unwrap_or_else(|| "Mosaico Channel".to_string());
         let (messages, raw_cursor) =
-            self.fetch_channel_message_dtos(&opts, &group_id, CHAT_BACKFILL_LIMIT, &profiles)?;
+            self.fetch_channel_message_dtos(opts, &group_id, CHAT_BACKFILL_LIMIT, &profiles)?;
         let sessions = self
-            .load_sessions(&opts, &profiles, &channels)
+            .load_sessions(opts, &profiles, &channels)
             .unwrap_or_default();
         let online_agents: Vec<MosaicoSessionSummaryDto> = sessions
             .into_iter()
@@ -161,6 +164,15 @@ impl MosaicoPathProvider {
             online_agents,
             messages,
         };
+        Ok((dto, cursor_token))
+    }
+
+    pub(super) fn read_channel(
+        &self,
+        opts: &MosaicoMountOptions,
+        target: &str,
+    ) -> Result<ArtifactPayload, PluginError> {
+        let (dto, cursor_token) = self.read_channel_dto(opts, target)?;
         let bytes =
             serde_json::to_vec(&dto).map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
         Ok(ArtifactPayload {
@@ -176,31 +188,24 @@ impl MosaicoPathProvider {
         })
     }
 
-    pub(super) fn poll_target(
+    fn poll_with_wait<T>(
         &self,
         opts: &MosaicoMountOptions,
         destination: MosaicoResourcePath<'_>,
         since_cursor: Option<&str>,
         timeout: Duration,
-    ) -> Result<Option<ProviderDelta>, PluginError> {
+        read_fn: impl Fn() -> Result<(T, String), PluginError>,
+    ) -> Result<Option<(T, String)>, PluginError> {
         // Check immediately for updates that arrived between `read()` and `poll_delta()`
         // (avoids losing edge-triggered `Notify` wakeups).
         if since_cursor.is_some() {
-            let current = self.read_target(opts, destination)?;
-            if current.cursor.as_deref() != since_cursor {
-                let cursor = current
-                    .cursor
-                    .clone()
-                    .unwrap_or_else(|| since_cursor.unwrap_or_default().to_string());
-                return Ok(Some(ProviderDelta {
-                    cursor,
-                    kind: DeltaKind::Refresh,
-                    payload: Some(current),
-                }));
+            let (current, cursor) = read_fn()?;
+            if Some(cursor.as_str()) != since_cursor {
+                return Ok(Some((current, cursor)));
             }
         }
 
-        let channels = self.load_channels(&opts)?;
+        let channels = self.load_channels(opts)?;
         let (group_ids, include_statuses) = if let Some(channel) = destination.channel() {
             (vec![self.channel_group_id(channel, &channels)?], false)
         } else if let Some(handle) = destination.session() {
@@ -220,18 +225,32 @@ impl MosaicoPathProvider {
             timeout,
         )?;
 
-        let refreshed = self.read_target(opts, destination)?;
-        if refreshed.cursor.as_deref() == since_cursor {
+        let (refreshed, cursor) = read_fn()?;
+        if Some(cursor.as_str()) == since_cursor {
             return Ok(None);
         }
-        let cursor = refreshed
-            .cursor
-            .clone()
-            .unwrap_or_else(|| since_cursor.unwrap_or_default().to_string());
-        Ok(Some(ProviderDelta {
+        Ok(Some((refreshed, cursor)))
+    }
+
+    pub(super) fn poll_target(
+        &self,
+        opts: &MosaicoMountOptions,
+        destination: MosaicoResourcePath<'_>,
+        since_cursor: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Option<ProviderDelta>, PluginError> {
+        let updated = self.poll_with_wait(opts, destination, since_cursor, timeout, || {
+            let artifact = self.read_target(opts, destination)?;
+            let cursor = artifact
+                .cursor
+                .clone()
+                .unwrap_or_else(|| since_cursor.unwrap_or_default().to_string());
+            Ok((artifact, cursor))
+        })?;
+        Ok(updated.map(|(payload, cursor)| ProviderDelta {
             cursor,
             kind: DeltaKind::Refresh,
-            payload: Some(refreshed),
+            payload: Some(payload),
         }))
     }
 }

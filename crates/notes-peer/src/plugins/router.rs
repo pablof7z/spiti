@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use spiti_plugin_api::{PathProvider, PluginError, ProviderContext, validate_rel_path};
+use spiti_plugin_api::{JsonObject, PathProvider, PluginError, ProviderContext, validate_rel_path};
 
 use crate::logical_path::{LogicalPath, PathResolver};
 use crate::plugins::PluginRegistry;
@@ -27,7 +27,7 @@ pub enum ResolvedPath {
         mount_root: LogicalPath,
         rel_path: String,
         logical_path: LogicalPath,
-        options_json: String,
+        options: JsonObject,
     },
     UnavailablePlugin {
         plugin_id: String,
@@ -96,7 +96,7 @@ impl<'a> NamespaceRouter<'a> {
             mount_root,
             rel_path,
             logical_path: logical_path.clone(),
-            options_json: binding.options_json.clone(),
+            options: binding.options.clone(),
         })
     }
 
@@ -112,7 +112,7 @@ impl<'a> NamespaceRouter<'a> {
                 mount_id,
                 mount_root,
                 rel_path,
-                options_json,
+                options,
                 ..
             }) => {
                 let provider = self
@@ -122,7 +122,7 @@ impl<'a> NamespaceRouter<'a> {
                 let ctx = ProviderContext {
                     group_id: self.group_id.clone(),
                     mount_id,
-                    options_json,
+                    options,
                 };
                 Ok((provider, ctx, mount_root, rel_path))
             }
@@ -306,13 +306,13 @@ mod tests {
                 id: "m-echo".to_string(),
                 matcher: MountMatcher::Exact(LogicalPath::parse("/virtual/echo").unwrap()),
                 plugin_id: "echo-test".to_string(),
-                options_json: "{}".to_string(),
+                options: JsonObject::empty(),
             },
             MountBinding {
                 id: "m-missing".to_string(),
                 matcher: MountMatcher::Exact(LogicalPath::parse("/virtual/other").unwrap()),
                 plugin_id: "missing-plugin".to_string(),
-                options_json: "{}".to_string(),
+                options: JsonObject::empty(),
             },
         ];
         let registry = PluginRegistry::new(vec![Arc::new(EchoTestPlugin::new())]);

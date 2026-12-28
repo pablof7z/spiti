@@ -10,11 +10,84 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
-/// Pure provider query that applies a mount editor draft to the current options.
-pub const PATCH_MOUNT_OPTIONS_QUERY: &str = "patch_mount_options";
+/// Validated JSON object carried across Rust plugin boundaries without string re-parsing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsonObject(serde_json::Value);
+
+impl JsonObject {
+    pub fn empty() -> Self {
+        Self(serde_json::Value::Object(serde_json::Map::new()))
+    }
+
+    pub fn from_map(map: serde_json::Map<String, serde_json::Value>) -> Self {
+        Self(serde_json::Value::Object(map))
+    }
+
+    pub fn from_value(value: serde_json::Value) -> Result<Self, PluginError> {
+        if value.is_object() {
+            Ok(Self(value))
+        } else {
+            Err(PluginError::InvalidConfig(
+                "expected a JSON object".to_string(),
+            ))
+        }
+    }
+
+    pub fn from_json_str(raw: &str) -> Result<Self, PluginError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(Self::empty());
+        }
+        let value: serde_json::Value = serde_json::from_str(trimmed)
+            .map_err(|e| PluginError::InvalidConfig(format!("invalid JSON object: {e}")))?;
+        Self::from_value(value)
+    }
+
+    pub fn as_value(&self) -> &serde_json::Value {
+        &self.0
+    }
+
+    pub fn into_value(self) -> serde_json::Value {
+        self.0
+    }
+
+    pub fn as_map(&self) -> &serde_json::Map<String, serde_json::Value> {
+        self.0
+            .as_object()
+            .expect("JsonObject invariant: inner value is always Value::Object")
+    }
+
+    pub fn deserialize<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
+        T::deserialize(&self.0)
+    }
+
+    pub fn to_json_string(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(&self.0)
+    }
+}
+
+impl Default for JsonObject {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl Serialize for JsonObject {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for JsonObject {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let map = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
+        Ok(Self::from_map(map))
+    }
+}
 
 /// Typed error returned by compiled plugins and host plugin dispatch.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -204,7 +277,7 @@ pub struct NodeCapabilities {
 pub struct ProviderContext {
     pub group_id: String,
     pub mount_id: String,
-    pub options_json: String,
+    pub options: JsonObject,
 }
 
 /// Mount-relative node returned by `PathProvider::list_children` and `stat`.
@@ -265,7 +338,6 @@ pub struct ProviderAction {
 /// Result of `PathProvider::invoke`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderActionResult {
-    pub ok: bool,
     pub message: Option<String>,
     pub updated_payload: Option<ArtifactPayload>,
 }
@@ -310,7 +382,7 @@ pub struct PluginHookContext {
     pub group_id: String,
     pub event: String,
     pub logical_path: String,
-    pub properties_json: String,
+    pub properties: BTreeMap<String, serde_json::Value>,
     pub is_local_edit: bool,
     pub is_agent_edit: bool,
 }
@@ -434,19 +506,12 @@ pub struct PluginNoteActionContext {
     pub logical_path: String,
     pub author: String,
     pub role: String,
-    /// Synced per-group settings JSON for the target plugin (from `.settings.json`), if configured.
+    /// Synced per-group settings for the target plugin (from `.settings.json`), if configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group_settings_json: Option<String>,
+    pub group_settings: Option<JsonObject>,
     /// Ambient invocation context (interactive editor selection/cursor or hook event slice).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invocation_context: Option<CommandInvocationContext>,
-}
-
-/// Structured JSON result returned by `SpitiRustPlugin::invoke_note_action`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginNoteActionResult {
-    pub ok: bool,
-    pub payload_json: String,
 }
 
 /// Root trait implemented by every compiled Rust plugin crate.
@@ -499,6 +564,18 @@ pub trait SpitiRustPlugin: Send + Sync {
         )))
     }
 
+    /// Applies a mount editor draft to the current mount options.
+    fn patch_mount_options(
+        &self,
+        _original: &JsonObject,
+        _current: &JsonObject,
+        _edits_json: &str,
+    ) -> Result<JsonObject, PluginError> {
+        Err(PluginError::NotFound(
+            "patch_mount_options not supported".into(),
+        ))
+    }
+
     /// Declares note properties owned by this plugin (stored out-of-band in
     /// `plugin/<note_uuid>` rather than Markdown YAML frontmatter).
     fn owned_property_descriptors(&self) -> Vec<PluginPropertyDescriptor> {
@@ -524,8 +601,8 @@ pub trait SpitiRustPlugin: Send + Sync {
         _ctx: &PluginNoteActionContext,
         _store: &dyn PluginNoteStore,
         action_id: &str,
-        _payload_json: &str,
-    ) -> Result<PluginNoteActionResult, PluginError> {
+        _payload: &serde_json::Value,
+    ) -> Result<serde_json::Value, PluginError> {
         Err(PluginError::NotFound(format!(
             "unsupported note action: {action_id}"
         )))

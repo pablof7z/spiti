@@ -5,7 +5,7 @@ use anyhow::Result;
 use crate::{
     cli_path::{missing_note_error, resolve_existing_with_hint},
     daemon::GroupManager,
-    search_engine::{SearchEngineRequest, SearchRoster, engine_presence},
+    search_engine::{SearchRoster, engine_presence},
     workspace_peer::ReadNoteOutcome,
 };
 
@@ -40,7 +40,8 @@ pub(super) async fn handle_notes(
                         .into_iter()
                         .map(engine_presence)
                         .collect();
-                    let mut body = serde_json::json!(SearchEngineRequest {
+                    let body = serde_json::json!(crate::search_engine::SearchSnapshotPayload {
+                        group: group_label,
                         group_id: group_id_str,
                         member_id: roster.current_member_id,
                         members: roster.members,
@@ -50,17 +51,18 @@ pub(super) async fn handle_notes(
                         match_only: None,
                         match_path: None,
                         notes: search_notes.notes.into_iter().map(Into::into).collect(),
-                        catalog_mappings: &search_notes.catalog_mappings,
-                        view_definitions: &search_notes.view_definitions,
-                        view: None,
                         view_path: search_notes
                             .view_definitions
                             .first()
                             .map(|view| view.path.clone()),
+                        catalog_mappings: search_notes.catalog_mappings,
+                        view_definitions: search_notes.view_definitions,
+                        view: None,
+                        extra_text: None,
                         time_zone: None,
+                        note_query: None,
                         now_ms: crate::change_attribution::now_epoch_ms(),
                     });
-                    body["group"] = serde_json::Value::String(group_label);
                     ControlResponse::Ok { ok: true, body }
                 }
                 Ok(Err(error)) => ControlResponse::Error {

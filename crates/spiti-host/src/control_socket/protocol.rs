@@ -102,7 +102,7 @@ pub enum ControlRequest {
         action: String,
         path: String,
         #[serde(default)]
-        payload_json: String,
+        payload: serde_json::Value,
         #[serde(default)]
         author: String,
         #[serde(default)]

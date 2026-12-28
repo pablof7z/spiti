@@ -14,13 +14,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use spiti_host::control_socket::ControlRequest;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use super::{MAX_STDIN_BYTES, send_rpc};
+use super::{MAX_STDIN_BYTES, send_rpc, send_rpc_typed};
 
 #[derive(Deserialize)]
 struct Group {
@@ -41,6 +41,11 @@ async fn rpc(socket: &Path, request: &ControlRequest) -> Result<Value> {
         .context("peer response timed out; read the affected notes before retrying")?
 }
 
+async fn rpc_typed<T: DeserializeOwned>(socket: &Path, request: &ControlRequest) -> Result<T> {
+    timeout(Duration::from_secs(45), send_rpc_typed(socket, request))
+        .await
+        .context("peer response timed out; read the affected notes before retrying")?
+}
 fn group_display_label(group: &Group) -> String {
     if let Some(slug) = group.slug.as_deref().filter(|s| !s.is_empty()) {
         return slug.to_owned();
@@ -95,7 +100,7 @@ pub(super) async fn resolve_group(socket: &Path, selector: Option<&str>) -> Resu
     }
 }
 
-fn print_json(response: &Value) -> Result<()> {
+fn print_json<T: Serialize + ?Sized>(response: &T) -> Result<()> {
     writeln!(
         stdout().lock(),
         "{}",

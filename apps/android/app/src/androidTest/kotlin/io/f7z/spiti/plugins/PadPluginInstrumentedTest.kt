@@ -36,7 +36,6 @@ class PadPluginInstrumentedTest {
                     role = "human",
                     invocationContextJson = null,
                 )
-                assertTrue("Expected pad create ok", created.ok)
                 assertTrue("Expected pad create didMutate", created.didMutate)
 
                 val listed = peer.invokePluginNoteAction(
@@ -48,7 +47,6 @@ class PadPluginInstrumentedTest {
                     role = "human",
                     invocationContextJson = null,
                 )
-                assertTrue(listed.ok)
                 val threads = PadWireJson.decodeThreads(listed.payloadJson)
                 assertEquals(1, threads.size)
                 threadId = threads[0].id
@@ -64,7 +62,7 @@ class PadPluginInstrumentedTest {
                     role = "agent",
                     invocationContextJson = null,
                 )
-                assertTrue(replied.ok)
+                assertTrue("Expected pad reply didMutate", replied.didMutate)
             } finally {
                 peer.close()
             }
@@ -81,7 +79,6 @@ class PadPluginInstrumentedTest {
                     role = "human",
                     invocationContextJson = null,
                 )
-                assertTrue(afterReopen.ok)
                 val threads = PadWireJson.decodeThreads(afterReopen.payloadJson)
                 assertEquals(1, threads.size)
                 assertEquals(2, threads[0].messages.size)
@@ -97,7 +94,7 @@ class PadPluginInstrumentedTest {
                     role = "human",
                     invocationContextJson = null,
                 )
-                assertTrue(deleted.ok)
+                assertTrue("Expected pad delete didMutate", deleted.didMutate)
                 val afterDelete = reopened.invokePluginNoteAction(
                     logicalPath = "/draft",
                     pluginId = "pad",

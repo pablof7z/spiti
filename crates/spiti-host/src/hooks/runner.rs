@@ -199,32 +199,22 @@ pub async fn execute_hook(
                         ),
                     };
                 };
-                let args_json = match serde_json::to_string(&rendered_args) {
-                    Ok(s) => s,
-                    Err(err) => {
-                        return HookLogEntry {
-                            timestamp_ms: started_ms,
-                            hook_id,
-                            event,
-                            group: group_label,
-                            path: note_path,
-                            status: "plugin_error".to_owned(),
-                            exit_code: None,
-                            duration_ms: start.elapsed().as_millis() as u64,
-                            error: Some(format!("serialize app_command arguments: {err}")),
-                        };
-                    }
-                };
-                match peer.invoke_plugin_note_action_with_context(
-                    note_path.clone(),
-                    plugin_id,
-                    action_id,
-                    args_json,
+                let payload = serde_json::Value::Object(
+                    rendered_args
+                        .into_iter()
+                        .map(|(k, v)| (k, serde_json::Value::String(v)))
+                        .collect(),
+                );
+                match peer.invoke_plugin_note_action_internal(
+                    &note_path,
+                    &plugin_id,
+                    &action_id,
+                    payload,
                     HOOK_LOOPBACK_SESSION_ID.to_owned(),
                     "agent".to_owned(),
                     Some(invocation_ctx),
                 ) {
-                    Ok(res) if res.ok => HookLogEntry {
+                    Ok(_) => HookLogEntry {
                         timestamp_ms: started_ms,
                         hook_id,
                         event,
@@ -234,17 +224,6 @@ pub async fn execute_hook(
                         exit_code: Some(0),
                         duration_ms: start.elapsed().as_millis() as u64,
                         error: None,
-                    },
-                    Ok(res) => HookLogEntry {
-                        timestamp_ms: started_ms,
-                        hook_id,
-                        event,
-                        group: group_label,
-                        path: note_path,
-                        status: "plugin_error".to_owned(),
-                        exit_code: Some(1),
-                        duration_ms: start.elapsed().as_millis() as u64,
-                        error: Some(truncate_utf8(&res.payload_json, MAX_ERROR_SNIPPET_BYTES)),
                     },
                     Err(err) => HookLogEntry {
                         timestamp_ms: started_ms,

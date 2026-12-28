@@ -6,13 +6,12 @@
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use spiti_plugin_api::{
     CommandExecutionMode, CommandOutputField, CommandScope, PluginActionDescriptor,
-    PluginCapabilities, PluginDescriptor, PluginError, PluginNoteActionContext,
-    PluginNoteActionResult, PluginNoteEntry, PluginNoteStore, ResolvedTextAnchor, SpitiRustPlugin,
-    TextAnchor,
+    PluginCapabilities, PluginDescriptor, PluginError, PluginNoteActionContext, PluginNoteEntry,
+    PluginNoteStore, ResolvedTextAnchor, SpitiRustPlugin, TextAnchor,
 };
 use uuid::Uuid;
 
@@ -212,21 +211,130 @@ impl SpitiRustPlugin for PadPlugin {
         ctx: &PluginNoteActionContext,
         store: &dyn PluginNoteStore,
         action_id: &str,
-        payload_json: &str,
-    ) -> Result<PluginNoteActionResult, PluginError> {
-        let payload: serde_json::Value = if payload_json.trim().is_empty() {
-            serde_json::json!({})
+        payload: &Value,
+    ) -> Result<Value, PluginError> {
+        match PadNoteAction::decode(action_id, payload)? {
+            PadNoteAction::List(args) => handle_list(store, args.metadata.0),
+            PadNoteAction::Create(args) => handle_create(ctx, store, args),
+            PadNoteAction::Reply(args) => handle_reply(ctx, store, args),
+            PadNoteAction::Metadata(args) => {
+                update_metadata(store, &args.thread_id.0, args.metadata.0)
+            }
+            PadNoteAction::Delete(args) => handle_delete(store, &args.thread_id.0),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct PadMetadataInput(Metadata);
+
+impl<'de> Deserialize<'de> for PadMetadataInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Value::deserialize(deserializer)?;
+        let properties = raw
+            .as_object()
+            .ok_or_else(|| serde::de::Error::custom("'metadata' must be an object"))?;
+        let mut metadata = Metadata::new();
+        for (key, value) in properties {
+            if key.trim().is_empty() || value.is_object() || value.is_array() {
+                return Err(serde::de::Error::custom(
+                    "metadata requires nonempty property names and scalar values",
+                ));
+            }
+            metadata.insert(key.clone(), value.clone());
+        }
+        Ok(Self(metadata))
+    }
+}
+
+#[derive(Debug)]
+struct PadThreadId(String);
+
+impl<'de> Deserialize<'de> for PadThreadId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        if id.starts_with("t-") && !id.contains(':') {
+            Ok(Self(id))
         } else {
-            serde_json::from_str(payload_json).map_err(|e| {
-                PluginError::InvalidAction(format!("invalid pad action JSON payload: {e}"))
-            })?
-        };
+            Err(serde::de::Error::custom("missing or invalid 'thread_id'"))
+        }
+    }
+}
+
+fn deserialize_present_body<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PadListArgs {
+    #[serde(default)]
+    metadata: PadMetadataInput,
+}
+
+#[derive(Debug, Deserialize)]
+struct PadCreateArgs {
+    #[serde(default, deserialize_with = "deserialize_present_body")]
+    body: Option<Value>,
+    #[serde(default)]
+    utf16_start: Option<u32>,
+    #[serde(default)]
+    utf16_end: Option<u32>,
+    #[serde(default)]
+    metadata: PadMetadataInput,
+}
+
+#[derive(Debug, Deserialize)]
+struct PadReplyArgs {
+    thread_id: PadThreadId,
+    #[serde(default)]
+    body: Value,
+}
+
+#[derive(Debug, Deserialize)]
+struct PadMetadataArgs {
+    thread_id: PadThreadId,
+    #[serde(default)]
+    metadata: PadMetadataInput,
+}
+
+#[derive(Debug, Deserialize)]
+struct PadDeleteArgs {
+    thread_id: PadThreadId,
+}
+
+enum PadNoteAction {
+    List(PadListArgs),
+    Create(PadCreateArgs),
+    Reply(PadReplyArgs),
+    Metadata(PadMetadataArgs),
+    Delete(PadDeleteArgs),
+}
+
+impl PadNoteAction {
+    fn decode(action_id: &str, payload: &Value) -> Result<Self, PluginError> {
         match action_id {
-            "list" => handle_list(store, &payload),
-            "create" => handle_create(ctx, store, &payload),
-            "reply" => handle_reply(ctx, store, &payload),
-            "metadata" => update_metadata(store, &payload, metadata_from_payload(&payload)?),
-            "delete" => handle_delete(store, &payload),
+            "list" => {
+                if payload.is_null() {
+                    return Ok(Self::List(PadListArgs::default()));
+                }
+                PadListArgs::deserialize(payload)
+                    .map(Self::List)
+                    .map_err(|e| PluginError::InvalidAction(e.to_string()))
+            }
+            "create" => PadCreateArgs::deserialize(payload)
+                .map(Self::Create)
+                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+            "reply" => PadReplyArgs::deserialize(payload)
+                .map(Self::Reply)
+                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+            "metadata" => PadMetadataArgs::deserialize(payload)
+                .map(Self::Metadata)
+                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+            "delete" => PadDeleteArgs::deserialize(payload)
+                .map(Self::Delete)
+                .map_err(|e| PluginError::InvalidAction(e.to_string())),
             other => Err(PluginError::InvalidAction(format!(
                 "unknown pad action '{other}' (expected list, create, reply, metadata, or delete)"
             ))),
@@ -239,33 +347,6 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
-}
-
-fn annotation_id(payload: &Value) -> Result<&str, PluginError> {
-    payload
-        .get("thread_id")
-        .and_then(Value::as_str)
-        .filter(|id| id.starts_with("t-") && !id.contains(':'))
-        .ok_or_else(|| PluginError::InvalidAction("missing or invalid 'thread_id'".into()))
-}
-
-fn metadata_from_payload(payload: &Value) -> Result<Metadata, PluginError> {
-    let Some(value) = payload.get("metadata") else {
-        return Ok(Metadata::new());
-    };
-    let properties = value
-        .as_object()
-        .ok_or_else(|| PluginError::InvalidAction("'metadata' must be an object".into()))?;
-    let mut metadata = Metadata::new();
-    for (key, value) in properties {
-        if key.trim().is_empty() || value.is_object() || value.is_array() {
-            return Err(PluginError::InvalidAction(
-                "metadata requires nonempty property names and scalar values".into(),
-            ));
-        }
-        metadata.insert(key.clone(), value.clone());
-    }
-    Ok(metadata)
 }
 
 fn load_annotation(store: &dyn PluginNoteStore, id: &str) -> Result<PadAnnotation, PluginError> {
@@ -325,31 +406,20 @@ fn resolve_annotations(
         .collect())
 }
 
-fn result(payload: Value) -> PluginNoteActionResult {
-    PluginNoteActionResult {
-        ok: true,
-        payload_json: payload.to_string(),
-    }
-}
-
 fn annotation_result(
     store: &dyn PluginNoteStore,
     annotation: PadAnnotation,
-) -> Result<PluginNoteActionResult, PluginError> {
+) -> Result<Value, PluginError> {
     let thread_id = annotation.id.clone();
     let entries = store.read_entries(PAD_PLUGIN_ID)?;
     let mut resolved = resolve_annotations(store, vec![annotation], read_replies(&entries))?;
-    Ok(result(serde_json::json!({
+    Ok(serde_json::json!({
         "thread_id": thread_id,
         "thread": resolved.pop(),
-    })))
+    }))
 }
 
-fn handle_list(
-    store: &dyn PluginNoteStore,
-    payload: &Value,
-) -> Result<PluginNoteActionResult, PluginError> {
-    let filter = metadata_from_payload(payload)?;
+fn handle_list(store: &dyn PluginNoteStore, filter: Metadata) -> Result<Value, PluginError> {
     let entries = store.read_entries(PAD_PLUGIN_ID)?;
     let mut items: Vec<_> = entries
         .iter()
@@ -367,7 +437,7 @@ fn handle_list(
             .then_with(|| a.id.cmp(&b.id))
     });
     let resolved = resolve_annotations(store, items, read_replies(&entries))?;
-    Ok(result(serde_json::json!({ "threads": resolved })))
+    Ok(serde_json::json!({ "threads": resolved }))
 }
 
 fn message(ctx: &PluginNoteActionContext, body: &Value) -> Result<PadMessage, PluginError> {
@@ -393,36 +463,27 @@ fn message(ctx: &PluginNoteActionContext, body: &Value) -> Result<PadMessage, Pl
     })
 }
 
-fn offset(payload: &Value, key: &str, default: u32) -> Result<u32, PluginError> {
-    match payload.get(key) {
-        None => Ok(default),
-        Some(value) => value
-            .as_u64()
-            .and_then(|offset| u32::try_from(offset).ok())
-            .ok_or_else(|| PluginError::InvalidAction(format!("invalid '{key}' offset"))),
-    }
-}
-
 fn handle_create(
     ctx: &PluginNoteActionContext,
     store: &dyn PluginNoteStore,
-    payload: &Value,
-) -> Result<PluginNoteActionResult, PluginError> {
-    let messages: Vec<_> = payload
-        .get("body")
+    args: PadCreateArgs,
+) -> Result<Value, PluginError> {
+    let messages: Vec<_> = args
+        .body
+        .as_ref()
         .map(|body| message(ctx, body))
         .transpose()?
         .into_iter()
         .collect();
-    let start = offset(payload, "utf16_start", 0)?;
-    let end = offset(payload, "utf16_end", start)?;
+    let start = args.utf16_start.unwrap_or(0);
+    let end = args.utf16_end.unwrap_or(start);
     let anchor = store.create_text_anchor(start, end)?;
     if messages.is_empty() && anchor.exact.is_empty() {
         return Err(PluginError::InvalidAction(
             "select text to create a highlight".into(),
         ));
     }
-    let mut metadata = metadata_from_payload(payload)?;
+    let mut metadata = args.metadata.0;
     metadata.retain(|_, value| !value.is_null());
     let annotation = PadAnnotation {
         id: format!("t-{}", Uuid::new_v4().simple()),
@@ -438,11 +499,11 @@ fn handle_create(
 fn handle_reply(
     ctx: &PluginNoteActionContext,
     store: &dyn PluginNoteStore,
-    payload: &Value,
-) -> Result<PluginNoteActionResult, PluginError> {
-    let id = annotation_id(payload)?;
+    args: PadReplyArgs,
+) -> Result<Value, PluginError> {
+    let id = args.thread_id.0.as_str();
     let annotation = load_annotation(store, id)?;
-    let mut reply = message(ctx, &payload["body"])?;
+    let mut reply = message(ctx, &args.body)?;
     let entries = store.read_entries(PAD_PLUGIN_ID)?;
     let mut replies = read_replies(&entries);
     let appended = replies.entry(id).or_default();
@@ -462,18 +523,18 @@ fn handle_reply(
     appended.push(reply);
     let thread_id = annotation.id.clone();
     let mut resolved = resolve_annotations(store, vec![annotation], replies)?;
-    Ok(result(serde_json::json!({
+    Ok(serde_json::json!({
         "thread_id": thread_id,
         "thread": resolved.pop(),
-    })))
+    }))
 }
 
 fn update_metadata(
     store: &dyn PluginNoteStore,
-    payload: &Value,
+    id: &str,
     changes: Metadata,
-) -> Result<PluginNoteActionResult, PluginError> {
-    let mut annotation = load_annotation(store, annotation_id(payload)?)?;
+) -> Result<Value, PluginError> {
+    let mut annotation = load_annotation(store, id)?;
     for (key, value) in changes {
         if value.is_null() {
             annotation.metadata.remove(&key);
@@ -485,11 +546,7 @@ fn update_metadata(
     annotation_result(store, annotation)
 }
 
-fn handle_delete(
-    store: &dyn PluginNoteStore,
-    payload: &Value,
-) -> Result<PluginNoteActionResult, PluginError> {
-    let id = annotation_id(payload)?;
+fn handle_delete(store: &dyn PluginNoteStore, id: &str) -> Result<Value, PluginError> {
     let prefix = format!("{id}:");
     let deleted = store.delete_entry(PAD_PLUGIN_ID, id)?;
     for entry in store.read_entries(PAD_PLUGIN_ID)? {
@@ -497,7 +554,7 @@ fn handle_delete(
             store.delete_entry(PAD_PLUGIN_ID, &entry.key)?;
         }
     }
-    Ok(result(serde_json::json!({ "deleted": deleted })))
+    Ok(serde_json::json!({ "deleted": deleted }))
 }
 
 #[cfg(test)]
@@ -598,7 +655,7 @@ mod tests {
             logical_path: "/projects/spec".into(),
             author: "Pablo".into(),
             role: "human".into(),
-            group_settings_json: None,
+            group_settings: None,
             invocation_context: None,
         };
         let agent = PluginNoteActionContext {
@@ -607,10 +664,9 @@ mod tests {
             ..human.clone()
         };
         let invoke = |ctx: &PluginNoteActionContext, action, payload: Value| {
-            let response = plugin
-                .invoke_note_action(ctx, &store, action, &payload.to_string())
-                .unwrap();
-            serde_json::from_str::<Value>(&response.payload_json).unwrap()
+            plugin
+                .invoke_note_action(ctx, &store, action, &payload)
+                .unwrap()
         };
         let created = invoke(
             &human,
@@ -690,8 +746,7 @@ mod tests {
         store
             .upsert_entry(PAD_PLUGIN_ID, "t-existing", &raw.to_string())
             .unwrap();
-        let listing = handle_list(&store, &Value::Null).unwrap();
-        let listing: Value = serde_json::from_str(&listing.payload_json).unwrap();
+        let listing = handle_list(&store, Metadata::new()).unwrap();
         assert_eq!(listing["threads"][0]["metadata"]["status"], "resolved");
         assert_eq!(listing["threads"][0]["messages"][0]["body"], "Original");
         assert_eq!(

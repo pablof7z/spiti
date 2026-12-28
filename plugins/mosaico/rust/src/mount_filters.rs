@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use spiti_plugin_api::PluginError;
+use spiti_plugin_api::{JsonObject, PluginError};
 
 use crate::client::strip_hash_prefix;
 use crate::provider::{MosaicoCatalogDto, MosaicoViewMode};
@@ -355,35 +355,24 @@ struct MountOptionDraft {
     selections: BTreeMap<Filter, Vec<String>>,
 }
 
-#[derive(Deserialize)]
-struct MountOptionPatch {
-    original: Map<String, Value>,
-    current: Map<String, Value>,
-    draft: MountOptionDraft,
-}
-
-impl MountOptionPatch {
-    fn apply(self) -> Result<Map<String, Value>, PluginError> {
-        let MountOptionPatch {
-            original,
-            current,
-            draft,
-        } = self;
-        let mut patched = current.clone();
-        let base_view = original
+impl MountOptionDraft {
+    fn apply(self, original: &JsonObject, current: &JsonObject) -> Result<JsonObject, PluginError> {
+        let original_map = original.as_map();
+        let current_map = current.as_map();
+        let mut patched: Map<String, Value> = current_map.clone();
+        let base_view = original_map
             .get("view")
-            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .and_then(|value| MosaicoViewMode::deserialize(value).ok())
             .unwrap_or_default();
-        let base_include_stopped = original
+        let base_include_stopped = original_map
             .get("include_stopped_sessions")
             .and_then(Value::as_bool)
             .unwrap_or_default();
-        let original_filters: MosaicoMountFilters =
-            serde_json::from_value(Value::Object(original.clone())).map_err(|error| {
-                PluginError::InvalidConfig(format!("invalid original mount filters: {error}"))
-            })?;
+        let original_filters: MosaicoMountFilters = original.deserialize().map_err(|error| {
+            PluginError::InvalidConfig(format!("invalid original mount filters: {error}"))
+        })?;
         let ensure_unchanged = |key| {
-            if current.get(key) == original.get(key) {
+            if current_map.get(key) == original_map.get(key) {
                 Ok(())
             } else {
                 Err(PluginError::InvalidAction(
@@ -392,20 +381,20 @@ impl MountOptionPatch {
             }
         };
 
-        if draft.view != base_view {
+        if self.view != base_view {
             ensure_unchanged("view")?;
             patched.insert(
                 "view".into(),
-                serde_json::to_value(draft.view)
+                serde_json::to_value(self.view)
                     .map_err(|error| PluginError::ProviderFailure(error.to_string()))?,
             );
         }
-        if draft.include_stopped_sessions != base_include_stopped {
+        if self.include_stopped_sessions != base_include_stopped {
             let key = "include_stopped_sessions";
             ensure_unchanged(key)?;
-            patched.insert(key.into(), Value::Bool(draft.include_stopped_sessions));
+            patched.insert(key.into(), Value::Bool(self.include_stopped_sessions));
         }
-        for (filter, choices) in draft.selections {
+        for (filter, choices) in self.selections {
             if original_filters.selections(filter) == choices {
                 continue;
             }
@@ -430,17 +419,20 @@ impl MountOptionPatch {
                 patched.remove("workspace");
             }
         }
-        Ok(patched)
+        Ok(JsonObject::from_map(patched))
     }
 }
 
 /// Applies only editor-owned changes to the latest raw options, preserving the provider payload.
-pub(crate) fn patch_mount_options(params_json: &str) -> Result<Vec<u8>, PluginError> {
-    let patch: MountOptionPatch = serde_json::from_str(params_json).map_err(|error| {
+pub(crate) fn patch_mount_options(
+    original: &JsonObject,
+    current: &JsonObject,
+    edits_json: &str,
+) -> Result<JsonObject, PluginError> {
+    let draft: MountOptionDraft = serde_json::from_str(edits_json).map_err(|error| {
         PluginError::InvalidAction(format!("invalid mount options patch: {error}"))
     })?;
-    let patched = patch.apply()?;
-    serde_json::to_vec(&patched).map_err(|error| PluginError::ProviderFailure(error.to_string()))
+    draft.apply(original, current)
 }
 
 #[cfg(test)]
@@ -453,33 +445,32 @@ mod tests {
 
     #[test]
     fn option_patch_preserves_unedited_current_fields_and_clears_the_single_workspace() {
-        let request = json!({
-            "original": {
-                "view": "channels",
-                "workspace": "Home",
-                "include_workspaces": ["work"],
-                "include_channels": ["#home/offline"],
-                "future": {"enabled": true},
-            },
-            "current": {
-                "view": "channels",
-                "workspace": "Home",
-                "include_workspaces": ["work"],
-                "include_channels": ["#home/offline", "#work/offline"],
-                "future": {"enabled": false},
-                "relay": "wss://new-relay.example",
-            },
-            "draft": {
-                "view": "channels",
-                "include_stopped_sessions": false,
-                "selections": {"include_workspaces": [], "include_channels": ["#home/offline"]}
-            }
+        let original = JsonObject::from_value(json!({
+            "view": "channels",
+            "workspace": "Home",
+            "include_workspaces": ["work"],
+            "include_channels": ["#home/offline"],
+            "future": {"enabled": true},
+        }))
+        .unwrap();
+        let current = JsonObject::from_value(json!({
+            "view": "channels",
+            "workspace": "Home",
+            "include_workspaces": ["work"],
+            "include_channels": ["#home/offline", "#work/offline"],
+            "future": {"enabled": false},
+            "relay": "wss://new-relay.example",
+        }))
+        .unwrap();
+        let draft = json!({
+            "view": "channels",
+            "include_stopped_sessions": false,
+            "selections": {"include_workspaces": [], "include_channels": ["#home/offline"]}
         });
-        let result = patch_mount_options(&request.to_string()).unwrap();
-        let options: Value = serde_json::from_slice(&result).unwrap();
+        let options = patch_mount_options(&original, &current, &draft.to_string()).unwrap();
         assert_eq!(
-            options,
-            json!({
+            options.as_value(),
+            &json!({
                 "view": "channels",
                 "include_channels": ["#home/offline", "#work/offline"],
                 "future": {"enabled": false},
@@ -490,22 +481,20 @@ mod tests {
 
     #[test]
     fn option_patch_rejects_changes_to_either_side_of_a_modified_filter_pair() {
-        let mut request = json!({
-            "original": {"include_channels": ["#home/news"]},
-            "current": {"include_channels": ["#home/releases"]},
-            "draft": {
-                "view": "all",
-                "include_stopped_sessions": false,
-                "selections": {"include_channels": ["#home/news", "#home/private"]}
-            }
-        });
+        let original = JsonObject::from_value(json!({"include_channels": ["#home/news"]})).unwrap();
+        let draft = json!({
+            "view": "all",
+            "include_stopped_sessions": false,
+            "selections": {"include_channels": ["#home/news", "#home/private"]}
+        })
+        .to_string();
         for current in [
             json!({"include_channels": ["#home/releases"]}),
             json!({"include_channels": ["#home/news"], "exclude_channels": ["#HOME/private"]}),
         ] {
-            request["current"] = current;
+            let current = JsonObject::from_value(current).unwrap();
             assert!(matches!(
-                patch_mount_options(&request.to_string()),
+                patch_mount_options(&original, &current, &draft),
                 Err(PluginError::InvalidAction(detail)) if detail.contains("mount changed")
             ));
         }

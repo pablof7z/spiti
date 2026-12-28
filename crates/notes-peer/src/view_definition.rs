@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 
 /// A configuration file read by its exact path, outside the query's candidates.
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewDefinition {
     pub path: String,

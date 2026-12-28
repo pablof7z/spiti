@@ -130,7 +130,7 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
             host.notifyScopedNoteDataMutation(logicalPath: logicalPath, pluginID: pluginID)
         }
         return PluginNoteActionResult(
-            ok: result.ok,
+            ok: true,
             payloadJSON: result.payloadJson
         )
     }

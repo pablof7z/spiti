@@ -1,17 +1,18 @@
 use std::{
-    io::{Read, Write, stdin},
+    io::{Read, stdin},
     path::Path,
-    process::{Command, Stdio},
 };
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use spiti_host::{
     control_socket::ControlRequest,
-    search_engine::{EvaluatedSearch, QueryRead},
+    search_engine::{
+        EvaluatedSearch, QueryRead, SearchEnginePolicy, SearchSnapshotPayload, StderrMode,
+    },
 };
 
-use super::{MAX_STDIN_BYTES, print_json, read_text, rpc};
+use super::{MAX_STDIN_BYTES, print_json, read_text, rpc_typed};
 use crate::spiti_cli::{ListArgs, NoteQueryArgs, ReadArgs, SearchArgs};
 
 pub(crate) async fn search(socket: &Path, selector: Option<&str>, args: SearchArgs) -> Result<()> {
@@ -119,7 +120,7 @@ async fn evaluate(socket: &Path, group: Option<&str>, query: Query) -> Result<Ev
     );
 
     let engine = spiti_host::search_engine::resolve_search_engine_path()?;
-    let mut snapshot = rpc(
+    let mut snapshot: SearchSnapshotPayload = rpc_typed(
         socket,
         &ControlRequest::SearchSnapshot {
             group: group.map(str::to_owned),
@@ -127,10 +128,10 @@ async fn evaluate(socket: &Path, group: Option<&str>, query: Query) -> Result<Ev
         },
     )
     .await?;
-    snapshot["view"] = query.view.unwrap_or(Value::Null);
-    snapshot["extraText"] = serde_json::to_value(query.text)?;
-    snapshot["timeZone"] = serde_json::to_value(query.time_zone)?;
-    snapshot["noteQuery"] = query.overlay.unwrap_or(Value::Null);
+    snapshot.view = query.view;
+    snapshot.extra_text = query.text;
+    snapshot.time_zone = query.time_zone;
+    snapshot.note_query = query.overlay;
     let member_id = match query.member_id {
         Some(id) => Some(id),
         None => match std::env::var("AGENT_NSEC") {
@@ -143,25 +144,19 @@ async fn evaluate(socket: &Path, group: Option<&str>, query: Query) -> Result<Ev
         },
     };
     if let Some(id) = member_id {
-        snapshot["memberId"] = id.into();
+        snapshot.member_id = Some(id);
     }
 
-    let mut child = Command::new(engine)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .context("start Spiti search evaluator")?;
-    let mut input = child.stdin.take().context("open search evaluator input")?;
-    let write = serde_json::to_writer(&mut input, &snapshot)
-        .and_then(|_| input.flush().map_err(serde_json::Error::io));
-    drop(input);
-    let output = child.wait_with_output()?;
-    ensure!(output.status.success(), "Spiti search evaluator failed");
-    write.context("send query to search evaluator")?;
-    let result =
-        serde_json::from_slice(&output.stdout).context("invalid data from search evaluator")?;
-    EvaluatedSearch::from_snapshot(&snapshot, result)
+    let result = spiti_host::search_engine::evaluate(
+        &engine,
+        &snapshot,
+        SearchEnginePolicy {
+            timeout: None,
+            max_stdout_bytes: None,
+            stderr_mode: StderrMode::Inherit,
+        },
+    )?;
+    EvaluatedSearch::from_snapshot(snapshot, result)
 }
 
 fn read_view(path: &str) -> Result<Value> {

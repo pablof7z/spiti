@@ -1,3 +1,5 @@
+use crate::force::{ForceFlags, ForceOption};
+use crate::search_engine::SearchEvalResponse;
 use anyhow::{Result, bail};
 use notes_peer::{
     checkpoint::CheckpointStore,
@@ -5,9 +7,6 @@ use notes_peer::{
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::WorkspacePath,
 };
-use serde_json::Value;
-
-use crate::force::{ForceFlags, ForceOption};
 
 /// Loads all existing storage paths from the catalog room.
 pub fn load_catalog_paths(store: &CheckpointStore) -> Result<Vec<WorkspacePath>> {
@@ -107,81 +106,43 @@ pub fn display_path_without_catalog(raw: &str) -> String {
     trimmed.to_owned()
 }
 
-/// Rewrites internal storage paths inside a `spiti search` JSON response into canonical
+/// Rewrites internal storage paths inside a `spiti search` response into canonical
 /// `/`-prefixed logical paths using the workspace's `PathResolver`.
-pub fn sanitize_search_result(result: &mut Value, resolver: &PathResolver) {
-    if let Some(paths) = result
-        .get_mut("matchingNotePaths")
-        .and_then(Value::as_array_mut)
-    {
-        let mut rewritten: Vec<String> = paths
-            .iter()
-            .filter_map(Value::as_str)
-            .map(|p| display_storage_path(p, resolver))
-            .collect();
-        rewritten.sort();
-        rewritten.dedup();
-        *paths = rewritten.into_iter().map(Value::String).collect();
+pub fn sanitize_search_result(result: &mut SearchEvalResponse, resolver: &PathResolver) {
+    let mut rewritten: Vec<String> = result
+        .matching_note_paths
+        .iter()
+        .map(|p| display_storage_path(p, resolver))
+        .collect();
+    rewritten.sort();
+    rewritten.dedup();
+    result.matching_note_paths = rewritten;
+
+    for entry in &mut result.entries {
+        entry.path = display_storage_path(&entry.path, resolver);
     }
 
-    if let Some(entries) = result.get_mut("entries").and_then(Value::as_array_mut) {
-        for entry in entries {
-            rewrite_string_field(entry, "path", resolver);
-        }
-    }
-
-    if let Some(groups) = result.get_mut("todoGroups").and_then(Value::as_array_mut) {
-        for group in groups {
-            let group_storage = group
-                .get("path")
-                .and_then(Value::as_str)
-                .and_then(|raw| WorkspacePath::parse_normalized(raw).ok());
-            rewrite_string_field(group, "path", resolver);
-            if let Some(items) = group.get_mut("items").and_then(Value::as_array_mut) {
-                for item in items {
-                    rewrite_link_target_field(item, "linkTarget", group_storage.as_ref(), resolver);
+    for group in &mut result.todo_groups {
+        let group_storage = WorkspacePath::parse_normalized(&group.path).ok();
+        group.path = display_storage_path(&group.path, resolver);
+        for item in &mut group.items {
+            if let Some(raw) = item.link_target.as_deref() {
+                if notes_peer::logical_path::is_external_url(raw) {
+                    continue;
                 }
+                let candidate = group_storage
+                    .as_ref()
+                    .and_then(|source| resolver.resolve_note_link(raw, source))
+                    .or_else(|| WorkspacePath::parse_normalized(raw).ok());
+                item.link_target = candidate
+                    .map(|path| resolver.logical_for_storage(&path))
+                    .filter(|logical| resolver.resolve_existing(logical).is_some())
+                    .map(|logical| logical.as_str().to_owned());
             }
         }
     }
 
-    if let Some(items) = result
-        .get_mut("calendarItems")
-        .and_then(Value::as_array_mut)
-    {
-        for item in items {
-            rewrite_string_field(item, "path", resolver);
-        }
-    }
-}
-
-fn rewrite_string_field(obj: &mut Value, key: &str, resolver: &PathResolver) {
-    if let Some(val) = obj.get_mut(key)
-        && let Some(raw) = val.as_str()
-    {
-        *val = Value::String(display_storage_path(raw, resolver));
-    }
-}
-
-fn rewrite_link_target_field(
-    obj: &mut Value,
-    key: &str,
-    from_storage: Option<&WorkspacePath>,
-    resolver: &PathResolver,
-) {
-    if let Some(val) = obj.get_mut(key)
-        && let Some(raw) = val.as_str()
-    {
-        if notes_peer::logical_path::is_external_url(raw) {
-            return;
-        }
-        let candidate = from_storage
-            .and_then(|source| resolver.resolve_note_link(raw, source))
-            .or_else(|| WorkspacePath::parse_normalized(raw).ok());
-        *val = candidate
-            .map(|path| resolver.logical_for_storage(&path))
-            .filter(|logical| resolver.resolve_existing(logical).is_some())
-            .map(|logical| Value::String(logical.as_str().to_owned()))
-            .unwrap_or(Value::Null);
+    for item in &mut result.calendar_items {
+        item.path = display_storage_path(&item.path, resolver);
     }
 }

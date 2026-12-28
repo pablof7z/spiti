@@ -200,19 +200,31 @@ fn read_trimmed_key_file(path: &Path) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-fn read_user_nsec_from_config(config_path: &Path) -> Option<String> {
-    let raw = std::fs::read_to_string(config_path).ok()?;
-    let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+#[derive(serde::Deserialize)]
+struct MosaicoDiskConfig {
     // Explicitly ONLY `userNsec` — NEVER `mosaicoPrivateKey`.
-    let key = parsed.get("userNsec")?.as_str()?.trim();
-    (!key.is_empty()).then(|| key.to_string())
+    #[serde(rename = "userNsec")]
+    user_nsec: Option<String>,
+    relay: Option<String>,
+}
+
+fn read_disk_config(config_path: &Path) -> Option<MosaicoDiskConfig> {
+    let raw = std::fs::read_to_string(config_path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn read_user_nsec_from_config(config_path: &Path) -> Option<String> {
+    let cfg = read_disk_config(config_path)?;
+    let key = cfg.user_nsec?;
+    let trimmed = key.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 fn read_relay_from_config(config_path: &Path) -> Option<String> {
-    let raw = std::fs::read_to_string(config_path).ok()?;
-    let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let relay = parsed.get("relay")?.as_str()?.trim();
-    (!relay.is_empty()).then(|| relay.to_string())
+    let cfg = read_disk_config(config_path)?;
+    let relay = cfg.relay?;
+    let trimmed = relay.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 #[cfg(test)]

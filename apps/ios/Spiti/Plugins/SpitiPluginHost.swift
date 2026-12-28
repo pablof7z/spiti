@@ -892,7 +892,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func pluginGroupSettingsJSON(for pluginID: String) -> String? {
-        try? store?.notes.pluginGroupSettingsJson(pluginId: pluginID)
+        (try? store?.notes.pluginGroupSettings())?[pluginID]
     }
 
     func setPluginGroupSettingsJSON(_ settingsJSON: String, for pluginID: String) throws {
@@ -1072,7 +1072,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     static func mapActionResult(_ result: FfiProviderActionResult) -> PluginActionResult {
         return PluginActionResult(
-            ok: result.ok,
+            ok: true,
             message: result.message,
             updatedPayload: result.updatedPayload.map(Self.mapPayload)
         )

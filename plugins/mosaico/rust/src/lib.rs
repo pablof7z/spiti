@@ -11,15 +11,18 @@ pub mod provider;
 pub mod roster;
 pub mod signer;
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use serde::de::{self, Deserializer, MapAccess, Visitor};
+use serde::{Deserialize, Serialize};
 use spiti_plugin_api::{
-    CommandExecutionMode, CommandOutputField, CommandScope, PATCH_MOUNT_OPTIONS_QUERY,
-    PathProvider, PluginActionDescriptor, PluginCapabilities, PluginDescriptor, PluginError,
-    PluginNoteActionContext, PluginNoteActionResult, PluginNoteEntry, PluginNoteStore,
-    PluginPropertyDescriptor, PluginPropertyKind, SpitiRustPlugin,
+    CommandExecutionMode, CommandOutputField, CommandScope, JsonObject, PathProvider,
+    PluginActionDescriptor, PluginCapabilities, PluginDescriptor, PluginError,
+    PluginNoteActionContext, PluginNoteEntry, PluginNoteStore, PluginPropertyDescriptor,
+    PluginPropertyKind, SpitiRustPlugin,
 };
 
 /// Canonical plugin-owned property keys for Mosaico.
@@ -72,21 +75,239 @@ fn normalize_agent_handle(raw: &str) -> Result<Option<String>, PluginError> {
     Ok(Some(normalized))
 }
 
-fn parse_enabled_value(value: &serde_json::Value) -> Result<bool, PluginError> {
-    match value {
-        serde_json::Value::Null => Ok(false),
-        serde_json::Value::Bool(b) => Ok(*b),
-        serde_json::Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
-            "" | "false" | "0" | "no" => Ok(false),
-            "true" | "1" | "yes" => Ok(true),
-            other => Err(PluginError::InvalidAction(format!(
-                "invalid boolean value `{other}` for `{MOSAICO_ENABLED_PROP}`"
-            ))),
-        },
-        other => Err(PluginError::InvalidAction(format!(
-            "invalid value `{other}` for `{MOSAICO_ENABLED_PROP}` (expected boolean)"
-        ))),
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct FlexibleBool(bool);
+
+impl<'de> Deserialize<'de> for FlexibleBool {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FlexibleBoolVisitor;
+
+        impl<'de> Visitor<'de> for FlexibleBoolVisitor {
+            type Value = FlexibleBool;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a boolean, null, or boolean string")
+            }
+
+            fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(FlexibleBool(value))
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(FlexibleBool(false))
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(FlexibleBool(false))
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                match value.trim().to_ascii_lowercase().as_str() {
+                    "" | "false" | "0" | "no" => Ok(FlexibleBool(false)),
+                    "true" | "1" | "yes" => Ok(FlexibleBool(true)),
+                    other => Err(E::custom(format!(
+                        "invalid boolean value `{other}` for `{MOSAICO_ENABLED_PROP}`"
+                    ))),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(FlexibleBoolVisitor)
     }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CatalogQueryParams {
+    #[serde(default)]
+    relay: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SetEnabledPayload {
+    #[serde(default)]
+    enabled: FlexibleBool,
+}
+
+#[derive(Debug, Deserialize)]
+struct SetAgentPayload {
+    #[serde(default)]
+    agent: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SetPropertyPayload {
+    key: String,
+    #[serde(default)]
+    value: serde_json::Value,
+}
+
+#[derive(Debug)]
+struct SendActionPayload {
+    action: String,
+    agent: String,
+    selection: Option<String>,
+    selection_offset: Option<usize>,
+    workspace: Option<String>,
+    relay: Option<String>,
+    inputs: BTreeMap<String, String>,
+}
+
+impl<'de> Deserialize<'de> for SendActionPayload {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SendActionVisitor;
+
+        impl<'de> Visitor<'de> for SendActionVisitor {
+            type Value = SendActionPayload;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a send-action JSON object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut action: Option<String> = None;
+                let mut agent: Option<String> = None;
+                let mut selection: Option<String> = None;
+                let mut selection_offset: Option<usize> = None;
+                let mut workspace: Option<String> = None;
+                let mut relay: Option<String> = None;
+                let mut inputs = BTreeMap::new();
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "action" => {
+                            let val: Option<serde_json::Value> = map.next_value()?;
+                            action = val.and_then(|v| v.as_str().map(ToString::to_string));
+                        }
+                        "agent" => {
+                            let val: Option<serde_json::Value> = map.next_value()?;
+                            agent = val.and_then(|v| v.as_str().map(ToString::to_string));
+                        }
+                        "selection" => {
+                            let val: Option<serde_json::Value> = map.next_value()?;
+                            selection = val.and_then(|v| v.as_str().map(ToString::to_string));
+                        }
+                        "selection_offset" => {
+                            let val: Option<serde_json::Value> = map.next_value()?;
+                            selection_offset = val.and_then(|v| v.as_u64()).map(|n| n as usize);
+                        }
+                        "workspace" => {
+                            let val: Option<serde_json::Value> = map.next_value()?;
+                            workspace = val.and_then(|v| v.as_str().map(ToString::to_string));
+                        }
+                        "relay" => {
+                            let val: Option<serde_json::Value> = map.next_value()?;
+                            relay = val.and_then(|v| v.as_str().map(ToString::to_string));
+                        }
+                        other if other.starts_with("ask_") => {
+                            let val: serde_json::Value = map.next_value()?;
+                            if let Some(s) = val.as_str() {
+                                inputs.insert(key, s.to_string());
+                            }
+                        }
+                        _ => {
+                            let _: serde_json::Value = map.next_value()?;
+                        }
+                    }
+                }
+
+                let action = action
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .ok_or_else(|| de::Error::custom("missing required `action` parameter"))?;
+                let agent = agent
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .ok_or_else(|| de::Error::custom("missing required `agent` parameter"))?;
+
+                Ok(SendActionPayload {
+                    action,
+                    agent,
+                    selection,
+                    selection_offset,
+                    workspace,
+                    relay,
+                    inputs,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(SendActionVisitor)
+    }
+}
+
+enum MosaicoNoteAction {
+    SetEnabled(SetEnabledPayload),
+    SetAgent(SetAgentPayload),
+    SetProperty(SetPropertyPayload),
+    SendAction(SendActionPayload),
+}
+
+impl MosaicoNoteAction {
+    fn decode(action_id: &str, payload: &serde_json::Value) -> Result<Self, PluginError> {
+        match action_id {
+            "set_enabled" => SetEnabledPayload::deserialize(payload)
+                .map(Self::SetEnabled)
+                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+            "set_agent" => SetAgentPayload::deserialize(payload)
+                .map(Self::SetAgent)
+                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+            "set_property" => SetPropertyPayload::deserialize(payload)
+                .map(Self::SetProperty)
+                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+            "send-action" => SendActionPayload::deserialize(payload)
+                .map(Self::SendAction)
+                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+            other => Err(PluginError::NotFound(format!(
+                "unsupported Mosaico note action: {other}"
+            ))),
+        }
+    }
+}
+
+fn apply_enabled(store: &dyn PluginNoteStore, enabled: bool) -> Result<(), PluginError> {
+    if enabled {
+        store.upsert_entry("mosaico", MOSAICO_ENABLED_ENTRY_KEY, "true")?;
+    } else {
+        store.delete_entry("mosaico", MOSAICO_ENABLED_ENTRY_KEY)?;
+    }
+    Ok(())
+}
+
+fn apply_agent(
+    store: &dyn PluginNoteStore,
+    raw_agent: Option<&str>,
+) -> Result<Option<String>, PluginError> {
+    let normalized = match raw_agent {
+        None => None,
+        Some(s) => normalize_agent_handle(s)?,
+    };
+    if let Some(ref handle) = normalized {
+        let encoded = serde_json::to_string(handle)
+            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+        store.upsert_entry("mosaico", MOSAICO_AGENT_ENTRY_KEY, &encoded)?;
+    } else {
+        store.delete_entry("mosaico", MOSAICO_AGENT_ENTRY_KEY)?;
+    }
+    Ok(normalized)
+}
+
+#[derive(Serialize)]
+struct DirectReadChannelResponse {
+    cursor: String,
+    payload: crate::provider::MosaicoChannelPayloadDto,
+}
+
+#[derive(Serialize)]
+struct DirectPollChannelResponse {
+    changed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payload: Option<crate::provider::MosaicoChannelPayloadDto>,
 }
 
 use crate::client::MosaicoNip29Client;
@@ -159,26 +380,32 @@ impl SpitiRustPlugin for MosaicoPlugin {
         Ok(())
     }
 
+    fn patch_mount_options(
+        &self,
+        original: &JsonObject,
+        current: &JsonObject,
+        edits_json: &str,
+    ) -> Result<JsonObject, PluginError> {
+        crate::mount_filters::patch_mount_options(original, current, edits_json)
+    }
+
     fn query_plugin(&self, query_id: &str, params_json: &str) -> Result<Vec<u8>, PluginError> {
         match query_id {
             "mount_filters" => crate::mount_filters::edit_mount_filters(params_json),
-            PATCH_MOUNT_OPTIONS_QUERY => crate::mount_filters::patch_mount_options(params_json),
             "catalog" => {
-                let relay_override = if params_json.trim().is_empty() {
-                    None
+                let params: CatalogQueryParams = if params_json.trim().is_empty() {
+                    CatalogQueryParams::default()
                 } else {
-                    let parsed: serde_json::Value =
-                        serde_json::from_str(params_json).map_err(|e| {
-                            PluginError::InvalidAction(format!("invalid catalog params JSON: {e}"))
-                        })?;
-                    parsed
-                        .get("relay")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
+                    serde_json::from_str(params_json).map_err(|e| {
+                        PluginError::InvalidAction(format!("invalid catalog params JSON: {e}"))
+                    })?
                 };
-                let catalog = self.provider.load_catalog(relay_override.as_deref())?;
+                let relay_override = params
+                    .relay
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let catalog = self.provider.load_catalog(relay_override)?;
                 serde_json::to_vec(&catalog)
                     .map_err(|e| PluginError::ProviderFailure(e.to_string()))
             }
@@ -254,16 +481,11 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 let params: ReadChannelParams = serde_json::from_str(params_json).map_err(|e| {
                     PluginError::InvalidAction(format!("invalid read_channel params JSON: {e}"))
                 })?;
-                let artifact = self
+                let (payload, cursor) = self
                     .provider
                     .read_direct_channel(&params.channel, params.relay.as_deref())?;
-                let payload_val: serde_json::Value = serde_json::from_slice(&artifact.bytes)
-                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-                serde_json::to_vec(&serde_json::json!({
-                    "cursor": artifact.cursor,
-                    "payload": payload_val,
-                }))
-                .map_err(|e| PluginError::ProviderFailure(e.to_string()))
+                serde_json::to_vec(&DirectReadChannelResponse { cursor, payload })
+                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))
             }
             "poll_channel" => {
                 #[derive(serde::Deserialize)]
@@ -284,17 +506,16 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     std::time::Duration::from_secs(25),
                 )?;
                 let envelope = match delta {
-                    Some(d) => {
-                        let payload_val = d.payload.as_ref().and_then(|p| {
-                            serde_json::from_slice::<serde_json::Value>(&p.bytes).ok()
-                        });
-                        serde_json::json!({
-                            "changed": true,
-                            "cursor": d.cursor,
-                            "payload": payload_val,
-                        })
-                    }
-                    None => serde_json::json!({ "changed": false }),
+                    Some((payload, cursor)) => DirectPollChannelResponse {
+                        changed: true,
+                        cursor: Some(cursor),
+                        payload: Some(payload),
+                    },
+                    None => DirectPollChannelResponse {
+                        changed: false,
+                        cursor: None,
+                        payload: None,
+                    },
                 };
                 serde_json::to_vec(&envelope)
                     .map_err(|e| PluginError::ProviderFailure(e.to_string()))
@@ -358,15 +579,15 @@ impl SpitiRustPlugin for MosaicoPlugin {
         for entry in entries {
             match entry.key.as_str() {
                 MOSAICO_ENABLED_ENTRY_KEY => {
-                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&entry.value_json)
-                        && matches!(parse_enabled_value(&val), Ok(true))
-                    {
+                    if matches!(
+                        serde_json::from_str::<FlexibleBool>(&entry.value_json),
+                        Ok(FlexibleBool(true))
+                    ) {
                         out.push((MOSAICO_ENABLED_PROP.to_string(), "true".to_string()));
                     }
                 }
                 MOSAICO_AGENT_ENTRY_KEY => {
-                    if let Ok(serde_json::Value::String(raw)) =
-                        serde_json::from_str::<serde_json::Value>(&entry.value_json)
+                    if let Ok(raw) = serde_json::from_str::<String>(&entry.value_json)
                         && let Ok(Some(handle)) = normalize_agent_handle(&raw)
                     {
                         out.push((MOSAICO_AGENT_PROP.to_string(), handle));
@@ -456,186 +677,98 @@ impl SpitiRustPlugin for MosaicoPlugin {
         ctx: &PluginNoteActionContext,
         store: &dyn PluginNoteStore,
         action_id: &str,
-        payload_json: &str,
-    ) -> Result<PluginNoteActionResult, PluginError> {
-        let payload: serde_json::Value = if payload_json.trim().is_empty() {
-            serde_json::json!({})
-        } else {
-            serde_json::from_str(payload_json)
-                .map_err(|e| PluginError::InvalidAction(format!("invalid JSON payload: {e}")))?
-        };
-        match action_id {
-            "set_enabled" => {
-                let raw = payload.get("enabled").unwrap_or(&serde_json::Value::Null);
-                let enabled = parse_enabled_value(raw)?;
-                if enabled {
-                    store.upsert_entry("mosaico", MOSAICO_ENABLED_ENTRY_KEY, "true")?;
-                } else {
-                    store.delete_entry("mosaico", MOSAICO_ENABLED_ENTRY_KEY)?;
-                }
-                Ok(PluginNoteActionResult {
-                    ok: true,
-                    payload_json: serde_json::json!({ "enabled": enabled }).to_string(),
-                })
+        payload: &serde_json::Value,
+    ) -> Result<serde_json::Value, PluginError> {
+        match MosaicoNoteAction::decode(action_id, payload)? {
+            MosaicoNoteAction::SetEnabled(SetEnabledPayload { enabled }) => {
+                apply_enabled(store, enabled.0)?;
+                Ok(serde_json::json!({ "enabled": enabled.0 }))
             }
-            "set_agent" => {
-                let raw = payload.get("agent").unwrap_or(&serde_json::Value::Null);
-                let normalized = match raw {
-                    serde_json::Value::Null => None,
-                    serde_json::Value::String(s) => normalize_agent_handle(s)?,
-                    other => {
-                        return Err(PluginError::InvalidAction(format!(
-                            "invalid value `{other}` for `{MOSAICO_AGENT_PROP}` (expected string or null)"
-                        )));
-                    }
-                };
-                if let Some(ref handle) = normalized {
-                    let encoded = serde_json::to_string(handle)
-                        .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-                    store.upsert_entry("mosaico", MOSAICO_AGENT_ENTRY_KEY, &encoded)?;
-                } else {
-                    store.delete_entry("mosaico", MOSAICO_AGENT_ENTRY_KEY)?;
-                }
-                Ok(PluginNoteActionResult {
-                    ok: true,
-                    payload_json: serde_json::json!({ "agent": normalized }).to_string(),
-                })
+            MosaicoNoteAction::SetAgent(SetAgentPayload { agent }) => {
+                let normalized = apply_agent(store, agent.as_deref())?;
+                Ok(serde_json::json!({ "agent": normalized }))
             }
-            "set_property" => {
-                let key = payload
-                    .get("key")
-                    .and_then(serde_json::Value::as_str)
-                    .map(|k| k.trim().to_ascii_lowercase())
-                    .ok_or_else(|| {
-                        PluginError::InvalidAction("missing string `key` in set_property".into())
-                    })?;
-                let value = payload.get("value").unwrap_or(&serde_json::Value::Null);
+            MosaicoNoteAction::SetProperty(SetPropertyPayload { key, value }) => {
+                let key = key.trim().to_ascii_lowercase();
                 match key.as_str() {
                     MOSAICO_ENABLED_PROP => {
-                        let enabled = parse_enabled_value(value)?;
-                        if enabled {
-                            store.upsert_entry("mosaico", MOSAICO_ENABLED_ENTRY_KEY, "true")?;
-                        } else {
-                            store.delete_entry("mosaico", MOSAICO_ENABLED_ENTRY_KEY)?;
-                        }
-                        Ok(PluginNoteActionResult {
-                            ok: true,
-                            payload_json: serde_json::json!({
-                                "key": MOSAICO_ENABLED_PROP,
-                                "value": if enabled { serde_json::Value::String("true".into()) } else { serde_json::Value::Null },
-                            })
-                            .to_string(),
-                        })
+                        let enabled = FlexibleBool::deserialize(&value)
+                            .map_err(|e| PluginError::InvalidAction(e.to_string()))?
+                            .0;
+                        apply_enabled(store, enabled)?;
+                        Ok(serde_json::json!({
+                            "key": MOSAICO_ENABLED_PROP,
+                            "value": if enabled { serde_json::Value::String("true".into()) } else { serde_json::Value::Null },
+                        }))
                     }
                     MOSAICO_AGENT_PROP => {
-                        let normalized = match value {
-                            serde_json::Value::Null => None,
-                            serde_json::Value::String(s) => normalize_agent_handle(s)?,
-                            other => {
-                                return Err(PluginError::InvalidAction(format!(
-                                    "invalid value `{other}` for `{MOSAICO_AGENT_PROP}` (expected string or null)"
-                                )));
-                            }
-                        };
-                        if let Some(ref handle) = normalized {
-                            let encoded = serde_json::to_string(handle)
-                                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-                            store.upsert_entry("mosaico", MOSAICO_AGENT_ENTRY_KEY, &encoded)?;
-                        } else {
-                            store.delete_entry("mosaico", MOSAICO_AGENT_ENTRY_KEY)?;
-                        }
-                        Ok(PluginNoteActionResult {
-                            ok: true,
-                            payload_json: serde_json::json!({
-                                "key": MOSAICO_AGENT_PROP,
-                                "value": normalized,
-                            })
-                            .to_string(),
-                        })
+                        let raw_agent = Option::<String>::deserialize(&value).map_err(|_| {
+                            PluginError::InvalidAction(format!(
+                                "invalid value `{value}` for `{MOSAICO_AGENT_PROP}` (expected string or null)"
+                            ))
+                        })?;
+                        let normalized = apply_agent(store, raw_agent.as_deref())?;
+                        Ok(serde_json::json!({
+                            "key": MOSAICO_AGENT_PROP,
+                            "value": normalized,
+                        }))
                     }
                     other => Err(PluginError::InvalidAction(format!(
                         "Mosaico plugin does not own property `{other}`"
                     ))),
                 }
             }
-            "send-action" => {
-                let raw_action_id = payload
-                    .get("action")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        PluginError::InvalidAction("missing required `action` parameter".into())
-                    })?;
-                let raw_agent = payload
-                    .get("agent")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        PluginError::InvalidAction("missing required `agent` parameter".into())
-                    })?;
-                let agent = normalize_agent_handle(raw_agent)?.ok_or_else(|| {
+            MosaicoNoteAction::SendAction(send) => {
+                let agent = normalize_agent_handle(&send.agent)?.ok_or_else(|| {
                     PluginError::InvalidAction("missing required `agent` parameter".into())
                 })?;
 
-                let group_settings =
-                    crate::actions::parse_group_settings(ctx.group_settings_json.as_deref())?;
+                let group_settings: crate::actions::MosaicoGroupSettings = match &ctx.group_settings
+                {
+                    Some(obj) => obj.deserialize().map_err(|e| {
+                        PluginError::InvalidConfig(format!(
+                            "invalid Mosaico group settings JSON: {e}"
+                        ))
+                    })?,
+                    None => crate::actions::MosaicoGroupSettings::default(),
+                };
                 let action = group_settings
                     .actions
                     .iter()
                     .find(|a| {
-                        a.id.eq_ignore_ascii_case(raw_action_id)
-                            || a.title.eq_ignore_ascii_case(raw_action_id)
+                        a.id.eq_ignore_ascii_case(&send.action)
+                            || a.title.eq_ignore_ascii_case(&send.action)
                     })
                     .ok_or_else(|| {
                         PluginError::NotFound(format!(
-                            "Mosaico action `{raw_action_id}` not configured in group settings"
+                            "Mosaico action `{}` not configured in group settings",
+                            send.action
                         ))
                     })?;
 
-                let mut inputs = std::collections::BTreeMap::new();
-                if let Some(obj) = payload.as_object() {
-                    for (k, v) in obj {
-                        if k.starts_with("ask_")
-                            && let Some(s) = v.as_str()
-                        {
-                            inputs.insert(k.clone(), s.to_string());
-                        }
-                    }
-                }
-
-                let selection = payload
-                    .get("selection")
-                    .and_then(serde_json::Value::as_str)
-                    .map(ToString::to_string);
-                let selection_offset = payload
-                    .get("selection_offset")
-                    .and_then(serde_json::Value::as_u64)
-                    .map(|n| n as usize);
                 let invocation_context = ctx.invocation_context.clone().or_else(|| {
                     Some(spiti_plugin_api::CommandInvocationContext::Editor {
-                        selection: selection.clone(),
-                        cursor_offset: selection_offset,
+                        selection: send.selection.clone(),
+                        cursor_offset: send.selection_offset,
                     })
                 });
                 let render_ctx = crate::actions::ActionRenderContext {
                     path: ctx.logical_path.clone(),
                     group: ctx.group_id.clone(),
-                    selection,
-                    selection_offset,
+                    selection: send.selection,
+                    selection_offset: send.selection_offset,
                     invocation_context,
-                    inputs,
+                    inputs: send.inputs,
                 };
                 let rendered = crate::actions::render_action(action, &render_ctx)?;
-                let workspace = payload
-                    .get("workspace")
-                    .and_then(serde_json::Value::as_str)
+                let workspace = send
+                    .workspace
+                    .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
-                let relay = payload
-                    .get("relay")
-                    .and_then(serde_json::Value::as_str)
+                let relay = send
+                    .relay
+                    .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
 
@@ -643,22 +776,15 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     .provider
                     .dispatch_action_prompt(&agent, &rendered, workspace, relay)?;
 
-                Ok(PluginNoteActionResult {
-                    ok: true,
-                    payload_json: serde_json::json!({
-                        "action_id": action.id,
-                        (ACTION_AGENT_FIELD): dispatched.agent,
-                        (ACTION_CHANNEL_FIELD): dispatched.channel,
-                        (ACTION_URI_FIELD): dispatched.uri,
-                        "event_id": dispatched.event_id,
-                        "dispatched_new_session": dispatched.dispatched_new_session,
-                    })
-                    .to_string(),
-                })
+                Ok(serde_json::json!({
+                    "action_id": action.id,
+                    (ACTION_AGENT_FIELD): dispatched.agent,
+                    (ACTION_CHANNEL_FIELD): dispatched.channel,
+                    (ACTION_URI_FIELD): dispatched.uri,
+                    "event_id": dispatched.event_id,
+                    "dispatched_new_session": dispatched.dispatched_new_session,
+                }))
             }
-            other => Err(PluginError::NotFound(format!(
-                "unsupported Mosaico note action: {other}"
-            ))),
         }
     }
 }
@@ -745,7 +871,7 @@ mod tests {
             logical_path: "/projects/spiti/work/test".into(),
             author: "pablo".into(),
             role: "owner".into(),
-            group_settings_json: None,
+            group_settings: None,
             invocation_context: None,
         }
     }
@@ -757,10 +883,20 @@ mod tests {
         let ctx = test_ctx();
 
         plugin
-            .invoke_note_action(&ctx, &store, "set_enabled", r#"{"enabled": true}"#)
+            .invoke_note_action(
+                &ctx,
+                &store,
+                "set_enabled",
+                &serde_json::json!({"enabled": true}),
+            )
             .unwrap();
         plugin
-            .invoke_note_action(&ctx, &store, "set_agent", r#"{"agent": "@Vale-700-Agy"}"#)
+            .invoke_note_action(
+                &ctx,
+                &store,
+                "set_agent",
+                &serde_json::json!({"agent": "@Vale-700-Agy"}),
+            )
             .unwrap();
 
         let entries = store.read_entries("mosaico").unwrap();
@@ -774,7 +910,7 @@ mod tests {
                 &ctx,
                 &store,
                 "set_property",
-                r#"{"key":"mosaico","value":false}"#,
+                &serde_json::json!({"key": "mosaico", "value": false}),
             )
             .unwrap();
         plugin
@@ -782,7 +918,7 @@ mod tests {
                 &ctx,
                 &store,
                 "set_property",
-                r#"{"key":"mosaico-agent","value":null}"#,
+                &serde_json::json!({"key": "mosaico-agent", "value": null}),
             )
             .unwrap();
         let entries = store.read_entries("mosaico").unwrap();
@@ -795,7 +931,12 @@ mod tests {
         let store = MemNoteStore::new();
         let ctx = test_ctx();
         let err = plugin
-            .invoke_note_action(&ctx, &store, "set_agent", r#"{"agent": "bad handle!"}"#)
+            .invoke_note_action(
+                &ctx,
+                &store,
+                "set_agent",
+                &serde_json::json!({"agent": "bad handle!"}),
+            )
             .unwrap_err();
         assert!(matches!(err, PluginError::InvalidAction(_)));
     }

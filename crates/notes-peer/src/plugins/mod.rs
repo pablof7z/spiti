@@ -20,8 +20,8 @@ use std::sync::{Arc, OnceLock};
 use loro::{LoroDoc, LoroValue, ValueOrContainer};
 pub use spiti_plugin_api;
 use spiti_plugin_api::{
-    CommandDescriptor, PathProvider, PluginDescriptor, PluginError, PluginHookSubscriber,
-    PluginNoteActionContext, PluginNoteActionResult, PluginNoteEntry, PluginNoteStore,
+    CommandDescriptor, JsonObject, PathProvider, PluginDescriptor, PluginError,
+    PluginHookSubscriber, PluginNoteActionContext, PluginNoteEntry, PluginNoteStore,
     PluginPropertyDescriptor, SpitiRustPlugin, canonical_plugin_command_id,
 };
 
@@ -296,6 +296,22 @@ impl PluginRegistry {
         })
     }
 
+    /// Applies a mount editor draft to current mount options with panic containment.
+    pub fn patch_mount_options(
+        &self,
+        plugin_id: &str,
+        original: &JsonObject,
+        current: &JsonObject,
+        edits_json: &str,
+    ) -> Result<JsonObject, PluginError> {
+        let plugin = self
+            .get(plugin_id)
+            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+        call_plugin(plugin_id, "patch_mount_options", || {
+            plugin.patch_mount_options(original, current, edits_json)
+        })
+    }
+
     /// Runs a note-scoped plugin action with capability check and panic containment.
     pub fn invoke_note_action(
         &self,
@@ -303,8 +319,8 @@ impl PluginRegistry {
         ctx: &PluginNoteActionContext,
         store: &dyn PluginNoteStore,
         action_id: &str,
-        payload_json: &str,
-    ) -> Result<PluginNoteActionResult, PluginError> {
+        payload: &serde_json::Value,
+    ) -> Result<serde_json::Value, PluginError> {
         let plugin = self
             .get(plugin_id)
             .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
@@ -317,7 +333,7 @@ impl PluginRegistry {
             )));
         }
         call_plugin(plugin_id, "invoke_note_action", || {
-            plugin.invoke_note_action(ctx, store, action_id, payload_json)
+            plugin.invoke_note_action(ctx, store, action_id, payload)
         })
     }
 
