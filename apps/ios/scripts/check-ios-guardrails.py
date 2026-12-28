@@ -50,6 +50,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   46. no-nested-linear-scan-in-loop: do not add `.first(where:)`, `.firstIndex(where:)`, or `.contains(where:)` inside `for`/`while`/`.map`/`.compactMap`/`.flatMap`/`.filter`/`.forEach` loops (per-file ratchet for existing sites); index into a `Dictionary` or `Set` before the loop.
   47. no-full-workspace-scan-in-swiftui-body: do not run `store.paths`/`store.entries`/`store.notes`/`store.items` `.map`/`.compactMap`/`.filter`/`.sorted` directly inside `var body: some View`; read precomputed/cached projections from the store or model.
   48. no-linear-shift-or-string-offset-in-loop: do not call `.removeFirst()` or `.index(...startIndex, offsetBy:)` inside `for`/`while`/closure loops (per-file ratchet for existing sites); use index slicing or cursor advancement instead.
+  49. no-deleted-code-tombstone-tests: do not add unit/UI tests that assert deleted symbols, removed enum variants, removed verbs/RPC ops, or removed UI menus stay rejected/absent; delete the dead code, verify removal once with search, and test live behavior instead.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -2382,6 +2383,105 @@ def check_no_composite_command_ui_jargon(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_no_deleted_code_tombstone_tests(root: pathlib.Path) -> list[str]:
+    """Rule 49 (/correct): forbid tombstone tests asserting deleted code/verbs/events/menus stay rejected."""
+    today = datetime.date.today()
+    rule = "no-deleted-code-tombstone-tests"
+    errors: list[str] = []
+    skip_dirs = {"build", ".build", ".swiftpm", "target", "DerivedData"}
+
+    patterns = [
+        (
+            re.compile(
+                r"\b(?:func\s+test|fn\s+)[A-Za-z0-9_]*?"
+                r"(?:(?:Rejects|Omits|Disallows|Forbids|NoLonger)(?:Removed|Deleted|Retired|Obsolete)"
+                r"|(?:Removed|Deleted|Retired|Obsolete)[A-Za-z0-9_]*(?:Rejects|Rejected|Omits|Omitted|Absent|Throws|Error)"
+                r"|(?:rejects?|omits?|disallows?|forbids?)_(?:removed|deleted|retired|obsolete)"
+                r"|(?:removed|deleted|retired|obsolete)_[a-z0-9_]*(?:reject|omit|absent|err))"
+            ),
+            "tombstone test name asserting deleted behavior stays absent",
+        ),
+        (
+            re.compile(
+                r"(?:rejects?|omits?|disallows?|forbids?|expected)\s+(?:all\s+\d+\s+)?"
+                r"(?:removed|deleted|retired|obsolete)\s+"
+                r"(?:verb|op|ops|event|events|rpc|subcommand|subcmd|field|fields|variant|variants|menu|menus|widget|widgets|command|commands|key|keys|flag|flags|option|options|tab|tabs)\b"
+                r"|\b(?:removed|deleted|retired|obsolete)\s+"
+                r"(?:verb|op|ops|event|events|rpc|subcommand|subcmd|field|fields|variant|variants|menu|menus|widget|widgets|command|commands|key|keys|flag|flags|option|options|tab|tabs)\s+"
+                r"(?:is|are|must\s+be|should\s+be|to\s+be)\s+(?:rejected|omitted|absent|disallowed|forbidden)\b",
+                re.IGNORECASE,
+            ),
+            "tombstone assertion for removed/deleted symbol",
+        ),
+        (
+            re.compile(
+                r"\b(?:let|for)\s+(?:removed|deleted|retired|obsolete)_"
+                r"(?:verb|op|ops|event|events|rpc|subcommand|subcmd|command|menu|widget|variant)s?\b"
+            ),
+            "tombstone binding iterating/invoking removed/deleted symbol",
+        ),
+    ]
+
+    scan_specs: list[tuple[pathlib.Path, str]] = [
+        (root / "apps" / "ios" / "SpitiTests", "*.swift"),
+        (root / "apps" / "ios" / "SpitiUIReviewTests", "*.swift"),
+        (root / "apps" / "backend" / "tests", "*.rs"),
+    ]
+    crates_dir = root / "crates"
+    if crates_dir.is_dir():
+        for sub in sorted(crates_dir.iterdir()):
+            if not sub.is_dir():
+                continue
+            for folder in ("src", "tests"):
+                candidate = sub / folder
+                if candidate.is_dir():
+                    scan_specs.append((candidate, "*.rs"))
+    plugins_dir = root / "plugins"
+    if plugins_dir.is_dir():
+        for tests_dir in sorted(plugins_dir.rglob("Tests")):
+            if tests_dir.is_dir() and not any(p in skip_dirs for p in tests_dir.relative_to(root).parts):
+                scan_specs.append((tests_dir, "*.swift"))
+        for rust_dir in sorted(plugins_dir.glob("*/rust")):
+            for folder in ("src", "tests"):
+                candidate = rust_dir / folder
+                if candidate.is_dir():
+                    scan_specs.append((candidate, "*.rs"))
+
+    seen: set[pathlib.Path] = set()
+    for base, glob_pat in scan_specs:
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob(glob_pat)):
+            rel_parts = path.relative_to(root).parts
+            if any(part in skip_dirs for part in rel_parts):
+                continue
+            resolved = path.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            rel = path.relative_to(root).as_posix()
+            for lineno, raw_line in enumerate(
+                path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1
+            ):
+                allowed, allow_err = is_allowed(raw_line, rule, today)
+                if allow_err:
+                    errors.append(f"{rel}:{lineno}: [{rule}] {allow_err}")
+                    continue
+                if allowed:
+                    continue
+                code = _strip_comments_preserving_strings(raw_line)
+                if not code.strip():
+                    continue
+                for pat, label in patterns:
+                    if pat.search(code):
+                        errors.append(
+                            f"{rel}:{lineno}: [{rule}] Found {label}. "
+                            "Delete tests for removed code/events/verbs instead of asserting they stay absent; test live behavior instead."
+                        )
+                        break
+    return errors
+
+
 def check_placement_vocabulary_sync(root: pathlib.Path) -> list[str]:
     gen_script = root / "tools" / "gen_placement_vocabulary.py"
     if not gen_script.is_file():
@@ -2450,6 +2550,7 @@ def main(argv: list[str]) -> int:
         + check_big_o_perf_heuristics(root)
         + check_effect_dep_graph(root)
         + check_no_composite_command_ui_jargon(root)
+        + check_no_deleted_code_tombstone_tests(root)
         + check_placement_vocabulary_sync(root)
     )
     if errors:

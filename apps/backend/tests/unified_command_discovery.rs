@@ -409,14 +409,10 @@ async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
     );
     assert_eq!(run_hits.load(Ordering::SeqCst), 2);
 
-    // 6. Removed `spiti plugin` subcommand is rejected.
-    let removed_subcmd = run_spiti(&daemon_sock, &app_sock, &["plugin", "pad", "list"]);
-    assert!(!removed_subcmd.status.success());
-
     app_task.abort();
     let _ = std::fs::remove_file(&app_sock);
 
-    // 7. Older Mac app returning `Unknown command: list-commands` degrades cleanly.
+    // 6. Older Mac app returning `Unknown command: list-commands` degrades cleanly.
     let older_task = start_mock_mac_app(&app_sock, "older", Arc::clone(&run_hits)).await;
     wait_for_socket(&app_sock).await;
     let older_out = run_spiti(&daemon_sock, &app_sock, &["run", "--list", "--json"]);

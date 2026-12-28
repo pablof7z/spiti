@@ -2991,22 +2991,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    func testNoteActionsMenuOmitsRemovedInsertWidgetsMenu() {
-        let app = XCUIApplication()
-        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
-        app.launch()
-
-        let actions = app.buttons["note-actions"]
-        XCTAssertTrue(actions.waitForExistence(timeout: 10), app.debugDescription)
-        actions.tap()
-        XCTAssertFalse(app.buttons["Insert"].firstMatch.waitForExistence(timeout: 2))
-        XCTAssertFalse(app.buttons["Pinned Widget"].firstMatch.exists)
-        XCTAssertFalse(app.buttons["Recent Widget"].firstMatch.exists)
-        XCTAssertFalse(app.buttons["Due Soon Widget"].firstMatch.exists)
-    }
-
-    @MainActor
     func testTodosViewGroupingFiltersSortingAndToggle() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

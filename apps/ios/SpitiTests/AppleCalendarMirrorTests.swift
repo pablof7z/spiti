@@ -364,14 +364,10 @@ final class AppleCalendarMirrorTests: XCTestCase {
         pool.registerWindow(primaryID, location: .legacyRoot, isActive: false, isDetached: false)
         pool.registerWindow(detachedID, location: .legacyRoot, isActive: true, isDetached: true)
 
-        // Mistyped params and deleted verbs are rejected at the IPC decode boundary.
+        // Mistyped params are rejected at the IPC decode boundary.
         XCTAssertThrowsError(try JSONDecoder().decode(
             MacAppCommand.self,
             from: Data(#"{"command":"run","params":{"id":"workspace.open-uri","activate":"false"}}"#.utf8)
-        ))
-        XCTAssertThrowsError(try JSONDecoder().decode(
-            MacAppCommand.self,
-            from: Data(#"{"command":"navigate","params":{"path":"/"}}"#.utf8)
         ))
 
         // With detached window focused, workspace.open-uri routes to the primary window.

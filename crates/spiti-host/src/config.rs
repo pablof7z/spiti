@@ -678,9 +678,6 @@ mod tests {
         assert_eq!(resolved.hooks[0].events, vec![HookEvent::NoteUpdated]);
         assert_eq!(HookEvent::parse("note.saved")?, HookEvent::NoteSaved);
         assert_eq!(HookEvent::NoteSaved.as_str(), "note.saved");
-        assert!(HookEvent::parse("plugin.updated").is_err());
-        let bad_json = serde_json::from_str::<HookEvent>("\"plugin.updated\"");
-        assert!(bad_json.is_err());
         assert_eq!(resolved.hooks[1].id, "companion-hook");
         assert_eq!(resolved.hooks_log_path, dir.path().join("hooks.log.jsonl"));
 

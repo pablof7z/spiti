@@ -198,6 +198,57 @@ class GuardrailsTests(unittest.TestCase):
             self.assertEqual(len(errors), 2)
             self.assertTrue(all("no-published-high-freq-plugin-host" in err for err in errors))
 
+    def test_no_deleted_code_tombstone_tests_covers_comments_allowlist_and_all_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Clean files: comments, allowlisted line, and legitimate user-deletion behavior tests.
+            swift_clean = root / "apps" / "ios" / "SpitiTests" / "CleanTests.swift"
+            swift_clean.parent.mkdir(parents=True)
+            swift_clean.write_text(
+                "// func testFooRejectsRemovedBar() {}\n"
+                "// Expected deleted verb to be rejected\n"
+                "func testAllRootsDeletedShowsEmptyState() {}\n"
+                "func testStickyRetentionPrunesDeletedNotes() {}\n"
+                'func testAllowed() { _ = "Expected deleted verb to be rejected" } // guardrail-allow(no-deleted-code-tombstone-tests): temp migration (expires 2099-01-01, approved: pablo)\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(MOD.check_no_deleted_code_tombstone_tests(root), [])
+
+            # Real violations across every covered directory.
+            cases = [
+                (
+                    root / "apps" / "ios" / "SpitiTests" / "BadSwiftTests.swift",
+                    "func testMacAppCommandDecodesRunAndRejectsDeletedVerbs() {}\n",
+                ),
+                (
+                    root / "apps" / "ios" / "SpitiUIReviewTests" / "BadUITests.swift",
+                    "func testNoteActionsMenuOmitsRemovedInsertWidgetsMenu() {}\n",
+                ),
+                (
+                    root / "plugins" / "demo" / "ios" / "Tests" / "BadPluginTests.swift",
+                    'let msg = "Expected deleted verb to be rejected"\n',
+                ),
+                (
+                    root / "apps" / "backend" / "tests" / "bad_cli.rs",
+                    "let removed_subcmd = run();\n",
+                ),
+                (
+                    root / "crates" / "demo" / "src" / "lib.rs",
+                    "fn rejects_removed_event() {}\n",
+                ),
+                (
+                    root / "plugins" / "demo" / "rust" / "tests" / "bad.rs",
+                    'assert!(err, "removed field must be rejected");\n',
+                ),
+            ]
+            for path, content in cases:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+
+            errors = MOD.check_no_deleted_code_tombstone_tests(root)
+            self.assertEqual(len(errors), len(cases), errors)
+            self.assertTrue(all("[no-deleted-code-tombstone-tests]" in err for err in errors))
+
 
 if __name__ == "__main__":
     unittest.main()

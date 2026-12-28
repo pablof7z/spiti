@@ -159,7 +159,7 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
     }
 
     #if targetEnvironment(macCatalyst)
-    func testMacAppCommandDecodesRunAndRejectsDeletedVerbs() throws {
+    func testMacAppCommandDecodesRun() throws {
         let runJSON = #"{"command":"run","params":{"id":"workspace.open-uri","arguments":{"uri":"spiti://local/projects/spiti","disposition":"split-right","split-size":"33%"},"activate":false}}"#
         let decoded = try JSONDecoder().decode(MacAppCommand.self, from: Data(runJSON.utf8))
         guard case .run(let run) = decoded else {
@@ -170,17 +170,6 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         XCTAssertEqual(run.arguments[CommandParameterID.disposition], .string("split-right"))
         XCTAssertEqual(run.arguments[CommandParameterID.splitSize], .string("33%"))
         XCTAssertFalse(run.activate)
-
-        for removed in [
-            #"{"command":"open-folder","params":{"folder":"/Users/pablo/src"}}"#,
-            #"{"command":"open-uri","params":{"uri":"https://example.com"}}"#,
-            #"{"command":"navigate","params":{"path":"/projects/spiti"}}"#,
-        ] {
-            XCTAssertThrowsError(
-                try JSONDecoder().decode(MacAppCommand.self, from: Data(removed.utf8)),
-                "Expected deleted verb to be rejected: \(removed)"
-            )
-        }
     }
 
     @MainActor

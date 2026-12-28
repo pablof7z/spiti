@@ -1285,28 +1285,7 @@ mod tests {
             Err(MacHooksError::OperationFailed { .. })
         ));
 
-        // 6. Socket rejects all 5 removed hook RPC ops.
-        for payload in [
-            r#"{"op":"hooks_status"}"#,
-            r#"{"op":"hooks_reload"}"#,
-            r#"{"op":"hook_set_enabled","expected_revision":"r","enabled":false}"#,
-            r#"{"op":"hook_save","expected_revision":"r","hook":{"id":"x","command":["/bin/true"]}}"#,
-            r#"{"op":"hook_test_match","hook":{"id":"x","command":["/bin/true"]},"path":"/notes/sample"}"#,
-        ] {
-            let mut s = UnixStream::connect(&sock).await.unwrap();
-            s.write_all(payload.as_bytes()).await.unwrap();
-            s.write_all(b"\n").await.unwrap();
-            let mut resp = String::new();
-            BufReader::new(s).read_line(&mut resp).await.unwrap();
-            let val: serde_json::Value = serde_json::from_str(&resp).unwrap();
-            assert_eq!(val["ok"], false, "expected rejection for {payload}: {val}");
-            assert_eq!(
-                val["error"], "invalid_request",
-                "expected invalid_request for {payload}: {val}"
-            );
-        }
-
-        // 7. Stopped host reports HostNotRunning.
+        // 6. Stopped host reports HostNotRunning.
         host.stop();
         assert!(matches!(
             host.hooks_status_json(),
