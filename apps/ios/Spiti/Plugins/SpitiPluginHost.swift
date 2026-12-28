@@ -406,7 +406,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return max(editorDecorationRevisionsByLogicalPath[canonical] ?? 0, wildcardEditorDecorationRevision)
     }
 
-    func applyHostSnapshot(_ snapshot: PluginHostSnapshot, peer: LocalNotes) {
+    func applyHostSnapshot(
+        _ snapshot: PluginHostSnapshot,
+        peer: LocalNotes,
+        forceInvalidateDecorations: Bool = false
+    ) {
         let peerID = ObjectIdentifier(peer)
         let peerChanged = (lastSyncedPeerID != peerID)
         if peerChanged {
@@ -442,7 +446,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 }
             }
         }
-        if peerChanged {
+        if peerChanged || forceInvalidateDecorations {
             emitWildcardNoteDataChange()
         }
         syncComputedMetadataLifecycle(forceNotifyActive: false)
@@ -466,7 +470,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             syncComputedMetadataLifecycle(forceNotifyActive: false)
             return
         }
-        applyHostSnapshot(PluginHostSnapshot.fetch(from: peer), peer: peer)
+        applyHostSnapshot(
+            PluginHostSnapshot.fetch(from: peer),
+            peer: peer,
+            forceInvalidateDecorations: true
+        )
     }
 
     private func refreshHostSnapshotOffMainActor(for peer: LocalNotes) async {

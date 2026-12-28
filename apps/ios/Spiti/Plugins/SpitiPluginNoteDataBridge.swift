@@ -100,8 +100,8 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
             throw WorkspaceError.Save
         }
         let contextJSON = invocationContext?.encodedJSONString()
-        let result = try await PluginProviderFFI.call {
-            try peer.invokePluginNoteAction(
+        let (result, pluginDataRev) = try await PluginProviderFFI.call {
+            let res = try peer.invokePluginNoteAction(
                 logicalPath: logicalPath,
                 pluginId: pluginID,
                 actionId: actionID,
@@ -110,8 +110,13 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
                 role: role,
                 invocationContextJson: contextJSON
             )
+            let rev = res.didMutate ? peer.syncSnapshot().pluginDataRevision : nil
+            return (res, rev)
         }
         if result.didMutate, let store = host.hostStore, store.notes === peer {
+            if let pluginDataRev {
+                store.recordObservedPluginDataRevision(pluginDataRev)
+            }
             var targetStoragePaths = Set(result.updatedProperties.map(\.storagePath))
             if let resolved = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) {
                 targetStoragePaths.insert(resolved)

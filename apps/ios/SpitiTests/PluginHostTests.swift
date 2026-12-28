@@ -2873,4 +2873,87 @@ final class PluginHostTests: XCTestCase {
         XCTAssertTrue(betaDocRevs.isEmpty)
         XCTAssertEqual(hostObjectWillChangeCount, 0)
     }
+
+    func testReloadAfterDirectPeerPluginMutationUpdatesRevisionsAndPadDecorations() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-slice3-reload-plugin-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let alphaText = "# Alpha\nHighlight target text in alpha.\n"
+        try store.notes.saveNote(path: "alpha.md", markdown: alphaText)
+        try store.notes.saveNote(path: "beta.md", markdown: "# Beta\nUnchanged peer note.\n")
+        try store.reload()
+
+        // Warm PadUIPlugin decorations cache on /alpha (initially empty).
+        XCTAssertTrue(store.pluginHost.editorDecorations(for: "/alpha").isEmpty)
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertTrue(store.pluginHost.editorDecorations(for: "/alpha").isEmpty)
+
+        // 1. Unchanged reload must NOT bump revisions or emit signals.
+        let alphaDataRev0 = store.pluginHost.noteData.dataRevision(for: "/alpha")
+        let alphaDocRev0 = store.pluginHost.noteData.documentRevision(for: "/alpha")
+        let alphaDecoRev0 = store.pluginHost.editorDecorationRevision(for: "/alpha")
+        let betaDataRev0 = store.pluginHost.noteData.dataRevision(for: "/beta")
+        let betaDecoRev0 = store.pluginHost.editorDecorationRevision(for: "/beta")
+        try store.reload()
+        XCTAssertEqual(store.pluginHost.noteData.dataRevision(for: "/alpha"), alphaDataRev0)
+        XCTAssertEqual(store.pluginHost.noteData.documentRevision(for: "/alpha"), alphaDocRev0)
+        XCTAssertEqual(store.pluginHost.editorDecorationRevision(for: "/alpha"), alphaDecoRev0)
+
+        // 2. Direct peer mosaico property write + reload must scope invalidation strictly to /alpha.
+        let mosaicoRes = try store.notes.invokePluginNoteAction(
+            logicalPath: "/alpha",
+            pluginId: "mosaico",
+            actionId: "set_agent",
+            payloadJson: #"{"agent":"scout-agy"}"#,
+            author: "CLI",
+            role: "agent",
+            invocationContextJson: nil
+        )
+        XCTAssertTrue(mosaicoRes.ok)
+        try store.reload()
+        XCTAssertGreaterThan(store.pluginHost.noteData.dataRevision(for: "/alpha"), alphaDataRev0)
+        XCTAssertGreaterThan(store.pluginHost.noteData.documentRevision(for: "/alpha"), alphaDocRev0)
+        XCTAssertGreaterThan(store.pluginHost.editorDecorationRevision(for: "/alpha"), alphaDecoRev0)
+        XCTAssertEqual(store.pluginHost.noteData.dataRevision(for: "/beta"), betaDataRev0)
+        XCTAssertEqual(store.pluginHost.editorDecorationRevision(for: "/beta"), betaDecoRev0)
+        XCTAssertEqual(
+            store.pluginHost.workspace.noteBindings(propertyKey: "mosaico-agent").first?.value,
+            "scout-agy"
+        )
+
+        // 3. Direct peer pad/create sidecar write (no .plugin property change, no markdown change) + reload
+        //    must advance revisions, evict cachedEditorDecorations, and refresh PadUIPlugin decorations.
+        let alphaDataRev1 = store.pluginHost.noteData.dataRevision(for: "/alpha")
+        let alphaDocRev1 = store.pluginHost.noteData.documentRevision(for: "/alpha")
+        let alphaDecoRev1 = store.pluginHost.editorDecorationRevision(for: "/alpha")
+        let range = (alphaText as NSString).range(of: "Highlight target")
+        XCTAssertNotEqual(range.location, NSNotFound)
+        let padRes = try store.notes.invokePluginNoteAction(
+            logicalPath: "/alpha",
+            pluginId: "pad",
+            actionId: "create",
+            payloadJson: #"{"body":"Review this line.","utf16_start":\#(range.location),"utf16_end":\#(NSMaxRange(range))}"#,
+            author: "CLI",
+            role: "agent",
+            invocationContextJson: nil
+        )
+        XCTAssertTrue(padRes.ok)
+        try store.reload()
+
+        XCTAssertGreaterThan(store.pluginHost.noteData.dataRevision(for: "/alpha"), alphaDataRev1)
+        XCTAssertGreaterThan(store.pluginHost.noteData.documentRevision(for: "/alpha"), alphaDocRev1)
+        XCTAssertGreaterThan(store.pluginHost.editorDecorationRevision(for: "/alpha"), alphaDecoRev1)
+
+        var decorations = store.pluginHost.editorDecorations(for: "/alpha")
+        for _ in 0..<50 where decorations.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+            decorations = store.pluginHost.editorDecorations(for: "/alpha")
+        }
+        XCTAssertEqual(decorations.count, 1, "PadUIPlugin must refresh decorations after direct peer pad/create + store.reload()")
+        XCTAssertEqual(decorations[0].pluginID, "pad")
+        XCTAssertEqual(decorations[0].utf16SourceRange, range.location..<NSMaxRange(range))
+    }
 }

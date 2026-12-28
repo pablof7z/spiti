@@ -423,6 +423,7 @@ final class WorkspaceStore: ObservableObject {
     private var parsedViewCache: [String: WorkspaceView?] = [:]
     private var resolvedViewCache: [String: ViewResolution] = [:]
     var resolvedPropertyRows: [String: [String: PropertyObservation]] = [:]
+    var lastObservedPluginDataRevision: UInt64?
     private var unavailableCheckpointPropertyKeys: Set<String> = []
     var unavailablePropertyKeys: Set<String> {
         unavailableCheckpointPropertyKeys.subtracting(
@@ -1293,6 +1294,7 @@ final class WorkspaceStore: ObservableObject {
         let folderIcons: [String: String]
         let syncSnapshot: PeerSyncSnapshot
         let pluginHostSnapshot: PluginHostSnapshot
+        let pluginDelta: FfiPluginSyncDelta?
     }
 
     private nonisolated static func fetchReloadSnapshot(notes: LocalNotes, viewed: (path: String, markdown: String)?) throws -> ReloadSnapshot {
@@ -1346,6 +1348,7 @@ final class WorkspaceStore: ObservableObject {
         let folderIcons = (try? notes.folderIconAssets()) ?? [:]
         let syncSnapshot = notes.syncSnapshot()
         let pluginHostSnapshot = PluginHostSnapshot.fetch(from: notes)
+        let pluginDelta = try? notes.drainPluginDataChanges()
         let changes: [PeerNoteChange]
         if let viewed, let current = workspace.notes.first(where: { $0.path == viewed.path }),
            current.markdown != viewed.markdown {
@@ -1370,7 +1373,8 @@ final class WorkspaceStore: ObservableObject {
             peerAssets: peerAssets,
             folderIcons: folderIcons,
             syncSnapshot: syncSnapshot,
-            pluginHostSnapshot: pluginHostSnapshot
+            pluginHostSnapshot: pluginHostSnapshot,
+            pluginDelta: pluginDelta
         )
     }
 
@@ -1436,6 +1440,7 @@ final class WorkspaceStore: ObservableObject {
         activeFilePaths = nextActivePaths
         draftPaths = nextDraftPaths
         let resolvedPropertiesChanged = resolvedPropertyRows != propertyRows || unavailableCheckpointPropertyKeys != snapshot.unavailablePropertyKeys
+        let previousResolvedPropertyRows = resolvedPropertyRows
         resolvedPropertyRows = propertyRows
         unavailableCheckpointPropertyKeys = snapshot.unavailablePropertyKeys
         let previousGroupID = groupID
@@ -1553,6 +1558,15 @@ final class WorkspaceStore: ObservableObject {
                 pluginHost.recordNoteContentChanges(logicalPaths: changedLogicalPaths, invalidateDecorations: true)
             }
         }
+        reconcilePluginDataAfterReload(
+            previousResolvedPropertyRows: previousResolvedPropertyRows,
+            incomingPropertyRows: propertyRows,
+            previousCatalog: previousCatalog,
+            files: files,
+            groupChanged: previousGroupID != groupID,
+            pluginDelta: snapshot.pluginDelta,
+            snapshotPluginDataRevision: snapshot.syncSnapshot.pluginDataRevision
+        )
         if hiddenSettingsChanged || propertyRegistryChanged || resolvedPropertiesChanged || archiveScopeChanged {
             sidebarRevisionTick += 1
             todosRevisionTick += 1

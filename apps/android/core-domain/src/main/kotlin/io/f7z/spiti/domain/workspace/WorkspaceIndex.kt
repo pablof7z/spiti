@@ -134,7 +134,7 @@ class WorkspaceIndex(
     ): WorkspaceIndex {
         val pluginKeys = linkedMapOf<String, String>()
         for (entry in entries) {
-            if (!entry.isDiscoveryAdmitted || entry.excludesFromContentViews) continue
+            if (!entry.isDiscoveryAdmitted || entry.isView) continue
             val row = updated[entry.path] ?: continue
             for ((key, obs) in row) {
                 if (!obs.isPlugin || obs.raw.isBlank()) continue
@@ -588,7 +588,7 @@ class WorkspaceIndex(
                 for ((id, key) in page.customPropertyKeys) {
                     if (id !in propertyKeysById) propertyKeysById[id] = key
                 }
-                if (!entry.excludesFromContentViews) {
+                if (!entry.isView) {
                     propertyRows[entry.path]?.forEach { (key, obs) ->
                         if (obs.isPlugin && obs.raw.isNotBlank()) {
                             val id = PropertySchema.normalizeKey(key)

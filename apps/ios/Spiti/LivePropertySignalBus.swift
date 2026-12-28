@@ -505,11 +505,93 @@ extension WorkspaceStore {
         }
     }
 
+    func recordObservedPluginDataRevision(_ revision: UInt64) {
+        if let existing = lastObservedPluginDataRevision {
+            lastObservedPluginDataRevision = max(existing, revision)
+        } else {
+            lastObservedPluginDataRevision = revision
+        }
+    }
+
+    /// Reconciles persisted `.plugin` property diffs, drained foreign plugin deltas, and
+    /// same-peer direct sidecar writes (`pluginDataRevision` advances) during `applyReloadSnapshot`
+    /// without disturbing unrelated notes or firing on unchanged reloads.
+    func reconcilePluginDataAfterReload(
+        previousResolvedPropertyRows: [String: [String: PropertyObservation]],
+        incomingPropertyRows: [String: [String: PropertyObservation]],
+        previousCatalog: LogicalPathCatalog,
+        files: [String: String],
+        groupChanged: Bool,
+        pluginDelta: FfiPluginSyncDelta?,
+        snapshotPluginDataRevision: UInt64
+    ) {
+        let pluginDataRevisionAdvanced: Bool
+        if let previous = lastObservedPluginDataRevision {
+            pluginDataRevisionAdvanced = (snapshotPluginDataRevision != previous)
+        } else {
+            pluginDataRevisionAdvanced = false
+        }
+        lastObservedPluginDataRevision = snapshotPluginDataRevision
+
+        var changedPluginStoragePaths = Set<String>()
+        var changedPluginKeysByLowerPath: [String: Set<String>] = [:]
+        for storagePath in Set(previousResolvedPropertyRows.keys).union(incomingPropertyRows.keys) {
+            let prevPlugin = (previousResolvedPropertyRows[storagePath] ?? [:]).filter { $0.value.provider == .plugin }
+            let nextPlugin = (incomingPropertyRows[storagePath] ?? [:]).filter { $0.value.provider == .plugin }
+            guard prevPlugin != nextPlugin else { continue }
+            changedPluginStoragePaths.insert(storagePath)
+            var keys = Set<String>()
+            for key in Set(prevPlugin.keys).union(nextPlugin.keys) where prevPlugin[key] != nextPlugin[key] {
+                keys.insert(key)
+            }
+            if !keys.isEmpty {
+                changedPluginKeysByLowerPath[storagePath.lowercased()] = keys
+            }
+        }
+
+        if !changedPluginKeysByLowerPath.isEmpty {
+            let liveDelta = LivePropertyDelta(changedKeysByPath: changedPluginKeysByLowerPath)
+            markDirtyPinnedViews(for: liveDelta)
+            livePropertySignalBus.emit(liveDelta)
+        }
+
+        if groupChanged || pluginDelta?.fullRefresh == true {
+            pluginHost.emitWildcardNoteDataChange()
+            return
+        }
+
+        var affectedLogicalPaths = Set<String>()
+        if let pluginDelta {
+            for note in pluginDelta.changedNotes {
+                affectedLogicalPaths.insert(note.logicalPath)
+            }
+        }
+        for storagePath in changedPluginStoragePaths {
+            let logicalPath = files[storagePath] != nil
+                ? pathCatalog.logicalPath(forStorage: storagePath)
+                : previousCatalog.logicalPath(forStorage: storagePath)
+            affectedLogicalPaths.insert(logicalPath)
+        }
+
+        if !affectedLogicalPaths.isEmpty {
+            for logicalPath in affectedLogicalPaths.sorted() {
+                pluginHost.notifyScopedNoteDataMutation(logicalPath: logicalPath, pluginID: nil)
+            }
+        } else if pluginDataRevisionAdvanced {
+            // Same-peer direct sidecar write (e.g. pad/create bypassing SpitiPluginNoteDataBridge):
+            // drainPluginDataChanges skips own-origin and no .plugin property changed.
+            pluginHost.emitWildcardNoteDataChange()
+        }
+    }
+
     /// Applies drained `plugin/<note_uuid>` persisted property changes directly into
     /// `resolvedPropertyRows`, invalidates `index`, and emits scoped live-property and
     /// plugin note-data signals without triggering `reconcileFolderAsync(forceReload: true)`
     /// or `pluginHost.refreshFromStore()`.
-    func applyPluginSyncDelta(_ delta: FfiPluginSyncDelta) {
+    func applyPluginSyncDelta(_ delta: FfiPluginSyncDelta, pluginDataRevision: UInt64? = nil) {
+        if let pluginDataRevision {
+            recordObservedPluginDataRevision(pluginDataRevision)
+        }
         applyPersistedPluginPropertyDelta(
             storagePaths: Set(delta.changedNotes.map(\.storagePath)),
             updatedProperties: delta.updatedProperties,

@@ -626,7 +626,10 @@ final class WorkspaceSyncCoordinator: ObservableObject {
             }.value
             guard !Task.isCancelled else { return }
             if let initialPluginDelta, Self.hasPluginSyncChanges(initialPluginDelta) {
-                self?.store.applyPluginSyncDelta(initialPluginDelta)
+                self?.store.applyPluginSyncDelta(
+                    initialPluginDelta,
+                    pluginDataRevision: initialSnapshot.pluginDataRevision
+                )
             }
             #if DEBUG && targetEnvironment(simulator)
             let reviewPoll = self?.localFixture == true ? Task { await IdleRenderReview.pollSync(with: notes) } : nil
@@ -658,7 +661,10 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                     }.value
                     guard !Task.isCancelled else { break }
                     if let pluginDelta, Self.hasPluginSyncChanges(pluginDelta) {
-                        self.store.applyPluginSyncDelta(pluginDelta)
+                        self.store.applyPluginSyncDelta(
+                            pluginDelta,
+                            pluginDataRevision: snapshot.pluginDataRevision
+                        )
                     }
                 }
                 if self.applySyncSnapshot(snapshot) {
