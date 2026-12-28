@@ -866,6 +866,7 @@ struct WorkspaceRootView: View {
 
     private func handleLauncherDispatch(_ request: LauncherDispatchRequest) async -> LauncherDispatchOutcome {
         let dispatcher = makeCommandDispatcher()
+        let outcome: LauncherDispatchOutcome
         switch request {
         case .command(let target, let arguments, _):
             let result = await dispatcher.routeWorkspaceCommand(
@@ -875,20 +876,17 @@ struct WorkspaceRootView: View {
             switch result {
             case .executed:
                 if case .launcherPreset = target {
-                    return .prompt(launcherSession.presentation)
+                    outcome = .prompt(launcherSession.presentation)
+                } else if launcherSession.isOpen,
+                          launcherSession.presentation.composition != nil || launcherSession.presentation.commandOptions != nil {
+                    outcome = .prompt(launcherSession.presentation)
+                } else {
+                    outcome = .dismissed
                 }
-                if launcherSession.isOpen,
-                   launcherSession.presentation.composition != nil || launcherSession.presentation.commandOptions != nil {
-                    return .prompt(launcherSession.presentation)
-                }
-                return .dismissed
             case .failed(let reason), .unavailable(let reason):
-                if !launcherSession.isOpen, !reason.isEmpty { showCommandPaletteToast(reason) }
-                return .failed(reason)
+                outcome = .failed(reason)
             case .staleTarget(let label):
-                let message = "Target unavailable: \(label)"
-                if !launcherSession.isOpen { showCommandPaletteToast(message) }
-                return .failed(message)
+                outcome = .failed("Target unavailable: \(label)")
             }
 
         case .pipeline(let steps, let snapshot, let validate):
@@ -896,11 +894,11 @@ struct WorkspaceRootView: View {
             let result = await executePipelineSteps(steps, snapshot: effectiveSnapshot, validatePipeline: validate)
             switch result {
             case .executed:
-                return .dismissed
+                outcome = .dismissed
             case .failed(let reason), .unavailable(let reason):
-                return .failed(reason)
+                outcome = .failed(reason)
             case .staleTarget(let label):
-                return .failed("Target unavailable: \(label)")
+                outcome = .failed("Target unavailable: \(label)")
             }
 
         case .urlAction(let action, let placement):
@@ -927,8 +925,9 @@ struct WorkspaceRootView: View {
                     completion: { continuation.resume(returning: $0) }
                 )
             }
-            return opened ? .dismissed : .failed(String(localized: "This URL couldn’t be opened"))
+            outcome = opened ? .dismissed : .failed(String(localized: "This URL couldn’t be opened"))
         }
+        return outcome.deliver(isLauncherOpen: launcherSession.isOpen, showToast: showCommandPaletteToast)
     }
 
     @ViewBuilder

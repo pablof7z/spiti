@@ -111,3 +111,16 @@ enum LauncherDispatchRequest: Sendable {
         return (.openPath(CanonicalLogicalPath(dir)), "\(dir).md", true)
     }
 }
+
+extension LauncherDispatchOutcome {
+    /// Single error-surfacing boundary for `handleLauncherDispatch`.
+    /// When the Command Palette was already dismissed before the command failed,
+    /// `LauncherView.urlFeedback` is no longer visible, so surface the message as a toast.
+    @MainActor
+    func deliver(isLauncherOpen: Bool, showToast: (String) -> Void) -> LauncherDispatchOutcome {
+        if case .failed(let message) = self, !isLauncherOpen, !message.isEmpty {
+            showToast(message)
+        }
+        return self
+    }
+}

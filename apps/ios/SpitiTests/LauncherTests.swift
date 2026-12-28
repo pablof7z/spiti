@@ -2543,4 +2543,25 @@ final class LauncherTests: XCTestCase {
         )
         XCTAssertTrue(slashResults.contains(where: { $0.notePath == "projects/mosaico/work/daemon/README.md" }))
     }
+
+    @MainActor
+    func testLauncherDispatchOutcomeToastsFailureOnlyWhenLauncherAlreadyDismissed() {
+        var toasts: [String] = []
+        let recordToast: (String) -> Void = { toasts.append($0) }
+
+        let dismissedFailure = LauncherDispatchOutcome.failed("Invalid URI: /projects/foo")
+            .deliver(isLauncherOpen: false, showToast: recordToast)
+        XCTAssertEqual(dismissedFailure, .failed("Invalid URI: /projects/foo"))
+        XCTAssertEqual(toasts, ["Invalid URI: /projects/foo"])
+
+        let openFailure = LauncherDispatchOutcome.failed("Invalid URI: /projects/bar")
+            .deliver(isLauncherOpen: true, showToast: recordToast)
+        XCTAssertEqual(openFailure, .failed("Invalid URI: /projects/bar"))
+        XCTAssertEqual(toasts, ["Invalid URI: /projects/foo"])
+
+        _ = LauncherDispatchOutcome.failed("").deliver(isLauncherOpen: false, showToast: recordToast)
+        _ = LauncherDispatchOutcome.dismissed.deliver(isLauncherOpen: false, showToast: recordToast)
+        _ = LauncherDispatchOutcome.prompt(LauncherPresentationState()).deliver(isLauncherOpen: false, showToast: recordToast)
+        XCTAssertEqual(toasts, ["Invalid URI: /projects/foo"])
+    }
 }
