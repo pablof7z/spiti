@@ -1,5 +1,9 @@
 # Spiti+
 
+## Design & Test Discipline
+
+- **Never retain bad design, ad-hoc carve-outs, or legacy quirks just to keep an existing test green.** Existing tests are evidence of past behavior, not an unbreakable spec. When a test pins an accidental quirk, a special-general mixture, or superseded behavior (Hyrum's Law), redesign the primitive coherently from first principles and update or delete the obsolete test—never warp the design around it. Escalate to the user only when a change alters a deliberate user-facing product contract.
+
 ## Git delivery
 
 - Fetch `origin/master` before starting work. Use a separate worktree when the shared checkout has overlapping edits.
@@ -71,6 +75,7 @@ On M3, heavy build, test, and verification commands require running inside a Sir
 | High-frequency plugin host state (sidebar accessories, link presentations) never uses `@Published` on `SpitiPluginHost` (must use non-`@Published` publisher/invalidator observed in an isolated leaf view), and test/benchmark env flags are never read inside `SpitiPluginHost` or `plugins/` (inject via composition boundary) | `no-published-high-freq-plugin-host` + `no-plugin-env-isolation-leak` in `check-ios-guardrails.py` (local + CI) + `SpitiTests/PluginHostTests.swift` |
 | iOS store & editor behavioral invariants | `SpitiTests/WorkspaceStoreTests.swift`, `SpitiTests/SegmentedEditorTests.swift`, `SpitiTests/TodosTests.swift` |
 | Swift source files in `apps/ios/Spiti/`, `apps/ios/SpitiPluginKit/`, and `plugins/*/ios/Sources/` stay ≤ 1,000 non-comment code lines (existing monoliths are capped by a no-growth per-file ratchet so new work extracts cohesive single-owner files) | `swift-file-line-ceiling` in `check-ios-guardrails.py` (local + CI `ios-guardrails`) |
+| Host Rust files in `crates/spiti-host/src/` stay ≤ 900 production lines and domain modules (`workspace_peer.rs`, `search_engine.rs`) never import transport module `control_socket` | `spiti-host-rust-file-line-ceiling` + `spiti-host-layering` in `check-ios-guardrails.py` (local + CI `ios-guardrails`) |
 | No high-Hz `TimelineView(.animation)` polling and no new `@Published` properties on root `WorkspaceStore.swift` (existing 20 properties are ratcheted; new transient/per-item state uses scoped non-`@Published` subjects or leaf `@Observable` controllers) | `no-animation-timelineview` + `no-new-published-workspace-store-property` in `check-ios-guardrails.py` (local + CI `ios-guardrails`) + `apps/ios/scripts/test_check_ios_guardrails.py` |
 | Audit plans and diffs through the Cauce 9-rule admission controller (including Rule 9: signal direction, wakeup work, invalidation blast radius, and uncancelled blocking FFI) with deterministic preflight guardrails, `--diff-hazards`, diff-scoped cross-boundary Mermaid subgraphs (`checks.depGraph`), live revision freshness, and structured Runtime Signal Trace attestation | `.cauce/architecture-audit/workflow.mjs` + `.specify/extensions/architecture-audit/` + `check-ios-guardrails.py` (`--structural-inventory`, `--diff-hazards`) + `tools/dep_graph.py` + `tools/test_cauce_architecture_audit.mjs` |
 | Cross-boundary effect-dependency gate (`rust-query-purity` for read/query/wait FFI paths and `inverted-signal-fanout` for background/plugin feeds mutating global broadcasters) enforced via shrinking baseline ratchet | `tools/dep_graph.py` + `tools/dep_graph_baseline.json` + `check_effect_dep_graph` in `check-ios-guardrails.py` (local + CI `ios-guardrails`) + `tools/test_dep_graph.py` |
