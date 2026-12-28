@@ -15,7 +15,7 @@ struct WorkspaceDocumentRoute: View {
     var pendingSubNote: PendingSubNote? = nil
     var autoFocus: Bool = false
     var showsBackButton: Bool = true
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     let onNavigate: (WorkspaceDestination) -> Void
     let onNavigateBack: () -> Void
@@ -58,7 +58,7 @@ struct WorkspaceDocumentRoute: View {
 struct WorkspaceSelectionContentView: View {
     let surface: WorkspaceSelectionSurface
     let selection: WorkspaceSidebarSelection
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     @Binding var searchQuery: String
     @Binding var searchSelectedTags: Set<String>
@@ -285,7 +285,7 @@ struct WorkspaceSelectionContentView: View {
 
 struct WorkspaceDestinationRouter: View {
     let destination: WorkspaceDestination
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     var searchQuery: Binding<String> = .constant("")
     var searchSelectedTags: Binding<Set<String>> = .constant([])

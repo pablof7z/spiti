@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct WorkspaceSearchView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     var sync: WorkspaceSyncCoordinator? = nil
     @Binding var query: String
     @Binding var selectedTags: Set<String>
@@ -259,7 +259,10 @@ struct WorkspaceSearchView: View {
                         }
                         : nil,
                     showHiddenPathsToggle: store.hasAnyHiddenPaths || store.showHiddenPaths,
-                    showHiddenPaths: $store.showHiddenPaths
+                    showHiddenPaths: Binding(
+                        get: { store.showHiddenPaths },
+                        set: { store.showHiddenPaths = $0 }
+                    )
                 )
             }
             if hasActiveSearch {

@@ -16,7 +16,7 @@ struct KanbanColumnsEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     @State private var draft: KanbanBoardConfig
     @State private var draftFilter: FilterGroup
     @State private var selection: KanbanEditorSelection?
@@ -523,7 +523,7 @@ private extension KanbanBoardConfig {
 
 /// Embedded Kanban Columns & Nested Notes settings pane contributed to the unified `PathSettingsSheet`.
 struct KanbanColumnsSettingsContentView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     @State private var draft: KanbanBoardConfig
     let viewFilter: FilterGroup
     var navigationPath: Binding<NavigationPath>? = nil
@@ -671,7 +671,7 @@ struct KanbanColumnsSettingsContentView: View {
 }
 
 struct KanbanColumnRuleEditorView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     @Binding var column: KanbanColumn
     var viewFilter: FilterGroup = FilterGroup()
     var navigationPath: Binding<NavigationPath>? = nil

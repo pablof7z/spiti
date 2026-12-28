@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Native Path Settings screen for managing shared `pinned_commands` on a workspace path.
 struct PathPinnedCommandsSettingsView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator?
     let target: SettingsPathTarget
 
@@ -162,7 +162,7 @@ struct PathPinnedCommandsSettingsView: View {
 /// Presentation-only sheet delegating parameter editing, dynamic schema refresh,
 /// and completion loading to shared `StepParameterEditor`.
 struct PathPinnedCommandEditorSheet: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let existingPin: PathPinnedCommand?
     let onSave: (PathPinnedCommand) -> Void
     let onDelete: (() -> Void)?

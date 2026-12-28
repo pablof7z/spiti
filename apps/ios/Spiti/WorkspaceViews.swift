@@ -148,7 +148,7 @@ struct WorkspaceDocumentScreen: View {
     let pendingSubNote: PendingSubNote?
     let autoFocus: Bool
     let showsBackButton: Bool
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     let onNavigate: (WorkspaceDestination) -> Void
     let onNavigateBack: () -> Void

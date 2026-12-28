@@ -17,7 +17,7 @@ extension WorkspaceStore {
 // MARK: - Group Advanced (Properties >, Hidden Paths >)
 
 struct GroupAdvancedView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
 
     var body: some View {
@@ -62,7 +62,7 @@ struct GroupAdvancedView: View {
 }
 
 struct GroupHiddenPathsSettingsView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     @State private var errorMessage: String?
 
@@ -73,7 +73,13 @@ struct GroupHiddenPathsSettingsView: View {
     var body: some View {
         List {
             Section {
-                Toggle("Show Hidden Paths", isOn: $store.showHiddenPaths)
+                Toggle(
+                    "Show Hidden Paths",
+                    isOn: Binding(
+                        get: { store.showHiddenPaths },
+                        set: { store.showHiddenPaths = $0 }
+                    )
+                )
                     .toggleStyle(.switch)
                     .accessibilityIdentifier("settings-show-hidden-paths-toggle")
             }
@@ -150,7 +156,7 @@ struct GroupHiddenPathsSettingsView: View {
 // MARK: - Workspace Properties
 
 struct GroupPropertiesSettingsView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     @State private var newKey = ""
     @State private var showSaveError = false

@@ -4,7 +4,7 @@ import SwiftUI
 /// Step 1 of the Properties filter flow: lets the user search existing frontmatter property keys
 /// used in this group or enter any new key, then drills into `FilterCriterionEditorView` for that key.
 struct PropertyKeyPickerView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     var onSubmitKey: ((String) -> Void)? = nil
 
     @State private var searchText = ""

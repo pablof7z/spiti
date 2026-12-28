@@ -18,7 +18,7 @@ struct QuickCaptureSettingsHost {
 /// Configures the default Quick Share destination by reusing `WorkspaceSidebarOutlineView`
 /// (`.pathMultiPicker` with single-selection semantics) rather than a custom path picker.
 struct QuickCaptureSettingsView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation?
     @ObservedObject var preferences: QuickCapturePreferences

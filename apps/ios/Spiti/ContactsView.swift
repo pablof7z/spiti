@@ -2,7 +2,7 @@ import SpitiPluginKit
 import SwiftUI
 
 struct ContactsTabView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     let customTitle: String?
     let overrideContacts: [WorkspaceEntrySummary]?

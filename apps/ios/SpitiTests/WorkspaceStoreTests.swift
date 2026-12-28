@@ -1,4 +1,5 @@
 import NotesPeer
+import Observation
 import XCTest
 @testable import Spiti
 
@@ -732,17 +733,21 @@ final class WorkspaceStoreTests: XCTestCase {
         )
         let keyBefore = store.viewEvaluationKey(for: view)
 
-        var objectWillChangeCount = 0
-        let cancellable = store.objectWillChange.sink { _ in
-            objectWillChangeCount += 1
+        var observationInvalidated = false
+        withObservationTracking {
+            _ = store.paths
+            _ = store.revisionTick
+            _ = store.assetRevisionTick
+            _ = store.unseenPaths
+        } onChange: {
+            observationInvalidated = true
         }
-        defer { cancellable.cancel() }
 
         for i in 2...6 {
             store.edit("work/active.md", text: "---\nstatus: in-progress\n---\n# Active\nLine \(i).\n")
             XCTAssertEqual(store.viewEvaluationKey(for: view), keyBefore)
         }
-        XCTAssertEqual(objectWillChangeCount, 0)
+        XCTAssertFalse(observationInvalidated)
         XCTAssertEqual(store.indexBuildCount, indexBuildsBefore)
     }
 
@@ -752,11 +757,14 @@ final class WorkspaceStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let store = try WorkspaceStore(rootDirectory: root)
-        var objectWillChangeCount = 0
-        let cancellable = store.objectWillChange.sink { _ in
-            objectWillChangeCount += 1
+        var observationInvalidated = false
+        withObservationTracking {
+            _ = store.paths
+            _ = store.revisionTick
+            _ = store.unseenPaths
+        } onChange: {
+            observationInvalidated = true
         }
-        defer { cancellable.cancel() }
 
         let presence = NotePresenceInfo(activeCount: 1, lastSeenAt: Date())
         let peer = PeerPresence(
@@ -774,7 +782,7 @@ final class WorkspaceStoreTests: XCTestCase {
             activeByPath: activePresence
         )
 
-        XCTAssertEqual(objectWillChangeCount, 1)
+        XCTAssertFalse(observationInvalidated)
         XCTAssertEqual(store.presenceByPath, ["work/note.md": presence])
         XCTAssertEqual(store.activePresenceByPath, activePresence)
         XCTAssertEqual(store.groupPresenceTick, 1)
@@ -783,7 +791,7 @@ final class WorkspaceStoreTests: XCTestCase {
             infoByPath: ["work/note.md": presence],
             activeByPath: activePresence
         )
-        XCTAssertEqual(objectWillChangeCount, 1)
+        XCTAssertFalse(observationInvalidated)
         XCTAssertEqual(store.groupPresenceTick, 1)
     }
 
@@ -1054,19 +1062,26 @@ final class WorkspaceStoreTests: XCTestCase {
         _ = store.index
         let indexBuildsBefore = store.indexBuildCount
 
-        var syncObjectWillChangeCount = 0
-        let cancellable = store.objectWillChange.sink { _ in
-            syncObjectWillChangeCount += 1
+        var syncObservationInvalidated = false
+        withObservationTracking {
+            _ = store.paths
+            _ = store.revisionTick
+            _ = store.unseenPaths
+        } onChange: {
+            syncObservationInvalidated = true
         }
-        defer { cancellable.cancel() }
+        var debouncedSummaryEvents = 0
+        let summaryCancellable = store.pinnedViewSummariesSubject.sink { _ in
+            debouncedSummaryEvents += 1
+        }
+        defer { summaryCancellable.cancel() }
 
         // Plain body edit matching the text filter defers the sidebar badge update while typing
-        // and must NOT fire synchronous WorkspaceStore.objectWillChange or rebuild store.index.
+        // and must NOT trigger synchronous observation invalidation or rebuild store.index.
         store.edit("notes/inbox.md", text: "# Inbox\nBuy groceries tonight.\n")
-        XCTAssertEqual(
-            syncObjectWillChangeCount,
-            0,
-            "Plain body edit with a pinned body-dependent View must not emit synchronous objectWillChange"
+        XCTAssertFalse(
+            syncObservationInvalidated,
+            "Plain body edit with a pinned body-dependent View must not trigger synchronous observation invalidation"
         )
         XCTAssertEqual(
             WorkspacePaneState(selection: .note(path: "notes/inbox.md")).displayTitle(using: store),
@@ -1083,10 +1098,10 @@ final class WorkspaceStoreTests: XCTestCase {
             "Sidebar summary should stay cached during active body typing"
         )
 
-        // After debounce settles, sidebar summary reflects the new count and notifies UI.
+        // After debounce settles, sidebar summary reflects the new count and publishes on pinnedViewSummariesSubject.
         try await Task.sleep(for: .milliseconds(260))
         XCTAssertEqual(store.sidebarPinnedViewSummariesByPath[viewPath.lowercased()]?.matchingCount, 1)
-        XCTAssertGreaterThanOrEqual(syncObjectWillChangeCount, 1)
+        XCTAssertGreaterThanOrEqual(debouncedSummaryEvents, 1)
     }
 
     func testAllLogicalPathsCacheUpdatesOnlyOnTopologyChanges() throws {
@@ -1679,20 +1694,22 @@ final class WorkspaceStoreTests: XCTestCase {
         try store.notes.createGroup(name: "Personal", displayName: "Pablo", localFixture: true)
         try store.persistNote(atStoragePath: "home.md", markdown: "# Home\n\nHello\n")
 
-        var changeCount = 0
-        let cancellable = store.objectWillChange.sink { _ in
-            changeCount += 1
+        var observationInvalidated = false
+        withObservationTracking {
+            _ = store.paths
+            _ = store.revisionTick
+            _ = store.unseenPaths
+        } onChange: {
+            observationInvalidated = true
         }
-        defer { cancellable.cancel() }
 
         store.updateGroupPresence(
             infoByPath: ["home.md": NotePresenceInfo(activeCount: 1, lastSeenAt: Date())],
             activeByPath: [:]
         )
-        XCTAssertEqual(
-            changeCount,
-            0,
-            "Presence heartbeats must not synchronously fire store.objectWillChange and rebuild WorkspaceSplitView/toolbar"
+        XCTAssertFalse(
+            observationInvalidated,
+            "Presence heartbeats must not synchronously invalidate WorkspaceStore catalog observation and rebuild WorkspaceSplitView/toolbar"
         )
         XCTAssertEqual(store.presenceByPath["home.md"]?.activeCount, 1)
     }

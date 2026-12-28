@@ -7,7 +7,7 @@ import UIKit
 /// Host-owned path sections (General/Changes, Appearance, Quick Actions, Advanced/Hide Path) are
 /// always composed with view- or plugin-contributed sections via `contributedSections`.
 struct PathSettingsSheet: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     let target: SettingsPathTarget
     let notePath: String?
@@ -317,7 +317,7 @@ struct PathSettingsSheet: View {
 
 /// Host General section: changes, archived parent, and delete.
 private struct PathGeneralChangesContentView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let notePath: String
     let title: String
     let capabilities: PathCapabilities
@@ -446,7 +446,7 @@ extension PathSettingsSectionItem {
 }
 
 struct PathAppearanceContentView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     let target: SettingsPathTarget
 
@@ -582,7 +582,7 @@ struct PathAppearanceContentView: View {
 }
 
 struct PathAdvancedContentView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     let target: SettingsPathTarget
 
@@ -693,7 +693,7 @@ struct PathAdvancedContentView: View {
 
 /// Per-folder sort and archived visibility settings view contributed to `PathSettingsSheet`.
 struct PathSortContentView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     let target: SettingsPathTarget
 

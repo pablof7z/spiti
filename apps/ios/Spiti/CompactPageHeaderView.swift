@@ -21,7 +21,7 @@ struct CompactPageHeaderModifier: ViewModifier {
     let iconImage: UIImage?
     let focusPath: String?
     let isActivePane: Bool
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     var onWillOpen: (() -> Void)? = nil
     let onNavigate: ((WorkspaceDestination) -> Void)?
 

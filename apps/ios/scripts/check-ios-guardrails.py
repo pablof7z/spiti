@@ -1847,30 +1847,7 @@ def check_no_animation_timelineview(root: pathlib.Path) -> list[str]:
     return errors
 
 
-WORKSPACE_STORE_PUBLISHED_ALLOWLIST: frozenset[str] = frozenset(
-    {
-        "assetRevisionTick",
-        "autoHidePropertyKeys",
-        "avatarData",
-        "displayName",
-        "folderUnavailable",
-        "groupID",
-        "groupName",
-        "layouts",
-        "localSettings",
-        "pathMetadataTick",
-        "paths",
-        "pinnedCommandsRevisionTick",
-        "propertyRegistry",
-        "recentSearches",
-        "resolvedStartPageStoragePath",
-        "roster",
-        "sharedPathSettings",
-        "showHiddenPaths",
-        "startPageLogicalPath",
-        "unseenPaths",
-    }
-)
+WORKSPACE_STORE_PUBLISHED_ALLOWLIST: frozenset[str] = frozenset()
 
 
 def check_workspace_store_published_ratchet(root: pathlib.Path) -> list[str]:

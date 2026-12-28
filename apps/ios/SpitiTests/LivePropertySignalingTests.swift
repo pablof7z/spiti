@@ -1,5 +1,6 @@
 import Combine
 import NotesPeer
+import Observation
 import SwiftUI
 import UIKit
 import XCTest
@@ -317,11 +318,16 @@ final class LivePropertySignalingTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         store.edit("projects/spiti/task.md", text: "---\nstatus: open\n---\n# Task\n")
 
-        var objectWillChangeCount = 0
+        var observationInvalidated = false
         var cancellables = Set<AnyCancellable>()
-        store.objectWillChange.sink {
-            objectWillChangeCount += 1
-        }.store(in: &cancellables)
+        withObservationTracking {
+            _ = store.paths
+            _ = store.revisionTick
+            _ = store.unseenPaths
+            _ = store.propertyRegistry
+        } onChange: {
+            observationInvalidated = true
+        }
 
         var pathSignals = 0
         store.livePropertySignalBus
@@ -362,7 +368,7 @@ final class LivePropertySignalingTests: XCTestCase {
         ])
         store.livePropertySignalBus.flushNow()
 
-        XCTAssertEqual(objectWillChangeCount, 0, "Live property updates must never trigger global WorkspaceStore.objectWillChange")
+        XCTAssertFalse(observationInvalidated, "Live property updates must never invalidate global WorkspaceStore catalog observation")
         XCTAssertEqual(pathSignals, 1, "Coalesced live property delta must notify the mutated path once")
         let keyAfter = store.viewEvaluationKey(for: unrelatedView, liveSignalRevision: 99)
         XCTAssertEqual(keyBefore, keyAfter, "Views with no live dependencies must ignore liveSignalRevision")

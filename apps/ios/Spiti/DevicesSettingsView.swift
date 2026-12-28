@@ -3,7 +3,7 @@ import NotesPeer
 import SwiftUI
 
 struct ProfileDevicesSection: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation?

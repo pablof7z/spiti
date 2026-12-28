@@ -5,7 +5,7 @@ import UIKit
 /// Projects evaluated entries into shared native link-list display rows.
 struct NotesResultList: View {
     let entries: [WorkspaceEntrySummary]
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     var sync: WorkspaceSyncCoordinator?
     let view: WorkspaceView
     var hostPath = ""

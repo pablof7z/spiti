@@ -1203,22 +1203,16 @@ private struct WorkspaceWindowHost: View {
 private struct MacPhotoLightboxContainer: View {
     let session: PhotoLightboxSession
     let weakStore: WeakObjectBox<WorkspaceStore>
-    @State private var assetRevision = 0
 
     var body: some View {
-        let _ = assetRevision
         if let store = weakStore.value {
+            let _ = store.assetRevisionTick
             PhotoLightboxView(
                 session: session,
                 imageLoader: { [weak store] assetPath in
                     store?.image(for: assetPath)
                 }
             )
-            .onReceive(store.$assetRevisionTick) { tick in
-                if assetRevision != tick {
-                    assetRevision = tick
-                }
-            }
         } else {
             PhotoLightboxView(
                 session: session,

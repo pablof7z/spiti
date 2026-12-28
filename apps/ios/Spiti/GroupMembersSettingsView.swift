@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - Group Members (+ Top-Right, Swipe-to-Hide/Remove, Long-Press + to Toggle Hidden)
 
 struct GroupMembersView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     @State private var showingInvite = false
     @State private var showingHiddenMembers = false

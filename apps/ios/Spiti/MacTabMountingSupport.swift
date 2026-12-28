@@ -142,7 +142,7 @@ struct MacActiveEditorToolbarRoleModifier: ViewModifier {
 
 struct MacWorkspaceTabStripBar: View {
     @ObservedObject var controller: WorkspaceLayoutController
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let faviconStore: WebFaviconStore
     let onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)?
 

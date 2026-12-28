@@ -5,7 +5,7 @@ import SwiftUI
 /// and directly inside a per-pill `.popover`. Uses a native `Exclude` switch across all filters
 /// and delegates path and date criteria to `FilterPathCriterionView` and `FilterDateCriterionSection`.
 struct FilterCriterionEditorView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     @Binding var filter: FilterGroup
     let field: FilterField
     let isStandalone: Bool

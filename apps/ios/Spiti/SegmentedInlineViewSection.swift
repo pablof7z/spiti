@@ -88,7 +88,7 @@ enum InlineViewFilterHelpers {
 /// without nested `List` collapse, reusing `TodosView` section headers and `ChecklistItemRow`.
 struct SegmentedInlineViewSection: View {
     let rawCode: String
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator?
     let parentPath: String
     let appearance: AppearanceSettings

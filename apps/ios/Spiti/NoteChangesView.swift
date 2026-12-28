@@ -24,7 +24,7 @@ enum DiffPalette {
 }
 
 struct NoteChangesView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let path: String
     let noteTitle: String
     let onRestore: (String) throws -> Void

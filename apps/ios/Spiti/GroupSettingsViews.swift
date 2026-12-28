@@ -4,7 +4,7 @@ import SwiftUI
 // MARK: - Groups List
 
 struct GroupsListView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation?
@@ -304,7 +304,7 @@ struct GroupsListView: View {
 // MARK: - Active Group Settings (Name, Members >, Appearance >, Advanced >)
 
 struct GroupSettingsView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     var promoteLocalWorkspace: ((String, String) async throws -> Void)? = nil
     @State private var draftGroupName: String

@@ -17,7 +17,7 @@ private struct PluginSettingsSheetItem: Identifiable {
 /// wrapped in the host Path Shell overflow menu (`...`) and unified `PathSettingsSheet`.
 struct WorkspacePluginContentView: View {
     let logicalPath: String
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     @ObservedObject var pluginHost: SpitiPluginHost
     let onOpenPluginSettings: (() -> Void)?

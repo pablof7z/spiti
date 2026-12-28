@@ -2,7 +2,7 @@ import SpitiPluginKit
 import SwiftUI
 
 struct WorkspaceSplitSidebarColumn: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     let tree: [WorkspaceSidebarNode]
     let resolvedGroupTitle: String

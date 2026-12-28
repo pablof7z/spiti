@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 // MARK: - Storage (Mac Only, Single Tappable Location Row)
 
 struct StorageSettingsView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let changeFolder: (URL?) throws -> Void
     @State private var choosingFolder = false
     @State private var folderError: String?

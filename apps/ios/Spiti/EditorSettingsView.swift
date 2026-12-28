@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 struct EditorSettingsView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     @ObservedObject var preferences: EditorPreferencesStore
     @ObservedObject var keymap: KeymapStore

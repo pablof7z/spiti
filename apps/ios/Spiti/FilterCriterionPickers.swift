@@ -37,7 +37,7 @@ struct FilterInlineSearchBar: View {
 
 /// Multi-path tree picker reusing `WorkspaceSidebarOutlineView` (`.pathMultiPicker`).
 struct FilterPathCriterionView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     @Binding var state: FilterCriterionEditorState
     @Binding var searchText: String
     let englishPreview: String?

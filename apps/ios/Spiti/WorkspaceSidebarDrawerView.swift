@@ -34,7 +34,7 @@ struct EmptyCompactWorkspaceView: View {
 
 struct WorkspaceSidebarDrawerOverlay: View {
     @Binding var isPresented: Bool
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let download: WorkspaceDownload
     let fallbackGroupName: String?
     let currentSelection: WorkspaceSidebarSelection

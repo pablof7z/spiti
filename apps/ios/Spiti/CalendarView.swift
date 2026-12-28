@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 struct CalendarView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     let items: [WorkspaceCalendarItem]
     let nonMatchingItemIDs: Set<String>

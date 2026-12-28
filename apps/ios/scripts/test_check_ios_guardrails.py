@@ -71,8 +71,8 @@ class GuardrailsTests(unittest.TestCase):
             store = root / "apps" / "ios" / "Spiti" / "WorkspaceStore.swift"
             store.parent.mkdir(parents=True)
             store.write_text(
-                "final class WorkspaceStore: ObservableObject {\n"
-                "    @Published private(set) var paths: [String] = []\n"
+                "final class WorkspaceStore {\n"
+                "    var paths: [String] = []\n"
                 "    // @Published var commentedOutCounter = 0\n"
                 "    /*\n"
                 "    @Published var blockCommented = 0\n"
@@ -96,7 +96,7 @@ class GuardrailsTests(unittest.TestCase):
             self.assertEqual(len(errors), 1)
             self.assertIn("sneakyCounter", errors[0])
 
-            # Second @Published on same line as allowlisted var.
+            # Two @Published declarations on the same line are both rejected.
             store.write_text(
                 "final class WorkspaceStore {\n"
                 "    @Published var paths: [String] = []; @Published var sneakySecond: Int = 0\n"
@@ -104,8 +104,9 @@ class GuardrailsTests(unittest.TestCase):
                 encoding="utf-8",
             )
             errors = MOD.check_workspace_store_published_ratchet(root)
-            self.assertEqual(len(errors), 1)
-            self.assertIn("sneakySecond", errors[0])
+            self.assertEqual(len(errors), 2)
+            self.assertIn("paths", errors[0])
+            self.assertIn("sneakySecond", errors[1])
 
     def test_diff_hazards_staged_reverted_plusplus_python_comments_and_invalid_base(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

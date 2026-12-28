@@ -96,7 +96,7 @@ enum FilterBuilderEntry: Identifiable, Hashable {
 /// Neutral, scrolling natural-language filter pills rendered inline (never in a sticky chrome box).
 /// Tapping any pill opens a live-updating popover anchored directly to that pill (or medium sheet on iPhone).
 struct ActiveFilterPillsBar: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     @Binding var filter: FilterGroup
     let openCompactCriterion: (FilterRule) -> Void
     var openCompactGroup: ((String) -> Void)? = nil
@@ -151,7 +151,7 @@ struct ActiveFilterPillsBar: View {
 }
 
 private struct FilterGroupPill: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     @Binding var parentFilter: FilterGroup
     let group: FilterGroup
     var openCompactGroup: ((String) -> Void)? = nil
@@ -219,7 +219,7 @@ private struct FilterGroupPill: View {
 }
 
 private struct FilterCriterionPill: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     @Binding var filter: FilterGroup
     let rule: FilterRule
     let openCompactCriterion: (FilterRule) -> Void
@@ -370,7 +370,7 @@ extension EnvironmentValues {
 }
 
 struct FilterBuilderPopover: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     @Binding var filter: FilterGroup
     var permitsRelativePaths = false
     var onFilterChanged: (() -> Void)? = nil
@@ -405,7 +405,7 @@ enum FilterBuilderCriterion: Hashable {
 /// Shared active-filter rows rendered by both `FilterGroupBuilderList` (board/view filters)
 /// and `KanbanColumnRuleEditorView` (column matching rules).
 struct FilterBuilderActiveRows: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     @Binding var filter: FilterGroup
     var onFilterChanged: (() -> Void)? = nil
 
@@ -543,7 +543,7 @@ extension View {
 
 /// Embedded View Filters settings pane contributed to the unified `PathSettingsSheet`.
 struct ViewFiltersSettingsContentView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     @Binding var filter: FilterGroup
     @Binding var navigationPath: NavigationPath
     var onFilterChanged: (() -> Void)? = nil
@@ -562,7 +562,7 @@ struct ViewFiltersSettingsContentView: View {
 }
 
 private struct FilterGroupBuilderList: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     @Binding var filter: FilterGroup
     @Binding var navigationPath: NavigationPath
     let title: String

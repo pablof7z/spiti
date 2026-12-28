@@ -1,8 +1,67 @@
 import Combine
 import Foundation
 import NotesPeer
+import Observation
 import XCTest
 @testable import Spiti
+
+@MainActor
+private func waitForObserved<T>(
+    timeout: Duration = .seconds(5),
+    read: @escaping @MainActor () -> T,
+    until predicate: @escaping @MainActor (T) -> Bool,
+    onValue: (@MainActor (T) -> Void)? = nil
+) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while true {
+        var matched = false
+        var continuation: CheckedContinuation<Void, Never>?
+        var didChangeSynchronously = false
+        let current = withObservationTracking {
+            read()
+        } onChange: {
+            Task { @MainActor in
+                if let c = continuation {
+                    continuation = nil
+                    c.resume()
+                } else {
+                    didChangeSynchronously = true
+                }
+            }
+        }
+        onValue?(current)
+        if predicate(current) {
+            matched = true
+        }
+        if matched { return true }
+        let remaining = ContinuousClock.now.duration(to: deadline)
+        if remaining <= .zero { return false }
+        if !didChangeSynchronously {
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { @MainActor in
+                    await withCheckedContinuation { c in
+                        if didChangeSynchronously {
+                            c.resume()
+                        } else {
+                            continuation = c
+                        }
+                    }
+                }
+                group.addTask {
+                    try? await Task.sleep(for: min(remaining, .milliseconds(50)))
+                }
+                _ = await group.next()
+                group.cancelAll()
+                await MainActor.run {
+                    if let c = continuation {
+                        continuation = nil
+                        c.resume()
+                    }
+                }
+            }
+        }
+    }
+}
 
 final class NotesPeerTests: XCTestCase {
     func testNativePeerStoreRecoversSavedMarkdownAndIdentity() throws {
@@ -42,15 +101,16 @@ final class NotesPeerTests: XCTestCase {
         var reloadCount = 0
         store.didUpdateGroupMetadata = { _, _, _ in reloadCount += 1 }
         var statuses: [WorkspaceSyncCoordinator.Status] = []
-        let synced = expectation(description: "Coordinator reaches synced state")
-        let subscription = sync.$status.sink { next in
-            statuses.append(next)
-            if next == .synced { synced.fulfill() }
-        }
-        defer { subscription.cancel() }
-
         sync.setActive(true)
-        await fulfillment(of: [synced], timeout: 5)
+        let reachedSynced = await waitForObserved(
+            timeout: .seconds(5),
+            read: { sync.status },
+            until: { $0 == .synced },
+            onValue: { next in
+                if statuses.last != next { statuses.append(next) }
+            }
+        )
+        XCTAssertTrue(reachedSynced, "Coordinator reaches synced state")
         let reloadsAtSync = reloadCount
         try await Task.sleep(for: .milliseconds(600))
         await sync.stopSharing()
@@ -85,10 +145,12 @@ final class NotesPeerTests: XCTestCase {
             bSync.setActive(false)
         }
 
-        let bSynced = expectation(description: "Casey catches up over persistent sync")
-        let bSub = bSync.$status.first(where: { $0 == .synced }).sink { _ in bSynced.fulfill() }
-        await fulfillment(of: [bSynced], timeout: 8)
-        bSub.cancel()
+        let bSynced = await waitForObserved(
+            timeout: .seconds(8),
+            read: { bSync.status },
+            until: { $0 == .synced }
+        )
+        XCTAssertTrue(bSynced, "Casey catches up over persistent sync")
         XCTAssertEqual(try bNotes.notes().first(where: { $0.path == "README.md" })?.markdown, "Initial")
 
         // Watch for any spurious download banner during a routine edit.
@@ -141,32 +203,33 @@ final class NotesPeerTests: XCTestCase {
             bSync.setActive(false)
         }
 
-        let joined = expectation(description: "Alex observes Casey viewing")
-        let joinSubscription = aSync.$collaborators.first(where: { $0.first?.name == "Casey" })
-            .sink { _ in joined.fulfill() }
         aSync.showNote(path, editing: false)
         bSync.showNote(path, editing: false)
-        await fulfillment(of: [joined], timeout: 3)
-        joinSubscription.cancel()
+        let joined = await waitForObserved(
+            timeout: .seconds(3),
+            read: { aSync.collaborators },
+            until: { $0.first?.name == "Casey" }
+        )
+        XCTAssertTrue(joined, "Alex observes Casey viewing")
 
         let clock = ContinuousClock()
         var samples: [Duration] = []
         for cursor in 1...40 {
-            let arrived = expectation(description: "Alex observes cursor at \(cursor)")
             let start = clock.now
-            let subscription = aSync.$liveMarkers.first(where: {
-                $0.first?.editing == true && $0.first?.range == cursor..<cursor
-            }).sink { _ in
-                samples.append(start.duration(to: clock.now))
-                arrived.fulfill()
-            }
             if cursor == 1 {
                 bSync.showNote(path, editing: true, selection: cursor..<cursor)
             } else {
                 bSync.updateLocalSelection(cursor..<cursor, for: path)
             }
-            await fulfillment(of: [arrived], timeout: 3)
-            subscription.cancel()
+            let arrived = await waitForObserved(
+                timeout: .seconds(3),
+                read: { aSync.liveMarkers },
+                until: { $0.first?.editing == true && $0.first?.range == cursor..<cursor }
+            )
+            XCTAssertTrue(arrived, "Alex observes cursor at \(cursor)")
+            if arrived {
+                samples.append(start.duration(to: clock.now))
+            }
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(samples.count, 40)
@@ -176,21 +239,23 @@ final class NotesPeerTests: XCTestCase {
             XCTAssertLessThan(ordered[37], .milliseconds(200))
         }
 
-        let departed = expectation(description: "Alex observes Casey leaving")
-        let leaveSubscription = aSync.$collaborators.first(where: { $0.isEmpty })
-            .sink { _ in departed.fulfill() }
         bSync.hideNote(path)
-        await fulfillment(of: [departed], timeout: 3)
-        leaveSubscription.cancel()
+        let departed = await waitForObserved(
+            timeout: .seconds(3),
+            read: { aSync.collaborators },
+            until: { $0.isEmpty }
+        )
+        XCTAssertTrue(departed, "Alex observes Casey leaving")
         XCTAssertTrue(aSync.liveMarkers.isEmpty)
-        let resumed = expectation(description: "Alex observes Casey after a quick resume")
-        let resumeSubscription = aSync.$liveMarkers.first(where: { $0.first?.range == 10..<10 })
-            .sink { _ in resumed.fulfill() }
         bSync.setActive(false)
         bSync.setActive(true)
         bSync.showNote(path, editing: true, selection: 10..<10)
-        await fulfillment(of: [resumed], timeout: 3)
-        resumeSubscription.cancel()
+        let resumed = await waitForObserved(
+            timeout: .seconds(3),
+            read: { aSync.liveMarkers },
+            until: { $0.first?.range == 10..<10 }
+        )
+        XCTAssertTrue(resumed, "Alex observes Casey after a quick resume")
         await bSync.stopSharing()
         await aSync.stopSharing()
     }

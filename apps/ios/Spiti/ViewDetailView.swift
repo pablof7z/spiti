@@ -3,7 +3,7 @@ import SwiftUI
 /// Native View screen: clean edge-to-edge content with native inline-editable navigation title,
 /// single toolbar options menu (filters hidden by default until opened), and one-tap Save when dirty.
 struct ViewDetailView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     let path: String
     let onOpenPage: (String) -> Void
@@ -1067,7 +1067,7 @@ struct ViewDetailView: View {
 /// Shared WYSIWYG results presentation view used by both `ViewDetailView` and `WorkspaceSearchView`
 /// so Todos, Calendar, Contacts, and Notes (list/cards) render with their real native views and layouts.
 struct ViewResultsView<FilterBar: View>: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     var sync: WorkspaceSyncCoordinator?
     let activeView: WorkspaceView
     let evaluation: ViewEvaluationResult

@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 struct LauncherView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let pinStore: LauncherPinStore
     let historyStore: LauncherHistoryStore
     let activeFolder: String?

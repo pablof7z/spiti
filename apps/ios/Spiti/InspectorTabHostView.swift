@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 struct InspectorTabHostView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let logicalPath: String
     let storagePath: String
     let source: String

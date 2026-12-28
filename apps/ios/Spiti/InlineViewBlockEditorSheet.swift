@@ -22,7 +22,7 @@ struct InlineViewBlockEditorSheet: View {
         }
     }
 
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let parentPath: String
     let mode: Mode
     let onSave: (_ expected: String?, _ updated: String) -> Bool

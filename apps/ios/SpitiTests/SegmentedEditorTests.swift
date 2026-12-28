@@ -3123,7 +3123,7 @@ final class SegmentedEditorTests: XCTestCase {
         }
 
         struct EditorHostView: View {
-            @ObservedObject var store: WorkspaceStore
+            let store: WorkspaceStore
             @ObservedObject var driver: EditorDriver
 
             var body: some View {

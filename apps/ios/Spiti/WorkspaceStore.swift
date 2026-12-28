@@ -73,12 +73,16 @@ struct TemplateLaunchRequest: Equatable, Sendable {
 }
 
 @MainActor
-final class WorkspaceStore: ObservableObject {
-    @Published var paths: [String] = []
-    private(set) var revisionTick = 0
+final class WorkspaceStore {
+    let catalog = WorkspaceCatalogState()
+
+    var paths: [String] {
+        get { catalog.paths }
+        set { catalog.paths = newValue }
+    }
+    var revisionTick: Int { catalog.revisionTick }
     /// Fires when a local plain-prose edit updates note body text without affecting
-    /// sidebar, frontmatter, todos, topology, or views, so global `@ObservedObject`
-    /// views (like `WorkspaceSplitView` and its Catalyst toolbar) avoid re-rendering.
+    /// sidebar, frontmatter, todos, topology, or views, so global views avoid re-rendering.
     let plainProseEditSubject = PassthroughSubject<Set<String>, Never>()
     var onWorkspaceIndexDidChange: (() -> Void)?
     let noteIndexDidChange = PassthroughSubject<Void, Never>()
@@ -93,10 +97,7 @@ final class WorkspaceStore: ObservableObject {
     var pinnedViewSummariesTick = 0
 
     func bumpRevisionTick(notifyUI: Bool = true) {
-        if notifyUI {
-            objectWillChange.send()
-        }
-        revisionTick += 1
+        catalog.bumpRevisionTick(notifyUI: notifyUI)
     }
 
     func notifyMetadataIndexChanged() {
@@ -105,7 +106,10 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private(set) var pathMetadataTick: UInt64 = 0
-    @Published private(set) var assetRevisionTick = 0
+    var assetRevisionTick: Int {
+        get { catalog.assetRevisionTick }
+        set { catalog.assetRevisionTick = newValue }
+    }
     let identity = WorkspaceIdentityStore()
 
     var displayName: String {
@@ -192,9 +196,15 @@ final class WorkspaceStore: ObservableObject {
             notifyMetadataIndexChanged()
         }
     }
-    @Published private(set) var recentSearches: [RecentSearchEntry] = []
+    var recentSearches: [RecentSearchEntry] {
+        get { catalog.recentSearches }
+        set { catalog.recentSearches = newValue }
+    }
     var pendingPaths: Set<String> = []
-    @Published private(set) var unseenPaths: Set<String> = []
+    var unseenPaths: Set<String> {
+        get { catalog.unseenPaths }
+        set { catalog.unseenPaths = newValue }
+    }
 
     let notes: LocalNotes
     let folder: NotesFolder?
@@ -206,7 +216,10 @@ final class WorkspaceStore: ObservableObject {
     let launcherHistory: LauncherHistoryStore
     let launcherPins: LauncherPinStore
     let layoutStore: WorkspaceLayoutStore
-    @Published private(set) var folderUnavailable = false
+    var folderUnavailable: Bool {
+        get { catalog.folderUnavailable }
+        set { catalog.folderUnavailable = newValue }
+    }
     private let seenStore: SeenChangeStore
     private let recentSearchesStore: RecentSearchesStore
     private var latestNoteFingerprints: [String: SeenNoteFingerprint] = [:]
@@ -310,7 +323,10 @@ final class WorkspaceStore: ObservableObject {
     var editorSnapshots: [String: PeerNoteEditSnapshot] = [:]
     var createdAtByPath: [String: Date] = [:]
     var modifiedAtByPath: [String: Date] = [:]
-    @Published private(set) var propertyRegistry: PropertyRegistry = .empty
+    var propertyRegistry: PropertyRegistry {
+        get { catalog.propertyRegistry }
+        set { catalog.propertyRegistry = newValue }
+    }
     private var cachedIndexPropertyRegistry: PropertyRegistry?
     private(set) var pathMetadata = PathMetadataStore()
     private static var defaultSidebarAccessoriesEnabled: Bool {
@@ -517,11 +533,11 @@ final class WorkspaceStore: ObservableObject {
         self.profileStore = resolvedProfileStore
         let resolvedSettingsStore = LocalSettingsStore(storageDirectory: resolvedProfileStore.storageDirectory)
         self.localSettingsStore = resolvedSettingsStore
-        self.localSettings = resolvedSettingsStore.load()
+        self.settings.localSettings = resolvedSettingsStore.load()
         self.seenStore = SeenChangeStore(rootDirectory: directory)
         let resolvedRecentSearches = RecentSearchesStore(rootDirectory: directory)
         self.recentSearchesStore = resolvedRecentSearches
-        self.recentSearches = resolvedRecentSearches.entries
+        self.catalog.recentSearches = resolvedRecentSearches.entries
         self.layoutStore = WorkspaceLayoutStore(rootDirectory: directory)
         self.folder = folder
         self.isLocalDirectory = localDirectoryMode
@@ -2639,6 +2655,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func text(for rawPath: String) -> String {
+        _ = catalog.uiRevisionTick
         guard let path = notePath(rawPath) else { return "" }
         return failedDrafts[path]?.markdown ?? markdown[path] ?? ""
     }

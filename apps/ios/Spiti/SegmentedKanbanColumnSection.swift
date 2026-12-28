@@ -201,7 +201,7 @@ extension KanbanColumnBlockSpec {
 /// nested child rows using the board's configured `openTarget`.
 struct SegmentedKanbanColumnSection: View {
     let rawCode: String
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let parentPath: String
     let allowsEditing: Bool
 
@@ -615,7 +615,7 @@ struct KanbanColumnPickerSheet: View {
         var id: String { storagePath }
     }
 
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let initialBoardPath: String?
     let initialColumnID: String?
     let mode: Mode

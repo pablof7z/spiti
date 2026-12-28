@@ -2,7 +2,7 @@ import SpitiPluginKit
 import SwiftUI
 
 struct WorkspaceSplitView: View {
-    @ObservedObject var store: WorkspaceStore
+    let store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation

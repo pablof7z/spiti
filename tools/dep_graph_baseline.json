@@ -4,36 +4,5 @@
     "rust-query-purity",
     "inverted-signal-fanout"
   ],
-  "allowed_errors": [
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceStore.assetRevisionTick"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceStore.folderUnavailable"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceStore.objectWillChange"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceStore.paths"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceStore.propertyRegistry"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceStore.unseenPaths"
-    ]
-  ]
+  "allowed_errors": []
 }
