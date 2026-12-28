@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Shared Sort + Limit menu used by Search (`ViewDisplayToolbarControls`) and Views (`ViewDetailView`).
+/// Shared Sort and Limit submenus used by Search (`ViewDisplayToolbarControls`) and Views (`ViewDetailView`).
 struct ViewSortMenu: View {
     @Binding var sort: SortSpec
     var propertyOptions: [CustomSortKeyOption] = []
@@ -35,64 +35,62 @@ struct ViewSortMenu: View {
                 propertyOptions: propertyOptions,
                 onSelectSort: { sort = $0 }
             )
-
-            Divider()
-
-            Menu {
-                Button {
-                    sort = sort.withLimit(nil)
-                } label: {
-                    if sort.limit == nil {
-                        Label("No Limit", systemImage: "checkmark")
-                    } else {
-                        Text("No Limit")
-                    }
-                }
-                .accessibilityIdentifier("sort-limit-none")
-
-                Divider()
-
-                ForEach(SortSpec.presetLimits, id: \.self) { value in
-                    Button {
-                        sort = sort.withLimit(value)
-                    } label: {
-                        if sort.limit == value {
-                            Label("Top \(value)", systemImage: "checkmark")
-                        } else {
-                            Text("Top \(value)")
-                        }
-                    }
-                    .accessibilityIdentifier("sort-limit-\(value)")
-                }
-
-                if let currentLimit = sort.limit, !SortSpec.presetLimits.contains(currentLimit) {
-                    Divider()
-                    Button {
-                        sort = sort.withLimit(currentLimit)
-                    } label: {
-                        Label("Top \(currentLimit)", systemImage: "checkmark")
-                    }
-                }
-
-                if let onRequestCustomLimit {
-                    Divider()
-                    Button("Custom…", action: onRequestCustomLimit)
-                        .accessibilityIdentifier("sort-limit-custom")
-                }
-            } label: {
-                if let limit = sort.limit {
-                    Label("Limit: Top \(limit)", systemImage: "number.circle.fill")
-                } else {
-                    Label("Limit: None", systemImage: "number.circle")
-                }
-            }
-            .accessibilityIdentifier("sort-limit-menu")
         } label: {
             Label(
-                "Sort: \(sort.shortSummary)",
+                "Sort: \(sort.withLimit(nil).shortSummary)",
                 systemImage: sort.direction.systemImage
             )
         }
+
+        Menu {
+            Button {
+                sort = sort.withLimit(nil)
+            } label: {
+                if sort.limit == nil {
+                    Label("No Limit", systemImage: "checkmark")
+                } else {
+                    Text("No Limit")
+                }
+            }
+            .accessibilityIdentifier("sort-limit-none")
+
+            Divider()
+
+            ForEach(SortSpec.presetLimits, id: \.self) { value in
+                Button {
+                    sort = sort.withLimit(value)
+                } label: {
+                    if sort.limit == value {
+                        Label("Top \(value)", systemImage: "checkmark")
+                    } else {
+                        Text("Top \(value)")
+                    }
+                }
+                .accessibilityIdentifier("sort-limit-\(value)")
+            }
+
+            if let currentLimit = sort.limit, !SortSpec.presetLimits.contains(currentLimit) {
+                Divider()
+                Button {
+                    sort = sort.withLimit(currentLimit)
+                } label: {
+                    Label("Top \(currentLimit)", systemImage: "checkmark")
+                }
+            }
+
+            if let onRequestCustomLimit {
+                Divider()
+                Button("Custom…", action: onRequestCustomLimit)
+                    .accessibilityIdentifier("sort-limit-custom")
+            }
+        } label: {
+            if let limit = sort.limit {
+                Label("Limit: Top \(limit)", systemImage: "number.circle.fill")
+            } else {
+                Label("Limit: None", systemImage: "number.circle")
+            }
+        }
+        .accessibilityIdentifier("sort-limit-menu")
     }
 }
 
