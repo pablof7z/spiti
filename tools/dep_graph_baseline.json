@@ -13,11 +13,6 @@
     [
       "inverted-signal-fanout",
       "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceStore.autoHidePropertyKeys"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
       "broadcast::WorkspaceStore.folderUnavailable"
     ],
     [
@@ -33,16 +28,6 @@
     [
       "inverted-signal-fanout",
       "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceStore.layouts"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceStore.localSettings"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
       "broadcast::WorkspaceStore.objectWillChange"
     ],
     [
@@ -53,32 +38,12 @@
     [
       "inverted-signal-fanout",
       "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceStore.pinnedCommandsRevisionTick"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
       "broadcast::WorkspaceStore.propertyRegistry"
     ],
     [
       "inverted-signal-fanout",
       "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceStore.resolvedStartPageStoragePath"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
       "broadcast::WorkspaceStore.roster"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceStore.sharedPathSettings"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceStore.startPageLogicalPath"
     ],
     [
       "inverted-signal-fanout",

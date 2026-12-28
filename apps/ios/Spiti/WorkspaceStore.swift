@@ -128,37 +128,49 @@ final class WorkspaceStore: ObservableObject {
 
     private var templateWorkspaceSession = UUID()
     lazy var commandCatalog = ParameterizedCommandCatalog(store: self)
+    let settings = WorkspaceSettingsStore()
 
     @Published private(set) var groupID: UUID? {
         didSet {
             if groupID != oldValue { templateWorkspaceSession = UUID() }
-            cachedResolvedPinnedCommands.removeAll()
-            cachedHiddenSettingsSignature = nil
+            settings.invalidateCaches()
         }
     }
     @Published private(set) var groupName: String?
-    @Published private(set) var autoHidePropertyKeys: [String] = WorkspaceStore.defaultAutoHidePropertyKeys
-    @Published private(set) var sharedPathSettings: [String: SettingsNode] = [:] {
-        didSet {
-            cachedResolvedPinnedCommands.removeAll()
-            cachedHiddenSettingsSignature = nil
-        }
+
+    var autoHidePropertyKeys: [String] {
+        get { settings.autoHidePropertyKeys }
+        set { settings.autoHidePropertyKeys = newValue }
     }
-    @Published private(set) var layouts: [WorkspaceLayoutDefinition] = [.makeDefault()]
-    @Published private(set) var startPageLogicalPath: String = ""
-    @Published private(set) var resolvedStartPageStoragePath: String?
-    @Published private(set) var localSettings: LocalSettingsDocument = LocalSettingsDocument() {
-        didSet {
-            cachedResolvedPinnedCommands.removeAll()
-            cachedHiddenSettingsSignature = nil
-        }
+    var sharedPathSettings: [String: SettingsNode] {
+        get { settings.sharedPathSettings }
+        set { settings.sharedPathSettings = newValue }
     }
-    @Published private(set) var pinnedCommandsRevisionTick = 0 {
-        didSet { cachedResolvedPinnedCommands.removeAll() }
+    var layouts: [WorkspaceLayoutDefinition] {
+        get { settings.layouts }
+        set { settings.layouts = newValue }
     }
-    @Published var showHiddenPaths: Bool = false {
-        didSet {
-            guard oldValue != showHiddenPaths else { return }
+    var startPageLogicalPath: String {
+        get { settings.startPageLogicalPath }
+        set { settings.startPageLogicalPath = newValue }
+    }
+    var resolvedStartPageStoragePath: String? {
+        get { settings.resolvedStartPageStoragePath }
+        set { settings.resolvedStartPageStoragePath = newValue }
+    }
+    var localSettings: LocalSettingsDocument {
+        get { settings.localSettings }
+        set { settings.localSettings = newValue }
+    }
+    var pinnedCommandsRevisionTick: Int {
+        get { settings.pinnedCommandsRevisionTick }
+        set { settings.pinnedCommandsRevisionTick = newValue }
+    }
+    var showHiddenPaths: Bool {
+        get { settings.showHiddenPaths }
+        set {
+            guard settings.showHiddenPaths != newValue else { return }
+            settings.showHiddenPaths = newValue
             sidebarRevisionTick += 1
             todosRevisionTick += 1
             viewsDefinitionRevisionTick += 1
@@ -769,19 +781,8 @@ final class WorkspaceStore: ObservableObject {
         )
     }
 
-    private var cachedHiddenSettingsSignature: LayeredSettingsResolver.HiddenSettingsSignature?
-
     var hiddenSettingsSignature: LayeredSettingsResolver.HiddenSettingsSignature {
-        if let cachedHiddenSettingsSignature {
-            return cachedHiddenSettingsSignature
-        }
-        let signature = LayeredSettingsResolver.HiddenSettingsSignature(
-            groupKey: settingsGroupKey,
-            local: localSettings,
-            shared: sharedPathSettings
-        )
-        cachedHiddenSettingsSignature = signature
-        return signature
+        settings.hiddenSettingsSignature(groupKey: settingsGroupKey)
     }
 
     var hasAnyHiddenPaths: Bool {
@@ -970,23 +971,8 @@ final class WorkspaceStore: ObservableObject {
         return resolvedPinnedCommands(in: scope)
     }
 
-    private var cachedPinnedCommandsTopology = -1
-    private var cachedResolvedPinnedCommands: [CanonicalLogicalPath: [ResolvedPinnedCommand]] = [:]
-
     func resolvedPinnedCommands(in scope: CanonicalLogicalPath) -> [ResolvedPinnedCommand] {
-        if cachedPinnedCommandsTopology != directoryTopologyRevision {
-            cachedResolvedPinnedCommands.removeAll()
-            cachedPinnedCommandsTopology = directoryTopologyRevision
-        }
-        if let cached = cachedResolvedPinnedCommands[scope] {
-            return cached
-        }
-        let resolved = PathPinnedCommandResolver.resolve(
-            in: scope,
-            shared: sharedPathSettings
-        )
-        cachedResolvedPinnedCommands[scope] = resolved
-        return resolved
+        settings.resolvedPinnedCommands(in: scope, topologyRevision: directoryTopologyRevision)
     }
 
     func definedPinnedCommands(forScopePath scopePath: String) -> [PathPinnedCommand] {
