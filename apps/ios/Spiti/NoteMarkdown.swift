@@ -505,6 +505,28 @@ struct NoteMarkdown {
         }
         return (ranges, inlineMatches)
     }
+
+    /// When typing plain single-line text into an empty leading prose block (e.g. a brand-new note),
+    /// auto-prefixes `# ` so line 1 is saved as an explicit Markdown H1 title.
+    static func autoTitleEditForEmptyDocument(
+        replacing range: NSRange,
+        with text: String
+    ) -> MarkdownEdit? {
+        guard range.location == 0, range.length == 0, !text.isEmpty else { return nil }
+        guard !text.contains("\n"), !text.contains("\r"), !text.contains("\t") else { return nil }
+        guard let first = text.first else { return nil }
+        if first == "#" || first == "-" || first == "*" || first == "+"
+            || first == ">" || first == "`" || first == "~" || first == "|"
+            || first == "[" || first.isWhitespace {
+            return nil
+        }
+        let replacement = "# " + text
+        return MarkdownEdit(
+            range: NSRange(location: 0, length: 0),
+            replacement: replacement,
+            selection: NSRange(location: replacement.utf16.count, length: 0)
+        )
+    }
 }
 
 // MARK: - Smart URL Paste

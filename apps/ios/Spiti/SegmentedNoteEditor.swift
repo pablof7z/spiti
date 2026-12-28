@@ -120,7 +120,6 @@ struct SegmentedNoteEditor: View {
     @State private var activeField: ActiveField?
 
     enum ActiveField: Hashable {
-        case title
         case checklistItem(UUID)
         case quickNote(UUID)
     }
@@ -713,69 +712,35 @@ struct SegmentedNoteEditor: View {
                         Color.clear
                             .frame(height: 0)
                             .id("segmented-editor-top")
-                        // Document Title (+ inline page icon button)
+                        // Page icon header strip above the unified note editor
                         if showsDocumentTitle {
-                            HStack(alignment: .center, spacing: 10) {
-                                let iconText = pageIcon.flatMap {
-                                    $0.isEmpty || WorkspacePath.attachmentKind(for: $0) == .image ? nil : $0
-                                }
-                                if pageIconImage != nil || iconText != nil || (isContact && showsProperties && allowsEditing) {
+                            let iconText = pageIcon.flatMap {
+                                $0.isEmpty || WorkspacePath.attachmentKind(for: $0) == .image ? nil : $0
+                            }
+                            if pageIconImage != nil || iconText != nil || (isContact && showsProperties && allowsEditing) {
+                                HStack(alignment: .center, spacing: 10) {
                                     PageIconButton(
                                         text: iconText,
                                         image: pageIconImage,
                                         allowsEditing: allowsEditing,
                                         action: onTapIcon
                                     )
+                                    Spacer(minLength: 0)
                                 }
-
-                                if allowsEditing {
-                                    NoteTitleTextView(
-                                        text: Binding(
-                                            get: { session.parsed.title },
-                                            set: { session.updateTitle($0) }
-                                        ),
-                                        placeholder: "Title",
-                                        font: AppearanceTypography.headingUIFont(for: appearance, level: 1),
-                                        isFocused: Binding(
-                                            get: { activeField == .title },
-                                            set: { focused in
-                                                if focused {
-                                                    activeField = .title
-                                                } else if activeField == .title {
-                                                    activeField = nil
-                                                }
-                                            }
-                                        ),
-                                        documentUndoManager: session.undoManager,
-                                        onMoveDown: {
-                                            if session.moveFocusFromTitleDown() {
-                                                activeField = nil
-                                            }
+                                .padding(.horizontal, 20)
+                                .padding(.top, 8)
+                                .onDrop(
+                                    of: WorkspaceMedia.acceptedDropTypes,
+                                    delegate: EditorImageSlotDropDelegate(
+                                        allowsEditing: allowsEditing,
+                                        targetIndex: 0,
+                                        insertionIndex: $imageDropInsertionIndex,
+                                        onDropAttachments: { result, targetIndex in
+                                            session.insertAttachments(result, at: .atBlockIndex(targetIndex))
                                         }
                                     )
-                                    .accessibilityIdentifier("segmented-note-title")
-                                } else {
-                                    let readTitle = WorkspaceArchiveDisplay.titled(session.parsed.title, isArchived: isArchived)
-                                    Text(readTitle.isEmpty ? "Title" : readTitle)
-                                        .font(AppearanceTypography.titleSwiftUIFont(for: appearance))
-                                        .foregroundStyle(readTitle.isEmpty ? .tertiary : .primary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .accessibilityIdentifier("segmented-note-title")
-                                }
-                            }
-                            .padding(.horizontal, 20)
-                            .padding(.top, 8)
-                            .onDrop(
-                                of: WorkspaceMedia.acceptedDropTypes,
-                                delegate: EditorImageSlotDropDelegate(
-                                    allowsEditing: allowsEditing,
-                                    targetIndex: 0,
-                                    insertionIndex: $imageDropInsertionIndex,
-                                    onDropAttachments: { result, targetIndex in
-                                        session.insertAttachments(result, at: .atBlockIndex(targetIndex))
-                                    }
                                 )
-                            )
+                            }
                         }
 
                         // Inline contact properties stay below the title while editing a Contact;
@@ -1060,8 +1025,10 @@ struct SegmentedNoteEditor: View {
                                             surface: .note,
                                             visibility: .always
                                         )
-                                    }
+                                    },
+                                    isLeadingDocumentProse: blockIndex == 0
                                 )
+                                .accessibilityIdentifier(blockIndex == 0 ? "segmented-note-title" : "segmented-prose-\(blockIndex)")
                                 .onGeometryChange(for: CGRect.self) { proxy in
                                     let frame = proxy.frame(in: .named("segmented-editor-content"))
                                     return CGRect(
@@ -1903,7 +1870,7 @@ struct SegmentedNoteEditor: View {
                         || session.parsed.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         || session.parsed.blocks.isEmpty {
                         DispatchQueue.main.async {
-                            activeField = .title
+                            session.focusDocumentTop()
                         }
                     } else if let firstProse = session.parsed.blocks.first(where: { if case .prose = $0 { return true }; return false }) {
                         session.focusProseBlock(firstProse.id)
@@ -1919,14 +1886,8 @@ struct SegmentedNoteEditor: View {
                             session.activateChecklistFocus(itemID: itemID, proxy: proxy)
                         }
                         onFocusChange(true)
-                    case .title:
-                        session.commitQuickNoteIfNeeded()
-                        session.pruneEmptyChecklistItems(keeping: nil)
-                        session.setSelection(.title)
-                        onFocusChange(true)
                     case nil:
                         session.flushPendingPersist()
-                        session.clearSelectionIfMatches(.title)
                         if !session.isAnyBlockFocused {
                             session.commitQuickNoteIfNeeded()
                             session.pruneEmptyChecklistItems(keeping: nil)
@@ -1970,7 +1931,7 @@ struct SegmentedNoteEditor: View {
                     if showsProperties
                         || session.parsed.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         || session.parsed.blocks.isEmpty {
-                        activeField = .title
+                        session.focusDocumentTop()
                     } else if let firstProse = session.parsed.blocks.first(where: { if case .prose = $0 { return true }; return false }) {
                         session.focusProseBlock(firstProse.id)
                     } else {
@@ -2033,7 +1994,7 @@ struct SegmentedNoteEditor: View {
         .onChange(of: focusTitleTrigger) { _, newVal in
             guard newVal != lastFocusTitleTrigger, allowsEditing else { return }
             lastFocusTitleTrigger = newVal
-            activeField = .title
+            session.focusDocumentTop()
         }
         .onChange(of: pendingInsertToken) { _, newVal in
             guard newVal != lastInsertToken, let inserted = pendingInsertText, !inserted.isEmpty else { return }
@@ -2638,160 +2599,6 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
             .frame(minWidth: 60, minHeight: 44)
             .contentShape(Rectangle())
         #endif
-    }
-}
-
-private final class NoteTitleInputView: DocumentUndoUITextView {
-    var onMoveDown: (() -> Void)?
-
-    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if presses.count == 1,
-           let key = presses.first?.key,
-           key.keyCode == .keyboardDownArrow,
-           key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty,
-           let selectedRange = selectedTextRange,
-           selectedRange.isEmpty {
-            let currentCaretRect = self.caretRect(for: selectedRange.end)
-            let endRect = self.caretRect(for: endOfDocument)
-            if abs(currentCaretRect.midY - endRect.midY) < max(4, (font?.lineHeight ?? 20) * 0.5) {
-                onMoveDown?()
-                return
-            }
-        }
-        super.pressesBegan(presses, with: event)
-    }
-}
-
-/// Native multi-line title input shared across iOS and Mac Catalyst, delegating undo to the document session.
-private struct NoteTitleTextView: UIViewRepresentable {
-    @Binding var text: String
-    let placeholder: String
-    let font: UIFont
-    @Binding var isFocused: Bool
-    var documentUndoManager: UndoManager? = nil
-    var onMoveDown: (() -> Void)? = nil
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-
-    func makeUIView(context: Context) -> UITextView {
-        let tv = NoteTitleInputView()
-        tv.documentUndoManager = documentUndoManager
-        tv.onMoveDown = { [weak coord = context.coordinator] in
-            coord?.parent.onMoveDown?()
-        }
-        tv.delegate = context.coordinator
-        tv.isScrollEnabled = false
-        tv.backgroundColor = .clear
-        tv.textContainerInset = .zero
-        tv.textContainer.lineFragmentPadding = 0
-        tv.font = font
-        tv.textColor = .label
-        tv.adjustsFontForContentSizeCategory = true
-        tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        tv.configurePlainMacCatalystTyping()
-        tv.accessibilityIdentifier = "segmented-note-title"
-        tv.text = text
-
-        let placeholderLabel = UILabel()
-        placeholderLabel.text = placeholder
-        placeholderLabel.font = font
-        placeholderLabel.textColor = .tertiaryLabel
-        placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
-        placeholderLabel.isHidden = !text.isEmpty
-        tv.addSubview(placeholderLabel)
-        NSLayoutConstraint.activate([
-            placeholderLabel.leadingAnchor.constraint(equalTo: tv.leadingAnchor),
-            placeholderLabel.topAnchor.constraint(equalTo: tv.topAnchor)
-        ])
-        context.coordinator.placeholderLabel = placeholderLabel
-        return tv
-    }
-
-    func updateUIView(_ uiView: UITextView, context: Context) {
-        context.coordinator.parent = self
-        if let titleView = uiView as? NoteTitleInputView {
-            titleView.documentUndoManager = documentUndoManager
-        }
-        if uiView.font != font {
-            uiView.font = font
-            context.coordinator.placeholderLabel?.font = font
-        }
-        if !context.coordinator.isSyncing && uiView.text != text {
-            uiView.text = text
-        }
-        context.coordinator.placeholderLabel?.isHidden = !(uiView.text ?? "").isEmpty
-        if isFocused && !uiView.isFirstResponder {
-            DispatchQueue.main.async {
-                if self.isFocused && !uiView.isFirstResponder {
-                    uiView.becomeFirstResponder()
-                }
-            }
-        } else if !isFocused && uiView.isFirstResponder {
-            DispatchQueue.main.async {
-                if !self.isFocused && uiView.isFirstResponder {
-                    uiView.resignFirstResponder()
-                }
-            }
-        }
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        let rawWidth = proposal.width ?? 680
-        let width = rawWidth.isFinite ? max(1, rawWidth) : 680
-        let height = context.coordinator.heightCache.height(
-            for: uiView,
-            width: width,
-            text: uiView.text ?? "",
-            style: font,
-            minHeight: ceil(font.lineHeight)
-        )
-        return CGSize(width: width, height: height)
-    }
-
-    final class Coordinator: NSObject, UITextViewDelegate {
-        var parent: NoteTitleTextView
-        weak var placeholderLabel: UILabel?
-        var isSyncing = false
-        var heightCache = TextKitWrappedHeightCache<UIFont>()
-
-        init(_ parent: NoteTitleTextView) {
-            self.parent = parent
-        }
-
-        func textViewDidBeginEditing(_ textView: UITextView) {
-            if !parent.isFocused {
-                parent.isFocused = true
-            }
-        }
-
-        func textViewDidEndEditing(_ textView: UITextView) {
-            if parent.isFocused {
-                parent.isFocused = false
-            }
-        }
-
-        func textViewDidChange(_ textView: UITextView) {
-            let value = textView.text ?? ""
-            placeholderLabel?.isHidden = !value.isEmpty
-            let width = textView.bounds.width
-            if width > 1 {
-                let nextHeight = heightCache.height(
-                    for: textView,
-                    width: width,
-                    text: value,
-                    style: parent.font,
-                    minHeight: ceil(parent.font.lineHeight)
-                )
-                if abs(nextHeight - textView.bounds.height) > 0.5 {
-                    textView.invalidateIntrinsicContentSize()
-                }
-            }
-            isSyncing = true
-            parent.text = value
-            isSyncing = false
-        }
     }
 }
 

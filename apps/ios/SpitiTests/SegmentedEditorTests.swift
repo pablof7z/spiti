@@ -52,7 +52,7 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(parsed.title, "")
         XCTAssertEqual(parsed.blocks.count, 1)
         if case .prose(_, let text) = parsed.blocks[0] {
-            XCTAssertEqual(text, "Body paragraph")
+            XCTAssertEqual(text, "# \n\nBody paragraph")
         } else {
             XCTFail("Expected prose block")
         }
@@ -90,15 +90,16 @@ final class SegmentedEditorTests: XCTestCase {
         let body = "# Kitchen\n\n* [X] [[paint.md|Paint walls]]\n      - [ ] Child\n\n```markdown\n- [X] Example\n```"
         let original = SegmentedDocumentCodec.parse(body)
         var renamed = original
-        renamed.title = "Dining room"
+        guard case .prose(let titleID, let titleText) = original.blocks.first else { return XCTFail("Missing leading title prose") }
+        renamed.blocks[0] = .prose(id: titleID, text: titleText.replacingOccurrences(of: "# Kitchen", with: "# Dining room"))
         XCTAssertEqual(
             SegmentedDocumentCodec.applyingChanges(from: original, to: renamed, in: body),
             body.replacingOccurrences(of: "# Kitchen", with: "# Dining room")
         )
         var toggled = original
-        guard case .checklist(let id, var items) = original.blocks.first else { return XCTFail("Missing checklist") }
+        guard case .checklist(let id, var items) = original.blocks[1] else { return XCTFail("Missing checklist") }
         items[0].isChecked = false
-        toggled.blocks[0] = .checklist(id: id, items: items)
+        toggled.blocks[1] = .checklist(id: id, items: items)
         XCTAssertEqual(
             SegmentedDocumentCodec.applyingChanges(from: original, to: toggled, in: body),
             body.replacingOccurrences(of: "* [X]", with: "* [ ]")
@@ -111,7 +112,7 @@ final class SegmentedEditorTests: XCTestCase {
         guard case .prose(_, let text) = document.blocks.first else {
             return XCTFail("Missing rendered bullets")
         }
-        let lines = 0..<2
+        let lines = 2..<4
         let range = try XCTUnwrap(document.blockRanges.first)
         XCTAssertEqual(
             SegmentedDocumentCodec.removingProseLines(from: body, blockRange: range, expectedSource: text, lines: lines),
@@ -387,7 +388,7 @@ final class SegmentedEditorTests: XCTestCase {
         - [ ] Second task
         """
         let doc = SegmentedDocumentCodec.parse(body)
-        guard case .checklist(_, let items) = doc.blocks.first, let firstID = items.first?.id else {
+        guard case .checklist(_, let items) = doc.blocks.first(where: { if case .checklist = $0 { return true }; return false }), let firstID = items.first?.id else {
             return XCTFail("Expected checklist block")
         }
         let sorted = try XCTUnwrap(
@@ -606,12 +607,14 @@ final class SegmentedEditorTests: XCTestCase {
         }
         session.loadFromBody(initialBody)
 
-        let checklistIdx = 0
+        let checklistIdx = 1
         guard case .checklist(_, let items) = session.parsed.blocks[checklistIdx] else { return XCTFail("Missing checklist") }
         let firstID = items[0].id
         let secondID = items[1].id
 
-        session.updateTitle("New")
+        if case .prose(let titleID, _) = session.parsed.blocks.first {
+            session.updateProse(blockID: titleID, text: "# New")
+        }
         session.toggleItem(blockIndex: checklistIdx, itemID: firstID)
         session.updateItemTitle(blockIndex: checklistIdx, itemID: firstID, newTitle: "Changed")
         session.handleChecklistReturn(blockIndex: checklistIdx, itemID: firstID)
@@ -689,9 +692,9 @@ final class SegmentedEditorTests: XCTestCase {
         }
 
         // Rapid keystrokes coalesce without invoking onEdit synchronously.
-        session.updateProse(blockID: proseID, text: "Hello w")
-        session.updateProse(blockID: proseID, text: "Hello wo")
-        session.updateProse(blockID: proseID, text: "Hello world")
+        session.updateProse(blockID: proseID, text: "# Notes\n\nHello w")
+        session.updateProse(blockID: proseID, text: "# Notes\n\nHello wo")
+        session.updateProse(blockID: proseID, text: "# Notes\n\nHello world")
         XCTAssertTrue(session.hasPendingPersist)
         XCTAssertEqual(savedEdits.count, 0)
 
@@ -702,7 +705,7 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(savedEdits.first?.1, "# Notes\n\nHello world")
 
         // A second burst flushes automatically after the debounce interval.
-        session.updateProse(blockID: proseID, text: "Hello world!")
+        session.updateProse(blockID: proseID, text: "# Notes\n\nHello world!")
         XCTAssertEqual(savedEdits.count, 1)
         try await Task.sleep(nanoseconds: 120_000_000)
         XCTAssertEqual(savedEdits.count, 2)
@@ -817,7 +820,7 @@ final class SegmentedEditorTests: XCTestCase {
         let path = "concurrent.md"
         let initial = "# Test\n\nAlpha old-span Omega\n\nSecond paragraph."
         let remote = "# Test\n\nAlpha old-span Omega [burst]\n\nSecond paragraph."
-        let edited = "Alpha Omega\n\nSecond paragraph."
+        let edited = "# Test\n\nAlpha Omega\n\nSecond paragraph."
         let expected = "# Test\n\nAlpha Omega [burst]\n\nSecond paragraph."
         store.edit(path, text: initial)
 
@@ -934,7 +937,10 @@ final class SegmentedEditorTests: XCTestCase {
         }
 
         // First edit creates a real Loro draft (hidden from discovery, real PeerNoteEditSnapshot).
-        session.updateTitle("My AI psychosis")
+        guard case .prose(let proseID, _) = session.parsed.blocks.first else {
+            return XCTFail("Expected opening prose block")
+        }
+        session.updateProse(blockID: proseID, text: "# My AI psychosis")
         XCTAssertTrue(session.flushPendingPersist())
         let draftPath = try XCTUnwrap(activePath)
         XCTAssertTrue(store.isDraft(path: draftPath))
@@ -942,11 +948,7 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(session.snapshotForEdit()?.markdown, "# My AI psychosis\n")
 
         // Writing into the body auto-publishes with the title slug and preserves snapshot continuity.
-        session.jumpFromTitleIntoBody(carrying: "")
-        guard case .prose(let proseID, _) = session.parsed.blocks.first else {
-            return XCTFail("Expected prose block after jumping from title")
-        }
-        session.updateProse(blockID: proseID, text: "We all take")
+        session.updateProse(blockID: proseID, text: "# My AI psychosis\n\nWe all take")
         XCTAssertTrue(session.flushPendingPersist())
 
         let publishedPath = try XCTUnwrap(activePath)
@@ -958,7 +960,7 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(session.snapshotForEdit()?.markdown, "# My AI psychosis\n\nWe all take\n")
 
         // Immediately type another character before SwiftUI re-renders SegmentedNoteEditor.
-        session.updateProse(blockID: proseID, text: "We all take t")
+        session.updateProse(blockID: proseID, text: "# My AI psychosis\n\nWe all take t")
         XCTAssertTrue(session.flushPendingPersist())
         XCTAssertEqual(conflictCount, 0)
         XCTAssertEqual(store.text(for: publishedPath), "# My AI psychosis\n\nWe all take t\n")
@@ -1011,7 +1013,7 @@ final class SegmentedEditorTests: XCTestCase {
     func testBareFileLinkRoundTripsWithoutDuplicatingTitle() {
         let original = "# Groceries\n\n- [ ] Buy milk\n- [x] [groceries/buy-olive-oil.md]\n"
         let doc = SegmentedDocumentCodec.parse(original)
-        guard case .checklist(_, let items) = doc.blocks.first else {
+        guard case .checklist(_, let items) = doc.blocks.first(where: { if case .checklist = $0 { return true }; return false }) else {
             return XCTFail("Expected checklist block")
         }
         XCTAssertEqual(items.count, 2)
@@ -1255,16 +1257,16 @@ final class SegmentedEditorTests: XCTestCase {
         session.loadFromBody(body)
         session.handleBottomCanvasTap()
 
-        XCTAssertEqual(session.parsed.blocks.count, 2)
-        guard case .checklist(_, let items) = session.parsed.blocks[0],
+        XCTAssertEqual(session.parsed.blocks.count, 3)
+        guard case .checklist(_, let items) = session.parsed.blocks[1],
               let lastItem = items.last,
-              case .prose(_, let trailingText) = session.parsed.blocks[1] else {
+              case .prose(_, let trailingText) = session.parsed.blocks[2] else {
             return XCTFail("Expected checklist followed by trailing prose block")
         }
         XCTAssertEqual(trailingText, "")
 
-        XCTAssertTrue(session.handleProseBackspaceAtStart(blockIndex: 1))
-        XCTAssertEqual(session.parsed.blocks.count, 1)
+        XCTAssertTrue(session.handleProseBackspaceAtStart(blockIndex: 2))
+        XCTAssertEqual(session.parsed.blocks.count, 2)
         XCTAssertEqual(session.focusedItemID, lastItem.id)
         XCTAssertNil(session.focusedProseID)
         XCTAssertEqual(session.itemFocusTokens[lastItem.id], 1)
@@ -1344,8 +1346,8 @@ final class SegmentedEditorTests: XCTestCase {
         """
         session.loadFromBody(body)
 
-        XCTAssertEqual(session.parsed.blocks.count, 1)
-        guard case .table(let tableID, var table) = session.parsed.blocks[0] else {
+        XCTAssertEqual(session.parsed.blocks.count, 2)
+        guard case .table(let tableID, var table) = session.parsed.blocks[1] else {
             return XCTFail("Expected .table block, got \(session.parsed.blocks)")
         }
         XCTAssertEqual(table.header, ["Item", "Cost", "Notes"])
@@ -1382,8 +1384,8 @@ final class SegmentedEditorTests: XCTestCase {
         """
         session.loadFromBody(body)
 
-        XCTAssertEqual(session.parsed.blocks.count, 1)
-        guard case .cards(let cardsID, let rawCode, _) = session.parsed.blocks[0] else {
+        XCTAssertEqual(session.parsed.blocks.count, 2)
+        guard case .cards(let cardsID, let rawCode, _) = session.parsed.blocks[1] else {
             return XCTFail("Expected .cards block, got \(session.parsed.blocks)")
         }
         XCTAssertNotNil(CardsBlockParser.parse(rawCode))
@@ -1402,20 +1404,20 @@ final class SegmentedEditorTests: XCTestCase {
 
         // 2. Table backslashes & escaped pipes round-trip losslessly
         let pathDoc = SegmentedDocumentCodec.parse("# Paths\n\n| Path | Value |\n| --- | --- |\n| C:\\Users\\Pablo | 100 |")
-        guard case .table(_, let pathTable) = pathDoc.blocks.first else { return XCTFail("Expected .table") }
+        guard case .table(_, let pathTable) = pathDoc.blocks[1] else { return XCTFail("Expected .table") }
         XCTAssertEqual(pathTable.rows[0][0], "C:\\Users\\Pablo")
 
         let pipeTable = SegmentedTable(alignments: [.left, .left], header: ["A", "B"], rows: [["foo\\|", "bar"]])
         let reparsedPipe = SegmentedDocumentCodec.parse("# T\n\n\(pipeTable.toMarkdown())")
-        guard case .table(_, let rtPipe) = reparsedPipe.blocks.first else { return XCTFail("Expected .table") }
+        guard case .table(_, let rtPipe) = reparsedPipe.blocks[1] else { return XCTFail("Expected .table") }
         XCTAssertEqual(rtPipe.rows[0], ["foo\\|", "bar"])
 
         // 3. Windows CRLF line endings parse .table and .linkList cleanly
         let crlf = "# Win\r\n\r\n| A | B |\r\n| --- | --- |\r\n| 1 | 2 |\r\n\r\n- [[alpha|Alpha]]\r\n- [Beta](beta.md)\r\n"
         let crlfDoc = SegmentedDocumentCodec.parse(crlf)
-        XCTAssertEqual(crlfDoc.blocks.count, 2)
-        if case .table = crlfDoc.blocks[0] {} else { XCTFail("Expected .table on CRLF") }
-        if case .linkList = crlfDoc.blocks[1] {} else { XCTFail("Expected .linkList on CRLF") }
+        XCTAssertEqual(crlfDoc.blocks.count, 3)
+        if case .table = crlfDoc.blocks[1] {} else { XCTFail("Expected .table on CRLF") }
+        if case .linkList = crlfDoc.blocks[2] {} else { XCTFail("Expected .linkList on CRLF") }
 
         // 4. Setext H2 (`Option A |\n---`) stays .prose and tables don't swallow following blocks
         let setextDoc = SegmentedDocumentCodec.parse("# Notes\n\nOption A |\n---")
@@ -1423,7 +1425,7 @@ final class SegmentedEditorTests: XCTestCase {
 
         let following = "# Notes\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n- [[notes/alpha|Alpha]]\n- [ ] [[notes/beta|Beta]]\n## Section A | B"
         let followingDoc = SegmentedDocumentCodec.parse(following)
-        guard case .table(_, let fTable) = followingDoc.blocks.first else { return XCTFail("Expected .table") }
+        guard case .table(_, let fTable) = followingDoc.blocks[1] else { return XCTFail("Expected .table") }
         XCTAssertEqual(fTable.rows.count, 1)
 
         // 5. Nested indented link bullets stay inside parent prose list
@@ -1571,44 +1573,40 @@ final class SegmentedEditorTests: XCTestCase {
         }
         session.onRequestActiveField = { requestedFields.append($0) }
 
-        // 1. Backspace at start removes empty leading prose inserted from title Return
+        // 1. Backspace at start of an empty prose block between title and link list removes it
         session.loadFromBody(body)
-        XCTAssertEqual(session.parsed.blocks.count, 1)
-        session.jumpFromTitleIntoBody(carrying: "")
         XCTAssertEqual(session.parsed.blocks.count, 2)
-        guard case .prose(let emptyID1, let text1) = session.parsed.blocks[0] else {
-            return XCTFail("Expected empty leading prose block")
-        }
-        XCTAssertEqual(text1, "")
+        let emptyID1 = UUID()
+        session.parsed.blocks.insert(.prose(id: emptyID1, text: ""), at: 1)
+        XCTAssertEqual(session.parsed.blocks.count, 3)
         XCTAssertTrue(session.handleProseBackspaceAtStart(blockID: emptyID1))
-        XCTAssertEqual(session.parsed.blocks.count, 1)
-        if case .linkList = session.parsed.blocks[0] {} else { XCTFail("Expected linkList to remain at index 0") }
-        XCTAssertEqual(requestedFields.last, .title)
+        XCTAssertEqual(session.parsed.blocks.count, 2)
+        if case .linkList = session.parsed.blocks[1] {} else { XCTFail("Expected linkList to remain at index 1") }
         XCTAssertEqual(saved, body)
 
-        // 2. Forward Delete removes empty leading prose between title and link list
-        session.jumpFromTitleIntoBody(carrying: "")
-        XCTAssertEqual(session.parsed.blocks.count, 2)
-        let emptyID2 = session.parsed.blocks[0].id
+        // 2. Forward Delete removes empty prose between title and link list
+        let emptyID2 = UUID()
+        session.parsed.blocks.insert(.prose(id: emptyID2, text: ""), at: 1)
+        XCTAssertEqual(session.parsed.blocks.count, 3)
         XCTAssertTrue(session.handleProseForwardDeleteWhenEmpty(blockID: emptyID2))
-        XCTAssertEqual(session.parsed.blocks.count, 1)
-        if case .linkList = session.parsed.blocks[0] {} else { XCTFail("Expected linkList to remain at index 0") }
-        XCTAssertEqual(requestedFields.last, .title)
-
-        // 3. Blurring empty leading prose prunes it automatically
-        session.jumpFromTitleIntoBody(carrying: "")
         XCTAssertEqual(session.parsed.blocks.count, 2)
-        let emptyID3 = session.parsed.blocks[0].id
+        if case .linkList = session.parsed.blocks[1] {} else { XCTFail("Expected linkList to remain at index 1") }
+
+        // 3. Blurring empty prose prunes it automatically
+        let emptyID3 = UUID()
+        session.parsed.blocks.insert(.prose(id: emptyID3, text: ""), at: 1)
+        XCTAssertEqual(session.parsed.blocks.count, 3)
         session.resegmentAfterProseBlur(blockID: emptyID3)
-        XCTAssertEqual(session.parsed.blocks.count, 1)
-        if case .linkList = session.parsed.blocks[0] {} else { XCTFail("Expected linkList after blur pruning") }
+        XCTAssertEqual(session.parsed.blocks.count, 2)
+        if case .linkList = session.parsed.blocks[1] {} else { XCTFail("Expected linkList after blur pruning") }
 
         // 4. Dismissing editing prunes empty prose blocks
-        session.jumpFromTitleIntoBody(carrying: "")
-        XCTAssertEqual(session.parsed.blocks.count, 2)
+        let emptyID4 = UUID()
+        session.parsed.blocks.insert(.prose(id: emptyID4, text: ""), at: 1)
+        XCTAssertEqual(session.parsed.blocks.count, 3)
         session.dismissEditing()
-        XCTAssertEqual(session.parsed.blocks.count, 1)
-        if case .linkList = session.parsed.blocks[0] {} else { XCTFail("Expected linkList after dismissEditing") }
+        XCTAssertEqual(session.parsed.blocks.count, 2)
+        if case .linkList = session.parsed.blocks[1] {} else { XCTFail("Expected linkList after dismissEditing") }
 
         // 5. Real MarkdownInputTextView exposes priority UIKeyCommands for Backspace & Forward Delete when empty
         let tv = MarkdownInputTextView()
@@ -1860,14 +1858,14 @@ final class SegmentedEditorTests: XCTestCase {
         // 1. Verify loadFromBody(preserveBlockIDs: false) produces fresh block and item UUIDs across note switches.
         let session = SegmentedEditorSession()
         session.loadFromBody("# TTS29\n\n- [Features](features/README.md)\n- [Decisions](decisions/README.md)\n")
-        guard case .linkList(let firstBlockID, let firstItems) = session.parsed.blocks.first else {
+        guard case .linkList(let firstBlockID, let firstItems) = session.parsed.blocks[1] else {
             return XCTFail("Expected initial linkList block")
         }
         session.loadFromBody(
             "# Projects\n\n- [Spiti+](spiti/README.md)\n- [Mosaico](mosaico/README.md)\n- [Fava2](fava/README.md)\n",
             preserveBlockIDs: false
         )
-        guard case .linkList(let secondBlockID, let secondItems) = session.parsed.blocks.first else {
+        guard case .linkList(let secondBlockID, let secondItems) = session.parsed.blocks[1] else {
             return XCTFail("Expected second linkList block")
         }
         XCTAssertNotEqual(firstBlockID, secondBlockID, "Switching notes must not reuse previous note's block UUID")
@@ -2400,7 +2398,7 @@ final class SegmentedEditorTests: XCTestCase {
         session.path = "projects/README.md"
         session.allowsEditing = true
         session.loadFromBody("# Projects\n\n- [[alpha|Alpha]]\n- [[archived-mid|Archived Mid]]\n- [[beta|Beta]]\n")
-        guard case .linkList(let listID, _) = session.parsed.blocks.first else {
+        guard case .linkList(let listID, _) = session.parsed.blocks[1] else {
             return XCTFail("Expected linkList block")
         }
         let visibleBefore = session.linkListProjection(for: listID).displayed
@@ -2777,9 +2775,9 @@ final class SegmentedEditorTests: XCTestCase {
             return true
         }
         session.loadFromBody(persisted, preserveBlockIDs: false)
-        XCTAssertEqual(session.parsed.blocks.count, 2)
+        XCTAssertEqual(session.parsed.blocks.count, 3)
 
-        let secondImageID = session.parsed.blocks[1].id
+        let secondImageID = session.parsed.blocks[2].id
         session.selectAtomicBlock(secondImageID)
         XCTAssertTrue(session.handleResponderDeleteBackward())
         // Deleting the second image must NOT immediately select the first image.
@@ -2824,7 +2822,6 @@ final class SegmentedEditorTests: XCTestCase {
         session.focusProseBlock(tailID)
         session.updateProse(blockID: tailID, text: tailText + " Added plain prose.")
         session.updateProse(blockID: tailID, text: tailText + " Added plain prose with #tag and @Alice.")
-        session.updateTitle("Home Updated")
         XCTAssertEqual(store.indexBuildCount, baseIndexBuilds)
         XCTAssertEqual(store.indexPageBuildCount, basePageBuilds)
 
@@ -3460,7 +3457,7 @@ final class SegmentedEditorTests: XCTestCase {
         }
         session.loadFromBody(initialBody)
 
-        let blockIndex = 0
+        let blockIndex = 1
         guard case .checklist(_, let initialItems) = session.parsed.blocks[blockIndex] else {
             return XCTFail("Expected checklist block")
         }
@@ -3632,7 +3629,7 @@ final class SegmentedEditorTests: XCTestCase {
         }
         session.loadFromBody(store.text(for: "tasks.md"))
 
-        guard case .checklist(_, let items) = session.parsed.blocks[0] else {
+        guard case .checklist(_, let items) = session.parsed.blocks[1] else {
             return XCTFail("Expected checklist block")
         }
         let auditID = items[0].id
@@ -3642,22 +3639,22 @@ final class SegmentedEditorTests: XCTestCase {
 
         // Focused raw-inline row temporarily shrinking to an exact link must not overwrite target H1
         session.activateChecklistFocus(itemID: auditID)
-        session.updateItemTitle(blockIndex: 0, itemID: auditID, newTitle: "[Audit](audit.md) ")
-        session.updateItemTitle(blockIndex: 0, itemID: auditID, newTitle: "[Audit](audit.md) — P1")
+        session.updateItemTitle(blockIndex: 1, itemID: auditID, newTitle: "[Audit](audit.md) ")
+        session.updateItemTitle(blockIndex: 1, itemID: auditID, newTitle: "[Audit](audit.md) — P1")
         session.dismissEditing()
         XCTAssertEqual(store.text(for: "audit.md"), "# Audit Target\n")
         XCTAssertTrue(store.text(for: "tasks.md").contains("- [ ] [Audit](audit.md) — P1"))
         XCTAssertFalse(store.text(for: "tasks.md").contains("[[Audit]("))
 
         // Headless keystrokes without activateChecklistFocus must also stay in raw inline mode
-        session.updateItemTitle(blockIndex: 0, itemID: plainID, newTitle: "[Spec](spec.md)")
-        session.updateItemTitle(blockIndex: 0, itemID: plainID, newTitle: "[Spec](spec.md) v")
+        session.updateItemTitle(blockIndex: 1, itemID: plainID, newTitle: "[Spec](spec.md)")
+        session.updateItemTitle(blockIndex: 1, itemID: plainID, newTitle: "[Spec](spec.md) v")
         XCTAssertEqual(store.text(for: "spec.md"), "# Spec Target\n")
         XCTAssertTrue(store.text(for: "tasks.md").contains("- [ ] [Spec](spec.md) v"))
 
         // Wikilink typed inside the same raw-inline edit must not overwrite wiki.md H1
-        session.updateItemTitle(blockIndex: 0, itemID: plainID, newTitle: "[[wiki]]")
-        session.updateItemTitle(blockIndex: 0, itemID: plainID, newTitle: "[[wiki]] extra")
+        session.updateItemTitle(blockIndex: 1, itemID: plainID, newTitle: "[[wiki]]")
+        session.updateItemTitle(blockIndex: 1, itemID: plainID, newTitle: "[[wiki]] extra")
         XCTAssertEqual(store.text(for: "wiki.md"), "# Wiki Target\n")
         XCTAssertTrue(store.text(for: "tasks.md").contains("- [ ] [[wiki]] extra"))
         session.dismissEditing()
@@ -3665,7 +3662,7 @@ final class SegmentedEditorTests: XCTestCase {
         // Self-link is never treated as a child note and must not overwrite parent H1 or double-wrap
         XCTAssertNil(session.resolvedChildPath(for: items[2]))
         session.activateChecklistFocus(itemID: selfID)
-        session.updateItemTitle(blockIndex: 0, itemID: selfID, newTitle: "[Self](tasks.md) — P0")
+        session.updateItemTitle(blockIndex: 1, itemID: selfID, newTitle: "[Self](tasks.md) — P0")
         session.dismissEditing()
         XCTAssertTrue(store.text(for: "tasks.md").hasPrefix("# Tasks\n"))
         XCTAssertTrue(store.text(for: "tasks.md").contains("- [ ] [Self](tasks.md) — P0"))
@@ -3673,7 +3670,7 @@ final class SegmentedEditorTests: XCTestCase {
 
         // Legitimate resolved child-note rename still updates the child note's H1
         session.activateChecklistFocus(itemID: childID)
-        session.updateItemTitle(blockIndex: 0, itemID: childID, newTitle: "Child Renamed")
+        session.updateItemTitle(blockIndex: 1, itemID: childID, newTitle: "Child Renamed")
         session.dismissEditing()
         XCTAssertTrue(store.text(for: "child.md").contains("# Child Renamed"))
     }
@@ -3705,7 +3702,7 @@ final class SegmentedEditorTests: XCTestCase {
         }
         session.loadFromBody(store.text(for: "tasks.md"))
 
-        guard case .checklist(_, let items) = session.parsed.blocks[0] else {
+        guard case .checklist(_, let items) = session.parsed.blocks[1] else {
             return XCTFail("Expected checklist block")
         }
         session.activateChecklistFocus(itemID: items[0].id)
@@ -3767,8 +3764,8 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertFalse(session.undoManager.canUndo)
 
         // Debounced edit immediately enables canUndo and disables canRedo.
-        session.focusProseBlock(proseID, at: 5)
-        session.updateProse(blockID: proseID, text: "Hello world")
+        session.focusProseBlock(proseID, at: 13)
+        session.updateProse(blockID: proseID, text: "# Note\n\nHello world")
         XCTAssertTrue(session.undoManager.canUndo)
         XCTAssertFalse(session.undoManager.canRedo)
 
@@ -3776,7 +3773,7 @@ final class SegmentedEditorTests: XCTestCase {
         allowSave = false
         session.undoManager.undo()
         if case .prose(_, let currentText) = session.parsed.blocks[0] {
-            XCTAssertEqual(currentText, "Hello world")
+            XCTAssertEqual(currentText, "# Note\n\nHello world")
         } else {
             XCTFail("Expected prose block")
         }
@@ -3819,14 +3816,14 @@ final class SegmentedEditorTests: XCTestCase {
         }
 
         // First structural edit: Hi -> Hello
-        session.parsed.blocks[0] = .prose(id: proseID, text: "Hello")
+        session.parsed.blocks[0] = .prose(id: proseID, text: "# Note\n\nHello")
         XCTAssertTrue(session.persist(scope: .document, undoActionName: "Edit", isStructural: true))
         XCTAssertEqual(savedBody, "# Note\n\nHello")
 
         // Typing burst within 0.5s: Hello -> Hello! -> Hello
-        session.focusProseBlock(proseID, at: 5)
-        session.updateProse(blockID: proseID, text: "Hello!")
-        session.updateProse(blockID: proseID, text: "Hello")
+        session.focusProseBlock(proseID, at: 13)
+        session.updateProse(blockID: proseID, text: "# Note\n\nHello!")
+        session.updateProse(blockID: proseID, text: "# Note\n\nHello")
         XCTAssertEqual(savedBody, "# Note\n\nHello")
 
         // First Cmd+Z must undo "Hi -> Hello" immediately (not swallowed by a ghost group).
@@ -3864,23 +3861,23 @@ final class SegmentedEditorTests: XCTestCase {
             return true
         }
         session.loadFromBody(store.text(for: "parent.md"), preserveBlockIDs: false)
-        guard case .checklist(_, let items) = session.parsed.blocks[0], items.count == 2 else {
+        guard case .checklist(_, let items) = session.parsed.blocks[1], items.count == 2 else {
             return XCTFail("Expected checklist block with 2 items")
         }
 
         // Plain checklist toggle (sorted path) is undoable via session.undoManager.
-        session.toggleItem(blockIndex: 0, itemID: items[0].id)
+        session.toggleItem(blockIndex: 1, itemID: items[0].id)
         XCTAssertTrue(store.text(for: "parent.md").contains("- [x] Plain task"))
         XCTAssertTrue(session.undoManager.canUndo)
         session.undoManager.undo()
         XCTAssertTrue(store.text(for: "parent.md").contains("- [ ] Plain task"))
 
         // Linked checklist toggle mutates child.md and is undoable/redoable via session.undoManager.
-        guard case .checklist(_, let afterItems) = session.parsed.blocks[0],
+        guard case .checklist(_, let afterItems) = session.parsed.blocks[1],
               let linked = afterItems.first(where: { $0.linkTarget == "child" }) else {
             return XCTFail("Expected linked checklist item")
         }
-        session.toggleItem(blockIndex: 0, itemID: linked.id)
+        session.toggleItem(blockIndex: 1, itemID: linked.id)
         XCTAssertTrue(store.text(for: "child.md").contains("checked: true"))
         XCTAssertTrue(session.undoManager.canUndo)
         session.undoManager.undo()
@@ -4645,11 +4642,10 @@ final class SegmentedEditorTests: XCTestCase {
             invalidations += 1
         }
 
-        // Plain prose typing and single-line title typing must NOT invalidate @Observable `parsed`
+        // Plain prose typing (including leading H1 title) must NOT invalidate @Observable `parsed`
         // and must NOT synchronously flush persistence on every keystroke.
-        session.updateProse(blockID: proseID, text: "Initial paragraph. A")
-        session.updateProse(blockID: proseID, text: "Initial paragraph. AB")
-        session.updateTitle("Title updated")
+        session.updateProse(blockID: proseID, text: "# Title updated\n\nInitial paragraph. A")
+        session.updateProse(blockID: proseID, text: "# Title updated\n\nInitial paragraph. AB")
         XCTAssertEqual(invalidations, 0, "In-place prose/title typing must not invalidate SwiftUI observation of session.parsed")
         XCTAssertEqual(saveCount, 0, "Typing must remain debounced even when an agent liveMarker is present")
 

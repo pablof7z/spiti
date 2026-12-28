@@ -1244,7 +1244,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
         }
 
         let inputs = collectTextInputs(in: host.view)
-        XCTAssertGreaterThanOrEqual(inputs.count, 3)
+        XCTAssertGreaterThanOrEqual(inputs.count, 1)
         for input in inputs {
             if let tv = input as? UITextView {
                 XCTAssertEqual(tv.autocorrectionType, .no)
@@ -1339,22 +1339,14 @@ final class MarkdownNativeEditorTests: XCTestCase {
         }
 
         let textViews = findTextViews(in: host.view)
-        let titleView = try XCTUnwrap(textViews.first(where: { $0.accessibilityIdentifier == "segmented-note-title" }))
         let proseView = try XCTUnwrap(textViews.first(where: { $0 is MarkdownInputTextView }) as? MarkdownInputTextView)
+        XCTAssertEqual(textViews.filter({ $0 is MarkdownInputTextView }).count, 1, "Title and opening prose must share a single unified UITextView")
 
-        // 1. Direct click/focus on Title must stay first responder across SwiftUI update cycles.
-        XCTAssertTrue(titleView.becomeFirstResponder())
-        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-        XCTAssertTrue(titleView.isFirstResponder, "Mac Catalyst Title view should remain focused after user clicks it")
-
-        // 2. Focus prose first line and press Up arrow -> focus must move back to Title.
+        // Clicking/focusing the unified title+prose view stays first responder across SwiftUI update cycles.
         XCTAssertTrue(proseView.becomeFirstResponder())
         proseView.selectedRange = NSRange(location: 0, length: 0)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        XCTAssertTrue(proseView.isFirstResponder)
-        XCTAssertTrue(proseView.onArrowUpAtStart?() ?? false)
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-        XCTAssertTrue(titleView.isFirstResponder, "Pressing Up at the start of the first prose line should focus Title on Mac Catalyst")
+        XCTAssertTrue(proseView.isFirstResponder, "Unified title+prose view should remain focused on Mac Catalyst")
     }
     #endif
 
@@ -1697,6 +1689,59 @@ final class MarkdownNativeEditorTests: XCTestCase {
         }
     }
 
+    func testLeadingDocumentProseAutoPrefixesH1AndFlowsIntoBodyInSingleTextView() throws {
+        let document = Document(markdown: "")
+        let host = UIHostingController(rootView: EditorHost(document: document, isLeadingDocumentProse: true))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        let previousWindow = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previousWindow?.makeKey()
+        }
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let editor = try XCTUnwrap(findEditor(in: host.view))
+        XCTAssertTrue(editor.becomeFirstResponder())
+        defer { editor.resignFirstResponder() }
+
+        let expectedH1 = AppearanceTypography.headingUIFont(for: .default, level: 1)
+        XCTAssertEqual(editor.typingAttributes[.font] as? UIFont, expectedH1)
+
+        // Typing into an empty leading prose block auto-prefixes `# ` while hiding `# ` on screen.
+        for ch in "Groceries" {
+            editor.insertText(String(ch))
+        }
+        XCTAssertEqual(document.markdown, "# Groceries")
+        XCTAssertEqual(editor.text, "Groceries")
+        XCTAssertEqual(editor.textStorage.attribute(.font, at: 0, effectiveRange: nil) as? UIFont, expectedH1)
+
+        // Pressing Return drops to normal body text in the exact same UITextView.
+        editor.insertText("\n")
+        for ch in "Milk" {
+            editor.insertText(String(ch))
+        }
+        XCTAssertEqual(document.markdown, "# Groceries\nMilk")
+        XCTAssertEqual(editor.text, "Groceries\nMilk")
+        XCTAssertTrue(editor.isFirstResponder)
+
+        // Backspacing at display offset 0 strips `# ` to plain body text.
+        editor.selectedRange = NSRange(location: 0, length: 0)
+        editor.deleteBackward()
+        XCTAssertEqual(document.markdown, "Groceries\nMilk")
+        XCTAssertEqual(editor.text, "Groceries\nMilk")
+
+        // Pasting Markdown that already starts with `# ` does not double-prefix.
+        XCTAssertNil(NoteMarkdown.autoTitleEditForEmptyDocument(replacing: NSRange(location: 0, length: 0), with: "# Existing"))
+        XCTAssertNil(NoteMarkdown.autoTitleEditForEmptyDocument(replacing: NSRange(location: 0, length: 0), with: "- [ ] Task"))
+        XCTAssertNil(NoteMarkdown.autoTitleEditForEmptyDocument(replacing: NSRange(location: 0, length: 0), with: "Line 1\nLine 2"))
+    }
+
     private func findEditor(in view: UIView) -> UITextView? {
         if let editor = view as? UITextView { return editor }
         for child in view.subviews {
@@ -1715,6 +1760,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
 
     private struct EditorHost: View {
         @ObservedObject var document: Document
+        var isLeadingDocumentProse: Bool = false
         var onSpawnChecklist: (String, String, String) -> Void = { _, _, _ in }
         var onActiveStateChanged: (SegmentedProseActiveState) -> Void = { _ in }
 
@@ -1735,7 +1781,8 @@ final class MarkdownNativeEditorTests: XCTestCase {
                 onSpawnChecklist: onSpawnChecklist,
                 onAttach: { _ in },
                 onInsertAttachments: { _, _, _ in },
-                onBackspaceAtStart: { false }
+                onBackspaceAtStart: { false },
+                isLeadingDocumentProse: isLeadingDocumentProse
             )
         }
     }

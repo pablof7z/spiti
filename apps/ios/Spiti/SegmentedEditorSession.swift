@@ -152,7 +152,6 @@ final class SegmentedEditorSession {
 
     enum UndoSelection: Equatable {
         case none
-        case title
         case prose(blockIndex: Int, range: NSRange)
         case checklistItem(blockIndex: Int, itemIndex: Int)
         case table(blockIndex: Int)
@@ -414,7 +413,7 @@ final class SegmentedEditorSession {
             return nil
         }
         let persistedHasBlock = persistedDocument.blocks.contains(where: { $0.id == blockID })
-        guard !persistedHasBlock else { return nil }
+        guard !persistedHasBlock, parsed.blocks.count > 1 else { return nil }
         parsed.blocks.remove(at: blockIndex)
         mergeAdjacentProseBlocks()
         let anchor = SegmentedEditorNavigation.gapAnchor(forBoundaryIndex: blockIndex, in: parsed.blocks)
@@ -457,8 +456,6 @@ final class SegmentedEditorSession {
             lastInsertionAnchor = .gapCursor(anchor)
             onRequestActiveField?(nil)
             responderFocusToken &+= 1
-        case .title:
-            lastInsertionAnchor = .startOfDocument
         case .prose(let id):
             let sel = lastProseSelectionByBlockID[id] ?? defaultProseSelection(for: id)
             lastInsertionAnchor = .prose(blockID: id, selection: sel)
@@ -515,7 +512,7 @@ final class SegmentedEditorSession {
         }
     }
 
-    @ObservationIgnored private var _parsed = SegmentedDocument(title: "", hasLeadingTitle: true, blocks: [])
+    @ObservationIgnored private var _parsed = SegmentedDocument(blocks: [])
     /// Bumped only on structural document changes (block add/remove/reorder, reload, undo/redo,
     /// non-prose block edits) so high-frequency in-place typing in `updateProse` / `updateTitle`
     /// never invalidates `SegmentedNoteEditor.body` or sibling blocks on every keystroke.
@@ -531,7 +528,7 @@ final class SegmentedEditorSession {
         }
     }
     @ObservationIgnored var persistedBody = ""
-    @ObservationIgnored var persistedDocument = SegmentedDocument(title: "", hasLeadingTitle: false, blocks: [])
+    @ObservationIgnored var persistedDocument = SegmentedDocument(blocks: [])
     /// Lowercased workspace storage paths linked inside `persistedBody`.
     /// Populated on `loadFromBody` and updated on `persist` / `applyUndoStep`
     /// only when the edit diff touches link syntax (`[`, `]`, `.md`, or inside an existing link span).
@@ -712,6 +709,9 @@ final class SegmentedEditorSession {
             : SegmentedDocumentCodec.parse(text, pluginFenceLanguages: fenceLanguages)
         persistedBody = text
         persistedDocument = parsed
+        if allowsEditing && parsed.blocks.isEmpty {
+            parsed.blocks = [.prose(id: UUID(), text: "")]
+        }
         refreshEditSnapshot()
         reconcileSelection()
     }
@@ -778,8 +778,6 @@ final class SegmentedEditorSession {
 
     func captureCurrentSelection() -> UndoSelection {
         switch selection {
-        case .title:
-            return .title
         case .atomicBlock(let id):
             if let idx = parsed.blocks.firstIndex(where: { $0.id == id }) {
                 return .selectedBlock(blockIndex: idx)
@@ -844,9 +842,6 @@ final class SegmentedEditorSession {
 
     private func restoreSelection(_ undoSel: UndoSelection) {
         switch undoSel {
-        case .title:
-            setSelection(.title, pruneEmptyProse: false)
-            onRequestActiveField?(.title)
         case .selectedBlock(let idx):
             guard idx >= 0, idx < parsed.blocks.count else {
                 responderFocusToken &+= 1
@@ -989,7 +984,6 @@ final class SegmentedEditorSession {
                 case .prose(let idx, _): return idx
                 case .checklistItem(let idx, _): return idx
                 case .table(let idx): return idx
-                case .title: return -1
                 default: return nil
                 }
             }()
@@ -1327,18 +1321,6 @@ final class SegmentedEditorSession {
         return true
     }
 
-    func updateTitle(_ value: String) {
-        guard allowsEditing else { return }
-        let lines = value.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-        _parsed.title = lines.first.map(String.init) ?? ""
-        _parsed.hasLeadingTitle = true
-        if lines.count > 1 {
-            jumpFromTitleIntoBody(carrying: String(lines[1]))
-        } else {
-            schedulePersist(scope: .document)
-        }
-    }
-
     func updateProse(blockID: UUID, text: String) {
         guard allowsEditing,
               let index = _parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return }
@@ -1370,8 +1352,6 @@ final class SegmentedEditorSession {
 
     private func resolveInsertionAnchor() -> InsertionAnchor? {
         switch selection {
-        case .title:
-            return .startOfDocument
         case .atomicBlock(let id), .pluginBlockFocus(let id), .table(let id), .linkListEdit(let id), .linkListRows(let id, _):
             return .afterBlock(id)
         case .gapCursor(let anchor):
@@ -1425,7 +1405,7 @@ final class SegmentedEditorSession {
 
         switch anchor {
         case .startOfDocument:
-            beforeSelection = .title
+            beforeSelection = .none
             insertedFirstIndex = 0
             document.blocks.insert(contentsOf: blocks, at: 0)
 
@@ -2032,20 +2012,14 @@ final class SegmentedEditorSession {
         return persistedDocument.liveHighlights(liveHighlights, for: blockID, in: source, body: persistedBody)
     }
 
-    func jumpFromTitleIntoBody(carrying remainder: String) {
+    func focusDocumentTop() {
         guard allowsEditing else { return }
-        if let first = parsed.blocks.first, case .prose(let firstID, let existing) = first {
-            if !remainder.isEmpty {
-                let updated = existing.isEmpty ? remainder : "\(remainder)\n\(existing)"
-                parsed.blocks[0] = .prose(id: firstID, text: updated)
-            }
-            persist(scope: .document)
-            focusProseBlock(firstID)
+        if case .prose(let firstID, _) = parsed.blocks.first {
+            focusProseBlock(firstID, at: 0)
         } else {
             let newID = UUID()
-            parsed.blocks.insert(.prose(id: newID, text: remainder), at: 0)
-            persist(scope: .document)
-            focusProseBlock(newID)
+            parsed.blocks.insert(.prose(id: newID, text: ""), at: 0)
+            focusProseBlock(newID, at: 0)
         }
     }
 
@@ -2556,9 +2530,6 @@ final class SegmentedEditorSession {
 
     private func applyNavigationDestination(_ destination: NavigationDestination) {
         switch destination {
-        case .title:
-            setSelection(.title)
-            onRequestActiveField?(.title)
         case .prose(let blockID, let atEnd):
             if atEnd {
                 focusProseBlock(blockID)
@@ -2608,21 +2579,6 @@ final class SegmentedEditorSession {
         guard let destination = SegmentedEditorNavigation.step(
             from: .linkListEdit(blockID: blockID),
             direction: direction,
-            blocks: parsed.blocks,
-            gridGroups: displayLayout.gridGroups,
-            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) },
-            acceptsPluginBlockFocus: { self.acceptsPluginBlockFocus(language: $0, source: $1) }
-        ) else { return false }
-        applyNavigationDestination(destination)
-        return true
-    }
-
-    @discardableResult
-    func moveFocusFromTitleDown() -> Bool {
-        guard allowsEditing else { return false }
-        guard let destination = SegmentedEditorNavigation.step(
-            from: .title,
-            direction: .down,
             blocks: parsed.blocks,
             gridGroups: displayLayout.gridGroups,
             displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) },
@@ -2718,13 +2674,6 @@ final class SegmentedEditorSession {
 
         let isEmpty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if blockIndex == 0 {
-            if isEmpty {
-                parsed.blocks.remove(at: 0)
-                persist(scope: .document)
-                setSelection(.title, pruneEmptyProse: false)
-                onRequestActiveField?(.title)
-                return true
-            }
             return false
         }
 

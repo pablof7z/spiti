@@ -577,7 +577,9 @@ final class InlineViewBlockTests: XCTestCase {
 
         // Untouched inlineView block preserves exact original bytes when another block changes.
         var edited = parsed
-        edited.title = "Weekly Hub v2"
+        if case .prose(let id, let text) = edited.blocks[0] {
+            edited.blocks[0] = .prose(id: id, text: text.replacingOccurrences(of: "# Weekly Hub", with: "# Weekly Hub v2"))
+        }
         let updated = SegmentedDocumentCodec.applyingChanges(from: parsed, to: edited, in: body)
         XCTAssertEqual(updated, body.replacingOccurrences(of: "# Weekly Hub", with: "# Weekly Hub v2"))
     }

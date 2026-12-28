@@ -1793,7 +1793,7 @@ final class KanbanTests: XCTestCase {
             XCTAssertLessThan(embedIdx, proseIdx)
         }
 
-        // 2. Cursor in Title (followed by blur) inserts at block index 0.
+        // 2. Cursor at top of leading prose (followed by blur) inserts at block index 0.
         do {
             let initial = "# Title Focus\n\nBody text.\n"
             let session = SegmentedEditorSession()
@@ -1801,12 +1801,12 @@ final class KanbanTests: XCTestCase {
             session.persistDebounceNanoseconds = 0
             session.onEdit = { _, _ in true }
             session.loadFromBody(initial, preserveBlockIDs: false)
-            session.setSelection(.title)
+            session.focusDocumentTop()
             session.setSelection(nil, pruneEmptyProse: false)
 
             session.insertExternalSnippet(snippet, undoActionName: "Insert Kanban Column")
             if case .kanbanColumn = session.parsed.blocks.first {} else {
-                XCTFail("Expected kanban column at index 0 when cursor was in title, got \(session.parsed.blocks)")
+                XCTFail("Expected kanban column at index 0 when cursor was at top of note, got \(session.parsed.blocks)")
             }
         }
 
@@ -1874,7 +1874,7 @@ final class KanbanTests: XCTestCase {
             session.persistDebounceNanoseconds = 0
             session.onEdit = { _, _ in true }
             session.loadFromBody("# Note A\n\nAlpha\n", preserveBlockIDs: false)
-            session.setSelection(.title)
+            session.focusDocumentTop()
             session.setSelection(nil, pruneEmptyProse: false)
 
             session.loadFromBody("# Note B\n\nBeta\n", preserveBlockIDs: false)
@@ -1882,7 +1882,7 @@ final class KanbanTests: XCTestCase {
             XCTAssertEqual(session.parsed.blocks.count, 2)
             if case .prose(_, let first) = session.parsed.blocks[0],
                case .kanbanColumn = session.parsed.blocks[1] {
-                XCTAssertEqual(first, "Beta")
+                XCTAssertEqual(first, "# Note B\n\nBeta")
             } else {
                 XCTFail("Expected append after note switch with no cursor placed, got \(session.parsed.blocks)")
             }

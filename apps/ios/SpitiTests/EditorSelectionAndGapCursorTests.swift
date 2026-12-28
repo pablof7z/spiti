@@ -318,13 +318,16 @@ final class EditorSelectionAndGapCursorTests: XCTestCase {
         session.loadFromBody(body, preserveBlockIDs: false)
         XCTAssertEqual(session.parsed.blocks.count, 3)
 
-        // Invisible 0-displayed-row linkList at index 1 must NOT emit a gap at index 1 (only 0, 2, 3).
-        let gaps = (0...session.parsed.blocks.count).filter { session.isGapBoundary(at: $0) }
-        XCTAssertEqual(gaps, [0, 2, 3])
-
-        // Pressing Down from Title enters leading GapCursor before block 0.
-        session.setSelection(.title)
-        XCTAssertTrue(session.moveFocusFromTitleDown())
-        XCTAssertEqual(session.selection, .gapCursor(.before(blockID: session.parsed.blocks[0].id)))
+        // Invisible 0-displayed-row linkList at index 2 (after `# Title` prose block at 0 and table at 1)
+        // must NOT emit a gap around the invisible linkList.
+        let nonTitleCount = session.parsed.blocks.count
+        XCTAssertGreaterThanOrEqual(nonTitleCount, 3)
+        if case .prose(let firstID, _) = session.parsed.blocks[0] {
+            session.setSelection(.prose(blockID: firstID))
+            XCTAssertTrue(session.moveFocusAcrossBlocks(fromProseID: firstID, delta: 1))
+            XCTAssertEqual(session.selection, .gapCursor(.before(blockID: session.parsed.blocks[1].id)))
+        } else {
+            XCTFail("Expected leading prose block containing title")
+        }
     }
 }

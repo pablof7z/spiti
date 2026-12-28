@@ -51,6 +51,18 @@ final class MarkdownInputTextView: UITextView {
     private var settingMarkedText = false
     private var hasOpenComposition = false
     private var isSuppressingNativeUndo = false
+    private let titlePlaceholderLabel: UILabel = {
+        let l = UILabel(); l.text = "Title"; l.textColor = .tertiaryLabel
+        l.isUserInteractionEnabled = false; l.isHidden = true; return l
+    }()
+
+    func updateTitlePlaceholder(visible: Bool, font: UIFont) {
+        if titlePlaceholderLabel.superview == nil { addSubview(titlePlaceholderLabel) }
+        titlePlaceholderLabel.font = font; titlePlaceholderLabel.isHidden = !visible
+        guard visible else { return }
+        titlePlaceholderLabel.sizeToFit()
+        titlePlaceholderLabel.frame.origin = CGPoint(x: textContainerInset.left, y: textContainerInset.top)
+    }
 
     override var undoManager: UndoManager? { documentUndoManager ?? sourceUndoManager }
     var isComposing: Bool { settingMarkedText || markedTextRange != nil }
@@ -428,6 +440,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var onAnchorRectsChanged: (([EditorAnchorKey: CGRect]) -> Void)? = nil
     var toolbarSuppressionSession: SegmentedEditorSession? = nil
     var resolveHoverTarget: ((String, String) -> NavigationHoverTarget)? = nil
+    var isLeadingDocumentProse: Bool = false
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
     @Environment(\.navigationHoverPreview) private var hoverPreview
@@ -1001,6 +1014,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 tv.selectedRange = targetRange
             }
             isApplyingInternalEdit = false
+            tv.updateTitlePlaceholder(
+                visible: parent.isLeadingDocumentProse && tv.textStorage.length == 0,
+                font: AppearanceTypography.headingUIFont(for: parent.appearance, level: 1)
+            )
             updateTypingAttributes()
             updatePluginDecorations(force: true)
             reportAnchorRectsIfNeeded(force: true)
@@ -1360,6 +1377,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
             } else if let emptyHeadingLevel {
                 appliedEmptyHeadingTypingFont = true
                 desiredFont = AppearanceTypography.headingUIFont(for: parent.appearance, level: emptyHeadingLevel)
+            } else if parent.isLeadingDocumentProse, tv.textStorage.length == 0, !forcePlainBody, !typingBold {
+                appliedEmptyHeadingTypingFont = true
+                desiredFont = AppearanceTypography.headingUIFont(for: parent.appearance, level: 1)
             } else if typingBold {
                 appliedEmptyHeadingTypingFont = false
                 desiredFont = baseFont.fontDescriptor.withSymbolicTraits(.traitBold).map { UIFont(descriptor: $0, size: baseFont.pointSize) } ?? baseFont
@@ -2284,6 +2304,11 @@ struct SegmentedProseTextView: UIViewRepresentable {
             preEditSelectedRange: NSRange,
             preEditSourceSelection: NSRange
         ) {
+            if parent.isLeadingDocumentProse, projection.source.isEmpty,
+               let autoTitle = NoteMarkdown.autoTitleEditForEmptyDocument(replacing: range, with: text) {
+                applyMarkdownEdit(autoTitle)
+                return
+            }
             let mapped = projection.sourceRange(forDisplayRange: range)
             if text == "\n" {
                 if let codeReturn = CodeBlockEditEngine.returnEdit(in: projection.source, selection: mapped) {

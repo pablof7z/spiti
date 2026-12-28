@@ -166,8 +166,8 @@ struct EditorToolbarCommandTests {
         // Newly loaded note without cursor placed has no editing focus
         #expect(session.toolbarState.hasEditingFocus == false)
 
-        // Placing cursor in title enters editing focus
-        session.setSelection(.title)
+        // Placing cursor at document top enters editing focus
+        session.focusDocumentTop()
         #expect(session.toolbarState.hasEditingFocus == true)
 
         // Placing cursor in prose keeps editing focus and enables prose formatting

@@ -165,10 +165,18 @@ enum SegmentedBlock: Identifiable, Equatable {
 }
 
 struct SegmentedDocument: Equatable {
-    var title: String
-    var hasLeadingTitle: Bool
     var blocks: [SegmentedBlock]
     var blockRanges: [NSRange] = []
+
+    var title: String {
+        guard case .prose(_, let text) = blocks.first else { return "" }
+        return NoteSummary.leadingTitle(in: text)?.source ?? ""
+    }
+
+    var hasLeadingTitle: Bool {
+        guard case .prose(_, let text) = blocks.first else { return false }
+        return NoteSummary.leadingTitle(in: text) != nil
+    }
 }
 
 /// Declarative specification for an embedded `` ```kanban-column `` fenced block inside a note.
@@ -211,23 +219,9 @@ enum SegmentedDocumentCodec {
         let normalizedPluginFenceLanguages = Set(
             pluginFenceLanguages.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
         )
-        let heading = NoteSummary.leadingTitle(in: body)
-        let title = heading?.source ?? ""
-        let hasLeadingTitle = heading != nil
-        var bodyStart = 0
-        if let rest = heading?.rest {
-            var start = rest.startIndex
-            while start < rest.endIndex {
-                let lineEnd = rest[start...].firstIndex(where: \.isNewline) ?? rest.endIndex
-                guard rest[start..<lineEnd].allSatisfy(\.isWhitespace) else { break }
-                start = lineEnd == rest.endIndex ? lineEnd : rest.index(after: lineEnd)
-            }
-            bodyStart = NSRange(body.startIndex..<start, in: body).length
-        }
-
         let nsBody = body as NSString
-        let segments: [(offset: Int, text: String)] = bodyStart < nsBody.length
-            ? [(bodyStart, nsBody.substring(from: bodyStart))]
+        let segments: [(offset: Int, text: String)] = nsBody.length > 0
+            ? [(0, body)]
             : []
 
         var blocks: [SegmentedBlock] = []
@@ -435,7 +429,7 @@ enum SegmentedDocumentCodec {
         let reconciledBlocks = existingBlocks.isEmpty
             ? blocks
             : reconcileIDs(from: existingBlocks, into: blocks)
-        return SegmentedDocument(title: title, hasLeadingTitle: hasLeadingTitle, blocks: reconciledBlocks, blockRanges: blockRanges)
+        return SegmentedDocument(blocks: reconciledBlocks, blockRanges: blockRanges)
     }
 
     /// Returns true if the given UTF-16 selection falls within a checklist block in the body.
@@ -533,9 +527,7 @@ enum SegmentedDocumentCodec {
                 result.replaceCharacters(in: ranges[leftOld], with: render(new[leftNew]))
             }
         }
-        let updated = result as String
-        guard edited.title != previous.title || edited.hasLeadingTitle != previous.hasLeadingTitle else { return updated }
-        return setLeadingMarkdownH1(markdown: updated, title: edited.title, replaceExisting: true)
+        return result as String
     }
 
     static func markdown(for block: SegmentedBlock) -> String {
@@ -768,11 +760,6 @@ enum SegmentedDocumentCodec {
 
     static func serialize(_ document: SegmentedDocument) -> String {
         var sections: [String] = []
-        let trimmedTitle = document.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedTitle.isEmpty || document.hasLeadingTitle {
-            sections.append("# \(trimmedTitle)")
-        }
-
         for block in document.blocks {
             let rendered = markdown(for: block).trimmingCharacters(in: .newlines)
             if !rendered.isEmpty {
@@ -1098,19 +1085,17 @@ enum SegmentedDocumentCodec {
     private static func leadNoteRange(in document: SegmentedDocument) -> NSRange? {
         guard case .prose(_, let text) = document.blocks.first,
               let span = document.blockRanges.first else { return nil }
-        let lines = text.components(separatedBy: "\n")
-        var offset = span.location
+        let (startUTF16, scanText): (Int, String) = NoteSummary.leadingTitle(in: text).map {
+            (NSRange(text.startIndex..<$0.rest.startIndex, in: text).length, String($0.rest))
+        } ?? (0, text)
+        let lines = scanText.components(separatedBy: "\n")
+        var offset = span.location + startUTF16
         for (idx, line) in lines.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            // Structural Markdown remains part of the child note.
             if openingFence(trimmed) != nil { return nil }
             if !trimmed.isEmpty {
-                if trimmed.hasPrefix("#") || trimmed.hasPrefix("|") {
-                    return nil
-                }
-                if trimmed.contains("|"), idx + 1 < lines.count, isTableDelimiterRow(lines[idx + 1]) {
-                    return nil
-                }
+                if trimmed.hasPrefix("#") || trimmed.hasPrefix("|") { return nil }
+                if trimmed.contains("|"), idx + 1 < lines.count, isTableDelimiterRow(lines[idx + 1]) { return nil }
                 return NSRange(location: offset, length: line.utf16.count)
             }
             offset += line.utf16.count + 1
@@ -1165,6 +1150,20 @@ enum SegmentedDocumentCodec {
             return doc.replacingBody(with: text.replacingCharacters(in: replacementRange, with: trimmed))
         }
         guard !trimmed.isEmpty else { return source }
+        if let heading = NoteSummary.leadingTitle(in: body) {
+            var insertIdx = heading.rest.startIndex
+            while insertIdx < heading.rest.endIndex {
+                let lineEnd = heading.rest[insertIdx...].firstIndex(where: \.isNewline) ?? heading.rest.endIndex
+                guard heading.rest[insertIdx..<lineEnd].allSatisfy(\.isWhitespace) else { break }
+                insertIdx = lineEnd == heading.rest.endIndex ? lineEnd : heading.rest.index(after: lineEnd)
+            }
+            let insertLoc = NSRange(body.startIndex..<insertIdx, in: body).length
+            let before = text.substring(to: insertLoc)
+            let after = text.substring(from: insertLoc)
+            let prefixSep = before.hasSuffix("\n\n") ? "" : before.hasSuffix("\n") ? "\n" : "\n\n"
+            let suffixSep = after.isEmpty ? "\n" : "\n\n"
+            return doc.replacingBody(with: before + prefixSep + trimmed + suffixSep + after)
+        }
         if let location = projection.blockRanges.first?.location {
             return doc.replacingBody(with: text.replacingCharacters(
                 in: NSRange(location: location, length: 0), with: trimmed + "\n\n"

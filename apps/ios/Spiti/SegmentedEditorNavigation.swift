@@ -90,7 +90,6 @@ struct LinkRowSelection: Equatable, Hashable {
 
 /// Single source of truth for active editor selection in `SegmentedEditorSession`.
 enum EditorSelection: Equatable {
-    case title
     case prose(blockID: UUID)
     case checklistItem(blockID: UUID, itemID: UUID)
     case table(blockID: UUID)
@@ -204,7 +203,6 @@ enum BlockEdge: Equatable {
 }
 
 enum NavigationDestination: Equatable {
-    case title
     case prose(blockID: UUID, atEnd: Bool)
     case checklistItem(blockID: UUID, itemID: UUID)
     case linkListEdit(blockID: UUID, itemID: UUID)
@@ -321,7 +319,7 @@ enum SegmentedEditorNavigation {
         acceptsPluginBlockFocus: (String, String) -> Bool = { _, _ in false }
     ) -> NavigationDestination? {
         if index < 0 {
-            return .title
+            return nil
         }
         if index >= blocks.count {
             if isGapBoundary(
@@ -497,25 +495,6 @@ enum SegmentedEditorNavigation {
 
         let linear = direction.linearDirection
         switch current {
-        case .title:
-            guard linear == .down else { return nil }
-            if isGapBoundary(
-                at: 0,
-                in: blocks,
-                gridGroups: gridGroups,
-                displayedLinkItemIDs: displayedLinkItemIDs
-            ) {
-                return .gapCursor(gapAnchor(forBoundaryIndex: 0, in: blocks))
-            }
-            return enterBlock(
-                at: 0,
-                edge: .start,
-                in: blocks,
-                gridGroups: gridGroups,
-                displayedLinkItemIDs: displayedLinkItemIDs,
-                acceptsPluginBlockFocus: acceptsPluginBlockFocus
-            )
-
         case .gapCursor(let anchor):
             guard let boundaryIdx = boundaryIndex(for: anchor, in: blocks) else { return nil }
             if linear == .up {
