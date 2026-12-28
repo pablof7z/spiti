@@ -990,4 +990,8 @@ func main() -> Int32 {
     }
 }
 
-exit(main())
+let exitCode = main()
+if let statusPath = ProcessInfo.processInfo.environment["SPITI_CONCURRENT_DRIVER_STATUS"] {
+    try? "\(exitCode)\n".write(toFile: statusPath, atomically: true, encoding: .utf8)
+}
+exit(exitCode)

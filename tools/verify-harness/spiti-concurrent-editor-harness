@@ -29,6 +29,7 @@ import argparse
 import datetime
 import json
 import os
+import plistlib
 import shutil
 import socket
 import subprocess
@@ -42,6 +43,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DRIVER_SRC = REPO_ROOT / "tools" / "verify-harness" / "ConcurrentEditorDriver.swift"
+DRIVER_APP = Path.home() / "Applications" / "Spiti Concurrent Driver.app"
 BIN_CACHE = Path("/tmp/spiti-concurrent-driver-bin")
 EVIDENCE_ROOT = Path("/tmp/spiti-concurrent-evidence")
 
@@ -54,7 +56,46 @@ def mono_ms() -> int:
     return int(round(time.monotonic() * 1000.0))
 
 
+def install_driver(identity: str) -> None:
+    DRIVER_APP.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".spiti-concurrent-driver-", dir=DRIVER_APP.parent) as stage:
+        app = Path(stage) / DRIVER_APP.name
+        contents = app / "Contents"
+        executable = contents / "MacOS" / "ConcurrentEditorDriver"
+        executable.parent.mkdir(parents=True)
+        with (contents / "Info.plist").open("wb") as file:
+            plistlib.dump({
+                "CFBundleName": "Spiti Concurrent Driver",
+                "CFBundleIdentifier": "app.pfer.spiti.concurrent-driver",
+                "CFBundleExecutable": executable.name,
+                "CFBundlePackageType": "APPL",
+                "CFBundleVersion": "1",
+                "LSBackgroundOnly": True,
+            }, file)
+        subprocess.run([
+            "xcrun", "swiftc", "-O", str(DRIVER_SRC), "-o", str(executable),
+            "-framework", "AppKit",
+            "-framework", "ApplicationServices",
+            "-framework", "CoreGraphics",
+        ], check=True)
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", identity, str(app)], check=True)
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(app)], check=True)
+        previous = Path(stage) / "previous.app"
+        if DRIVER_APP.exists():
+            DRIVER_APP.rename(previous)
+        try:
+            app.rename(DRIVER_APP)
+        except OSError:
+            if previous.exists():
+                previous.rename(DRIVER_APP)
+            raise
+    print(f"[harness] Installed {DRIVER_APP}")
+    print("[harness] Enable Spiti Concurrent Driver in System Settings → Privacy & Security → Accessibility and Input Monitoring.")
+
+
 def compile_driver() -> Path:
+    if DRIVER_APP.is_dir():
+        return DRIVER_APP
     BIN_CACHE.mkdir(parents=True, exist_ok=True)
     out_bin = BIN_CACHE / "ConcurrentEditorDriver"
     if out_bin.exists() and out_bin.stat().st_mtime >= DRIVER_SRC.stat().st_mtime:
@@ -131,6 +172,30 @@ def run_spiti(spiti_bin: str, args: list[str], env: dict[str, str], stdin_text: 
 
 
 def run_driver(driver_bin: Path, args: list[str], timeout: float = 120.0) -> tuple[int, dict | str]:
+    if driver_bin.suffix == ".app" and driver_bin.is_dir():
+        with tempfile.TemporaryDirectory(prefix="spiti-concurrent-driver-") as directory:
+            stdout, stderr, status = (Path(directory) / name for name in ("stdout", "stderr", "status"))
+            stdout.touch()
+            stderr.touch()
+            launch = subprocess.run([
+                "/usr/bin/open", "-g", "-j", "-n", "-W", "-a", str(driver_bin),
+                "--stdout", str(stdout), "--stderr", str(stderr),
+                "--env", f"SPITI_CONCURRENT_DRIVER_STATUS={status}", "--args", *args,
+            ], capture_output=True, text=True, timeout=timeout)
+            out = stdout.read_text(encoding="utf-8", errors="replace").strip()
+            err = stderr.read_text(encoding="utf-8", errors="replace").strip()
+            code = launch.returncode
+            if status.is_file():
+                raw = status.read_text(encoding="utf-8", errors="replace").strip()
+                if raw:
+                    try:
+                        code = int(raw)
+                    except ValueError:
+                        pass
+            try:
+                return code, json.loads(out) if out else {}
+            except Exception:
+                return code, out or err or launch.stderr.strip()
     res = subprocess.run([str(driver_bin)] + args, capture_output=True, text=True, timeout=timeout)
     out = res.stdout.strip()
     try:
@@ -465,7 +530,17 @@ def main() -> int:
                           help="Comma-separated list of concurrent editor scenarios to run")
     scenario.add_argument("--pinned-sidebar", action="store_true", help="Drive the pinned sidebar UI without a CLI peer")
     parser.add_argument("--keep-runtime", action="store_true", help="Keep temporary runtime dirs for inspection")
+    parser.add_argument("--install-driver", metavar="SIGNING_IDENTITY", help="Install ~/Applications/Spiti Concurrent Driver.app with this codesigning identity")
+    parser.add_argument("--preflight", action="store_true", help="Check Mac Accessibility and idle state without launching Spiti")
     args = parser.parse_args()
+    if args.install_driver:
+        install_driver(args.install_driver)
+        return 0
+    if args.preflight:
+        driver_bin = compile_driver()
+        code, preflight = run_driver(driver_bin, ["--preflight"])
+        print(json.dumps(preflight) if isinstance(preflight, dict) else preflight)
+        return code
     if args.app and not args.app_revision:
         parser.error("--app requires --app-revision for the evidence report")
     if not args.pinned_sidebar:

@@ -240,7 +240,11 @@ def build_mac_catalyst_app(
         expected_app = export_app_path
     res = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
     if res.returncode != 0:
-        tail = "\n".join(res.stdout.splitlines()[-40:] + res.stderr.splitlines()[-20:])
+        err_lines = [
+            line for line in res.stdout.splitlines() + res.stderr.splitlines()
+            if "error:" in line.lower() or "undefined symbol" in line.lower() or "ld:" in line.lower()
+        ][-30:]
+        tail = "\n".join(err_lines + ["--- tail ---"] + res.stdout.splitlines()[-25:] + res.stderr.splitlines()[-15:])
         raise RuntimeError(f"xcodebuild failed (exit {res.returncode}):\n{tail}")
     if not expected_app.exists():
         raise RuntimeError(f"Built app not found at {expected_app}")
