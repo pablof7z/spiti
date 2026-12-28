@@ -13,7 +13,7 @@ use tokio::sync::watch;
 
 use crate::{
     config::{DaemonConfig, HookConfig, validate_hooks},
-    hooks::{HookErrorEntry, HookErrorStore, HookLogEntry, read_hook_log},
+    hooks::journal::{HookErrorEntry, HookErrorStore, HookLogEntry, read_hook_log},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
