@@ -166,7 +166,7 @@ enum SpitiReviewFixtures {
         location: WorkspaceLocation,
         storageDirectory: URL,
         profileStore: UserProfileStore
-    ) throws -> WorkspaceStore {
+    ) async throws -> WorkspaceStore {
         let directory = location.directory(in: storageDirectory)
         let namespace = folder == nil ? location.storageIdentifier : nil
         guard folder == nil else {
@@ -240,7 +240,7 @@ enum SpitiReviewFixtures {
             store.setReviewRoster(reviewRoster)
         }
 
-        seedScenarioContent(scenario, into: store)
+        try await seedScenarioContent(scenario, into: store)
         return store
     }
 
@@ -324,7 +324,7 @@ enum SpitiReviewFixtures {
     }
 
     @MainActor
-    private static func seedScenarioContent(_ scenario: UIReviewScenario, into store: WorkspaceStore) {
+    private static func seedScenarioContent(_ scenario: UIReviewScenario, into store: WorkspaceStore) async throws {
         guard store.paths.isEmpty else { return }
 
         switch scenario {
@@ -1227,26 +1227,26 @@ enum SpitiReviewFixtures {
             store.edit("home.md", text: homeMarkdown)
             try? store.notes.saveNote(path: "tests/pad-tests/test-1.md", markdown: testMarkdown)
             try? store.reload()
+            struct PadCreateSeedPayload: Encodable, Sendable {
+                let body: String?
+                let utf16_start: Int
+                let utf16_end: Int
+            }
             let ns = testMarkdown as NSString
-            let r1 = ns.range(of: "Lorem ipsum dolor sit amet")
-            if r1.location != NSNotFound {
-                let p1 = #"{"body":"Inline comment demo. This thread is anchored to paragraph one.","utf16_start":\#(r1.location),"utf16_end":\#(NSMaxRange(r1))}"#
-                _ = try? store.notes.invokePluginNoteAction(logicalPath: "/tests/pad-tests/test-1", pluginId: "pad", actionId: "create", payloadJson: p1, author: "Codex", role: "agent", invocationContextJson: nil)
-            }
-            let r2 = ns.range(of: "voluptate velit esse cillum dolore")
-            if r2.location != NSNotFound {
-                let p2 = #"{"utf16_start":\#(r2.location),"utf16_end":\#(NSMaxRange(r2))}"#
-                _ = try? store.notes.invokePluginNoteAction(logicalPath: "/tests/pad-tests/test-1", pluginId: "pad", actionId: "create", payloadJson: p2, author: "Codex", role: "agent", invocationContextJson: nil)
-            }
-            let r3 = ns.range(of: "Sed ut perspiciatis")
-            if r3.location != NSNotFound {
-                let p3 = #"{"body":"This is a comment on paragraph three.","utf16_start":\#(r3.location),"utf16_end":\#(NSMaxRange(r3))}"#
-                _ = try? store.notes.invokePluginNoteAction(logicalPath: "/tests/pad-tests/test-1", pluginId: "pad", actionId: "create", payloadJson: p3, author: "Pablo", role: "human", invocationContextJson: nil)
-            }
-            let r4 = ns.range(of: "Below the fold highlighted target")
-            if r4.location != NSNotFound {
-                let p4 = #"{"body":"Scrolled comment below the fold.","utf16_start":\#(r4.location),"utf16_end":\#(NSMaxRange(r4))}"#
-                _ = try? store.notes.invokePluginNoteAction(logicalPath: "/tests/pad-tests/test-1", pluginId: "pad", actionId: "create", payloadJson: p4, author: "Pablo", role: "human", invocationContextJson: nil)
+            let padSeeds: [(String, String?, String, String)] = [
+                ("Lorem ipsum dolor sit amet", "Inline comment demo. This thread is anchored to paragraph one.", "Codex", "agent"),
+                ("voluptate velit esse cillum dolore", nil, "Codex", "agent"),
+                ("Sed ut perspiciatis", "This is a comment on paragraph three.", "Pablo", "human"),
+                ("Below the fold highlighted target", "Scrolled comment below the fold.", "Pablo", "human"),
+            ]
+            for (needle, body, author, role) in padSeeds {
+                let range = ns.range(of: needle)
+                guard range.location != NSNotFound else { continue }
+                let payload = PadCreateSeedPayload(body: body, utf16_start: range.location, utf16_end: NSMaxRange(range))
+                try? await store.pluginHost.noteData.invokeNoteAction(
+                    for: "/tests/pad-tests/test-1", pluginID: "pad", actionID: "create",
+                    payload: payload, author: author, role: role, invocationContext: nil
+                )
             }
             store.pluginHost.notifyScopedNoteDataMutation(logicalPath: "/tests/pad-tests/test-1", pluginID: "pad")
 

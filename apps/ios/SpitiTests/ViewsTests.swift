@@ -367,13 +367,13 @@ final class ViewsTests: XCTestCase {
 
         var rootNode = LayeredSettingsResolver.rootSharedNode(in: store.sharedPathSettings).node
         rootNode.appearanceFont = .serif
-        try store.notes.setPathSettings(path: "/", settingsJson: rootNode.jsonString())
+        try PathSettingsBridge.save(path: "/", node: rootNode, to: store.notes)
         try store.reload()
 
         let otherPerson = UUID().uuidString
         rootNode.raw["pinned_by_person"] = .object([otherPerson: .array([.string("notes/packing.md")])])
         rootNode.appearanceFontSize = .extraLarge
-        try store.notes.setPathSettings(path: "/", settingsJson: rootNode.jsonString())
+        try PathSettingsBridge.save(path: "/", node: rootNode, to: store.notes)
 
         try store.setPinned(true, path: "notes/groceries.md", in: .default)
         XCTAssertTrue(store.isPinned(path: "notes/groceries.md", in: .default))
@@ -1138,12 +1138,12 @@ final class ViewsTests: XCTestCase {
     }
 
     func testStoredTodoSortDecodesLegacyAndCanonicalSpecs() {
-        XCTAssertEqual(SortSpec.fromStoredTodoSort("dueDate"), .defaultRecent)
-        XCTAssertEqual(SortSpec.fromStoredTodoSort("pageName"), .todoPageName)
-        XCTAssertEqual(SortSpec.fromStoredTodoSort("mostTodos"), .todoMostTodos)
-        XCTAssertEqual(SortSpec.fromStoredTodoSort("oldestFirst"), .todoOldestFirst)
-        XCTAssertEqual(SortSpec.fromStoredTodoSort("mostRecent"), .todoMostRecent)
-        XCTAssertEqual(SortSpec.fromStoredTodoSort("-property:priority"), SortSpec(key: .property("priority"), direction: .descending))
+        XCTAssertEqual(TodoSortStore.decode("dueDate"), .defaultRecent)
+        XCTAssertEqual(TodoSortStore.decode("pageName"), .todoPageName)
+        XCTAssertEqual(TodoSortStore.decode("mostTodos"), .todoMostTodos)
+        XCTAssertEqual(TodoSortStore.decode("oldestFirst"), .todoOldestFirst)
+        XCTAssertEqual(TodoSortStore.decode("mostRecent"), .todoMostRecent)
+        XCTAssertEqual(TodoSortStore.decode("-property:priority"), SortSpec(key: .property("priority"), direction: .descending))
     }
 
     func testMentionsFilterAndStrictDecouplingFromAssigned() {

@@ -101,10 +101,6 @@ struct WorkspaceTodoPageGroup: Equatable, Identifiable, Hashable {
     var id: String { pagePath }
 }
 
-enum TodoSortStorage {
-    static let storageKey = "todos-sort-order"
-}
-
 struct WorkspaceTodoSnapshot: Equatable {
     static let empty = WorkspaceTodoSnapshot(
         groups: [],

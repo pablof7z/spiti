@@ -135,7 +135,7 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
             }
             return await pool.handleCommand(command)
         }
-        MacControlHostBridge.shared.setUiCommandBridge(MacAppCommandServer.shared.uiCommandBridge)
+        MacControlHostBridge.shared.attachCommandServer(MacAppCommandServer.shared)
     }
 
     func application(
@@ -1134,7 +1134,7 @@ private struct WorkspaceWindowHost: View {
             } else {
                 #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
                 if let scenario = UIReviewScenario.current {
-                    let store = try SpitiReviewFixtures.makeReviewStore(
+                    let store = try await SpitiReviewFixtures.makeReviewStore(
                         scenario: scenario,
                         folder: folder,
                         location: location,

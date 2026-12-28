@@ -878,83 +878,9 @@ private struct MarkdownLinkCard: View {
     }
 }
 
-// MARK: - Inline View Block Spec & Parser
-
-/// Declarative specification for an embedded `` ```spiti-view `` fenced block inside a note.
-/// Shares the single canonical `ViewDocument.BlockPayload` schema and `extends` inheritance logic.
-typealias InlineViewBlockSpec = ViewDocument.BlockPayload
+// MARK: - Inline View Block WorkspaceStore Helpers
 
 extension InlineViewBlockSpec {
-    func resolve(
-        hostPath: String,
-        lookupView: (String) -> WorkspaceView?,
-        resolveRelativePath: ((String, String) -> String?)? = nil
-    ) -> InlineViewResolution {
-        let resolvedID = "\(hostPath)#inline-view"
-        switch ViewDocument.resolveBase(
-            extendsPath: extendsPath,
-            hostPath: hostPath,
-            lookupView: lookupView,
-            resolveRelativePath: resolveRelativePath
-        ) {
-        case .unresolvedBase(let missingPath):
-            return .unresolvedBase(missingPath: missingPath)
-        case .chainedExtensionNotAllowed(let basePath):
-            return .chainedExtensionNotAllowed(basePath: basePath)
-        case .found(let base):
-            let resolvedLimit = self.limit.map(InlineViewBlockSpec.clampedLimit)
-                ?? self.sort?.limit
-                ?? base.sort.limit
-                ?? InlineViewBlockSpec.defaultLimit
-            var merged = ViewDocument.merge(
-                base: base,
-                override: self,
-                id: resolvedID,
-                showUnreadIndicator: false
-            )
-            merged.sort = merged.sort.withLimit(resolvedLimit)
-            let hasOverrides = !(filter?.children.isEmpty ?? true)
-                || (sort != nil && merged.sort != base.sort)
-                || (viewAs != nil && merged.viewAs != base.viewAs)
-                || (todoLayout != nil && merged.todoLayout != base.todoLayout)
-                || (notesLayout != nil && merged.notesLayout != base.notesLayout)
-                || (rowProperties != nil && merged.rowProperties != base.rowProperties)
-                || (calendarLayout != nil && merged.calendarLayout != base.calendarLayout)
-            return .resolved(
-                view: merged,
-                baseViewPath: base.id,
-                hasInlineOverrides: hasOverrides
-            )
-        case .none:
-            let resolvedPresentation = viewAs ?? (todoLayout != nil ? .todos : .notes)
-            let defaultTitle = resolvedPresentation == .todos ? "Todos" : resolvedPresentation.label
-            let resolvedLimit = self.limit.map(InlineViewBlockSpec.clampedLimit)
-                ?? self.sort?.limit
-                ?? InlineViewBlockSpec.defaultLimit
-            let standalone = WorkspaceView(
-                id: resolvedID,
-                title: (title?.isEmpty == false ? title! : defaultTitle),
-                icon: icon,
-                extendsPath: nil,
-                filter: filter ?? FilterGroup(id: "where"),
-                sort: (sort ?? .defaultRecent).withLimit(resolvedLimit),
-                viewAs: resolvedPresentation,
-                notesLayout: notesLayout ?? .list,
-                todoLayout: todoLayout ?? .nested,
-                calendarLayout: calendarLayout ?? .month,
-                kanbanConfig: kanbanConfig,
-                showMatchingCount: true,
-                showUnreadIndicator: false,
-                rowProperties: rowProperties
-            )
-            return .resolved(
-                view: standalone,
-                baseViewPath: nil,
-                hasInlineOverrides: true
-            )
-        }
-    }
-
     @MainActor
     func resolve(in store: WorkspaceStore, hostPath: String) -> InlineViewResolution {
         resolve(
@@ -965,6 +891,7 @@ extension InlineViewBlockSpec {
             }
         )
     }
+
     @MainActor
     func prepare(in store: WorkspaceStore, hostPath: String, directory: CanonicalLogicalPath?) throws -> InlineViewResolution {
         let authored = resolve(in: store, hostPath: hostPath)
@@ -975,35 +902,5 @@ extension InlineViewBlockSpec {
             baseViewPath: basePath,
             hasInlineOverrides: overrides || bound.filter != view.filter
         )
-    }
-
-}
-
-enum InlineViewResolution: Equatable {
-    case resolved(view: WorkspaceView, baseViewPath: String?, hasInlineOverrides: Bool)
-    case unresolvedBase(missingPath: String)
-    case chainedExtensionNotAllowed(basePath: String)
-}
-
-enum InlineViewBlockParser {
-    static func parse(_ code: String) -> InlineViewBlockSpec? {
-        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("{"), trimmed.hasSuffix("}"),
-              let data = trimmed.data(using: .utf8),
-              let spec = try? ViewDocument.decodeExecutionPayload(data),
-              spec.hasMeaningfulConfiguration else {
-            return nil
-        }
-        return spec
-    }
-
-    static func serialize(_ spec: InlineViewBlockSpec) -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        guard let data = try? encoder.encode(spec),
-              let json = String(data: data, encoding: .utf8) else {
-            return "{}"
-        }
-        return json
     }
 }

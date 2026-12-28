@@ -1,9 +1,9 @@
 #if targetEnvironment(macCatalyst)
+import Combine
 import Foundation
-import SpitiHost
-import SwiftUI
+import SpitiPluginKit
 
-enum HookEventKind: String, CaseIterable, Codable, Identifiable, Hashable {
+enum HookEventKind: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
     case noteCreated = "note.created"
     case noteSaved = "note.saved"
     case noteUpdated = "note.updated"
@@ -21,7 +21,7 @@ enum HookEventKind: String, CaseIterable, Codable, Identifiable, Hashable {
     }
 }
 
-enum HookConfigSourceKind: String, Codable, Equatable {
+enum HookConfigSourceKind: String, Codable, Equatable, Sendable {
     case configJson = "config_json"
     case hooksJson = "hooks_json"
 
@@ -33,7 +33,7 @@ enum HookConfigSourceKind: String, Codable, Equatable {
     }
 }
 
-enum HookTestOrigin: String, CaseIterable, Identifiable, Hashable {
+enum HookTestOrigin: String, CaseIterable, Identifiable, Hashable, Sendable {
     case humanUI = "human_ui"
     case remote = "remote"
     case cliAgent = "cli_agent"
@@ -51,7 +51,7 @@ enum HookTestOrigin: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
-enum HookContextFieldKind: String, CaseIterable, Codable, Identifiable, Hashable {
+enum HookContextFieldKind: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
     case path
     case event
     case group
@@ -75,7 +75,7 @@ enum HookContextFieldKind: String, CaseIterable, Codable, Identifiable, Hashable
     }
 }
 
-struct HookAppCommandModel: Codable, Equatable, Hashable {
+struct HookAppCommandModel: Codable, Equatable, Hashable, Sendable {
     var commandId: String
     var arguments: [String: String]
     var context: [HookContextFieldKind]
@@ -123,7 +123,7 @@ struct HookAppCommandModel: Codable, Equatable, Hashable {
     }
 }
 
-enum HookExecutionModeKind: String, CaseIterable, Identifiable {
+enum HookExecutionModeKind: String, CaseIterable, Identifiable, Sendable {
     case appCommand = "app_command"
     case shell = "shell"
 
@@ -136,7 +136,7 @@ enum HookExecutionModeKind: String, CaseIterable, Identifiable {
     }
 }
 
-struct HookConfigModel: Codable, Equatable, Identifiable {
+struct HookConfigModel: Codable, Equatable, Identifiable, Sendable {
     var id: String
     var enabled: Bool
     var group: String?
@@ -144,7 +144,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
     var paths: [String]
     var attachmentKinds: [String]
     var frontmatter: [String: String]
-    var whereClauseJSON: String?
+    var whereClause: CommandValue?
     var viewPath: String?
     var viewAs: String?
     var timeZone: String?
@@ -193,7 +193,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         paths: [String] = [],
         attachmentKinds: [String] = [],
         frontmatter: [String: String] = [:],
-        whereClauseJSON: String? = nil,
+        whereClause: CommandValue? = nil,
         viewPath: String? = nil,
         viewAs: String? = nil,
         timeZone: String? = nil,
@@ -214,7 +214,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         self.paths = paths
         self.attachmentKinds = attachmentKinds
         self.frontmatter = frontmatter
-        self.whereClauseJSON = whereClauseJSON
+        self.whereClause = whereClause
         self.viewPath = viewPath
         self.viewAs = viewAs
         self.timeZone = timeZone
@@ -238,13 +238,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         paths = try c.decodeIfPresent([String].self, forKey: .paths) ?? []
         attachmentKinds = try c.decodeIfPresent([String].self, forKey: .attachmentKinds) ?? []
         frontmatter = try c.decodeIfPresent([String: String].self, forKey: .frontmatter) ?? [:]
-        if let rawWhere = try c.decodeIfPresent(SettingsJSONValue.self, forKey: .whereClause),
-           let data = try? JSONEncoder().encode(rawWhere),
-           let str = String(data: data, encoding: .utf8) {
-            whereClauseJSON = str
-        } else {
-            whereClauseJSON = nil
-        }
+        whereClause = try c.decodeIfPresent(CommandValue.self, forKey: .whereClause)
         viewPath = try c.decodeIfPresent(String.self, forKey: .viewPath)
         viewAs = try c.decodeIfPresent(String.self, forKey: .viewAs)
         timeZone = try c.decodeIfPresent(String.self, forKey: .timeZone)
@@ -276,13 +270,8 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
         if !frontmatter.isEmpty {
             try c.encode(frontmatter, forKey: .frontmatter)
         }
-        if let rawWhere = whereClauseJSON?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawWhere.isEmpty {
-            guard let data = rawWhere.data(using: .utf8),
-                  let parsed = try? JSONDecoder().decode(SettingsJSONValue.self, from: data) else {
-                throw MacHooksClientError.invalidDraft("Where condition must be valid JSON.")
-            }
-            try c.encode(parsed, forKey: .whereClause)
+        if let whereClause {
+            try c.encode(whereClause, forKey: .whereClause)
         }
         if let viewPath = viewPath?.trimmingCharacters(in: .whitespacesAndNewlines), !viewPath.isEmpty {
             try c.encode(viewPath, forKey: .viewPath)
@@ -312,7 +301,7 @@ struct HookConfigModel: Codable, Equatable, Identifiable {
     }
 }
 
-struct HookLogRecord: Codable, Equatable, Identifiable {
+struct HookLogRecord: Codable, Equatable, Identifiable, Sendable {
     let timestampMs: Int64
     let hookId: String
     let event: HookEventKind
@@ -338,7 +327,7 @@ struct HookLogRecord: Codable, Equatable, Identifiable {
     }
 }
 
-struct ManagedHookRecord: Decodable, Equatable, Identifiable {
+struct ManagedHookRecord: Decodable, Equatable, Identifiable, Sendable {
     let config: HookConfigModel
     let source: HookConfigSourceKind
     let effectiveEnabled: Bool
@@ -356,7 +345,7 @@ struct ManagedHookRecord: Decodable, Equatable, Identifiable {
     }
 }
 
-struct HooksStatusModel: Decodable, Equatable {
+struct HooksStatusModel: Decodable, Equatable, Sendable {
     let configPath: String
     let companionHooksPath: String
     let hooksLogPath: String
@@ -385,7 +374,7 @@ struct HooksStatusModel: Decodable, Equatable {
     var shortSavedRevision: String { String(savedRevision.prefix(8)) }
 }
 
-struct HookApplyOutcomeModel: Decodable, Equatable {
+struct HookApplyOutcomeModel: Decodable, Equatable, Sendable {
     let saved: Bool
     let activated: Bool
     let conflict: Bool
@@ -393,12 +382,69 @@ struct HookApplyOutcomeModel: Decodable, Equatable {
     let status: HooksStatusModel
 }
 
-struct HookTestMatchOutcome: Codable, Equatable {
+struct HookTestMatchOutcome: Codable, Equatable, Sendable {
     let matched: Bool
     let reason: String
 }
 
-enum MacHooksClientError: LocalizedError, Equatable {
+struct HookRuleEditorDraft: Equatable, Sendable {
+    var config: HookConfigModel
+    var pathsText: String
+    var frontmatterText: String
+    var whereClauseText: String
+
+    init(
+        config: HookConfigModel,
+        pathsText: String,
+        frontmatterText: String,
+        whereClauseText: String
+    ) {
+        self.config = config
+        self.pathsText = pathsText
+        self.frontmatterText = frontmatterText
+        self.whereClauseText = whereClauseText
+    }
+
+    static func from(_ config: HookConfigModel) -> HookRuleEditorDraft {
+        let fmLines = config.frontmatter
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)" }
+            .joined(separator: "\n")
+        return HookRuleEditorDraft(
+            config: config,
+            pathsText: config.paths.joined(separator: "\n"),
+            frontmatterText: fmLines,
+            whereClauseText: HookWhereClauseCodec.format(config.whereClause)
+        )
+    }
+
+    func materialize() throws -> HookConfigModel {
+        var copy = config
+        if copy.appCommand != nil {
+            copy.includeBody = false
+            copy.includeDiff = false
+        }
+        copy.paths = pathsText
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        var fm: [String: String] = [:]
+        for line in frontmatterText.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty, let eq = trimmed.firstIndex(of: "=") else { continue }
+            let key = String(trimmed[..<eq]).trimmingCharacters(in: .whitespaces)
+            let val = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            if !key.isEmpty {
+                fm[key] = val
+            }
+        }
+        copy.frontmatter = fm
+        copy.whereClause = try HookWhereClauseCodec.parse(whereClauseText)
+        return copy
+    }
+}
+
+enum MacHooksClientError: LocalizedError, Equatable, Sendable {
     case hostUnavailable(String)
     case invalidDraft(String)
     case hostRejected(String)
@@ -432,123 +478,8 @@ protocol MacHooksService: Sendable {
         event: HookEventKind,
         origin: HookTestOrigin
     ) async throws -> HookTestMatchOutcome
-    func listCommandsJSON() async throws -> String
-}
-
-struct InProcessMacHooksService: MacHooksService {
-    private let bridge: MacControlHostBridge
-
-    init(bridge: MacControlHostBridge = .shared) {
-        self.bridge = bridge
-    }
-
-    func status() async throws -> HooksStatusModel {
-        do {
-            return try await runInProcess {
-                try bridge.hooksStatusJSON()
-            }
-        } catch MacHooksClientError.hostUnavailable {
-            if bridge.start() {
-                return try await runInProcess {
-                    try bridge.hooksStatusJSON()
-                }
-            }
-            throw MacHooksClientError.hostUnavailable("Spiti+ local host is not running.")
-        }
-    }
-
-    func reloadFromDisk() async throws -> HookApplyOutcomeModel {
-        try await runInProcess {
-            try bridge.hooksReloadJSON()
-        }
-    }
-
-    func setEnabled(
-        expectedRevision: String,
-        hookID: String?,
-        enabled: Bool
-    ) async throws -> HookApplyOutcomeModel {
-        try await runInProcess {
-            try bridge.hookSetEnabledJSON(
-                expectedRevision: expectedRevision,
-                hookID: hookID,
-                enabled: enabled
-            )
-        }
-    }
-
-    func saveHook(
-        expectedRevision: String,
-        originalID: String?,
-        draft: HookConfigModel
-    ) async throws -> HookApplyOutcomeModel {
-        let hookJSON = try Self.encodeDraftJSON(draft)
-        return try await runInProcess {
-            try bridge.hookSaveJSON(
-                expectedRevision: expectedRevision,
-                originalID: originalID,
-                hookJSON: hookJSON
-            )
-        }
-    }
-
-    func testMatch(
-        draft: HookConfigModel,
-        group: String?,
-        path: String,
-        event: HookEventKind,
-        origin: HookTestOrigin
-    ) async throws -> HookTestMatchOutcome {
-        let hookJSON = try Self.encodeDraftJSON(draft)
-        let trimmedGroup = group?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedGroup = (trimmedGroup?.isEmpty == false) ? trimmedGroup : nil
-        return try await runInProcess {
-            try bridge.hookTestMatchJSON(
-                hookJSON: hookJSON,
-                group: normalizedGroup,
-                path: path,
-                event: event.rawValue,
-                origin: origin.rawValue
-            )
-        }
-    }
-
-    func listCommandsJSON() async throws -> String {
-        try await Task.detached(priority: .userInitiated) {
-            try bridge.listCommandsJSON()
-        }.value
-    }
-
-    private static func encodeDraftJSON(_ draft: HookConfigModel) throws -> String {
-        let data = try JSONEncoder().encode(draft)
-        guard let str = String(data: data, encoding: .utf8) else {
-            throw MacHooksClientError.invalidDraft("Could not encode hook draft.")
-        }
-        return str
-    }
-
-    private func runInProcess<T: Decodable & Sendable>(
-        _ work: @escaping @Sendable () throws -> String
-    ) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    let json = try work()
-                    let decoded = try JSONDecoder().decode(T.self, from: Data(json.utf8))
-                    continuation.resume(returning: decoded)
-                } catch let err as MacHooksError {
-                    switch err {
-                    case .HostNotRunning(let detail):
-                        continuation.resume(throwing: MacHooksClientError.hostUnavailable(detail))
-                    case .OperationFailed(let detail):
-                        continuation.resume(throwing: MacHooksClientError.hostRejected(detail))
-                    }
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
-        }
-    }
+    func listCommands() async throws -> [AppCommandDescriptor]
+    func mergeCommandCatalogs(_ commands: [AppCommandDescriptor]) async throws -> [AppCommandDescriptor]
 }
 
 @MainActor
@@ -565,22 +496,16 @@ final class MacHooksSettingsViewModel: ObservableObject {
 
     private let service: MacHooksService
 
-    init(service: MacHooksService = InProcessMacHooksService()) {
+    init(service: MacHooksService = MacControlHostBridge.shared) {
         self.service = service
     }
 
     func refreshAvailableCommands() async {
-        let daemon: [AppCommandDescriptor]
-        if let raw = try? await service.listCommandsJSON(),
-           let commands = try? MacControlHostBridge.decodeCommandList(raw) {
-            daemon = commands
-        } else {
-            daemon = []
-        }
+        let daemon = (try? await service.listCommands()) ?? []
         let app = await WorkspaceCommandRouter.shared.listCommandDescriptors(excluding: Set(daemon.map(\.id)))
         let merged: [AppCommandDescriptor]
         do {
-            merged = try MacControlHostBridge.mergeCommandCatalogs(daemon + app)
+            merged = try await service.mergeCommandCatalogs(daemon + app)
         } catch {
             errorMessage = error.localizedDescription
             availableCommands = []
@@ -666,6 +591,20 @@ final class MacHooksSettingsViewModel: ObservableObject {
     }
 
     @discardableResult
+    func saveDraft(originalID: String?, draft: HookRuleEditorDraft) async -> Bool {
+        statusBanner = nil
+        lastTestResult = nil
+        let config: HookConfigModel
+        do {
+            config = try draft.materialize()
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+        return await saveHook(originalID: originalID, draft: config)
+    }
+
+    @discardableResult
     func saveHook(originalID: String?, draft: HookConfigModel) async -> Bool {
         guard let rev = status?.activeRevision else {
             errorMessage = "Hooks store is not loaded. Refresh before applying changes."
@@ -695,6 +634,31 @@ final class MacHooksSettingsViewModel: ObservableObject {
             statusBanner = nil
             return false
         }
+    }
+
+    func testDraft(
+        draft: HookRuleEditorDraft,
+        group: String?,
+        path: String,
+        event: HookEventKind,
+        origin: HookTestOrigin
+    ) async {
+        statusBanner = nil
+        lastTestResult = nil
+        let config: HookConfigModel
+        do {
+            config = try draft.materialize()
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        await testMatch(
+            draft: config,
+            group: group,
+            path: path,
+            event: event,
+            origin: origin
+        )
     }
 
     func testMatch(

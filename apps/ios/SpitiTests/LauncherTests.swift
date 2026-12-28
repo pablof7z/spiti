@@ -1015,9 +1015,10 @@ final class LauncherTests: XCTestCase {
             target: secretTarget,
             shared: store.sharedPathSettings
         ))
-        try store.notes.setPathSettings(
+        try PathSettingsBridge.save(
             path: update.directoryPath,
-            settingsJson: update.node?.jsonString()
+            node: update.node,
+            to: store.notes
         )
         try store.reload()
 

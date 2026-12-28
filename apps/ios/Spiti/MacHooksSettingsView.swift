@@ -239,6 +239,7 @@ struct MacHookRuleEditorView: View {
     @State private var draft: HookConfigModel
     @State private var pathsText: String
     @State private var frontmatterText: String
+    @State private var whereClauseText: String
     @State private var newArgKey: String = ""
     @State private var isCommandPickerPresented = false
     @State private var resolvedParameters: [CommandParameter]?
@@ -260,13 +261,11 @@ struct MacHookRuleEditorView: View {
         self.source = item.source
         self.globalEnabled = globalEnabled
         self.pluginHost = pluginHost
-        _draft = State(initialValue: item.config)
-        _pathsText = State(initialValue: item.config.paths.joined(separator: "\n"))
-        let fmLines = item.config.frontmatter
-            .sorted { $0.key < $1.key }
-            .map { "\($0.key)=\($0.value)" }
-            .joined(separator: "\n")
-        _frontmatterText = State(initialValue: fmLines)
+        let initial = HookRuleEditorDraft.from(item.config)
+        _draft = State(initialValue: initial.config)
+        _pathsText = State(initialValue: initial.pathsText)
+        _frontmatterText = State(initialValue: initial.frontmatterText)
+        _whereClauseText = State(initialValue: initial.whereClauseText)
         _testGroup = State(initialValue: item.config.group ?? defaultGroup ?? "personal")
         if let firstEvent = item.config.events.first {
             _testEvent = State(initialValue: firstEvent)
@@ -366,12 +365,7 @@ struct MacHookRuleEditorView: View {
                     Text("Where JSON (optional, mutually exclusive with View Path)")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    TextEditor(
-                        text: Binding(
-                            get: { draft.whereClauseJSON ?? "" },
-                            set: { draft.whereClauseJSON = $0.isEmpty ? nil : $0 }
-                        )
-                    )
+                    TextEditor(text: $whereClauseText)
                     .font(.footnote.monospaced())
                     .frame(minHeight: 68)
                     .accessibilityIdentifier("hook-editor-where-field")
@@ -638,9 +632,9 @@ struct MacHookRuleEditorView: View {
                     }
                 }
                 Button {
-                    let current = materializedDraft()
+                    let current = currentEditorDraft()
                     Task {
-                        await viewModel.testMatch(
+                        await viewModel.testDraft(
                             draft: current,
                             group: testGroup,
                             path: testPath,
@@ -692,9 +686,9 @@ struct MacHookRuleEditorView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Apply") {
-                    let current = materializedDraft()
+                    let current = currentEditorDraft()
                     Task {
-                        _ = await viewModel.saveHook(originalID: originalID, draft: current)
+                        _ = await viewModel.saveDraft(originalID: originalID, draft: current)
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -753,28 +747,13 @@ struct MacHookRuleEditorView: View {
         paramCompletions = nextCompletions
     }
 
-    private func materializedDraft() -> HookConfigModel {
-        var copy = draft
-        if copy.appCommand != nil {
-            copy.includeBody = false
-            copy.includeDiff = false
-        }
-        copy.paths = pathsText
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        var fm: [String: String] = [:]
-        for line in frontmatterText.split(whereSeparator: \.isNewline) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty, let eq = trimmed.firstIndex(of: "=") else { continue }
-            let key = String(trimmed[..<eq]).trimmingCharacters(in: .whitespaces)
-            let val = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
-            if !key.isEmpty {
-                fm[key] = val
-            }
-        }
-        copy.frontmatter = fm
-        return copy
+    private func currentEditorDraft() -> HookRuleEditorDraft {
+        HookRuleEditorDraft(
+            config: draft,
+            pathsText: pathsText,
+            frontmatterText: frontmatterText,
+            whereClauseText: whereClauseText
+        )
     }
 }
 

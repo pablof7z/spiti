@@ -38,9 +38,13 @@ final class MobilePeerExchangeTests: XCTestCase {
         let original = "# iPhone fixture\n\n- [ ] Café and 🍋\n"
         let edited = "# iPhone fixture\n\n- [x] Café and 🍋\n\nAndroid kept the Markdown.\n"
         let androidAsset = Data([0xFF, 0xD8, 0x02, 0xFF, 0xD9])
-        let androidSettings = try XCTUnwrap(
-            SettingsNode.fromJSON("{\"appearance\":{\"font_size\":\"xl\"},\"exchange\":\"android\"}")
-        )
+        var androidSettings = SettingsNode()
+        androidSettings.appearanceFontSize = .extraLarge
+        androidSettings.raw["exchange"] = .string("android")
+
+        var iphoneSettings = SettingsNode()
+        iphoneSettings.appearanceFontSize = .small
+        iphoneSettings.raw["exchange"] = .string("iphone")
 
         try notes.createGroup(name: "Synthetic mobile exchange", displayName: "iPhone", localFixture: false)
         try notes.saveNote(path: notePath, markdown: original)
@@ -49,7 +53,7 @@ final class MobilePeerExchangeTests: XCTestCase {
         let iphoneAssetFile = workspace.appendingPathComponent("iphone-asset.jpg")
         try Data([0xFF, 0xD8, 0x01, 0xFF, 0xD9]).write(to: iphoneAssetFile)
         _ = try notes.importAssetFromFile(srcFilePath: iphoneAssetFile.path, targetAssetPath: assetPath)
-        try notes.setPathSettings(path: "/", settingsJson: "{\"appearance\":{\"font_size\":\"s\"},\"exchange\":\"iphone\"}")
+        try PathSettingsBridge.save(path: "/", node: iphoneSettings, to: notes)
 
         let inactivePath = workspace.appendingPathComponent("iphone-inactive.sqlite").path
         let inactive = try LocalNotes.open(path: inactivePath)
@@ -74,7 +78,7 @@ final class MobilePeerExchangeTests: XCTestCase {
 
             try await waitFor("Android's Markdown, settings and asset") {
                 try notes.notes().first { $0.path == notePath }?.markdown == edited
-                    && notes.pathSettings()["/"].flatMap(SettingsNode.fromJSON) == androidSettings
+                    && PathSettingsBridge.loadAll(from: notes)["/"] == androidSettings
                     && (try notes.localAssetPath(path: assetPath).flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }) == androidAsset
             }
             try await waitFor("Android's edit of the iPhone's compound-sort View") {

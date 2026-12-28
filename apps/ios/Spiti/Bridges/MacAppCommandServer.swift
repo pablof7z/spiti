@@ -165,7 +165,11 @@ private final class SwiftMacUiCommandBridge: MacUiCommandBridge, @unchecked Send
         do {
             let data = Data(requestJson.utf8)
             let command = try JSONDecoder().decode(MacAppCommand.self, from: data)
-            response = await handler(command)
+            if case .ping = command {
+                response = .success
+            } else {
+                response = await handler(command)
+            }
         } catch let error as MacAppCommandError {
             response = .failure(error.localizedDescription)
         } catch {

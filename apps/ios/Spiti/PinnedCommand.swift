@@ -79,32 +79,141 @@ struct PathPinnedCommand: Codable, Equatable, Hashable, Identifiable, Sendable {
         case order
     }
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
-        let rawCommandID = try container.decode(String.self, forKey: .commandID)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    init(settingsObject map: [String: SettingsJSONValue], codingPath: [CodingKey] = []) throws {
+        let id: String
+        if let rawID = map[CodingKeys.id.rawValue] {
+            switch rawID {
+            case .string(let value):
+                id = value
+            case .null:
+                id = ""
+            default:
+                throw DecodingError.dataCorrupted(
+                    DecodingError.Context(
+                        codingPath: codingPath,
+                        debugDescription: "PathPinnedCommand 'id' must be a string"
+                    )
+                )
+            }
+        } else {
+            id = ""
+        }
+
+        guard case .string(let commandIDValue) = map[CodingKeys.commandID.rawValue] else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: codingPath,
+                    debugDescription: "PathPinnedCommand requires a string 'command_id'"
+                )
+            )
+        }
+        let rawCommandID = commandIDValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawCommandID.isEmpty else {
             throw DecodingError.dataCorrupted(
                 DecodingError.Context(
-                    codingPath: container.codingPath,
+                    codingPath: codingPath,
                     debugDescription: "PathPinnedCommand requires a non-empty 'command_id'"
                 )
             )
         }
-        let rawArgs = try container.decodeIfPresent([String: String].self, forKey: .arguments) ?? [:]
+
+        var rawArgs: [String: String] = [:]
+        if let argsValue = map[CodingKeys.arguments.rawValue] {
+            switch argsValue {
+            case .object(let argMap):
+                for (key, value) in argMap {
+                    guard case .string(let str) = value else {
+                        throw DecodingError.dataCorrupted(
+                            DecodingError.Context(
+                                codingPath: codingPath,
+                                debugDescription: "PathPinnedCommand argument '\(key)' must be a string"
+                            )
+                        )
+                    }
+                    rawArgs[key] = str
+                }
+            case .null:
+                break
+            default:
+                throw DecodingError.dataCorrupted(
+                    DecodingError.Context(
+                        codingPath: codingPath,
+                        debugDescription: "PathPinnedCommand 'arguments' must be an object"
+                    )
+                )
+            }
+        }
+
         if let rawDisp = rawArgs[CommandParameterID.disposition],
            Disposition(wireValue: rawDisp) == nil {
             throw DecodingError.dataCorrupted(
                 DecodingError.Context(
-                    codingPath: container.codingPath,
+                    codingPath: codingPath,
                     debugDescription: "Invalid canonical Disposition '\(rawDisp)' in pinned command arguments"
                 )
             )
         }
-        let label = try container.decodeIfPresent(String.self, forKey: .label)
-        let icon = try container.decodeIfPresent(String.self, forKey: .icon)
-        let order = try container.decodeIfPresent(Int.self, forKey: .order) ?? 0
+
+        let label: String?
+        if let labelValue = map[CodingKeys.label.rawValue] {
+            switch labelValue {
+            case .string(let value): label = value
+            case .null: label = nil
+            default:
+                throw DecodingError.dataCorrupted(
+                    DecodingError.Context(
+                        codingPath: codingPath,
+                        debugDescription: "PathPinnedCommand 'label' must be a string"
+                    )
+                )
+            }
+        } else {
+            label = nil
+        }
+
+        let icon: String?
+        if let iconValue = map[CodingKeys.icon.rawValue] {
+            switch iconValue {
+            case .string(let value): icon = value
+            case .null: icon = nil
+            default:
+                throw DecodingError.dataCorrupted(
+                    DecodingError.Context(
+                        codingPath: codingPath,
+                        debugDescription: "PathPinnedCommand 'icon' must be a string"
+                    )
+                )
+            }
+        } else {
+            icon = nil
+        }
+
+        let order: Int
+        if let orderValue = map[CodingKeys.order.rawValue] {
+            switch orderValue {
+            case .number(let num):
+                guard let exact = Int(exactly: num) else {
+                    throw DecodingError.dataCorrupted(
+                        DecodingError.Context(
+                            codingPath: codingPath,
+                            debugDescription: "PathPinnedCommand 'order' must be an integer"
+                        )
+                    )
+                }
+                order = exact
+            case .null:
+                order = 0
+            default:
+                throw DecodingError.dataCorrupted(
+                    DecodingError.Context(
+                        codingPath: codingPath,
+                        debugDescription: "PathPinnedCommand 'order' must be an integer"
+                    )
+                )
+            }
+        } else {
+            order = 0
+        }
 
         self.init(
             id: id,
@@ -116,17 +225,40 @@ struct PathPinnedCommand: Codable, Equatable, Hashable, Identifiable, Sendable {
         )
     }
 
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(commandID, forKey: .commandID)
+    func toSettingsObject() -> [String: SettingsJSONValue] {
+        var map: [String: SettingsJSONValue] = [
+            CodingKeys.commandID.rawValue: .string(commandID),
+        ]
         if !arguments.isEmpty {
-            try container.encode(arguments, forKey: .arguments)
+            map[CodingKeys.arguments.rawValue] = .object(arguments.mapValues(SettingsJSONValue.string))
         }
-        try container.encodeIfPresent(label, forKey: .label)
-        try container.encodeIfPresent(icon, forKey: .icon)
+        if let label {
+            map[CodingKeys.label.rawValue] = .string(label)
+        }
+        if let icon {
+            map[CodingKeys.icon.rawValue] = .string(icon)
+        }
         if order != 0 {
-            try container.encode(order, forKey: .order)
+            map[CodingKeys.order.rawValue] = .number(Double(order))
         }
+        return map
+    }
+
+    init(from decoder: Decoder) throws {
+        let value = try SettingsJSONValue(from: decoder)
+        guard case .object(let map) = value else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "Expected JSON object for PathPinnedCommand"
+                )
+            )
+        }
+        try self.init(settingsObject: map, codingPath: decoder.codingPath)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try SettingsJSONValue.object(toSettingsObject()).encode(to: encoder)
     }
 
     static func makeID(from seed: String, existingIDs: Set<String>) -> String {
@@ -170,13 +302,11 @@ extension SettingsNode {
     var pinnedCommands: [PathPinnedCommand]? {
         get {
             guard case .object(let map) = raw[Self.pinnedCommandsKey] else { return nil }
-            let decoder = JSONDecoder()
             var parsed: [PathPinnedCommand] = []
             parsed.reserveCapacity(map.count)
             for (key, value) in map {
-                guard case .object = value,
-                      let data = try? JSONEncoder().encode(value),
-                      var pin = try? decoder.decode(PathPinnedCommand.self, from: data)
+                guard case .object(let objectMap) = value,
+                      var pin = try? PathPinnedCommand(settingsObject: objectMap)
                 else {
                     continue
                 }
@@ -193,8 +323,6 @@ extension SettingsNode {
                 raw.removeValue(forKey: Self.pinnedCommandsKey)
                 return
             }
-            let encoder = JSONEncoder()
-            let decoder = JSONDecoder()
             var map: [String: SettingsJSONValue] = [:]
             var usedIDs: Set<String> = []
             for (index, item) in pins.enumerated() {
@@ -205,10 +333,7 @@ extension SettingsNode {
                 }
                 usedIDs.insert(normalized.id.lowercased())
                 normalized.order = index
-                if let data = try? encoder.encode(normalized),
-                   let jsonValue = try? decoder.decode(SettingsJSONValue.self, from: data) {
-                    map[normalized.id] = jsonValue
-                }
+                map[normalized.id] = .object(normalized.toSettingsObject())
             }
             if map.isEmpty {
                 raw.removeValue(forKey: Self.pinnedCommandsKey)

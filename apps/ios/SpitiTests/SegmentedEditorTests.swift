@@ -3253,13 +3253,13 @@ final class SegmentedEditorTests: XCTestCase {
 
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     @MainActor
-    func testTypingPerfLinklistReviewFixtureSeedsProseLinkListAndUnlinkedChildren() throws {
+    func testTypingPerfLinklistReviewFixtureSeedsProseLinkListAndUnlinkedChildren() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-typing-perf-linklist-fixture-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let store = try SpitiReviewFixtures.makeReviewStore(
+        let store = try await SpitiReviewFixtures.makeReviewStore(
             scenario: .typingPerfLinklist,
             folder: nil,
             location: .workspace(UUID()),

@@ -1602,7 +1602,7 @@ final class WorkspaceStoreTests: XCTestCase {
         // Ensure hasAnyHiddenPaths is true regardless of dictionary order.
         var alwaysHidden = SettingsNode()
         alwaysHidden.isHidden = true
-        try store.notes.setPathSettings(path: "/always-hidden", settingsJson: alwaysHidden.jsonString())
+        try PathSettingsBridge.save(path: "/always-hidden", node: alwaysHidden, to: store.notes)
 
         for i in 0..<20 {
             let parent = "p\(i)"
@@ -1611,11 +1611,11 @@ final class WorkspaceStoreTests: XCTestCase {
             var childHidden = SettingsNode()
             childHidden.isHidden = true
             parentNode.setChild(childHidden, named: "secret")
-            try store.notes.setPathSettings(path: "/\(parent)", settingsJson: parentNode.jsonString())
+            try PathSettingsBridge.save(path: "/\(parent)", node: parentNode, to: store.notes)
 
             var dirVisible = SettingsNode()
             dirVisible.isHidden = false
-            try store.notes.setPathSettings(path: "/\(parent)/secret", settingsJson: dirVisible.jsonString())
+            try PathSettingsBridge.save(path: "/\(parent)/secret", node: dirVisible, to: store.notes)
         }
         try store.reload()
 

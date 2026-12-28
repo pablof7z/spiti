@@ -514,7 +514,7 @@ enum KeymapConflict: Equatable, Sendable {
 final class KeymapStore: ObservableObject {
     static let shared = KeymapStore(defaults: SpitiAppPreferences.resolve(), commandPreferences: .shared)
     static let storageKey = CommandPreferencesFile.storageKey
-    static let navigationModifiersStorageKey = "spiti.navigationModifierMap.v1"
+    static let navigationModifiersStorageKey = CommandPreferencesFile.navigationModifiersStorageKey
 
     private let defaults: UserDefaults
     private let commandPreferences: CommandPreferencesFile
@@ -548,7 +548,7 @@ final class KeymapStore: ObservableObject {
         self.isMac = isMac
         let preferences = commandPreferences ?? CommandPreferencesFile(defaults: defaults)
         self.commandPreferences = preferences
-        self.navigationModifiers = Self.loadNavigationModifiers(from: defaults)
+        self.navigationModifiers = CommandPreferencesFile.loadNavigationModifiers(from: defaults)
         commandPreferencesObservation = preferences.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
@@ -916,14 +916,14 @@ final class KeymapStore: ObservableObject {
         next.set(modifiers, for: disposition)
         guard next != navigationModifiers else { return }
         navigationModifiers = next
-        Self.saveNavigationModifiers(next, to: defaults)
+        CommandPreferencesFile.saveNavigationModifiers(next, to: defaults)
         notifyMenuSystemChanged()
     }
 
     func resetNavigationModifiers() {
         guard navigationModifiers != .defaults else { return }
         navigationModifiers = .defaults
-        Self.saveNavigationModifiers(.defaults, to: defaults)
+        CommandPreferencesFile.saveNavigationModifiers(.defaults, to: defaults)
         notifyMenuSystemChanged()
     }
 
@@ -936,7 +936,7 @@ final class KeymapStore: ObservableObject {
         }
         if hadNavModifiers {
             navigationModifiers = .defaults
-            Self.saveNavigationModifiers(.defaults, to: defaults)
+            CommandPreferencesFile.saveNavigationModifiers(.defaults, to: defaults)
         }
         persistAndNotify()
     }
@@ -950,27 +950,6 @@ final class KeymapStore: ObservableObject {
     private func persistAndNotify() {
         commandPreferences.persist()
         notifyMenuSystemChanged()
-    }
-
-    private static func loadNavigationModifiers(from defaults: UserDefaults) -> NavigationModifierMap {
-        guard let data = defaults.data(forKey: navigationModifiersStorageKey),
-              let decoded = try? JSONDecoder().decode(NavigationModifierMap.self, from: data)
-        else {
-            return .defaults
-        }
-        return decoded
-    }
-
-    private static func saveNavigationModifiers(_ map: NavigationModifierMap, to defaults: UserDefaults) {
-        if map == .defaults {
-            defaults.removeObject(forKey: navigationModifiersStorageKey)
-            return
-        }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        if let data = try? encoder.encode(map) {
-            defaults.set(data, forKey: navigationModifiersStorageKey)
-        }
     }
 }
 

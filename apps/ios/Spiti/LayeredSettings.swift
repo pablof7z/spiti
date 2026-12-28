@@ -471,24 +471,6 @@ struct SettingsNode: Equatable, Sendable {
             raw["children"] = .object(children)
         }
     }
-
-    func jsonString() -> String? {
-        guard !isEmpty else { return nil }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(SettingsJSONValue.object(raw)) else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
-    static func fromJSON(_ string: String) -> SettingsNode? {
-        guard let data = string.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(SettingsJSONValue.self, from: data),
-              case .object(let map) = decoded
-        else {
-            return nil
-        }
-        return SettingsNode(raw: map)
-    }
 }
 
 extension SettingsNode: Codable {
@@ -553,37 +535,6 @@ struct LocalSettingsDocument: Codable, Equatable, Sendable {
             groupPaths.removeValue(forKey: key)
         }
         return !pathKeys.isEmpty
-    }
-}
-
-struct LocalSettingsStore {
-    let storageDirectory: URL
-    let fileURL: URL
-
-    init(storageDirectory: URL) {
-        self.storageDirectory = storageDirectory
-        self.fileURL = storageDirectory.appendingPathComponent("local-settings.json")
-    }
-
-    func load() -> LocalSettingsDocument {
-        guard let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode(LocalSettingsDocument.self, from: data)
-        else {
-            return LocalSettingsDocument()
-        }
-        return decoded
-    }
-
-    func save(_ document: LocalSettingsDocument) throws {
-        try FileManager.default.createDirectory(
-            at: storageDirectory,
-            withIntermediateDirectories: true,
-            attributes: [.protectionKey: FileProtectionType.complete]
-        )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(document)
-        try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
     }
 }
 

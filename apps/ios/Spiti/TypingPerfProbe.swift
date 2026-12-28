@@ -161,25 +161,46 @@ final class TypingPerfProbe {
         }()
         let hitchRatio = activeDurationS > 0 ? ((totalHitchMs16 / activeDurationS) * 100).rounded() / 100 : 0
 
-        let payload: [String: Any] = [
-            "ready": isReady,
-            "total_chars_observed": totalCharsObserved,
-            "measured_chars": processingSamplesMs.count,
-            "inp_samples_count": inpSamplesMs.count,
-            "processing_p50_ms": Self.percentile(sortedProc, 0.50),
-            "processing_p95_ms": Self.percentile(sortedProc, 0.95),
-            "processing_max_ms": ((sortedProc.last ?? 0) * 100).rounded() / 100,
-            "inp_p50_ms": Self.percentile(sortedINP, 0.50),
-            "inp_p95_ms": Self.percentile(sortedINP, 0.95),
-            "inp_p99_ms": Self.percentile(sortedINP, 0.99),
-            "inp_max_ms": ((sortedINP.last ?? 0) * 100).rounded() / 100,
-            "frame_count": frameCount,
-            "hitch_count_16ms": hitchCount16ms,
-            "hitch_count_8ms": hitchCount8ms,
-            "hitch_time_ratio_ms_per_s": hitchRatio,
-            "active_duration_s": (activeDurationS * 1000).rounded() / 1000,
-        ]
-        if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) {
+        struct SummaryPayload: Encodable {
+            let ready: Bool
+            let total_chars_observed: Int
+            let measured_chars: Int
+            let inp_samples_count: Int
+            let processing_p50_ms: Double
+            let processing_p95_ms: Double
+            let processing_max_ms: Double
+            let inp_p50_ms: Double
+            let inp_p95_ms: Double
+            let inp_p99_ms: Double
+            let inp_max_ms: Double
+            let frame_count: Int
+            let hitch_count_16ms: Int
+            let hitch_count_8ms: Int
+            let hitch_time_ratio_ms_per_s: Double
+            let active_duration_s: Double
+        }
+
+        let payload = SummaryPayload(
+            ready: isReady,
+            total_chars_observed: totalCharsObserved,
+            measured_chars: processingSamplesMs.count,
+            inp_samples_count: inpSamplesMs.count,
+            processing_p50_ms: Self.percentile(sortedProc, 0.50),
+            processing_p95_ms: Self.percentile(sortedProc, 0.95),
+            processing_max_ms: ((sortedProc.last ?? 0) * 100).rounded() / 100,
+            inp_p50_ms: Self.percentile(sortedINP, 0.50),
+            inp_p95_ms: Self.percentile(sortedINP, 0.95),
+            inp_p99_ms: Self.percentile(sortedINP, 0.99),
+            inp_max_ms: ((sortedINP.last ?? 0) * 100).rounded() / 100,
+            frame_count: frameCount,
+            hitch_count_16ms: hitchCount16ms,
+            hitch_count_8ms: hitchCount8ms,
+            hitch_time_ratio_ms_per_s: hitchRatio,
+            active_duration_s: (activeDurationS * 1000).rounded() / 1000
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(payload) {
             try? data.write(to: outputURL, options: .atomic)
         }
     }

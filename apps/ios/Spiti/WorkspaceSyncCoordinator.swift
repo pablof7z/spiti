@@ -228,9 +228,10 @@ final class WorkspaceSyncCoordinator {
         if isLinked && !canRenameGroup {
             throw WorkspaceError.ApprovalRequired
         }
-        try store.notes.setPathSettings(
+        try PathSettingsBridge.save(
             path: update.directoryPath,
-            settingsJson: update.node?.jsonString()
+            node: update.node,
+            to: store.notes
         )
         try store.reload()
         if isLinked {
@@ -286,9 +287,10 @@ final class WorkspaceSyncCoordinator {
             shared: store.sharedPathSettings
         )
         for update in updates {
-            try store.notes.setPathSettings(
+            try PathSettingsBridge.save(
                 path: update.directoryPath,
-                settingsJson: update.node?.jsonString()
+                node: update.node,
+                to: store.notes
             )
         }
         try store.reload()
@@ -307,9 +309,10 @@ final class WorkspaceSyncCoordinator {
             shared: store.sharedPathSettings
         )
         for update in updates {
-            try store.notes.setPathSettings(
+            try PathSettingsBridge.save(
                 path: update.directoryPath,
-                settingsJson: update.node?.jsonString()
+                node: update.node,
+                to: store.notes
             )
         }
         try store.reload()
@@ -328,9 +331,10 @@ final class WorkspaceSyncCoordinator {
             shared: store.sharedPathSettings
         )
         for update in updates {
-            try store.notes.setPathSettings(
+            try PathSettingsBridge.save(
                 path: update.directoryPath,
-                settingsJson: update.node?.jsonString()
+                node: update.node,
+                to: store.notes
             )
         }
         try store.reload()

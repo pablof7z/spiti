@@ -7,6 +7,7 @@ final class CommandPreferencesFile: ObservableObject {
     static let shared = CommandPreferencesFile(defaults: SpitiAppPreferences.resolve())
     private let defaults: UserDefaults
     static let storageKey = "spiti.keymap.v2"
+    static let navigationModifiersStorageKey = "spiti.navigationModifierMap.v1"
 
     @Published var overrides: [CommandTarget: KeymapOverride]
     let compositeCommands: CompositeCommandRegistry
@@ -86,5 +87,26 @@ final class CommandPreferencesFile: ObservableObject {
         }
         persist()
         didPersistComposite?()
+    }
+
+    static func loadNavigationModifiers(from defaults: UserDefaults) -> NavigationModifierMap {
+        guard let data = defaults.data(forKey: navigationModifiersStorageKey),
+              let decoded = try? JSONDecoder().decode(NavigationModifierMap.self, from: data)
+        else {
+            return .defaults
+        }
+        return decoded
+    }
+
+    static func saveNavigationModifiers(_ map: NavigationModifierMap, to defaults: UserDefaults) {
+        if map == .defaults {
+            defaults.removeObject(forKey: navigationModifiersStorageKey)
+            return
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if let data = try? encoder.encode(map) {
+            defaults.set(data, forKey: navigationModifiersStorageKey)
+        }
     }
 }

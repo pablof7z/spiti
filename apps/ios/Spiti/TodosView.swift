@@ -294,21 +294,7 @@ struct TodosView: View {
         self.externalSort = initialSort
         self.todoLayout = todoLayout
         self.editableTitle = editableTitle
-        _sortSpec = State(initialValue: initialSort ?? Self.loadInitialSort())
-    }
-
-    private static var sortPreferences: UserDefaults {
-        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
-        if let id = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_ID"],
-           let defaults = UserDefaults(suiteName: "SpitiUIReview.\(id)") {
-            return defaults
-        }
-        #endif
-        return .standard
-    }
-
-    private static func loadInitialSort() -> SortSpec {
-        SortSpec.fromStoredTodoSort(sortPreferences.string(forKey: TodoSortStorage.storageKey))
+        _sortSpec = State(initialValue: initialSort ?? TodoSortStore.load())
     }
 
     private var deviceLabel: String {
@@ -602,7 +588,7 @@ struct TodosView: View {
             }
         }
         .onChange(of: sortSpec) { _, next in
-            Self.sortPreferences.set(next.encodedForStoredPreference(), forKey: TodoSortStorage.storageKey)
+            TodoSortStore.save(next)
         }
         .onDisappear {
             undoDismissTask?.cancel()

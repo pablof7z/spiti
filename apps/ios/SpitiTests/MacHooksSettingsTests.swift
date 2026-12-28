@@ -10,7 +10,8 @@ private final class StubHooksService: MacHooksService, @unchecked Sendable {
     var setEnabledHandler: ((String, String?, Bool) throws -> HookApplyOutcomeModel)?
     var saveHookHandler: ((String, String?, HookConfigModel) throws -> HookApplyOutcomeModel)?
     var testMatchHandler: ((HookConfigModel, String?, String, HookEventKind, HookTestOrigin) throws -> HookTestMatchOutcome)?
-    var listCommandsJSONHandler: (() throws -> String)?
+    var listCommandsHandler: (() throws -> [AppCommandDescriptor])?
+    var mergeCommandCatalogsHandler: (([AppCommandDescriptor]) throws -> [AppCommandDescriptor])?
 
     private(set) var savedDrafts: [HookConfigModel] = []
 
@@ -64,11 +65,18 @@ private final class StubHooksService: MacHooksService, @unchecked Sendable {
         return try handler(draft, group, path, event, origin)
     }
 
-    func listCommandsJSON() async throws -> String {
-        if let handler = listCommandsJSONHandler {
+    func listCommands() async throws -> [AppCommandDescriptor] {
+        if let handler = listCommandsHandler {
             return try handler()
         }
-        return #"{"commands":[]}"#
+        return []
+    }
+
+    func mergeCommandCatalogs(_ commands: [AppCommandDescriptor]) async throws -> [AppCommandDescriptor] {
+        if let handler = mergeCommandCatalogsHandler {
+            return try handler(commands)
+        }
+        return commands
     }
 }
 
@@ -317,7 +325,7 @@ final class MacHooksSettingsTests: XCTestCase {
         try JSONSerialization.data(withJSONObject: initialHooks).write(to: hooksPath)
 
         let bridge = MacControlHostBridge()
-        let service = InProcessMacHooksService(bridge: bridge)
+        let service: MacHooksService = bridge
 
         // Stopped bridge reports hostUnavailable via UniFFI MacHooksError.HostNotRunning.
         do {
@@ -412,7 +420,7 @@ final class MacHooksSettingsTests: XCTestCase {
 
     func testRefreshAvailableCommandsDecodesNestedDaemonInputSchema() async throws {
         let stub = StubHooksService()
-        stub.listCommandsJSONHandler = {
+        stub.listCommandsHandler = {
             let response: [String: Any] = [
                 "commands": [
                     [
@@ -434,14 +442,62 @@ final class MacHooksSettingsTests: XCTestCase {
                     ]
                 ],
             ]
+            struct Wrapper: Decodable { let commands: [AppCommandDescriptor] }
             let data = try JSONSerialization.data(withJSONObject: response)
-            return String(decoding: data, as: UTF8.self)
+            return try JSONDecoder().decode(Wrapper.self, from: data).commands
         }
         let vm = MacHooksSettingsViewModel(service: stub)
         await vm.refreshAvailableCommands()
         let sendAction = vm.availableCommands.first { $0.id == "plugin.mosaico.send-action" }
         XCTAssertNotNil(sendAction, "In-process list_commands with nested JSON schema must decode cleanly")
         XCTAssertEqual(sendAction?.executionMode, "headless")
+    }
+
+    func testHookWhereClauseCodecAndDraftValidationClearsStaleState() async throws {
+        let parsed = try HookWhereClauseCodec.parse(#"{"op":"eq","value":42}"#)
+        XCTAssertEqual(HookWhereClauseCodec.format(parsed), #"{"op":"eq","value":42}"#)
+        XCTAssertNil(try HookWhereClauseCodec.parse("   \n "))
+        XCTAssertThrowsError(try HookWhereClauseCodec.parse(#""scalar""#))
+        XCTAssertThrowsError(try HookWhereClauseCodec.parse("{not-json"))
+
+        let service = StubHooksService()
+        service.statusHandler = { try self.sampleStatus(revision: "rev-1") }
+        service.reloadHandler = {
+            HookApplyOutcomeModel(
+                saved: true,
+                activated: true,
+                conflict: false,
+                error: nil,
+                status: try self.sampleStatus(revision: "rev-2")
+            )
+        }
+        service.testMatchHandler = { _, _, _, _, _ in
+            HookTestMatchOutcome(matched: true, reason: "ok")
+        }
+        let vm = MacHooksSettingsViewModel(service: service)
+        await vm.refresh()
+        await vm.reloadFromDisk()
+        await vm.testMatch(
+            draft: HookConfigModel(id: "demo-hook", command: ["/bin/true"]),
+            group: "personal",
+            path: "/notes/a",
+            event: .noteSaved,
+            origin: .humanUI
+        )
+        XCTAssertNotNil(vm.statusBanner)
+        XCTAssertNotNil(vm.lastTestResult)
+
+        let invalidDraft = HookRuleEditorDraft(
+            config: HookConfigModel(id: "demo-hook", command: ["/bin/true"]),
+            pathsText: "notes/**",
+            frontmatterText: "",
+            whereClauseText: "{invalid"
+        )
+        let saved = await vm.saveDraft(originalID: "demo-hook", draft: invalidDraft)
+        XCTAssertFalse(saved)
+        XCTAssertNil(vm.statusBanner)
+        XCTAssertNil(vm.lastTestResult)
+        XCTAssertNotNil(vm.errorMessage)
     }
 }
 #endif

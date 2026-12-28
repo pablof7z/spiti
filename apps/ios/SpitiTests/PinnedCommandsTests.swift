@@ -19,7 +19,10 @@ final class PinnedCommandsTests: XCTestCase {
         var node = SettingsNode()
         node.pinnedCommands = [pin]
 
-        let json = try XCTUnwrap(node.jsonString())
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let encodedData = try encoder.encode(node)
+        let json = try XCTUnwrap(String(data: encodedData, encoding: .utf8))
         XCTAssertTrue(json.contains("\"pinned_commands\""))
         XCTAssertTrue(json.contains("\"command_id\""))
         XCTAssertTrue(json.contains("\"workspace.new-note\""))
@@ -27,7 +30,7 @@ final class PinnedCommandsTests: XCTestCase {
         XCTAssertFalse(json.contains("\"quick_actions\""))
         XCTAssertFalse(json.contains("\"split_right\""))
 
-        let parsed = try XCTUnwrap(SettingsNode.fromJSON(json))
+        let parsed = try JSONDecoder().decode(SettingsNode.self, from: encodedData)
         let decodedPins = try XCTUnwrap(parsed.pinnedCommands)
         XCTAssertEqual(decodedPins.count, 1)
         XCTAssertEqual(decodedPins[0].id, "bug-report")

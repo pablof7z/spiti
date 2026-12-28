@@ -1,0 +1,115 @@
+import Foundation
+import SpitiPluginKit
+
+extension Notification.Name {
+    static let spitiFlushBeforeRestart = Notification.Name("app.pfer.spiti.flushBeforeRestart")
+}
+
+/// Process-wide registry binding the live `PluginAppLifecycleHost` once the app shell boots.
+/// Defaults to `NoopPluginAppLifecycleHost` in unit tests, benchmarks, and UI reviews.
+@MainActor
+final class SpitiAppLifecycleRegistry {
+    static let shared = SpitiAppLifecycleRegistry()
+    var current: any PluginAppLifecycleHost = NoopPluginAppLifecycleHost()
+    private init() {}
+}
+
+#if targetEnvironment(macCatalyst)
+@MainActor
+final class MacAppLifecycleHost: PluginAppLifecycleHost {
+    private struct RestartMarker: Encodable {
+        let pid: Int32
+        let startedAtMs: Int64
+        let headless: Bool
+        let socketPath: String
+        let controlSocketPath: String
+    }
+
+    private weak var pool: WorkspacePool?
+
+    init(pool: WorkspacePool) {
+        self.pool = pool
+    }
+
+    var isLiveAppSession: Bool { true }
+
+    var isHeadlessBackground: Bool {
+        guard let pool else { return true }
+        return !pool.hasOpenWindow
+    }
+
+    func requestGracefulExit() {
+        Self.writeRestartMarker(headless: isHeadlessBackground)
+        NotificationCenter.default.post(name: .spitiFlushBeforeRestart, object: nil)
+        MacControlHostBridge.shared.stop()
+        MacAppCommandServer.shared.stop()
+        MacMenuBarBridge.shared.tearDown()
+        UserDefaults.standard.synchronize()
+        exit(0)
+    }
+
+    func openNote(inGroup groupIdentifier: String, logicalPath: String, disposition: Disposition?) {
+        guard let pool else { return }
+        let normalizedTarget = groupIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let entry = pool.groupRegistry.groups.first { candidate in
+            let loweredName = candidate.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if loweredName == normalizedTarget {
+                return true
+            }
+            let slug = loweredName
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }
+                .joined(separator: "-")
+            if slug == normalizedTarget {
+                return true
+            }
+            if let uuid = candidate.groupID, uuid.uuidString.lowercased() == normalizedTarget {
+                return true
+            }
+            return false
+        }
+        let resolvedDisposition = disposition ?? .newTab
+        let deepLink: SpitiNoteDeepLink?
+        if let entry {
+            deepLink = SpitiNoteDeepLink(workspaceName: entry.isLocalOnly ? nil : entry.name, path: logicalPath, disposition: resolvedDisposition)
+        } else {
+            deepLink = SpitiNoteDeepLink(workspaceAddress: .defaultLocal, path: logicalPath, disposition: resolvedDisposition)
+        }
+        guard let deepLink else { return }
+        Task { @MainActor [weak pool] in
+            guard let pool else { return }
+            _ = await pool.routeNoteDeepLink(deepLink, activate: true)
+        }
+    }
+
+    private static func restartStateDirectory() -> URL {
+        let env = ProcessInfo.processInfo.environment
+        if let override = env["SPITI_MAC_RESTART_DIR"], !override.isEmpty {
+            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        if env["SPITI_DEV_ISOLATION"] == "1" {
+            return home.appendingPathComponent(".spiti/dev/mac-restart", isDirectory: true)
+        }
+        return home.appendingPathComponent(".spiti/mac-restart", isDirectory: true)
+    }
+
+    private static func writeRestartMarker(headless: Bool) {
+        let dir = restartStateDirectory()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let markerURL = dir.appendingPathComponent("restarting.json")
+        let payload = RestartMarker(
+            pid: ProcessInfo.processInfo.processIdentifier,
+            startedAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+            headless: headless,
+            socketPath: MacAppCommandServer.defaultSocketPath,
+            controlSocketPath: MacControlHostBridge.defaultSocketPath
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        if let data = try? encoder.encode(payload) {
+            try? data.write(to: markerURL, options: .atomic)
+        }
+    }
+}
+#endif

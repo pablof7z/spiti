@@ -1,9 +1,6 @@
 import Combine
 import Foundation
 import NotesPeer
-#if targetEnvironment(macCatalyst)
-import SpitiHost
-#endif
 import SpitiPluginKit
 import UIKit
 
@@ -502,7 +499,7 @@ final class WorkspacePool: ObservableObject {
             return .success
         case .listCommands(let includeDynamicParameters):
             do {
-                let daemonCommands = try MacControlHostBridge.decodeCommandList(MacControlHostBridge.shared.listCommandsJSON())
+                let daemonCommands = try await MacControlHostBridge.shared.listCommands()
                 let commands = await commandRouter.listCommandDescriptors(
                     excluding: Set(daemonCommands.map(\.id)),
                     includeDynamicParameters: includeDynamicParameters
@@ -1105,15 +1102,15 @@ final class WorkspacePool: ObservableObject {
         let prefixRelative: String?
         let existingGroupID: UUID?
         #if targetEnvironment(macCatalyst)
-        let matched = try localWorkspaceRegisterOrResolve(
+        let matched = try MacControlHostBridge.registerOrResolveLocalWorkspace(
             folderPath: canonicalPath,
             baseDirOverride: localWorkspaceRegistryBaseDirOverride
         )
-        shortID = matched.record.id
-        rootPath = matched.record.rootPath
-        workspaceName = matched.record.name
+        shortID = matched.id
+        rootPath = matched.rootPath
+        workspaceName = matched.name
         prefixRelative = matched.relativePath
-        existingGroupID = matched.record.groupId.flatMap(UUID.init(uuidString:))
+        existingGroupID = matched.groupID
         #else
         shortID = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
         rootPath = canonicalPath
@@ -1196,9 +1193,9 @@ final class WorkspacePool: ObservableObject {
 
         #if targetEnvironment(macCatalyst)
         if let shortID = location.localFolderShortID {
-            _ = try? localWorkspaceUpdateGroup(
+            try? MacControlHostBridge.updateLocalWorkspaceGroup(
                 id: shortID,
-                groupId: groupID.uuidString.lowercased(),
+                groupID: groupID,
                 name: finalName,
                 baseDirOverride: localWorkspaceRegistryBaseDirOverride
             )
@@ -1511,7 +1508,7 @@ final class WorkspacePool: ObservableObject {
             mirror.disableAll(removeCalendars: true)
             try? FileManager.default.removeItem(at: dir)
             #if targetEnvironment(macCatalyst)
-            _ = try? localWorkspaceRemove(
+            try? MacControlHostBridge.removeLocalWorkspace(
                 id: shortID,
                 baseDirOverride: localWorkspaceRegistryBaseDirOverride
             )

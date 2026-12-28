@@ -1314,13 +1314,7 @@ final class WorkspaceStore {
         let remoteGroupID = try notes.groupId().flatMap(UUID.init(uuidString:))
         let name = try notes.groupName()
         let hiddenProperties = (try? notes.autoHideProperties()) ?? Self.defaultAutoHidePropertyKeys
-        let rawPathSettings = (try? notes.pathSettings()) ?? [:]
-        var decodedPathSettings: [String: SettingsNode] = [:]
-        for (path, json) in rawPathSettings {
-            if let node = SettingsNode.fromJSON(json), !node.isEmpty {
-                decodedPathSettings[path] = node
-            }
-        }
+        let decodedPathSettings = PathSettingsBridge.loadAll(from: notes)
         let rawLayouts = (try? notes.personLayouts()) ?? []
         let mappedLayouts: [WorkspaceLayoutDefinition] = {
             let converted = rawLayouts.map { rec in
@@ -4286,9 +4280,10 @@ final class WorkspaceStore {
             }
         }
         let update = LayeredSettingsResolver.updatedRootNodeMarkingDefaultViewsSeeded(shared: sharedPathSettings)
-        try? notes.setPathSettings(
+        try? PathSettingsBridge.save(
             path: update.directoryPath,
-            settingsJson: update.node.jsonString()
+            node: update.node,
+            to: notes
         )
         try? reload()
     }
