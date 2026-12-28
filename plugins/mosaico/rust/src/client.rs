@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use fava::{
@@ -134,16 +134,17 @@ struct RelaySession {
 
 #[derive(Clone)]
 struct ResolvedDefaultConfig {
-    env_relay_raw: Option<String>,
-    env_nsec_raw: Option<String>,
-    default_relay_url: Option<String>,
+    default_relay_url: Result<String, PluginError>,
     signer: Option<Arc<LocalSigner>>,
 }
+
+type DefaultsCacheKey = (Option<String>, Option<String>);
+type DefaultsCacheSlot = Arc<OnceLock<Result<ResolvedDefaultConfig, PluginError>>>;
 
 /// Fava2-backed NIP-29 client shared by `MosaicoPathProvider`.
 pub struct MosaicoNip29Client {
     config: RwLock<MosaicoLocalConfig>,
-    resolved_defaults: RwLock<Option<ResolvedDefaultConfig>>,
+    resolved_defaults: Mutex<HashMap<DefaultsCacheKey, DefaultsCacheSlot>>,
     transport_override: Option<Arc<dyn Transport>>,
     initial_sync_timeout: Duration,
     runtime: Mutex<Option<Arc<Runtime>>>,
@@ -162,7 +163,7 @@ impl MosaicoNip29Client {
     pub fn new() -> Self {
         Self {
             config: RwLock::new(MosaicoLocalConfig::default()),
-            resolved_defaults: RwLock::new(None),
+            resolved_defaults: Mutex::new(HashMap::new()),
             transport_override: None,
             initial_sync_timeout: INITIAL_SYNC_TIMEOUT,
             runtime: Mutex::new(None),
@@ -177,7 +178,7 @@ impl MosaicoNip29Client {
     pub fn with_transport(config: MosaicoLocalConfig, transport: Arc<dyn Transport>) -> Self {
         Self {
             config: RwLock::new(config.normalized()),
-            resolved_defaults: RwLock::new(None),
+            resolved_defaults: Mutex::new(HashMap::new()),
             transport_override: Some(transport),
             initial_sync_timeout: INITIAL_SYNC_TIMEOUT,
             runtime: Mutex::new(None),
@@ -197,8 +198,8 @@ impl MosaicoNip29Client {
         if let Ok(mut guard) = self.config.write() {
             *guard = config.normalized();
         }
-        if let Ok(mut guard) = self.resolved_defaults.write() {
-            *guard = None;
+        if let Ok(mut guard) = self.resolved_defaults.lock() {
+            guard.clear();
         }
         if let Ok(mut guard) = self.sessions.lock() {
             guard.clear();
@@ -324,26 +325,27 @@ impl MosaicoNip29Client {
         } else {
             None
         };
-        if let Ok(guard) = self.resolved_defaults.read() {
-            if let Some(cached) = guard.as_ref() {
-                if cached.env_relay_raw == env_relay_raw && cached.env_nsec_raw == env_nsec_raw {
-                    return Ok(cached.clone());
-                }
-            }
-        }
-        let default_relay_url = resolve_relay_url(None, &local_cfg).ok();
-        let signer = self.resolve_signer(&local_cfg)?.map(Arc::new);
-        self.signer_resolution_count.fetch_add(1, Ordering::AcqRel);
-        let resolved = ResolvedDefaultConfig {
-            env_relay_raw,
-            env_nsec_raw,
-            default_relay_url,
-            signer,
+        let cache_key = (env_relay_raw, env_nsec_raw);
+        let slot = {
+            let mut guard = self.resolved_defaults.lock().map_err(|_| {
+                PluginError::ProviderFailure("Mosaico defaults cache lock poisoned".to_string())
+            })?;
+            Arc::clone(
+                guard
+                    .entry(cache_key)
+                    .or_insert_with(|| Arc::new(OnceLock::new())),
+            )
         };
-        if let Ok(mut guard) = self.resolved_defaults.write() {
-            *guard = Some(resolved.clone());
-        }
-        Ok(resolved)
+        slot.get_or_init(|| {
+            let default_relay_url = resolve_relay_url(None, &local_cfg);
+            let signer = self.resolve_signer(&local_cfg)?.map(Arc::new);
+            self.signer_resolution_count.fetch_add(1, Ordering::AcqRel);
+            Ok(ResolvedDefaultConfig {
+                default_relay_url,
+                signer,
+            })
+        })
+        .clone()
     }
 
     fn runtime(&self) -> Result<Arc<Runtime>, PluginError> {
@@ -398,17 +400,8 @@ impl MosaicoNip29Client {
     fn ensure_session(&self, mount_relay: Option<&str>) -> Result<Arc<RelaySession>, PluginError> {
         let defaults = self.resolve_defaults()?;
         let relay_url_str = match mount_relay.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(override_relay) => {
-                let local_cfg = self.local_config();
-                resolve_relay_url(Some(override_relay), &local_cfg)?
-            }
-            None => match defaults.default_relay_url {
-                Some(url) => url,
-                None => {
-                    let local_cfg = self.local_config();
-                    resolve_relay_url(None, &local_cfg)?
-                }
-            },
+            Some(override_relay) => override_relay.to_string(),
+            None => defaults.default_relay_url?,
         };
         let relay = RelayUrl::parse(&relay_url_str).map_err(|e| {
             PluginError::InvalidConfig(format!("Invalid Mosaico relay URL `{relay_url_str}`: {e}"))

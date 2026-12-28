@@ -2247,6 +2247,9 @@ impl MarkdownRoot {
     ) -> Result<Self> {
         let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let directory = fs::open(&canonical, directory_flags(), Mode::empty())?;
+        if use_ignore_rules {
+            crate::ignore_rules::ensure_global_ignore_seeded(global_ignore_override.as_deref());
+        }
         Ok(Self {
             directory: directory.into(),
             root_path: canonical,

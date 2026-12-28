@@ -1913,6 +1913,15 @@ RUST_IMPORTED_FS_WRITE_RE = re.compile(
 
 PATH_PROVIDER_READ_METHODS = {"list_children", "read", "poll_delta"}
 UNIFFI_READ_PREFIXES = ("wait_", "list_", "read_", "get_", "notes_for_")
+# Explicit mutating FFI ceremonies whose names happen to start with a read prefix.
+UNIFFI_MUTATING_CEREMONIES = {
+    ("DevicePairingHost", "wait_for_pairing"),
+}
+# Local-folder FFI readers that legitimately perform read-only FS_IO (still gated
+# against STATE_MUTATION, PROCESS_SPAWN, and CRYPTO_DERIVE).
+UNIFFI_LOCAL_FS_READERS = {
+    ("LocalNotes", "list_assets"),
+}
 
 RUST_WRAPPER_TYPES = {
     "Arc", "Box", "Rc", "Mutex", "RwLock", "Option", "OnceLock", "OnceCell",
@@ -2498,7 +2507,11 @@ def extract_rust(root: pathlib.Path, graph: DepGraph) -> dict:
 
     for fi in funcs:
         is_path_provider_read = fi.trait_name == "PathProvider" and fi.name in PATH_PROVIDER_READ_METHODS
-        is_uniffi_read = fi.is_uniffi_export and any(fi.name.startswith(p) for p in UNIFFI_READ_PREFIXES)
+        is_uniffi_read = (
+            fi.is_uniffi_export
+            and any(fi.name.startswith(p) for p in UNIFFI_READ_PREFIXES)
+            and (fi.owner, fi.name) not in UNIFFI_MUTATING_CEREMONIES
+        )
         entry_kind = ""
         if is_path_provider_read:
             entry_kind = "PathProvider read/wait method"
@@ -2519,6 +2532,7 @@ def extract_rust(root: pathlib.Path, graph: DepGraph) -> dict:
                 "module": fi.module,
                 "trait_name": fi.trait_name,
                 "is_rust_read_entry": is_path_provider_read or is_uniffi_read,
+                "allows_readonly_fs_io": (fi.owner, fi.name) in UNIFFI_LOCAL_FS_READERS,
                 "entry_kind": entry_kind,
             },
         ))
@@ -2953,6 +2967,8 @@ def check_violations(
             for path, edges in hot_hits + cold_mutation_hits:
                 sink_id = path[-1]
                 sink_kind = sink_id.split("::", 1)[1]
+                if sink_kind == "FS_IO" and node.meta.get("allows_readonly_fs_io"):
+                    continue
                 penultimate = path[-2] if len(path) >= 2 else nid
                 vkey = ("rust-query-purity", nid, penultimate, sink_kind)
                 if vkey in seen_keys:

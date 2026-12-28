@@ -57,19 +57,33 @@ pub fn default_global_ignore_path() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".spiti").join("ignore"))
 }
 
-/// Ensures the global ignore file exists with `DEFAULT_IGNORE_CONTENT` and reads its contents.
-/// Falls back to `DEFAULT_IGNORE_CONTENT` in memory if the path cannot be created or read.
-pub fn load_or_seed_global_ignore(path: Option<&Path>) -> String {
-    let Some(path) = path else {
-        return DEFAULT_IGNORE_CONTENT.to_owned();
+/// Ensures the global ignore file exists with `DEFAULT_IGNORE_CONTENT` (creating parent
+/// directories and seeding atomically only when missing). Call on workspace open/init,
+/// never on read/query paths.
+pub fn ensure_global_ignore_seeded(path: Option<&Path>) {
+    let default_path = if path.is_none() {
+        default_global_ignore_path()
+    } else {
+        None
     };
-    if let Ok(content) = fs::read_to_string(path) {
-        return content;
+    let Some(path) = path.or(default_path.as_deref()) else {
+        return;
+    };
+    if path.exists() {
+        return;
     }
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     seed_global_ignore_atomically(path);
+}
+
+/// Reads the global ignore file strictly read-only, falling back to `DEFAULT_IGNORE_CONTENT`
+/// in memory if the file does not exist or cannot be read.
+pub fn load_global_ignore(path: Option<&Path>) -> String {
+    let Some(path) = path else {
+        return DEFAULT_IGNORE_CONTENT.to_owned();
+    };
     fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_IGNORE_CONTENT.to_owned())
 }
 
@@ -123,7 +137,7 @@ impl IgnoreStack {
             None
         };
         let path = global_ignore_override.or(default_path.as_deref());
-        let content = load_or_seed_global_ignore(path);
+        let content = load_global_ignore(path);
         let mut stack = Self::default();
         stack.push_rules("", &content);
         stack
@@ -432,7 +446,8 @@ mod tests {
                 let barrier = Arc::clone(&barrier);
                 std::thread::spawn(move || {
                     barrier.wait();
-                    load_or_seed_global_ignore(Some(&path))
+                    ensure_global_ignore_seeded(Some(&path));
+                    load_global_ignore(Some(&path))
                 })
             })
             .collect::<Vec<_>>();

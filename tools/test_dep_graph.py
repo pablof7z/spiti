@@ -877,6 +877,39 @@ class TestDiffMermaidAndPerf(unittest.TestCase):
             self.assertEqual(sw_files, ["plugins/demo/Sources/Demo/Real.swift"])
             self.assertEqual(rs_files, ["plugins/demo/rust/src/lib.rs"])
 
+    def test_uniffi_mutating_ceremonies_and_local_fs_readers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_files(root, {
+                "crates/notes-peer/src/pairing.rs": (
+                    "#[uniffi::export]\n"
+                    "impl DevicePairingHost {\n"
+                    "    pub async fn wait_for_pairing(&self) -> Result<String, ()> {\n"
+                    "        let _ = std::fs::read_to_string(\"/tmp/a\");\n"
+                    "        Ok(String::new())\n"
+                    "    }\n"
+                    "}\n"
+                ),
+                "crates/notes-peer/src/ffi.rs": (
+                    "#[uniffi::export]\n"
+                    "impl LocalNotes {\n"
+                    "    pub fn list_assets(&self) -> Vec<String> {\n"
+                    "        let _ = std::fs::read_dir(\"/tmp\");\n"
+                    "        let _ = std::fs::write(\"/tmp/bad\", b\"x\");\n"
+                    "        vec![]\n"
+                    "    }\n"
+                    "}\n"
+                ),
+            })
+            graph, _sw, _rs = dep_graph.build_graph(root)
+            violations = dep_graph.check_violations(graph, {"rust-query-purity"})
+            pairs = {(v.entry, v.target) for v in violations}
+            # wait_for_pairing is a mutating ceremony, not a read query
+            self.assertNotIn(("rust::notes-peer::DevicePairingHost::wait_for_pairing", "sink::FS_IO"), pairs)
+            # list_assets allows read-only FS_IO, but still blocks STATE_MUTATION
+            self.assertNotIn(("rust::notes-peer::LocalNotes::list_assets", "sink::FS_IO"), pairs)
+            self.assertIn(("rust::notes-peer::LocalNotes::list_assets", "sink::STATE_MUTATION"), pairs)
+
 
 if __name__ == "__main__":
     unittest.main()
