@@ -2537,6 +2537,34 @@ def check_placement_vocabulary_sync(root: pathlib.Path) -> list[str]:
     return []
 
 
+SPITI_HOST_RUST_PROD_LINE_CEILING = 900
+
+
+def check_spiti_host_rust_file_line_ceiling(root: pathlib.Path) -> list[str]:
+    """Enforce a 900-line production code ceiling on Rust files in crates/spiti-host/src/."""
+    src_root = root / "crates" / "spiti-host" / "src"
+    if not src_root.is_dir():
+        return []
+    errors: list[str] = []
+    cfg_test_re = re.compile(r"^\s*#\[cfg\(.*test")
+    for path in sorted(src_root.rglob("*.rs")):
+        if path.name in ("tests.rs", "preview_tests.rs") or path.name.endswith("_tests.rs"):
+            continue
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        prod_lines = next(
+            (idx for idx, line in enumerate(lines) if cfg_test_re.match(line)),
+            len(lines),
+        )
+        if prod_lines > SPITI_HOST_RUST_PROD_LINE_CEILING:
+            rel = path.relative_to(root)
+            errors.append(
+                f"{rel}: [spiti-host-rust-file-line-ceiling] has {prod_lines} production lines "
+                f"(ceiling: {SPITI_HOST_RUST_PROD_LINE_CEILING}). Extract a cohesive submodule "
+                "instead of growing a monolith."
+            )
+    return errors
+
+
 def main(argv: list[str]) -> int:
     args = argv[1:]
     inventory_mode = False
@@ -2586,6 +2614,7 @@ def main(argv: list[str]) -> int:
         + check_plugin_host_perf_and_isolation(root)
         + check_workspace_store_published_ratchet(root)
         + check_swift_file_line_ceiling(root)
+        + check_spiti_host_rust_file_line_ceiling(root)
         + check_big_o_perf_heuristics(root)
         + check_effect_dep_graph(root)
         + check_no_composite_command_ui_jargon(root)
