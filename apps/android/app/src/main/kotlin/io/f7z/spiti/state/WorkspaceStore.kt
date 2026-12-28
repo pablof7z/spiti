@@ -93,6 +93,7 @@ import uniffi.notes_peer.logicalParentPath
 import uniffi.notes_peer.isExplicitRelativePath
 import uniffi.notes_peer.bindRelativeLogicalPath
 import uniffi.notes_peer.DevicePairingHost
+import uniffi.notes_peer.FfiPluginSyncDelta
 import uniffi.notes_peer.LocalNotes
 import uniffi.notes_peer.LogicalPathResolver
 import uniffi.notes_peer.PeerAssetMeta
@@ -844,16 +845,64 @@ class WorkspaceStore(
                     }
                 }
             },
-            onPluginDataChanged = { _ ->
+            onPluginDataChanged = { delta ->
                 scope.launch {
-                    storeMutex.withLock {
-                        if (activeNotes === notes) {
-                            pluginHost.refreshFromPeer()
-                        }
-                    }
+                    applyPluginSyncDelta(notes, delta)
                 }
             },
         )
+
+    private suspend fun applyPluginSyncDelta(notes: LocalNotes, delta: FfiPluginSyncDelta) {
+        storeMutex.withLock {
+            if (activeNotes !== notes) return@withLock
+            val nextPluginPropsByPath = LinkedHashMap<String, MutableMap<String, ObservedProperty>>()
+            for (prop in delta.updatedProperties) {
+                val key = PropertySchema.canonicalPropertyKey(prop.key)
+                val value = prop.value.trim()
+                if (key.isEmpty() || value.isEmpty()) continue
+                val type = PropertyType.fromWireName(propertyTypeToWire(prop.propertyType))
+                    ?: PropertyType.STRING
+                nextPluginPropsByPath.getOrPut(prop.storagePath) { LinkedHashMap() }[key] =
+                    ObservedProperty(value, type, isPlugin = true)
+            }
+            _uiState.update { current ->
+                val baseCheckpoint = current.checkpointIndex ?: current.index
+                val targetPaths = if (delta.fullRefresh) {
+                    baseCheckpoint.resolvedPropertiesByPath.keys + nextPluginPropsByPath.keys
+                } else {
+                    delta.changedNotes.map { it.storagePath }.toSet() + nextPluginPropsByPath.keys
+                }
+                val updatedResolved = LinkedHashMap(baseCheckpoint.resolvedPropertiesByPath)
+                var changed = false
+                for (path in targetPaths) {
+                    val existing = updatedResolved[path].orEmpty()
+                    val retained = existing.filterValues { !it.isPlugin }
+                    val nextRow = retained + nextPluginPropsByPath[path].orEmpty()
+                    if (nextRow != existing) {
+                        updatedResolved[path] = nextRow
+                        changed = true
+                    }
+                }
+                if (!changed) return@update current
+                val updatedCheckpoint = baseCheckpoint.withResolvedPropertiesByPath(updatedResolved)
+                val projectedIndex = projectPluginProperties(updatedCheckpoint, current.livePluginProperties)
+                val context = ViewEvaluator.Context(
+                    projectedIndex,
+                    { current.notesMap[it].orEmpty() },
+                    current.roster?.currentMember?.id,
+                    unseenPaths = current.unseenPaths,
+                    roster = current.roster,
+                    groupPresenceByPath = current.groupPresenceByPath,
+                )
+                current.copy(
+                    checkpointIndex = updatedCheckpoint,
+                    index = projectedIndex,
+                    viewSummaries = current.viewSummaries.map { ViewEvaluator.sidebarSummary(it.view, context) },
+                )
+            }
+            pluginHost.refreshFromPeer()
+        }
+    }
 
     private suspend fun startCoordinatorForLocked(notes: LocalNotes) {
         attachActiveCoordinatorLocked(coordinatorFor(notes))
@@ -1165,6 +1214,7 @@ class WorkspaceStore(
                             checkNotNull(PropertyType.fromWireName(propertyTypeToWire(property.propertyType))),
                             isPresence = property.provider == PropertyProvider.PRESENCE,
                             isHistory = property.provider == PropertyProvider.HISTORY,
+                            isPlugin = property.provider == PropertyProvider.PLUGIN,
                         )
                     }
                 },

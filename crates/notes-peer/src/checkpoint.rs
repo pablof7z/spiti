@@ -88,24 +88,32 @@ impl<T> BoundedRing<T> {
             };
         };
         let next_seq = state.seq;
-        if next_seq == after_seq {
+        let delta = next_seq.wrapping_sub(after_seq);
+        if delta == 0 {
             return RingDelta::Entries {
                 next_seq,
                 entries: Vec::new(),
             };
         }
-        if let Some((oldest, _)) = state.entries.front()
-            && after_seq.saturating_add(1) < *oldest
-        {
+        if delta > state.entries.len() as u64 {
             return RingDelta::Overflow { next_seq };
         }
+        let skip = state.entries.len() - delta as usize;
         let entries = state
             .entries
             .iter()
-            .filter(|(seq, _)| *seq > after_seq)
+            .skip(skip)
             .map(|(_, item)| item.clone())
             .collect();
         RingDelta::Entries { next_seq, entries }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_seq_for_test(&self, seq: u64) {
+        if let Ok(mut state) = self.state.lock() {
+            state.seq = seq;
+            state.entries.clear();
+        }
     }
 }
 
@@ -1665,7 +1673,17 @@ impl CheckpointStore {
                 recorded.push(crate::plugins::note_data::PLUGIN_DATA_ROOM.to_owned());
             }
             self.changes.record(recorded, source);
+        }
+        if broadcast_change {
             for (room, _) in checkpoints {
+                if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(room) {
+                    self.plugin_changes.record(PluginChange {
+                        note_id,
+                        local_origin,
+                    });
+                }
+            }
+            for room in deleted_rooms {
                 if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(room) {
                     self.plugin_changes.record(PluginChange {
                         note_id,
@@ -1937,4 +1955,99 @@ fn prune_tombstoned_plugin_data_in_tx(
     }
 
     Ok(plugin_catalog_changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_ring_handles_u64_max_wraparound_and_after_seq_ahead_of_next_seq() {
+        let ring = BoundedRing::new(4);
+
+        // Empty ring: after_seq == 0 is empty, after_seq > next_seq overflows.
+        assert_eq!(
+            ring.since(0),
+            RingDelta::Entries {
+                next_seq: 0,
+                entries: vec![],
+            }
+        );
+        assert_eq!(ring.since(5), RingDelta::Overflow { next_seq: 0 });
+
+        // Normal recording + after_seq ahead of next_seq -> Overflow.
+        ring.record("a");
+        ring.record("b");
+        assert_eq!(
+            ring.since(0),
+            RingDelta::Entries {
+                next_seq: 2,
+                entries: vec!["a", "b"],
+            }
+        );
+        assert_eq!(ring.since(3), RingDelta::Overflow { next_seq: 2 });
+
+        // Wraparound across u64::MAX -> 0 -> 1.
+        ring.set_seq_for_test(u64::MAX - 1);
+        assert_eq!(ring.record("x"), Some(u64::MAX));
+        assert_eq!(ring.record("y"), Some(0));
+        assert_eq!(ring.record("z"), Some(1));
+        assert_eq!(
+            ring.since(u64::MAX - 1),
+            RingDelta::Entries {
+                next_seq: 1,
+                entries: vec!["x", "y", "z"],
+            }
+        );
+        assert_eq!(
+            ring.since(u64::MAX),
+            RingDelta::Entries {
+                next_seq: 1,
+                entries: vec!["y", "z"],
+            }
+        );
+        assert_eq!(
+            ring.since(0),
+            RingDelta::Entries {
+                next_seq: 1,
+                entries: vec!["z"],
+            }
+        );
+        assert_eq!(
+            ring.since(1),
+            RingDelta::Entries {
+                next_seq: 1,
+                entries: vec![],
+            }
+        );
+        // Too old across wraparound boundary -> Overflow.
+        assert_eq!(
+            ring.since(u64::MAX - 2),
+            RingDelta::Overflow { next_seq: 1 }
+        );
+        // Ahead of next_seq after wraparound -> Overflow.
+        assert_eq!(ring.since(2), RingDelta::Overflow { next_seq: 1 });
+    }
+
+    #[test]
+    fn room_change_log_has_remote_change_since_treats_after_seq_ahead_and_wraparound_safely() {
+        let log = RoomChangeLog::default();
+        let peer = iroh::SecretKey::from_bytes(&[3u8; 32]).public();
+
+        // after_seq > next_seq must report overflow (true), never false.
+        assert!(!log.has_remote_change_since(0, "note/a"));
+        assert!(log.has_remote_change_since(99, "note/a"));
+
+        // Wraparound across u64::MAX -> 0 -> 1.
+        log.ring.set_seq_for_test(u64::MAX - 1);
+        log.record(vec!["note/local".to_string()], None);
+        log.record(vec!["note/remote".to_string()], Some(peer));
+        assert!(!log.has_remote_change_since(u64::MAX - 1, "note/local"));
+        assert!(log.has_remote_change_since(u64::MAX - 1, "note/remote"));
+        assert!(log.has_remote_change_since(u64::MAX, "note/remote"));
+        assert!(!log.has_remote_change_since(0, "note/remote"));
+        // Too old or ahead across wraparound -> true (unknown provenance / overflow).
+        assert!(log.has_remote_change_since(u64::MAX - 2, "note/local"));
+        assert!(log.has_remote_change_since(1, "note/local"));
+    }
 }

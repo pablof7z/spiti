@@ -129,6 +129,22 @@ class WorkspaceIndex(
         )
     }
 
+    fun withResolvedPropertiesByPath(
+        updated: Map<String, Map<String, ObservedProperty>>,
+    ): WorkspaceIndex = WorkspaceIndex(
+        entries = entries,
+        allTags = allTags,
+        contactTags = contactTags,
+        todos = todos,
+        calendar = calendar,
+        allPropertyKeys = allPropertyKeys,
+        summaryPropertyKeys = summaryPropertyKeys,
+        propertyRegistry = propertyRegistry,
+        resolvedPropertiesByPath = updated,
+        unavailablePropertyKeys = unavailablePropertyKeys,
+        sourceSearchIndex = searchIndex,
+    )
+
     val iconsByPath: Map<String, String> = buildMap {
         for (summary in this@WorkspaceIndex.entries) {
             val ic = summary.icon ?: continue

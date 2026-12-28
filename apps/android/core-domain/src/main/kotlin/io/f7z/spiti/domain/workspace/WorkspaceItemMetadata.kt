@@ -9,6 +9,7 @@ data class ObservedProperty(
     val type: PropertyType,
     val isPresence: Boolean = false,
     val isHistory: Boolean = false,
+    val isPlugin: Boolean = false,
 ) {
     companion object {
         internal fun draft(fields: Map<String, String>, registry: PropertyRegistry = PropertyRegistry.EMPTY): Map<String, ObservedProperty> =

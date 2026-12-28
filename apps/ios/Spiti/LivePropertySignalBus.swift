@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import NotesPeer
 
 /// Live-property and presence dependencies extracted from a `WorkspaceView` for scoped invalidation.
 struct ViewLiveDependency: Equatable, Hashable, Sendable {
@@ -447,5 +448,57 @@ extension WorkspaceStore {
         if recomputeDirtyPinnedViewsIfNeeded() {
             pinnedViewSummariesSubject.send(cachedPinnedViewSummariesDict)
         }
+    }
+
+    /// Applies drained `plugin/<note_uuid>` persisted property changes directly into
+    /// `resolvedPropertyRows`, invalidates `index`, and emits scoped live-property and
+    /// pinned-view updates without triggering `reconcileFolderAsync(forceReload: true)`.
+    func applyPluginSyncDelta(_ delta: FfiPluginSyncDelta) {
+        var nextPluginPropsByPath: [String: [String: PropertyObservation]] = [:]
+        for prop in delta.updatedProperties {
+            let key = PropertySchema.normalizeKey(prop.key)
+            let value = prop.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty, !value.isEmpty else { continue }
+            nextPluginPropsByPath[prop.storagePath, default: [:]][key] = PropertyObservation(
+                raw: value,
+                propertyType: prop.propertyType,
+                provider: .plugin
+            )
+        }
+
+        let targetPaths: Set<String>
+        if delta.fullRefresh {
+            targetPaths = Set(resolvedPropertyRows.keys).union(nextPluginPropsByPath.keys)
+        } else {
+            targetPaths = Set(delta.changedNotes.map(\.storagePath)).union(nextPluginPropsByPath.keys)
+        }
+
+        var changedKeysByPath: [String: Set<String>] = [:]
+        for storagePath in targetPaths {
+            let existing = resolvedPropertyRows[storagePath] ?? [:]
+            var updated = existing.filter { $0.value.provider != .plugin }
+            if let incoming = nextPluginPropsByPath[storagePath] {
+                for (key, observation) in incoming {
+                    updated[key] = observation
+                }
+            }
+            var changedKeys = Set<String>()
+            for key in Set(existing.keys).union(updated.keys) where existing[key] != updated[key] {
+                changedKeys.insert(key)
+            }
+            if !changedKeys.isEmpty {
+                resolvedPropertyRows[storagePath] = updated
+                changedKeysByPath[storagePath] = changedKeys
+            }
+        }
+
+        if !changedKeysByPath.isEmpty {
+            bumpRevisionTick(notifyUI: false)
+            let liveDelta = LivePropertyDelta(changedKeysByPath: changedKeysByPath)
+            markDirtyPinnedViews(for: liveDelta)
+            livePropertySignalBus.emit(liveDelta)
+            notifyMetadataIndexChanged()
+        }
+        pluginHost.refreshFromStore()
     }
 }

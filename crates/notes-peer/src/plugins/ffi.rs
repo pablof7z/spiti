@@ -2325,4 +2325,112 @@ mod tests {
             "full_refresh must include in-scope active draft"
         );
     }
+
+    #[test]
+    fn drain_plugin_data_changes_records_deleted_plugin_rooms_and_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("deleted-rooms.sqlite");
+        let notes = LocalNotes::open(state_path.to_string_lossy().into_owned())
+            .unwrap()
+            .with_plugin_registry(PluginRegistry::new(vec![Arc::new(PropertyTestPlugin)]));
+        notes
+            .create_group("Deleted rooms".into(), "Alex".into(), true)
+            .unwrap();
+        notes
+            .save_note("Notes/Old.md".into(), "# Old".into())
+            .unwrap();
+        notes
+            .save_note("Notes/New.md".into(), "# New".into())
+            .unwrap();
+
+        let (old_id, new_id) = {
+            let store = notes.store_lock().unwrap();
+            let catalog_cp = store.load(crate::workspace::CATALOG_ROOM).unwrap();
+            let catalog = crate::workspace::Catalog::load(&catalog_cp.document).unwrap();
+            let old_id = catalog
+                .entries()
+                .find(|e| e.path.as_str() == "Notes/Old.md")
+                .unwrap()
+                .document;
+            let new_id = catalog
+                .entries()
+                .find(|e| e.path.as_str() == "Notes/New.md")
+                .unwrap()
+                .document;
+            (old_id, new_id)
+        };
+
+        // 1. Seed a plugin sidecar on Notes/Old.md and drain it.
+        let res = notes
+            .invoke_plugin_note_action(
+                "/Notes/Old".into(),
+                "prop-test".into(),
+                "set".into(),
+                r#""alice""#.into(),
+                "Alex".into(),
+                "human".into(),
+                None,
+            )
+            .unwrap();
+        assert!(res.did_mutate);
+        let _ = notes.drain_plugin_data_changes().unwrap();
+
+        // 2. Delete ONLY the plugin room via save_and_delete_rooms(&[], &[plugin_room]).
+        let old_plugin_room = crate::plugins::note_data::plugin_data_room(old_id);
+        {
+            let mut store = notes.store_lock().unwrap();
+            store
+                .save_and_delete_rooms(&[], &[old_plugin_room.as_str()])
+                .unwrap();
+        }
+        let after_delete = notes.drain_plugin_data_changes().unwrap();
+        assert!(!after_delete.full_refresh);
+        assert_eq!(
+            after_delete.changed_notes,
+            vec![FfiPluginSyncNote {
+                logical_path: "/Notes/Old".into(),
+                storage_path: "Notes/Old.md".into(),
+            }]
+        );
+        assert!(
+            after_delete.updated_properties.is_empty(),
+            "deleting plugin room must clear its indexed properties"
+        );
+
+        // 3. Re-seed Notes/Old.md and move its plugin room to Notes/New.md via copy_plugin_data_on_move.
+        notes
+            .invoke_plugin_note_action(
+                "/Notes/Old".into(),
+                "prop-test".into(),
+                "set".into(),
+                r#""moved-owner""#.into(),
+                "Alex".into(),
+                "human".into(),
+                None,
+            )
+            .unwrap();
+        let _ = notes.drain_plugin_data_changes().unwrap();
+
+        {
+            let mut store = notes.store_lock().unwrap();
+            let copied =
+                crate::plugins::note_data::copy_plugin_data_on_move(&mut store, old_id, new_id)
+                    .unwrap();
+            assert!(copied);
+        }
+        let after_move = notes.drain_plugin_data_changes().unwrap();
+        assert!(!after_move.full_refresh);
+        let moved_paths: BTreeSet<&str> = after_move
+            .changed_notes
+            .iter()
+            .map(|n| n.logical_path.as_str())
+            .collect();
+        assert_eq!(moved_paths, BTreeSet::from(["/Notes/Old", "/Notes/New"]));
+        assert_eq!(after_move.updated_properties.len(), 1);
+        assert_eq!(
+            after_move.updated_properties[0].storage_path,
+            "Notes/New.md"
+        );
+        assert_eq!(after_move.updated_properties[0].value, "moved-owner");
+    }
 }
