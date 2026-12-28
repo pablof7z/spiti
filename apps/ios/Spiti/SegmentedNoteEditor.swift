@@ -112,6 +112,7 @@ struct SegmentedNoteEditor: View {
     @State private var tileWidths: [UUID: CGFloat] = [:]
     @State private var audioCoordinator = AudioPlaybackCoordinator()
     @State private var observedPluginDecorationsRevision: Int = 0
+    @State private var observedBlockHostRevision: Int = 0
     @State private var observedPluginFenceLanguages: Set<String>? = nil
     @State private var annotationFocus: EditorAnnotationFocus = .none
     @State private var proseBlockFrames: [UUID: CGRect] = [:]
@@ -1316,7 +1317,7 @@ struct SegmentedNoteEditor: View {
                                 )
                                 PluginBlockShell(
                                     input: blockInput,
-                                    hostRevision: store.pluginHost.editorDecorationsRevision,
+                                    hostRevision: observedBlockHostRevision,
                                     callbackBox: box,
                                     pluginHost: store.pluginHost
                                 )
@@ -1821,7 +1822,8 @@ struct SegmentedNoteEditor: View {
                     }
                 }
                 .onAppear {
-                    observedPluginDecorationsRevision = store.pluginHost.editorDecorationsRevision
+                    observedPluginDecorationsRevision = store.pluginHost.editorDecorationRevision(for: logicalNotePath)
+                    observedBlockHostRevision = store.pluginHost.blockHostRevision
                     observedPluginFenceLanguages = store.pluginHost.registeredFenceLanguages
                     registerPluginEditorHandlers(
                         logicalNotePath: logicalNotePath,
@@ -1837,6 +1839,7 @@ struct SegmentedNoteEditor: View {
                     )
                 }
                 .onChange(of: logicalNotePath) { oldLogical, nextLogical in
+                    observedPluginDecorationsRevision = store.pluginHost.editorDecorationRevision(for: nextLogical)
                     setPluginToolbarMode(nil, logicalNotePath: oldLogical)
                     registerPluginEditorHandlers(
                         logicalNotePath: nextLogical,
@@ -1844,10 +1847,13 @@ struct SegmentedNoteEditor: View {
                         proxy: proxy
                     )
                 }
-                .onReceive(store.pluginHost.$editorDecorationsRevision) { next in
-                    if observedPluginDecorationsRevision != next {
-                        observedPluginDecorationsRevision = next
-                    }
+                .onReceive(store.pluginHost.editorDecorationsInvalidatedSubject) { invalidatedPath in
+                    guard invalidatedPath == nil || invalidatedPath == CanonicalLogicalPath(logicalNotePath).rawValue else { return }
+                    let next = store.pluginHost.editorDecorationRevision(for: logicalNotePath)
+                    if observedPluginDecorationsRevision != next { observedPluginDecorationsRevision = next }
+                }
+                .onReceive(store.pluginHost.blockHostInvalidatedSubject) { _ in
+                    if observedBlockHostRevision != store.pluginHost.blockHostRevision { observedBlockHostRevision = store.pluginHost.blockHostRevision }
                 }
                 .onChange(of: noteDecorations.map { PluginScopedID(pluginID: $0.pluginID, id: $0.id) }) { oldIDs, newIDs in
                     if case .decoration(let focusedID) = annotationFocus,

@@ -37,15 +37,21 @@ import io.f7z.spiti.domain.views.SortDirection
 import io.f7z.spiti.domain.views.SortKey
 import io.f7z.spiti.domain.views.SortSpec
 import io.f7z.spiti.pluginkit.PluginComputedPropertyDescriptor
+import uniffi.notes_peer.FfiPluginPropertyDescriptor
 
 internal fun buildSortFields(
     propertyKeys: Collection<String>,
     computed: List<PluginComputedPropertyDescriptor>,
+    persistedPluginProperties: List<FfiPluginPropertyDescriptor> = emptyList(),
 ): Map<SortKey, String> = buildMap {
     (SortSpec.STANDARD_KEYS + SortKey.LastPresence).forEach { put(it, it.label) }
     propertyKeys.forEach { label ->
         val key = SortKey.canonicalPropertyKey(label)
         if (key.isNotBlank()) put(SortKey.Property(key), label)
+    }
+    persistedPluginProperties.filter { !it.liveOnly }.sortedBy { it.label.ifBlank { it.key } }.forEach { property ->
+        val key = SortKey.canonicalPropertyKey(property.key)
+        if (key.isNotBlank()) put(SortKey.Property(key), property.label.ifBlank { property.key })
     }
     computed.sortedBy { it.label }.forEach { property ->
         put(SortKey.Property(SortKey.canonicalPropertyKey(property.key)), property.label)

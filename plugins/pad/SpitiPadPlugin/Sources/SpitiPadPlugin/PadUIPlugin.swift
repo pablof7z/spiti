@@ -273,7 +273,7 @@ public final class PadUIPlugin:
         let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: selection.logicalPath)
         guard lockedHighlightKeys.contains(key) else { return }
 
-        let docRevision = context.noteData.documentRevision
+        let docRevision = context.noteData.documentRevision(for: selection.logicalPath)
         let record = AutoHighlightRecord(documentRevision: docRevision, range: selection.utf16SourceRange)
         if lastAutoHighlightedByKey[key] == record {
             return
@@ -364,7 +364,7 @@ public final class PadUIPlugin:
         context: any PluginHostContext
     ) -> [PadThreadDTO] {
         let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: logicalPath)
-        let currentRevision = context.noteData.documentRevision
+        let currentRevision = context.noteData.documentRevision(for: logicalPath)
         if let entry = threadCache[key], entry.loadedDocumentRevision == currentRevision {
             return entry.threads
         }
@@ -379,10 +379,10 @@ public final class PadUIPlugin:
             defer { self?.inFlightLoads.removeValue(forKey: key) }
             while !Task.isCancelled {
                 guard let self, let context else { return }
-                let startRevision = context.noteData.documentRevision
+                let startRevision = context.noteData.documentRevision(for: logicalPath)
                 let fetched = await Self.fetchThreads(logicalPath: logicalPath, context: context)
                 guard !Task.isCancelled else { return }
-                if context.noteData.documentRevision != startRevision {
+                if context.noteData.documentRevision(for: logicalPath) != startRevision {
                     // Discard stale results from an older revision and immediately load the latest.
                     continue
                 }
@@ -405,7 +405,7 @@ public final class PadUIPlugin:
         context: any PluginHostContext
     ) async -> [PadThreadDTO] {
         let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: logicalPath)
-        let startRevision = context.noteData.documentRevision
+        let startRevision = context.noteData.documentRevision(for: logicalPath)
         let fetched = await Self.fetchThreads(logicalPath: logicalPath, context: context)
         let previous = threadCache[key]?.threads
         threadCache[key] = CacheEntry(
@@ -415,7 +415,7 @@ public final class PadUIPlugin:
         if previous != fetched {
             context.editor.invalidateDecorations(for: logicalPath)
         }
-        if context.noteData.documentRevision != startRevision {
+        if context.noteData.documentRevision(for: logicalPath) != startRevision {
             scheduleRefresh(for: logicalPath, context: context)
         }
         return fetched
@@ -944,7 +944,7 @@ private struct PadAnnotationsPopoverView: View {
             .task(id: logicalPath) {
                 await reload()
             }
-            .onChange(of: context.noteData.documentRevision) { _, _ in
+            .onReceive(context.noteData.documentChanges(for: logicalPath)) { _ in
                 Task { @MainActor in
                     await reload()
                 }

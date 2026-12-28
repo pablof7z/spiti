@@ -586,7 +586,11 @@ fun SidebarTreeContent(
             sort = LayeredSettingsResolver.resolveFolderSort(
                 target.scopePath, groupId ?: "local", state.sharedPathSettings, state.localSettings,
             ),
-            fields = io.f7z.spiti.ui.views.buildSortFields(state.index.allPropertyKeys, store.pluginHost.computedPropertyDescriptors),
+            fields = io.f7z.spiti.ui.views.buildSortFields(
+                state.index.allPropertyKeys,
+                store.pluginHost.computedPropertyDescriptors,
+                state.pluginOwnedPropertyDescriptors,
+            ),
             title = "Sort Folder",
             onApply = { sort ->
                 store.updateFolderSort(target, sort, groupId)

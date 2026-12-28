@@ -872,6 +872,19 @@ struct CustomSortKeyOption: Identifiable, Hashable {
             )
         }
 
+        // Persisted plugin-owned property descriptors
+        for descriptor in pluginHost.persistedPluginPropertyDescriptors {
+            let canonical = SortKey.canonicalPropertyKey(descriptor.key)
+            guard !canonical.isEmpty, seen.insert(canonical).inserted else { continue }
+            options.append(
+                CustomSortKeyOption(
+                    key: .property(canonical),
+                    label: descriptor.label.isEmpty ? descriptor.key : descriptor.label,
+                    isPlugin: true
+                )
+            )
+        }
+
         // Frontmatter property keys discovered in the workspace index
         for rawKey in index.allPropertyKeys.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }) {
             let canonical = SortKey.canonicalPropertyKey(rawKey)

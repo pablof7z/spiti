@@ -30,6 +30,7 @@ extension WorkspaceStore {
             paths = markdown.keys.sorted()
         }
         bumpRevisionTick(notifyUI: true)
+        pluginHost.recordNoteContentChanges(logicalPaths: [pathCatalog.logicalPath(forStorage: path)])
         didSave?()
         notifyChangeObservers(.contentChanged)
         return path
@@ -39,6 +40,7 @@ extension WorkspaceStore {
     func publishDraft(at rawPath: String, preferredSlug: String? = nil) throws -> String {
         guard let resolved = notePath(rawPath) else { return rawPath }
         guard draftPaths.contains(resolved) else { return resolved }
+        let oldLogicalPath = pathCatalog.logicalPath(forStorage: resolved)
         let published = try notes.publishDraft(rawPath: resolved, preferredSlug: preferredSlug)
         let finalPath = published.note.path
         draftPaths.remove(resolved)
@@ -59,6 +61,9 @@ extension WorkspaceStore {
         archiveAncestors = published.visibility.archiveAncestors
         activeFilePaths = Set(published.visibility.activePaths)
         didWrite(recordAndMergeBacklinks(primary: [finalPath: published.note.markdown], backlinks: published.updatedBacklinks))
+        if finalPath != resolved {
+            pluginHost.recordNoteContentChanges(logicalPaths: [oldLogicalPath], invalidateDecorations: true)
+        }
         sidebarSignatureByPath.removeValue(forKey: finalPath)
         sidebarRevisionTick &+= 1
         directoryTopologyRevision &+= 1
@@ -82,6 +87,7 @@ extension WorkspaceStore {
         let body = NoteDocument(text(for: resolved)).body.trimmingCharacters(in: .whitespacesAndNewlines)
         if body.isEmpty || body == "#" {
             do {
+                let discardedLogicalPath = pathCatalog.logicalPath(forStorage: resolved)
                 try notes.discardDraft(rawPath: resolved)
                 draftPaths.remove(resolved)
                 markdown.removeValue(forKey: resolved)
@@ -95,6 +101,7 @@ extension WorkspaceStore {
                 sidebarSignatureByPath.removeValue(forKey: resolved)
                 paths = markdown.keys.sorted()
                 bumpRevisionTick(notifyUI: true)
+                pluginHost.recordNoteContentChanges(logicalPaths: [discardedLogicalPath], invalidateDecorations: true)
                 didSave?()
                 notifyChangeObservers(.contentChanged)
                 return true

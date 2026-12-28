@@ -82,8 +82,6 @@ final class WorkspaceStore: ObservableObject {
     let plainProseEditSubject = PassthroughSubject<Set<String>, Never>()
     var onWorkspaceIndexDidChange: (() -> Void)?
     let noteIndexDidChange = PassthroughSubject<Void, Never>()
-    private(set) var workspaceMetadataRevision = 0
-    let workspaceMetadataRevisionSubject = PassthroughSubject<Int, Never>()
     let livePropertySignalBus = LivePropertySignalBus()
     let pinnedViewSummariesSubject = PassthroughSubject<[String: ViewSidebarSummary], Never>()
     private var liveSignalCancellable: AnyCancellable?
@@ -101,29 +99,13 @@ final class WorkspaceStore: ObservableObject {
         revisionTick += 1
     }
 
-    private func emitWorkspaceMetadataRevision() {
-        workspaceMetadataRevision += 1
-        workspaceMetadataRevisionSubject.send(workspaceMetadataRevision)
-    }
-
     func notifyMetadataIndexChanged() {
         onWorkspaceIndexDidChange?()
         noteIndexDidChange.send()
-        emitWorkspaceMetadataRevision()
     }
 
-    private(set) var pathMetadataTick: UInt64 = 0 {
-        didSet {
-            guard oldValue != pathMetadataTick else { return }
-            emitWorkspaceMetadataRevision()
-        }
-    }
-    @Published private(set) var assetRevisionTick = 0 {
-        didSet {
-            guard oldValue != assetRevisionTick else { return }
-            emitWorkspaceMetadataRevision()
-        }
-    }
+    private(set) var pathMetadataTick: UInt64 = 0
+    @Published private(set) var assetRevisionTick = 0
     @Published private(set) var displayName = ""
     @Published private(set) var avatarData: Data?
     @Published private(set) var roster: HouseholdRoster? {
@@ -1310,6 +1292,7 @@ final class WorkspaceStore: ObservableObject {
         let peerAssets: [PeerAssetMeta]?
         let folderIcons: [String: String]
         let syncSnapshot: PeerSyncSnapshot
+        let pluginHostSnapshot: PluginHostSnapshot
     }
 
     private nonisolated static func fetchReloadSnapshot(notes: LocalNotes, viewed: (path: String, markdown: String)?) throws -> ReloadSnapshot {
@@ -1362,6 +1345,7 @@ final class WorkspaceStore: ObservableObject {
         let peerAssets = try? notes.listAssets()
         let folderIcons = (try? notes.folderIconAssets()) ?? [:]
         let syncSnapshot = notes.syncSnapshot()
+        let pluginHostSnapshot = PluginHostSnapshot.fetch(from: notes)
         let changes: [PeerNoteChange]
         if let viewed, let current = workspace.notes.first(where: { $0.path == viewed.path }),
            current.markdown != viewed.markdown {
@@ -1385,7 +1369,8 @@ final class WorkspaceStore: ObservableObject {
             propertyRegistry: decodedPropertyRegistry,
             peerAssets: peerAssets,
             folderIcons: folderIcons,
-            syncSnapshot: syncSnapshot
+            syncSnapshot: syncSnapshot,
+            pluginHostSnapshot: pluginHostSnapshot
         )
     }
 
@@ -1397,7 +1382,7 @@ final class WorkspaceStore: ObservableObject {
     func reload() throws {
         let snapshot = try Self.fetchReloadSnapshot(notes: notes, viewed: viewedRevision)
         applyReloadSnapshot(snapshot)
-        pluginHost.refreshFromStore()
+        pluginHost.applyHostSnapshot(snapshot.pluginHostSnapshot, peer: notes)
     }
 
     private var localWriteGeneration: UInt64 = 0
@@ -1416,7 +1401,7 @@ final class WorkspaceStore: ObservableObject {
             guard !Task.isCancelled else { return }
             if localWriteGeneration == startGen {
                 applyReloadSnapshot(snapshot)
-                pluginHost.refreshFromStore()
+                pluginHost.applyHostSnapshot(snapshot.pluginHostSnapshot, peer: localNotes)
                 return
             }
         }
@@ -1453,6 +1438,8 @@ final class WorkspaceStore: ObservableObject {
         let resolvedPropertiesChanged = resolvedPropertyRows != propertyRows || unavailableCheckpointPropertyKeys != snapshot.unavailablePropertyKeys
         resolvedPropertyRows = propertyRows
         unavailableCheckpointPropertyKeys = snapshot.unavailablePropertyKeys
+        let previousGroupID = groupID
+        let previousCatalog = pathCatalog
         let previous = markdown
         let files = Dictionary(saved.map { ($0.path, $0.markdown) }, uniquingKeysWith: { first, _ in first })
         editorSnapshots = Dictionary(saved.map { note in
@@ -1552,6 +1539,20 @@ final class WorkspaceStore: ObservableObject {
         let sortCollapseSettingsChanged = (folderSortAndCollapseSignature != previousSortCollapseSig)
         let changed = (previous != files)
         updateFiles(files, createdAt: createdDates, modifiedAt: dates)
+        if previousGroupID != groupID {
+            pluginHost.recordWildcardNoteContentChange(invalidateDecorations: true)
+        } else if changed {
+            var changedLogicalPaths: [String] = []
+            for (path, text) in files where previous[path] != text {
+                changedLogicalPaths.append(pathCatalog.logicalPath(forStorage: path))
+            }
+            for path in previous.keys where files[path] == nil {
+                changedLogicalPaths.append(previousCatalog.logicalPath(forStorage: path))
+            }
+            if !changedLogicalPaths.isEmpty {
+                pluginHost.recordNoteContentChanges(logicalPaths: changedLogicalPaths, invalidateDecorations: true)
+            }
+        }
         if hiddenSettingsChanged || propertyRegistryChanged || resolvedPropertiesChanged || archiveScopeChanged {
             sidebarRevisionTick += 1
             todosRevisionTick += 1
@@ -2254,7 +2255,25 @@ final class WorkspaceStore: ObservableObject {
 
     func readOnlyMetadataFields(for rawPath: String) -> [PathMetadataField] {
         guard let path = notePath(rawPath) else { return [] }
-        return pathMetadata.readOnlyFields(for: path)
+        var fields = pathMetadata.readOnlyFields(for: path)
+        var seenKeys = Set(fields.map { PropertySchema.normalizeKey($0.key) })
+        let row = queryPropertyRows.row(for: path) ?? [:]
+        for descriptor in pluginHost.persistedPluginPropertyDescriptors {
+            let canonical = PropertySchema.normalizeKey(descriptor.key)
+            guard !canonical.isEmpty,
+                  let obs = row[canonical],
+                  obs.provider == .plugin else { continue }
+            let trimmed = obs.raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seenKeys.insert(canonical).inserted else { continue }
+            fields.append(PathMetadataField(
+                key: descriptor.key,
+                label: descriptor.label.isEmpty ? descriptor.key : descriptor.label,
+                value: .text(trimmed),
+                isReadOnly: true,
+                source: .plugin(descriptor.pluginId)
+            ))
+        }
+        return fields
     }
 
     struct NotesRowPropertyOption: Identifiable {
@@ -2265,6 +2284,18 @@ final class WorkspaceStore: ObservableObject {
 
     var notesRowPropertyOptions: [NotesRowPropertyOption] {
         var labels = pathMetadata.fieldLabelsByKey.filter { $0.key != "updated_at" && $0.key != "unread" }
+        for descriptor in pluginHost.persistedPluginPropertyDescriptors {
+            let normalized = PropertySchema.normalizeKey(descriptor.key)
+            if !normalized.isEmpty, labels[normalized] == nil {
+                labels[normalized] = descriptor.label.isEmpty ? descriptor.key : descriptor.label
+            }
+        }
+        for descriptor in pluginHost.computedPropertyDescriptors {
+            let normalized = PropertySchema.normalizeKey(descriptor.key)
+            if !normalized.isEmpty, labels[normalized] == nil {
+                labels[normalized] = descriptor.label.isEmpty ? descriptor.key : descriptor.label
+            }
+        }
         for key in linkMetadataAllPropertyKeys + propertyRegistry.allRegisteredKeys {
             let normalized = PropertySchema.normalizeKey(key)
             if labels[normalized] == nil { labels[normalized] = key }
@@ -2293,8 +2324,11 @@ final class WorkspaceStore: ObservableObject {
             }
             guard let name = key == .status ? "status" : key.customName,
                   let observed = observations[name] else { return nil }
+            let pluginLabel = pluginHost.persistedPluginPropertyDescriptor(forKey: name)?.label
             let label = key == .status ? "Status" :
-                metadata.first(where: { PropertySchema.normalizeKey($0.key) == name })?.label ?? name
+                metadata.first(where: { PropertySchema.normalizeKey($0.key) == name })?.label
+                ?? (pluginLabel?.isEmpty == false ? pluginLabel : nil)
+                ?? name
             let type = PropertyType(ffi: observed.propertyType)
             let text = PropertySchema.formattedSummaryValue(
                 PropertySchema.parseValue(observed.raw, as: type), raw: observed.raw, roster: roster
@@ -3075,6 +3109,7 @@ final class WorkspaceStore: ObservableObject {
         linkMetadataTick += 1
         pinnedViewSummariesTick += 1
         bumpRevisionTick(notifyUI: true)
+        pluginHost.recordNoteContentChanges(logicalPaths: removedLogicalPaths.map(\.rawValue), invalidateDecorations: true)
         notifyMetadataIndexChanged()
         didSave?()
         let dead = deadLogicalPaths(from: removedLogicalPaths)
@@ -3306,6 +3341,7 @@ final class WorkspaceStore: ObservableObject {
         let uiAffected = sidebarChanged || topologyChanged || frontmatterChanged
             || todosChanged || viewsMetadataChanged || viewsDefinitionChanged || pathsChanged
         bumpRevisionTick(notifyUI: uiAffected)
+        pluginHost.recordNoteContentChanges(logicalPaths: refresh.notes.map { pathCatalog.logicalPath(forStorage: $0.path) })
         if !uiAffected {
             plainProseEditSubject.send(Set(refresh.notes.map(\.path)))
         }

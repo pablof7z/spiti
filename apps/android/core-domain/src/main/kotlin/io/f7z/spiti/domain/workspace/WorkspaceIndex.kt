@@ -131,19 +131,37 @@ class WorkspaceIndex(
 
     fun withResolvedPropertiesByPath(
         updated: Map<String, Map<String, ObservedProperty>>,
-    ): WorkspaceIndex = WorkspaceIndex(
-        entries = entries,
-        allTags = allTags,
-        contactTags = contactTags,
-        todos = todos,
-        calendar = calendar,
-        allPropertyKeys = allPropertyKeys,
-        summaryPropertyKeys = summaryPropertyKeys,
-        propertyRegistry = propertyRegistry,
-        resolvedPropertiesByPath = updated,
-        unavailablePropertyKeys = unavailablePropertyKeys,
-        sourceSearchIndex = searchIndex,
-    )
+    ): WorkspaceIndex {
+        val pluginKeys = linkedMapOf<String, String>()
+        for (entry in entries) {
+            if (!entry.isDiscoveryAdmitted || entry.excludesFromContentViews) continue
+            val row = updated[entry.path] ?: continue
+            for ((key, obs) in row) {
+                if (!obs.isPlugin || obs.raw.isBlank()) continue
+                val id = PropertySchema.normalizeKey(key)
+                if (id.isNotEmpty() && id !in pluginKeys) pluginKeys[id] = key
+            }
+        }
+        val nextAllPropertyKeys = (allPropertyKeys + pluginKeys.values)
+            .distinctBy(PropertySchema::normalizeKey)
+            .sortedWith(DomainCollator::compareCaseInsensitive)
+        val nextSummaryPropertyKeys = (summaryPropertyKeys + pluginKeys.values)
+            .distinctBy(PropertySchema::normalizeKey)
+            .sortedWith(DomainCollator::compareCaseInsensitive)
+        return WorkspaceIndex(
+            entries = entries,
+            allTags = allTags,
+            contactTags = contactTags,
+            todos = todos,
+            calendar = calendar,
+            allPropertyKeys = nextAllPropertyKeys,
+            summaryPropertyKeys = nextSummaryPropertyKeys,
+            propertyRegistry = propertyRegistry,
+            resolvedPropertiesByPath = updated,
+            unavailablePropertyKeys = unavailablePropertyKeys,
+            sourceSearchIndex = searchIndex,
+        )
+    }
 
     val iconsByPath: Map<String, String> = buildMap {
         for (summary in this@WorkspaceIndex.entries) {
@@ -565,9 +583,18 @@ class WorkspaceIndex(
             }
 
             for ((position, page) in pages.withIndex()) {
-                if (!entries[position].isDiscoveryAdmitted) continue
+                val entry = entries[position]
+                if (!entry.isDiscoveryAdmitted) continue
                 for ((id, key) in page.customPropertyKeys) {
                     if (id !in propertyKeysById) propertyKeysById[id] = key
+                }
+                if (!entry.excludesFromContentViews) {
+                    propertyRows[entry.path]?.forEach { (key, obs) ->
+                        if (obs.isPlugin && obs.raw.isNotBlank()) {
+                            val id = PropertySchema.normalizeKey(key)
+                            if (id.isNotEmpty() && id !in propertyKeysById) propertyKeysById[id] = key
+                        }
+                    }
                 }
                 for (key in page.builtInSummaryPropertyKeys) {
                     val id = NoteDocument.normalizedKey(key)

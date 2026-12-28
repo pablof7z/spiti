@@ -42,7 +42,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   38. no-per-group-plugin-enablement: compiled plugins are active app-wide (55eab5cd); never re-introduce per-group "Enable ... in this Group" toggles, `enabledInGroup`, `enabledPluginIDs`, `enabledUIPlugins`, `PluginGroupConfig`, `FfiUnavailableReason`, `PluginDefaultSettingsView`, or `PadSettingsView`.
   39. no-duplicate-nostr-plugin-settings: Nostr relay and signing key settings live exclusively in Settings → Nostr (`apps/ios/Spiti/AppSettingsSubpages.swift`); never duplicate Nostr fields or read-only Nostr summaries inside plugin Settings views.
   40. no-hardcoded-plugin-ids-in-core: core path, link, and shell files must not hardcode specific plugin IDs or URL schemes; route through SpitiPluginKit protocols and generic `is_external_url`.
-  41. no-published-high-freq-plugin-host: do not mark sidebar accessories or link presentations `@Published` on `SpitiPluginHost`.
+  41. no-published-high-freq-plugin-host: do not mark sidebar accessories, link presentations, noteData*, or editorDecorations* `@Published` on `SpitiPluginHost`.
   42. no-plugin-env-isolation-leak: do not read test/benchmark environment flags inside `SpitiPluginHost` or `plugins/`.
   43. swift-file-line-ceiling: Swift files under `apps/ios/Spiti/`, `apps/ios/SpitiPluginKit/`, and `plugins/*/ios/Sources/` are capped at 1,000 non-comment code lines; existing monoliths have a per-file ceiling ratchet that blocks further growth so new work extracts cohesive single-owner files.
   44. no-nonstatic-heavy-formatter-or-regex: do not allocate `DateFormatter()`, `ISO8601DateFormatter()`, `NumberFormatter()`, `ByteCountFormatter()`, `DateComponentsFormatter()`, `RelativeDateTimeFormatter()`, `DateIntervalFormatter()`, or `NSRegularExpression(...)` outside `static let`/`static var` initializers (per-file ratchet for remaining cold sites).
@@ -1545,7 +1545,10 @@ def check_plugin_host_perf_and_isolation(root: pathlib.Path) -> list[str]:
     errors: list[str] = []
 
     host_file = root / "apps" / "ios" / "Spiti" / "Plugins" / "SpitiPluginHost.swift"
-    high_freq_prop_re = re.compile(r"\bvar\s+(?:sidebarAccessor\w*|linkPresentation\w*)\b", re.IGNORECASE)
+    high_freq_prop_re = re.compile(
+        r"\bvar\s+(?:sidebarAccessor\w*|linkPresentation\w*|noteData\w*|editorDecorations\w*)\b",
+        re.IGNORECASE,
+    )
     env_isolation_re = re.compile(
         r"\b(?:isBenchmarkIsolated|XCTestConfigurationFilePath|SPITI_UI_REVIEW_[A-Z0-9_]+|SPITI_BENCHMARK_[A-Z0-9_]+)\b"
     )
@@ -1563,7 +1566,7 @@ def check_plugin_host_perf_and_isolation(root: pathlib.Path) -> list[str]:
                     lineno,
                     line,
                     "no-published-high-freq-plugin-host",
-                    "Do not mark sidebar accessories or link presentations @Published on SpitiPluginHost; use a non-@Published CurrentValueSubject or @Observable invalidator observed strictly in an isolated leaf view.",
+                    "Do not mark sidebar accessories, link presentations, noteData*, or editorDecorations* @Published on SpitiPluginHost; use a non-@Published scoped PassthroughSubject/CurrentValueSubject or @Observable invalidator observed strictly in an isolated leaf view.",
                     today,
                     errors,
                 )

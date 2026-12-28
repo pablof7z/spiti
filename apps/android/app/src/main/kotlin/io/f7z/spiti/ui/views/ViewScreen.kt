@@ -148,6 +148,7 @@ import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.domain.workspace.WorkspacePath
+import uniffi.notes_peer.FfiPluginPropertyDescriptor
 import io.f7z.spiti.domain.workspace.WorkspaceScope
 import io.f7z.spiti.domain.workspace.WorkspaceSidebarNode
 import io.f7z.spiti.ui.editor.NoteEmojiIconPickerDialog
@@ -364,7 +365,12 @@ internal fun ViewScreen(
     baseViewCandidates: List<WorkspaceView> = emptyList(),
     canPin: Boolean = true,
     onMoveKanbanNote: (suspend (path: String, previousMarkdown: String, markdown: String) -> Boolean)? = null,
-    sortFields: Map<SortKey, String> = buildSortFields(index.allPropertyKeys, emptyList()),
+    persistedPluginProperties: List<FfiPluginPropertyDescriptor> = emptyList(),
+    sortFields: Map<SortKey, String> = buildSortFields(
+        index.allPropertyKeys,
+        emptyList(),
+        persistedPluginProperties = persistedPluginProperties,
+    ),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()

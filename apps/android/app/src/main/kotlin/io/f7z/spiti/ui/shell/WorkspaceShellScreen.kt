@@ -1041,7 +1041,12 @@ private fun WorkspaceViewContent(
         roster = state.roster,
         unseenPaths = state.unseenPaths,
         groupPresenceByPath = state.groupPresenceByPath,
-        sortFields = io.f7z.spiti.ui.views.buildSortFields(state.index.allPropertyKeys, store.pluginHost.computedPropertyDescriptors),
+        persistedPluginProperties = state.pluginOwnedPropertyDescriptors,
+        sortFields = io.f7z.spiti.ui.views.buildSortFields(
+            state.index.allPropertyKeys,
+            store.pluginHost.computedPropertyDescriptors,
+            state.pluginOwnedPropertyDescriptors,
+        ),
         sidebarNodes = state.sidebarTree,
         groupId = state.activeGroupId,
         canMutateHouseholdViews = state.canMutateGroupSettings,

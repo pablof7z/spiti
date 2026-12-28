@@ -35,7 +35,8 @@ struct FilterCriterionEditorView: View {
         self.onFilterChanged = onFilterChanged
         let defaultPropertyMode: PropertyFilterMode
         if case .property(let key) = field {
-            if store.pluginHost.computedPropertyDescriptor(forKey: key)?.kind == .boolean {
+            if store.pluginHost.computedPropertyDescriptor(forKey: key)?.kind == .boolean
+                || store.pluginHost.persistedPluginPropertyDescriptor(forKey: key)?.propertyType == .boolean {
                 defaultPropertyMode = .values
             } else if let explicit = store.propertyRegistry.registeredType(forKey: key) {
                 switch explicit {
@@ -171,6 +172,9 @@ struct FilterCriterionEditorView: View {
     private var resolvedPropertyType: PropertyType? {
         guard case .property(let key) = field else { return nil }
         if isBooleanComputedProperty { return .boolean }
+        if let persisted = store.pluginHost.persistedPluginPropertyDescriptor(forKey: key) {
+            return PropertyType(ffi: persisted.propertyType)
+        }
         let sample = store.index.propertyValueSummaries(forKey: key).first?.value
         return store.propertyRegistry.resolvedType(forKey: key, sampleRawValue: sample)
     }
@@ -518,10 +522,10 @@ struct FilterCriterionEditorView: View {
         let allValues: [WorkspacePropertyValueSummary] = {
             if isBooleanComputedProperty {
                 let canonical = PropertySchema.normalizeKey(key)
-                let snapshot = store.pathMetadata.pluginPropertySnapshot()
+                let liveProperties = store.liveQueryPropertiesByPath
                 var counts: [String: Int] = ["true": 0, "false": 0]
-                for fields in snapshot.values {
-                    if let val = fields[canonical]?.lowercased() {
+                for fields in liveProperties.values {
+                    if let val = fields[canonical]?.raw.lowercased() {
                         counts[val, default: 0] += 1
                     }
                 }

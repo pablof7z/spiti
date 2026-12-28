@@ -298,7 +298,7 @@ class PadUIPlugin(
         context: PluginHostContext,
     ): List<PadThreadDto> {
         val key = CacheKey(System.identityHashCode(context), logicalPath)
-        val currentRev = context.noteData.documentRevision
+        val currentRev = context.noteData.documentRevision(logicalPath)
         val entry = threadCache[key]
         if (entry != null && entry.loadedDocumentRevision == currentRev) {
             return entry.threads
@@ -316,9 +316,9 @@ class PadUIPlugin(
         val job = scope.launch {
             try {
                 while (true) {
-                    val startRev = context.noteData.documentRevision
+                    val startRev = context.noteData.documentRevision(logicalPath)
                     val fetched = fetchThreads(logicalPath, context)
-                    if (context.noteData.documentRevision != startRev) {
+                    if (context.noteData.documentRevision(logicalPath) != startRev) {
                         continue
                     }
                     val prev = threadCache[key]?.threads
@@ -340,7 +340,7 @@ class PadUIPlugin(
         context: PluginHostContext,
     ): List<PadThreadDto> {
         val key = CacheKey(System.identityHashCode(context), logicalPath)
-        val startRev = context.noteData.documentRevision
+        val startRev = context.noteData.documentRevision(logicalPath)
         val fetched = fetchThreads(logicalPath, context)
         val prev = threadCache[key]?.threads
         threadCache[key] = CacheEntry(fetched, startRev)
@@ -705,8 +705,11 @@ private fun PadThreadsSheetView(
 ) {
     var threads by remember(logicalPath) { mutableStateOf<List<PadThreadDto>?>(null) }
 
-    LaunchedEffect(logicalPath, context.noteData.dataRevision) {
+    LaunchedEffect(logicalPath) {
         threads = plugin.refreshThreads(logicalPath, context)
+        context.noteData.documentChanges(logicalPath).collect {
+            threads = plugin.refreshThreads(logicalPath, context)
+        }
     }
 
     Column(

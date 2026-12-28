@@ -529,43 +529,6 @@ public struct PluginEditorOverlay: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Focused sub-protocol for per-note plugin actions and note-data revision observation.
-@MainActor
-public protocol PluginNoteDataHost: AnyObject {
-    var dataRevision: Int { get }
-    var documentRevision: Int { get }
-    func invokeNoteAction(
-        for logicalPath: String,
-        pluginID: String,
-        actionID: String,
-        payloadJSON: String,
-        author: String,
-        role: String,
-        invocationContext: CommandValue?
-    ) async throws -> PluginNoteActionResult
-}
-
-public extension PluginNoteDataHost {
-    func invokeNoteAction(
-        for logicalPath: String,
-        pluginID: String,
-        actionID: String,
-        payloadJSON: String,
-        author: String,
-        role: String
-    ) async throws -> PluginNoteActionResult {
-        try await invokeNoteAction(
-            for: logicalPath,
-            pluginID: pluginID,
-            actionID: actionID,
-            payloadJSON: payloadJSON,
-            author: author,
-            role: role,
-            invocationContext: nil
-        )
-    }
-}
-
 /// Focused sub-protocol for window-scoped editor selection, decorations, toolbar modes, and anchored overlays.
 @MainActor
 public protocol PluginEditorHost: AnyObject {
@@ -582,24 +545,6 @@ public protocol PluginEditorHost: AnyObject {
 }
 
 /// No-op default implementations so test doubles and non-editor hosts stay lightweight.
-@MainActor
-public final class NoopPluginNoteDataHost: PluginNoteDataHost {
-    public var dataRevision: Int { 0 }
-    public var documentRevision: Int { 0 }
-    public init() {}
-    public func invokeNoteAction(
-        for logicalPath: String,
-        pluginID: String,
-        actionID: String,
-        payloadJSON: String,
-        author: String,
-        role: String,
-        invocationContext: CommandValue?
-    ) async throws -> PluginNoteActionResult {
-        PluginNoteActionResult(ok: false, payloadJSON: "{}")
-    }
-}
-
 @MainActor
 public final class NoopPluginEditorHost: PluginEditorHost {
     public var currentSelection: PluginEditorSelection? { nil }
@@ -765,13 +710,6 @@ public enum PluginWorkspaceError: Error, Equatable, Sendable {
 
 @MainActor
 public protocol PluginWorkspaceHost: AnyObject {
-    /// Increments on note metadata, icon, computed-property, or topology changes (never on unsaved prose keystrokes;
-    /// may increment on persisted saves or remote reloads).
-    var metadataRevision: Int { get }
-    /// Non-`@Published` publisher emitting updated `metadataRevision` values (does not fire `PluginHostContext.objectWillChange`).
-    /// Plugin views that read workspace metadata subscribe directly to this publisher.
-    var metadataRevisionPublisher: AnyPublisher<Int, Never> { get }
-
     func pathExists(_ logicalPath: String) -> Bool
     func workspaceURI(forLogicalPath logicalPath: String) -> String
     func noteSummary(for logicalPath: String) -> PluginNoteSummary?
@@ -794,10 +732,6 @@ public protocol PluginWorkspaceHost: AnyObject {
 
 @MainActor
 public final class NoopPluginWorkspaceHost: PluginWorkspaceHost {
-    public var metadataRevision: Int { 0 }
-    public var metadataRevisionPublisher: AnyPublisher<Int, Never> {
-        Empty(completeImmediately: false).eraseToAnyPublisher()
-    }
     nonisolated public init() {}
     public func pathExists(_ logicalPath: String) -> Bool { false }
     public func workspaceURI(forLogicalPath logicalPath: String) -> String { logicalPath }

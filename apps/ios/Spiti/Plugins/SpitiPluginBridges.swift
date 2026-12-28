@@ -40,7 +40,7 @@ final class SpitiPluginEditorBridge: PluginEditorHost {
     }
 
     func invalidateDecorations(for logicalPath: String) {
-        host?.bumpEditorDecorationsRevision()
+        host?.invalidateEditorDecorations(for: logicalPath)
     }
 
     @discardableResult
@@ -74,15 +74,6 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
 
     init(host: SpitiPluginHost) {
         self.host = host
-    }
-
-    var metadataRevision: Int {
-        host?.hostStore?.workspaceMetadataRevision ?? 0
-    }
-
-    var metadataRevisionPublisher: AnyPublisher<Int, Never> {
-        host?.hostStore?.workspaceMetadataRevisionSubject.eraseToAnyPublisher()
-            ?? Empty(completeImmediately: false).eraseToAnyPublisher()
     }
 
     func workspaceURI(forLogicalPath logicalPath: String) -> String {
@@ -134,10 +125,6 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
             guard entry.isDiscoveryAdmitted else { return nil }
             if let observation = observations.observation(for: key, path: entry.path),
                let value = host.propertyValue(observation), !value.isEmpty {
-                return (store.pathCatalog.logicalPath(forStorage: entry.path), value)
-            }
-            let pluginProps = store.pathMetadata.pluginProperties(forStoragePath: entry.path)
-            if let value = pluginProps[key], !value.isEmpty {
                 return (store.pathCatalog.logicalPath(forStorage: entry.path), value)
             }
             return nil
@@ -263,10 +250,6 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
                     properties[key] = value
                 }
             }
-        }
-        let pluginProps = store.pathMetadata.pluginProperties(forStoragePath: entry.path)
-        for (key, value) in pluginProps where properties[key] == nil {
-            properties[key] = value
         }
         return PluginNoteSummary(
             logicalPath: store.pathCatalog.logicalPath(forStorage: entry.path),

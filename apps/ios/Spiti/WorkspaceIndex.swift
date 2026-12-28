@@ -262,10 +262,22 @@ struct WorkspaceIndex {
         }
         var counts: [String: Int] = [:]
         for entry in activeEntries where !entry.excludesFromContentViews {
+            var seenForEntry = Set<String>()
+            if let resolvedRow = resolvedPropertiesByPath[entry.path] {
+                for (rawKey, obs) in resolvedRow where obs.provider == .plugin {
+                    guard !obs.raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                    let canonical = WorkspaceSearchIndex.canonicalPropertyKey(rawKey)
+                    guard !canonical.isEmpty, seenForEntry.insert(canonical).inserted else { continue }
+                    counts[canonical, default: 0] += 1
+                    if displayKeyByCanonical[canonical] == nil {
+                        displayKeyByCanonical[canonical] = rawKey
+                    }
+                }
+            }
             for (rawKey, rawValue) in entry.frontmatterProperties {
                 guard !rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                 let canonical = WorkspaceSearchIndex.canonicalPropertyKey(rawKey)
-                guard !canonical.isEmpty else { continue }
+                guard !canonical.isEmpty, seenForEntry.insert(canonical).inserted else { continue }
                 counts[canonical, default: 0] += 1
                 if displayKeyByCanonical[canonical] == nil {
                     displayKeyByCanonical[canonical] = rawKey
@@ -291,7 +303,13 @@ struct WorkspaceIndex {
         var counts: [String: Int] = [:]
         var displayValueByLower: [String: String] = [:]
         for entry in activeEntries where !entry.excludesFromContentViews {
-            guard let raw = entry.frontmatterProperties[canonical] else {
+            let pluginRaw: String? = {
+                guard let obs = resolvedPropertiesByPath[entry.path]?[canonical],
+                      obs.provider == .plugin else { return nil }
+                let trimmed = obs.raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }()
+            guard let raw = pluginRaw ?? entry.frontmatterProperties[canonical] else {
                 continue
             }
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -525,6 +543,15 @@ struct WorkspaceIndex {
             guard summary.isDiscoveryAdmitted else { continue }
 
             collectContentPropertyKeys(page.userPropertyKeys, kind: summary.documentKind, into: &propertyKeysByID)
+            if !summary.excludesFromContentViews, let resolvedRow = resolvedPropertiesByPath[summary.path] {
+                for (rawKey, obs) in resolvedRow where obs.provider == .plugin {
+                    guard !obs.raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                    let id = PropertySchema.normalizeKey(rawKey)
+                    if !id.isEmpty, propertyKeysByID[id] == nil {
+                        propertyKeysByID[id] = rawKey
+                    }
+                }
+            }
             if !summary.excludesFromContentViews && !summary.isHidden {
                 for tag in summary.tags {
                     globalTagCounts[tag, default: 0] += 1

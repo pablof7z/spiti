@@ -1,3 +1,4 @@
+import Combine
 import NotesPeer
 import SpitiMosaicoPlugin
 import SpitiPadPlugin
@@ -259,25 +260,30 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(plugin.callCount, 1, "Repeated reads at the same revision must hit the cache")
 
         plugin.decorationCount = 2
-        host.bumpEditorDecorationsRevision()
+        host.invalidateEditorDecorations(for: "/note")
         let afterBump = host.editorDecorations(for: "/note")
         XCTAssertEqual(afterBump.count, 2)
-        XCTAssertEqual(plugin.callCount, 2, "Bumping editorDecorationsRevision must invalidate the cache")
+        XCTAssertEqual(plugin.callCount, 2, "Invalidating editor decorations for /note must invalidate the cache")
+
+        // Invalidating an unrelated path must keep /note's cache warm
+        host.invalidateEditorDecorations(for: "/other")
+        _ = host.editorDecorations(for: "/note")
+        XCTAssertEqual(plugin.callCount, 2, "Invalidating /other must not evict /note's decoration cache")
 
         // Re-entrant invalidation during editorDecorations must not poison cache under the new revision
         plugin.decorationCount = 3
         plugin.bumpOnCall = true
-        host.bumpEditorDecorationsRevision()
+        host.invalidateEditorDecorations(for: "/note")
         _ = host.editorDecorations(for: "/note")
         plugin.decorationCount = 4
         let afterReentrant = host.editorDecorations(for: "/note")
         XCTAssertEqual(afterReentrant.count, 4)
         XCTAssertEqual(plugin.callCount, 4, "Re-entrant revision bump must skip caching stale result")
 
-        // refreshFromStore() with nil store must bump editorDecorationsRevision
-        let revBeforeNilRefresh = host.editorDecorationsRevision
+        // refreshFromStore() with nil store must bump per-path editorDecorationRevision via wildcard reset
+        let revBeforeNilRefresh = host.editorDecorationRevision(for: "/note")
         host.refreshFromStore()
-        XCTAssertNotEqual(host.editorDecorationsRevision, revBeforeNilRefresh)
+        XCTAssertNotEqual(host.editorDecorationRevision(for: "/note"), revBeforeNilRefresh)
     }
 
     func testSidebarTreeInsertsMountAndNestedVirtualChildren() {
@@ -392,13 +398,13 @@ final class PluginHostTests: XCTestCase {
         XCTAssertTrue(created.ok)
 
         // Initial editorDecorations call schedules async pad/list without blocking @MainActor or bumping dataRevision
-        let revBeforeList = store.pluginHost.noteData.dataRevision
+        let revBeforeList = store.pluginHost.noteData.dataRevision(for: logicalPath)
         var decorations = store.pluginHost.editorDecorations(for: logicalPath)
         for _ in 0..<50 where decorations.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
             decorations = store.pluginHost.editorDecorations(for: logicalPath)
         }
-        XCTAssertEqual(store.pluginHost.noteData.dataRevision, revBeforeList, "Read-only list action must not bump noteDataRevision")
+        XCTAssertEqual(store.pluginHost.noteData.dataRevision(for: logicalPath), revBeforeList, "Read-only list action must not bump dataRevision")
         XCTAssertEqual(decorations.count, 1)
         XCTAssertEqual(decorations[0].pluginID, "pad")
         XCTAssertEqual(decorations[0].utf16SourceRange, targetRange.location..<NSMaxRange(targetRange))
@@ -1598,9 +1604,18 @@ final class PluginHostTests: XCTestCase {
     func testPadEditorDecorationsStayNonBlockingWhileLoadInFlightAndDiscardStaleResults() async throws {
         @MainActor
         final class GatedPadNoteDataHost: PluginNoteDataHost {
-            var dataRevision: Int = 1
-            var documentRevision: Int = 1
+            var currentDataRevision: Int = 1
+            var currentDocumentRevision: Int = 1
             private var pendingContinuations: [(String, CheckedContinuation<PluginNoteActionResult, Error>)] = []
+
+            func dataRevision(for logicalPath: String) -> Int { currentDataRevision }
+            func documentRevision(for logicalPath: String) -> Int { currentDocumentRevision }
+            func changes(for logicalPath: String, pluginID: String?) -> AnyPublisher<PluginNoteDataChange, Never> {
+                Empty(completeImmediately: false).eraseToAnyPublisher()
+            }
+            func documentChanges(for logicalPath: String) -> AnyPublisher<Int, Never> {
+                Empty(completeImmediately: false).eraseToAnyPublisher()
+            }
 
             func invokeNoteAction(
                 for logicalPath: String,
@@ -1701,7 +1716,7 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(ctx.gatedNoteData.pendingCount, 1, "Pad load is still suspended while typing/saving finished")
 
         // 3. Bumping documentRevision while rev-1 load is in flight: releasing rev-1 must discard stale results and trigger rev-2.
-        ctx.gatedNoteData.documentRevision = 2
+        ctx.gatedNoteData.currentDocumentRevision = 2
         let stalePayload = #"{"threads":[{"id":"t-stale","metadata":{},"created_at_ms":1,"resolved_anchor":{"status":"resolved","utf16_start":0,"utf16_end":4,"exact":"Note"},"messages":[{"id":"m1","role":"human","author":"A","body":"stale","at_ms":1}]}]}"#
         let freshPayload = #"{"threads":[{"id":"t-fresh","metadata":{},"created_at_ms":2,"resolved_anchor":{"status":"resolved","utf16_start":2,"utf16_end":8,"exact":"Fresh"},"messages":[{"id":"m2","role":"human","author":"A","body":"fresh","at_ms":2}]}]}"#
 
@@ -2088,7 +2103,7 @@ final class PluginHostTests: XCTestCase {
             role: "agent"
         )
         XCTAssertTrue(createResult.ok)
-        store.pluginHost.bumpEditorDecorationsRevision()
+        store.pluginHost.invalidateEditorDecorations(for: "/tests/pad-tests/test-1")
 
         let doc = NoteDocument(markdown)
         let editor = SegmentedNoteEditor(
@@ -2212,12 +2227,9 @@ final class PluginHostTests: XCTestCase {
         store.edit("README.md", text: "# Home\n")
         let ws = store.pluginHost.workspace
 
-        var observedRevisions: [Int] = []
         var hostObjectWillChangeCount = 0
-        let revSub = ws.metadataRevisionPublisher.sink { observedRevisions.append($0) }
         let hostSub = store.pluginHost.objectWillChange.sink { hostObjectWillChangeCount += 1 }
         defer {
-            revSub.cancel()
             hostSub.cancel()
         }
 
@@ -2265,8 +2277,7 @@ final class PluginHostTests: XCTestCase {
         try ws.setArchived(true, for: "/projects/alpha")
         XCTAssertEqual(ws.noteSummary(for: "/projects/alpha")?.isArchived, true)
 
-        // Metadata revisions emitted without firing PluginHostContext.objectWillChange
-        XCTAssertFalse(observedRevisions.isEmpty)
+        // Workspace mutations must not fire PluginHostContext.objectWillChange
         XCTAssertEqual(hostObjectWillChangeCount, 0)
 
         // Interrogate regressions: unslashed literal .md deep-link opens existing workout.md.md;
@@ -2746,5 +2757,120 @@ final class PluginHostTests: XCTestCase {
         // Late observer mount after shutdown is ignored.
         host.acquireSidebarAccessoryObserver()
         XCTAssertEqual(plugin.activeHistory, [true, false])
+    }
+
+    func testScopedPluginNoteDataSignalsAndSingleSourceOfTruthForPersistedProperties() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-slice3-scoped-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.saveNote(path: "alpha.md", markdown: "# Alpha\nInitial prose\n")
+        try store.notes.saveNote(path: "beta.md", markdown: "# Beta\nOther note\n")
+        try store.reload()
+
+        var hostObjectWillChangeCount = 0
+        var alphaMosaicoChanges: [PluginNoteDataChange] = []
+        var alphaPadChanges: [PluginNoteDataChange] = []
+        var betaAnyChanges: [PluginNoteDataChange] = []
+        var alphaDocRevs: [Int] = []
+        var betaDocRevs: [Int] = []
+        var invalidatedDecoPaths: [String?] = []
+
+        let subHost = store.pluginHost.objectWillChange.sink { hostObjectWillChangeCount += 1 }
+        let subAlphaMosaico = store.pluginHost.noteData.changes(for: "/alpha", pluginID: "mosaico").sink {
+            alphaMosaicoChanges.append($0)
+        }
+        let subAlphaPad = store.pluginHost.noteData.changes(for: "/alpha", pluginID: "pad").sink {
+            alphaPadChanges.append($0)
+        }
+        let subBetaAny = store.pluginHost.noteData.changes(for: "/beta").sink {
+            betaAnyChanges.append($0)
+        }
+        let subAlphaDoc = store.pluginHost.noteData.documentChanges(for: "/alpha").sink {
+            alphaDocRevs.append($0)
+        }
+        let subBetaDoc = store.pluginHost.noteData.documentChanges(for: "/beta").sink {
+            betaDocRevs.append($0)
+        }
+        let subDeco = store.pluginHost.editorDecorationsInvalidatedSubject.sink {
+            invalidatedDecoPaths.append($0)
+        }
+        defer {
+            subHost.cancel()
+            subAlphaMosaico.cancel()
+            subAlphaPad.cancel()
+            subBetaAny.cancel()
+            subAlphaDoc.cancel()
+            subBetaDoc.cancel()
+            subDeco.cancel()
+        }
+
+        let betaDataRevBefore = store.pluginHost.noteData.dataRevision(for: "/beta")
+        let betaDocRevBefore = store.pluginHost.noteData.documentRevision(for: "/beta")
+        let betaDecoRevBefore = store.pluginHost.editorDecorationRevision(for: "/beta")
+
+        // Mutating mosaico-agent on /alpha must only notify /alpha + mosaico, never /beta, pad, or host.objectWillChange.
+        let res = try await store.pluginHost.noteData.invokeNoteAction(
+            for: "/alpha",
+            pluginID: "mosaico",
+            actionID: "set_agent",
+            payloadJSON: #"{"agent":"flint-agy"}"#,
+            author: "Pablo",
+            role: "human"
+        )
+        XCTAssertTrue(res.ok)
+        XCTAssertEqual(hostObjectWillChangeCount, 0, "invokeNoteAction must never fire SpitiPluginHost.objectWillChange")
+        XCTAssertEqual(alphaMosaicoChanges.count, 1)
+        XCTAssertEqual(alphaMosaicoChanges[0].logicalPath, "/alpha")
+        XCTAssertEqual(alphaMosaicoChanges[0].pluginID, "mosaico")
+        XCTAssertTrue(alphaPadChanges.isEmpty, "Mosaico mutation must not notify pad-filtered subscriber")
+        XCTAssertTrue(betaAnyChanges.isEmpty, "/alpha mutation must not notify /beta subscriber")
+        XCTAssertEqual(alphaDocRevs.count, 1)
+        XCTAssertTrue(betaDocRevs.isEmpty)
+        XCTAssertEqual(invalidatedDecoPaths, ["/alpha"])
+        XCTAssertEqual(store.pluginHost.noteData.dataRevision(for: "/beta"), betaDataRevBefore)
+        XCTAssertEqual(store.pluginHost.noteData.documentRevision(for: "/beta"), betaDocRevBefore)
+        XCTAssertEqual(store.pluginHost.editorDecorationRevision(for: "/beta"), betaDecoRevBefore)
+
+        // Single source of truth: persisted plugin property lives in resolvedPropertyRows, NOT pathMetadata.pluginPropertySnapshot.
+        XCTAssertTrue(
+            store.pathMetadata.pluginPropertySnapshot().isEmpty,
+            "Persisted plugin properties must not be duplicated into PathMetadataStore"
+        )
+        let readOnlyFields = store.readOnlyMetadataFields(for: "alpha.md")
+        XCTAssertTrue(
+            readOnlyFields.contains(where: { $0.key == "mosaico-agent" && $0.value == .text("flint-agy") }),
+            "readOnlyMetadataFields must derive persisted plugin properties from queryPropertyRows + descriptors"
+        )
+        XCTAssertTrue(
+            store.notesRowPropertyOptions.contains(where: { $0.key == .custom("mosaico-agent") }),
+            "notesRowPropertyOptions must expose persisted plugin properties"
+        )
+        let alphaEntry = try XCTUnwrap(store.index.entry(forPath: "alpha.md"))
+        let rowMeta = store.notesRowMetadata(for: alphaEntry, selection: [.custom("mosaico-agent")], isUnread: false)
+        XCTAssertEqual(rowMeta.fields.map(\.text), ["flint-agy"])
+        XCTAssertTrue(
+            store.index.allPropertyKeys.contains("mosaico-agent"),
+            "WorkspaceIndex.allPropertyKeys must include persisted .plugin properties"
+        )
+        XCTAssertTrue(
+            store.index.propertyKeySummaries().contains(where: { $0.key == "mosaico-agent" && $0.count == 1 }),
+            "WorkspaceIndex.propertyKeySummaries() must include persisted .plugin properties"
+        )
+        XCTAssertEqual(
+            store.index.propertyValueSummaries(forKey: "mosaico-agent").map(\.value),
+            ["flint-agy"]
+        )
+
+        // Plain prose edit on /alpha must advance /alpha documentRevision without touching /beta.
+        let alphaDocBeforeEdit = store.pluginHost.noteData.documentRevision(for: "/alpha")
+        store.edit("alpha.md", text: "# Alpha\nUpdated plain prose\n")
+        XCTAssertGreaterThan(store.pluginHost.noteData.documentRevision(for: "/alpha"), alphaDocBeforeEdit)
+        XCTAssertEqual(store.pluginHost.noteData.documentRevision(for: "/beta"), betaDocRevBefore)
+        XCTAssertEqual(alphaDocRevs.count, 2)
+        XCTAssertTrue(betaDocRevs.isEmpty)
+        XCTAssertEqual(hostObjectWillChangeCount, 0)
     }
 }

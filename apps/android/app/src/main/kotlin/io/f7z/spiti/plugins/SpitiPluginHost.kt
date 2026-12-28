@@ -28,6 +28,7 @@ import io.f7z.spiti.pluginkit.PluginMountBinding
 import io.f7z.spiti.pluginkit.PluginMountEditorProviding
 import io.f7z.spiti.pluginkit.PluginMountPoint
 import io.f7z.spiti.pluginkit.PluginNoteActionResult
+import io.f7z.spiti.pluginkit.PluginNoteDataChange
 import io.f7z.spiti.pluginkit.PluginNoteDataHost
 import io.f7z.spiti.pluginkit.PluginNoteMetadataField
 import io.f7z.spiti.pluginkit.PluginPathOverflowAction
@@ -46,20 +47,31 @@ import io.f7z.spiti.pluginkit.runPluginHookSafely
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.notes_peer.FfiArtifactPayload
 import uniffi.notes_peer.FfiMountBinding
 import uniffi.notes_peer.FfiPluginDescriptor
+import uniffi.notes_peer.FfiPluginNoteProperty
 import uniffi.notes_peer.FfiResolvedPath
 import uniffi.notes_peer.FfiStatusTone
 import uniffi.notes_peer.FfiVirtualNode
 import uniffi.notes_peer.LocalNotes
 import uniffi.notes_peer.canonicalPluginMountPath
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 data class PluginHostState(
     val compiledPluginIds: Set<String> = emptySet(),
@@ -67,9 +79,6 @@ data class PluginHostState(
     val mountPoints: List<PluginMountPoint> = emptyList(),
     val mounts: List<PluginMountBinding> = emptyList(),
     val virtualChildrenByPath: Map<String, List<PluginVirtualNode>> = emptyMap(),
-    val noteDataRevision: Int = 0,
-    val documentRevision: Int = 0,
-    val editorDecorationsRevision: Int = 0,
     val activeOverlay: PluginEditorOverlay? = null,
     val focusedDecoration: Pair<PluginScopedId, String>? = null,
     val sheetNonce: Long = 0L,
@@ -118,6 +127,11 @@ interface PluginHostStoreAdapter {
         pluginId: String,
         byLogicalPath: Map<String, List<PluginNoteMetadataField>>,
     )
+    fun applyPersistedPluginPropertyDelta(
+        peer: LocalNotes,
+        logicalPath: String,
+        updatedProperties: List<FfiPluginNoteProperty>,
+    )
     fun onPluginStateChanged()
 }
 
@@ -135,6 +149,28 @@ class SpitiPluginHost(
     private val _state = MutableStateFlow(PluginHostState())
     val state: StateFlow<PluginHostState> = _state.asStateFlow()
 
+    private val _noteDataChanges = MutableSharedFlow<PluginNoteDataChange>(extraBufferCapacity = 64)
+    val noteDataChanges: SharedFlow<PluginNoteDataChange> = _noteDataChanges.asSharedFlow()
+
+    private val _noteContentChanges = MutableSharedFlow<String?>(extraBufferCapacity = 64)
+    val noteContentChanges: SharedFlow<String?> = _noteContentChanges.asSharedFlow()
+
+    private val _editorDecorationsInvalidated = MutableSharedFlow<String?>(extraBufferCapacity = 64)
+    val editorDecorationsInvalidated: SharedFlow<String?> = _editorDecorationsInvalidated.asSharedFlow()
+
+    private val _blockHostInvalidated = MutableSharedFlow<Int>(extraBufferCapacity = 16)
+    val blockHostInvalidated: SharedFlow<Int> = _blockHostInvalidated.asSharedFlow()
+
+    private val nextRevision = AtomicInteger(0)
+    private val noteDataRevisionsByPath = ConcurrentHashMap<String, Int>()
+    @Volatile private var wildcardNoteDataRevision: Int = 0
+    private val noteContentRevisionsByPath = ConcurrentHashMap<String, Int>()
+    @Volatile private var wildcardNoteContentRevision: Int = 0
+    private val editorDecorationRevisionsByPath = ConcurrentHashMap<String, Int>()
+    @Volatile private var wildcardEditorDecorationRevision: Int = 0
+    private val _blockHostRevision = AtomicInteger(0)
+    val blockHostRevision: Int get() = _blockHostRevision.get()
+
     private var adapter: PluginHostStoreAdapter? = null
     private var lastPeerIdentity: Int? = null
     private val activeComputedMetadataPluginIds = mutableSetOf<String>()
@@ -142,9 +178,50 @@ class SpitiPluginHost(
     var editorSelectionProvider: (() -> PluginEditorSelection?)? = null
     var scrollToSourceRangeHandler: ((String, Int, Int, Boolean) -> Unit)? = null
 
+    private fun allocateRevision(): Int = nextRevision.incrementAndGet()
+
+    fun noteDataRevision(logicalPath: String): Int {
+        val key = canonicalLogicalPath(logicalPath)
+        return maxOf(noteDataRevisionsByPath[key] ?: 0, wildcardNoteDataRevision)
+    }
+
+    fun noteContentRevision(logicalPath: String): Int {
+        val key = canonicalLogicalPath(logicalPath)
+        return maxOf(noteContentRevisionsByPath[key] ?: 0, wildcardNoteContentRevision)
+    }
+
+    fun documentRevision(logicalPath: String): Int =
+        maxOf(noteContentRevision(logicalPath), noteDataRevision(logicalPath))
+
+    fun editorDecorationRevision(logicalPath: String): Int {
+        val key = canonicalLogicalPath(logicalPath)
+        return maxOf(editorDecorationRevisionsByPath[key] ?: 0, wildcardEditorDecorationRevision)
+    }
+
     private val noteDataBridge = object : PluginNoteDataHost {
-        override val dataRevision: Int get() = _state.value.noteDataRevision
-        override val documentRevision: Int get() = _state.value.documentRevision
+        override fun dataRevision(logicalPath: String): Int = this@SpitiPluginHost.noteDataRevision(logicalPath)
+        override fun documentRevision(logicalPath: String): Int = this@SpitiPluginHost.documentRevision(logicalPath)
+
+        override fun changes(logicalPath: String, pluginId: String?): Flow<PluginNoteDataChange> {
+            val target = canonicalLogicalPath(logicalPath)
+            val normalizedPlugin = pluginId?.trim()?.takeIf { it.isNotEmpty() }
+            return noteDataChanges.filter { change ->
+                val pathMatches = change.logicalPath == null || change.logicalPath == target
+                val pluginMatches = normalizedPlugin == null || change.pluginId == null || change.pluginId == normalizedPlugin
+                pathMatches && pluginMatches
+            }
+        }
+
+        override fun documentChanges(logicalPath: String): Flow<Int> {
+            val target = canonicalLogicalPath(logicalPath)
+            val dataEvents = noteDataChanges
+                .filter { it.logicalPath == null || it.logicalPath == target }
+                .map { Unit }
+            val contentEvents = noteContentChanges
+                .filter { it == null || it == target }
+                .map { Unit }
+            return merge(dataEvents, contentEvents).map { documentRevision(target) }
+        }
 
         override suspend fun invokeNoteAction(
             logicalPath: String,
@@ -159,8 +236,9 @@ class SpitiPluginHost(
             val result = withContext(Dispatchers.IO) {
                 peer.invokePluginNoteAction(logicalPath, pluginId, actionId, payloadJson, author, role, null)
             }
-            if (result.didMutate) {
-                bumpNoteDataRevision()
+            if (result.didMutate && adapter?.activePeer === peer) {
+                adapter?.applyPersistedPluginPropertyDelta(peer, logicalPath, result.updatedProperties)
+                notifyScopedNoteDataMutation(logicalPath, pluginId)
             }
             return PluginNoteActionResult(ok = result.ok, payloadJson = result.payloadJson)
         }
@@ -183,7 +261,7 @@ class SpitiPluginHost(
         }
 
         override fun invalidateDecorations(logicalPath: String) {
-            bumpEditorDecorationsRevision()
+            invalidateEditorDecorations(logicalPath)
         }
 
         override fun presentEditorOverlay(overlay: PluginEditorOverlay) {
@@ -207,7 +285,7 @@ class SpitiPluginHost(
                     return@collect
                 }
                 if (adapter?.activePeer != null) {
-                    bumpEditorDecorationsRevision()
+                    bumpBlockHostRevision()
                     for (plugin in uiPlugins) {
                         runPluginHookSafely(Unit) { plugin.onHostAttached(this@SpitiPluginHost) }
                     }
@@ -236,9 +314,9 @@ class SpitiPluginHost(
                     mountPoints = emptyList(),
                     mounts = emptyList(),
                     virtualChildrenByPath = emptyMap(),
-                    editorDecorationsRevision = it.editorDecorationsRevision + 1,
                 )
             }
+            emitWildcardNoteDataChange()
             syncComputedMetadataLifecycle(forceNotifyActive = false)
             return
         }
@@ -279,10 +357,10 @@ class SpitiPluginHost(
                 mountPoints = mountPointNodes,
                 mounts = mountBindings,
                 virtualChildrenByPath = filteredChildren,
-                noteDataRevision = prev.noteDataRevision + 1,
-                documentRevision = prev.documentRevision + 1,
-                editorDecorationsRevision = prev.editorDecorationsRevision + 1,
             )
+        }
+        if (peerChanged) {
+            emitWildcardNoteDataChange()
         }
         adapter?.onPluginStateChanged()
         syncComputedMetadataLifecycle(forceNotifyActive = peerChanged)
@@ -537,7 +615,7 @@ class SpitiPluginHost(
         for (path in previouslyLoaded) {
             loadVirtualChildrenIfNeeded(path)
         }
-        bumpEditorDecorationsRevision()
+        bumpBlockHostRevision()
     }
 
     override suspend fun queryPlugin(pluginId: String, queryId: String, paramsJson: String): ByteArray {
@@ -688,21 +766,69 @@ class SpitiPluginHost(
         adapter?.openPath(logicalPath)
     }
 
-    fun bumpNoteDataRevision() {
-        _state.update {
-            it.copy(
-                noteDataRevision = it.noteDataRevision + 1,
-                editorDecorationsRevision = it.editorDecorationsRevision + 1,
-            )
+    fun bumpBlockHostRevision() {
+        val rev = _blockHostRevision.incrementAndGet()
+        _blockHostInvalidated.tryEmit(rev)
+        invalidateEditorDecorations(null)
+    }
+
+    fun invalidateEditorDecorations(logicalPath: String?) {
+        if (logicalPath != null) {
+            val canonical = canonicalLogicalPath(logicalPath)
+            editorDecorationRevisionsByPath[canonical] = allocateRevision()
+            _editorDecorationsInvalidated.tryEmit(canonical)
+        } else {
+            editorDecorationRevisionsByPath.clear()
+            wildcardEditorDecorationRevision = allocateRevision()
+            _editorDecorationsInvalidated.tryEmit(null)
         }
     }
 
-    fun bumpEditorDecorationsRevision() {
-        _state.update { it.copy(editorDecorationsRevision = it.editorDecorationsRevision + 1) }
+    fun notifyScopedNoteDataMutation(logicalPath: String, pluginId: String?) {
+        val canonical = canonicalLogicalPath(logicalPath)
+        val dataRev = allocateRevision()
+        noteDataRevisionsByPath[canonical] = dataRev
+        editorDecorationRevisionsByPath[canonical] = allocateRevision()
+        _noteDataChanges.tryEmit(PluginNoteDataChange(canonical, pluginId, dataRev))
+        _editorDecorationsInvalidated.tryEmit(canonical)
+    }
+
+    fun emitWildcardNoteDataChange(pluginId: String? = null) {
+        val dataRev = allocateRevision()
+        noteDataRevisionsByPath.clear()
+        wildcardNoteDataRevision = dataRev
+        editorDecorationRevisionsByPath.clear()
+        wildcardEditorDecorationRevision = allocateRevision()
+        _noteDataChanges.tryEmit(PluginNoteDataChange(null, pluginId, dataRev))
+        _editorDecorationsInvalidated.tryEmit(null)
+    }
+
+    fun recordNoteContentChanges(logicalPaths: Collection<String>) {
+        val seen = HashSet<String>(logicalPaths.size)
+        for (rawPath in logicalPaths) {
+            val canonical = canonicalLogicalPath(rawPath)
+            if (!seen.add(canonical)) continue
+            noteContentRevisionsByPath[canonical] = allocateRevision()
+            _noteContentChanges.tryEmit(canonical)
+        }
+    }
+
+    fun recordWildcardNoteContentChange() {
+        noteContentRevisionsByPath.clear()
+        wildcardNoteContentRevision = allocateRevision()
+        _noteContentChanges.tryEmit(null)
     }
 
     companion object {
         private val IDENT_REGEX = Regex("^[a-z0-9_-]+$")
+
+        internal fun canonicalLogicalPath(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed == "/") return "/"
+            val withLeading = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
+            val stripped = withLeading.trimEnd('/')
+            return if (stripped.isEmpty()) "/" else stripped.lowercase(Locale.ROOT)
+        }
 
         fun canonicalPluginCommandId(pluginId: String, localActionId: String): String? {
             val p = pluginId.trim()

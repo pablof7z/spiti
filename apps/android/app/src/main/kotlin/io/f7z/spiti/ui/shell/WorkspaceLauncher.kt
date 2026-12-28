@@ -276,7 +276,9 @@ internal fun WorkspaceLauncher(
                                 unseenPaths = state.unseenPaths,
                                 groupPresenceByPath = state.groupPresenceByPath,
                                 sortFields = io.f7z.spiti.ui.views.buildSortFields(
-                                    state.index.allPropertyKeys, store.pluginHost.computedPropertyDescriptors,
+                                    state.index.allPropertyKeys,
+                                    store.pluginHost.computedPropertyDescriptors,
+                                    state.pluginOwnedPropertyDescriptors,
                                 ),
                                 sidebarNodes = state.sidebarTree,
                                 activeFolder = state.destination.activeNotePath?.let(WorkspacePath::parentDirectory)

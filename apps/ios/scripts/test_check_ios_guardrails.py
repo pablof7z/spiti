@@ -182,6 +182,22 @@ class GuardrailsTests(unittest.TestCase):
             )
             self.assertEqual(MOD.check_effect_dep_graph(root), [])
 
+    def test_plugin_host_forbids_published_note_data_and_editor_decorations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            host = root / "apps" / "ios" / "Spiti" / "Plugins" / "SpitiPluginHost.swift"
+            host.parent.mkdir(parents=True)
+            host.write_text(
+                "final class SpitiPluginHost: ObservableObject {\n"
+                "    @Published private(set) var noteDataRevision: Int = 0\n"
+                "    @Published private(set) var editorDecorationsRevision: Int = 0\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors = MOD.check_plugin_host_perf_and_isolation(root)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(all("no-published-high-freq-plugin-host" in err for err in errors))
+
 
 if __name__ == "__main__":
     unittest.main()

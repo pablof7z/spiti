@@ -49,6 +49,36 @@ struct ScenePluginRouter {
     let dismissSheet: () -> Void
 }
 
+/// Off-`@MainActor` snapshot of host-level plugin metadata fetched alongside `ReloadSnapshot`.
+struct PluginHostSnapshot: Sendable {
+    let compiledDescriptors: [FfiPluginDescriptor]
+    let ownedPropertyDescriptors: [FfiPluginPropertyDescriptor]
+    let mounts: [FfiMountBinding]
+    let mountPoints: [PluginMountPoint]
+
+    nonisolated static func fetch(from peer: LocalNotes) -> PluginHostSnapshot {
+        let compiled = peer.compiledPlugins()
+        let ownedProps = peer.pluginOwnedPropertyDescriptors()
+        let mounts = (try? peer.pluginMounts()) ?? []
+        let mountPoints = ((try? peer.workspaceMountPoints()) ?? []).map {
+            PluginMountPoint(
+                mountID: $0.mountId,
+                logicalPath: $0.logicalPath,
+                parentLogicalPath: $0.parentLogicalPath,
+                title: $0.title,
+                pluginID: $0.pluginId,
+                available: $0.available
+            )
+        }
+        return PluginHostSnapshot(
+            compiledDescriptors: compiled,
+            ownedPropertyDescriptors: ownedProps,
+            mounts: mounts,
+            mountPoints: mountPoints
+        )
+    }
+}
+
 /// Central runtime plugin host for one `WorkspaceStore` / group.
 @MainActor
 final class SpitiPluginHost: ObservableObject, PluginHostContext {
@@ -56,8 +86,15 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     @Published private(set) var mountPoints: [PluginMountPoint] = []
     @Published private(set) var mounts: [FfiMountBinding] = []
     @Published private(set) var virtualChildrenByPath: [String: [PluginVirtualNode]] = [:]
-    @Published private(set) var noteDataRevision: Int = 0
-    @Published private(set) var editorDecorationsRevision: Int = 0
+    /// Rare local-config invalidation counter for `PluginBlockShell` (not `@Published`).
+    private(set) var blockHostRevision: Int = 0
+    let blockHostInvalidatedSubject = PassthroughSubject<Void, Never>()
+    /// Scoped per-path plugin note-data change stream (`logicalPath == nil` for wildcard reset).
+    let noteDataChangeSubject = PassthroughSubject<PluginNoteDataChange, Never>()
+    /// Scoped per-path note content change stream (`nil` for wildcard reset).
+    let noteContentChangeSubject = PassthroughSubject<String?, Never>()
+    /// Scoped per-path editor decoration invalidation stream (`nil` for wildcard invalidation).
+    let editorDecorationsInvalidatedSubject = PassthroughSubject<String?, Never>()
     let linkPresentationInvalidator = LinkPresentationInvalidator()
     /// Non-`@Published` publisher so high-frequency accessory updates (e.g. playback progress)
     /// only re-render the isolated leaf `SidebarAccessoriesHostView`, never `WorkspaceSplitView` or editors.
@@ -111,11 +148,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     private lazy var workspaceBridge: SpitiPluginWorkspaceBridge = SpitiPluginWorkspaceBridge(host: self)
     private lazy var navigationBridge: SpitiPluginSceneNavigationBridge = SpitiPluginSceneNavigationBridge(host: self)
-    private lazy var noteDataBridge = SpitiPluginNoteDataBridge(
-        notes: { [weak self] in self?.store?.notes },
-        revisions: { [weak self] in (self?.store?.revisionTick ?? 0, self?.noteDataRevision ?? 0) },
-        invalidate: { [weak self] in self?.bumpNoteDataRevision() }
-    )
+    private lazy var noteDataBridge: SpitiPluginNoteDataBridge = SpitiPluginNoteDataBridge(host: self)
     private lazy var editorBridge: SpitiPluginEditorBridge = SpitiPluginEditorBridge(host: self)
 
     var workspace: any PluginWorkspaceHost { workspaceBridge }
@@ -138,7 +171,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, !self.isShutDown, self.store?.notes != nil else { return }
-                self.bumpEditorDecorationsRevision()
+                self.bumpBlockHostRevision()
                 for plugin in self.uiPlugins {
                     plugin.onHostAttached(context: self)
                 }
@@ -178,7 +211,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             }
         }
         computedPluginMetadataByPlugin.removeAll()
-        persistedPluginMetadataByPlugin.removeAll()
     }
 
     func acquireSidebarAccessoryObserver() {
@@ -319,69 +351,89 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     private struct CachedEditorDecorationsEntry {
-        let revision: Int
+        let decorationRevision: Int
+        let documentRevision: Int
+        let blockHostRevision: Int
         let storeID: ObjectIdentifier?
-        let storeRevision: Int
         let decorations: [PluginEditorDecoration]
     }
 
-    private var cachedEditorDecorations: [String: CachedEditorDecorationsEntry] = [:]
+    private var cachedEditorDecorations: [CanonicalLogicalPath: CachedEditorDecorationsEntry] = [:]
+    private var nextRevision: Int = 0
+    private var noteDataRevisionsByLogicalPath: [CanonicalLogicalPath: Int] = [:]
+    private var wildcardNoteDataRevision: Int = 0
+    private var noteContentRevisionsByLogicalPath: [CanonicalLogicalPath: Int] = [:]
+    private var wildcardNoteContentRevision: Int = 0
+    private var editorDecorationRevisionsByLogicalPath: [CanonicalLogicalPath: Int] = [:]
+    private var wildcardEditorDecorationRevision: Int = 0
+    private(set) var pluginOwnedPropertyDescriptors: [FfiPluginPropertyDescriptor] = []
     private(set) var pluginOwnedPropertyKeys: Set<String> = []
-    private var persistedPluginMetadataByPlugin: [String: [String: [PathMetadataField]]] = [:]
     private var computedPluginMetadataByPlugin: [String: [String: [PathMetadataField]]] = [:]
 
-    func refreshFromStore() {
-        cachedEditorDecorations.removeAll()
-        guard let peer = store?.notes else {
-            lastSyncedPeerID = nil
-            compiledDescriptors = []
-            mountPoints = []
-            mounts = []
-            pluginOwnedPropertyKeys = []
-            for pluginID in Set(persistedPluginMetadataByPlugin.keys).union(computedPluginMetadataByPlugin.keys) {
-                store?.replacePluginMetadata(pluginID: pluginID, byStoragePath: [:])
-            }
-            persistedPluginMetadataByPlugin.removeAll()
-            computedPluginMetadataByPlugin.removeAll()
-            editorDecorationsRevision &+= 1
-            dismissInvalidEditorToolbarModes(clearAll: true)
-            syncComputedMetadataLifecycle(forceNotifyActive: false)
-            return
+    var persistedPluginPropertyDescriptors: [FfiPluginPropertyDescriptor] {
+        pluginOwnedPropertyDescriptors.filter { !$0.liveOnly }
+    }
+
+    func persistedPluginPropertyDescriptor(forKey rawKey: String) -> FfiPluginPropertyDescriptor? {
+        let canonical = WorkspaceSearchIndex.canonicalPropertyKey(rawKey)
+        guard !canonical.isEmpty else { return nil }
+        return pluginOwnedPropertyDescriptors.first {
+            !$0.liveOnly && WorkspaceSearchIndex.canonicalPropertyKey($0.key) == canonical
         }
+    }
+
+    private func allocateRevision() -> Int {
+        nextRevision &+= 1
+        return nextRevision
+    }
+
+    func noteDataRevision(for logicalPath: String) -> Int {
+        let canonical = CanonicalLogicalPath(logicalPath)
+        return max(noteDataRevisionsByLogicalPath[canonical] ?? 0, wildcardNoteDataRevision)
+    }
+
+    func noteContentRevision(for logicalPath: String) -> Int {
+        let canonical = CanonicalLogicalPath(logicalPath)
+        return max(noteContentRevisionsByLogicalPath[canonical] ?? 0, wildcardNoteContentRevision)
+    }
+
+    func documentRevision(for logicalPath: String) -> Int {
+        max(noteContentRevision(for: logicalPath), noteDataRevision(for: logicalPath))
+    }
+
+    func editorDecorationRevision(for logicalPath: String) -> Int {
+        let canonical = CanonicalLogicalPath(logicalPath)
+        return max(editorDecorationRevisionsByLogicalPath[canonical] ?? 0, wildcardEditorDecorationRevision)
+    }
+
+    func applyHostSnapshot(_ snapshot: PluginHostSnapshot, peer: LocalNotes) {
         let peerID = ObjectIdentifier(peer)
         let peerChanged = (lastSyncedPeerID != peerID)
         if peerChanged {
             lastSyncedPeerID = peerID
+            cachedEditorDecorations.removeAll()
             for plugin in uiPlugins {
                 plugin.onHostAttached(context: self)
             }
         }
-        compiledDescriptors = peer.compiledPlugins()
+        if compiledDescriptors != snapshot.compiledDescriptors {
+            compiledDescriptors = snapshot.compiledDescriptors
+        }
+        pluginOwnedPropertyDescriptors = snapshot.ownedPropertyDescriptors
         pluginOwnedPropertyKeys = Set(
-            peer.pluginOwnedPropertyDescriptors().map { WorkspaceSearchIndex.canonicalPropertyKey($0.key) }
+            snapshot.ownedPropertyDescriptors.map { WorkspaceSearchIndex.canonicalPropertyKey($0.key) }
         )
-        if let syncedMounts = try? peer.pluginMounts() {
-            mounts = syncedMounts
-        } else {
-            mounts = []
+        let mountsChanged = (mounts != snapshot.mounts) || (mountPoints != snapshot.mountPoints)
+        if mounts != snapshot.mounts {
+            mounts = snapshot.mounts
+        }
+        if mountPoints != snapshot.mountPoints {
+            mountPoints = snapshot.mountPoints
         }
         dismissInvalidEditorToolbarModes(clearAll: peerChanged)
-        if let nodes = try? peer.workspaceMountPoints() {
-            mountPoints = nodes.map {
-                PluginMountPoint(
-                    mountID: $0.mountId,
-                    logicalPath: $0.logicalPath,
-                    parentLogicalPath: $0.parentLogicalPath,
-                    title: $0.title,
-                    pluginID: $0.pluginId,
-                    available: $0.available
-                )
-            }
-        } else {
-            mountPoints = []
+        if mountsChanged || peerChanged {
+            store?.bumpSidebarRevisionForPluginUpdate()
         }
-        refreshPersistedPluginProperties()
-        store?.bumpSidebarRevisionForPluginUpdate()
         // Eagerly warm plugin mention caches so the first `@` keystroke has entities ready.
         if !mountPoints.isEmpty {
             for plugin in uiPlugins {
@@ -390,50 +442,42 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 }
             }
         }
-        cachedEditorDecorations.removeAll()
-        noteDataRevision &+= 1
-        editorDecorationsRevision &+= 1
+        if peerChanged {
+            emitWildcardNoteDataChange()
+        }
         syncComputedMetadataLifecycle(forceNotifyActive: false)
     }
 
-    private func pushMergedPluginMetadata(for pluginID: String) {
-        guard let store else { return }
-        let persisted = persistedPluginMetadataByPlugin[pluginID] ?? [:]
-        let computed = computedPluginMetadataByPlugin[pluginID] ?? [:]
-        var merged: [String: [PathMetadataField]] = persisted
-        for (path, fields) in computed {
-            var list = merged[path] ?? []
-            let existingKeys = Set(list.map { WorkspaceSearchIndex.canonicalPropertyKey($0.key) })
-            for field in fields where !existingKeys.contains(WorkspaceSearchIndex.canonicalPropertyKey(field.key)) {
-                list.append(field)
+    func refreshFromStore() {
+        guard let peer = store?.notes else {
+            cachedEditorDecorations.removeAll()
+            lastSyncedPeerID = nil
+            if !compiledDescriptors.isEmpty { compiledDescriptors = [] }
+            if !mountPoints.isEmpty { mountPoints = [] }
+            if !mounts.isEmpty { mounts = [] }
+            pluginOwnedPropertyDescriptors = []
+            pluginOwnedPropertyKeys = []
+            for pluginID in computedPluginMetadataByPlugin.keys {
+                store?.replacePluginMetadata(pluginID: pluginID, byStoragePath: [:])
             }
-            merged[path] = list
+            computedPluginMetadataByPlugin.removeAll()
+            emitWildcardNoteDataChange()
+            dismissInvalidEditorToolbarModes(clearAll: true)
+            syncComputedMetadataLifecycle(forceNotifyActive: false)
+            return
         }
-        store.replacePluginMetadata(pluginID: pluginID, byStoragePath: merged)
+        applyHostSnapshot(PluginHostSnapshot.fetch(from: peer), peer: peer)
     }
 
-    func refreshPersistedPluginProperties() {
-        guard let peer = store?.notes else { return }
-        let rawProps = (try? peer.readAllPluginNoteProperties()) ?? []
-        var nextByPlugin: [String: [String: [PathMetadataField]]] = [:]
-        for item in rawProps {
-            let trimmedKey = item.key.trimmingCharacters(in: .whitespacesAndNewlines)
-            let trimmedValue = item.value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedKey.isEmpty, !trimmedValue.isEmpty else { continue }
-            let field = PathMetadataField(
-                key: trimmedKey,
-                label: item.label.isEmpty ? trimmedKey : item.label,
-                value: .text(trimmedValue),
-                isReadOnly: true,
-                source: .plugin(item.pluginId)
-            )
-            nextByPlugin[item.pluginId, default: [:]][item.storagePath, default: []].append(field)
+    private func refreshHostSnapshotOffMainActor(for peer: LocalNotes) async {
+        guard !isShutDown, store?.notes === peer else { return }
+        guard let snapshot = try? await PluginProviderFFI.call({
+            PluginHostSnapshot.fetch(from: peer)
+        }) else {
+            return
         }
-        let affectedPlugins = Set(persistedPluginMetadataByPlugin.keys).union(nextByPlugin.keys)
-        persistedPluginMetadataByPlugin = nextByPlugin
-        for pluginID in affectedPlugins {
-            pushMergedPluginMetadata(for: pluginID)
-        }
+        guard !isShutDown, store?.notes === peer else { return }
+        applyHostSnapshot(snapshot, peer: peer)
     }
 
     var computedPropertyDescriptors: [PluginComputedPropertyDescriptor] {
@@ -476,7 +520,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 }
             }
             self.computedPluginMetadataByPlugin[pluginID] = byStoragePath
-            self.pushMergedPluginMetadata(for: pluginID)
+            store.replacePluginMetadata(pluginID: pluginID, byStoragePath: byStoragePath)
         }
     }
 
@@ -496,7 +540,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 activeComputedMetadataPluginIDs.remove(pluginID)
                 provider.onComputedMetadataLifecycleChanged(enabled: false, context: self, sink: sink)
                 computedPluginMetadataByPlugin.removeValue(forKey: pluginID)
-                persistedPluginMetadataByPlugin.removeValue(forKey: pluginID)
                 store?.replacePluginMetadata(pluginID: pluginID, byStoragePath: [:])
             }
         }
@@ -522,7 +565,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         for path in previouslyLoadedPaths {
             loadVirtualChildrenIfNeeded(for: path)
         }
-        bumpEditorDecorationsRevision()
+        bumpBlockHostRevision()
     }
 
     func appSettingsEntries() -> [PluginAppSettingsEntry] {
@@ -906,11 +949,20 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         guard let peer = store?.notes else {
             throw FfiPluginError.NotFound(detail: "Open the group before editing a mount.")
         }
-        defer { refreshFromStore() }
-        return Self.mapBinding(try peer.savePluginMountOptions(
-            expectedGroupId: expectedGroupID, pluginId: pluginID, original: original.map(Self.ffiBinding),
-            path: path, editsJson: editsJSON
-        ))
+        let ffiOriginal = original.map(Self.ffiBinding)
+        do {
+            let saved = try await PluginProviderFFI.call {
+                try peer.savePluginMountOptions(
+                    expectedGroupId: expectedGroupID, pluginId: pluginID, original: ffiOriginal,
+                    path: path, editsJson: editsJSON
+                )
+            }
+            await refreshHostSnapshotOffMainActor(for: peer)
+            return Self.mapBinding(saved)
+        } catch {
+            await refreshHostSnapshotOffMainActor(for: peer)
+            throw error
+        }
     }
 
     private static func ffiBinding(_ binding: PluginMountBinding) -> FfiMountBinding {
@@ -1079,13 +1131,16 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func editorDecorations(for logicalPath: String) -> [PluginEditorDecoration] {
-        let startRevision = editorDecorationsRevision
+        let canonical = CanonicalLogicalPath(logicalPath)
+        let startDecoRev = editorDecorationRevision(for: canonical.rawValue)
+        let startDocRev = documentRevision(for: canonical.rawValue)
+        let startBlockRev = blockHostRevision
         let startStoreID = store.map(ObjectIdentifier.init)
-        let startStoreRevision = store?.revisionTick ?? 0
-        if let cached = cachedEditorDecorations[logicalPath],
-           cached.revision == startRevision,
-           cached.storeID == startStoreID,
-           cached.storeRevision == startStoreRevision {
+        if let cached = cachedEditorDecorations[canonical],
+           cached.decorationRevision == startDecoRev,
+           cached.documentRevision == startDocRev,
+           cached.blockHostRevision == startBlockRev,
+           cached.storeID == startStoreID {
             return cached.decorations
         }
         var result: [PluginEditorDecoration] = []
@@ -1093,13 +1148,15 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             guard let provider = plugin as? any PluginEditorDecorationProviding else { continue }
             result.append(contentsOf: provider.editorDecorations(for: logicalPath, context: self))
         }
-        if editorDecorationsRevision == startRevision,
-           store.map(ObjectIdentifier.init) == startStoreID,
-           (store?.revisionTick ?? 0) == startStoreRevision {
-            cachedEditorDecorations[logicalPath] = CachedEditorDecorationsEntry(
-                revision: startRevision,
+        if editorDecorationRevision(for: canonical.rawValue) == startDecoRev,
+           documentRevision(for: canonical.rawValue) == startDocRev,
+           blockHostRevision == startBlockRev,
+           store.map(ObjectIdentifier.init) == startStoreID {
+            cachedEditorDecorations[canonical] = CachedEditorDecorationsEntry(
+                decorationRevision: startDecoRev,
+                documentRevision: startDocRev,
+                blockHostRevision: startBlockRev,
                 storeID: startStoreID,
-                storeRevision: startStoreRevision,
                 decorations: result
             )
         }
@@ -1220,6 +1277,14 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
     }
 
+    func invalidateEditorToolbar(for canonicalPath: CanonicalLogicalPath) {
+        for binding in editorPanes.values
+        where binding.toolbarModeProvider() != nil
+            && CanonicalLogicalPath(binding.logicalPath) == canonicalPath {
+            _ = binding.handleCommand(.invalidateToolbar)
+        }
+    }
+
     private func dismissInvalidEditorToolbarModes(clearAll: Bool) {
         guard clearAll else { return }
         for binding in editorPanes.values {
@@ -1267,19 +1332,86 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return false
     }
 
-    private func bumpNoteDataRevision() {
-        cachedEditorDecorations.removeAll()
-        refreshPersistedPluginProperties()
-        noteDataRevision &+= 1
-        editorDecorationsRevision &+= 1
-        invalidateActiveEditorToolbars()
-        syncComputedMetadataLifecycle(forceNotifyActive: true)
+    func bumpBlockHostRevision() {
+        blockHostRevision &+= 1
+        blockHostInvalidatedSubject.send()
+        invalidateEditorDecorations(for: nil)
     }
 
-    func bumpEditorDecorationsRevision() {
+    func invalidateEditorDecorations(for logicalPath: String?) {
+        if let logicalPath {
+            let canonical = CanonicalLogicalPath(logicalPath)
+            cachedEditorDecorations.removeValue(forKey: canonical)
+            editorDecorationRevisionsByLogicalPath[canonical] = allocateRevision()
+            editorDecorationsInvalidatedSubject.send(canonical.rawValue)
+            invalidateEditorToolbar(for: canonical)
+        } else {
+            cachedEditorDecorations.removeAll()
+            editorDecorationRevisionsByLogicalPath.removeAll()
+            wildcardEditorDecorationRevision = allocateRevision()
+            editorDecorationsInvalidatedSubject.send(nil)
+            invalidateActiveEditorToolbars()
+        }
+    }
+
+    func notifyScopedNoteDataMutation(logicalPath: String, pluginID: String?) {
+        let canonical = CanonicalLogicalPath(logicalPath)
+        cachedEditorDecorations.removeValue(forKey: canonical)
+        let dataRev = allocateRevision()
+        noteDataRevisionsByLogicalPath[canonical] = dataRev
+        editorDecorationRevisionsByLogicalPath[canonical] = allocateRevision()
+        noteDataChangeSubject.send(PluginNoteDataChange(
+            logicalPath: canonical.rawValue,
+            pluginID: pluginID,
+            revision: dataRev
+        ))
+        editorDecorationsInvalidatedSubject.send(canonical.rawValue)
+        invalidateEditorToolbar(for: canonical)
+    }
+
+    func emitWildcardNoteDataChange(pluginID: String? = nil) {
         cachedEditorDecorations.removeAll()
-        editorDecorationsRevision &+= 1
+        let dataRev = allocateRevision()
+        noteDataRevisionsByLogicalPath.removeAll()
+        wildcardNoteDataRevision = dataRev
+        editorDecorationRevisionsByLogicalPath.removeAll()
+        wildcardEditorDecorationRevision = allocateRevision()
+        noteDataChangeSubject.send(PluginNoteDataChange(
+            logicalPath: nil,
+            pluginID: pluginID,
+            revision: dataRev
+        ))
+        editorDecorationsInvalidatedSubject.send(nil)
         invalidateActiveEditorToolbars()
+    }
+
+    func recordNoteContentChanges(logicalPaths: [String], invalidateDecorations: Bool = false) {
+        var seen = Set<CanonicalLogicalPath>()
+        for logicalPath in logicalPaths {
+            let canonical = CanonicalLogicalPath(logicalPath)
+            guard seen.insert(canonical).inserted else { continue }
+            cachedEditorDecorations.removeValue(forKey: canonical)
+            noteContentRevisionsByLogicalPath[canonical] = allocateRevision()
+            noteContentChangeSubject.send(canonical.rawValue)
+            if invalidateDecorations {
+                editorDecorationRevisionsByLogicalPath[canonical] = allocateRevision()
+                editorDecorationsInvalidatedSubject.send(canonical.rawValue)
+                invalidateEditorToolbar(for: canonical)
+            }
+        }
+    }
+
+    func recordWildcardNoteContentChange(invalidateDecorations: Bool = false) {
+        cachedEditorDecorations.removeAll()
+        noteContentRevisionsByLogicalPath.removeAll()
+        wildcardNoteContentRevision = allocateRevision()
+        noteContentChangeSubject.send(nil)
+        if invalidateDecorations {
+            editorDecorationRevisionsByLogicalPath.removeAll()
+            wildcardEditorDecorationRevision = allocateRevision()
+            editorDecorationsInvalidatedSubject.send(nil)
+            invalidateActiveEditorToolbars()
+        }
     }
 
     var hostStore: WorkspaceStore? { store }

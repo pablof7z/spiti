@@ -1248,7 +1248,7 @@ enum SpitiReviewFixtures {
                 let p4 = #"{"body":"Scrolled comment below the fold.","utf16_start":\#(r4.location),"utf16_end":\#(NSMaxRange(r4))}"#
                 _ = try? store.notes.invokePluginNoteAction(logicalPath: "/tests/pad-tests/test-1", pluginId: "pad", actionId: "create", payloadJson: p4, author: "Pablo", role: "human", invocationContextJson: nil)
             }
-            store.pluginHost.bumpEditorDecorationsRevision()
+            store.pluginHost.notifyScopedNoteDataMutation(logicalPath: "/tests/pad-tests/test-1", pluginID: "pad")
 
         case .inviteWelcome, .shareInvite, .saveFailure, .onboarding, .linkedSettings, .multiHouseholdShowcase, .emptyWorkspace:
             break

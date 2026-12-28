@@ -73,7 +73,9 @@ public struct MosaicoNoteBindingControlsView: View {
         }
         .onAppear(perform: syncFromContext)
         .onChange(of: noteLogicalPath) { _, _ in syncFromContext() }
-        .onChange(of: context.noteData.dataRevision) { _, _ in syncFromContext() }
+        .onReceive(context.noteData.changes(for: noteLogicalPath, pluginID: "mosaico")) { _ in
+            syncFromContext()
+        }
     }
 
     private var normalizedDraft: String {

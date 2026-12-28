@@ -117,4 +117,46 @@ class PadUIPluginTests {
         assertEquals(0, decorations[0].utf16Start)
         assertEquals(5, decorations[0].utf16EndExclusive)
     }
+
+    @Test
+    fun perPathDocumentRevisionOnlyRefetchesChangedNote() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val plugin = PadUIPlugin(scope = TestScope(dispatcher))
+        val revisions = mutableMapOf("/note-a" to 1, "/note-b" to 1)
+        val fetchedPaths = mutableListOf<String>()
+        val payload = """
+            {"threads":[{"id":"t-1","metadata":{},"created_at_ms":1,"resolved_anchor":{"status":"resolved","utf16_start":0,"utf16_end":4,"exact":"Note"},"messages":[]}]}
+        """.trimIndent()
+
+        val fakeNoteData: PluginNoteDataHost = object : NoopPluginNoteDataHost() {
+            override fun documentRevision(logicalPath: String): Int = revisions[logicalPath] ?: 0
+            override suspend fun invokeNoteAction(
+                logicalPath: String,
+                pluginId: String,
+                actionId: String,
+                payloadJson: String,
+                author: String,
+                role: String,
+            ): PluginNoteActionResult {
+                fetchedPaths += logicalPath
+                return PluginNoteActionResult(ok = true, payloadJson = payload)
+            }
+        }
+        val context = object : PluginHostContext {
+            override val noteData = fakeNoteData
+        }
+
+        plugin.refreshThreads("/note-a", context)
+        plugin.refreshThreads("/note-b", context)
+        assertEquals(listOf("/note-a", "/note-b"), fetchedPaths)
+
+        revisions["/note-a"] = 2
+        assertEquals(1, plugin.editorDecorations("/note-b", context).size)
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf("/note-a", "/note-b"), fetchedPaths)
+
+        plugin.editorDecorations("/note-a", context)
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf("/note-a", "/note-b", "/note-a"), fetchedPaths)
+    }
 }

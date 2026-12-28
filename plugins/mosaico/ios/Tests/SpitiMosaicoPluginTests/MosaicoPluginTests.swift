@@ -10,10 +10,6 @@ private final class MockMosaicoWorkspaceHost: PluginWorkspaceHost {
     unowned let owner: MockMosaicoHostContext
     init(owner: MockMosaicoHostContext) { self.owner = owner }
 
-    var metadataRevision: Int { 0 }
-    var metadataRevisionPublisher: AnyPublisher<Int, Never> {
-        Empty(completeImmediately: false).eraseToAnyPublisher()
-    }
     func pathExists(_ logicalPath: String) -> Bool { owner.existingPaths.contains(logicalPath) }
     func noteSummary(for logicalPath: String) -> PluginNoteSummary? {
         guard let props = owner.properties[logicalPath] else { return nil }

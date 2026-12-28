@@ -450,12 +450,16 @@ extension WorkspaceStore {
         }
     }
 
-    /// Applies drained `plugin/<note_uuid>` persisted property changes directly into
-    /// `resolvedPropertyRows`, invalidates `index`, and emits scoped live-property and
-    /// pinned-view updates without triggering `reconcileFolderAsync(forceReload: true)`.
-    func applyPluginSyncDelta(_ delta: FfiPluginSyncDelta) {
+    /// Applies persisted `.plugin` property updates directly into `resolvedPropertyRows`,
+    /// invalidates `index`, and emits scoped live-property and pinned-view updates without
+    /// triggering a full workspace reload or global `objectWillChange`.
+    func applyPersistedPluginPropertyDelta(
+        storagePaths: Set<String>,
+        updatedProperties: [FfiPluginNoteProperty],
+        fullRefresh: Bool = false
+    ) {
         var nextPluginPropsByPath: [String: [String: PropertyObservation]] = [:]
-        for prop in delta.updatedProperties {
+        for prop in updatedProperties {
             let key = PropertySchema.normalizeKey(prop.key)
             let value = prop.value.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !key.isEmpty, !value.isEmpty else { continue }
@@ -467,10 +471,10 @@ extension WorkspaceStore {
         }
 
         let targetPaths: Set<String>
-        if delta.fullRefresh {
+        if fullRefresh {
             targetPaths = Set(resolvedPropertyRows.keys).union(nextPluginPropsByPath.keys)
         } else {
-            targetPaths = Set(delta.changedNotes.map(\.storagePath)).union(nextPluginPropsByPath.keys)
+            targetPaths = storagePaths.union(nextPluginPropsByPath.keys)
         }
 
         var changedKeysByPath: [String: Set<String>] = [:]
@@ -488,7 +492,7 @@ extension WorkspaceStore {
             }
             if !changedKeys.isEmpty {
                 resolvedPropertyRows[storagePath] = updated
-                changedKeysByPath[storagePath] = changedKeys
+                changedKeysByPath[storagePath.lowercased()] = changedKeys
             }
         }
 
@@ -499,6 +503,24 @@ extension WorkspaceStore {
             livePropertySignalBus.emit(liveDelta)
             notifyMetadataIndexChanged()
         }
-        pluginHost.refreshFromStore()
+    }
+
+    /// Applies drained `plugin/<note_uuid>` persisted property changes directly into
+    /// `resolvedPropertyRows`, invalidates `index`, and emits scoped live-property and
+    /// plugin note-data signals without triggering `reconcileFolderAsync(forceReload: true)`
+    /// or `pluginHost.refreshFromStore()`.
+    func applyPluginSyncDelta(_ delta: FfiPluginSyncDelta) {
+        applyPersistedPluginPropertyDelta(
+            storagePaths: Set(delta.changedNotes.map(\.storagePath)),
+            updatedProperties: delta.updatedProperties,
+            fullRefresh: delta.fullRefresh
+        )
+        if delta.fullRefresh {
+            pluginHost.emitWildcardNoteDataChange()
+        } else {
+            for note in delta.changedNotes {
+                pluginHost.notifyScopedNoteDataMutation(logicalPath: note.logicalPath, pluginID: nil)
+            }
+        }
     }
 }

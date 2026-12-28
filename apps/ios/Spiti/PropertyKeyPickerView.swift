@@ -74,17 +74,18 @@ struct PropertyKeyPickerView: View {
             if optionsByCanonical[canonical] == nil {
                 orderedCanonicals.append(canonical)
             }
+            let persistedLabel = store.pluginHost.persistedPluginPropertyDescriptor(forKey: summary.key)?.label
             optionsByCanonical[canonical] = PropertyKeyOption(
                 key: summary.key,
-                label: nil,
+                label: (persistedLabel?.isEmpty == false) ? persistedLabel : nil,
                 count: summary.count,
                 isPluginComputed: false
             )
         }
-        let pluginSnapshot = store.pathMetadata.pluginPropertySnapshot()
+        let liveProperties = store.liveQueryPropertiesByPath
         for descriptor in store.pluginHost.computedPropertyDescriptors {
             let canonical = WorkspaceSearchIndex.canonicalPropertyKey(descriptor.key)
-            let count = pluginSnapshot.values.reduce(into: 0) { acc, fields in
+            let count = liveProperties.values.reduce(into: 0) { acc, fields in
                 if fields[canonical] != nil { acc += 1 }
             }
             if optionsByCanonical[canonical] == nil {

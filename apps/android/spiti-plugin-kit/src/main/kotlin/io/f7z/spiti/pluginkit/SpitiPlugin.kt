@@ -24,6 +24,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 /** Shared visual constants exposed by Spiti+ to compiled Android UI plugins. */
 object SpitiPluginTheme {
@@ -273,10 +275,19 @@ data class PluginEditorSelectionAction(
     val perform: () -> Unit,
 )
 
-/** Focused sub-interface for per-note plugin actions and note-data revision observation. */
+/** Scoped change notification emitted when plugin-owned per-note data changes. */
+data class PluginNoteDataChange(
+    val logicalPath: String?,
+    val pluginId: String?,
+    val revision: Int,
+)
+
+/** Focused sub-interface for per-note plugin actions and scoped per-path revision observation. */
 interface PluginNoteDataHost {
-    val dataRevision: Int
-    val documentRevision: Int
+    fun dataRevision(logicalPath: String): Int
+    fun documentRevision(logicalPath: String): Int
+    fun changes(logicalPath: String, pluginId: String? = null): Flow<PluginNoteDataChange>
+    fun documentChanges(logicalPath: String): Flow<Int>
     suspend fun invokeNoteAction(
         logicalPath: String,
         pluginId: String,
@@ -298,8 +309,10 @@ interface PluginEditorHost {
 }
 
 open class NoopPluginNoteDataHost : PluginNoteDataHost {
-    override val dataRevision: Int = 0
-    override val documentRevision: Int = 0
+    override fun dataRevision(logicalPath: String): Int = 0
+    override fun documentRevision(logicalPath: String): Int = 0
+    override fun changes(logicalPath: String, pluginId: String?): Flow<PluginNoteDataChange> = emptyFlow()
+    override fun documentChanges(logicalPath: String): Flow<Int> = emptyFlow()
     override suspend fun invokeNoteAction(
         logicalPath: String,
         pluginId: String,
