@@ -1691,7 +1691,7 @@ struct WorkspaceDocumentScreen: View {
         #if targetEnvironment(macCatalyst)
         let webHandler = openWebLink
         #else
-        let webHandler: ((URL, OpenDisposition) -> Void)? = nil
+        let webHandler: ((URL, PanePlacement) -> Void)? = nil
         #endif
         WorkspaceNavigator.openWorkspaceLink(
             target,

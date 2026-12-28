@@ -152,19 +152,19 @@ extension WorkspaceRootView {
 
     #if !targetEnvironment(macCatalyst)
     func openURISelection(
-        _ selection: WorkspaceSidebarSelection, pluginTarget: PluginNavigationTarget?, disposition: OpenDisposition
+        _ selection: WorkspaceSidebarSelection, pluginTarget: PluginNavigationTarget?, placement: PanePlacement
     ) -> Bool {
         switch selection {
         case .note, .empty, .search:
-            openDeepLinkSelection(selection, disposition: disposition)
+            openDeepLinkSelection(selection, placement: placement)
         case .newDraft(let draft):
-            return openNewDraft(draft, disposition: disposition).didOpen
+            return openNewDraft(draft, disposition: placement.disposition).didOpen
         case .web(let address):
             guard let url = URL(string: address) else { return false }
-            openInAppBrowser(url: url, disposition: disposition)
+            openInAppBrowser(url: url, placement: placement)
         case .pluginPane:
             guard let pluginTarget else { return false }
-            openPluginTarget(pluginTarget, disposition: disposition.pluginOpenDisposition, revealIfOpen: false)
+            openPluginTarget(pluginTarget, placement: placement, revealIfOpen: false)
         default:
             return false
         }

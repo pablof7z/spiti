@@ -699,7 +699,7 @@ struct TodosView: View {
         #if targetEnvironment(macCatalyst)
         let webLinkHandler = openWebLink
         #else
-        let webLinkHandler: ((URL, OpenDisposition) -> Void)? = nil
+        let webLinkHandler: ((URL, PanePlacement) -> Void)? = nil
         #endif
         WorkspaceNavigator.openWorkspaceLink(
             target,
