@@ -190,7 +190,7 @@ impl WatcherState {
                             change_log.has_remote_change_since(prev_cursor, CATALOG_ROOM);
                     } else if room == SETTINGS_ROOM {
                         batch.settings_changed = true;
-                        batch.catalog_remote |=
+                        batch.settings_remote |=
                             change_log.has_remote_change_since(prev_cursor, SETTINGS_ROOM);
                     } else if let Some(uuid) = parse_note_room_uuid(&room) {
                         let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
@@ -291,10 +291,11 @@ impl WatcherState {
                     }
                     Some(_) if batch.is_full_sync || batch.settings_changed => {
                         if new_path.is_at_or_below(&self.watch_path) {
+                            let entry_remote = batch.catalog_remote | batch.settings_remote;
                             candidate_notes
                                 .entry(*uuid)
-                                .and_modify(|r| *r |= batch.catalog_remote)
-                                .or_insert(batch.catalog_remote);
+                                .and_modify(|r| *r |= entry_remote)
+                                .or_insert(entry_remote);
                         }
                     }
                     Some(_) => {}
@@ -643,6 +644,7 @@ struct ClassifiedDelta {
     catalog_changed: bool,
     settings_changed: bool,
     catalog_remote: bool,
+    settings_remote: bool,
     is_full_sync: bool,
     changed_notes: HashMap<Uuid, bool>,
     hidden_plugin_notes: Vec<(Uuid, bool)>,

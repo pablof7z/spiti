@@ -224,3 +224,50 @@ async fn doctor_rpc_detects_and_repairs_broken_attachment() -> Result<()> {
     let _ = task.await;
     Ok(())
 }
+
+#[tokio::test]
+async fn control_socket_drop_does_not_unlink_rebound_socket() -> Result<()> {
+    let dir = TempDir::new()?;
+    let (manager, socket_path) = setup_test_manager(&dir)?;
+
+    let first = ControlSocketServer::bind(&socket_path, manager.clone())?;
+    let second = ControlSocketServer::bind(&socket_path, manager)?;
+    assert!(socket_path.exists());
+
+    // Dropping the superseded server must NOT unlink the replacement server's live socket.
+    drop(first);
+    assert!(
+        socket_path.exists(),
+        "dropping a stale ControlSocketServer must not delete a rebound socket"
+    );
+
+    drop(second);
+    assert!(
+        !socket_path.exists(),
+        "dropping the owning ControlSocketServer must clean up its socket"
+    );
+    Ok(())
+}
+
+#[test]
+fn plugin_action_response_uses_action_ok_without_colliding_with_envelope_ok() -> Result<()> {
+    let resp = ControlResponse::Ok {
+        ok: true,
+        body: serde_json::json!({
+            "path": "/hello",
+            "action_ok": false,
+            "result": { "error": "plugin rejected input" },
+        }),
+    };
+    let wire = serde_json::to_string(&resp)?;
+    assert_eq!(
+        wire.matches("\"ok\":").count(),
+        1,
+        "wire JSON must have exactly one top-level \"ok\" key: {wire}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&wire)?;
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["action_ok"], false);
+    assert_eq!(parsed["result"]["error"], "plugin rejected input");
+    Ok(())
+}

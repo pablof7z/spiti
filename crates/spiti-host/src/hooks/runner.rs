@@ -1,9 +1,7 @@
 use std::{
-    io::{Read, Write},
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Command,
     sync::Arc,
-    thread,
     time::{Duration, Instant},
 };
 
@@ -439,90 +437,53 @@ pub async fn execute_hook(
         };
 
         let mut cmd = Command::new(&command_args[0]);
-        cmd.args(&command_args[1..])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
+        cmd.args(&command_args[1..]);
         for (k, v) in build_hook_env(&payload) {
             cmd.env(k, v);
         }
 
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(err) => {
-                return HookLogEntry {
-                    timestamp_ms: started_ms,
-                    hook_id,
-                    event,
-                    group: group_label,
-                    path: note_path,
-                    status: "spawn_error".to_owned(),
-                    exit_code: None,
-                    duration_ms: start.elapsed().as_millis() as u64,
-                    error: Some(truncate_utf8(&err.to_string(), MAX_ERROR_SNIPPET_BYTES)),
-                };
-            }
-        };
-
         const MAX_STDERR_CAPTURE_BYTES: usize = 8 * 1024;
-        let stderr_handle = child.stderr.take().map(|mut stderr| {
-            thread::spawn(move || {
-                let mut captured = Vec::new();
-                let mut chunk = [0u8; 4096];
-                loop {
-                    match stderr.read(&mut chunk) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            let remaining = MAX_STDERR_CAPTURE_BYTES.saturating_sub(captured.len());
-                            if remaining > 0 {
-                                captured.extend_from_slice(&chunk[..n.min(remaining)]);
-                            }
-                        }
-                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(_) => break,
-                    }
+        let (exit_status, stderr_text, timed_out, duration_ms) =
+            match super::subprocess::run_bounded_subprocess(
+                cmd,
+                super::subprocess::SubprocessRequest {
+                    stdin_bytes: json_bytes,
+                    timeout: timeout_dur,
+                    max_stdout_bytes: None,
+                    max_stderr_bytes: MAX_STDERR_CAPTURE_BYTES,
+                },
+            ) {
+                super::subprocess::SubprocessOutcome::SpawnError(err) => {
+                    return HookLogEntry {
+                        timestamp_ms: started_ms,
+                        hook_id,
+                        event,
+                        group: group_label,
+                        path: note_path,
+                        status: "spawn_error".to_owned(),
+                        exit_code: None,
+                        duration_ms: start.elapsed().as_millis() as u64,
+                        error: Some(truncate_utf8(&err.to_string(), MAX_ERROR_SNIPPET_BYTES)),
+                    };
                 }
-                String::from_utf8_lossy(&captured).trim().to_owned()
-            })
-        });
-
-        if let Some(mut stdin) = child.stdin.take() {
-            thread::spawn(move || {
-                let _ = stdin.write_all(&json_bytes);
-                let _ = stdin.flush();
-            });
-        }
-
-        let deadline = start + timeout_dur;
-        let mut timed_out = false;
-        let exit_status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        timed_out = true;
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break None;
-                    }
-                    thread::sleep(Duration::from_millis(20));
+                super::subprocess::SubprocessOutcome::TimedOut { duration_ms } => {
+                    (None, String::new(), true, duration_ms)
                 }
-                Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
+                super::subprocess::SubprocessOutcome::WaitFailed { duration_ms } => {
+                    (None, String::new(), false, duration_ms)
                 }
-            }
-        };
-
-        let stderr_text = if !timed_out && exit_status.is_some() {
-            stderr_handle
-                .and_then(|h| h.join().ok())
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let duration_ms = start.elapsed().as_millis() as u64;
+                super::subprocess::SubprocessOutcome::Exited {
+                    status,
+                    stderr,
+                    duration_ms,
+                    ..
+                } => (
+                    Some(status),
+                    String::from_utf8_lossy(&stderr).trim().to_owned(),
+                    false,
+                    duration_ms,
+                ),
+            };
 
         if timed_out {
             HookLogEntry {

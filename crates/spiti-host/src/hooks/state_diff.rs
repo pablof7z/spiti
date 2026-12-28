@@ -221,7 +221,8 @@ pub(super) fn schedule_catalog_diff(
     hook_known: &[HashMap<Uuid, KnownNoteState>],
     pending: &mut HashMap<(Uuid, usize), PendingNote>,
     now: tokio::time::Instant,
-    saw_remote: bool,
+    catalog_remote: bool,
+    settings_remote: bool,
     include_all_existing: bool,
 ) {
     let catalog_map: HashMap<Uuid, String> = workspace
@@ -242,21 +243,25 @@ pub(super) fn schedule_catalog_diff(
         let deadline = now + Duration::from_secs(hook.debounce_secs);
 
         for (uuid, path) in &catalog_map {
-            let changed = include_all_existing
-                || match known_notes.get(uuid) {
-                    None => true,
-                    Some(prev) => prev.path != *path,
+            let catalog_entry_changed = match known_notes.get(uuid) {
+                None => true,
+                Some(prev) => prev.path != *path,
+            };
+            if catalog_entry_changed || include_all_existing {
+                let entry_remote = if catalog_entry_changed {
+                    catalog_remote
+                } else {
+                    settings_remote
                 };
-            if changed {
                 pending
                     .entry((*uuid, hook_idx))
                     .and_modify(|p| {
                         if !p.is_explicit_save {
                             p.deadline = deadline;
                         }
-                        p.saw_remote |= saw_remote;
+                        p.saw_remote |= entry_remote;
                     })
-                    .or_insert_with(|| PendingNote::new(deadline, saw_remote, false));
+                    .or_insert_with(|| PendingNote::new(deadline, entry_remote, false));
             }
         }
         for uuid in known_notes.keys() {
@@ -267,9 +272,9 @@ pub(super) fn schedule_catalog_diff(
                         if !p.is_explicit_save {
                             p.deadline = deadline;
                         }
-                        p.saw_remote |= saw_remote;
+                        p.saw_remote |= catalog_remote;
                     })
-                    .or_insert_with(|| PendingNote::new(deadline, saw_remote, false));
+                    .or_insert_with(|| PendingNote::new(deadline, catalog_remote, false));
             }
         }
     }

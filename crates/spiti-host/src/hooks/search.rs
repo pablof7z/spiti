@@ -1,10 +1,4 @@
-use std::{
-    io::{Read, Write},
-    path::Path,
-    process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant},
-};
+use std::{path::Path, process::Command, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use iroh::EndpointId;
@@ -265,102 +259,37 @@ pub async fn evaluate_search_query_with_engine(
     let target_path = ctx.path.clone();
 
     tokio::task::spawn_blocking(move || {
-        let start = Instant::now();
-        let mut child = Command::new(&engine)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .with_context(|| format!("spawn spiti-search-engine at {}", engine.display()))?;
-
-        let stdout_handle = child.stdout.take().map(|mut stdout| {
-            thread::spawn(move || {
-                let mut captured = Vec::new();
-                let mut chunk = [0u8; 4096];
-                loop {
-                    match stdout.read(&mut chunk) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            let remaining = MAX_SEARCH_STDOUT_BYTES.saturating_sub(captured.len());
-                            if remaining > 0 {
-                                captured.extend_from_slice(&chunk[..n.min(remaining)]);
-                            }
-                        }
-                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(_) => break,
-                    }
-                }
-                captured
-            })
-        });
-
-        let stderr_handle = child.stderr.take().map(|mut stderr| {
-            thread::spawn(move || {
-                let mut captured = Vec::new();
-                let mut chunk = [0u8; 4096];
-                loop {
-                    match stderr.read(&mut chunk) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            let remaining = MAX_SEARCH_STDERR_BYTES.saturating_sub(captured.len());
-                            if remaining > 0 {
-                                captured.extend_from_slice(&chunk[..n.min(remaining)]);
-                            }
-                        }
-                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(_) => break,
-                    }
-                }
-                String::from_utf8_lossy(&captured).trim().to_owned()
-            })
-        });
-
-        if let Some(mut stdin) = child.stdin.take() {
-            thread::spawn(move || {
-                let _ = stdin.write_all(&input_bytes);
-                let _ = stdin.flush();
-            });
-        }
-
-        let deadline = start + SEARCH_ENGINE_TIMEOUT;
-        let mut timed_out = false;
-        let exit_status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        timed_out = true;
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break None;
-                    }
-                    thread::sleep(Duration::from_millis(20));
-                }
-                Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
+        let cmd = Command::new(&engine);
+        let (status, stdout_bytes, stderr_bytes) = match super::subprocess::run_bounded_subprocess(
+            cmd,
+            super::subprocess::SubprocessRequest {
+                stdin_bytes: input_bytes,
+                timeout: SEARCH_ENGINE_TIMEOUT,
+                max_stdout_bytes: Some(MAX_SEARCH_STDOUT_BYTES),
+                max_stderr_bytes: MAX_SEARCH_STDERR_BYTES,
+            },
+        ) {
+            super::subprocess::SubprocessOutcome::SpawnError(err) => {
+                return Err(err)
+                    .with_context(|| format!("spawn spiti-search-engine at {}", engine.display()));
             }
+            super::subprocess::SubprocessOutcome::TimedOut { .. } => {
+                bail!(
+                    "spiti-search-engine timed out after {}s",
+                    SEARCH_ENGINE_TIMEOUT.as_secs()
+                );
+            }
+            super::subprocess::SubprocessOutcome::WaitFailed { .. } => {
+                bail!("failed waiting for spiti-search-engine");
+            }
+            super::subprocess::SubprocessOutcome::Exited {
+                status,
+                stdout,
+                stderr,
+                ..
+            } => (status, stdout, stderr),
         };
-
-        if timed_out {
-            bail!(
-                "spiti-search-engine timed out after {}s",
-                SEARCH_ENGINE_TIMEOUT.as_secs()
-            );
-        }
-
-        let Some(status) = exit_status else {
-            bail!("failed waiting for spiti-search-engine");
-        };
-
-        let stdout_bytes = stdout_handle
-            .and_then(|h| h.join().ok())
-            .unwrap_or_default();
-        let stderr_text = stderr_handle
-            .and_then(|h| h.join().ok())
-            .unwrap_or_default();
+        let stderr_text = String::from_utf8_lossy(&stderr_bytes).trim().to_owned();
 
         if !status.success() {
             let detail = if stderr_text.is_empty() {

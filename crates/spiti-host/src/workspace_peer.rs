@@ -49,6 +49,15 @@ pub struct FolderWorkspace {
     reconcile_lock: Mutex<()>,
 }
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct NoteListItem {
+    pub path: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
+}
+
 impl FolderWorkspace {
     pub fn open(state: &Path, notes: &Path) -> Result<Self> {
         let mut store = CheckpointStore::open(state)?;
@@ -170,7 +179,7 @@ impl FolderWorkspace {
     pub fn list_live_notes(
         &self,
         prefix: Option<&str>,
-    ) -> Result<(Option<String>, Vec<crate::control_socket::NoteListItem>)> {
+    ) -> Result<(Option<String>, Vec<NoteListItem>)> {
         let mut reader = self
             .reader
             .lock()
@@ -210,7 +219,7 @@ impl FolderWorkspace {
                         )
                     }
                 };
-                items.push(crate::control_socket::NoteListItem {
+                items.push(NoteListItem {
                     path: resolver.logical_for_storage(path).as_str().to_owned(),
                     created_at_ms,
                     updated_at_ms,

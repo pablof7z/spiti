@@ -15,8 +15,8 @@ use serde_json::Value;
 
 use crate::{
     cli_path::sanitize_search_result,
-    control_socket::NoteListItem,
     outline::{CapturedReadNote, DocumentOutline},
+    workspace_peer::NoteListItem,
 };
 
 /// A member record passed to `spiti-search-engine` for `"me"` / `@mention` / `assigned` rules.

@@ -135,3 +135,71 @@ pub(crate) fn catalog_agent_attribution_since(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use notes_peer::group::{Group, NostrMember};
+
+    fn people_with_nostr_agent(peer_id: u64, is_agent: bool) -> People {
+        let npub = "npub1testagent00000000000000000000000000000000000000000000000000".to_owned();
+        let mut nostr_members = BTreeMap::new();
+        nostr_members.insert(
+            npub.clone(),
+            NostrMember {
+                npub: npub.clone(),
+                name: "Bot".to_owned(),
+                detail: None,
+                is_agent,
+            },
+        );
+        let mut nostr_loro_peers = BTreeMap::new();
+        nostr_loro_peers.insert(peer_id, npub);
+        People {
+            group: Group {
+                id: Uuid::new_v4(),
+                name: "Test".to_owned(),
+            },
+            people: BTreeMap::new(),
+            peers: BTreeMap::new(),
+            peer_scopes: BTreeMap::new(),
+            avatars: BTreeMap::new(),
+            auto_hide_properties: Vec::new(),
+            revoked_people: BTreeSet::new(),
+            revoked_peers: BTreeSet::new(),
+            hidden_people: BTreeSet::new(),
+            nostr_members,
+            nostr_member_active: BTreeMap::new(),
+            nostr_peers: BTreeMap::new(),
+            nostr_loro_peers,
+        }
+    }
+
+    #[test]
+    fn catalog_agent_attribution_recognizes_nostr_agent_peer_without_session_message() {
+        let doc = LoroDoc::new();
+        doc.set_peer_id(101).unwrap();
+        let before = doc.oplog_vv();
+        doc.get_text("content").insert(0, "agent move").unwrap();
+        doc.commit();
+
+        let agent_people = people_with_nostr_agent(101, true);
+        let attr = catalog_agent_attribution_since(&doc, &before, Some(&agent_people));
+        assert!(attr.agent_only);
+        assert_eq!(attr.session_id, None);
+        assert!(!has_non_agent_change_since(
+            &doc,
+            Some(&before),
+            Some(&agent_people)
+        ));
+
+        let human_people = people_with_nostr_agent(101, false);
+        let human_attr = catalog_agent_attribution_since(&doc, &before, Some(&human_people));
+        assert!(!human_attr.agent_only);
+        assert!(has_non_agent_change_since(
+            &doc,
+            Some(&before),
+            Some(&human_people)
+        ));
+    }
+}

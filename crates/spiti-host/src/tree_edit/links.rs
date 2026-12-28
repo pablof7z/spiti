@@ -248,7 +248,7 @@ pub(super) fn add_link_to_target(
     let (kind, insert_at) = match section_filter {
         Some(idx) => (outline.sections[idx].kind, outline.sections[idx].end_line),
         None => {
-            if let Some(root) = outline.sections.iter().find(|s| s.id == "root") {
+            if let Some(root) = outline.sections.iter().find(|s| s.heading_line.is_none()) {
                 (root.kind, root.end_line)
             } else if let Some(first) = outline.sections.first() {
                 (first.kind, first.end_line)

@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use anyhow::Result;
 use notes_peer::{
@@ -42,7 +43,7 @@ pub(super) struct PlanState {
 
 pub(super) struct WorkspaceOverlay {
     notes: HashMap<String, StagedNote>,
-    resolver_cache: RefCell<Option<PathResolver>>,
+    resolver_cache: RefCell<Option<Rc<PathResolver>>>,
     moved_destinations: HashSet<String>,
     moved_from_original: HashMap<String, (WorkspacePath, String)>,
     live_assets: Vec<(AssetPath, String)>,
@@ -100,7 +101,7 @@ impl WorkspaceOverlay {
         self.resolver_cache.borrow_mut().take();
     }
 
-    pub(super) fn path_resolver(&self) -> PathResolver {
+    pub(super) fn path_resolver(&self) -> Rc<PathResolver> {
         if self.resolver_cache.borrow().is_none() {
             let active: Vec<WorkspacePath> = self
                 .notes
@@ -108,13 +109,14 @@ impl WorkspaceOverlay {
                 .filter(|n| n.current.is_some())
                 .map(|n| n.path.clone())
                 .collect();
-            *self.resolver_cache.borrow_mut() = Some(PathResolver::new(&active));
+            *self.resolver_cache.borrow_mut() = Some(Rc::new(PathResolver::new(&active)));
         }
-        self.resolver_cache
-            .borrow()
-            .as_ref()
-            .expect("resolver populated")
-            .clone()
+        Rc::clone(
+            self.resolver_cache
+                .borrow()
+                .as_ref()
+                .expect("resolver populated"),
+        )
     }
 
     pub(super) fn post_edit_live_assets(&self) -> HashMap<String, AssetPath> {
@@ -244,6 +246,7 @@ impl WorkspaceOverlay {
         if let Some(entry) = self.notes.get_mut(&old_path.comparison_key()) {
             entry.path = new_path;
             entry.current = Some(text);
+            entry.edits.clear();
             entry.dirty = true;
             self.invalidate_resolver();
         }

@@ -204,18 +204,7 @@ fn apply_existing_note(
     if has_note_edits
         || (ctx.patch.move_to.is_none() && ctx.patch.add_to.is_empty() && plugin_props.is_empty())
     {
-        apply_note_patch(
-            overlay,
-            state,
-            &note_path,
-            current_text,
-            ctx.offsets
-                .get(&note_path.comparison_key())
-                .map(Vec::as_slice),
-            ctx.patch,
-            &fm_props,
-            ctx.skip_read_check(),
-        )?;
+        apply_note_patch(overlay, state, ctx, &note_path, current_text, &fm_props)?;
     }
     let mut final_note_path = note_path.clone();
     if state.blocked.len() == blocked_before {
@@ -415,54 +404,53 @@ fn apply_item_target(
         .resolved_path
         .as_ref()
         .map(|p| overlay.resolve_linked_child(p));
+    let mut item_ctx = ItemEditContext {
+        parent_path,
+        item: &item,
+        kind,
+        new_checked,
+        indent_prefix: &indent_prefix,
+        lines: &mut lines,
+    };
     if let Some(child_path) = &resolved_child {
-        apply_linked_child_item(
-            overlay,
-            state,
-            ctx,
-            parent_path,
-            child_path,
-            &item,
-            kind,
-            new_checked,
-            &indent_prefix,
-            &mut lines,
-        )?;
+        apply_linked_child_item(overlay, state, ctx, &mut item_ctx, child_path)?;
     } else if ctx.photo.is_some() || ctx.patch.requires_child_file() {
-        promote_inline_item_to_child(
-            overlay,
-            state,
-            ctx,
-            parent_path,
-            &item,
-            kind,
-            new_checked,
-            &indent_prefix,
-            &mut lines,
-        )?;
+        promote_inline_item_to_child(overlay, state, ctx, &mut item_ctx)?;
     } else {
         // Pure inline item update (checked).
-        lines[item.line_index] = format!(
-            "{indent_prefix}{}",
-            format_list_item_line(kind, new_checked, &item.title, None)
+        item_ctx.lines[item_ctx.item.line_index] = format!(
+            "{}{}",
+            item_ctx.indent_prefix,
+            format_list_item_line(
+                item_ctx.kind,
+                item_ctx.new_checked,
+                &item_ctx.item.title,
+                None,
+            )
         );
-        overlay.set_text(parent_path, join_lines_with_trailing_nl(&lines));
+        overlay.set_text(
+            item_ctx.parent_path,
+            join_lines_with_trailing_nl(item_ctx.lines),
+        );
     }
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ItemEditContext<'a> {
+    parent_path: WorkspacePath,
+    item: &'a ParsedItem,
+    kind: ListKind,
+    new_checked: Option<bool>,
+    indent_prefix: &'a str,
+    lines: &'a mut [String],
+}
+
 fn apply_linked_child_item(
     overlay: &mut WorkspaceOverlay,
     state: &mut PlanState,
     ctx: &PatchTargetContext<'_>,
-    parent_path: WorkspacePath,
+    item_ctx: &mut ItemEditContext<'_>,
     child_path: &WorkspacePath,
-    item: &ParsedItem,
-    kind: ListKind,
-    new_checked: Option<bool>,
-    indent_prefix: &str,
-    lines: &mut [String],
 ) -> Result<()> {
     if ctx.allow_broken_links() {
         state
@@ -479,7 +467,8 @@ fn apply_linked_child_item(
             .pending_plugin_props
             .push((child_path.clone(), plugin_id, key, val));
     }
-    let child_exists = child_path != &parent_path && overlay.get_text(child_path).is_some();
+    let child_exists =
+        child_path != &item_ctx.parent_path && overlay.get_text(child_path).is_some();
     let route_checked_to_child = ctx.patch.checked.is_some()
         && (child_exists
             || ctx.patch.content.is_some()
@@ -505,42 +494,34 @@ fn apply_linked_child_item(
         let child_text = overlay
             .get_text(child_path)
             .map(str::to_owned)
-            .unwrap_or_else(|| write_leading_h1("", &item.title, false));
-        apply_note_patch(
-            overlay,
-            state,
-            child_path,
-            child_text,
-            ctx.offsets
-                .get(&child_path.comparison_key())
-                .map(Vec::as_slice),
-            ctx.patch,
-            &fm_props,
-            ctx.skip_read_check(),
-        )?;
+            .unwrap_or_else(|| write_leading_h1("", &item_ctx.item.title, false));
+        apply_note_patch(overlay, state, ctx, child_path, child_text, &fm_props)?;
     }
     if ctx.patch.checked.is_some() && !route_checked_to_child {
-        let rel = relative_link_path(&parent_path, child_path);
-        lines[item.line_index] = format!(
-            "{indent_prefix}{}",
-            format_list_item_line(kind, new_checked, &item.title, Some(&rel))
+        let rel = relative_link_path(&item_ctx.parent_path, child_path);
+        item_ctx.lines[item_ctx.item.line_index] = format!(
+            "{}{}",
+            item_ctx.indent_prefix,
+            format_list_item_line(
+                item_ctx.kind,
+                item_ctx.new_checked,
+                &item_ctx.item.title,
+                Some(&rel),
+            )
         );
-        overlay.set_text(parent_path, join_lines_with_trailing_nl(lines));
+        overlay.set_text(
+            item_ctx.parent_path.clone(),
+            join_lines_with_trailing_nl(item_ctx.lines),
+        );
     }
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn promote_inline_item_to_child(
     overlay: &mut WorkspaceOverlay,
     state: &mut PlanState,
     ctx: &PatchTargetContext<'_>,
-    parent_path: WorkspacePath,
-    item: &ParsedItem,
-    kind: ListKind,
-    new_checked: Option<bool>,
-    indent_prefix: &str,
-    lines: &mut [String],
+    item_ctx: &mut ItemEditContext<'_>,
 ) -> Result<()> {
     if !ctx.patch.replace.is_empty() {
         let target_display = LogicalPath::parse(ctx.raw_path)
@@ -555,11 +536,12 @@ fn promote_inline_item_to_child(
         });
         return Ok(());
     }
-    let child_title = item.title.as_str();
+    let child_title = item_ctx.item.title.as_str();
     let mut existing_keys = overlay.existing_keys();
     let companion_dir = overlay
         .path_resolver()
-        .companion_dir_for_storage(&parent_path);
+        .companion_dir_for_storage(&item_ctx.parent_path)
+        .to_owned();
     let child_path =
         WorkspacePath::propose_child_path_in_dir(&companion_dir, child_title, &existing_keys)?;
     let (mut fm_props, plugin_props) = partition_properties(&ctx.patch.properties)?;
@@ -568,7 +550,7 @@ fn promote_inline_item_to_child(
             .pending_plugin_props
             .push((child_path.clone(), plugin_id, key, val));
     }
-    if new_checked == Some(true)
+    if item_ctx.new_checked == Some(true)
         && !fm_props
             .keys()
             .any(|k| notes_peer::property_schema::normalize_property_key_str(k) == "checked")
@@ -602,12 +584,16 @@ fn promote_inline_item_to_child(
     if let Some(photo) = ctx.photo {
         state.resolved_photo_path = Some(photo.append_to(overlay, &child_path)?);
     }
-    let rel = relative_link_path(&parent_path, &child_path);
-    lines[item.line_index] = format!(
-        "{indent_prefix}{}",
-        format_list_item_line(kind, new_checked, child_title, Some(&rel))
+    let rel = relative_link_path(&item_ctx.parent_path, &child_path);
+    item_ctx.lines[item_ctx.item.line_index] = format!(
+        "{}{}",
+        item_ctx.indent_prefix,
+        format_list_item_line(item_ctx.kind, item_ctx.new_checked, child_title, Some(&rel))
     );
-    overlay.set_text(parent_path, join_lines_with_trailing_nl(lines));
+    overlay.set_text(
+        item_ctx.parent_path.clone(),
+        join_lines_with_trailing_nl(item_ctx.lines),
+    );
     Ok(())
 }
 
@@ -619,7 +605,8 @@ fn partition_properties(
     let mut plugin_props = Vec::new();
     for (k, v) in properties {
         ensure!(
-            !notes_peer::property_schema::is_observed_metadata_key(k),
+            !notes_peer::property_schema::is_observed_metadata_key(k)
+                && !notes_peer::property_schema::is_plugin_computed_property_key_str(k),
             "property '{k}' is computed and cannot be set"
         );
         if let Some(owner) = registry.property_owner(k) {
@@ -631,17 +618,20 @@ fn partition_properties(
     Ok((fm_props, plugin_props))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_note_patch(
     overlay: &mut WorkspaceOverlay,
     state: &mut PlanState,
+    ctx: &PatchTargetContext<'_>,
     note_path: &WorkspacePath,
     current_text: String,
-    anchored_offsets: Option<&[Option<usize>]>,
-    patch: &NodePatch,
     fm_props: &BTreeMap<String, Value>,
-    skip_read_check: bool,
 ) -> Result<()> {
+    let anchored_offsets = ctx
+        .offsets
+        .get(&note_path.comparison_key())
+        .map(Vec::as_slice);
+    let patch = ctx.patch;
+    let skip_read_check = ctx.skip_read_check();
     let mut updated = current_text;
     if !patch.replace.is_empty() {
         let fm = parse_validated_frontmatter(&updated)?;
@@ -784,13 +774,14 @@ fn append_items_to_note(
     let mut lines = outline.lines.clone();
     let mut existing_keys = overlay.existing_keys();
     let mut generated_children = Vec::new();
-    let (kind, insert_at) = if let Some(root) = outline.sections.iter().find(|s| s.id == "root") {
-        (root.kind, root.end_line)
-    } else if let Some(first) = outline.sections.first() {
-        (first.kind, first.end_line)
-    } else {
-        (ListKind::Checkboxes, lines.len())
-    };
+    let (kind, insert_at) =
+        if let Some(root) = outline.sections.iter().find(|s| s.heading_line.is_none()) {
+            (root.kind, root.end_line)
+        } else if let Some(first) = outline.sections.first() {
+            (first.kind, first.end_line)
+        } else {
+            (ListKind::Checkboxes, lines.len())
+        };
     let mut new_lines = Vec::new();
     for item in items_to_add {
         new_lines.push(materialize_item_input(

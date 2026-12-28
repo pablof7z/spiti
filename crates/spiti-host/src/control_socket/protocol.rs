@@ -162,15 +162,6 @@ fn default_presence_ttl_secs() -> u64 {
 }
 
 #[derive(Debug, Serialize)]
-pub struct NoteListItem {
-    pub path: String,
-    pub created_at_ms: i64,
-    pub updated_at_ms: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_by: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum ControlResponse {
     Ok {

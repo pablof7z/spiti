@@ -264,15 +264,20 @@ pub(super) fn spawn_group_hook_watcher_inner(
                         .zip(prev_known)
                         .map(|(h, k)| (h.id, k))
                         .collect();
-                    let next_needs_attachment_kinds = next
-                        .hooks
-                        .iter()
-                        .any(|h| h.enabled && !h.attachment_kinds.is_empty());
-                    let fallback_known = workspace
-                        .with_checkpoint(|store, _| {
-                            snapshot_known_notes(&peer, store, next_needs_attachment_kinds)
-                        })
-                        .unwrap_or_default();
+                    let needs_fallback = hooks.iter().any(|h| !prev_by_id.contains_key(&h.id));
+                    let fallback_known = if needs_fallback {
+                        let next_needs_attachment_kinds = next
+                            .hooks
+                            .iter()
+                            .any(|h| h.enabled && !h.attachment_kinds.is_empty());
+                        workspace
+                            .with_checkpoint(|store, _| {
+                                snapshot_known_notes(&peer, store, next_needs_attachment_kinds)
+                            })
+                            .unwrap_or_default()
+                    } else {
+                        HashMap::new()
+                    };
                     hook_known = hooks
                         .iter()
                         .map(|h| {
@@ -339,6 +344,7 @@ pub(super) fn spawn_group_hook_watcher_inner(
                             let mut settings_changed = false;
                             let mut assets_changed = false;
                             let mut catalog_remote = false;
+                            let mut settings_remote = false;
                             let mut assets_remote = false;
                             let mut note_rooms: Vec<(Uuid, String, bool)> = Vec::new();
                             let mut plugin_rooms: Vec<(Uuid, String, bool)> = Vec::new();
@@ -352,7 +358,7 @@ pub(super) fn spawn_group_hook_watcher_inner(
                                     settings_changed = true;
                                     if change_log.has_remote_change_since(prev_cursor, SETTINGS_ROOM)
                                     {
-                                        catalog_remote = true;
+                                        settings_remote = true;
                                     }
                                 } else if room == notes_peer::workspace::ASSETS_ROOM {
                                     assets_changed = true;
@@ -393,6 +399,7 @@ pub(super) fn spawn_group_hook_watcher_inner(
                                     &mut pending,
                                     now,
                                     catalog_remote,
+                                    settings_remote,
                                     settings_changed,
                                 );
                             }
@@ -587,6 +594,7 @@ pub(super) fn spawn_group_hook_watcher_inner(
                                 &hook_known,
                                 &mut pending,
                                 now,
+                                true,
                                 true,
                                 true,
                             );

@@ -259,6 +259,16 @@ impl HookConfigStore {
     ) -> Result<HookApplyOutcome> {
         let _guard = self.write_lock.lock().await;
         let disk = load_disk_state(&self.config_path, &self.companion_hooks_path)?;
+        self.save_hook_locked(disk, expected_revision, original_id, updated)
+    }
+
+    fn save_hook_locked(
+        &self,
+        disk: ActiveHookSnapshot,
+        expected_revision: &str,
+        original_id: Option<&str>,
+        updated: HookConfig,
+    ) -> Result<HookApplyOutcome> {
         if disk.revision != expected_revision {
             return Ok(HookApplyOutcome {
                 saved: false,
@@ -340,37 +350,6 @@ impl HookConfigStore {
         hook_id: Option<&str>,
         enabled: bool,
     ) -> Result<HookApplyOutcome> {
-        if let Some(id) = hook_id {
-            let disk = {
-                let _guard = self.write_lock.lock().await;
-                load_disk_state(&self.config_path, &self.companion_hooks_path)?
-            };
-            if disk.revision != expected_revision {
-                return Ok(HookApplyOutcome {
-                    saved: false,
-                    activated: false,
-                    conflict: true,
-                    error: Some(format!(
-                        "hooks configuration changed externally (expected revision {}, current disk revision {})",
-                        short_rev(expected_revision),
-                        short_rev(&disk.revision)
-                    )),
-                    status: self.status(),
-                });
-            }
-            let Some(mut hook) = disk.hooks.into_iter().find(|h| h.id == id) else {
-                return Ok(HookApplyOutcome {
-                    saved: false,
-                    activated: false,
-                    conflict: false,
-                    error: Some(format!("hook '{id}' not found")),
-                    status: self.status(),
-                });
-            };
-            hook.enabled = enabled;
-            return self.save_hook(expected_revision, Some(id), hook).await;
-        }
-
         let _guard = self.write_lock.lock().await;
         let disk = load_disk_state(&self.config_path, &self.companion_hooks_path)?;
         if disk.revision != expected_revision {
@@ -385,6 +364,20 @@ impl HookConfigStore {
                 )),
                 status: self.status(),
             });
+        }
+
+        if let Some(id) = hook_id {
+            let Some(mut hook) = disk.hooks.iter().find(|h| h.id == id).cloned() else {
+                return Ok(HookApplyOutcome {
+                    saved: false,
+                    activated: false,
+                    conflict: false,
+                    error: Some(format!("hook '{id}' not found")),
+                    status: self.status(),
+                });
+            };
+            hook.enabled = enabled;
+            return self.save_hook_locked(disk, expected_revision, Some(id), hook);
         }
 
         persist_global_enabled_in_config_json(&self.config_path, enabled)?;

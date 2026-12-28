@@ -6,15 +6,13 @@ use notes_peer::{
     markdown::{atx_heading, parse_validated_frontmatter},
     workspace_path::{WorkspacePath, slugify_label},
 };
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use super::{
     patch::ListKind,
     path_helpers::{
-        canonical_tree_path_with_resolver, parse_item_link, resolve_link_target_with_resolver,
-        stem_from_resolved_or_target,
+        parse_item_link, resolve_link_target_with_resolver, stem_from_resolved_or_target,
     },
-    read_json::{CapturedReadNote, ReadProperties, is_read_field, item_to_read_json},
 };
 
 /// Parsed representation of a single list item in a Markdown note.
@@ -250,7 +248,16 @@ impl DocumentOutline {
         flush_prose(&mut prose_buf, &mut blocks);
 
         // Assign deterministic duplicate suffixes (`-2`, `-3`) and record duplicate counts for sections.
-        assign_section_slugs(&mut sections);
+        assign_disambiguated_slugs(
+            &mut sections,
+            |s| s.base_slug.as_str(),
+            |s, total, id| {
+                s.duplicate_count = total;
+                if let Some(id) = id {
+                    s.id = id;
+                }
+            },
+        );
 
         Ok(Self {
             path: path.clone(),
@@ -261,82 +268,6 @@ impl DocumentOutline {
             sections,
             blocks,
         })
-    }
-
-    pub(crate) fn render_captured_note<F>(
-        path: &WorkspacePath,
-        markdown: &str,
-        depth: u32,
-        resolver: &PathResolver,
-        properties: &ReadProperties,
-        is_active: &impl Fn(&WorkspacePath) -> bool,
-        read_child: &F,
-    ) -> Result<Value>
-    where
-        F: Fn(&WorkspacePath) -> Result<Option<CapturedReadNote>>,
-    {
-        Self::parse_with_resolver(path, markdown, Some(resolver))?
-            .to_read_json(depth, resolver, properties, is_active, read_child)
-    }
-
-    /// Renders this outline into the hashless JSON object returned by `spiti read --json`.
-    pub(super) fn to_read_json<F>(
-        &self,
-        depth: u32,
-        resolver: &PathResolver,
-        properties: &ReadProperties,
-        is_active: &impl Fn(&WorkspacePath) -> bool,
-        read_child: &F,
-    ) -> Result<Value>
-    where
-        F: Fn(&WorkspacePath) -> Result<Option<CapturedReadNote>>,
-    {
-        let mut obj = Map::new();
-        obj.insert("ok".into(), Value::Bool(true));
-        obj.insert(
-            "path".into(),
-            Value::String(canonical_tree_path_with_resolver(&self.path, resolver)),
-        );
-        if let Some(title) = &self.title {
-            obj.insert("title".into(), Value::String(title.clone()));
-        }
-        for (key, value) in self.read_properties(properties) {
-            if !is_read_field(&key) {
-                obj.insert(key, value);
-            }
-        }
-        let mut content = Vec::new();
-        for block in &self.blocks {
-            match block {
-                ParsedBlock::Prose(text) => content.push(Value::String(text.clone())),
-                ParsedBlock::Section(idx) => {
-                    let sec = &self.sections[*idx];
-                    let mut sec_obj = Map::new();
-                    let label = sec.title.clone().unwrap_or_else(|| "root".to_owned());
-                    match sec.kind {
-                        ListKind::Checkboxes => {
-                            sec_obj.insert("checkboxes".into(), Value::String(label));
-                        }
-                        ListKind::Bullets => {
-                            sec_obj.insert("bullets".into(), Value::String(label));
-                        }
-                    }
-                    sec_obj.insert("id".into(), Value::String(sec.id.clone()));
-                    let mut items_json = Vec::new();
-                    for item in &sec.items {
-                        if let Some(item) =
-                            item_to_read_json(item, depth, resolver, is_active, read_child)?
-                        {
-                            items_json.push(item);
-                        }
-                    }
-                    sec_obj.insert("items".into(), Value::Array(items_json));
-                    content.push(Value::Object(sec_obj));
-                }
-            }
-        }
-        obj.insert("content".into(), Value::Array(content));
-        Ok(Value::Object(obj))
     }
 }
 
@@ -453,38 +384,35 @@ fn parse_item_tree(
             i += 1;
         }
     }
-    assign_item_slugs(&mut raw_items);
+    assign_disambiguated_slugs(
+        &mut raw_items,
+        |item| item.base_slug.as_str(),
+        |item, total, id| {
+            item.duplicate_count = total;
+            if let Some(id) = id {
+                item.id = id;
+            }
+        },
+    );
     raw_items
 }
 
-fn assign_section_slugs(sections: &mut [ParsedSection]) {
+fn assign_disambiguated_slugs<T>(
+    entries: &mut [T],
+    base_slug: impl Fn(&T) -> &str,
+    mut apply: impl FnMut(&mut T, usize, Option<String>),
+) {
     let mut totals: HashMap<String, usize> = HashMap::new();
-    for s in sections.iter() {
-        *totals.entry(s.base_slug.clone()).or_insert(0) += 1;
+    for entry in entries.iter() {
+        *totals.entry(base_slug(entry).to_owned()).or_insert(0) += 1;
     }
     let mut seen: HashMap<String, usize> = HashMap::new();
-    for s in sections.iter_mut() {
-        s.duplicate_count = *totals.get(&s.base_slug).unwrap_or(&1);
-        let n = seen.entry(s.base_slug.clone()).or_insert(0);
+    for entry in entries.iter_mut() {
+        let slug = base_slug(entry).to_owned();
+        let total = *totals.get(&slug).unwrap_or(&1);
+        let n = seen.entry(slug.clone()).or_insert(0);
         *n += 1;
-        if *n > 1 {
-            s.id = format!("{}-{n}", s.base_slug);
-        }
-    }
-}
-
-fn assign_item_slugs(items: &mut [ParsedItem]) {
-    let mut totals: HashMap<String, usize> = HashMap::new();
-    for item in items.iter() {
-        *totals.entry(item.base_slug.clone()).or_insert(0) += 1;
-    }
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    for item in items.iter_mut() {
-        item.duplicate_count = *totals.get(&item.base_slug).unwrap_or(&1);
-        let n = seen.entry(item.base_slug.clone()).or_insert(0);
-        *n += 1;
-        if *n > 1 {
-            item.id = format!("{}-{n}", item.base_slug);
-        }
+        let disambiguated = (*n > 1).then(|| format!("{slug}-{n}"));
+        apply(entry, total, disambiguated);
     }
 }

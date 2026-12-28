@@ -5,8 +5,17 @@ use super::bridge::MacUiCommandBridge;
 #[cfg(any(target_os = "macos", target_os = "linux", target_abi = "macabi"))]
 struct RunningServer {
     socket_path: String,
+    bound_inode: Option<(u64, u64)>,
     shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
     runtime: Option<tokio::runtime::Runtime>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_abi = "macabi"))]
+fn socket_inode(path: &str) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| (meta.dev(), meta.ino()))
 }
 
 /// Local Unix-domain socket command server hosted in `spiti-host` for Mac Catalyst.
@@ -137,6 +146,7 @@ impl MacHostServer {
             });
 
             *guard = Some(RunningServer {
+                bound_inode: socket_inode(&socket_path),
                 socket_path,
                 shutdown_tx: Some(shutdown_tx),
                 runtime: Some(runtime),
@@ -175,7 +185,12 @@ impl MacHostServer {
                     rt.shutdown_timeout(std::time::Duration::from_millis(250));
                 }
             }
-            let _ = std::fs::remove_file(&srv.socket_path);
+            if srv
+                .bound_inode
+                .is_none_or(|expected| socket_inode(&srv.socket_path) == Some(expected))
+            {
+                let _ = std::fs::remove_file(&srv.socket_path);
+            }
         }
     }
 }

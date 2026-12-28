@@ -5,6 +5,7 @@ pub(crate) mod plugin_subscribers;
 pub(crate) mod runner;
 pub(crate) mod search;
 pub(crate) mod state_diff;
+mod subprocess;
 pub(crate) mod watcher;
 
 #[cfg(test)]

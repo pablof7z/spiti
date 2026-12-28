@@ -2540,21 +2540,46 @@ def check_placement_vocabulary_sync(root: pathlib.Path) -> list[str]:
 SPITI_HOST_RUST_PROD_LINE_CEILING = 900
 
 
+def _count_rust_prod_lines(lines: list[str]) -> int:
+    """Count non-test lines in a Rust file, stripping only #[cfg(...test...)] mod blocks."""
+    cfg_test_re = re.compile(r"^\s*#\[cfg\(.*test")
+    mod_decl_re = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z0-9_]+\s*\{")
+    attr_or_blank_re = re.compile(r"^\s*(?:#\[.*\]|//.*)?$")
+    prod = 0
+    i = 0
+    n = len(lines)
+    while i < n:
+        if cfg_test_re.match(lines[i]):
+            # Look ahead past stacked attributes/comments to see if this gates a `mod foo { ... }`.
+            j = i + 1
+            while j < n and attr_or_blank_re.match(lines[j]):
+                j += 1
+            if j < n and mod_decl_re.match(lines[j]):
+                depth = 0
+                k = j
+                while k < n:
+                    depth += lines[k].count("{") - lines[k].count("}")
+                    k += 1
+                    if depth <= 0:
+                        break
+                i = k
+                continue
+        prod += 1
+        i += 1
+    return prod
+
+
 def check_spiti_host_rust_file_line_ceiling(root: pathlib.Path) -> list[str]:
     """Enforce a 900-line production code ceiling on Rust files in crates/spiti-host/src/."""
     src_root = root / "crates" / "spiti-host" / "src"
     if not src_root.is_dir():
         return []
     errors: list[str] = []
-    cfg_test_re = re.compile(r"^\s*#\[cfg\(.*test")
     for path in sorted(src_root.rglob("*.rs")):
         if path.name in ("tests.rs", "preview_tests.rs") or path.name.endswith("_tests.rs"):
             continue
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        prod_lines = next(
-            (idx for idx, line in enumerate(lines) if cfg_test_re.match(line)),
-            len(lines),
-        )
+        prod_lines = _count_rust_prod_lines(lines)
         if prod_lines > SPITI_HOST_RUST_PROD_LINE_CEILING:
             rel = path.relative_to(root)
             errors.append(
@@ -2562,6 +2587,28 @@ def check_spiti_host_rust_file_line_ceiling(root: pathlib.Path) -> list[str]:
                 f"(ceiling: {SPITI_HOST_RUST_PROD_LINE_CEILING}). Extract a cohesive submodule "
                 "instead of growing a monolith."
             )
+    return errors
+
+
+def check_spiti_host_layering(root: pathlib.Path) -> list[str]:
+    """Ensure domain modules in crates/spiti-host do not depend on transport module control_socket."""
+    src_root = root / "crates" / "spiti-host" / "src"
+    if not src_root.is_dir():
+        return []
+    errors: list[str] = []
+    forbidden_import_re = re.compile(r"\b(?:crate|super)::control_socket\b")
+    for rel_name in ("workspace_peer.rs", "search_engine.rs"):
+        path = src_root / rel_name
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            if forbidden_import_re.search(line):
+                rel = path.relative_to(root)
+                errors.append(
+                    f"{rel}:{line_no}: [spiti-host-layering] domain module must not import "
+                    "transport module `control_socket`; place shared domain types in `workspace_peer`."
+                )
     return errors
 
 
@@ -2615,6 +2662,7 @@ def main(argv: list[str]) -> int:
         + check_workspace_store_published_ratchet(root)
         + check_swift_file_line_ceiling(root)
         + check_spiti_host_rust_file_line_ceiling(root)
+        + check_spiti_host_layering(root)
         + check_big_o_perf_heuristics(root)
         + check_effect_dep_graph(root)
         + check_no_composite_command_ui_jargon(root)

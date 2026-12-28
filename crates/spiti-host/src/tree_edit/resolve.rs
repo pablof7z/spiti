@@ -316,8 +316,12 @@ impl WorkspaceOverlay {
             );
         }
 
-        // 2. If there is an untitled `root` section, allow addressing its items directly without `/root/`.
-        if let Some(root_idx) = outline.sections.iter().position(|s| s.id == "root") {
+        // 2. If there is an untitled root section, allow addressing its items directly without `/root/`.
+        if let Some(root_idx) = outline
+            .sections
+            .iter()
+            .position(|s| s.heading_line.is_none())
+        {
             let res = self.match_item_in_section(
                 raw_path,
                 note_path.clone(),
