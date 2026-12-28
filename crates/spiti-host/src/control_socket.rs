@@ -167,6 +167,14 @@ pub enum ControlRequest {
         #[serde(default)]
         timeout_secs: Option<u64>,
     },
+    Doctor {
+        #[serde(default)]
+        group: Option<String>,
+        #[serde(default)]
+        fix: bool,
+        #[serde(default)]
+        prune_orphans: bool,
+    },
 }
 
 fn default_presence_ttl_secs() -> u64 {
@@ -959,6 +967,40 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 },
             }
         }
+        ControlRequest::Doctor {
+            group,
+            fix,
+            prune_orphans,
+        } => {
+            let entry = match manager.resolve(group.as_deref()).await {
+                Ok(entry) => entry,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "group_not_found".into(),
+                        message: err.to_string(),
+                    };
+                }
+            };
+            match crate::doctor::run_doctor(
+                entry.workspace.clone(),
+                &entry.peer,
+                &entry.edit_lock,
+                crate::doctor::DoctorOptions { fix, prune_orphans },
+            )
+            .await
+            {
+                Ok(report) => ControlResponse::Ok {
+                    ok: true,
+                    body: serde_json::to_value(report).unwrap_or_default(),
+                },
+                Err(err) => ControlResponse::Error {
+                    ok: false,
+                    error: "doctor_failed".into(),
+                    message: err.to_string(),
+                },
+            }
+        }
         ControlRequest::Move {
             group,
             from,
@@ -1426,6 +1468,73 @@ mod tests {
         assert_eq!(mat_items.len(), 1);
         let local_path = mat_items[0]["local_path"].as_str().unwrap();
         assert_eq!(fs::read(local_path)?, b"rpc-audio-bytes");
+
+        let _ = shutdown_tx.send(());
+        let _ = task.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn doctor_rpc_detects_and_repairs_broken_attachment() -> Result<()> {
+        let dir = TempDir::new()?;
+        let (manager, socket_path) = setup_test_manager(&dir)?;
+        let entry = manager.resolve(None).await?;
+
+        let src_img = dir.path().join("shot.png");
+        fs::write(&src_img, b"rpc-png-bytes")?;
+        entry.workspace.with_checkpoint(|store, files| {
+            let wp = notes_peer::workspace_path::WorkspacePath::parse("projects/nav/foo.md")?;
+            crate::write_tx::write_live_note_to_store(
+                store,
+                files,
+                &wp,
+                "# Foo\n\n![Shot](foo/shot.png)\n",
+                None,
+            )?;
+            notes_peer::workspace_ops::import_asset_from_file(
+                store,
+                Some(files),
+                &src_img,
+                &notes_peer::workspace_path::AssetPath::parse("projects/foo/shot.png")?,
+            )?;
+            Ok(())
+        })?;
+
+        let server = ControlSocketServer::bind(&socket_path, manager)?;
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _ = server
+                .run_until_shutdown(shutdown_rx, std::time::Duration::from_secs(2))
+                .await;
+        });
+
+        let check = send_rpc(
+            &socket_path,
+            &ControlRequest::Doctor {
+                group: None,
+                fix: false,
+                prune_orphans: false,
+            },
+        )
+        .await?;
+        assert_eq!(check["ok"], true);
+        assert_eq!(check["healthy"], false);
+        assert_eq!(check["error_count"], 1);
+
+        let fixed = send_rpc(
+            &socket_path,
+            &ControlRequest::Doctor {
+                group: None,
+                fix: true,
+                prune_orphans: false,
+            },
+        )
+        .await?;
+        assert_eq!(fixed["ok"], true);
+        assert_eq!(fixed["healthy"], true);
+        assert_eq!(fixed["fixed_count"], 1);
+        assert_eq!(fixed["error_count"], 0);
+        assert_eq!(fixed["warning_count"], 0);
 
         let _ = shutdown_tx.send(());
         let _ = task.await;

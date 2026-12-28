@@ -18,10 +18,10 @@ use notes_peer::{
     group::{GroupInvite, PEOPLE_ROOM, People, label},
 };
 use spiti_cli::{
-    ApplyArgs, AttachArgs, AttachmentsArgs, Cli, Command, DeviceCommand, EditArgs, GroupCommand,
-    GroupJoinArgs, GroupLeaveArgs, GroupListArgs, HookCommand, HookLogArgs, HookTestArgs, ListArgs,
-    MoveArgs, ParseOutcome, PresenceCommand, PropCommand, ReadArgs, WatchArgs, build_cli_command,
-    cli_styles, generate_completions, parse_cli_from,
+    ApplyArgs, AttachArgs, AttachmentsArgs, Cli, Command, DeviceCommand, DoctorArgs, EditArgs,
+    GroupCommand, GroupJoinArgs, GroupLeaveArgs, GroupListArgs, HookCommand, HookLogArgs,
+    HookTestArgs, ListArgs, MoveArgs, ParseOutcome, PresenceCommand, PropCommand, ReadArgs,
+    WatchArgs, build_cli_command, cli_styles, generate_completions, parse_cli_from,
 };
 use spiti_host::{
     cli_path::{display_path_without_catalog, missing_note_error},
@@ -160,6 +160,7 @@ async fn run(cli: Cli) -> Result<()> {
             let group = args.group.resolved();
             run_watch(&socket_path, group, args).await
         }
+        Command::Doctor(args) => run_doctor(args).await,
         Command::Group { action } => run_group(action).await,
         Command::Device { action } => match action {
             DeviceCommand::Pair(args) => {
@@ -1477,6 +1478,84 @@ async fn run_attachments(args: AttachmentsArgs) -> Result<()> {
                 println!("{kind}\t{asset_path}\t{local_path}");
             }
         }
+    }
+    Ok(())
+}
+
+async fn run_doctor(args: DoctorArgs) -> Result<()> {
+    let socket = args.socket.resolve_socket_path()?;
+    let group = args.group.resolved();
+    let response = rpc_call(
+        &socket,
+        &ControlRequest::Doctor {
+            group,
+            fix: args.fix,
+            prune_orphans: args.prune_orphans,
+        },
+    )
+    .await?;
+    let healthy = response
+        .get("healthy")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&response)?);
+    } else {
+        let checked_notes = response
+            .get("checked_notes")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let checked_assets = response
+            .get("checked_assets")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let error_count = response
+            .get("error_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let warning_count = response
+            .get("warning_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if let Some(fixed) = response.get("fixed").and_then(|v| v.as_array())
+            && !fixed.is_empty()
+        {
+            println!("Fixed ({}):", fixed.len());
+            for item in fixed {
+                let msg = item.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                println!("  fixed: {msg}");
+            }
+        }
+        if let Some(issues) = response.get("issues").and_then(|v| v.as_array())
+            && !issues.is_empty()
+        {
+            println!("Issues ({error_count} error(s), {warning_count} warning(s)):");
+            for item in issues {
+                let severity = item
+                    .get("severity")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("error");
+                let msg = item.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                println!("  [{severity}] {msg}");
+            }
+            let has_fixable_errors = issues.iter().any(|i| {
+                i.get("severity").and_then(|v| v.as_str()) == Some("error")
+                    && i.get("fixable").and_then(|v| v.as_bool()) == Some(true)
+            });
+            if !args.fix && has_fixable_errors {
+                println!("Run `spiti doctor --fix` to repair unambiguous issues.");
+            }
+        }
+        if healthy && warning_count == 0 {
+            println!("Healthy ({checked_notes} notes, {checked_assets} assets checked).");
+        } else if healthy {
+            println!(
+                "No errors ({checked_notes} notes, {checked_assets} assets checked; {warning_count} warning(s))."
+            );
+        }
+    }
+    if !healthy {
+        std::process::exit(1);
     }
     Ok(())
 }

@@ -351,6 +351,19 @@ pub(crate) enum Command {
     )]
     Watch(WatchArgs),
 
+    /// Check workspace integrity and optionally repair broken attachments or blobs
+    #[command(
+        display_order = 111,
+        long_about = "Inspect a group for broken attachment references, missing local blobs, and orphaned asset catalog entries.\n\nPass `--fix` to apply safe, non-destructive repairs (relocating unambiguous orphaned assets, importing local disk files, rewriting stale relative attachment paths, and restoring missing blobs from matching disk files). Pass `--fix --prune-orphans` to also tombstone unreferenced assets.\n\nExits with code 0 when no errors remain, or code 1 when errors are present.",
+        after_long_help = styled_examples(&[
+            "spiti doctor -g personal",
+            "spiti doctor --fix -g personal",
+            "spiti doctor --fix --prune-orphans -g personal",
+            "spiti doctor --json -g personal",
+        ])
+    )]
+    Doctor(DoctorArgs),
+
     /// Manage groups (list, create, invite, join, leave)
     #[command(
         display_order = 201,
@@ -930,6 +943,27 @@ pub(crate) struct AttachmentsArgs {
     /// Materialize locally available blobs under the attachments directory
     #[arg(long)]
     pub(crate) materialize: bool,
+
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub(crate) json: bool,
+
+    #[command(flatten)]
+    pub(crate) group: GroupArgs,
+
+    #[command(flatten)]
+    pub(crate) socket: SocketArgs,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct DoctorArgs {
+    /// Apply safe, non-destructive repairs for unambiguous issues
+    #[arg(long)]
+    pub(crate) fix: bool,
+
+    /// Also tombstone unreferenced asset catalog entries (requires --fix)
+    #[arg(long, requires = "fix")]
+    pub(crate) prune_orphans: bool,
 
     /// Emit machine-readable JSON output
     #[arg(long)]
@@ -1867,5 +1901,37 @@ mod tests {
         assert!(args.materialize);
         assert!(args.json);
         assert_eq!(args.group.resolved().as_deref(), Some("personal"));
+    }
+
+    #[test]
+    fn doctor_parses_fix_prune_orphans_json_and_group() {
+        let parsed = parse_cli_from([
+            "spiti",
+            "doctor",
+            "--fix",
+            "--prune-orphans",
+            "--json",
+            "-g",
+            "personal",
+        ]);
+        let ParseOutcome::Run(cli) = parsed else {
+            panic!("doctor command should parse");
+        };
+        let Some(Command::Doctor(args)) = cli.command else {
+            panic!("expected doctor command");
+        };
+        assert!(args.fix);
+        assert!(args.prune_orphans);
+        assert!(args.json);
+        assert_eq!(args.group.resolved().as_deref(), Some("personal"));
+    }
+
+    #[test]
+    fn doctor_rejects_prune_orphans_without_fix() {
+        let parsed = parse_cli_from(["spiti", "doctor", "--prune-orphans", "-g", "personal"]);
+        assert!(
+            matches!(parsed, ParseOutcome::UsageError(_)),
+            "expected --prune-orphans without --fix to fail argument parsing"
+        );
     }
 }
