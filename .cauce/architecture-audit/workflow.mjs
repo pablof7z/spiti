@@ -15,6 +15,9 @@ import { join, resolve } from 'node:path'
  *   ~/Work/cauce/cauce.mjs run .cauce/architecture-audit/workflow.mjs '<config-json-or-path>'
  */
 
+export const DEFAULT_MAX_ROUNDS = 10
+export const FOLLOW_UPS_BACKLOG_PATH = 'docs/architecture-follow-ups.md'
+
 export const AUDIT_RULES = Object.freeze([
   Object.freeze({
     id: 1,
@@ -128,7 +131,33 @@ export function computeTargetRevision({ mode, repo, baseRef, planPath, specPath 
   return hash.digest('hex')
 }
 
-export function validateAttestation({ verdict, blockers, signalTrace, requiresSignalTrace }) {
+export function validateFollowUps(followUps) {
+  if (followUps === undefined || followUps === null) {
+    return { ok: true, items: [] }
+  }
+  if (!Array.isArray(followUps)) {
+    return { ok: false, reason: 'review.follow_ups must be an array of objects' }
+  }
+  const requiredFields = ['title', 'area', 'file', 'whyReal', 'whyOutOfScope']
+  for (let i = 0; i < followUps.length; i += 1) {
+    const item = followUps[i]
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { ok: false, reason: `review.follow_ups[${i}] must be an object` }
+    }
+    const missing = requiredFields.filter(
+      field => typeof item[field] !== 'string' || item[field].trim().length === 0,
+    )
+    if (missing.length > 0) {
+      return {
+        ok: false,
+        reason: `review.follow_ups[${i}] missing non-empty field(s): ${missing.join(', ')}`,
+      }
+    }
+  }
+  return { ok: true, items: followUps }
+}
+
+export function validateAttestation({ verdict, blockers, followUps, signalTrace, requiresSignalTrace }) {
   if (verdict !== 'pass' && verdict !== 'fail') {
     return { ok: false, reason: 'review.verdict must be "pass" or "fail"' }
   }
@@ -142,6 +171,11 @@ export function validateAttestation({ verdict, blockers, signalTrace, requiresSi
     }
   }
   const blockerList = blockers
+
+  const followUpsCheck = validateFollowUps(followUps)
+  if (!followUpsCheck.ok) {
+    return { ok: false, reason: followUpsCheck.reason }
+  }
 
   if (verdict === 'fail') {
     if (blockerList.length === 0) {
@@ -183,30 +217,64 @@ export function validateAttestation({ verdict, blockers, signalTrace, requiresSi
   return { ok: true }
 }
 
-export function buildAuditBrief({ mode, target, hazards = [], structuralInventory = '', depGraphMermaid = '' }) {
+export function buildAuditBrief({
+  mode,
+  target,
+  hazards = [],
+  structuralInventory = '',
+  depGraphMermaid = '',
+  round = 1,
+  maxRounds = DEFAULT_MAX_ROUNDS,
+  priorBlockers = [],
+}) {
   const rulesBlock = AUDIT_RULES.map(r => `${r.id}. **${r.name}:** ${r.detail}`).join('\n')
   const hazardBlock =
-    hazards.length > 0
-      ? [
-          'Detected reactive/async/invalidation hazard surfaces in this diff (Runtime Signal Trace REQUIRED):',
-          ...hazards.slice(0, 30).map(h => `- ${h.file}:${h.line} [${h.kind}] ${h.snippet}`),
-          '',
-          'You MUST submit a structured `review.signal_trace` JSON array with `{ "surface", "trigger", "workPerWakeup", "blastRadiusAndCancellation" }` covering each hazard surface. When tracing `workPerWakeup` across an FFI/IPC call, read the called handler in the repo.',
-        ].join('\n')
-      : 'No static diff hazard triggers detected (set `review.signal_trace=[]` if none apply).'
+    mode === 'plan'
+      ? 'Plan mode: static diff hazard scan does not apply (set `review.signal_trace=[]`).'
+      : hazards.length > 0
+        ? [
+            'Detected reactive/async/invalidation hazard surfaces in this diff (Runtime Signal Trace REQUIRED):',
+            ...hazards.slice(0, 30).map(h => `- ${h.file}:${h.line} [${h.kind}] ${h.snippet}`),
+            '',
+            'You MUST submit a structured `review.signal_trace` JSON array with `{ "surface", "trigger", "workPerWakeup", "blastRadiusAndCancellation" }` covering each hazard surface. When tracing `workPerWakeup` across an FFI/IPC call, read the called handler in the repo.',
+          ].join('\n')
+        : 'No static diff hazard triggers detected (set `review.signal_trace=[]` if none apply).'
 
   const targetBlock =
     mode === 'plan'
       ? `Audit target: plan=${target.plan_path} spec=${target.spec_path ?? '(none)'} (repo=${target.repo})`
       : `Audit target: git diff ${target.base_ref}...HEAD + working tree (repo=${target.repo}, revision=${target.revision.slice(0, 12)})`
 
+  const abstractionRule =
+    mode === 'plan'
+      ? '3. **Plan-Mode Level of Abstraction:** You are auditing a *plan*, not a final code diff. Audit structural architecture: ownership boundaries, legacy deletion, monolith growth, parallel registries, opaque boundary crossings, and coarse signal/polling architecture. Do NOT fail a plan for omitting exhaustive wire-level recovery tables, quota math, or line-by-line error handling that belong in implementation/code review.'
+      : '3. **Review-Mode Concrete Diff Bar:** You are auditing a concrete code diff. Ground every blocker in actual diff lines (and called handlers when tracing FFI/IPC wakeup work). Do NOT block on unrelated pre-existing code outside the diff.'
+
+  const priorRoundBlock =
+    round > 1
+      ? [
+          `## Audit Round Context (Round ${round} of ${maxRounds})`,
+          'Focus on verifying that prior blockers were resolved without introducing new in-scope architectural defects. Do NOT re-litigate settled design choices or widen scope into new subsystems.',
+          ...(Array.isArray(priorBlockers) && priorBlockers.length > 0
+            ? ['Prior round blockers to verify:', ...priorBlockers.map(b => `- ${b}`)]
+            : []),
+        ].join('\n')
+      : ''
+
   return [
-    `You are a zero-context hostile principal software engineer running a Spiti+ ${mode} architecture audit.`,
-    'Ignore formatting and style nits.',
+    `You are a zero-context principal software engineer running a high-signal Spiti+ ${mode} architecture audit.`,
+    'Your job is to catch real in-scope architectural defects — not to invent speculative corner cases or expand scope into unrelated subsystems.',
+    'Ignore formatting, wording, and style nits.',
     '',
     targetBlock,
     '',
-    'Fail if this change introduces ANY of these 9 architectural defects:',
+    '## Scope & Evidence Rules (STRICT)',
+    '1. **Causal-Delta Scope Rule:** Only fail (`review.blockers`) on architectural defects *introduced or worsened by this change* within the spec\'s stated scope. If you notice a real pre-existing bug or tech debt in untouched code or an adjacent subsystem, record it in `review.follow_ups` — NEVER in `review.blockers`.',
+    '2. **Evidence-or-Drop Rule:** Every blocker must cite (a) the Rule number, (b) the concrete in-scope file/symbol/plan section, and (c) the realistic architectural defect or failure mode. Do NOT block on speculative multi-failure cascades or hypothetical edge cases.',
+    abstractionRule,
+    priorRoundBlock ? `\n${priorRoundBlock}` : '',
+    '',
+    'Fail if this change introduces or worsens ANY of these 9 architectural defects within scope:',
     rulesBlock,
     '',
     hazardBlock,
@@ -216,12 +284,67 @@ export function buildAuditBrief({ mode, target, hazards = [], structuralInventor
       ? `Cross-boundary effect/dependency subgraph for this diff (tools/dep_graph.py):\n\`\`\`mermaid\n${depGraphMermaid}\n\`\`\``
       : '',
     '',
+    'Out-of-scope findings (`review.follow_ups`) are allowed on BOTH `pass` and `fail`. Each entry MUST be `{ "title", "area", "file", "whyReal", "whyOutOfScope" }` (all non-empty strings). Use `review.follow_ups=[]` if none.',
+    '',
     'Submit your attestation atomically in ONE `cauce set` command using your `CAUCE_WRITER` capability:',
-    '  - On PASS: `cauce set review.verdict=pass review.blockers=\'[]\' review.signal_trace=\'[...]\'`',
-    '  - On FAIL: `cauce set review.verdict=fail review.blockers=\'["Rule N: ..."]\' review.signal_trace=\'[...]\'`',
+    '  - On PASS: `cauce set review.verdict=pass review.blockers=\'[]\' review.follow_ups=\'[...]\' review.signal_trace=\'[...]\'`',
+    '  - On FAIL: `cauce set review.verdict=fail review.blockers=\'["Rule N: ..."]\' review.follow_ups=\'[...]\' review.signal_trace=\'[...]\'`',
   ]
     .filter(line => line !== null && line !== undefined)
     .join('\n')
+}
+
+export function appendFollowUpsToBacklog(repo, { mode, targetLabel, revision, followUps, date = new Date().toISOString().slice(0, 10) }) {
+  const check = validateFollowUps(followUps)
+  if (!check.ok) {
+    throw new Error(check.reason)
+  }
+  const backlogPath = resolve(repo, FOLLOW_UPS_BACKLOG_PATH)
+  if (check.items.length === 0) {
+    return { backlogPath, added: 0, skipped: 0 }
+  }
+
+  let existing = ''
+  if (existsSync(backlogPath)) {
+    existing = readFileSync(backlogPath, 'utf8')
+  } else {
+    mkdirSync(resolve(repo, 'docs'), { recursive: true })
+    existing = [
+      '# Architecture Audit Follow-Ups',
+      '',
+      'Real pre-existing bugs and adjacent-subsystem architectural debt surfaced during Spiti+ architecture audits without broadening the audited feature\'s scope.',
+      '',
+    ].join('\n')
+  }
+
+  const normalizedExisting = existing.toLowerCase()
+  const newBlocks = []
+  let skipped = 0
+  for (const item of check.items) {
+    const dedupeKey = `${item.title.trim().toLowerCase()}|${item.file.trim().toLowerCase()}`
+    const titlePresent = normalizedExisting.includes(`### ${item.title.trim().toLowerCase()}`)
+    const filePresent = normalizedExisting.includes(`\`${item.file.trim().toLowerCase()}\``)
+    if (titlePresent && filePresent) {
+      skipped += 1
+      continue
+    }
+    newBlocks.push(
+      [
+        `### ${item.title.trim()}`,
+        `- **Area:** ${item.area.trim()} | **File:** \`${item.file.trim()}\` | **Captured:** ${date} (${mode}, \`${targetLabel}\`, rev \`${(revision ?? '').slice(0, 12)}\`)`,
+        `- **Why real:** ${item.whyReal.trim()}`,
+        `- **Why out of scope:** ${item.whyOutOfScope.trim()}`,
+        '',
+      ].join('\n'),
+    )
+    void dedupeKey
+  }
+
+  if (newBlocks.length > 0) {
+    const sep = existing.endsWith('\n\n') ? '' : existing.endsWith('\n') ? '\n' : '\n\n'
+    writeFileSync(backlogPath, `${existing}${sep}${newBlocks.join('\n')}`, 'utf8')
+  }
+  return { backlogPath, added: newBlocks.length, skipped }
 }
 
 function parseInitConfig(rawArg) {
@@ -245,7 +368,20 @@ function parseInitConfig(rawArg) {
   if (mode === 'plan' && !planPath) {
     throw new Error('mode="plan" requires planPath')
   }
-  return { mode, repo, baseRef, planPath, specPath, auditorCmd: auditorCmd.trim() }
+  const roundRaw = cfg.round ?? 1
+  const maxRoundsRaw = cfg.maxRounds ?? cfg.max_rounds ?? DEFAULT_MAX_ROUNDS
+  const round = Number(roundRaw)
+  const maxRounds = Number(maxRoundsRaw)
+  if (!Number.isInteger(round) || round < 1) {
+    throw new Error(`Invalid round "${roundRaw}"; expected a positive integer`)
+  }
+  if (!Number.isInteger(maxRounds) || maxRounds < 1) {
+    throw new Error(`Invalid maxRounds "${maxRoundsRaw}"; expected a positive integer`)
+  }
+  const priorBlockers = Array.isArray(cfg.priorBlockers ?? cfg.prior_blockers)
+    ? (cfg.priorBlockers ?? cfg.prior_blockers).filter(b => typeof b === 'string' && b.trim().length > 0)
+    : []
+  return { mode, repo, baseRef, planPath, specPath, auditorCmd: auditorCmd.trim(), round, maxRounds, priorBlockers }
 }
 
 function checkLiveRevision(attrs) {
@@ -280,6 +416,9 @@ function writeBriefFile(attrs) {
     hazards: attrs.checks?.hazards?.hazards ?? [],
     structuralInventory: attrs.checks?.guardrails?.structuralInventory ?? '',
     depGraphMermaid: attrs.checks?.depGraph?.mermaid ?? '',
+    round: attrs.target.round ?? 1,
+    maxRounds: attrs.target.max_rounds ?? DEFAULT_MAX_ROUNDS,
+    priorBlockers: attrs.target.prior_blockers ?? [],
   })
   writeFileSync(briefPath, content, 'utf8')
   return briefPath
@@ -299,6 +438,9 @@ export default {
       'target.spec_path': cfg.specPath,
       'target.auditor_cmd': cfg.auditorCmd,
       'target.revision': revision,
+      'target.round': cfg.round,
+      'target.max_rounds': cfg.maxRounds,
+      'target.prior_blockers': cfg.priorBlockers,
     }
   },
   attributes: {
@@ -309,6 +451,23 @@ export default {
     'target.spec_path': {},
     'target.auditor_cmd': {},
     'target.revision': {},
+    'target.round': {},
+    'target.max_rounds': {},
+    'target.prior_blockers': {},
+    'checks.roundCap': {
+      inputs: ['target.round', 'target.max_rounds'],
+      compute(a) {
+        const round = a.target.round ?? 1
+        const maxRounds = a.target.max_rounds ?? DEFAULT_MAX_ROUNDS
+        if (round > maxRounds) {
+          return {
+            ok: false,
+            reason: `Audit round ${round} exceeds max_rounds (${maxRounds}); stop looping and escalate to the user.`,
+          }
+        }
+        return { ok: true, round, maxRounds }
+      },
+    },
     'checks.guardrails': {
       inputs: ['target.mode', 'target.repo', 'target.revision'],
       compute(a) {
@@ -407,6 +566,7 @@ export default {
     },
     'review.verdict': { scope: ['target.revision'] },
     'review.blockers': { scope: ['target.revision'] },
+    'review.follow_ups': { scope: ['target.revision'] },
     'review.signal_trace': { scope: ['target.revision'] },
   },
   display: ({ attrs, step }) => {
@@ -424,12 +584,18 @@ export default {
         {
           id: 'preflight-failed',
           to: 'failed',
-          when: a => a.checks?.guardrails?.ok === false || a.checks?.hazards?.ok === false,
+          when: a =>
+            a.checks?.roundCap?.ok === false ||
+            a.checks?.guardrails?.ok === false ||
+            a.checks?.hazards?.ok === false,
         },
         {
           id: 'preflight-passed',
           to: 'audit',
-          when: a => a.checks?.guardrails?.ok === true && a.checks?.hazards?.ok === true,
+          when: a =>
+            a.checks?.roundCap?.ok === true &&
+            a.checks?.guardrails?.ok === true &&
+            a.checks?.hazards?.ok === true,
         },
       ],
     },
@@ -465,11 +631,12 @@ export default {
             const att = validateAttestation({
               verdict: a.review?.verdict,
               blockers: a.review?.blockers,
+              followUps: a.review?.follow_ups,
               signalTrace: a.review?.signal_trace,
               requiresSignalTrace: Boolean(a.checks?.hazards?.requiresSignalTrace),
             })
             if (!att.ok) {
-              return { ok: false, reason: att.reason, missing: ['review.verdict', 'review.signal_trace'] }
+              return { ok: false, reason: att.reason, missing: ['review.verdict', 'review.follow_ups', 'review.signal_trace'] }
             }
             return a.review?.verdict === 'pass'
               ? true
@@ -484,10 +651,11 @@ export default {
             const att = validateAttestation({
               verdict: a.review?.verdict,
               blockers: a.review?.blockers,
+              followUps: a.review?.follow_ups,
               signalTrace: a.review?.signal_trace,
               requiresSignalTrace: false,
             })
-            return att.ok ? true : { ok: false, reason: att.reason, missing: ['review.blockers'] }
+            return att.ok ? true : { ok: false, reason: att.reason, missing: ['review.blockers', 'review.follow_ups'] }
           },
         },
       ],

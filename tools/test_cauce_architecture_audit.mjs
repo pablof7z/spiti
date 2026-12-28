@@ -1,19 +1,24 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 
 import {
   AUDIT_RULES,
+  DEFAULT_MAX_ROUNDS,
+  FOLLOW_UPS_BACKLOG_PATH,
+  appendFollowUpsToBacklog,
   buildAuditBrief,
   computeTargetRevision,
   validateAttestation,
+  validateFollowUps,
 } from '../.cauce/architecture-audit/workflow.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
 const WORKFLOW_PATH = resolve(REPO_ROOT, '.cauce/architecture-audit/workflow.mjs')
+const RECORD_FOLLOWUPS_SCRIPT = resolve(REPO_ROOT, 'tools/record-audit-followups.mjs')
 const GUARDRAIL_SCRIPT = resolve(REPO_ROOT, 'apps/ios/scripts/check-ios-guardrails.py')
 const CAUCE_CLI = resolve(homedir(), 'Work/cauce/cauce.mjs')
 
@@ -103,6 +108,101 @@ test('AUDIT_RULES includes Rule 9 and buildAuditBrief renders all 9 rules', () =
   assert.match(brief, /Runtime Signal Trace REQUIRED/)
   assert.match(brief, /Foo\.swift:10/)
   assert.match(brief, /```mermaid\nflowchart LR\n  A --> B\n```/)
+  assert.match(brief, /Causal-Delta Scope Rule/)
+  assert.match(brief, /Evidence-or-Drop Rule/)
+  assert.match(brief, /Review-Mode Concrete Diff Bar/)
+  assert.match(brief, /review\.follow_ups/)
+
+  const planBrief = buildAuditBrief({
+    mode: 'plan',
+    target: { repo: '/tmp/r', plan_path: 'specs/x/plan.md', spec_path: 'specs/x/spec.md', revision: 'abcdef1234567890' },
+    round: 2,
+    maxRounds: DEFAULT_MAX_ROUNDS,
+    priorBlockers: ['Rule 7: WorkspaceStore monolith growth'],
+  })
+  assert.match(planBrief, /Plan-Mode Level of Abstraction/)
+  assert.match(planBrief, /Audit Round Context \(Round 2 of 10\)/)
+  assert.match(planBrief, /Rule 7: WorkspaceStore monolith growth/)
+})
+
+test('validateFollowUps and validateAttestation allow valid follow_ups on pass and reject malformed items', () => {
+  const validFollowUp = {
+    title: 'Shrink ViewEvaluator.swift',
+    area: 'views',
+    file: 'apps/ios/Spiti/ViewEvaluator.swift',
+    whyReal: 'File is 1,861 lines and duplicates Android filter evaluation',
+    whyOutOfScope: 'Unrelated to omnibar primitives',
+  }
+  assert.equal(validateFollowUps([validFollowUp]).ok, true)
+  assert.equal(
+    validateAttestation({
+      verdict: 'pass',
+      blockers: [],
+      followUps: [validFollowUp],
+      signalTrace: [],
+      requiresSignalTrace: false,
+    }).ok,
+    true,
+  )
+  assert.equal(
+    validateAttestation({
+      verdict: 'pass',
+      blockers: [],
+      followUps: [{ title: 'Missing fields' }],
+      signalTrace: [],
+      requiresSignalTrace: false,
+    }).ok,
+    false,
+  )
+  assert.equal(
+    validateAttestation({
+      verdict: 'pass',
+      blockers: [],
+      followUps: 'not-an-array',
+      signalTrace: [],
+      requiresSignalTrace: false,
+    }).ok,
+    false,
+  )
+})
+
+test('appendFollowUpsToBacklog writes markdown and deduplicates repeat runs idempotently', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'spiti-followups-test-'))
+  try {
+    const items = [
+      {
+        title: 'Extract ViewEvaluator filter engine',
+        area: 'views',
+        file: 'apps/ios/Spiti/ViewEvaluator.swift',
+        whyReal: '1,861-line file exceeds ceiling',
+        whyOutOfScope: 'Outside feature 067 scope',
+      },
+    ]
+    const first = appendFollowUpsToBacklog(dir, {
+      mode: 'plan',
+      targetLabel: 'specs/067/plan.md',
+      revision: '1234567890abcdef',
+      followUps: items,
+      date: '2026-12-28',
+    })
+    assert.equal(first.added, 1)
+    assert.equal(first.skipped, 0)
+    const content = readFileSync(join(dir, FOLLOW_UPS_BACKLOG_PATH), 'utf8')
+    assert.match(content, /### Extract ViewEvaluator filter engine/)
+    assert.match(content, /apps\/ios\/Spiti\/ViewEvaluator\.swift/)
+
+    const second = appendFollowUpsToBacklog(dir, {
+      mode: 'plan',
+      targetLabel: 'specs/067/plan.md',
+      revision: '1234567890abcdef',
+      followUps: items,
+      date: '2026-12-28',
+    })
+    assert.equal(second.added, 0)
+    assert.equal(second.skipped, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('validateAttestation enforces strict blockers array and Runtime Signal Trace', () => {
@@ -267,6 +367,56 @@ test('Cauce admission controller end-to-end: clean pass, staged hazard block, st
     assert.equal(r5.status.step, 'failed')
     assert.equal(existsSync(markerFile), false, 'Auditor must not run when preflight guardrails fail')
     rmSync(badGuardrailRepo, { recursive: true, force: true })
+
+    // 6. Pass with non-empty review.follow_ups succeeds and record-audit-followups.mjs writes backlog file
+    const followUpRepo = makeTempRepo({ extraSwift: 'struct CleanWithFollowUp { let x = 1 }\n' })
+    const followUpsJson = JSON.stringify([
+      {
+        title: 'Pre-existing sync cleanup',
+        area: 'sync',
+        file: 'crates/notes-peer/src/checkpoint.rs',
+        whyReal: 'Full snapshot rewrites on large rooms',
+        whyOutOfScope: 'Outside CleanWithFollowUp scope',
+      },
+    ])
+    const followUpDb = join(workTmp, 'followup-pass.db')
+    const r6 = runCauce(
+      {
+        mode: 'review',
+        repo: followUpRepo,
+        baseRef: 'base-ref',
+        auditorCmd: `"$CAUCE_NODE" --no-warnings "$CAUCE_CLI" set review.verdict=pass 'review.blockers=[]' 'review.follow_ups=${followUpsJson}' 'review.signal_trace=[]'`,
+      },
+      followUpDb,
+    )
+    assert.equal(r6.exitCode, 0, r6.stderr)
+    assert.equal(r6.status.step, 'passed')
+    const recOut = execFileSync(process.execPath, [RECORD_FOLLOWUPS_SCRIPT, followUpDb, followUpRepo], {
+      encoding: 'utf8',
+    })
+    assert.equal(JSON.parse(recOut).added, 1)
+    assert.match(
+      readFileSync(join(followUpRepo, FOLLOW_UPS_BACKLOG_PATH), 'utf8'),
+      /### Pre-existing sync cleanup/,
+    )
+
+    // 7. Round cap exceeded (round 11 > maxRounds 10) fails fast in preflight without invoking auditor
+    const capMarker = join(workTmp, 'auditor-cap-should-not-run')
+    const r7 = runCauce(
+      {
+        mode: 'review',
+        repo: followUpRepo,
+        baseRef: 'base-ref',
+        round: 11,
+        maxRounds: 10,
+        auditorCmd: `touch "${capMarker}" && "$CAUCE_NODE" --no-warnings "$CAUCE_CLI" set review.verdict=pass 'review.blockers=[]' 'review.signal_trace=[]'`,
+      },
+      join(workTmp, 'round-cap.db'),
+    )
+    assert.equal(r7.status.step, 'failed')
+    assert.equal(r7.status.attributes.checks.roundCap.ok, false)
+    assert.equal(existsSync(capMarker), false, 'Auditor must not run when round cap is exceeded')
+    rmSync(followUpRepo, { recursive: true, force: true })
   } finally {
     rmSync(workTmp, { recursive: true, force: true })
   }
