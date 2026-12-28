@@ -691,94 +691,6 @@ struct PathAdvancedContentView: View {
     }
 }
 
-
-
-/// Subtle icon-only dropdown button hinting at the current folder sort and archived visibility.
-struct FolderSortMenuButton: View {
-    let sort: SortSpec
-    var collapseWindow: FolderCollapseWindow = .default
-    var propertyOptions: [CustomSortKeyOption] = []
-    let onSelectSort: (SortSpec) -> Void
-    var onSelectCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
-
-    var body: some View {
-        Menu {
-            Section("Sort By") {
-                ForEach(SortKey.standardFolderKeys) { key in
-                    Button {
-                        if sort.primary.key == key && !sort.isCompound {
-                            onSelectSort(SortSpec(key: key, direction: sort.direction.toggled))
-                        } else {
-                            onSelectSort(SortSpec(key: key, direction: key.defaultDirection))
-                        }
-                    } label: {
-                        if sort.primary.key == key && !sort.isCompound {
-                            Label(key.folderDisplayName, systemImage: "checkmark")
-                        } else {
-                            Text(key.folderDisplayName)
-                        }
-                    }
-                }
-            }
-
-            Section("Order") {
-                ForEach(SortDirection.allCases) { direction in
-                    Button {
-                        var updated = sort
-                        updated.direction = direction
-                        onSelectSort(updated)
-                    } label: {
-                        if sort.direction == direction {
-                            Label(sort.primary.key.directionDisplayName(direction), systemImage: "checkmark")
-                        } else {
-                            Text(sort.primary.key.directionDisplayName(direction))
-                        }
-                    }
-                }
-            }
-
-            CustomSortSubmenu(
-                currentSort: sort,
-                standardKeys: SortKey.standardFolderKeys,
-                propertyOptions: propertyOptions,
-                onSelectSort: onSelectSort
-            )
-
-            if let onSelectCollapseWindow {
-                Menu("Collapse Inactive") {
-                    ForEach(FolderCollapseWindow.allCases) { window in
-                        Button {
-                            onSelectCollapseWindow(window)
-                        } label: {
-                            if collapseWindow == window {
-                                Label(window.displayName, systemImage: "checkmark")
-                            } else {
-                                Text(window.displayName)
-                            }
-                        }
-                    }
-                }
-            }
-
-        } label: {
-            HStack(spacing: 2) {
-                Image(systemName: sort.primary.key.systemImage)
-                    .font(.system(size: 11, weight: .regular))
-                Image(systemName: sort.direction.systemImage)
-                    .font(.system(size: 9, weight: .medium))
-            }
-            .foregroundStyle(Color(.tertiaryLabel))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
-            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Sort: \(sort.accessibilityDescription)")
-        .accessibilityIdentifier("folder-sort-menu")
-    }
-}
-
 /// Per-folder sort and archived visibility settings view contributed to `PathSettingsSheet`.
 struct PathSortContentView: View {
     @ObservedObject var store: WorkspaceStore
@@ -885,7 +797,7 @@ struct PathSortContentView: View {
             } header: {
                 Text("Collapse Inactive")
             } footer: {
-                Text("When a folder has more than 5 items, hides inactive items in the sidebar behind a subtle expand row.")
+                Text("When a folder has more than 50 items, keeps the first 5 plus active, unread, and recent items visible behind a subtle expand row.")
             }
 
             if let errorMessage {

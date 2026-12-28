@@ -6,17 +6,17 @@ import SpitiPluginKit
 struct LinkListDisplayOptions: Equatable {
     var folderSort: SortSpec = .defaultFolder
     var collapseWindow: FolderCollapseWindow = .default
-    /// Note-level capability (true when the host note exposes folder sort controls).
-    var allowsFolderSortControls: Bool = false
+    /// Note-level capability (true when the host note applies folder sort and collapse rules).
+    var appliesFolderOrdering: Bool = false
 }
 
 /// Deterministic visual projection of a `.linkList` block's displayed rows.
 struct LinkListProjection: Equatable {
     let displayed: [SegmentedLinkListItem]
     let collapsedCount: Int
-    /// Per-block derived flag computed from `options.allowsFolderSortControls`,
+    /// Per-block derived flag computed from `options.appliesFolderOrdering`,
     /// internal link presence, and directory cards.
-    let showsFolderSortControls: Bool
+    let appliesFolderOrdering: Bool
 }
 
 /// Single owner of link-list filtering, sorting, and collapse partitioning so
@@ -45,10 +45,11 @@ enum LinkListDisplayProjection {
         parentPath: String,
         options: LinkListDisplayOptions,
         isExpanded: Bool,
+        keepCount: Int = WorkspaceSidebarTree.siblingCollapseKeepCount,
         now: Date = Date()
     ) -> LinkListProjection {
-        let showsFolderSortControls: Bool = {
-            guard options.allowsFolderSortControls else { return false }
+        let appliesFolderOrdering: Bool = {
+            guard options.appliesFolderOrdering else { return false }
             if items.contains(where: { !WorkspacePath.isExternalURL($0.target) }) {
                 return true
             }
@@ -68,7 +69,7 @@ enum LinkListDisplayProjection {
         }
 
         let sorted: [SegmentedLinkListItem]
-        if showsFolderSortControls, let store {
+        if appliesFolderOrdering, let store {
             let sortContext = store.currentItemSortContext
             sorted = ItemSorter.sort(visible, by: options.folderSort) { item in
                 let resolved = store.linkedNoteSummary(item.target, from: parentPath)
@@ -89,15 +90,15 @@ enum LinkListDisplayProjection {
             sorted = visible
         }
 
-        guard showsFolderSortControls,
+        guard appliesFolderOrdering,
               !isExpanded,
-              sorted.count > WorkspaceSidebarTree.siblingCollapseThreshold,
+              sorted.count > WorkspaceSidebarTree.siblingCollapseTriggerCount,
               let interval = options.collapseWindow.timeInterval,
               let store else {
             return LinkListProjection(
                 displayed: sorted,
                 collapsedCount: 0,
-                showsFolderSortControls: showsFolderSortControls
+                appliesFolderOrdering: appliesFolderOrdering
             )
         }
 
@@ -110,7 +111,11 @@ enum LinkListDisplayProjection {
         displayed.reserveCapacity(sorted.count)
         var collapsedCount = 0
 
-        for item in sorted {
+        for (index, item) in sorted.enumerated() {
+            if index < keepCount {
+                displayed.append(item)
+                continue
+            }
             guard let resolved = store.linkedNoteSummary(item.target, from: parentPath) else {
                 displayed.append(item)
                 continue
@@ -131,7 +136,7 @@ enum LinkListDisplayProjection {
         return LinkListProjection(
             displayed: displayed,
             collapsedCount: collapsedCount,
-            showsFolderSortControls: showsFolderSortControls
+            appliesFolderOrdering: appliesFolderOrdering
         )
     }
 }

@@ -16,10 +16,6 @@ struct SegmentedLinkListSection: View {
     var isNoteActivelyEditing: Bool = false
     var focusRequest: SegmentedEditorSession.LinkListFocusRequest? = nil
     var selectedRowIDs: Set<UUID> = []
-    var folderSort: SortSpec = .defaultFolder
-    var collapseWindow: FolderCollapseWindow = .default
-    var onChangeFolderSort: ((SortSpec) -> Void)? = nil
-    var onChangeCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
     var onToggleExpanded: (() -> Void)? = nil
 
     let onOpenLink: (String, OpenDisposition?) -> Void
@@ -113,7 +109,7 @@ struct SegmentedLinkListSection: View {
         let linkPresentationRevision = store.pluginHost.linkPresentationInvalidator.revision
         let currentVisibleItems = projection.displayed
         let collapsedCount = projection.collapsedCount
-        let showsFolderSortControls = projection.showsFolderSortControls
+        let appliesFolderOrdering = projection.appliesFolderOrdering
         let currentHasAnyIcon = computeHasAnyIcon(for: currentVisibleItems)
         let _ = syncController(visibleItems: currentVisibleItems, hasAnyIcon: currentHasAnyIcon)
         let showListFooter = allowsEditing && controller.isListFocused
@@ -145,21 +141,6 @@ struct SegmentedLinkListSection: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 6)
-            } else if showsFolderSortControls {
-                HStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    FolderSortMenuButton(
-                        sort: folderSort,
-                        collapseWindow: collapseWindow,
-                        propertyOptions: store.availableCustomSortOptions,
-                        onSelectSort: { newSort in
-                            onChangeFolderSort?(newSort)
-                        },
-                        onSelectCollapseWindow: onChangeCollapseWindow
-                    )
-                }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 2)
             }
 
             NativeEditableLinkListCollectionView(
@@ -168,7 +149,7 @@ struct SegmentedLinkListSection: View {
                 parentPath: parentPath,
                 appearance: appearance,
                 allowsEditing: allowsEditing,
-                allowsReordering: allowsEditing && !showsFolderSortControls && selectedRowIDs.isEmpty,
+                allowsReordering: allowsEditing && !appliesFolderOrdering && selectedRowIDs.isEmpty,
                 editingItemID: controller.editingItemID,
                 selectedRowIDs: selectedRowIDs,
                 hasAnyIcon: currentHasAnyIcon,

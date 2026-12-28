@@ -1431,40 +1431,7 @@ struct WorkspaceDocumentScreen: View {
             },
             folderSort: store.folderSort(forNotePath: effectivePath),
             collapseWindow: store.folderCollapseWindow(forNotePath: effectivePath),
-            onChangeFolderSort: { newSort in
-                performNoteAction {
-                    let noteTitle = store.linkMetadataEntry(forPath: effectivePath)?.title
-                        ?? WorkspacePath.displayName(for: effectivePath)
-                    let target = LayeredSettingsResolver.target(
-                        forNotePath: effectivePath,
-                        title: noteTitle,
-                        in: store.pathCatalog
-                    )
-                    let canEditShared = sync.isLinked ? sync.canRenameGroup : (store.folder != nil)
-                    if canEditShared {
-                        try sync.setSharedPathFolderSort(newSort, for: target)
-                    } else {
-                        try store.setPersonalPathFolderSort(newSort, forScopePath: target.scopePath)
-                    }
-                }
-            },
-            onChangeCollapseWindow: { newWindow in
-                performNoteAction {
-                    let noteTitle = store.linkMetadataEntry(forPath: effectivePath)?.title
-                        ?? WorkspacePath.displayName(for: effectivePath)
-                    let target = LayeredSettingsResolver.target(
-                        forNotePath: effectivePath,
-                        title: noteTitle,
-                        in: store.pathCatalog
-                    )
-                    let canEditShared = sync.isLinked ? sync.canRenameGroup : (store.folder != nil)
-                    if canEditShared {
-                        try sync.setSharedPathFolderCollapseWindow(newWindow, for: target)
-                    } else {
-                        try store.setPersonalPathFolderCollapseWindow(newWindow, forScopePath: target.scopePath)
-                    }
-                }
-            },
+            appliesFolderOrdering: true,
             onOpenLightbox: { content in
                 #if targetEnvironment(macCatalyst)
                 MacLightboxPresenter.shared.present(content)

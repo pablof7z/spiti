@@ -1077,18 +1077,24 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             children: [makeLeaf("nested-recent", updatedAt: recent)]
         )
 
-        let nodes: [WorkspaceSidebarNode] = [
+        var nodes: [WorkspaceSidebarNode] = [
             staleFolder,
+            makeLeaf("lead-2", updatedAt: old),
+            makeLeaf("lead-3", updatedAt: old),
+            makeLeaf("lead-4", updatedAt: old),
+            makeLeaf("lead-5", updatedAt: old),
             activeChildFolder,
             makeLeaf("open", updatedAt: old),
             makeLeaf("recent-open", updatedAt: old),
             makeLeaf("recent-mod", updatedAt: recent),
             makeLeaf("unread", updatedAt: old),
-            makeLeaf("stale-1", updatedAt: old),
-            makeLeaf("stale-2", updatedAt: old),
         ]
+        for idx in 1...42 {
+            nodes.append(makeLeaf("stale-\(idx)", updatedAt: old))
+        }
 
-        // Default 1h window: 12h-old items collapse, 30m-old / open / recent-open / unread stay visible
+        // Default 1h window with > 50 siblings: first 5 items stay visible plus
+        // 30m-old / open / recent-open / unread / active-child items; remaining 42 stale items collapse.
         let collapsed1h = WorkspaceSidebarTree.partitionSiblingsForDisplay(
             nodes,
             isExpanded: false,
@@ -1098,8 +1104,11 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             unseenPaths: ["work/unread.md"],
             now: now
         )
-        XCTAssertEqual(collapsed1h.visibleNodes.map(\.title), ["ActiveSubfolder", "open", "recent-open", "recent-mod", "unread"])
-        XCTAssertEqual(collapsed1h.collapsedCount, 3)
+        XCTAssertEqual(
+            collapsed1h.visibleNodes.map(\.title),
+            ["StaleSubfolder", "lead-2", "lead-3", "lead-4", "lead-5", "ActiveSubfolder", "open", "recent-open", "recent-mod", "unread"]
+        )
+        XCTAssertEqual(collapsed1h.collapsedCount, 42)
 
         // 24h window: 12h-old items stay visible
         let collapsed24h = WorkspaceSidebarTree.partitionSiblingsForDisplay(
@@ -1140,10 +1149,10 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertEqual(expanded.visibleNodes.count, nodes.count)
         XCTAssertEqual(expanded.collapsedCount, 0)
 
-        // 5 or fewer siblings never collapse
-        let fiveNodes = Array(nodes.prefix(5))
+        // 50 or fewer siblings never collapse
+        let fiftyNodes = Array(nodes.prefix(50))
         let underThreshold = WorkspaceSidebarTree.partitionSiblingsForDisplay(
-            fiveNodes,
+            fiftyNodes,
             isExpanded: false,
             collapseWindow: .oneHour,
             activeNotePaths: [],
@@ -1151,7 +1160,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             unseenPaths: [],
             now: now
         )
-        XCTAssertEqual(underThreshold.visibleNodes.count, 5)
+        XCTAssertEqual(underThreshold.visibleNodes.count, 50)
         XCTAssertEqual(underThreshold.collapsedCount, 0)
     }
 
@@ -1529,15 +1538,16 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             )
         }
 
-        let children: [WorkspaceSidebarNode] = [
+        var children: [WorkspaceSidebarNode] = [
             makeLeaf("recent-a", updatedAt: recent),
             makeLeaf("recent-b", updatedAt: recent),
-            makeLeaf("stale-1", updatedAt: old),
-            makeLeaf("stale-2", updatedAt: old),
-            makeLeaf("stale-3", updatedAt: old),
-            makeLeaf("stale-4", updatedAt: old),
-            makeLeaf("stale-5", updatedAt: old),
+            makeLeaf("lead-3", updatedAt: old),
+            makeLeaf("lead-4", updatedAt: old),
+            makeLeaf("lead-5", updatedAt: old),
         ]
+        for idx in 1...46 {
+            children.append(makeLeaf("stale-\(idx)", updatedAt: old))
+        }
         let root = WorkspaceSidebarNode(
             id: "work/README.md",
             title: "Work",

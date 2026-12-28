@@ -363,7 +363,7 @@ final class SegmentedEditorSession {
     func linkListProjection(for blockID: UUID, now: Date = Date()) -> LinkListProjection {
         guard let block = parsed.blocks.first(where: { $0.id == blockID }),
               case .linkList(_, let items) = block else {
-            return LinkListProjection(displayed: [], collapsedCount: 0, showsFolderSortControls: false)
+            return LinkListProjection(displayed: [], collapsedCount: 0, appliesFolderOrdering: false)
         }
         return LinkListDisplayProjection.project(
             items: items,

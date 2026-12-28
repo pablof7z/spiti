@@ -1059,7 +1059,8 @@ fun ProfileAvatar(
     }
 }
 
-private const val SIDEBAR_SIBLING_COLLAPSE_THRESHOLD = 5
+private const val SIDEBAR_SIBLING_COLLAPSE_TRIGGER_COUNT = 50
+private const val SIDEBAR_SIBLING_COLLAPSE_KEEP_COUNT = 5
 
 private fun flattenSidebarTree(
     nodes: List<WorkspaceSidebarNode>,
@@ -1095,7 +1096,7 @@ private fun flattenSidebarTree(
         val collapseWindow = LayeredSettingsResolver.resolveFolderCollapseWindow(folderPath, groupKey, sharedSettings, localSettings)
         val windowMs = collapseWindow.millis
         val shouldCollapse = windowMs != null &&
-            sorted.size > SIDEBAR_SIBLING_COLLAPSE_THRESHOLD &&
+            sorted.size > SIDEBAR_SIBLING_COLLAPSE_TRIGGER_COUNT &&
             folderPath !in expandedCollapsedFolders
 
         val visibleNodes: List<WorkspaceSidebarNode>
@@ -1109,7 +1110,7 @@ private fun flattenSidebarTree(
             sorted.forEachIndexed { index, node ->
                 val updatedAt = updatedAtByPath[node.notePath] ?: 0L
                 val isRecent = updatedAt > 0L && (nowMs - updatedAt) <= windowMs!!
-                val keep = index < SIDEBAR_SIBLING_COLLAPSE_THRESHOLD ||
+                val keep = index < SIDEBAR_SIBLING_COLLAPSE_KEEP_COUNT ||
                     isRecent ||
                     node.id in expandedIds ||
                     containsActive(node)

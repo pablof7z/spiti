@@ -4,7 +4,10 @@ import UIKit
 // MARK: - Sibling Collapsing Partition
 
 extension WorkspaceSidebarTree {
-    static let siblingCollapseThreshold = 5
+    /// Sibling/item count above which inactive items auto-collapse (<= 50 never collapses).
+    static let siblingCollapseTriggerCount = 50
+    /// Default number of leading items kept visible alongside active/unread/recent items when collapsed.
+    static let siblingCollapseKeepCount = 5
 
     struct SiblingDisplayPartition: Equatable {
         let visibleNodes: [WorkspaceSidebarNode]
@@ -29,13 +32,15 @@ extension WorkspaceSidebarTree {
     }
 
     /// Collapses inactive sibling nodes (both folders and leaves) when a parent has more than
-    /// `siblingCollapseThreshold` (5) siblings and the user has not expanded them. Nodes that
-    /// (themselves or via any descendant) are currently opened, recently opened, recently modified
-    /// within `collapseWindow`, or have unread changes stay visible.
+    /// `siblingCollapseTriggerCount` (50) siblings and the user has not expanded them. The first
+    /// `keepCount` (default 5) siblings plus any nodes that (themselves or via any descendant) are
+    /// currently opened, recently opened, recently modified within `collapseWindow`, or have unread
+    /// changes stay visible.
     static func partitionSiblingsForDisplay(
         _ nodes: [WorkspaceSidebarNode],
         isExpanded: Bool,
         collapseWindow: FolderCollapseWindow = .default,
+        keepCount: Int = siblingCollapseKeepCount,
         activeNotePaths: Set<String>,
         recentlyOpenedAtByPath: [String: Date] = [:],
         unseenPaths: Set<String>,
@@ -43,7 +48,7 @@ extension WorkspaceSidebarTree {
         now: Date = Date()
     ) -> SiblingDisplayPartition {
         guard !isExpanded,
-              nodes.count > siblingCollapseThreshold,
+              nodes.count > siblingCollapseTriggerCount,
               let interval = collapseWindow.timeInterval else {
             return SiblingDisplayPartition(visibleNodes: nodes, collapsedCount: 0)
         }
@@ -54,7 +59,11 @@ extension WorkspaceSidebarTree {
         var collapsedCount = 0
         var activeRescued: Set<String> = []
 
-        for node in nodes {
+        for (index, node) in nodes.enumerated() {
+            if index < keepCount {
+                visible.append(node)
+                continue
+            }
             switch subtreeVisibilityReason(
                 node,
                 activeNotePaths: activeNotePaths,

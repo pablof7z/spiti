@@ -58,8 +58,7 @@ struct SegmentedNoteEditor: View {
     var onArchiveLink: ((String) -> Void)? = nil
     var folderSort: SortSpec = .defaultFolder
     var collapseWindow: FolderCollapseWindow = .default
-    var onChangeFolderSort: ((SortSpec) -> Void)? = nil
-    var onChangeCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
+    var appliesFolderOrdering: Bool = false
     let onOpenLightbox: (LightboxContent) -> Void
     let onTapAttachmentFile: (URL) -> Void
     let onAttach: (EditorAttachmentAction) -> Void
@@ -615,7 +614,7 @@ struct SegmentedNoteEditor: View {
         session.syncLinkListDisplayOptions(LinkListDisplayOptions(
             folderSort: folderSort,
             collapseWindow: collapseWindow,
-            allowsFolderSortControls: onChangeFolderSort != nil
+            appliesFolderOrdering: appliesFolderOrdering
         ))
         session.liveMarkers = liveMarkers
         session.onAttach = onAttach
@@ -1062,10 +1061,6 @@ struct SegmentedNoteEditor: View {
                                     isNoteActivelyEditing: allowsEditing && (session.isAnyBlockFocused || activeField != nil),
                                     focusRequest: session.linkListFocusRequest?.blockID == blockID ? session.linkListFocusRequest : nil,
                                     selectedRowIDs: selectedRowIDs,
-                                    folderSort: folderSort,
-                                    collapseWindow: collapseWindow,
-                                    onChangeFolderSort: onChangeFolderSort,
-                                    onChangeCollapseWindow: onChangeCollapseWindow,
                                     onToggleExpanded: {
                                         session.toggleLinkListExpanded(blockID: blockID)
                                     },
@@ -2008,14 +2003,14 @@ struct SegmentedNoteEditor: View {
             session.syncLinkListDisplayOptions(LinkListDisplayOptions(
                 folderSort: folderSort,
                 collapseWindow: collapseWindow,
-                allowsFolderSortControls: onChangeFolderSort != nil
+                appliesFolderOrdering: appliesFolderOrdering
             ))
         }
         .onChange(of: collapseWindow) { _, _ in
             session.syncLinkListDisplayOptions(LinkListDisplayOptions(
                 folderSort: folderSort,
                 collapseWindow: collapseWindow,
-                allowsFolderSortControls: onChangeFolderSort != nil
+                appliesFolderOrdering: appliesFolderOrdering
             ))
         }
     }

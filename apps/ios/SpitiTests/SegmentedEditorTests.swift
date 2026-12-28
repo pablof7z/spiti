@@ -1662,7 +1662,7 @@ final class SegmentedEditorTests: XCTestCase {
             LazyVStack(alignment: .leading, spacing: 0) {
                 SegmentedLinkListSection(
                     items: items,
-                    projection: LinkListProjection(displayed: items, collapsedCount: 0, showsFolderSortControls: false),
+                    projection: LinkListProjection(displayed: items, collapsedCount: 0, appliesFolderOrdering: false),
                     store: store,
                     parentPath: "projects/README.md",
                     appearance: .default,
@@ -1754,7 +1754,7 @@ final class SegmentedEditorTests: XCTestCase {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     SegmentedLinkListSection(
                         items: items,
-                        projection: LinkListProjection(displayed: items, collapsedCount: 0, showsFolderSortControls: false),
+                        projection: LinkListProjection(displayed: items, collapsedCount: 0, appliesFolderOrdering: false),
                         store: store,
                         parentPath: "projects/README.md",
                         appearance: .default,
@@ -1902,7 +1902,7 @@ final class SegmentedEditorTests: XCTestCase {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     SegmentedLinkListSection(
                         items: items,
-                        projection: LinkListProjection(displayed: items, collapsedCount: 0, showsFolderSortControls: false),
+                        projection: LinkListProjection(displayed: items, collapsedCount: 0, appliesFolderOrdering: false),
                         store: store,
                         parentPath: parentPath,
                         appearance: .default,
@@ -2169,7 +2169,7 @@ final class SegmentedEditorTests: XCTestCase {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     SegmentedLinkListSection(
                         items: items,
-                        projection: LinkListProjection(displayed: items, collapsedCount: 0, showsFolderSortControls: false),
+                        projection: LinkListProjection(displayed: items, collapsedCount: 0, appliesFolderOrdering: false),
                         store: store,
                         parentPath: "projects/README.md",
                         appearance: .default,
@@ -2429,7 +2429,7 @@ final class SegmentedEditorTests: XCTestCase {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     SegmentedLinkListSection(
                         items: items,
-                        projection: LinkListProjection(displayed: items, collapsedCount: 0, showsFolderSortControls: false),
+                        projection: LinkListProjection(displayed: items, collapsedCount: 0, appliesFolderOrdering: false),
                         store: store,
                         parentPath: "projects/README.md",
                         appearance: .default,
@@ -4881,5 +4881,76 @@ final class SegmentedEditorTests: XCTestCase {
         layoutManager.hoveredPillRange = NSRange(location: 0, length: 50)
         layoutManager.hoveredPillRange = nil
         XCTAssertNil(layoutManager.hoveredPillRange)
+    }
+
+    @MainActor
+    func testLinkListProjectionCollapsesOnlyAboveFiftyKeepingFirstFivePlusActive() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        let now = Date()
+        let old = now.addingTimeInterval(-12 * 3600)
+        let recent = now.addingTimeInterval(-10 * 60)
+
+        var items: [SegmentedLinkListItem] = []
+        for idx in 1...52 {
+            let padded = String(format: "%02d", idx)
+            let path = "work/item-\(padded).md"
+            store.edit(path, text: "# Item \(padded)\nBody\n")
+            store.setReviewModifiedAt(idx == 30 ? recent : old, for: path)
+            items.append(SegmentedLinkListItem(
+                id: UUID(),
+                target: "item-\(padded).md",
+                label: "Item \(padded)",
+                alias: nil,
+                usesWikilink: false
+            ))
+        }
+
+        let options = LinkListDisplayOptions(
+            folderSort: .defaultFolder,
+            collapseWindow: .oneHour,
+            appliesFolderOrdering: true
+        )
+
+        // 50 or fewer items never collapse by default.
+        let atFifty = LinkListDisplayProjection.project(
+            items: Array(items.prefix(50)),
+            store: store,
+            parentPath: "work/README.md",
+            options: options,
+            isExpanded: false,
+            now: now
+        )
+        XCTAssertEqual(atFifty.displayed.count, 50)
+        XCTAssertEqual(atFifty.collapsedCount, 0)
+
+        // > 50 items collapse down to the first 5 plus recent (Item 30) and active (Item 52, last edited).
+        let collapsed = LinkListDisplayProjection.project(
+            items: items,
+            store: store,
+            parentPath: "work/README.md",
+            options: options,
+            isExpanded: false,
+            now: now
+        )
+        XCTAssertEqual(
+            collapsed.displayed.map(\.label),
+            ["Item 01", "Item 02", "Item 03", "Item 04", "Item 05", "Item 30", "Item 52"]
+        )
+        XCTAssertEqual(collapsed.collapsedCount, 45)
+
+        // Expanded reveals all items.
+        let expanded = LinkListDisplayProjection.project(
+            items: items,
+            store: store,
+            parentPath: "work/README.md",
+            options: options,
+            isExpanded: true,
+            now: now
+        )
+        XCTAssertEqual(expanded.displayed.count, 52)
+        XCTAssertEqual(expanded.collapsedCount, 0)
     }
 }
