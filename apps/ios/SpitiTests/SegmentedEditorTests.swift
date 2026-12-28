@@ -721,7 +721,7 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(session.toolbarState.heading, .body)
         XCTAssertFalse(session.toolbarState.canFormatProse)
 
-        session.setSelection(.prose(blockID: proseID))
+        session.setSelection(.prose(ProseSliceID(blockID: proseID)))
         XCTAssertTrue(session.toolbarState.canFormatProse)
         XCTAssertFalse(session.toolbarState.isInChecklist)
 
@@ -4408,7 +4408,7 @@ final class SegmentedEditorTests: XCTestCase {
                 gridGroups: threeCol.gridGroups,
                 displayedLinkItemIDs: { _ in [] }
             ),
-            .prose(blockID: topProse.id, atEnd: true)
+            .prose(ProseSliceID(blockID: topProse.id), atEnd: true)
         )
         XCTAssertEqual(
             SegmentedEditorNavigation.step(
@@ -4418,7 +4418,7 @@ final class SegmentedEditorTests: XCTestCase {
                 gridGroups: threeCol.gridGroups,
                 displayedLinkItemIDs: { _ in [] }
             ),
-            .prose(blockID: topProse.id, atEnd: true)
+            .prose(ProseSliceID(blockID: topProse.id), atEnd: true)
         )
         XCTAssertEqual(
             SegmentedEditorNavigation.step(
@@ -4428,7 +4428,7 @@ final class SegmentedEditorTests: XCTestCase {
                 gridGroups: threeCol.gridGroups,
                 displayedLinkItemIDs: { _ in [] }
             ),
-            .prose(blockID: bottomProse.id, atEnd: false)
+            .prose(ProseSliceID(blockID: bottomProse.id), atEnd: false)
         )
         XCTAssertEqual(
             SegmentedEditorNavigation.step(
@@ -4438,7 +4438,7 @@ final class SegmentedEditorTests: XCTestCase {
                 gridGroups: threeCol.gridGroups,
                 displayedLinkItemIDs: { _ in [] }
             ),
-            .prose(blockID: bottomProse.id, atEnd: false)
+            .prose(ProseSliceID(blockID: bottomProse.id), atEnd: false)
         )
 
         // 2-column grid: row 0 = [0, 1], row 1 = [2, 3], row 2 = [4]
@@ -4553,14 +4553,14 @@ final class SegmentedEditorTests: XCTestCase {
         // Horizontal movement is ignored when pluginBlockFocus is active.
         let pluginID = UUID()
         session.parsed.blocks.append(.pluginBlock(id: pluginID, language: "demo", rawCode: "x", fence: "```"))
-        session.setSelection(.pluginBlockFocus(blockID: pluginID))
+        session.setSelection(.pluginBlockFocus(.fenced(pluginID)))
         XCTAssertFalse(session.handleResponderMove(direction: .left, extendingSelection: false))
         XCTAssertFalse(session.handleResponderMove(direction: .right, extendingSelection: false))
 
         // Unclaimed pluginBlockFocus keeps command responder active until the plugin claims focus.
-        session.focusPluginBlock(blockID: pluginID, edge: .start)
+        session.focusPluginBlock(target: .fenced(pluginID), edge: .start)
         XCTAssertTrue(session.selectionRequiresCommandResponder)
-        session.claimPluginBlockFocus(blockID: pluginID)
+        session.claimPluginBlockFocus(target: .fenced(pluginID))
         XCTAssertFalse(session.selectionRequiresCommandResponder)
     }
 

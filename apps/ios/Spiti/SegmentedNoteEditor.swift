@@ -111,11 +111,13 @@ struct SegmentedNoteEditor: View {
     @State private var tileWidths: [UUID: CGFloat] = [:]
     @State private var audioCoordinator = AudioPlaybackCoordinator()
     @State private var observedPluginDecorationsRevision: Int = 0
+    @State private var cachedEditorDecorations: [PluginEditorDecoration] = []
+    @State private var cachedDecorationsPath: String? = nil
     @State private var observedBlockHostRevision: Int = 0
     @State private var observedPluginFenceLanguages: Set<String>? = nil
     @State private var annotationFocus: EditorAnnotationFocus = .none
-    @State private var proseBlockFrames: [UUID: CGRect] = [:]
-    @State private var proseLocalAnchorRects: [UUID: [EditorAnchorKey: CGRect]] = [:]
+    @State private var proseBlockFrames: [ProseSliceID: CGRect] = [:]
+    @State private var proseLocalAnchorRects: [ProseSliceID: [EditorAnchorKey: CGRect]] = [:]
     @State private var activeField: ActiveField?
 
     enum ActiveField: Hashable {
@@ -136,25 +138,19 @@ struct SegmentedNoteEditor: View {
     }
 
     private func handleProseSelectionChanged(
-        blockID: UUID,
-        fallbackText: String,
+        sliceID: ProseSliceID,
         logicalNotePath: String,
         range: NSRange
     ) {
-        session.updateProseSelection(blockID: blockID, selection: range)
-        guard let span = session.sourceRange(for: blockID) else { return }
-        let currentText: String
-        if let currentBlock = session.parsed.blocks.first(where: { $0.id == blockID }),
-           case .prose(_, let current) = currentBlock {
-            currentText = current
-        } else {
-            currentText = fallbackText
-        }
+        session.updateProseSliceSelection(sliceID: sliceID, localSelection: range)
+        guard let span = session.sourceRange(for: sliceID.blockID) else { return }
+        let sliceSpan = session.proseSliceRange(for: sliceID)
+        let currentText = session.proseSliceText(for: sliceID)
         let ns = currentText as NSString
         let loc = max(0, min(range.location, ns.length))
         let len = max(0, min(range.length, ns.length - loc))
         let selectedText = len > 0 ? ns.substring(with: NSRange(location: loc, length: len)) : ""
-        let fullStart = bodySourceOffsetUTF16 + span.location + loc
+        let fullStart = bodySourceOffsetUTF16 + span.location + sliceSpan.location + loc
         pluginSelectionBox.latest = PluginEditorSelection(
             logicalPath: logicalNotePath,
             utf16SourceRange: fullStart..<(fullStart + len),
@@ -169,32 +165,28 @@ struct SegmentedNoteEditor: View {
     }
 
     private func handleProseSourceSelection(
-        blockID: UUID,
-        fallbackText: String,
+        sliceID: ProseSliceID,
         logicalNotePath: String,
         selection: Range<Int>?
     ) {
-        guard (session.focusedProseID == blockID || !allowsEditing),
-              let span = session.sourceRange(for: blockID) else { return }
-        if session.focusedProseID == blockID {
-            onSelectionChange(selection.map { ($0.lowerBound + span.location)..<($0.upperBound + span.location) })
+        guard (session.focusedProseSliceID == sliceID || !allowsEditing),
+              let span = session.sourceRange(for: sliceID.blockID) else { return }
+        let sliceSpan = session.proseSliceRange(for: sliceID)
+        if session.focusedProseSliceID == sliceID {
+            onSelectionChange(selection.map {
+                ($0.lowerBound + span.location + sliceSpan.location)..<($0.upperBound + span.location + sliceSpan.location)
+            })
         }
         guard !isDraft,
               let selection,
               !selection.isEmpty,
               let activeMode = toolbarModeState.activeMode else { return }
-        let currentText: String
-        if let currentBlock = session.parsed.blocks.first(where: { $0.id == blockID }),
-           case .prose(_, let current) = currentBlock {
-            currentText = current
-        } else {
-            currentText = fallbackText
-        }
+        let currentText = session.proseSliceText(for: sliceID)
         let ns = currentText as NSString
         let loc = max(0, min(selection.lowerBound, ns.length))
         let len = max(0, min(selection.count, ns.length - loc))
         let selectedText = len > 0 ? ns.substring(with: NSRange(location: loc, length: len)) : ""
-        let fullStart = bodySourceOffsetUTF16 + span.location + loc
+        let fullStart = bodySourceOffsetUTF16 + span.location + sliceSpan.location + loc
         let settled = PluginEditorSelection(
             logicalPath: logicalNotePath,
             utf16SourceRange: fullStart..<(fullStart + len),
@@ -205,13 +197,14 @@ struct SegmentedNoteEditor: View {
     }
 
     private func handlePluginSelectionActions(
-        blockID: UUID,
+        sliceID: ProseSliceID,
         logicalNotePath: String,
         blockRange: NSRange,
         selectedText: String
     ) -> [PluginEditorSelectionAction] {
-        guard !isDraft, let span = session.sourceRange(for: blockID) else { return [] }
-        let fullStart = bodySourceOffsetUTF16 + span.location + blockRange.location
+        guard !isDraft, let span = session.sourceRange(for: sliceID.blockID) else { return [] }
+        let sliceSpan = session.proseSliceRange(for: sliceID)
+        let fullStart = bodySourceOffsetUTF16 + span.location + sliceSpan.location + blockRange.location
         let selection = PluginEditorSelection(
             logicalPath: logicalNotePath,
             utf16SourceRange: fullStart..<(fullStart + blockRange.length),
@@ -319,13 +312,23 @@ struct SegmentedNoteEditor: View {
                                   targetBodyOffset >= span.location && targetBodyOffset <= NSMaxRange(span) else { continue }
                             let localStart = max(0, targetBodyOffset - span.location)
                             let localEnd = max(localStart, min(span.length, (fullRange.upperBound - selectionBox.bodyOffset) - span.location))
-                            proxy.scrollTo(blockID, anchor: .center)
-                            currentSession.focusProseBlock(blockID, selection: NSRange(location: localStart, length: localEnd - localStart))
+                            let mapped = currentSession.proseSliceLayout(for: blockID)
+                                .sliceSelection(forWholeBlockRange: NSRange(location: localStart, length: localEnd - localStart))
+                            let sliceID = ProseSliceID(blockID: blockID, sliceIndex: mapped.sliceIndex)
+                            proxy.scrollTo(EditorDisplayItemID.proseSlice(sliceID), anchor: .center)
+                            currentSession.focusProseSlice(sliceID, selection: mapped.localRange)
                             return true
                         }
                         return false
                     case .focusDecoration(let scopedID):
                         selectionBox.overlayDismiss.fireIfNeeded(); annotationFocus = .decoration(scopedID); return true
+                    case .focusAnchoredBlock(let scopedID):
+                        selectionBox.overlayDismiss.fireIfNeeded()
+                        let focused = currentSession.focusAnchoredBlock(scopedID)
+                        if focused {
+                            proxy.scrollTo(EditorDisplayItemID.virtualPluginBlock(scopedID), anchor: .center)
+                        }
+                        return focused
                     case .presentOverlay(let overlay, let onDismiss):
                         guard allowsEditing, !isDraft else { return false }
                         selectionBox.overlayDismiss.track(invocationID: overlay.invocationID, onDismiss: onDismiss)
@@ -388,6 +391,276 @@ struct SegmentedNoteEditor: View {
             onTapAttachmentFile(url)
         }
         return true
+    }
+
+    @ViewBuilder
+    private func virtualPluginBlockView(
+        hostBlock: HostAnchoredBlock,
+        logicalNotePath: String
+    ) -> some View {
+        AnchoredVirtualPluginBlockRow(
+            initialBlock: hostBlock,
+            logicalNotePath: logicalNotePath,
+            allowsEditing: allowsEditing,
+            hostRevision: observedBlockHostRevision,
+            session: session,
+            pluginHost: store.pluginHost,
+            pluginBlockBoxRegistry: pluginBlockBoxRegistry,
+            onFocusChange: onFocusChange
+        )
+        .id(EditorDisplayItemID.virtualPluginBlock(hostBlock.id))
+    }
+
+    @ViewBuilder
+    private func proseSliceView(
+        slice: ProseSliceItem,
+        logicalNotePath: String,
+        noteDecorations: [PluginEditorDecoration],
+        activeOverlay: PluginEditorOverlay?,
+        galleryEndIndices: Set<Int>
+    ) -> some View {
+        let blockID = slice.blockID
+        let blockIndex = slice.blockIndex
+        let sliceID = slice.id
+        if slice.sliceIndex == 0,
+           imageDropInsertionIndex == blockIndex,
+           !galleryEndIndices.contains(blockIndex) {
+            imageDropIndicator
+        }
+        let blockSpan = session.sourceRange(for: blockID)
+        let sliceSpan = session.proseSliceRange(for: sliceID)
+        let sliceStartFull = blockSpan.map { bodySourceOffsetUTF16 + $0.location + sliceSpan.location }
+        let sliceEndFull = sliceStartFull.map { $0 + sliceSpan.length }
+        let sliceDecorations: [PluginEditorDecoration] = {
+            guard !noteDecorations.isEmpty, let sliceStartFull, let sliceEndFull else { return [] }
+            return noteDecorations.compactMap { deco in
+                let r = deco.utf16SourceRange
+                switch deco.style {
+                case .caretMarker:
+                    guard r.lowerBound >= sliceStartFull && r.lowerBound <= sliceEndFull else { return nil }
+                    let localPos = r.lowerBound - sliceStartFull
+                    return PluginEditorDecoration(
+                        id: deco.id,
+                        pluginID: deco.pluginID,
+                        utf16SourceRange: localPos..<localPos,
+                        style: deco.style,
+                        accessibilityLabel: deco.accessibilityLabel
+                    )
+                case .highlight:
+                    let clampedLower = max(r.lowerBound, sliceStartFull)
+                    let clampedUpper = min(r.upperBound, sliceEndFull)
+                    guard clampedLower < clampedUpper else { return nil }
+                    return PluginEditorDecoration(
+                        id: deco.id,
+                        pluginID: deco.pluginID,
+                        utf16SourceRange: (clampedLower - sliceStartFull)..<(clampedUpper - sliceStartFull),
+                        style: deco.style,
+                        accessibilityLabel: deco.accessibilityLabel
+                    )
+                }
+            }
+        }()
+        let sliceAnchorRanges: [EditorAnchorKey: Range<Int>] = {
+            var ranges: [EditorAnchorKey: Range<Int>] = [:]
+            for deco in sliceDecorations {
+                let key = EditorAnchorKey.decoration(PluginScopedID(pluginID: deco.pluginID, id: deco.id))
+                ranges[key] = deco.utf16SourceRange
+            }
+            if let overlay = activeOverlay, let sliceStartFull, let sliceEndFull {
+                let r = overlay.anchorRange
+                if r.isEmpty {
+                    if r.lowerBound >= sliceStartFull && r.lowerBound <= sliceEndFull {
+                        let localPos = r.lowerBound - sliceStartFull
+                        ranges[.overlay(overlay.scopedID)] = localPos..<localPos
+                    }
+                } else {
+                    let clampedLower = max(r.lowerBound, sliceStartFull)
+                    let clampedUpper = min(r.upperBound, sliceEndFull)
+                    if clampedLower < clampedUpper {
+                        ranges[.overlay(overlay.scopedID)] =
+                            (clampedLower - sliceStartFull)..<(clampedUpper - sliceStartFull)
+                    }
+                }
+            }
+            return ranges
+        }()
+        let sliceMarkers: [LiveCollaboratorMarker] = {
+            let all = session.markers(for: blockID)
+            guard slice.sliceCount > 1, !all.isEmpty else { return all }
+            let lowerBound = sliceSpan.location
+            let upperBound = NSMaxRange(sliceSpan)
+            return all.compactMap { marker in
+                let lo = max(lowerBound, marker.range.lowerBound)
+                let hi = min(upperBound, marker.range.upperBound)
+                guard lo < hi || (marker.range.isEmpty && lo == hi) else { return nil }
+                return LiveCollaboratorMarker(
+                    endpoint: marker.endpoint,
+                    name: marker.name,
+                    editing: marker.editing,
+                    range: (lo - lowerBound)..<(hi - lowerBound),
+                    showNameUntil: marker.showNameUntil,
+                    actorID: marker.actorID,
+                    selectionOnly: marker.selectionOnly || hi < marker.range.upperBound
+                )
+            }
+        }()
+        let sliceHighlights: [AuthoredRange] = {
+            let all = session.highlights(for: blockID)
+            guard slice.sliceCount > 1, !all.isEmpty else { return all }
+            let lowerBound = sliceSpan.location
+            let upperBound = NSMaxRange(sliceSpan)
+            return all.compactMap { item -> AuthoredRange? in
+                let lo = max(lowerBound, item.range.lowerBound)
+                let hi = min(upperBound, item.range.upperBound)
+                guard lo < hi else { return nil }
+                var clamped = item
+                clamped.range = (lo - lowerBound)..<(hi - lowerBound)
+                return clamped
+            }
+        }()
+        let proseMarkdownBinding = Binding<String>(
+            get: { session.proseSliceText(for: sliceID) },
+            set: { newValue in session.updateProseSlice(for: sliceID, text: newValue) }
+        )
+        let proseActionBinding = Binding<SegmentedProseAction>(
+            get: { session.focusedProseSliceID == sliceID ? session.proseAction : .none },
+            set: { newAction in
+                if session.focusedProseSliceID == sliceID { session.proseAction = newAction }
+            }
+        )
+        let proseUndoManager: UndoManager? = session.undoManager
+        SegmentedProseTextView(
+            markdown: proseMarkdownBinding,
+            actionTrigger: proseActionBinding,
+            isEditable: allowsEditing,
+            accentUIColor: UIColor(accent),
+            appearance: appearance,
+            requestFocusToken: session.proseFocusTokens[sliceID] ?? 0,
+            workspaceRevisionTick: store.linkMetadataTick,
+            linkPresentationRevision: store.pluginHost.linkPresentationInvalidator.revision,
+            resolveLinkPresentation: { target in
+                store.linkPresentation(for: target, from: resolvedStoragePath)
+            },
+            onFocusChanged: { focused in
+                if focused {
+                    session.commitQuickNoteIfNeeded()
+                    session.pruneEmptyChecklistItems(keeping: nil)
+                    session.setSelection(.prose(sliceID))
+                    onFocusChange(true)
+                } else {
+                    session.resegmentAfterProseBlur(blockID: blockID)
+                    session.clearSelectionIfMatches(.prose(sliceID))
+                    if !session.isAnyBlockFocused && activeField == nil {
+                        onFocusChange(false)
+                    }
+                }
+            },
+            onActiveStateChanged: { state in
+                if session.focusedProseSliceID == sliceID {
+                    session.updateProseActiveState(state)
+                }
+            },
+            onOpenLink: { target in onOpenLinkedTarget(target, nil) },
+            onOpenTag: onOpenTag,
+            onPromoteLine: { title in session.createCompanionPage(title: title, initialNote: nil, dueISODate: nil) },
+            onOpenCreatedPage: { target in
+                session.flushPendingPersist()
+                onOpenCreatedPage(target)
+            },
+            onCreatePageResult: { target in
+                if let target, let resolved = store.pathCatalog.resolveNoteLink(target, from: resolvedStoragePath) {
+                    activeEditorTarget?.resolveCreatePage(resolved)
+                } else {
+                    activeEditorTarget?.resolveCreatePage(nil)
+                }
+            },
+            onSpawnChecklist: { before, itemTitle, after in
+                let composed = session.composeWholeBlockBeforeAfter(for: sliceID, sliceBefore: before, sliceAfter: after)
+                session.spawnChecklistFromProse(blockIndex: blockIndex, before: composed.before, initialTitle: itemTitle, after: composed.after)
+            },
+            onAttach: onAttach,
+            canTakePhoto: canTakePhoto,
+            onInsertAttachments: { result, before, after in
+                let composed = session.composeWholeBlockBeforeAfter(for: sliceID, sliceBefore: before, sliceAfter: after)
+                session.insertAttachments(result, at: .splittingProse(blockID: blockID, before: composed.before, after: composed.after))
+            },
+            onBackspaceAtStart: { session.handleProseSliceBackspaceAtStart(sliceID: sliceID) },
+            onForwardDeleteWhenEmpty: { session.handleProseForwardDeleteWhenEmpty(blockID: blockID) },
+            onForwardDeleteAtEnd: { session.handleProseSliceForwardDeleteAtEnd(sliceID: sliceID) },
+            documentUndoManager: proseUndoManager,
+            onSelectionChanged: { range in
+                handleProseSelectionChanged(sliceID: sliceID, logicalNotePath: logicalNotePath, range: range)
+            },
+            onArrowUpAtStart: { session.moveFocusAcrossDisplayItems(fromProseSlice: sliceID, delta: -1) },
+            onArrowDownAtEnd: { session.moveFocusAcrossDisplayItems(fromProseSlice: sliceID, delta: 1) },
+            liveMarkers: sliceMarkers,
+            liveHighlights: sliceHighlights,
+            requestedSourceOffset: session.focusedProseSliceID == sliceID ? session.proseFocusOffset : nil,
+            requestedSourceSelection: session.focusedProseSliceID == sliceID ? session.proseFocusSelection : nil,
+            roster: store.roster,
+            onSourceSelection: { selection in
+                handleProseSourceSelection(sliceID: sliceID, logicalNotePath: logicalNotePath, selection: selection)
+            },
+            autocompleteItems: { trigger in
+                SegmentedAutocompleteItem.items(for: trigger, store: store, currentPath: resolvedStoragePath)
+            },
+            pluginDecorations: sliceDecorations,
+            onTapPluginDecoration: { pluginID, decorationID in
+                store.pluginHost.handleEditorDecorationTap(pluginID: pluginID, decorationID: decorationID, logicalPath: logicalNotePath)
+            },
+            pluginSelectionActions: { blockRange, selectedText in
+                handlePluginSelectionActions(sliceID: sliceID, logicalNotePath: logicalNotePath, blockRange: blockRange, selectedText: selectedText)
+            },
+            anchorMeasurementRanges: sliceAnchorRanges,
+            onAnchorRectsChanged: { rects in
+                if rects.isEmpty {
+                    if proseLocalAnchorRects[sliceID] != nil {
+                        proseLocalAnchorRects.removeValue(forKey: sliceID)
+                    }
+                } else if proseLocalAnchorRects[sliceID] != rects {
+                    proseLocalAnchorRects[sliceID] = rects
+                }
+            },
+            toolbarSuppressionSession: session,
+            resolveHoverTarget: { hoverID, rawTarget in
+                NavigationHoverTarget.workspaceLink(
+                    id: hoverID,
+                    rawTarget: rawTarget,
+                    from: resolvedStoragePath,
+                    store: store,
+                    surface: .note,
+                    visibility: .always
+                )
+            },
+            isLeadingDocumentProse: blockIndex == 0 && slice.sliceIndex == 0,
+            sliceContextProvider: slice.sliceCount > 1 ? { session.proseSliceContext(for: sliceID) } : nil,
+            referenceContextBlockID: slice.sliceCount > 1 ? blockID : nil,
+            referenceContextPublisher: slice.sliceCount > 1 ? session.projectionController.proseReferenceContextDidChange : nil
+        )
+        .accessibilityIdentifier(
+            blockIndex == 0 && slice.sliceIndex == 0
+                ? "segmented-note-title"
+                : (slice.sliceIndex == 0 ? "segmented-prose-\(blockIndex)" : "segmented-prose-\(blockIndex)-\(slice.sliceIndex)")
+        )
+        .onGeometryChange(for: CGRect.self) { proxy in
+            let frame = proxy.frame(in: .named("segmented-editor-content"))
+            return CGRect(
+                x: (frame.origin.x * 2).rounded() / 2,
+                y: (frame.origin.y * 2).rounded() / 2,
+                width: (frame.size.width * 2).rounded() / 2,
+                height: (frame.size.height * 2).rounded() / 2
+            )
+        } action: { frame in
+            if proseBlockFrames[sliceID] != frame {
+                proseBlockFrames[sliceID] = frame
+            }
+        }
+        .padding(.horizontal, 20)
+        .id(EditorDisplayItemID.proseSlice(sliceID))
+        .onDisappear {
+            proseBlockFrames.removeValue(forKey: sliceID)
+            proseLocalAnchorRects.removeValue(forKey: sliceID)
+        }
     }
 
     @ViewBuilder
@@ -658,13 +931,14 @@ struct SegmentedNoteEditor: View {
     var body: some View {
         let _ = syncSessionContext()
         let _ = store.assetRevisionTick
-        let _ = observedPluginDecorationsRevision
         let logicalNotePath = path.map { store.pathCatalog.logicalPath(forStorage: $0) } ?? ""
         let _ = {
             pluginSelectionBox.bodyOffset = bodySourceOffsetUTF16
             pluginSelectionBox.logicalPath = logicalNotePath
         }()
-        let noteDecorations = isDraft ? [] : store.pluginHost.editorDecorations(for: logicalNotePath)
+        let noteDecorations: [PluginEditorDecoration] = (isDraft || cachedDecorationsPath != logicalNotePath)
+            ? []
+            : cachedEditorDecorations
         let activeOverlay: PluginEditorOverlay? = {
             guard !isDraft,
                   let overlay = annotationFocus.activeOverlay,
@@ -766,7 +1040,7 @@ struct SegmentedNoteEditor: View {
                             .padding(.bottom, 4)
                         }
 
-                        // Alternating Rich Prose, Native Checklist, Image, and Gallery Blocks
+                        // Alternating Rich Prose Slices, Virtual Plugin Blocks, Native Checklist, Image, and Gallery Blocks
                         ForEach(displayLayout.items) { displayItem in
                             switch displayItem {
                             case .imageGallery(let galleryID, let entries):
@@ -784,6 +1058,19 @@ struct SegmentedNoteEditor: View {
                                     )
                                 }
                                 imageGalleryView(galleryID: galleryID, entries: entries)
+                                    .id(EditorDisplayItemID.imageGallery(galleryID))
+
+                            case .virtualPluginBlock(let hostBlock):
+                                virtualPluginBlockView(hostBlock: hostBlock, logicalNotePath: logicalNotePath)
+
+                            case .proseSlice(let slice):
+                                proseSliceView(
+                                    slice: slice,
+                                    logicalNotePath: logicalNotePath,
+                                    noteDecorations: noteDecorations,
+                                    activeOverlay: activeOverlay,
+                                    galleryEndIndices: galleryEndIndices
+                                )
 
                             case .block(let blockIndex, let block):
                             if imageDropInsertionIndex == blockIndex,
@@ -803,250 +1090,8 @@ struct SegmentedNoteEditor: View {
                                 )
                             }
                             switch block {
-                            case .prose(let blockID, let text):
-                                let blockSpan = session.sourceRange(for: blockID)
-                                let blockDecorations: [PluginEditorDecoration] = {
-                                    guard !noteDecorations.isEmpty, let span = blockSpan else { return [] }
-                                    let blockStartFull = bodySourceOffsetUTF16 + span.location
-                                    let blockEndFull = blockStartFull + span.length
-                                    return noteDecorations.compactMap { deco in
-                                        let r = deco.utf16SourceRange
-                                        switch deco.style {
-                                        case .caretMarker:
-                                            guard r.lowerBound >= blockStartFull && r.lowerBound <= blockEndFull else { return nil }
-                                            let localPos = r.lowerBound - blockStartFull
-                                            return PluginEditorDecoration(
-                                                id: deco.id,
-                                                pluginID: deco.pluginID,
-                                                utf16SourceRange: localPos..<localPos,
-                                                style: deco.style,
-                                                accessibilityLabel: deco.accessibilityLabel
-                                            )
-                                        case .highlight:
-                                            let clampedLower = max(r.lowerBound, blockStartFull)
-                                            let clampedUpper = min(r.upperBound, blockEndFull)
-                                            guard clampedLower < clampedUpper else { return nil }
-                                            return PluginEditorDecoration(
-                                                id: deco.id,
-                                                pluginID: deco.pluginID,
-                                                utf16SourceRange: (clampedLower - blockStartFull)..<(clampedUpper - blockStartFull),
-                                                style: deco.style,
-                                                accessibilityLabel: deco.accessibilityLabel
-                                            )
-                                        }
-                                    }
-                                }()
-                                let blockAnchorRanges: [EditorAnchorKey: Range<Int>] = {
-                                    var ranges: [EditorAnchorKey: Range<Int>] = [:]
-                                    for deco in blockDecorations {
-                                        let key = EditorAnchorKey.decoration(
-                                            PluginScopedID(pluginID: deco.pluginID, id: deco.id)
-                                        )
-                                        ranges[key] = deco.utf16SourceRange
-                                    }
-                                    if let overlay = activeOverlay, let span = blockSpan {
-                                        let blockStartFull = bodySourceOffsetUTF16 + span.location
-                                        let blockEndFull = blockStartFull + span.length
-                                        let r = overlay.anchorRange
-                                        if r.isEmpty {
-                                            if r.lowerBound >= blockStartFull && r.lowerBound <= blockEndFull {
-                                                let localPos = r.lowerBound - blockStartFull
-                                                ranges[.overlay(overlay.scopedID)] = localPos..<localPos
-                                            }
-                                        } else {
-                                            let clampedLower = max(r.lowerBound, blockStartFull)
-                                            let clampedUpper = min(r.upperBound, blockEndFull)
-                                            if clampedLower < clampedUpper {
-                                                ranges[.overlay(overlay.scopedID)] =
-                                                    (clampedLower - blockStartFull)..<(clampedUpper - blockStartFull)
-                                            }
-                                        }
-                                    }
-                                    return ranges
-                                }()
-                                let proseMarkdownBinding = Binding<String>(
-                                    get: {
-                                        if let currentBlock = session.parsed.blocks.first(where: { $0.id == blockID }),
-                                           case .prose(_, let current) = currentBlock {
-                                            return current
-                                        }
-                                        return text
-                                    },
-                                    set: { newValue in
-                                        session.updateProse(blockID: blockID, text: newValue)
-                                    }
-                                )
-                                let proseActionBinding = Binding<SegmentedProseAction>(
-                                    get: { session.focusedProseID == blockID ? session.proseAction : .none },
-                                    set: { newAction in
-                                        if session.focusedProseID == blockID { session.proseAction = newAction }
-                                    }
-                                )
-                                let proseUndoManager: UndoManager? = session.undoManager
-                                SegmentedProseTextView(
-                                    markdown: proseMarkdownBinding,
-                                    actionTrigger: proseActionBinding,
-                                    isEditable: allowsEditing,
-                                    accentUIColor: UIColor(accent),
-                                    appearance: appearance,
-                                    requestFocusToken: session.proseFocusTokens[blockID] ?? 0,
-                                    workspaceRevisionTick: store.linkMetadataTick,
-                                    linkPresentationRevision: store.pluginHost.linkPresentationInvalidator.revision,
-                                    resolveLinkPresentation: { target in
-                                        store.linkPresentation(for: target, from: resolvedStoragePath)
-                                    },
-                                    onFocusChanged: { focused in
-                                        if focused {
-                                            session.commitQuickNoteIfNeeded()
-                                            session.pruneEmptyChecklistItems(keeping: nil)
-                                            session.setSelection(.prose(blockID: blockID))
-                                            onFocusChange(true)
-                                        } else {
-                                            session.resegmentAfterProseBlur(blockID: blockID)
-                                            session.clearSelectionIfMatches(.prose(blockID: blockID))
-                                            if !session.isAnyBlockFocused && activeField == nil {
-                                                onFocusChange(false)
-                                            }
-                                        }
-                                    },
-                                    onActiveStateChanged: { state in
-                                        if session.focusedProseID == blockID {
-                                            session.updateProseActiveState(state)
-                                        }
-                                    },
-                                    onOpenLink: { target in
-                                        onOpenLinkedTarget(target, nil)
-                                    },
-                                    onOpenTag: onOpenTag,
-                                    onPromoteLine: { title in
-                                        session.createCompanionPage(title: title, initialNote: nil, dueISODate: nil)
-                                    },
-                                    onOpenCreatedPage: { target in
-                                        session.flushPendingPersist()
-                                        onOpenCreatedPage(target)
-                                    },
-                                    onCreatePageResult: { target in
-                                        if let target, let resolved = store.pathCatalog.resolveNoteLink(target, from: resolvedStoragePath) {
-                                            activeEditorTarget?.resolveCreatePage(resolved)
-                                        } else {
-                                            activeEditorTarget?.resolveCreatePage(nil)
-                                        }
-                                    },
-                                    onSpawnChecklist: { before, itemTitle, after in
-                                        session.spawnChecklistFromProse(
-                                            blockIndex: blockIndex,
-                                            before: before,
-                                            initialTitle: itemTitle,
-                                            after: after
-                                        )
-                                    },
-                                    onAttach: onAttach,
-                                    canTakePhoto: canTakePhoto,
-                                    onInsertAttachments: { result, before, after in
-                                        session.insertAttachments(
-                                            result,
-                                            at: .splittingProse(blockID: blockID, before: before, after: after)
-                                        )
-                                    },
-                                    onBackspaceAtStart: {
-                                        session.handleProseBackspaceAtStart(blockID: blockID)
-                                    },
-                                    onForwardDeleteWhenEmpty: {
-                                        session.handleProseForwardDeleteWhenEmpty(blockID: blockID)
-                                    },
-                                    onForwardDeleteAtEnd: {
-                                        session.handleProseForwardDeleteAtEnd(blockID: blockID)
-                                    },
-                                    documentUndoManager: proseUndoManager,
-                                    onSelectionChanged: { range in
-                                        handleProseSelectionChanged(
-                                            blockID: blockID,
-                                            fallbackText: text,
-                                            logicalNotePath: logicalNotePath,
-                                            range: range
-                                        )
-                                    },
-                                    onArrowUpAtStart: {
-                                        session.moveFocusAcrossBlocks(fromProseID: blockID, delta: -1)
-                                    },
-                                    onArrowDownAtEnd: {
-                                        session.moveFocusAcrossBlocks(fromProseID: blockID, delta: 1)
-                                    },
-                                    liveMarkers: session.markers(for: blockID),
-                                    liveHighlights: session.highlights(for: blockID),
-                                    requestedSourceOffset: session.focusedProseID == blockID ? session.proseFocusOffset : nil,
-                                    requestedSourceSelection: session.focusedProseID == blockID ? session.proseFocusSelection : nil,
-                                    roster: store.roster,
-                                    onSourceSelection: { selection in
-                                        handleProseSourceSelection(
-                                            blockID: blockID,
-                                            fallbackText: text,
-                                            logicalNotePath: logicalNotePath,
-                                            selection: selection
-                                        )
-                                    },
-                                    autocompleteItems: { trigger in
-                                        SegmentedAutocompleteItem.items(for: trigger, store: store, currentPath: resolvedStoragePath)
-                                    },
-                                    pluginDecorations: blockDecorations,
-                                    onTapPluginDecoration: { pluginID, decorationID in
-                                        store.pluginHost.handleEditorDecorationTap(
-                                            pluginID: pluginID,
-                                            decorationID: decorationID,
-                                            logicalPath: logicalNotePath
-                                        )
-                                    },
-                                    pluginSelectionActions: { blockRange, selectedText in
-                                        handlePluginSelectionActions(
-                                            blockID: blockID,
-                                            logicalNotePath: logicalNotePath,
-                                            blockRange: blockRange,
-                                            selectedText: selectedText
-                                        )
-                                    },
-                                    anchorMeasurementRanges: blockAnchorRanges,
-                                    onAnchorRectsChanged: { rects in
-                                        if rects.isEmpty {
-                                            if proseLocalAnchorRects[blockID] != nil {
-                                                proseLocalAnchorRects.removeValue(forKey: blockID)
-                                            }
-                                        } else if proseLocalAnchorRects[blockID] != rects {
-                                            proseLocalAnchorRects[blockID] = rects
-                                        }
-                                    },
-                                    toolbarSuppressionSession: session,
-                                    resolveHoverTarget: { hoverID, rawTarget in
-                                        NavigationHoverTarget.workspaceLink(
-                                            id: hoverID,
-                                            rawTarget: rawTarget,
-                                            from: resolvedStoragePath,
-                                            store: store,
-                                            surface: .note,
-                                            visibility: .always
-                                        )
-                                    },
-                                    isLeadingDocumentProse: blockIndex == 0
-                                )
-                                .accessibilityIdentifier(blockIndex == 0 ? "segmented-note-title" : "segmented-prose-\(blockIndex)")
-                                .onGeometryChange(for: CGRect.self) { proxy in
-                                    let frame = proxy.frame(in: .named("segmented-editor-content"))
-                                    return CGRect(
-                                        x: (frame.origin.x * 2).rounded() / 2,
-                                        y: (frame.origin.y * 2).rounded() / 2,
-                                        width: (frame.size.width * 2).rounded() / 2,
-                                        height: (frame.size.height * 2).rounded() / 2
-                                    )
-                                } action: { frame in
-                                    if proseBlockFrames[blockID] != frame {
-                                        proseBlockFrames[blockID] = frame
-                                    }
-                                }
-                                .padding(.horizontal, 20)
-                                .id(blockID)
-                                .onDisappear {
-                                    proseBlockFrames.removeValue(forKey: blockID)
-                                    proseLocalAnchorRects.removeValue(forKey: blockID)
-                                }
+                            case .prose:
+                                EmptyView()
 
                             case .linkList(let blockID, let items):
                                 let projection = session.linkListProjection(for: blockID)
@@ -1235,7 +1280,8 @@ struct SegmentedNoteEditor: View {
 
                             case .pluginBlock(let blockID, let language, let rawCode, _):
                                 let logical = store.pathCatalog.logicalPath(forStorage: resolvedStoragePath)
-                                let box = pluginBlockBoxRegistry.box(for: blockID)
+                                let target = PluginBlockTarget.fenced(blockID)
+                                let box = pluginBlockBoxRegistry.box(for: target)
                                 let _ = {
                                     box.onUpdateSource = { newSource, undoActionName in
                                         session.updatePluginBlockSource(
@@ -1245,17 +1291,17 @@ struct SegmentedNoteEditor: View {
                                         )
                                     }
                                     box.onClaimFocus = {
-                                        session.claimPluginBlockFocus(blockID: blockID)
+                                        session.claimPluginBlockFocus(target: target)
                                         onFocusChange(true)
                                     }
                                     box.onReleaseFocus = {
-                                        session.releasePluginBlockFocus(blockID: blockID)
+                                        session.releasePluginBlockFocus(target: target)
                                         if session.selection == nil {
                                             onFocusChange(false)
                                         }
                                     }
                                     box.onExitFocus = { direction in
-                                        session.exitPluginBlockFocus(blockID: blockID, direction: direction)
+                                        session.exitPluginBlockFocus(target: target, direction: direction)
                                     }
                                     box.onRequestBlockSelection = {
                                         session.selectAtomicBlock(blockID)
@@ -1273,18 +1319,18 @@ struct SegmentedNoteEditor: View {
                                     source: rawCode,
                                     noteLogicalPath: logical,
                                     isSelected: session.selectedBlockID == blockID,
-                                    isFocused: session.focusedPluginBlockID == blockID,
+                                    isFocused: session.focusedPluginBlockTarget == target,
                                     allowsEditing: allowsEditing,
-                                    focusRequest: session.pluginBlockFocusRequest(for: blockID)
+                                    focusRequest: session.pluginBlockFocusRequest(for: target)
                                 )
                                 PluginBlockShell(
-                                    input: blockInput,
+                                    input: .fenced(blockInput),
                                     hostRevision: observedBlockHostRevision,
                                     callbackBox: box,
                                     pluginHost: store.pluginHost
                                 )
                                 .equatable()
-                                .id(blockID)
+                                .id(EditorDisplayItemID.block(blockID))
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
                                 .onDrop(
                                     of: WorkspaceMedia.acceptedDropTypes,
@@ -1785,6 +1831,12 @@ struct SegmentedNoteEditor: View {
                 }
                 .onAppear {
                     observedPluginDecorationsRevision = store.pluginHost.editorDecorationRevision(for: logicalNotePath)
+                    cachedEditorDecorations = isDraft ? [] : store.pluginHost.editorDecorations(for: logicalNotePath)
+                    cachedDecorationsPath = logicalNotePath
+                    session.syncAnchoredBlocks(
+                        isDraft ? [] : store.pluginHost.anchoredBlocks(for: logicalNotePath),
+                        bodySourceOffsetUTF16: bodySourceOffsetUTF16
+                    )
                     observedBlockHostRevision = store.pluginHost.blockHostRevision
                     observedPluginFenceLanguages = store.pluginHost.registeredFenceLanguages
                     registerPluginEditorHandlers(
@@ -1802,6 +1854,12 @@ struct SegmentedNoteEditor: View {
                 }
                 .onChange(of: logicalNotePath) { oldLogical, nextLogical in
                     observedPluginDecorationsRevision = store.pluginHost.editorDecorationRevision(for: nextLogical)
+                    cachedEditorDecorations = isDraft ? [] : store.pluginHost.editorDecorations(for: nextLogical)
+                    cachedDecorationsPath = nextLogical
+                    session.syncAnchoredBlocks(
+                        isDraft ? [] : store.pluginHost.anchoredBlocks(for: nextLogical),
+                        bodySourceOffsetUTF16: bodySourceOffsetUTF16
+                    )
                     setPluginToolbarMode(nil, logicalNotePath: oldLogical)
                     registerPluginEditorHandlers(
                         logicalNotePath: nextLogical,
@@ -1809,10 +1867,25 @@ struct SegmentedNoteEditor: View {
                         proxy: proxy
                     )
                 }
-                .onReceive(store.pluginHost.editorDecorationsInvalidatedSubject) { invalidatedPath in
+                .onChange(of: bodySourceOffsetUTF16) { _, nextOffset in
+                    session.syncAnchoredBlocks(
+                        isDraft ? [] : store.pluginHost.anchoredBlocks(for: logicalNotePath),
+                        bodySourceOffsetUTF16: nextOffset
+                    )
+                }
+                .onReceive(store.pluginHost.editorDecorationsCache.invalidatedSubject) { invalidatedPath in
                     guard invalidatedPath == nil || invalidatedPath == CanonicalLogicalPath(logicalNotePath).rawValue else { return }
+                    cachedEditorDecorations = isDraft ? [] : store.pluginHost.editorDecorations(for: logicalNotePath)
+                    cachedDecorationsPath = logicalNotePath
                     let next = store.pluginHost.editorDecorationRevision(for: logicalNotePath)
                     if observedPluginDecorationsRevision != next { observedPluginDecorationsRevision = next }
+                }
+                .onReceive(store.pluginHost.anchoredBlocksCache.invalidatedSubject) { invalidatedPath in
+                    guard invalidatedPath == nil || invalidatedPath == CanonicalLogicalPath(logicalNotePath).rawValue else { return }
+                    session.syncAnchoredBlocks(
+                        isDraft ? [] : store.pluginHost.anchoredBlocks(for: logicalNotePath),
+                        bodySourceOffsetUTF16: bodySourceOffsetUTF16
+                    )
                 }
                 .onReceive(store.pluginHost.blockHostInvalidatedSubject) { _ in
                     if observedBlockHostRevision != store.pluginHost.blockHostRevision { observedBlockHostRevision = store.pluginHost.blockHostRevision }
@@ -2728,115 +2801,6 @@ private struct EditorGapSlotView: View {
         .accessibilityAddTraits(.isButton)
         .onTapGesture {
             onTap()
-        }
-    }
-}
-
-/// Stable per-block callback box so `PluginBlockActions` never changes identity across prose keystrokes.
-@MainActor
-private final class PluginBlockCallbackBox {
-    var onUpdateSource: ((String, String?) -> Void)?
-    var onClaimFocus: (() -> Void)?
-    var onReleaseFocus: (() -> Void)?
-    var onExitFocus: ((PluginBlockVerticalDirection) -> Void)?
-    var onRequestBlockSelection: (() -> Void)?
-    var onUndo: (() -> Void)?
-    var onRedo: (() -> Void)?
-
-    lazy var actions: PluginBlockActions = PluginBlockActions(
-        updateSource: { [weak self] newSource, undoActionName in
-            self?.onUpdateSource?(newSource, undoActionName)
-        },
-        claimFocus: { [weak self] in
-            self?.onClaimFocus?()
-        },
-        releaseFocus: { [weak self] in
-            self?.onReleaseFocus?()
-        },
-        exitFocus: { [weak self] direction in
-            self?.onExitFocus?(direction)
-        },
-        requestBlockSelection: { [weak self] in
-            self?.onRequestBlockSelection?()
-        }
-    )
-}
-
-@MainActor
-private final class PluginBlockBoxRegistry {
-    private var boxes: [UUID: PluginBlockCallbackBox] = [:]
-
-    func box(for blockID: UUID) -> PluginBlockCallbackBox {
-        if let existing = boxes[blockID] {
-            return existing
-        }
-        let created = PluginBlockCallbackBox()
-        boxes[blockID] = created
-        return created
-    }
-
-    func prune(keeping activeIDs: Set<UUID>) {
-        boxes = boxes.filter { activeIDs.contains($0.key) }
-    }
-}
-
-/// Equatable host shell around a plugin-provided block view.
-/// Insulates plugin blocks from unrelated prose keystrokes, draws the native node-selection
-/// ring when selected, and provides automatic host Up/Down/Escape/Cmd+Z safety for SwiftUI focusable controls.
-private struct PluginBlockShell: View, Equatable {
-    let input: PluginBlockInput
-    let hostRevision: Int
-    let callbackBox: PluginBlockCallbackBox
-    let pluginHost: SpitiPluginHost
-
-    static func == (lhs: PluginBlockShell, rhs: PluginBlockShell) -> Bool {
-        lhs.input == rhs.input
-            && lhs.hostRevision == rhs.hostRevision
-            && ObjectIdentifier(lhs.pluginHost) == ObjectIdentifier(rhs.pluginHost)
-    }
-
-    var body: some View {
-        if let pluginView = pluginHost.makeBlockView(input: input, actions: callbackBox.actions) {
-            pluginView
-                .padding(.vertical, 6)
-                .overlay {
-                    if input.isSelected {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(Color.primary.opacity(0.65), lineWidth: 2.5)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .onKeyPress(keys: [.upArrow, .downArrow, .escape]) { press in
-                    guard input.allowsEditing else { return .ignored }
-                    let modifiers = press.modifiers.intersection([.command, .control, .option, .shift])
-                    guard modifiers.isEmpty else { return .ignored }
-                    switch press.key {
-                    case .upArrow:
-                        callbackBox.onExitFocus?(.up)
-                        return .handled
-                    case .downArrow:
-                        callbackBox.onExitFocus?(.down)
-                        return .handled
-                    case .escape:
-                        callbackBox.onRequestBlockSelection?()
-                        return .handled
-                    default:
-                        return .ignored
-                    }
-                }
-                .onKeyPress(characters: CharacterSet(charactersIn: "zZ")) { press in
-                    guard input.allowsEditing else { return .ignored }
-                    let mods = press.modifiers.intersection([.command, .control, .option, .shift])
-                    if mods == [.command] {
-                        callbackBox.onUndo?()
-                        return .handled
-                    }
-                    if mods == [.command, .shift] {
-                        callbackBox.onRedo?()
-                        return .handled
-                    }
-                    return .ignored
-                }
         }
     }
 }

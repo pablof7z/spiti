@@ -944,28 +944,19 @@ public struct PluginBlockInput: Equatable, Hashable, Sendable {
     }
 }
 
-/// Editor-scoped callbacks backed by one stable forwarding `PluginBlockCallbackBox` per block ID.
+/// Editor-scoped callbacks backed by one stable forwarding `PluginBlockCallbackBox` per block.
 /// Navigation inside block views uses `@Environment(\.pluginNavigation)`.
 @MainActor
 public struct PluginBlockActions {
     public let updateSource: (_ newSource: String, _ undoActionName: String?) -> Void
-    public let claimFocus: () -> Void
-    public let releaseFocus: () -> Void
-    public let exitFocus: (_ direction: PluginBlockVerticalDirection) -> Void
-    public let requestBlockSelection: () -> Void
+    public let focus: PluginBlockFocusActions
 
     public init(
         updateSource: @escaping (_ newSource: String, _ undoActionName: String?) -> Void,
-        claimFocus: @escaping () -> Void,
-        releaseFocus: @escaping () -> Void,
-        exitFocus: @escaping (_ direction: PluginBlockVerticalDirection) -> Void,
-        requestBlockSelection: @escaping () -> Void
+        focus: PluginBlockFocusActions
     ) {
         self.updateSource = updateSource
-        self.claimFocus = claimFocus
-        self.releaseFocus = releaseFocus
-        self.exitFocus = exitFocus
-        self.requestBlockSelection = requestBlockSelection
+        self.focus = focus
     }
 }
 

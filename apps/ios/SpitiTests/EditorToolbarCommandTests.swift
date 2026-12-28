@@ -80,7 +80,7 @@ struct EditorToolbarCommandTests {
         // User selects "world" (UTF-16 range 6..11) in prose, then Command Palette steals focus.
         let selection = NSRange(location: 6, length: 5)
         session.focusProseBlock(proseID, selection: selection)
-        let tokenBeforeBlur = session.proseFocusTokens[proseID, default: 0]
+        let tokenBeforeBlur = session.proseFocusTokens[ProseSliceID(blockID: proseID), default: 0]
         session.setSelection(nil, pruneEmptyProse: false)
 
         // Formatting must still report available while Launcher is open.
@@ -92,7 +92,7 @@ struct EditorToolbarCommandTests {
         #expect(session.focusedProseID == proseID)
         #expect(session.proseFocusSelection == selection)
         #expect(session.proseAction == .toggleBold)
-        #expect(session.proseFocusTokens[proseID, default: 0] == tokenBeforeBlur + 1)
+        #expect(session.proseFocusTokens[ProseSliceID(blockID: proseID), default: 0] == tokenBeforeBlur + 1)
         #expect(session.parsed.blocks.count == 1)
 
         // Simulate blur again and run Editor: Heading 2 — must target same prose block, not append.

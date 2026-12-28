@@ -322,7 +322,7 @@ final class EditorSelectionAndGapCursorTests: XCTestCase {
 
         // Moving down from leading prose (`# Spiti+`) enters the first inlineView block cleanly.
         if case .prose(let firstID, _) = session.parsed.blocks[0] {
-            session.setSelection(.prose(blockID: firstID))
+            session.setSelection(.prose(ProseSliceID(blockID: firstID)))
             XCTAssertTrue(session.moveFocusAcrossBlocks(fromProseID: firstID, delta: 1))
             XCTAssertEqual(session.selection, .atomicBlock(blockID: session.parsed.blocks[1].id))
         } else {

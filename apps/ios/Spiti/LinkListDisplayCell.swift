@@ -324,6 +324,29 @@ struct LinkListDisplayRow: Equatable {
     }
 }
 
+extension SegmentedProseTextView {
+    static func bulletLinkDescriptions(for entry: WorkspaceEntrySummary?) -> (short: String?, long: String?) {
+        guard let entry else { return (nil, nil) }
+        let short = entry.shortDescription.flatMap { raw -> String? in
+            let normalized = raw
+                .replacingOccurrences(of: "\r\n", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return normalized.isEmpty ? nil : normalized
+        }
+        let long = entry.description.flatMap { raw -> String? in
+            let normalized = raw
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "\r\n", with: "\u{2028}")
+                .replacingOccurrences(of: "\n", with: "\u{2028}")
+                .replacingOccurrences(of: "\r", with: "\u{2028}")
+            return normalized.isEmpty ? nil : normalized
+        }
+        return (short, long)
+    }
+}
+
 /// Shared pure-UIKit cell powering both read-only (`NativeMarkdownLinkListView`)
 /// and editable (`NativeEditableLinkListCollectionView`) non-editing link rows.
 final class LinkListDisplayCell: UICollectionViewListCell, UIPointerInteractionDelegate {

@@ -1,4 +1,5 @@
 import Foundation
+import SpitiPluginKit
 
 /// Stable UUID-anchored boundary position for an ephemeral `GapCursor`.
 /// Anchoring to the following block's UUID (or `.trailing` for EOF) prevents
@@ -90,7 +91,7 @@ struct LinkRowSelection: Equatable, Hashable {
 
 /// Single source of truth for active editor selection in `SegmentedEditorSession`.
 enum EditorSelection: Equatable {
-    case prose(blockID: UUID)
+    case prose(ProseSliceID)
     case checklistItem(blockID: UUID, itemID: UUID)
     case table(blockID: UUID)
     /// Coarse focus inside a `.linkList` inline text field; `SegmentedLinkListController` owns sub-row field state.
@@ -99,8 +100,10 @@ enum EditorSelection: Equatable {
     case linkListRows(blockID: UUID, rows: LinkRowSelection)
     /// Whole-block `NodeSelection` on any `SegmentedBlock.isAtomicBlock`.
     case atomicBlock(blockID: UUID)
-    /// Plugin-managed interactive focus inside a `.pluginBlock`.
-    case pluginBlockFocus(blockID: UUID)
+    /// Whole-block non-deletable selection on a virtual anchored plugin block.
+    case virtualPluginBlock(PluginScopedID)
+    /// Plugin-managed interactive focus inside a fenced or virtual plugin block.
+    case pluginBlockFocus(PluginBlockTarget)
     /// Ephemeral boundary caret between/before/after non-prose blocks (never persisted to Markdown).
     case gapCursor(GapAnchor)
 }
@@ -136,14 +139,43 @@ struct ImageGalleryEntry: Identifiable, Equatable {
     var id: UUID { blockID }
 }
 
+enum EditorDisplayItemID: Hashable, Equatable {
+    case block(UUID)
+    case proseSlice(ProseSliceID)
+    case imageGallery(UUID)
+    case virtualPluginBlock(PluginScopedID)
+}
+
 enum EditorDisplayItem: Identifiable, Equatable {
+    case proseSlice(ProseSliceItem)
     case block(index: Int, block: SegmentedBlock)
     case imageGallery(id: UUID, items: [ImageGalleryEntry])
+    case virtualPluginBlock(HostAnchoredBlock)
 
-    var id: UUID {
+    var id: EditorDisplayItemID {
         switch self {
-        case .block(_, let block): return block.id
-        case .imageGallery(let id, _): return id
+        case .proseSlice(let slice): return .proseSlice(slice.id)
+        case .block(_, let block): return .block(block.id)
+        case .imageGallery(let id, _): return .imageGallery(id)
+        case .virtualPluginBlock(let hostBlock): return .virtualPluginBlock(hostBlock.id)
+        }
+    }
+
+    var firstMarkdownBlockIndex: Int? {
+        switch self {
+        case .proseSlice(let slice): return slice.blockIndex
+        case .block(let index, _): return index
+        case .imageGallery(_, let items): return items.first?.blockIndex
+        case .virtualPluginBlock: return nil
+        }
+    }
+
+    func ownsMarkdownBlock(id: UUID) -> Bool {
+        switch self {
+        case .proseSlice(let slice): return slice.blockID == id
+        case .block(_, let block): return block.id == id
+        case .imageGallery(_, let entries): return entries.contains(where: { $0.blockID == id })
+        case .virtualPluginBlock: return false
         }
     }
 }
@@ -151,50 +183,7 @@ enum EditorDisplayItem: Identifiable, Equatable {
 struct EditorDisplayLayout: Equatable {
     let items: [EditorDisplayItem]
     let gridGroups: [GridNavigationGroup]
-}
-
-/// Pure view-layer projection that coalesces consecutive standalone image attachments
-/// into responsive gallery grids without mutating Markdown or the block AST.
-enum EditorDisplayProjection {
-    static func project(
-        blocks: [SegmentedBlock],
-        columnCount: Int,
-        resolveAssetPath: (String) -> String?
-    ) -> EditorDisplayLayout {
-        let clampedColumns = max(1, columnCount)
-        var items: [EditorDisplayItem] = []
-        var gridGroups: [GridNavigationGroup] = []
-        var index = 0
-
-        while index < blocks.count {
-            if case .attachment(let id, let label, let target) = blocks[index],
-               WorkspacePath.attachmentKind(for: resolveAssetPath(target) ?? target) == .image {
-                var run = [ImageGalleryEntry(blockIndex: index, blockID: id, label: label, target: target)]
-                var scan = index + 1
-                while scan < blocks.count,
-                      case .attachment(let nextID, let nextLabel, let nextTarget) = blocks[scan],
-                      WorkspacePath.attachmentKind(for: resolveAssetPath(nextTarget) ?? nextTarget) == .image {
-                    run.append(ImageGalleryEntry(blockIndex: scan, blockID: nextID, label: nextLabel, target: nextTarget))
-                    scan += 1
-                }
-                if run.count >= 2 {
-                    items.append(.imageGallery(id: run[0].blockID, items: run))
-                    gridGroups.append(GridNavigationGroup(
-                        blockIDs: run.map(\.blockID),
-                        columns: min(clampedColumns, run.count)
-                    ))
-                } else {
-                    items.append(.block(index: index, block: blocks[index]))
-                }
-                index = scan
-            } else {
-                items.append(.block(index: index, block: blocks[index]))
-                index += 1
-            }
-        }
-
-        return EditorDisplayLayout(items: items, gridGroups: gridGroups)
-    }
+    var proseSliceLayouts: [UUID: ProseSliceLayout] = [:]
 }
 
 enum BlockEdge: Equatable {
@@ -203,12 +192,13 @@ enum BlockEdge: Equatable {
 }
 
 enum NavigationDestination: Equatable {
-    case prose(blockID: UUID, atEnd: Bool)
+    case prose(ProseSliceID, atEnd: Bool)
     case checklistItem(blockID: UUID, itemID: UUID)
     case linkListEdit(blockID: UUID, itemID: UUID)
     case linkListRow(blockID: UUID, itemID: UUID)
     case atomicBlock(blockID: UUID)
-    case pluginBlockFocus(blockID: UUID, edge: BlockEdge)
+    case virtualPluginBlock(PluginScopedID)
+    case pluginBlockFocus(PluginBlockTarget, edge: BlockEdge)
     case gapCursor(GapAnchor)
 }
 
@@ -308,8 +298,7 @@ enum SegmentedEditorNavigation {
         return true
     }
 
-    /// Enters `blocks[index]` from `edge` (`.start` when moving down, `.end` when moving up),
-    /// skipping empty checklists/linkLists and stopping at valid `.gapCursor` boundaries around `.table`.
+    /// Convenience wrapper over `enterDisplayItem` for unsplit `[SegmentedBlock]` callers (tests).
     static func enterBlock(
         at index: Int,
         edge: BlockEdge,
@@ -318,108 +307,18 @@ enum SegmentedEditorNavigation {
         displayedLinkItemIDs: (UUID) -> [UUID],
         acceptsPluginBlockFocus: (String, String) -> Bool = { _, _ in false }
     ) -> NavigationDestination? {
-        if index < 0 {
-            return nil
-        }
-        if index >= blocks.count {
-            if isGapBoundary(
-                at: blocks.count,
-                in: blocks,
-                gridGroups: gridGroups,
-                displayedLinkItemIDs: displayedLinkItemIDs
-            ) {
-                return .gapCursor(.trailing)
-            }
-            return nil
-        }
-
-        let block = blocks[index]
-        switch block {
-        case .prose(let id, _):
-            return .prose(blockID: id, atEnd: edge == .end)
-
-        case .checklist(let blockID, let items):
-            if let item = (edge == .start ? items.first : items.last) {
-                return .checklistItem(blockID: blockID, itemID: item.id)
-            }
-            let nextIdx = edge == .start ? index + 1 : index - 1
-            return enterBlock(
-                at: nextIdx,
-                edge: edge,
-                in: blocks,
-                gridGroups: gridGroups,
-                displayedLinkItemIDs: displayedLinkItemIDs,
-                acceptsPluginBlockFocus: acceptsPluginBlockFocus
-            )
-
-        case .linkList(let blockID, _):
-            let displayed = displayedLinkItemIDs(blockID)
-            if let itemID = (edge == .start ? displayed.first : displayed.last) {
-                return .linkListEdit(blockID: blockID, itemID: itemID)
-            }
-            let nextIdx = edge == .start ? index + 1 : index - 1
-            return enterBlock(
-                at: nextIdx,
-                edge: edge,
-                in: blocks,
-                gridGroups: gridGroups,
-                displayedLinkItemIDs: displayedLinkItemIDs,
-                acceptsPluginBlockFocus: acceptsPluginBlockFocus
-            )
-
-        case .pluginBlock(let id, let language, let rawCode, _):
-            if acceptsPluginBlockFocus(language, rawCode) {
-                return .pluginBlockFocus(blockID: id, edge: edge)
-            }
-            return .atomicBlock(blockID: id)
-
-        case .attachment(let id, _, _),
-             .cards(let id, _, _),
-             .inlineView(let id, _, _),
-             .kanbanColumn(let id, _, _),
-             .mermaid(let id, _, _):
-            return .atomicBlock(blockID: id)
-
-        case .table:
-            if edge == .start {
-                if isGapBoundary(
-                    at: index + 1,
-                    in: blocks,
-                    gridGroups: gridGroups,
-                    displayedLinkItemIDs: displayedLinkItemIDs
-                ) {
-                    return .gapCursor(gapAnchor(forBoundaryIndex: index + 1, in: blocks))
-                }
-                return enterBlock(
-                    at: index + 1,
-                    edge: .start,
-                    in: blocks,
-                    gridGroups: gridGroups,
-                    displayedLinkItemIDs: displayedLinkItemIDs,
-                    acceptsPluginBlockFocus: acceptsPluginBlockFocus
-                )
-            } else {
-                if isGapBoundary(
-                    at: index,
-                    in: blocks,
-                    gridGroups: gridGroups,
-                    displayedLinkItemIDs: displayedLinkItemIDs
-                ) {
-                    return .gapCursor(gapAnchor(forBoundaryIndex: index, in: blocks))
-                }
-                return enterBlock(
-                    at: index - 1,
-                    edge: .end,
-                    in: blocks,
-                    gridGroups: gridGroups,
-                    displayedLinkItemIDs: displayedLinkItemIDs,
-                    acceptsPluginBlockFocus: acceptsPluginBlockFocus
-                )
-            }
-        }
+        let layout = unsplitLayout(for: blocks, gridGroups: gridGroups)
+        return enterDisplayItem(
+            at: index,
+            edge: edge,
+            in: layout,
+            blocks: blocks,
+            displayedLinkItemIDs: displayedLinkItemIDs,
+            acceptsPluginBlockFocus: acceptsPluginBlockFocus
+        )
     }
 
-    /// Pure 1D/2D transition from `current` in `direction`.
+    /// Convenience wrapper over `step(from:direction:displayLayout:...)` for unsplit `[SegmentedBlock]` callers (tests).
     static func step(
         from current: EditorSelection,
         direction: NavigationDirection,
@@ -428,67 +327,384 @@ enum SegmentedEditorNavigation {
         displayedLinkItemIDs: (UUID) -> [UUID],
         acceptsPluginBlockFocus: (String, String) -> Bool = { _, _ in false }
     ) -> NavigationDestination? {
+        let layout = unsplitLayout(for: blocks, gridGroups: gridGroups)
+        return step(
+            from: current,
+            direction: direction,
+            displayLayout: layout,
+            blocks: blocks,
+            displayedLinkItemIDs: displayedLinkItemIDs,
+            acceptsPluginBlockFocus: acceptsPluginBlockFocus
+        )
+    }
+
+    private static func unsplitLayout(
+        for blocks: [SegmentedBlock],
+        gridGroups: [GridNavigationGroup]
+    ) -> EditorDisplayLayout {
+        let items: [EditorDisplayItem] = blocks.enumerated().map { index, block in
+            if case .prose(let id, let text) = block {
+                let slice = ProseSliceItem(
+                    id: ProseSliceID(blockID: id, sliceIndex: 0),
+                    blockIndex: index,
+                    sliceCount: 1,
+                    rangeInBlock: NSRange(location: 0, length: (text as NSString).length)
+                )
+                return .proseSlice(slice)
+            }
+            return .block(index: index, block: block)
+        }
+        return EditorDisplayLayout(items: items, gridGroups: gridGroups)
+    }
+
+    // MARK: - Display-Layout Navigation (Split Prose Slices + Virtual Plugin Blocks)
+
+    static func displayItemIndex(
+        for selection: EditorSelection,
+        in layout: EditorDisplayLayout
+    ) -> Int? {
+        switch selection {
+        case .prose(let sliceID):
+            return layout.items.firstIndex {
+                if case .proseSlice(let item) = $0 { return item.id == sliceID }
+                return false
+            }
+        case .virtualPluginBlock(let scopedID), .pluginBlockFocus(.virtual(let scopedID)):
+            return layout.items.firstIndex {
+                if case .virtualPluginBlock(let hostBlock) = $0 { return hostBlock.id == scopedID }
+                return false
+            }
+        case .checklistItem(let blockID, _),
+             .table(let blockID),
+             .linkListEdit(let blockID),
+             .linkListRows(let blockID, _),
+             .atomicBlock(let blockID),
+             .pluginBlockFocus(.fenced(let blockID)):
+            return layout.items.firstIndex { item in
+                switch item {
+                case .proseSlice, .virtualPluginBlock: return false
+                case .block, .imageGallery: return item.ownsMarkdownBlock(id: blockID)
+                }
+            }
+        case .gapCursor:
+            return nil
+        }
+    }
+
+    /// Enters `blocks[blockIndex]` from `edge` using the single display-item ownership mapping
+    /// (`ownsMarkdownBlock(id:)`), handling split prose slices, regular blocks, and any member of
+    /// an `.imageGallery` uniformly.
+    static func enterMarkdownBlock(
+        at blockIndex: Int,
+        edge: BlockEdge,
+        in layout: EditorDisplayLayout,
+        blocks: [SegmentedBlock],
+        displayedLinkItemIDs: (UUID) -> [UUID],
+        acceptsPluginBlockFocus: (String, String) -> Bool = { _, _ in false },
+        allowsVirtualBlockFocus: Bool = true
+    ) -> NavigationDestination? {
+        if blockIndex < 0 {
+            return nil
+        }
+        if blockIndex >= blocks.count {
+            return enterDisplayItem(
+                at: layout.items.count,
+                edge: edge,
+                in: layout,
+                blocks: blocks,
+                displayedLinkItemIDs: displayedLinkItemIDs,
+                acceptsPluginBlockFocus: acceptsPluginBlockFocus,
+                allowsVirtualBlockFocus: allowsVirtualBlockFocus
+            )
+        }
+        let blockID = blocks[blockIndex].id
+        let targetItemIndex: Int? = if edge == .end {
+            layout.items.lastIndex { $0.ownsMarkdownBlock(id: blockID) }
+        } else {
+            layout.items.firstIndex { $0.ownsMarkdownBlock(id: blockID) }
+        }
+        guard let targetItemIndex else {
+            return enterDisplayItem(
+                at: layout.items.count,
+                edge: edge,
+                in: layout,
+                blocks: blocks,
+                displayedLinkItemIDs: displayedLinkItemIDs,
+                acceptsPluginBlockFocus: acceptsPluginBlockFocus,
+                allowsVirtualBlockFocus: allowsVirtualBlockFocus
+            )
+        }
+        if case .imageGallery = layout.items[targetItemIndex] {
+            return .atomicBlock(blockID: blockID)
+        }
+        return enterDisplayItem(
+            at: targetItemIndex,
+            edge: edge,
+            in: layout,
+            blocks: blocks,
+            displayedLinkItemIDs: displayedLinkItemIDs,
+            acceptsPluginBlockFocus: acceptsPluginBlockFocus,
+            allowsVirtualBlockFocus: allowsVirtualBlockFocus
+        )
+    }
+
+    static func enterDisplayItem(
+        at itemIndex: Int,
+        edge: BlockEdge,
+        in layout: EditorDisplayLayout,
+        blocks: [SegmentedBlock],
+        displayedLinkItemIDs: (UUID) -> [UUID],
+        acceptsPluginBlockFocus: (String, String) -> Bool = { _, _ in false },
+        allowsVirtualBlockFocus: Bool = true
+    ) -> NavigationDestination? {
+        if itemIndex < 0 {
+            return nil
+        }
+        if itemIndex >= layout.items.count {
+            if isGapBoundary(
+                at: blocks.count,
+                in: blocks,
+                gridGroups: layout.gridGroups,
+                displayedLinkItemIDs: displayedLinkItemIDs
+            ) {
+                return .gapCursor(.trailing)
+            }
+            return nil
+        }
+
+        switch layout.items[itemIndex] {
+        case .proseSlice(let slice):
+            return .prose(slice.id, atEnd: edge == .end)
+
+        case .virtualPluginBlock(let hostBlock):
+            if allowsVirtualBlockFocus && hostBlock.block.acceptsFocus {
+                return .pluginBlockFocus(.virtual(hostBlock.id), edge: edge)
+            }
+            return .virtualPluginBlock(hostBlock.id)
+
+        case .imageGallery(_, let entries):
+            if let target = (edge == .start ? entries.first : entries.last) {
+                return .atomicBlock(blockID: target.blockID)
+            }
+            let nextIdx = edge == .start ? itemIndex + 1 : itemIndex - 1
+            return enterDisplayItem(
+                at: nextIdx,
+                edge: edge,
+                in: layout,
+                blocks: blocks,
+                displayedLinkItemIDs: displayedLinkItemIDs,
+                acceptsPluginBlockFocus: acceptsPluginBlockFocus,
+                allowsVirtualBlockFocus: allowsVirtualBlockFocus
+            )
+
+        case .block(let blockIndex, let block):
+            switch block {
+            case .checklist(let blockID, let items):
+                if let item = (edge == .start ? items.first : items.last) {
+                    return .checklistItem(blockID: blockID, itemID: item.id)
+                }
+            case .linkList(let blockID, _):
+                let displayed = displayedLinkItemIDs(blockID)
+                if let itemID = (edge == .start ? displayed.first : displayed.last) {
+                    return .linkListEdit(blockID: blockID, itemID: itemID)
+                }
+            case .pluginBlock(let id, let language, let rawCode, _):
+                if acceptsPluginBlockFocus(language, rawCode) {
+                    return .pluginBlockFocus(.fenced(id), edge: edge)
+                }
+                return .atomicBlock(blockID: id)
+            case .attachment(let id, _, _),
+                 .cards(let id, _, _),
+                 .inlineView(let id, _, _),
+                 .kanbanColumn(let id, _, _),
+                 .mermaid(let id, _, _):
+                return .atomicBlock(blockID: id)
+            case .table:
+                if edge == .start {
+                    let nextItem = itemIndex + 1
+                    if nextItem < layout.items.count,
+                       case .virtualPluginBlock = layout.items[nextItem] {
+                        return enterDisplayItem(
+                            at: nextItem,
+                            edge: .start,
+                            in: layout,
+                            blocks: blocks,
+                            displayedLinkItemIDs: displayedLinkItemIDs,
+                            acceptsPluginBlockFocus: acceptsPluginBlockFocus,
+                            allowsVirtualBlockFocus: allowsVirtualBlockFocus
+                        )
+                    }
+                    if isGapBoundary(
+                        at: blockIndex + 1,
+                        in: blocks,
+                        gridGroups: layout.gridGroups,
+                        displayedLinkItemIDs: displayedLinkItemIDs
+                    ) {
+                        return .gapCursor(gapAnchor(forBoundaryIndex: blockIndex + 1, in: blocks))
+                    }
+                } else {
+                    if isGapBoundary(
+                        at: blockIndex,
+                        in: blocks,
+                        gridGroups: layout.gridGroups,
+                        displayedLinkItemIDs: displayedLinkItemIDs
+                    ) {
+                        return .gapCursor(gapAnchor(forBoundaryIndex: blockIndex, in: blocks))
+                    }
+                }
+            case .prose(let id, _):
+                return .prose(ProseSliceID(blockID: id, sliceIndex: 0), atEnd: edge == .end)
+            }
+            let nextIdx = edge == .start ? itemIndex + 1 : itemIndex - 1
+            return enterDisplayItem(
+                at: nextIdx,
+                edge: edge,
+                in: layout,
+                blocks: blocks,
+                displayedLinkItemIDs: displayedLinkItemIDs,
+                acceptsPluginBlockFocus: acceptsPluginBlockFocus,
+                allowsVirtualBlockFocus: allowsVirtualBlockFocus
+            )
+        }
+    }
+
+    static func exitDisplayItem(
+        at itemIndex: Int,
+        direction: NavigationDirection,
+        in layout: EditorDisplayLayout,
+        blocks: [SegmentedBlock],
+        displayedLinkItemIDs: (UUID) -> [UUID],
+        acceptsPluginBlockFocus: (String, String) -> Bool = { _, _ in false },
+        allowsVirtualBlockFocus: Bool = true
+    ) -> NavigationDestination? {
+        let linear = direction.linearDirection
+        if linear == .up {
+            if let firstBlockIdx = layout.items[itemIndex].firstMarkdownBlockIndex,
+               !(layout.items[itemIndex].isContinuationProseSlice),
+               isGapBoundary(
+                   at: firstBlockIdx,
+                   in: blocks,
+                   gridGroups: layout.gridGroups,
+                   displayedLinkItemIDs: displayedLinkItemIDs
+               ) {
+                return .gapCursor(gapAnchor(forBoundaryIndex: firstBlockIdx, in: blocks))
+            }
+            return enterDisplayItem(
+                at: itemIndex - 1,
+                edge: .end,
+                in: layout,
+                blocks: blocks,
+                displayedLinkItemIDs: displayedLinkItemIDs,
+                acceptsPluginBlockFocus: acceptsPluginBlockFocus,
+                allowsVirtualBlockFocus: allowsVirtualBlockFocus
+            )
+        } else {
+            var nextItemIdx = itemIndex + 1
+            while nextItemIdx < layout.items.count {
+                if case .block(_, let nextBlock) = layout.items[nextItemIdx],
+                   !isVisibleBlock(nextBlock, displayedLinkItemIDs: displayedLinkItemIDs) {
+                    nextItemIdx += 1
+                    continue
+                }
+                break
+            }
+            if nextItemIdx < layout.items.count {
+                if let nextBlockIdx = layout.items[nextItemIdx].firstMarkdownBlockIndex,
+                   !(layout.items[nextItemIdx].isContinuationProseSlice),
+                   isGapBoundary(
+                       at: nextBlockIdx,
+                       in: blocks,
+                       gridGroups: layout.gridGroups,
+                       displayedLinkItemIDs: displayedLinkItemIDs
+                   ) {
+                    return .gapCursor(gapAnchor(forBoundaryIndex: nextBlockIdx, in: blocks))
+                }
+                return enterDisplayItem(
+                    at: nextItemIdx,
+                    edge: .start,
+                    in: layout,
+                    blocks: blocks,
+                    displayedLinkItemIDs: displayedLinkItemIDs,
+                    acceptsPluginBlockFocus: acceptsPluginBlockFocus,
+                    allowsVirtualBlockFocus: allowsVirtualBlockFocus
+                )
+            }
+            if isGapBoundary(
+                at: blocks.count,
+                in: blocks,
+                gridGroups: layout.gridGroups,
+                displayedLinkItemIDs: displayedLinkItemIDs
+            ) {
+                return .gapCursor(.trailing)
+            }
+            return nil
+        }
+    }
+
+    static func step(
+        from current: EditorSelection,
+        direction: NavigationDirection,
+        displayLayout layout: EditorDisplayLayout,
+        blocks: [SegmentedBlock],
+        displayedLinkItemIDs: (UUID) -> [UUID],
+        acceptsPluginBlockFocus: (String, String) -> Bool = { _, _ in false },
+        allowsVirtualBlockFocus: Bool = true
+    ) -> NavigationDestination? {
         if case .atomicBlock(let blockID) = current,
-           let group = gridGroups.first(where: { $0.blockIDs.contains(blockID) }),
-           let idx = group.blockIDs.firstIndex(of: blockID) {
+           let group = layout.gridGroups.first(where: { $0.blockIDs.contains(blockID) }),
+           let idx = group.blockIDs.firstIndex(of: blockID),
+           let galleryItemIdx = displayItemIndex(for: current, in: layout) {
             let count = group.blockIDs.count
             let cols = max(1, group.columns)
-            guard let blockIndex = blocks.firstIndex(where: { $0.id == blockID }) else { return nil }
-            let firstBlockIndex = blocks.firstIndex(where: { $0.id == group.blockIDs[0] }) ?? blockIndex
-            let lastBlockIndex = blocks.firstIndex(where: { $0.id == group.blockIDs[count - 1] }) ?? blockIndex
+            let firstItemIdx = displayItemIndex(for: .atomicBlock(blockID: group.blockIDs[0]), in: layout) ?? galleryItemIdx
+            let lastItemIdx = displayItemIndex(for: .atomicBlock(blockID: group.blockIDs[count - 1]), in: layout) ?? galleryItemIdx
             switch direction {
             case .right:
-                if idx + 1 < count {
-                    return .atomicBlock(blockID: group.blockIDs[idx + 1])
-                }
-                return exitBlock(
-                    at: lastBlockIndex,
+                if idx + 1 < count { return .atomicBlock(blockID: group.blockIDs[idx + 1]) }
+                return exitDisplayItem(
+                    at: lastItemIdx,
                     direction: .down,
-                    in: blocks,
-                    gridGroups: gridGroups,
+                    in: layout,
+                    blocks: blocks,
                     displayedLinkItemIDs: displayedLinkItemIDs,
-                    acceptsPluginBlockFocus: acceptsPluginBlockFocus
+                    acceptsPluginBlockFocus: acceptsPluginBlockFocus,
+                    allowsVirtualBlockFocus: allowsVirtualBlockFocus
                 )
             case .left:
-                if idx > 0 {
-                    return .atomicBlock(blockID: group.blockIDs[idx - 1])
-                }
-                return exitBlock(
-                    at: firstBlockIndex,
+                if idx > 0 { return .atomicBlock(blockID: group.blockIDs[idx - 1]) }
+                return exitDisplayItem(
+                    at: firstItemIdx,
                     direction: .up,
-                    in: blocks,
-                    gridGroups: gridGroups,
+                    in: layout,
+                    blocks: blocks,
                     displayedLinkItemIDs: displayedLinkItemIDs,
-                    acceptsPluginBlockFocus: acceptsPluginBlockFocus
+                    acceptsPluginBlockFocus: acceptsPluginBlockFocus,
+                    allowsVirtualBlockFocus: allowsVirtualBlockFocus
                 )
             case .down:
-                if idx + cols < count {
-                    return .atomicBlock(blockID: group.blockIDs[idx + cols])
-                }
+                if idx + cols < count { return .atomicBlock(blockID: group.blockIDs[idx + cols]) }
                 let row = idx / cols
                 let lastRow = (count - 1) / cols
-                if row < lastRow {
-                    return .atomicBlock(blockID: group.blockIDs[count - 1])
-                }
-                return exitBlock(
-                    at: lastBlockIndex,
+                if row < lastRow { return .atomicBlock(blockID: group.blockIDs[count - 1]) }
+                return exitDisplayItem(
+                    at: lastItemIdx,
                     direction: .down,
-                    in: blocks,
-                    gridGroups: gridGroups,
+                    in: layout,
+                    blocks: blocks,
                     displayedLinkItemIDs: displayedLinkItemIDs,
-                    acceptsPluginBlockFocus: acceptsPluginBlockFocus
+                    acceptsPluginBlockFocus: acceptsPluginBlockFocus,
+                    allowsVirtualBlockFocus: allowsVirtualBlockFocus
                 )
             case .up:
-                if idx >= cols {
-                    return .atomicBlock(blockID: group.blockIDs[idx - cols])
-                }
-                return exitBlock(
-                    at: firstBlockIndex,
+                if idx >= cols { return .atomicBlock(blockID: group.blockIDs[idx - cols]) }
+                return exitDisplayItem(
+                    at: firstItemIdx,
                     direction: .up,
-                    in: blocks,
-                    gridGroups: gridGroups,
+                    in: layout,
+                    blocks: blocks,
                     displayedLinkItemIDs: displayedLinkItemIDs,
-                    acceptsPluginBlockFocus: acceptsPluginBlockFocus
+                    acceptsPluginBlockFocus: acceptsPluginBlockFocus,
+                    allowsVirtualBlockFocus: allowsVirtualBlockFocus
                 )
             }
         }
@@ -498,23 +714,35 @@ enum SegmentedEditorNavigation {
         case .gapCursor(let anchor):
             guard let boundaryIdx = boundaryIndex(for: anchor, in: blocks) else { return nil }
             if linear == .up {
-                return enterBlock(
-                    at: boundaryIdx - 1,
+                // Find the last display item before the first item at/after `boundaryIdx`.
+                let firstAtOrAfter = layout.items.firstIndex {
+                    if let idx = $0.firstMarkdownBlockIndex { return idx >= boundaryIdx }
+                    return false
+                } ?? layout.items.count
+                return enterDisplayItem(
+                    at: firstAtOrAfter - 1,
                     edge: .end,
-                    in: blocks,
-                    gridGroups: gridGroups,
+                    in: layout,
+                    blocks: blocks,
                     displayedLinkItemIDs: displayedLinkItemIDs,
-                    acceptsPluginBlockFocus: acceptsPluginBlockFocus
+                    acceptsPluginBlockFocus: acceptsPluginBlockFocus,
+                    allowsVirtualBlockFocus: allowsVirtualBlockFocus
                 )
             } else {
                 guard boundaryIdx < blocks.count else { return nil }
-                return enterBlock(
-                    at: boundaryIdx,
+                guard let targetItemIdx = layout.items.firstIndex(where: {
+                    $0.firstMarkdownBlockIndex == boundaryIdx
+                }) else {
+                    return nil
+                }
+                return enterDisplayItem(
+                    at: targetItemIdx,
                     edge: .start,
-                    in: blocks,
-                    gridGroups: gridGroups,
+                    in: layout,
+                    blocks: blocks,
                     displayedLinkItemIDs: displayedLinkItemIDs,
-                    acceptsPluginBlockFocus: acceptsPluginBlockFocus
+                    acceptsPluginBlockFocus: acceptsPluginBlockFocus,
+                    allowsVirtualBlockFocus: allowsVirtualBlockFocus
                 )
             }
 
@@ -526,83 +754,35 @@ enum SegmentedEditorNavigation {
                     return .linkListRow(blockID: blockID, itemID: displayed[nextRowIdx])
                 }
             }
-            guard let blockIndex = blocks.firstIndex(where: { $0.id == blockID }) else { return nil }
-            return exitBlock(
-                at: blockIndex,
+            guard let itemIdx = displayItemIndex(for: current, in: layout) else { return nil }
+            return exitDisplayItem(
+                at: itemIdx,
                 direction: linear,
-                in: blocks,
-                gridGroups: gridGroups,
+                in: layout,
+                blocks: blocks,
                 displayedLinkItemIDs: displayedLinkItemIDs,
-                acceptsPluginBlockFocus: acceptsPluginBlockFocus
+                acceptsPluginBlockFocus: acceptsPluginBlockFocus,
+                allowsVirtualBlockFocus: allowsVirtualBlockFocus
             )
 
-        case .prose(let blockID),
-             .checklistItem(let blockID, _),
-             .table(let blockID),
-             .linkListEdit(let blockID),
-             .atomicBlock(let blockID),
-             .pluginBlockFocus(let blockID):
-            guard let blockIndex = blocks.firstIndex(where: { $0.id == blockID }) else { return nil }
-            return exitBlock(
-                at: blockIndex,
+        default:
+            guard let itemIdx = displayItemIndex(for: current, in: layout) else { return nil }
+            return exitDisplayItem(
+                at: itemIdx,
                 direction: linear,
-                in: blocks,
-                gridGroups: gridGroups,
+                in: layout,
+                blocks: blocks,
                 displayedLinkItemIDs: displayedLinkItemIDs,
-                acceptsPluginBlockFocus: acceptsPluginBlockFocus
+                acceptsPluginBlockFocus: acceptsPluginBlockFocus,
+                allowsVirtualBlockFocus: allowsVirtualBlockFocus
             )
         }
     }
+}
 
-    static func exitBlock(
-        at blockIndex: Int,
-        direction: NavigationDirection,
-        in blocks: [SegmentedBlock],
-        gridGroups: [GridNavigationGroup] = [],
-        displayedLinkItemIDs: (UUID) -> [UUID],
-        acceptsPluginBlockFocus: (String, String) -> Bool = { _, _ in false }
-    ) -> NavigationDestination? {
-        let linear = direction.linearDirection
-        if linear == .up {
-            if isGapBoundary(
-                at: blockIndex,
-                in: blocks,
-                gridGroups: gridGroups,
-                displayedLinkItemIDs: displayedLinkItemIDs
-            ) {
-                return .gapCursor(gapAnchor(forBoundaryIndex: blockIndex, in: blocks))
-            }
-            return enterBlock(
-                at: blockIndex - 1,
-                edge: .end,
-                in: blocks,
-                gridGroups: gridGroups,
-                displayedLinkItemIDs: displayedLinkItemIDs,
-                acceptsPluginBlockFocus: acceptsPluginBlockFocus
-            )
-        } else {
-            let nextBoundary = blockIndex + 1
-            // Skip invisible blocks after `blockIndex` so we find the real next boundary.
-            var resolvedBoundary = nextBoundary
-            while resolvedBoundary < blocks.count && !isVisibleBlock(blocks[resolvedBoundary], displayedLinkItemIDs: displayedLinkItemIDs) {
-                resolvedBoundary += 1
-            }
-            if isGapBoundary(
-                at: resolvedBoundary,
-                in: blocks,
-                gridGroups: gridGroups,
-                displayedLinkItemIDs: displayedLinkItemIDs
-            ) {
-                return .gapCursor(gapAnchor(forBoundaryIndex: resolvedBoundary, in: blocks))
-            }
-            return enterBlock(
-                at: resolvedBoundary,
-                edge: .start,
-                in: blocks,
-                gridGroups: gridGroups,
-                displayedLinkItemIDs: displayedLinkItemIDs,
-                acceptsPluginBlockFocus: acceptsPluginBlockFocus
-            )
-        }
+private extension EditorDisplayItem {
+    var isContinuationProseSlice: Bool {
+        if case .proseSlice(let slice) = self { return slice.sliceIndex > 0 }
+        return false
     }
 }

@@ -93,8 +93,10 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     let noteDataChangeSubject = PassthroughSubject<PluginNoteDataChange, Never>()
     /// Scoped per-path note content change stream (`nil` for wildcard reset).
     let noteContentChangeSubject = PassthroughSubject<String?, Never>()
-    /// Scoped per-path editor decoration invalidation stream (`nil` for wildcard invalidation).
-    let editorDecorationsInvalidatedSubject = PassthroughSubject<String?, Never>()
+    /// Scoped per-path editor decoration cache & invalidation stream (non-`@Published`).
+    let editorDecorationsCache = ScopedPluginCache<[PluginEditorDecoration]>()
+    /// Scoped per-path anchored virtual inline block cache & invalidation stream (non-`@Published`).
+    let anchoredBlocksCache = ScopedPluginCache<[HostAnchoredBlock]>()
     let linkPresentationInvalidator = LinkPresentationInvalidator()
     /// Non-`@Published` publisher so high-frequency accessory updates (e.g. playback progress)
     /// only re-render the isolated leaf `SidebarAccessoriesHostView`, never `WorkspaceSplitView` or editors.
@@ -105,6 +107,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     enum EditorPaneCommand {
         case scrollToSourceRange(Range<Int>, pulseHighlight: Bool)
         case focusDecoration(PluginScopedID)
+        case focusAnchoredBlock(PluginScopedID)
         case presentOverlay(PluginEditorOverlay, onDismiss: (@MainActor () -> Void)?)
         case setToolbarMode(PluginScopedID?)
         case invalidateToolbar
@@ -185,6 +188,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 for plugin in self.uiPlugins {
                     plugin.onHostAttached(context: self)
                 }
+                self.notifyAnchoredBlockHostsAttached()
                 self.syncComputedMetadataLifecycle(forceNotifyActive: true)
             }
         }
@@ -292,10 +296,12 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         self.noteIndexCancellable = store.noteIndexDidChange.sink { [weak self] in
             self?.syncComputedMetadataLifecycle(forceNotifyActive: true)
         }
-        cachedEditorDecorations.removeAll()
+        editorDecorationsCache.clearEntries()
+        anchoredBlocksCache.clearEntries()
         for plugin in uiPlugins {
             plugin.onHostAttached(context: self)
         }
+        notifyAnchoredBlockHostsAttached()
         refreshFromStore()
         syncSidebarAccessoryLifecycle()
         syncWindowToolbarLifecycle()
@@ -363,22 +369,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return sceneRegistry.activeEntry
     }
 
-    private struct CachedEditorDecorationsEntry {
-        let decorationRevision: Int
-        let documentRevision: Int
-        let blockHostRevision: Int
-        let storeID: ObjectIdentifier?
-        let decorations: [PluginEditorDecoration]
-    }
-
-    private var cachedEditorDecorations: [CanonicalLogicalPath: CachedEditorDecorationsEntry] = [:]
     private var nextRevision: Int = 0
     private var noteDataRevisionsByLogicalPath: [CanonicalLogicalPath: Int] = [:]
     private var wildcardNoteDataRevision: Int = 0
     private var noteContentRevisionsByLogicalPath: [CanonicalLogicalPath: Int] = [:]
     private var wildcardNoteContentRevision: Int = 0
-    private var editorDecorationRevisionsByLogicalPath: [CanonicalLogicalPath: Int] = [:]
-    private var wildcardEditorDecorationRevision: Int = 0
     private(set) var pluginOwnedPropertyDescriptors: [FfiPluginPropertyDescriptor] = []
     private(set) var pluginOwnedPropertyKeys: Set<String> = []
     private var computedPluginMetadataByPlugin: [String: [String: [PathMetadataField]]] = [:]
@@ -395,7 +390,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
     }
 
-    private func allocateRevision() -> Int {
+    func allocateRevision() -> Int {
         nextRevision &+= 1
         return nextRevision
     }
@@ -415,8 +410,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func editorDecorationRevision(for logicalPath: String) -> Int {
-        let canonical = CanonicalLogicalPath(logicalPath)
-        return max(editorDecorationRevisionsByLogicalPath[canonical] ?? 0, wildcardEditorDecorationRevision)
+        editorDecorationsCache.revision(for: logicalPath)
     }
 
     func applyHostSnapshot(
@@ -428,10 +422,12 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         let peerChanged = (lastSyncedPeerID != peerID)
         if peerChanged {
             lastSyncedPeerID = peerID
-            cachedEditorDecorations.removeAll()
+            editorDecorationsCache.clearEntries()
+            anchoredBlocksCache.clearEntries()
             for plugin in uiPlugins {
                 plugin.onHostAttached(context: self)
             }
+            notifyAnchoredBlockHostsAttached()
         }
         if compiledDescriptors != snapshot.compiledDescriptors {
             compiledDescriptors = snapshot.compiledDescriptors
@@ -467,7 +463,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     func refreshFromStore() {
         guard let peer = store?.notes else {
-            cachedEditorDecorations.removeAll()
+            editorDecorationsCache.clearEntries()
+            anchoredBlocksCache.clearEntries()
             lastSyncedPeerID = nil
             if !compiledDescriptors.isEmpty { compiledDescriptors = [] }
             if !mountPoints.isEmpty { mountPoints = [] }
@@ -1152,36 +1149,20 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func editorDecorations(for logicalPath: String) -> [PluginEditorDecoration] {
-        let canonical = CanonicalLogicalPath(logicalPath)
-        let startDecoRev = editorDecorationRevision(for: canonical.rawValue)
-        let startDocRev = documentRevision(for: canonical.rawValue)
-        let startBlockRev = blockHostRevision
-        let startStoreID = store.map(ObjectIdentifier.init)
-        if let cached = cachedEditorDecorations[canonical],
-           cached.decorationRevision == startDecoRev,
-           cached.documentRevision == startDocRev,
-           cached.blockHostRevision == startBlockRev,
-           cached.storeID == startStoreID {
-            return cached.decorations
-        }
-        var result: [PluginEditorDecoration] = []
-        for plugin in uiPlugins {
-            guard let provider = plugin as? any PluginEditorDecorationProviding else { continue }
-            result.append(contentsOf: provider.editorDecorations(for: logicalPath, context: self))
-        }
-        if editorDecorationRevision(for: canonical.rawValue) == startDecoRev,
-           documentRevision(for: canonical.rawValue) == startDocRev,
-           blockHostRevision == startBlockRev,
-           store.map(ObjectIdentifier.init) == startStoreID {
-            cachedEditorDecorations[canonical] = CachedEditorDecorationsEntry(
-                decorationRevision: startDecoRev,
-                documentRevision: startDocRev,
-                blockHostRevision: startBlockRev,
-                storeID: startStoreID,
-                decorations: result
-            )
-        }
-        return result
+        editorDecorationsCache.getOrCompute(
+            for: logicalPath,
+            documentRevision: { self.documentRevision(for: logicalPath) },
+            blockHostRevision: { self.blockHostRevision },
+            storeID: { self.store.map(ObjectIdentifier.init) },
+            compute: {
+                var result: [PluginEditorDecoration] = []
+                for plugin in self.uiPlugins {
+                    guard let provider = plugin as? any PluginEditorDecorationProviding else { continue }
+                    result.append(contentsOf: provider.editorDecorations(for: logicalPath, context: self))
+                }
+                return result
+            }
+        )
     }
 
     func handleEditorDecorationTap(pluginID: String, decorationID: String, logicalPath: String) {
@@ -1357,81 +1338,75 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         blockHostRevision &+= 1
         blockHostInvalidatedSubject.send()
         invalidateEditorDecorations(for: nil)
+        invalidateAnchoredBlocks(for: nil)
     }
 
     func invalidateEditorDecorations(for logicalPath: String?) {
+        editorDecorationsCache.invalidate(for: logicalPath) { self.allocateRevision() }
         if let logicalPath {
-            let canonical = CanonicalLogicalPath(logicalPath)
-            cachedEditorDecorations.removeValue(forKey: canonical)
-            editorDecorationRevisionsByLogicalPath[canonical] = allocateRevision()
-            editorDecorationsInvalidatedSubject.send(canonical.rawValue)
-            invalidateEditorToolbar(for: canonical)
+            invalidateEditorToolbar(for: CanonicalLogicalPath(logicalPath))
         } else {
-            cachedEditorDecorations.removeAll()
-            editorDecorationRevisionsByLogicalPath.removeAll()
-            wildcardEditorDecorationRevision = allocateRevision()
-            editorDecorationsInvalidatedSubject.send(nil)
             invalidateActiveEditorToolbars()
         }
     }
 
     func notifyScopedNoteDataMutation(logicalPath: String, pluginID: String?) {
         let canonical = CanonicalLogicalPath(logicalPath)
-        cachedEditorDecorations.removeValue(forKey: canonical)
         let dataRev = allocateRevision()
         noteDataRevisionsByLogicalPath[canonical] = dataRev
-        editorDecorationRevisionsByLogicalPath[canonical] = allocateRevision()
         noteDataChangeSubject.send(PluginNoteDataChange(
             logicalPath: canonical.rawValue,
             pluginID: pluginID,
             revision: dataRev
         ))
-        editorDecorationsInvalidatedSubject.send(canonical.rawValue)
+        editorDecorationsCache.invalidate(for: canonical.rawValue) { self.allocateRevision() }
+        anchoredBlocksCache.invalidate(for: canonical.rawValue) { self.allocateRevision() }
         invalidateEditorToolbar(for: canonical)
     }
 
     func emitWildcardNoteDataChange(pluginID: String? = nil) {
-        cachedEditorDecorations.removeAll()
         let dataRev = allocateRevision()
         noteDataRevisionsByLogicalPath.removeAll()
         wildcardNoteDataRevision = dataRev
-        editorDecorationRevisionsByLogicalPath.removeAll()
-        wildcardEditorDecorationRevision = allocateRevision()
         noteDataChangeSubject.send(PluginNoteDataChange(
             logicalPath: nil,
             pluginID: pluginID,
             revision: dataRev
         ))
-        editorDecorationsInvalidatedSubject.send(nil)
+        editorDecorationsCache.invalidate(for: nil) { self.allocateRevision() }
+        anchoredBlocksCache.invalidate(for: nil) { self.allocateRevision() }
         invalidateActiveEditorToolbars()
     }
 
-    func recordNoteContentChanges(logicalPaths: [String], invalidateDecorations: Bool = false) {
+    func recordNoteContentChanges(logicalPaths: [String], invalidateEditorPresentations: Bool = false) {
         var seen = Set<CanonicalLogicalPath>()
         for logicalPath in logicalPaths {
             let canonical = CanonicalLogicalPath(logicalPath)
             guard seen.insert(canonical).inserted else { continue }
-            cachedEditorDecorations.removeValue(forKey: canonical)
             noteContentRevisionsByLogicalPath[canonical] = allocateRevision()
             noteContentChangeSubject.send(canonical.rawValue)
-            if invalidateDecorations {
-                editorDecorationRevisionsByLogicalPath[canonical] = allocateRevision()
-                editorDecorationsInvalidatedSubject.send(canonical.rawValue)
+            if invalidateEditorPresentations {
+                editorDecorationsCache.invalidate(for: canonical.rawValue) { self.allocateRevision() }
+                anchoredBlocksCache.invalidate(for: canonical.rawValue) { self.allocateRevision() }
                 invalidateEditorToolbar(for: canonical)
+            } else {
+                editorDecorationsCache.clearEntry(for: canonical)
+                anchoredBlocksCache.clearEntry(for: canonical)
             }
         }
     }
 
-    func recordWildcardNoteContentChange(invalidateDecorations: Bool = false) {
-        cachedEditorDecorations.removeAll()
+    func recordWildcardNoteContentChange(invalidateEditorPresentations: Bool = false) {
         noteContentRevisionsByLogicalPath.removeAll()
         wildcardNoteContentRevision = allocateRevision()
         noteContentChangeSubject.send(nil)
-        if invalidateDecorations {
-            editorDecorationRevisionsByLogicalPath.removeAll()
-            wildcardEditorDecorationRevision = allocateRevision()
-            editorDecorationsInvalidatedSubject.send(nil)
+        if invalidateEditorPresentations {
+            editorDecorationsCache.invalidate(for: nil) { self.allocateRevision() }
+            anchoredBlocksCache.invalidate(for: nil) { self.allocateRevision() }
             invalidateActiveEditorToolbars()
+        } else {
+            editorDecorationsCache.clearEntries()
+            anchoredBlocksCache.clearEntries()
         }
     }
 

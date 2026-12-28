@@ -223,10 +223,12 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(host.registeredFenceLanguages, ["countinglang"])
         let noopActions = PluginBlockActions(
             updateSource: { _, _ in },
-            claimFocus: {},
-            releaseFocus: {},
-            exitFocus: { _ in },
-            requestBlockSelection: {}
+            focus: PluginBlockFocusActions(
+                claimFocus: {},
+                releaseFocus: {},
+                exitFocus: { _ in },
+                requestBlockSelection: {}
+            )
         )
         XCTAssertNotNil(host.makeBlockView(
             input: PluginBlockInput(
@@ -449,7 +451,7 @@ final class PluginHostTests: XCTestCase {
                     focusedDecoration = key
                 case .presentOverlay(let overlay, _):
                     presentedOverlay = overlay
-                case .scrollToSourceRange, .setToolbarMode, .invalidateToolbar:
+                case .scrollToSourceRange, .focusAnchoredBlock, .setToolbarMode, .invalidateToolbar:
                     break
                 }
                 return true
@@ -1888,10 +1890,12 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(identityHost.registeredFenceLanguages, [])
         let noopBlockActions = PluginBlockActions(
             updateSource: { _, _ in },
-            claimFocus: {},
-            releaseFocus: {},
-            exitFocus: { _ in },
-            requestBlockSelection: {}
+            focus: PluginBlockFocusActions(
+                claimFocus: {},
+                releaseFocus: {},
+                exitFocus: { _ in },
+                requestBlockSelection: {}
+            )
         )
         XCTAssertNil(identityHost.makeBlockView(
             input: PluginBlockInput(
@@ -2364,7 +2368,7 @@ final class PluginHostTests: XCTestCase {
             displayedLinkItemIDs: { _ in [] },
             acceptsPluginBlockFocus: { _, src in host.acceptsBlockFocus(language: "interactive", source: src, allowsEditing: true) }
         )
-        XCTAssertEqual(fromAbove, NavigationDestination.pluginBlockFocus(blockID: blockID, edge: .start))
+        XCTAssertEqual(fromAbove, NavigationDestination.pluginBlockFocus(.fenced(blockID), edge: .start))
 
         let fromBelow = SegmentedEditorNavigation.enterBlock(
             at: blockIndex,
@@ -2373,19 +2377,19 @@ final class PluginHostTests: XCTestCase {
             displayedLinkItemIDs: { _ in [] },
             acceptsPluginBlockFocus: { _, src in host.acceptsBlockFocus(language: "interactive", source: src, allowsEditing: true) }
         )
-        XCTAssertEqual(fromBelow, NavigationDestination.pluginBlockFocus(blockID: blockID, edge: .end))
+        XCTAssertEqual(fromBelow, NavigationDestination.pluginBlockFocus(.fenced(blockID), edge: .end))
 
         // Focus entry arms fallback responder; horizontal arrows ignored; Escape reclaims atomicBlock
-        session.focusPluginBlock(blockID: blockID, edge: .start)
-        XCTAssertEqual(session.selection, EditorSelection.pluginBlockFocus(blockID: blockID))
+        session.focusPluginBlock(target: .fenced(blockID), edge: .start)
+        XCTAssertEqual(session.selection, EditorSelection.pluginBlockFocus(.fenced(blockID)))
         XCTAssertFalse(session.pluginClaimedFocus)
-        XCTAssertEqual(session.pluginBlockFocusRequest(for: blockID)?.edge, PluginBlockEdge.start)
+        XCTAssertEqual(session.pluginBlockFocusRequest(for: .fenced(blockID))?.edge, PluginBlockEdge.start)
         XCTAssertFalse(session.handleResponderMove(direction: .right, extendingSelection: false))
         session.handleResponderEscape()
         XCTAssertEqual(session.selection, EditorSelection.atomicBlock(blockID: blockID))
 
         // Claim focus, update source, and verify document-level Undo restores original source
-        session.claimPluginBlockFocus(blockID: blockID)
+        session.claimPluginBlockFocus(target: .fenced(blockID))
         XCTAssertTrue(session.pluginClaimedFocus)
         session.updatePluginBlockSource(blockID: blockID, newSource: "item-1\nitem-2", undoActionName: "Add Item")
         if case .pluginBlock(_, _, let updatedCode, _) = session.parsed.blocks[blockIndex] {
@@ -2402,9 +2406,9 @@ final class PluginHostTests: XCTestCase {
 
         // Direct exit from blockID's index works even if selection wasn't .pluginBlockFocus
         session.setSelection(nil)
-        session.exitPluginBlockFocus(blockID: blockID, direction: .down)
-        if case .prose(let belowID) = session.selection {
-            XCTAssertEqual(belowID, session.parsed.blocks[blockIndex + 1].id)
+        session.exitPluginBlockFocus(target: .fenced(blockID), direction: .down)
+        if case .prose(let belowSlice) = session.selection {
+            XCTAssertEqual(belowSlice.blockID, session.parsed.blocks[blockIndex + 1].id)
         } else {
             XCTFail("Expected exitFocus(.down) to land in prose below, got \(String(describing: session.selection))")
         }
@@ -2790,7 +2794,7 @@ final class PluginHostTests: XCTestCase {
         let subBetaDoc = store.pluginHost.noteData.documentChanges(for: "/beta").sink {
             betaDocRevs.append($0)
         }
-        let subDeco = store.pluginHost.editorDecorationsInvalidatedSubject.sink {
+        let subDeco = store.pluginHost.editorDecorationsCache.invalidatedSubject.sink {
             invalidatedDecoPaths.append($0)
         }
         defer {

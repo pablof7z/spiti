@@ -347,12 +347,6 @@ final class WorkspaceStore {
     }
     private var cachedIndexPropertyRegistry: PropertyRegistry?
     private(set) var pathMetadata = PathMetadataStore()
-    private static var defaultSidebarAccessoriesEnabled: Bool {
-        let env = ProcessInfo.processInfo.environment
-        return !ProcessInfo.isBenchmarkIsolated
-            && env["XCTestConfigurationFilePath"] == nil
-            && env["SPITI_UI_REVIEW_ID"] == nil
-    }
 
     let pluginHost: SpitiPluginHost
 
@@ -1548,7 +1542,7 @@ final class WorkspaceStore {
         let changed = (previous != files)
         updateFiles(files, createdAt: createdDates, modifiedAt: dates)
         if previousGroupID != groupID {
-            pluginHost.recordWildcardNoteContentChange(invalidateDecorations: true)
+            pluginHost.recordWildcardNoteContentChange(invalidateEditorPresentations: true)
         } else if changed {
             var changedLogicalPaths: [String] = []
             for (path, text) in files where previous[path] != text {
@@ -1558,7 +1552,7 @@ final class WorkspaceStore {
                 changedLogicalPaths.append(previousCatalog.logicalPath(forStorage: path))
             }
             if !changedLogicalPaths.isEmpty {
-                pluginHost.recordNoteContentChanges(logicalPaths: changedLogicalPaths, invalidateDecorations: true)
+                pluginHost.recordNoteContentChanges(logicalPaths: changedLogicalPaths, invalidateEditorPresentations: true)
             }
         }
         reconcilePluginDataAfterReload(
@@ -3125,7 +3119,7 @@ final class WorkspaceStore {
         linkMetadataTick += 1
         pinnedViewSummariesTick += 1
         bumpRevisionTick(notifyUI: true)
-        pluginHost.recordNoteContentChanges(logicalPaths: removedLogicalPaths.map(\.rawValue), invalidateDecorations: true)
+        pluginHost.recordNoteContentChanges(logicalPaths: removedLogicalPaths.map(\.rawValue), invalidateEditorPresentations: true)
         notifyMetadataIndexChanged()
         didSave?()
         let dead = deadLogicalPaths(from: removedLogicalPaths)

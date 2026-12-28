@@ -1,28 +1,7 @@
+import Combine
 import SpitiPluginKit
 import SwiftUI
 import UIKit
-
-enum SegmentedHeadingLevel: Equatable {
-    case body
-    case h1
-    case h2
-    case h3
-}
-
-struct SegmentedProseActiveState: Equatable {
-    var heading: SegmentedHeadingLevel = .body
-    var isBullet: Bool = false
-    var hasSelection: Bool = false
-}
-
-enum SegmentedProseAction: Equatable {
-    case none
-    case setHeading(SegmentedHeadingLevel)
-    case toggleBold
-    case toggleBullet
-    case convertLineToChecklist
-    case createPageFromSelection
-}
 
 final class MarkdownInputTextView: UITextView {
     var onDeleteAtStart: (() -> Bool)?
@@ -441,31 +420,13 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var toolbarSuppressionSession: SegmentedEditorSession? = nil
     var resolveHoverTarget: ((String, String) -> NavigationHoverTarget)? = nil
     var isLeadingDocumentProse: Bool = false
+    var sliceContextProvider: (() -> MarkdownProseSliceContext?)? = nil
+    var referenceContextBlockID: UUID? = nil
+    var referenceContextPublisher: PassthroughSubject<UUID, Never>? = nil
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
     @Environment(\.navigationHoverPreview) private var hoverPreview
     #endif
-
-    static func bulletLinkDescriptions(for entry: WorkspaceEntrySummary?) -> (short: String?, long: String?) {
-        guard let entry else { return (nil, nil) }
-        let short = entry.shortDescription.flatMap { raw -> String? in
-            let normalized = raw
-                .replacingOccurrences(of: "\r\n", with: " ")
-                .replacingOccurrences(of: "\n", with: " ")
-                .replacingOccurrences(of: "\r", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return normalized.isEmpty ? nil : normalized
-        }
-        let long = entry.description.flatMap { raw -> String? in
-            let normalized = raw
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "\r\n", with: "\u{2028}")
-                .replacingOccurrences(of: "\n", with: "\u{2028}")
-                .replacingOccurrences(of: "\r", with: "\u{2028}")
-            return normalized.isEmpty ? nil : normalized
-        }
-        return (short, long)
-    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -648,6 +609,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         context.coordinator.updatePresence()
         context.coordinator.updatePluginDecorations(force: false)
         context.coordinator.reportAnchorRectsIfNeeded(force: false)
+        context.coordinator.syncReferenceContextSubscription()
 
         if actionTrigger != .none {
             let act = actionTrigger
@@ -685,6 +647,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
         var lastRosterSignature: WorkspaceMentions.RosterSignature = WorkspaceMentions.RosterSignature(roster: nil)
         var lastRevisionTick: Int = 0
         var lastLinkPresentationRevision: Int = 0
+        private var referenceContextCancellable: AnyCancellable?
+        private var subscribedReferenceBlockID: UUID?
+        private var subscribedReferencePublisherID: ObjectIdentifier?
         #if targetEnvironment(macCatalyst)
         private var isHoveringInteractiveLink = false
         #endif
@@ -811,6 +776,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
             #endif
             pendingSelectionTask?.cancel()
             pendingSelectionTask = nil
+            referenceContextCancellable?.cancel()
+            referenceContextCancellable = nil
+            subscribedReferenceBlockID = nil
+            subscribedReferencePublisherID = nil
             pendingNativeFastEdit = nil
             pendingDeferredEdit = nil
             delimiterPairState.reset()
@@ -927,6 +896,23 @@ struct SegmentedProseTextView: UIViewRepresentable {
             applyMarkdownEdit(edit)
         }
 
+        func syncReferenceContextSubscription() {
+            let publisherID = parent.referenceContextPublisher.map(ObjectIdentifier.init)
+            guard subscribedReferenceBlockID != parent.referenceContextBlockID
+                || subscribedReferencePublisherID != publisherID else { return }
+            referenceContextCancellable?.cancel()
+            referenceContextCancellable = nil
+            subscribedReferenceBlockID = parent.referenceContextBlockID
+            subscribedReferencePublisherID = publisherID
+            guard let blockID = parent.referenceContextBlockID,
+                  let publisher = parent.referenceContextPublisher else { return }
+            referenceContextCancellable = publisher.sink { [weak self] emittedID in
+                guard let self, emittedID == blockID, !self.isApplyingInternalEdit else { return }
+                let isEditing = self.textView?.isFirstResponder == true
+                self.loadMarkdown(self.projection.source, preservingCursor: isEditing)
+            }
+        }
+
         private func styled(_ source: String, selection: NSRange? = nil) -> MarkdownProseStyler.StyledResult {
             let activeSelection = (textView?.isFirstResponder == true) ? selection : nil
             return MarkdownProseStyler.style(
@@ -936,7 +922,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 activeSourceSelection: activeSelection,
                 roster: parent.roster,
                 resolveLinkPresentation: parent.resolveLinkPresentation,
-                traitCollection: textView?.traitCollection ?? .current
+                traitCollection: textView?.traitCollection ?? .current,
+                sliceContext: parent.sliceContextProvider?()
             )
         }
 
@@ -2129,6 +2116,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
             parent.onSelectionChanged?(finalSelection)
             pendingSelectionTask?.cancel()
             pendingSelectionTask = nil
+            referenceContextCancellable?.cancel()
+            referenceContextCancellable = nil
+            subscribedReferenceBlockID = nil
+            subscribedReferencePublisherID = nil
             lastReportedActiveState = nil
             dismissAutocomplete()
             if activeCodeBlockIndex != nil {

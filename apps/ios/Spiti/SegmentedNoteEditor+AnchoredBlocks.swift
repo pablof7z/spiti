@@ -1,0 +1,95 @@
+import Combine
+import SpitiPluginKit
+import SwiftUI
+
+/// Leaf view for a single anchored virtual plugin block.
+/// Subscribes to `session.projectionController.virtualBlockContentDidChange` filtered to its
+/// own `PluginScopedID` so `contentVersion`-only updates re-render ONLY this leaf without
+/// bumping `session.projectionRevision` or waking unrelated editor blocks.
+struct AnchoredVirtualPluginBlockRow: View {
+    let initialBlock: HostAnchoredBlock
+    let logicalNotePath: String
+    let allowsEditing: Bool
+    let hostRevision: Int
+    let session: SegmentedEditorSession
+    let pluginHost: SpitiPluginHost
+    let pluginBlockBoxRegistry: PluginBlockBoxRegistry
+    let onFocusChange: (Bool) -> Void
+
+    @State private var currentBlock: HostAnchoredBlock
+
+    init(
+        initialBlock: HostAnchoredBlock,
+        logicalNotePath: String,
+        allowsEditing: Bool,
+        hostRevision: Int,
+        session: SegmentedEditorSession,
+        pluginHost: SpitiPluginHost,
+        pluginBlockBoxRegistry: PluginBlockBoxRegistry,
+        onFocusChange: @escaping (Bool) -> Void
+    ) {
+        self.initialBlock = initialBlock
+        self.logicalNotePath = logicalNotePath
+        self.allowsEditing = allowsEditing
+        self.hostRevision = hostRevision
+        self.session = session
+        self.pluginHost = pluginHost
+        self.pluginBlockBoxRegistry = pluginBlockBoxRegistry
+        self.onFocusChange = onFocusChange
+        let resolvedInitial = session.projectionController.liveAnchoredBlock(for: initialBlock.id) ?? initialBlock
+        _currentBlock = State(initialValue: resolvedInitial)
+    }
+
+    var body: some View {
+        let hostBlock = currentBlock
+        let target = PluginBlockTarget.virtual(hostBlock.id)
+        let box = pluginBlockBoxRegistry.box(for: target)
+        let _ = {
+            box.onUpdateSource = nil
+            box.onClaimFocus = {
+                session.claimPluginBlockFocus(target: target)
+                onFocusChange(true)
+            }
+            box.onReleaseFocus = {
+                session.releasePluginBlockFocus(target: target)
+                if session.selection == nil {
+                    onFocusChange(false)
+                }
+            }
+            box.onExitFocus = { direction in
+                session.exitPluginBlockFocus(target: target, direction: direction)
+            }
+            box.onRequestBlockSelection = {
+                session.selectVirtualPluginBlock(hostBlock.id)
+                onFocusChange(true)
+            }
+            box.onUndo = { session.undo() }
+            box.onRedo = { session.redo() }
+        }()
+        let anchoredInput = PluginAnchoredBlockInput(
+            blockID: hostBlock.block.id,
+            noteLogicalPath: logicalNotePath,
+            utf16SourceRange: hostBlock.block.utf16SourceRange,
+            contentVersion: hostBlock.block.contentVersion,
+            isSelected: session.selectedVirtualPluginBlockID == hostBlock.id,
+            isFocused: session.focusedPluginBlockTarget == target,
+            allowsEditing: allowsEditing,
+            focusRequest: session.pluginBlockFocusRequest(for: target)
+        )
+        PluginBlockShell(
+            input: .anchored(pluginID: hostBlock.pluginID, input: anchoredInput),
+            hostRevision: hostRevision,
+            callbackBox: box,
+            pluginHost: pluginHost
+        )
+        .equatable()
+        .padding(.horizontal, 20)
+        .onChange(of: initialBlock) { _, next in
+            currentBlock = session.projectionController.liveAnchoredBlock(for: next.id) ?? next
+        }
+        .onReceive(session.projectionController.virtualBlockContentDidChange) { updated in
+            guard updated.id == currentBlock.id else { return }
+            currentBlock = updated
+        }
+    }
+}

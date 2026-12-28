@@ -1711,7 +1711,7 @@ final class KanbanTests: XCTestCase {
         // Put cursor on the blank line between "## Needs Decision" and "## In Progress".
         let ns = proseText as NSString
         let afterFirstHeading = ns.range(of: "## Needs Decision\n").upperBound
-        session.setSelection(.prose(blockID: proseID))
+        session.setSelection(.prose(ProseSliceID(blockID: proseID)))
         session.updateProseSelection(blockID: proseID, selection: NSRange(location: afterFirstHeading, length: 0))
 
         // Simulate opening ⌘P or the "..." picker sheet: editor blurs and loses all live focus.
@@ -1779,7 +1779,7 @@ final class KanbanTests: XCTestCase {
             session.onEdit = { _, updated in saved = updated; return true }
             session.loadFromBody(initial, preserveBlockIDs: false)
             let proseID = try XCTUnwrap(session.parsed.blocks.first?.id)
-            session.setSelection(.prose(blockID: proseID))
+            session.setSelection(.prose(ProseSliceID(blockID: proseID)))
             session.updateProseSelection(blockID: proseID, selection: NSRange(location: 0, length: 0))
             session.resegmentAfterProseBlur(blockID: proseID)
             session.setSelection(nil, pruneEmptyProse: false)

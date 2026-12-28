@@ -2,6 +2,13 @@ import Foundation
 import NotesPeer
 
 extension WorkspaceStore {
+    static var defaultSidebarAccessoriesEnabled: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return !ProcessInfo.isBenchmarkIsolated
+            && env["XCTestConfigurationFilePath"] == nil
+            && env["SPITI_UI_REVIEW_ID"] == nil
+    }
+
     @discardableResult
     func createDraft(_ draft: NewNoteDraft, initialMarkdown: String) throws -> String {
         let slug = editedDraftSlug(
@@ -62,7 +69,7 @@ extension WorkspaceStore {
         activeFilePaths = Set(published.visibility.activePaths)
         didWrite(recordAndMergeBacklinks(primary: [finalPath: published.note.markdown], backlinks: published.updatedBacklinks))
         if finalPath != resolved {
-            pluginHost.recordNoteContentChanges(logicalPaths: [oldLogicalPath], invalidateDecorations: true)
+            pluginHost.recordNoteContentChanges(logicalPaths: [oldLogicalPath], invalidateEditorPresentations: true)
         }
         sidebarSignatureByPath.removeValue(forKey: finalPath)
         sidebarRevisionTick &+= 1
@@ -101,7 +108,7 @@ extension WorkspaceStore {
                 sidebarSignatureByPath.removeValue(forKey: resolved)
                 paths = markdown.keys.sorted()
                 bumpRevisionTick(notifyUI: true)
-                pluginHost.recordNoteContentChanges(logicalPaths: [discardedLogicalPath], invalidateDecorations: true)
+                pluginHost.recordNoteContentChanges(logicalPaths: [discardedLogicalPath], invalidateEditorPresentations: true)
                 didSave?()
                 notifyChangeObservers(.contentChanged)
                 return true
