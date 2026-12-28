@@ -3,7 +3,7 @@ import UIKit
 
 struct CalendarView: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     let items: [WorkspaceCalendarItem]
     let nonMatchingItemIDs: Set<String>
     let hasFilters: Bool

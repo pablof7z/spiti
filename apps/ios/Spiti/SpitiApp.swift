@@ -1492,7 +1492,7 @@ private struct SpitiRoot: View {
         let message: String
     }
 
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     @Binding var incomingURL: URL?
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
     let joinedGroups: [JoinedGroupEntry]

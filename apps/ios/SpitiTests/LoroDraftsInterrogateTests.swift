@@ -87,7 +87,7 @@ final class LoroDraftsInterrogateTests: XCTestCase {
         struct PaneHarness: View {
             @ObservedObject var controller: WorkspaceLayoutController
             @ObservedObject var store: WorkspaceStore
-            @ObservedObject var sync: WorkspaceSyncCoordinator
+            let sync: WorkspaceSyncCoordinator
             @State private var searchQuery = ""
             @State private var searchTags: Set<String> = []
             @State private var pendingFocus = false

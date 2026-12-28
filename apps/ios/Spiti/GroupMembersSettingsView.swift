@@ -4,7 +4,7 @@ import SwiftUI
 
 struct GroupMembersView: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     @State private var showingInvite = false
     @State private var showingHiddenMembers = false
     @State private var pendingRemoveMember: HouseholdMember?

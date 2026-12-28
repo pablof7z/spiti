@@ -8,7 +8,7 @@ import UIKit
 /// always composed with view- or plugin-contributed sections via `contributedSections`.
 struct PathSettingsSheet: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     let target: SettingsPathTarget
     let notePath: String?
     let noteTitle: String
@@ -447,7 +447,7 @@ extension PathSettingsSectionItem {
 
 struct PathAppearanceContentView: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     let target: SettingsPathTarget
 
     @State private var errorMessage: String?
@@ -583,7 +583,7 @@ struct PathAppearanceContentView: View {
 
 struct PathAdvancedContentView: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     let target: SettingsPathTarget
 
     @State private var errorMessage: String?
@@ -694,7 +694,7 @@ struct PathAdvancedContentView: View {
 /// Per-folder sort and archived visibility settings view contributed to `PathSettingsSheet`.
 struct PathSortContentView: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     let target: SettingsPathTarget
 
     @State private var errorMessage: String?

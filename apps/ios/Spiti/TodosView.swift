@@ -4,7 +4,7 @@ import UIKit
 
 struct TodosView: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     let activeScope: WorkspaceScope
     let onOpenPage: (String) -> Void
     let onOpenSubNote: ((PendingSubNote) -> Void)?

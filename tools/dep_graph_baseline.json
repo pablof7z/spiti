@@ -84,21 +84,6 @@
       "inverted-signal-fanout",
       "swift::WorkspaceSyncCoordinator.restart",
       "broadcast::WorkspaceStore.unseenPaths"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceSyncCoordinator.collaborators"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceSyncCoordinator.liveMarkers"
-    ],
-    [
-      "inverted-signal-fanout",
-      "swift::WorkspaceSyncCoordinator.restart",
-      "broadcast::WorkspaceSyncCoordinator.status"
     ]
   ]
 }

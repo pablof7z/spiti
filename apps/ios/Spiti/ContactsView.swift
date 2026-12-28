@@ -3,7 +3,7 @@ import SwiftUI
 
 struct ContactsTabView: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     let customTitle: String?
     let overrideContacts: [WorkspaceEntrySummary]?
     let nonMatchingPaths: Set<String>

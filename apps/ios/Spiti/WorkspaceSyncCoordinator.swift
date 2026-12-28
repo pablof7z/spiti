@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import NotesPeer
+import Observation
 
 @MainActor
 final class WorkspaceDownload: ObservableObject {
@@ -25,15 +26,41 @@ final class WorkspaceDownload: ObservableObject {
 }
 
 @MainActor
-final class WorkspaceSyncCoordinator: ObservableObject {
+@Observable
+final class WorkspaceSyncStatusModel {
+    private(set) var status: WorkspaceSyncCoordinator.Status
+
+    init(status: WorkspaceSyncCoordinator.Status) {
+        self.status = status
+    }
+
+    func update(_ next: WorkspaceSyncCoordinator.Status) {
+        if status != next {
+            status = next
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class WorkspacePresenceState {
+    var collaborators: [PeerPresence] = []
+    var liveMarkers: [LiveCollaboratorMarker] = []
+    var liveHighlights: [AuthoredRange] = []
+}
+
+@MainActor
+final class WorkspaceSyncCoordinator {
     enum Status: Equatable {
         case localOnly, waiting, synced, approvalRequired
     }
 
-    @Published private(set) var status: Status
-    @Published private(set) var collaborators: [PeerPresence] = []
-    @Published private(set) var liveMarkers: [LiveCollaboratorMarker] = []
-    @Published private(set) var liveHighlights: [AuthoredRange] = []
+    let syncStatus: WorkspaceSyncStatusModel
+    let presence = WorkspacePresenceState()
+    var status: Status { syncStatus.status }
+    var collaborators: [PeerPresence] { presence.collaborators }
+    var liveMarkers: [LiveCollaboratorMarker] { presence.liveMarkers }
+    var liveHighlights: [AuthoredRange] { presence.liveHighlights }
     let store: WorkspaceStore
     let sharingEnabled: Bool
     let download = WorkspaceDownload()
@@ -54,7 +81,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     init(store: WorkspaceStore, sharingEnabled: Bool) {
         self.store = store
         self.sharingEnabled = sharingEnabled
-        self.status = sharingEnabled ? .waiting : .localOnly
+        self.syncStatus = WorkspaceSyncStatusModel(status: sharingEnabled ? .waiting : .localOnly)
         store.viewedNoteForChanges = { [weak self] in self?.openPath }
         store.didReloadFromRemote = { [weak self] previous, updated, changes in
             self?.handleRemoteReload(previous: previous, updated: updated, changes: changes)
@@ -331,9 +358,9 @@ final class WorkspaceSyncCoordinator: ObservableObject {
             highlightsState.clear()
             lastPeerSelection.removeAll()
             if reviewOverridePath != path {
-                liveMarkers = []
-                liveHighlights = []
-                collaborators = []
+                presence.liveMarkers = []
+                presence.liveHighlights = []
+                presence.collaborators = []
             }
         }
         openPath = path
@@ -359,8 +386,8 @@ final class WorkspaceSyncCoordinator: ObservableObject {
               let splice = TextSplice.diff(from: oldBody, to: newBody) else { return }
         highlightsState.finishPlayback()
         highlightsState.apply(splice: splice, author: nil)
-        if reviewOverridePath != path, liveHighlights != highlightsState.ranges {
-            liveHighlights = highlightsState.ranges
+        if reviewOverridePath != path, presence.liveHighlights != highlightsState.ranges {
+            presence.liveHighlights = highlightsState.ranges
         }
     }
 
@@ -368,11 +395,11 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         guard openPath == path else { return }
         openPath = nil
         selectionRange = nil
-        collaborators = []
+        presence.collaborators = []
         highlightsState.clear()
         lastPeerSelection.removeAll()
-        liveMarkers = []
-        liveHighlights = []
+        presence.liveMarkers = []
+        presence.liveHighlights = []
         refreshActivity()
     }
 
@@ -424,7 +451,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         } else {
             highlightsState.apply(splice: splice, author: nil)
         }
-        liveHighlights = highlightsState.ranges
+        presence.liveHighlights = highlightsState.ranges
     }
 
     private func applyGroupPresence(from notes: LocalNotes) async {
@@ -466,8 +493,8 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         guard !Task.isCancelled,
               openPath != nil, reviewOverridePath == nil || reviewOverridePath != openPath else { return }
         let peers = store.roster?.deduplicatedPresence(rawPeers) ?? rawPeers
-        guard collaborators != peers else { return }
-        collaborators = peers
+        guard presence.collaborators != peers else { return }
+        presence.collaborators = peers
         updateLiveMarkers(from: peers)
     }
 
@@ -505,8 +532,8 @@ final class WorkspaceSyncCoordinator: ObservableObject {
             }
         }
         lastPeerSelection = lastPeerSelection.filter { activeEndpoints.contains($0.key) }
-        if liveMarkers != nextMarkers {
-            liveMarkers = nextMarkers
+        if presence.liveMarkers != nextMarkers {
+            presence.liveMarkers = nextMarkers
         }
     }
 
@@ -514,9 +541,9 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     private var savedReviewHighlights: [AuthoredRange] = []
 
     private func applyReviewOverrideIfNeeded() {
-        liveMarkers = savedReviewMarkers
-        liveHighlights = savedReviewHighlights
-        collaborators = savedReviewMarkers.map {
+        presence.liveMarkers = savedReviewMarkers
+        presence.liveHighlights = savedReviewHighlights
+        presence.collaborators = savedReviewMarkers.map {
             PeerPresence(
                 endpoint: $0.endpoint,
                 presentity: .member,
@@ -553,8 +580,8 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         }
         #endif
         guard active, !ProcessInfo.isBenchmarkIsolated else {
-            collaborators = []
-            liveMarkers = []
+            presence.collaborators = []
+            presence.liveMarkers = []
             lastPeerSelection.removeAll()
             store.updateGroupPresence(infoByPath: [:], activeByPath: [:])
             return
@@ -688,8 +715,8 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         download.clear()
         updateStatus(.approvalRequired)
         presenceUpdates?.cancel()
-        collaborators = []
-        liveMarkers = []
+        presence.collaborators = []
+        presence.liveMarkers = []
         lastPeerSelection.removeAll()
     }
 
@@ -726,7 +753,6 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     }
 
     private func updateStatus(_ next: Status) {
-        guard status != next else { return }
-        status = next
+        syncStatus.update(next)
     }
 }

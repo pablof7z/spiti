@@ -4,7 +4,7 @@ import SwiftUI
 /// single toolbar options menu (filters hidden by default until opened), and one-tap Save when dirty.
 struct ViewDetailView: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     let path: String
     let onOpenPage: (String) -> Void
     let onOpenPageInEditMode: ((String) -> Void)?

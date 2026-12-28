@@ -149,7 +149,7 @@ struct WorkspaceDocumentScreen: View {
     let autoFocus: Bool
     let showsBackButton: Bool
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     let onNavigate: (WorkspaceDestination) -> Void
     let onNavigateBack: () -> Void
     let onJumpToHierarchy: (WorkspaceHierarchyTarget) -> Void

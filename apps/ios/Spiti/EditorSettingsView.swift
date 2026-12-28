@@ -4,7 +4,7 @@ import UIKit
 
 struct EditorSettingsView: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     @ObservedObject var preferences: EditorPreferencesStore
     @ObservedObject var keymap: KeymapStore
     @State private var errorMessage: String?

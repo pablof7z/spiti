@@ -293,7 +293,7 @@ enum MacSplitPaneNavigation {
 struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
     @ObservedObject var controller: WorkspaceLayoutController
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     let showsSidebar: Bool
     let columnVisibility: NavigationSplitViewVisibility
     let hoistState: WorkspaceSidebarHoistState

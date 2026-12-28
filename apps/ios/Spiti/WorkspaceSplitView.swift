@@ -3,7 +3,7 @@ import SwiftUI
 
 struct WorkspaceSplitView: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
     @Binding var selection: WorkspaceSidebarSelection?

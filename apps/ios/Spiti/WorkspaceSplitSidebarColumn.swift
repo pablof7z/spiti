@@ -3,7 +3,7 @@ import SwiftUI
 
 struct WorkspaceSplitSidebarColumn: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     let tree: [WorkspaceSidebarNode]
     let resolvedGroupTitle: String
     let resolvedActiveLayoutID: WorkspaceLayoutID

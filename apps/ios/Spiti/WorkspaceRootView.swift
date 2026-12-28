@@ -5,7 +5,7 @@ import SwiftUI
 struct WorkspaceRootView: View {
     @Environment(\.openURL) var openURL
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
     let switchGroup: (JoinedGroupEntry) async throws -> Void

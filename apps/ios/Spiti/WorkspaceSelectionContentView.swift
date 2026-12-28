@@ -16,7 +16,7 @@ struct WorkspaceDocumentRoute: View {
     var autoFocus: Bool = false
     var showsBackButton: Bool = true
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     let onNavigate: (WorkspaceDestination) -> Void
     let onNavigateBack: () -> Void
     let onJumpToHierarchy: (WorkspaceHierarchyTarget) -> Void
@@ -59,7 +59,7 @@ struct WorkspaceSelectionContentView: View {
     let surface: WorkspaceSelectionSurface
     let selection: WorkspaceSidebarSelection
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     @Binding var searchQuery: String
     @Binding var searchSelectedTags: Set<String>
     @Binding var pendingSearchFocus: Bool
@@ -286,7 +286,7 @@ struct WorkspaceSelectionContentView: View {
 struct WorkspaceDestinationRouter: View {
     let destination: WorkspaceDestination
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     var searchQuery: Binding<String> = .constant("")
     var searchSelectedTags: Binding<Set<String>> = .constant([])
     var pendingSearchFocus: Binding<Bool> = .constant(false)

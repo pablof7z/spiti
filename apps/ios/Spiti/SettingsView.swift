@@ -212,7 +212,7 @@ enum SettingsCatalog {
 
 struct SettingsView: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation?
     let changeFolder: (URL?) throws -> Void

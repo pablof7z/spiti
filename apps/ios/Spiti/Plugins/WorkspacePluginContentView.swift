@@ -18,7 +18,7 @@ private struct PluginSettingsSheetItem: Identifiable {
 struct WorkspacePluginContentView: View {
     let logicalPath: String
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     @ObservedObject var pluginHost: SpitiPluginHost
     let onOpenPluginSettings: (() -> Void)?
     var onOpenTreeSheet: (() -> Void)? = nil

@@ -18,7 +18,7 @@ extension WorkspaceStore {
 
 struct GroupAdvancedView: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
 
     var body: some View {
         Form {
@@ -63,7 +63,7 @@ struct GroupAdvancedView: View {
 
 struct GroupHiddenPathsSettingsView: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     @State private var errorMessage: String?
 
     private var hiddenOverrides: [LayeredSettingsResolver.HiddenPathOverride] {
@@ -151,7 +151,7 @@ struct GroupHiddenPathsSettingsView: View {
 
 struct GroupPropertiesSettingsView: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     @State private var newKey = ""
     @State private var showSaveError = false
     @FocusState private var isAddFieldFocused: Bool

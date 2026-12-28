@@ -4,7 +4,7 @@ import SwiftUI
 
 struct ProfileDevicesSection: View {
     @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation?
     let pairingCoordinator: DevicePairingCoordinator
@@ -210,7 +210,7 @@ struct ProfileDevicesSection: View {
 }
 
 struct AddDevicePairingView: View {
-    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let sync: WorkspaceSyncCoordinator
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation?
     let displayName: String
