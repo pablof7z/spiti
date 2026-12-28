@@ -2501,28 +2501,30 @@ async fn serve_documents(
         wave: None,
     };
     loop {
-        let (authorized_auth, registered) =
-            authorize_document_join_auth(store, group_id, own, remote, &join.auth)?;
-        if registered {
-            cached_scope = None;
-        }
-        if join.room_id == DOCUMENT_WAVE_START {
+        if join.room_id == DOCUMENT_WAVE_START || join.room_id == DOCUMENT_WAVE_END {
+            let starts_wave = join.room_id == DOCUMENT_WAVE_START;
+            let (authorized_auth, registered) =
+                authorize_document_wave_auth(store, group_id, own, remote, &join.auth)?;
+            if registered {
+                cached_scope = None;
+            }
             acknowledge_document_wave(join, authorized_auth).await?;
             if authorized_auth {
-                rooms.begin_remote_wave();
+                if starts_wave {
+                    rooms.begin_remote_wave();
+                } else {
+                    rooms.finish_remote_wave();
+                }
             }
             join = accept_next_join(&connection).await?;
             continue;
         }
-        if join.room_id == DOCUMENT_WAVE_END {
-            acknowledge_document_wave(join, authorized_auth).await?;
-            if authorized_auth {
-                rooms.finish_remote_wave();
+        receive_document(join, &mut rooms, |rooms, room, auth| {
+            let (authorized_auth, registered) =
+                authorize_document_room_auth(rooms.store, group_id, own, remote, auth)?;
+            if registered {
+                cached_scope = None;
             }
-            join = accept_next_join(&connection).await?;
-            continue;
-        }
-        receive_document(join, &mut rooms, |rooms, room, _auth| {
             if !authorized_auth {
                 return Ok(RoomAccess::Denied);
             }
@@ -2544,7 +2546,25 @@ async fn serve_documents(
     }
 }
 
-fn authorize_document_join_auth(
+fn authorize_document_room_auth(
+    store: &Mutex<CheckpointStore>,
+    group_id: Uuid,
+    own: EndpointId,
+    remote: EndpointId,
+    auth: &[u8],
+) -> Result<(bool, bool)> {
+    // Established group peers are still checked against the cached ScopeSnapshot below. Avoid
+    // reparsing PEOPLE_ROOM for every room in a document wave; large workspaces contain thousands.
+    if auth == group_id.as_bytes() {
+        return Ok((true, false));
+    }
+    let Some(Ok(signed)) = crate::nostr_identity::SignedJoinAuth::decode(auth) else {
+        return Ok((false, false));
+    };
+    authorize_nostr_join_auth(store, group_id, own, remote, &signed)
+}
+
+fn authorize_document_wave_auth(
     store: &Mutex<CheckpointStore>,
     group_id: Uuid,
     own: EndpointId,
@@ -2829,6 +2849,33 @@ impl RoomStore for SharedRooms<'_> {
 mod tests {
     use super::*;
     use crate::LocalNotes;
+
+    #[test]
+    fn established_group_room_auth_skips_people_reload() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Mutex::new(CheckpointStore::open(
+            &directory.path().join("state.sqlite"),
+        )?);
+        let group_id = Uuid::new_v4();
+        let own = SecretKey::generate().public();
+        let remote = SecretKey::generate().public();
+
+        assert_eq!(
+            authorize_document_wave_auth(&store, group_id, own, remote, group_id.as_bytes())?,
+            (false, false),
+            "wave controls must reject group auth without an active roster"
+        );
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = store.lock().expect("fresh store lock");
+            panic!("poison the store lock");
+        }));
+        assert_eq!(
+            authorize_document_room_auth(&store, group_id, own, remote, group_id.as_bytes())?,
+            (true, false),
+            "established group room auth must defer membership checks to ScopeSnapshot"
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn reopened_peer_downloads_missing_notes_before_rechecking_saved_notes() -> Result<()> {
