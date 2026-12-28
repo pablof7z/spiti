@@ -14,19 +14,6 @@ public struct TerminalPanePayload: Codable, Equatable, Sendable {
     public static func makeSessionName() -> String {
         "spiti-\(UUID().uuidString.prefix(8).lowercased())"
     }
-
-    public func encodedJSON() -> String {
-        guard let data = try? JSONEncoder().encode(self),
-              let string = String(data: data, encoding: .utf8) else {
-            return "{}"
-        }
-        return string
-    }
-
-    public static func decode(from json: String) -> TerminalPanePayload? {
-        guard let data = json.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode(TerminalPanePayload.self, from: data)
-    }
 }
 
 /// Resolves the starting working directory for a new terminal pane from the active note

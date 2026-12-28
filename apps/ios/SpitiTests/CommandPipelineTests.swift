@@ -18,8 +18,10 @@ final class CommandPipelineTests: XCTestCase {
             "active": .bool(true),
             "tags": .array([.string("a"), .null]),
         ])
-        let json = try XCTUnwrap(original.encodedJSONString(sortedKeys: true))
-        let decoded = try CommandValue.decodeJSONString(json)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(original)
+        let decoded = try JSONDecoder().decode(CommandValue.self, from: data)
         XCTAssertEqual(decoded, original)
         XCTAssertEqual(decoded.field("uri")?.stringValue, "mosaico://infrastructure/?agent=delta-123-agy")
         XCTAssertNil(decoded.field("count")?.stringValue, "stringValue must not silently coerce Int64")

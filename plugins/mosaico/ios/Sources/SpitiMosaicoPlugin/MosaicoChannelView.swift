@@ -157,7 +157,7 @@ public struct MosaicoChannelView: View {
             if loadedKey == key { isLoading = false }
         }
         do {
-            let loaded = try await source.read(context: context)
+            let loaded = try await MosaicoResourceClient.readChannel(source: source, context: context)
             guard !Task.isCancelled, loadedKey == key else { return }
             payload = loaded.payload
             lastCursor = loaded.cursor
@@ -174,8 +174,15 @@ public struct MosaicoChannelView: View {
     @MainActor
     private func pollLoop() async {
         await MosaicoDeltaPoller.pollLoop(currentCursor: { lastCursor }, next: { cursor in
-            try await source.poll(context: context, sinceCursor: cursor)
-        }, onUpdate: { incoming, cursor in
+            guard let delta = try await MosaicoResourceClient.pollChannel(
+                source: source,
+                sinceCursor: cursor,
+                context: context
+            ) else {
+                return nil
+            }
+            return (delta.payload, delta.cursor)
+        }, onUpdate: { (incoming: MosaicoChannelPayload, cursor: String) in
             lastCursor = cursor
             payload = incoming
             if selectedTarget.isEmpty {
@@ -186,7 +193,11 @@ public struct MosaicoChannelView: View {
 
     @MainActor
     private func sendReply(target: String, message: String) async -> String? {
-        let res = await source.sendReply(context: context, target: target, message: message)
+        let res = await MosaicoResourceClient.invokeChannelAction(
+            .reply(target: target, message: message),
+            source: source,
+            context: context
+        )
         if let updated = res.updated {
             payload = updated
         }
@@ -201,10 +212,10 @@ public struct MosaicoChannelView: View {
         questionEventID: String,
         answers: [MosaicoQuestionAnswer]
     ) async -> String? {
-        let res = await source.answerQuestion(
-            context: context,
-            questionEventID: questionEventID,
-            answers: answers
+        let res = await MosaicoResourceClient.invokeChannelAction(
+            .answer(questionEventID: questionEventID, answers: answers),
+            source: source,
+            context: context
         )
         if let updated = res.updated {
             payload = updated

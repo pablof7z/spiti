@@ -81,7 +81,7 @@ final class TerminalPluginTests: XCTestCase {
         _ = try await commands[0].perform(PluginCommandInvocation(arguments: [CommandParameterID.disposition: .string(Disposition.newWindow.wireValue)]))
 
         XCTAssertEqual(context.openedPanes.count, 4)
-        let payloads = context.openedPanes.compactMap { TerminalPanePayload.decode(from: $0.descriptor.payloadJSON) }
+        let payloads = context.openedPanes.compactMap { $0.descriptor.decodePayload(TerminalPanePayload.self) }
         XCTAssertEqual(payloads.count, 4)
         XCTAssertEqual(Set(payloads.map(\.sessionName)).count, 4)
     }
@@ -93,7 +93,7 @@ final class TerminalPluginTests: XCTestCase {
         let original = PluginPaneDescriptor(
             pluginID: TerminalUIPlugin.id,
             paneKind: TerminalUIPlugin.paneKind,
-            payloadJSON: originalPayload.encodedJSON(),
+            payload: originalPayload,
             title: "household",
             systemImage: "terminal"
         )
@@ -104,7 +104,7 @@ final class TerminalPluginTests: XCTestCase {
             context: context
         )
         XCTAssertNotNil(duplicated)
-        let dupPayload = duplicated.flatMap { TerminalPanePayload.decode(from: $0.payloadJSON) }
+        let dupPayload = duplicated.flatMap { $0.decodePayload(TerminalPanePayload.self) }
         XCTAssertEqual(dupPayload?.workingDirectory, "/Users/test/Work/household")
         XCTAssertNotEqual(dupPayload?.sessionName, originalPayload.sessionName)
     }
@@ -342,15 +342,6 @@ private final class FakeTerminalHostContext: PluginHostContext {
     func mountPoints(for pluginID: String) -> [PluginMountPoint] { [] }
     func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage {
         PluginVirtualPage(nodes: [])
-    }
-    func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload {
-        PluginArtifactPayload(resourceKind: "note", contentType: "text/plain", bytes: Data())
-    }
-    func invokeVirtualAction(at logicalPath: String, actionID: String, payloadJSON: String) async throws -> PluginActionResult {
-        PluginActionResult(ok: true)
-    }
-    func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta? {
-        nil
     }
 }
 #endif

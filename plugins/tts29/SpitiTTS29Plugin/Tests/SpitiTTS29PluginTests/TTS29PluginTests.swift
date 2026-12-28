@@ -16,15 +16,6 @@ final class TTS29PluginTests: XCTestCase {
         func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage {
             PluginVirtualPage(nodes: [])
         }
-        func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload {
-            PluginArtifactPayload(resourceKind: "note", contentType: "text/plain", bytes: Data())
-        }
-        func invokeVirtualAction(at logicalPath: String, actionID: String, payloadJSON: String) async throws -> PluginActionResult {
-            PluginActionResult(ok: false)
-        }
-        func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta? {
-            nil
-        }
         func openPath(_ logicalPath: String) {}
     }
 
@@ -46,7 +37,7 @@ final class TTS29PluginTests: XCTestCase {
             XCTAssertEqual(pane.descriptor.pluginID, TTS29UIPlugin.id)
             XCTAssertEqual(pane.descriptor.paneKind, TTS29UIPlugin.paneKind)
             XCTAssertEqual(pane.capabilities, .allPaneTargets(default: .newTab))
-            let payload = try XCTUnwrap(TTS29PanePayload.decode(from: pane.descriptor.payloadJSON))
+            let payload = try XCTUnwrap(pane.descriptor.decodePayload(TTS29PanePayload.self))
             XCTAssertEqual(payload.itemID, itemID)
             if itemID == "abc-123" { XCTAssertEqual(pane.descriptor.title, "Known title") }
         }
@@ -88,7 +79,7 @@ final class TTS29PluginTests: XCTestCase {
         let original = PluginPaneDescriptor(
             pluginID: TTS29UIPlugin.id,
             paneKind: TTS29UIPlugin.paneKind,
-            payloadJSON: TTS29PanePayload(itemID: "pinned-42").encodedJSON(),
+            payload: TTS29PanePayload(itemID: "pinned-42"),
             title: "Pinned Update",
             systemImage: "waveform"
         )
@@ -118,14 +109,14 @@ final class TTS29PluginTests: XCTestCase {
         let descA = PluginPaneDescriptor(
             pluginID: TTS29UIPlugin.id,
             paneKind: TTS29UIPlugin.paneKind,
-            payloadJSON: TTS29PanePayload(itemID: "transport-first").encodedJSON(),
+            payload: TTS29PanePayload(itemID: "transport-first"),
             title: "TTS29",
             systemImage: "waveform"
         )
         let descB = PluginPaneDescriptor(
             pluginID: TTS29UIPlugin.id,
             paneKind: TTS29UIPlugin.paneKind,
-            payloadJSON: TTS29PanePayload(itemID: "transport-next").encodedJSON(),
+            payload: TTS29PanePayload(itemID: "transport-next"),
             title: "TTS29",
             systemImage: "waveform"
         )

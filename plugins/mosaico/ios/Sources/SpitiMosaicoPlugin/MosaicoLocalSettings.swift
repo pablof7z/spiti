@@ -9,29 +9,23 @@ public final class MosaicoLocalSettingsStore: ObservableObject {
 
     @Published public private(set) var revision: Int = 0
 
+    private struct LocalConfigPayload: Encodable, Sendable {
+        let relay: String?
+        let nsec: String?
+    }
+
     public init() {}
 
     public func syncToRust(context: any PluginHostContext) throws {
-        let json = try encodeConfigJSON(
-            relay: context.localStore.string(forKey: SpitiLocalStore.Keys.nostrRelay),
-            nsec: context.localStore.secret(forKey: SpitiLocalStore.Keys.nostrNsec)
+        let rawRelay = context.localStore.string(forKey: SpitiLocalStore.Keys.nostrRelay)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawNsec = context.localStore.secret(forKey: SpitiLocalStore.Keys.nostrNsec)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let config = LocalConfigPayload(
+            relay: rawRelay?.isEmpty == false ? rawRelay : nil,
+            nsec: rawNsec?.isEmpty == false ? rawNsec : nil
         )
-        try context.setPluginLocalConfig(pluginID: "mosaico", configJSON: json)
+        try context.setPluginLocalConfig(config, for: "mosaico")
         revision &+= 1
-    }
-
-    private func encodeConfigJSON(relay: String?, nsec: String?) throws -> String {
-        var payload: [String: String] = [:]
-        if let relay = relay?.trimmingCharacters(in: .whitespacesAndNewlines), !relay.isEmpty {
-            payload["relay"] = relay
-        }
-        if let nsec = nsec?.trimmingCharacters(in: .whitespacesAndNewlines), !nsec.isEmpty {
-            payload["nsec"] = nsec
-        }
-        let data = try JSONSerialization.data(
-            withJSONObject: payload,
-            options: [.withoutEscapingSlashes]
-        )
-        return String(data: data, encoding: .utf8) ?? "{}"
     }
 }

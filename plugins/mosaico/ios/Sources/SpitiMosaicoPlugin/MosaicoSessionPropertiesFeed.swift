@@ -28,7 +28,11 @@ final class MosaicoSessionPropertiesQuerySource {
         }
     }
 
-    func query(queryID: String, paramsJSON: String) async throws -> Data {
+    func query<Request: Encodable & Sendable, Response: Decodable & Sendable>(
+        queryID: String,
+        params: Request,
+        as responseType: Response.Type
+    ) async throws -> Response {
         let candidates = liveContexts()
         guard !candidates.isEmpty else {
             throw MosaicoSessionPropertiesFeedError.noQueryContext
@@ -37,13 +41,14 @@ final class MosaicoSessionPropertiesQuerySource {
         var lastError: Error?
         for candidate in candidates {
             do {
-                let data = try await candidate.context.queryPlugin(
+                let response = try await candidate.context.queryPlugin(
                     pluginID: "mosaico",
                     queryID: queryID,
-                    paramsJSON: paramsJSON
+                    params: params,
+                    as: responseType
                 )
                 selectedID = candidate.id
-                return data
+                return response
             } catch {
                 lastError = error
                 if selectedID == candidate.id {
@@ -215,6 +220,16 @@ final class MosaicoSessionPropertiesFeed {
         }
     }
 
+    private struct SessionPropertiesDeltaRequest: Encodable, Sendable {
+        let handles: [String]
+        let sinceRevision: UInt64
+
+        enum CodingKeys: String, CodingKey {
+            case handles
+            case sinceRevision = "since_revision"
+        }
+    }
+
     private func startSnapshotIfNeeded() {
         guard snapshotTask == nil else { return }
         let handles = unionHandles()
@@ -227,23 +242,10 @@ final class MosaicoSessionPropertiesFeed {
             guard let self else { return }
             var shouldRetryAfterBackoff = false
             do {
-                guard let params = Self.encodeJSON([
-                    "handles": handles,
-                    "since_revision": 0,
-                ]) else {
-                    if self.snapshotTaskToken == token {
-                        self.snapshotTask = nil
-                        self.snapshotTaskToken = nil
-                    }
-                    return
-                }
-                let data = try await self.querySource.query(
+                let delta = try await self.querySource.query(
                     queryID: "session_properties_delta",
-                    paramsJSON: params
-                )
-                let delta = try JSONDecoder().decode(
-                    MosaicoSessionPropertiesDelta.self,
-                    from: data
+                    params: SessionPropertiesDeltaRequest(handles: handles, sinceRevision: 0),
+                    as: MosaicoSessionPropertiesDelta.self
                 )
                 if activeGeneration == self.generation {
                     let state = StreamState(
@@ -307,21 +309,12 @@ final class MosaicoSessionPropertiesFeed {
                 )
                 guard !Task.isCancelled, state.generation == generation else { return }
 
-                let deltaPayload: [String: Any] = [
-                    "handles": state.handles,
-                    "since_revision": state.revision,
-                ]
-                guard let deltaParams = Self.encodeJSON(deltaPayload) else { return }
-                let deltaData = try await querySource.query(
+                let delta = try await querySource.query(
                     queryID: "session_properties_delta",
-                    paramsJSON: deltaParams
+                    params: SessionPropertiesDeltaRequest(handles: state.handles, sinceRevision: state.revision),
+                    as: MosaicoSessionPropertiesDelta.self
                 )
                 guard !Task.isCancelled, state.generation == generation else { return }
-
-                let delta = try JSONDecoder().decode(
-                    MosaicoSessionPropertiesDelta.self,
-                    from: deltaData
-                )
                 if delta.fullSnapshot {
                     state.sessions = delta.changed
                 } else {
@@ -357,10 +350,5 @@ final class MosaicoSessionPropertiesFeed {
             registrations[id] = registration
             registration.sink.replaceMetadata(byLogicalPath: fields)
         }
-    }
-
-    private static func encodeJSON(_ object: [String: Any]) -> String? {
-        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
-        return String(data: data, encoding: .utf8)
     }
 }

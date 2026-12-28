@@ -92,7 +92,7 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
         let descriptor = PluginPaneDescriptor(
             pluginID: pluginID,
             paneKind: Self.paneKind,
-            payloadJSON: payload.encodedJSON(),
+            payload: payload,
             title: title,
             systemImage: "terminal"
         )
@@ -140,7 +140,7 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
         descriptor: PluginPaneDescriptor,
         context: any PluginHostContext
     ) -> PluginPanePresentation {
-        let payload = TerminalPanePayload.decode(from: descriptor.payloadJSON)
+        let payload = descriptor.decodePayload(TerminalPanePayload.self)
         let displayCwd = payload.map { abbreviateHome($0.workingDirectory) }
         return PluginPanePresentation(
             subtitle: displayCwd != descriptor.title ? displayCwd : nil,
@@ -157,7 +157,7 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
             return nil
         }
         let cwd: String
-        if let decoded = TerminalPanePayload.decode(from: descriptor.payloadJSON) {
+        if let decoded = descriptor.decodePayload(TerminalPanePayload.self) {
             cwd = decoded.workingDirectory
         } else {
             cwd = TerminalCwdResolver.resolve(
@@ -173,7 +173,7 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
         return PluginPaneDescriptor(
             pluginID: pluginID,
             paneKind: Self.paneKind,
-            payloadJSON: payload.encodedJSON(),
+            payload: payload,
             title: descriptor.title,
             systemImage: "terminal"
         )
@@ -197,11 +197,11 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
     ) -> TerminalPaneSession {
         if let existing = processState.sessions[paneID] {
             existing.onTitleChange = { [weak context] nextTitle in
-                context?.updatePluginPane(paneID: paneID, title: nextTitle, payloadJSON: nil)
+                context?.updatePluginPane(paneID: paneID, title: nextTitle)
             }
             return existing
         }
-        let payload = TerminalPanePayload.decode(from: descriptor.payloadJSON)
+        let payload = descriptor.decodePayload(TerminalPanePayload.self)
             ?? TerminalPanePayload(
                 sessionName: TerminalPanePayload.makeSessionName(),
                 workingDirectory: TerminalCwdResolver.resolve(
@@ -216,7 +216,7 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
             preferences: preferences
         )
         session.onTitleChange = { [weak context] nextTitle in
-            context?.updatePluginPane(paneID: paneID, title: nextTitle, payloadJSON: nil)
+            context?.updatePluginPane(paneID: paneID, title: nextTitle)
         }
         processState.sessions[paneID] = session
         return session

@@ -71,12 +71,12 @@ public struct MosaicoSettingsView: View {
                                 editingAction = action
                             }
                             Button("Delete", role: .destructive) {
-                                deleteAction(id: action.id)
+                                Task { await deleteAction(id: action.id) }
                             }
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button("Delete", role: .destructive) {
-                                deleteAction(id: action.id)
+                                Task { await deleteAction(id: action.id) }
                             }
                         }
                     }
@@ -101,7 +101,7 @@ public struct MosaicoSettingsView: View {
                         } label: {
                             LabeledContent(
                                 binding.mountPath ?? binding.pattern ?? binding.id,
-                                value: MosaicoMountOptions.decode(fromJSON: binding.optionsJSON).view.title
+                                value: mountSummary(for: binding)
                             )
                         }
                         .foregroundStyle(.primary)
@@ -133,7 +133,7 @@ public struct MosaicoSettingsView: View {
                     existingIDs: Set(actions.map(\.id)),
                     context: context,
                     onSave: { created in
-                        upsertAction(created, replacingID: nil)
+                        try await upsertAction(created, replacingID: nil)
                         showingCreateAction = false
                     },
                     onCancel: {
@@ -149,14 +149,14 @@ public struct MosaicoSettingsView: View {
                     existingIDs: Set(actions.map(\.id)).subtracting([action.id]),
                     context: context,
                     onSave: { updated in
-                        upsertAction(updated, replacingID: action.id)
+                        try await upsertAction(updated, replacingID: action.id)
                         editingAction = nil
                     },
                     onCancel: {
                         editingAction = nil
                     },
                     onDelete: {
-                        deleteAction(id: action.id)
+                        try await deleteActionThrowing(id: action.id)
                         editingAction = nil
                     }
                 )
@@ -201,6 +201,15 @@ public struct MosaicoSettingsView: View {
         }
     }
 
+    private func mountSummary(for binding: PluginMountBinding) -> String {
+        switch MosaicoMountStore.loadMountOptions(from: binding) {
+        case .valid(let opts):
+            return opts.view.title
+        case .invalid:
+            return "Invalid options"
+        }
+    }
+
     private func removeMount(id: String) {
         do {
             try context.removeMount(id: id)
@@ -210,28 +219,28 @@ public struct MosaicoSettingsView: View {
         }
     }
 
-    private func upsertAction(_ updated: MosaicoActionDefinition, replacingID: String?) {
+    private func upsertAction(_ updated: MosaicoActionDefinition, replacingID: String?) async throws {
         var next = actions
         if let replacingID, let idx = next.firstIndex(where: { $0.id == replacingID }) {
             next[idx] = updated
         } else {
             next.append(updated)
         }
-        do {
-            try MosaicoActionsStore.saveActions(next, context: context)
-            actions = next
-            groupError = nil
-        } catch {
-            groupError = error.localizedDescription
-        }
+        try await MosaicoActionsStore.saveActions(next, context: context)
+        actions = next
+        groupError = nil
     }
 
-    private func deleteAction(id: String) {
+    private func deleteActionThrowing(id: String) async throws {
         let next = actions.filter { $0.id != id }
+        try await MosaicoActionsStore.saveActions(next, context: context)
+        actions = next
+        groupError = nil
+    }
+
+    private func deleteAction(id: String) async {
         do {
-            try MosaicoActionsStore.saveActions(next, context: context)
-            actions = next
-            groupError = nil
+            try await deleteActionThrowing(id: id)
         } catch {
             groupError = error.localizedDescription
         }

@@ -171,8 +171,7 @@ public struct MosaicoAgentIdentitiesView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            let artifact = try await context.readVirtualResource(at: mountLogicalPath)
-            let payload = try JSONDecoder().decode(MosaicoRosterPayload.self, from: artifact.bytes)
+            let payload = try await MosaicoResourceClient.readRoster(at: mountLogicalPath, context: context)
             agents = payload.permanentAgents
             members = context.groupMembers
             errorMessage = nil

@@ -65,8 +65,7 @@ public struct MosaicoRosterBlockView: View {
             return
         }
         do {
-            let artifact = try await context.readVirtualResource(at: mount.logicalPath)
-            roster = try JSONDecoder().decode(MosaicoRosterPayload.self, from: artifact.bytes)
+            roster = try await MosaicoResourceClient.readRoster(at: mount.logicalPath, context: context)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription

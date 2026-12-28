@@ -98,16 +98,7 @@ public struct MosaicoNoteBindingControlsView: View {
         let previous = isEnabled
         isEnabled = next
         do {
-            let payload = try JSONSerialization.data(withJSONObject: ["enabled": next])
-            let json = String(data: payload, encoding: .utf8) ?? "{}"
-            _ = try await context.noteData.invokeNoteAction(
-                for: noteLogicalPath,
-                pluginID: "mosaico",
-                actionID: "set_enabled",
-                payloadJSON: json,
-                author: context.editor.currentUserName,
-                role: "human"
-            )
+            try await MosaicoResourceClient.setNoteEnabled(next, at: noteLogicalPath, context: context)
             actionError = nil
             syncFromContext()
         } catch {
@@ -121,17 +112,11 @@ public struct MosaicoNoteBindingControlsView: View {
         isSaving = true
         defer { isSaving = false }
         let normalized = MosaicoUIPlugin.normalizeAgentHandle(raw)
-        let payloadObj: [String: Any] = normalized.isEmpty ? ["agent": NSNull()] : ["agent": normalized]
         do {
-            let payload = try JSONSerialization.data(withJSONObject: payloadObj)
-            let json = String(data: payload, encoding: .utf8) ?? "{}"
-            _ = try await context.noteData.invokeNoteAction(
-                for: noteLogicalPath,
-                pluginID: "mosaico",
-                actionID: "set_agent",
-                payloadJSON: json,
-                author: context.editor.currentUserName,
-                role: "human"
+            try await MosaicoResourceClient.setNoteAgent(
+                normalized.isEmpty ? nil : normalized,
+                at: noteLogicalPath,
+                context: context
             )
             actionError = nil
             syncFromContext()

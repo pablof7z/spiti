@@ -50,7 +50,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
     func testOpenResolvedURLUsesThePluginPaneAndOriginalURLForExternalOpen() throws {
         let url = try XCTUnwrap(URL(string: "app-item://synthetic-updates/one"))
         let pane = PluginURLPane(
-            descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "update", payloadJSON: "{}", title: "Update", systemImage: "link"),
+            descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "update", title: "Update", systemImage: "link"),
             actionTitle: "Open Update",
             capabilities: .allPaneTargets(default: .newTab)
         )
@@ -481,11 +481,14 @@ final class WorkspaceNavigatorTests: XCTestCase {
         MacKeyModifiers.hardwareModifierProvider = { [] }
         MacKeyModifiers.clear()
 
+        struct FixturePayload: Codable, Sendable {
+            let itemID: String
+        }
         let pane = PluginURLPane(
             descriptor: PluginPaneDescriptor(
                 pluginID: "fixture",
                 paneKind: "player",
-                payloadJSON: "{\"itemID\":\"abc\"}",
+                payload: FixturePayload(itemID: "abc"),
                 title: "Fixture Item",
                 systemImage: "waveform"
             ),

@@ -92,18 +92,30 @@ private final class MockMosaicoHostContext: PluginHostContext {
         ]
     )
 
-    func setPluginLocalConfig(pluginID: String, configJSON: String) throws {
-        localConfigByPlugin[pluginID] = configJSON
+    func setPluginLocalConfig<T: Encodable>(_ value: T, for pluginID: String) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(value)
+        localConfigByPlugin[pluginID] = String(decoding: data, as: UTF8.self)
     }
 
-    func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
+    func queryPlugin<Request: Encodable & Sendable, Response: Decodable & Sendable>(
+        pluginID: String,
+        queryID: String,
+        params: Request,
+        as responseType: Response.Type
+    ) async throws -> Response {
+        let paramsData = try JSONEncoder().encode(params)
+        let paramsJSON = String(decoding: paramsData, as: UTF8.self)
+        let data: Data
         if let queryHandler {
-            return try await queryHandler(pluginID, queryID, paramsJSON)
+            data = try await queryHandler(pluginID, queryID, paramsJSON)
+        } else if pluginID == "mosaico" && queryID == "catalog" {
+            data = try JSONEncoder().encode(catalog)
+        } else {
+            throw PluginTransportError.unsupported
         }
-        if pluginID == "mosaico" && queryID == "catalog" {
-            return try JSONEncoder().encode(catalog)
-        }
-        return Data()
+        return try JSONDecoder().decode(responseType, from: data)
     }
 
     func waitPluginStreamChange(pluginID: String, streamID: String, afterRev: UInt64) async throws -> UInt64 {
@@ -133,10 +145,16 @@ private final class MockMosaicoHostContext: PluginHostContext {
         return try XCTUnwrap(canonicalMountPaths[path])
     }
 
-    func saveMountOptions(
-        expectedGroupID: String, pluginID: String, original: PluginMountBinding?, path: String?, editsJSON: String
+    func saveMountOptions<Edits: Encodable & Sendable>(
+        expectedGroupID: String,
+        pluginID: String,
+        original: PluginMountBinding?,
+        path: String?,
+        edits: Edits
     ) async throws -> PluginMountBinding {
         let save = try XCTUnwrap(saveMountHandler)
+        let editsData = try JSONEncoder().encode(edits)
+        let editsJSON = String(decoding: editsData, as: UTF8.self)
         return try save(expectedGroupID, pluginID, original, path, editsJSON)
     }
 
@@ -164,16 +182,30 @@ private final class MockMosaicoHostContext: PluginHostContext {
         PluginVirtualPage(nodes: [], nextCursor: nil)
     }
 
-    func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload {
+    func readVirtualResource<T: Decodable & Sendable>(
+        _ type: T.Type,
+        at logicalPath: String
+    ) async throws -> TypedVirtualResource<T> {
         throw NSError(domain: "Mock", code: 1, userInfo: [NSLocalizedDescriptionKey: "offline"])
     }
 
-    func invokeVirtualAction(at logicalPath: String, actionID: String, payloadJSON: String) async throws -> PluginActionResult {
-        invokedActions.append((logicalPath, actionID, payloadJSON))
-        return PluginActionResult(ok: true, message: "sent", updatedPayload: nil)
+    func invokeVirtualAction<Request: Encodable & Sendable, Response: Decodable & Sendable>(
+        at logicalPath: String,
+        actionID: String,
+        payload: Request,
+        returning responseType: Response.Type
+    ) async throws -> TypedPluginActionResult<Response> {
+        let data = try JSONEncoder().encode(payload)
+        invokedActions.append((logicalPath, actionID, String(decoding: data, as: UTF8.self)))
+        return TypedPluginActionResult(message: "sent", updated: nil)
     }
 
-    func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta? {
+    func pollVirtualDelta<T: Decodable & Sendable>(
+        _ type: T.Type,
+        at logicalPath: String,
+        sinceCursor: String?,
+        timeoutMs: UInt32
+    ) async throws -> TypedVirtualDelta<T>? {
         nil
     }
 }
@@ -350,14 +382,14 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertEqual(pane.descriptor.pluginID, "mosaico")
         XCTAssertEqual(pane.descriptor.paneKind, MosaicoURLParser.channelPaneKind)
         XCTAssertEqual(pane.descriptor.title, "#infrastructure")
-        let payload = MosaicoChannelPanePayload.decode(from: pane.descriptor.payloadJSON)
+        let payload = pane.descriptor.decodePayload(MosaicoChannelPanePayload.self)
         XCTAssertEqual(payload, MosaicoChannelPanePayload(channel: "infrastructure", agent: "delta-123-agy"))
 
         let nested = URL(string: "mosaico://household/android/?agent=nova-988-agy")!
         guard case .pane(let nestedPane) = plugin.resolveURL(nested) else {
             return XCTFail("Expected canonical nested mosaico:// URL to resolve")
         }
-        let nestedPayload = MosaicoChannelPanePayload.decode(from: nestedPane.descriptor.payloadJSON)
+        let nestedPayload = nestedPane.descriptor.decodePayload(MosaicoChannelPanePayload.self)
         XCTAssertEqual(nestedPayload, MosaicoChannelPanePayload(channel: "household/android", agent: "nova-988-agy"))
 
         let tripleSlash = URL(string: "mosaico:///household/android?agent=nova-988-agy")!
@@ -406,7 +438,7 @@ final class MosaicoPluginTests: XCTestCase {
     func testMosaicoActionsSettingsAndEditorMountNativeControls() {
         let ctx = MockMosaicoHostContext()
         let settingsView = NavigationStack {
-            MosaicoActionsSettingsView(context: ctx)
+            MosaicoSettingsView(context: ctx)
         }
         let host1 = UIHostingController(rootView: settingsView)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 700))
@@ -415,7 +447,7 @@ final class MosaicoPluginTests: XCTestCase {
         host1.view.layoutIfNeeded()
         XCTAssertTrue(
             collectSubviews(in: host1.view).contains { $0 is UICollectionView || $0 is UITableView },
-            "MosaicoActionsSettingsView must mount native UICollectionView/UITableView Form"
+            "MosaicoSettingsView must mount native UICollectionView/UITableView Form"
         )
 
         let editorView = NavigationStack {
@@ -582,29 +614,36 @@ final class MosaicoPluginTests: XCTestCase {
                 #"{"selections":{"include_workspaces":["Household"],"exclude_channels":[]},"rows":{"include_workspaces":[{"id":"household","value":"Household","description":"","selected":true,"available":false}]}}"#.utf8
             )
         }
-        let response = try await MosaicoMountFilterState.load(
-            context: context,
-            filters: ["include_workspaces": ["Household"]],
+        let response = try await MosaicoMountStore.loadFilters(
+            filters: MosaicoMountFilters(includeWorkspaces: ["Household"]),
             catalog: MosaicoCatalog(),
-            edit: MosaicoMountFilterEdit(filter: .excludeChannels, value: "#HOUSEHOLD/android")
+            edit: MosaicoMountFilterEdit(filter: .excludeChannels, value: "#HOUSEHOLD/android"),
+            context: context
         )
         let row = try XCTUnwrap(response.rows["include_workspaces"]?.first)
         XCTAssertEqual(row.id, "household")
         XCTAssertTrue(row.selected)
         XCTAssertFalse(row.available)
-        XCTAssertEqual(response.selections["exclude_channels"], [])
+        XCTAssertEqual(response.selections.excludeChannels, [])
     }
 
     func testExistingMountForwardsOriginalBindingAndTypedDraftToHost() async throws {
+        struct FutureOptions: Encodable {
+            let workspace: String?
+            let view: String?
+            let include_stopped_sessions: Bool?
+            let future: Int
+        }
         let context = MockMosaicoHostContext()
         context.activeGroupID = "synthetic-group-b"
         let original = PluginMountBinding(
             id: "agent-list", pluginID: "mosaico", mountPath: nil, pattern: "/projects/*/agents",
-            optionsJSON: #"{"workspace":"Alpha","future":1}"#, sourceToken: "source-a"
+            options: FutureOptions(workspace: "Alpha", view: nil, include_stopped_sessions: nil, future: 1),
+            sourceToken: "source-a"
         )
         let saved = PluginMountBinding(
             id: original.id, pluginID: original.pluginID, mountPath: nil, pattern: original.pattern,
-            optionsJSON: #"{"view":"sessions","include_stopped_sessions":true,"future":2}"#,
+            options: FutureOptions(workspace: nil, view: "sessions", include_stopped_sessions: true, future: 2),
             sourceToken: original.sourceToken
         )
         context.saveMountHandler = { groupID, pluginID, binding, path, edits in
@@ -615,16 +654,17 @@ final class MosaicoPluginTests: XCTestCase {
             let draft = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(edits.utf8)) as? [String: Any])
             XCTAssertEqual(draft["view"] as? String, "sessions")
             XCTAssertEqual(draft["include_stopped_sessions"] as? Bool, true)
-            XCTAssertEqual(draft["selections"] as? [String: [String]], ["include_workspaces": []])
+            let selections = try XCTUnwrap(draft["selections"] as? [String: [String]])
+            XCTAssertEqual(selections["include_workspaces"], [])
             return saved
         }
 
-        let result = try await saveMosaicoMount(
+        let result = try await MosaicoMountStore.saveMount(
             context: context,
             original: original,
             newPath: "/ignored",
             draft: MosaicoMountDraft(
-                view: .sessions, includeStoppedSessions: true, selections: ["include_workspaces": []]
+                view: .sessions, includeStoppedSessions: true, selections: MosaicoMountFilterSelections()
             ),
             expectedGroupID: "synthetic-group-a"
         )
@@ -642,11 +682,11 @@ final class MosaicoPluginTests: XCTestCase {
             return saved
         }
 
-        let result = try await saveMosaicoMount(
+        let result = try await MosaicoMountStore.saveMount(
             context: context,
             original: nil,
             newPath: rawPath,
-            draft: MosaicoMountDraft(view: .all, includeStoppedSessions: false, selections: [:]),
+            draft: MosaicoMountDraft(view: .all, includeStoppedSessions: false, selections: MosaicoMountFilterSelections()),
             expectedGroupID: context.activeGroupID
         )
 

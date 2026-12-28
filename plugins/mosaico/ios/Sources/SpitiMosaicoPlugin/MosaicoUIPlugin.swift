@@ -523,25 +523,13 @@ public final class MosaicoUIPlugin:
         payload["agent"] = .string(agent)
         payload["selection_offset"] = invocation.selection.map { .int(Int64($0.utf16SourceRange.lowerBound)) }
         payload["selection"] = invocation.selection.flatMap { $0.isCollapsed ? nil : .string($0.selectedText) }
-        guard let json = CommandValue.object(payload).encodedJSONString() else {
-            throw MosaicoCommandError(errorDescription: "Could not encode Mosaico action payload.")
-        }
-        let result = try await context.noteData.invokeNoteAction(
-            for: logicalPath,
-            pluginID: pluginID,
+        let values = try await MosaicoResourceClient.sendHeadlessAction(
+            at: logicalPath,
             actionID: action.actionID,
-            payloadJSON: json,
-            author: "",
-            role: "human",
-            invocationContext: invocation.invocationContext
+            payload: payload,
+            invocationContext: invocation.invocationContext,
+            context: context
         )
-        if !result.ok {
-            let msg = result.payloadJSON.isEmpty ? "The action could not be dispatched." : result.payloadJSON
-            throw MosaicoCommandError(errorDescription: msg)
-        }
-        guard case .object(let values) = try CommandValue.decodeJSONString(result.payloadJSON) else {
-            throw MosaicoCommandError(errorDescription: "The action returned an invalid result.")
-        }
         let publicFields = Set(action.outputFields.map(\.id))
         return .object(values.filter { publicFields.contains($0.key) })
     }
@@ -558,39 +546,23 @@ public final class MosaicoUIPlugin:
                 isFetching = false
             }
         }
-        var rawPayloads: [Data] = []
-        rawPayloads.reserveCapacity(mounts.count)
-        for mount in mounts {
-            guard !Task.isCancelled else { return }
-            if let payload = try? await context.readVirtualResource(at: mount.logicalPath) {
-                rawPayloads.append(payload.bytes)
-            }
-        }
-        guard !Task.isCancelled else { return }
-        let pluginID = self.pluginID
-        let entities = await Task.detached(priority: .userInitiated) {
-            Self.decodeMentionEntities(from: rawPayloads, pluginID: pluginID)
-        }.value
+        let rosters = await MosaicoResourceClient.readRosters(mounts: mounts, context: context)
         guard !Task.isCancelled,
               mountKey == cachedMountKey,
               generation == rosterFetchGeneration else {
             return
         }
-        cachedEntities = entities
+        cachedEntities = Self.buildMentionEntities(from: rosters, pluginID: pluginID)
         lastFetchAt = Date()
     }
 
-    private nonisolated static func decodeMentionEntities(
-        from payloads: [Data],
+    private nonisolated static func buildMentionEntities(
+        from rosters: [MosaicoRosterPayload],
         pluginID: String
     ) -> [MentionEntity] {
         var seenHandles = Set<String>()
         var entities: [MentionEntity] = []
-        let decoder = JSONDecoder()
-        for bytes in payloads {
-            guard let roster = try? decoder.decode(MosaicoRosterPayload.self, from: bytes) else {
-                continue
-            }
+        for roster in rosters {
             for s in roster.sessions where seenHandles.insert(s.handle).inserted {
                 entities.append(
                     MentionEntity(

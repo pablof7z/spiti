@@ -82,56 +82,6 @@ public struct PluginVirtualPage: Hashable, Sendable {
     }
 }
 
-public struct PluginArtifactPayload: Hashable, Sendable {
-    public let resourceKind: String
-    public let contentType: String
-    public let bytes: Data
-    public let cursor: String?
-    public let readable: Bool
-    public let streamable: Bool
-    public let writable: Bool
-
-    public init(
-        resourceKind: String,
-        contentType: String,
-        bytes: Data,
-        cursor: String? = nil,
-        readable: Bool = true,
-        streamable: Bool = false,
-        writable: Bool = false
-    ) {
-        self.resourceKind = resourceKind
-        self.contentType = contentType
-        self.bytes = bytes
-        self.cursor = cursor
-        self.readable = readable
-        self.streamable = streamable
-        self.writable = writable
-    }
-}
-
-public struct PluginActionResult: Hashable, Sendable {
-    public let ok: Bool
-    public let message: String?
-    public let updatedPayload: PluginArtifactPayload?
-
-    public init(ok: Bool, message: String? = nil, updatedPayload: PluginArtifactPayload? = nil) {
-        self.ok = ok
-        self.message = message
-        self.updatedPayload = updatedPayload
-    }
-}
-
-public struct PluginProviderDelta: Hashable, Sendable {
-    public let cursor: String
-    public let payload: PluginArtifactPayload?
-
-    public init(cursor: String, payload: PluginArtifactPayload? = nil) {
-        self.cursor = cursor
-        self.payload = payload
-    }
-}
-
 public enum MentionSection: String, Hashable, Sendable, CaseIterable {
     case activeEphemeral
     case permanent
@@ -177,32 +127,6 @@ public struct MentionEntity: Identifiable, Hashable, Sendable {
         self.section = section
         self.statusText = statusText
         self.statusTone = statusTone
-    }
-}
-
-/// Synced mount binding owned by `.settings.json` (`plugins.mounts`).
-public struct PluginMountBinding: Identifiable, Hashable, Sendable {
-    public let id: String
-    public let pluginID: String
-    public let mountPath: String?
-    public let pattern: String?
-    public let optionsJSON: String
-    public let sourceToken: String?
-
-    public init(
-        id: String,
-        pluginID: String,
-        mountPath: String?,
-        pattern: String? = nil,
-        optionsJSON: String = "{}",
-        sourceToken: String? = nil
-    ) {
-        self.id = id
-        self.pluginID = pluginID
-        self.mountPath = mountPath
-        self.pattern = pattern
-        self.optionsJSON = optionsJSON
-        self.sourceToken = sourceToken
     }
 }
 
@@ -310,16 +234,6 @@ public struct PluginAppSettingsEntry: Identifiable {
         self.systemImage = systemImage
         self.badgeTint = badgeTint
         self.content = content
-    }
-}
-
-public struct PluginNoteActionResult: Hashable, Codable, Sendable {
-    public let ok: Bool
-    public let payloadJSON: String
-
-    public init(ok: Bool, payloadJSON: String) {
-        self.ok = ok
-        self.payloadJSON = payloadJSON
     }
 }
 
@@ -763,28 +677,53 @@ public protocol PluginHostContext: AnyObject {
     var activeGroupID: String? { get }
     var selectedLogicalPath: String? { get }
     var groupMembers: [PluginGroupMember] { get }
-    func pluginGroupSettingsJSON(for pluginID: String) -> String?
-    func setPluginGroupSettingsJSON(_ settingsJSON: String, for pluginID: String) throws
-    func setPluginLocalConfig(pluginID: String, configJSON: String) throws
+    func pluginGroupSettings<T: Decodable & Sendable>(_ type: T.Type, for pluginID: String) -> T?
+    func setPluginGroupSettings<T: Encodable & Sendable>(_ value: T, for pluginID: String) async throws
+    func setPluginLocalConfig<T: Encodable>(_ value: T, for pluginID: String) throws
     func compiledHeadlessAction(pluginID: String, actionID: String) -> PluginHeadlessAction?
-    func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data
+    func queryPlugin<Request: Encodable & Sendable, Response: Decodable & Sendable>(
+        pluginID: String,
+        queryID: String,
+        params: Request,
+        as responseType: Response.Type
+    ) async throws -> Response
     func waitPluginStreamChange(pluginID: String, streamID: String, afterRev: UInt64) async throws -> UInt64
-    func invokePluginAction(pluginID: String, actionID: String, paramsJSON: String) async throws -> PluginActionResult
+    func invokePluginAction<Request: Encodable & Sendable, Response: Decodable & Sendable>(
+        pluginID: String,
+        actionID: String,
+        params: Request,
+        returning responseType: Response.Type
+    ) async throws -> TypedPluginActionResult<Response>
     func mountPoints(for pluginID: String) -> [PluginMountPoint]
     func mountBindings(for pluginID: String) -> [PluginMountBinding]
-    func upsertMount(_ binding: PluginMountBinding) throws
     func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String
-    func saveMountOptions(expectedGroupID: String, pluginID: String, original: PluginMountBinding?, path: String?, editsJSON: String) async throws -> PluginMountBinding
+    func saveMountOptions<Edits: Encodable & Sendable>(
+        expectedGroupID: String,
+        pluginID: String,
+        original: PluginMountBinding?,
+        path: String?,
+        edits: Edits
+    ) async throws -> PluginMountBinding
     func removeMount(id: String) throws
     func upsertGroupMember(stableKey: String, name: String, detail: String?) throws -> PluginGroupMember
     func removeGroupMember(id: String) throws
     func presentSheet(_ view: AnyView, onDismiss: (@MainActor () -> Void)?)
     func dismissSheet()
     func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage
-    func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload
-    func invokeVirtualAction(at logicalPath: String, actionID: String, payloadJSON: String) async throws -> PluginActionResult
-    func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta?
-    func updatePluginPane(paneID: UUID, title: String?, payloadJSON: String?)
+    func readVirtualResource<T: Decodable & Sendable>(_ type: T.Type, at logicalPath: String) async throws -> TypedVirtualResource<T>
+    func invokeVirtualAction<Request: Encodable & Sendable, Response: Decodable & Sendable>(
+        at logicalPath: String,
+        actionID: String,
+        payload: Request,
+        returning responseType: Response.Type
+    ) async throws -> TypedPluginActionResult<Response>
+    func pollVirtualDelta<T: Decodable & Sendable>(
+        _ type: T.Type,
+        at logicalPath: String,
+        sinceCursor: String?,
+        timeoutMs: UInt32
+    ) async throws -> TypedVirtualDelta<T>?
+    func updatePluginPane(paneID: UUID, title: String?)
     func invalidateLinkPresentations()
     var workspace: any PluginWorkspaceHost { get }
     var navigation: any PluginNavigationHost { get }
@@ -804,38 +743,80 @@ public extension PluginHostContext {
     var editor: any PluginEditorHost { NoopPluginEditorHost() }
     var appLifecycle: any PluginAppLifecycleHost { NoopPluginAppLifecycleHost() }
     var localStore: SpitiLocalStore { .shared }
-    func pluginGroupSettingsJSON(for pluginID: String) -> String? { nil }
-    func setPluginGroupSettingsJSON(_ settingsJSON: String, for pluginID: String) throws {}
-    func setPluginLocalConfig(pluginID: String, configJSON: String) throws {}
+    func pluginGroupSettings<T: Decodable & Sendable>(_ type: T.Type, for pluginID: String) -> T? { nil }
+    func setPluginGroupSettings<T: Encodable & Sendable>(_ value: T, for pluginID: String) async throws {
+        throw PluginTransportError.unsupported
+    }
+    func setPluginLocalConfig<T: Encodable>(_ value: T, for pluginID: String) throws {
+        throw PluginTransportError.unsupported
+    }
     func compiledHeadlessAction(pluginID: String, actionID: String) -> PluginHeadlessAction? { nil }
-    func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
-        Data()
+    func queryPlugin<Request: Encodable & Sendable, Response: Decodable & Sendable>(
+        pluginID: String,
+        queryID: String,
+        params: Request,
+        as responseType: Response.Type
+    ) async throws -> Response {
+        throw PluginTransportError.unsupported
     }
     func waitPluginStreamChange(pluginID: String, streamID: String, afterRev: UInt64) async throws -> UInt64 {
-        throw CocoaError(.featureUnsupported)
+        throw PluginTransportError.unsupported
     }
-    func invokePluginAction(pluginID: String, actionID: String, paramsJSON: String) async throws -> PluginActionResult {
-        PluginActionResult(ok: false, message: "Plugin actions unavailable")
+    func invokePluginAction<Request: Encodable & Sendable, Response: Decodable & Sendable>(
+        pluginID: String,
+        actionID: String,
+        params: Request,
+        returning responseType: Response.Type
+    ) async throws -> TypedPluginActionResult<Response> {
+        throw PluginTransportError.unsupported
     }
     func mountBindings(for pluginID: String) -> [PluginMountBinding] { [] }
-    func upsertMount(_ binding: PluginMountBinding) throws {}
     func canonicalMountPath(_ path: String) throws -> String { try canonicalMountPath(path, relativeTo: nil) }
     func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String {
-        throw CocoaError(.featureUnsupported)
+        throw PluginTransportError.unsupported
     }
-    func saveMountOptions(expectedGroupID: String, pluginID: String, original: PluginMountBinding?, path: String?, editsJSON: String) async throws -> PluginMountBinding {
-        throw CocoaError(.featureUnsupported)
+    func saveMountOptions<Edits: Encodable & Sendable>(
+        expectedGroupID: String,
+        pluginID: String,
+        original: PluginMountBinding?,
+        path: String?,
+        edits: Edits
+    ) async throws -> PluginMountBinding {
+        throw PluginTransportError.unsupported
     }
-    func removeMount(id: String) throws {}
+    func removeMount(id: String) throws {
+        throw PluginTransportError.unsupported
+    }
     func upsertGroupMember(stableKey: String, name: String, detail: String?) throws -> PluginGroupMember {
         PluginGroupMember(id: stableKey, name: name, detail: detail)
     }
-    func removeGroupMember(id: String) throws {}
+    func removeGroupMember(id: String) throws {
+        throw PluginTransportError.unsupported
+    }
     func presentSheet(_ view: AnyView, onDismiss: (@MainActor () -> Void)?) {
         onDismiss?()
     }
     func dismissSheet() {}
-    func updatePluginPane(paneID: UUID, title: String?, payloadJSON: String?) {}
+    func readVirtualResource<T: Decodable & Sendable>(_ type: T.Type, at logicalPath: String) async throws -> TypedVirtualResource<T> {
+        throw PluginTransportError.unsupported
+    }
+    func invokeVirtualAction<Request: Encodable & Sendable, Response: Decodable & Sendable>(
+        at logicalPath: String,
+        actionID: String,
+        payload: Request,
+        returning responseType: Response.Type
+    ) async throws -> TypedPluginActionResult<Response> {
+        throw PluginTransportError.unsupported
+    }
+    func pollVirtualDelta<T: Decodable & Sendable>(
+        _ type: T.Type,
+        at logicalPath: String,
+        sinceCursor: String?,
+        timeoutMs: UInt32
+    ) async throws -> TypedVirtualDelta<T>? {
+        throw PluginTransportError.unsupported
+    }
+    func updatePluginPane(paneID: UUID, title: String?) {}
     func invalidateLinkPresentations() {}
 }
 
@@ -1126,29 +1107,6 @@ public protocol PluginComputedPropertyProviding: SpitiUIPlugin {
         context: any PluginHostContext,
         sink: PluginMetadataSink
     )
-}
-
-/// Serializable descriptor for a plugin-owned workspace pane (tab or split leaf).
-public struct PluginPaneDescriptor: Codable, Hashable, Sendable {
-    public let pluginID: String
-    public let paneKind: String
-    public let payloadJSON: String
-    public let title: String
-    public let systemImage: String
-
-    public init(
-        pluginID: String,
-        paneKind: String,
-        payloadJSON: String = "{}",
-        title: String,
-        systemImage: String = "puzzlepiece.extension"
-    ) {
-        self.pluginID = pluginID
-        self.paneKind = paneKind
-        self.payloadJSON = payloadJSON
-        self.title = title
-        self.systemImage = systemImage
-    }
 }
 
 /// Host-rendered chrome metadata for a plugin-owned workspace pane.

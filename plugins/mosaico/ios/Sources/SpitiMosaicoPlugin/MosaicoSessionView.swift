@@ -52,13 +52,22 @@ public struct MosaicoSessionView: View {
             }
             if payload != nil {
                 await MosaicoDeltaPoller.pollLoop(
-                    context: context,
-                    logicalPath: logicalPath,
-                    currentCursor: { lastCursor }
-                ) { (decoded: MosaicoSessionPayload, cursor: String) in
-                    lastCursor = cursor
-                    payload = decoded
-                }
+                    currentCursor: { lastCursor },
+                    next: { cursor in
+                        guard let delta = try await MosaicoResourceClient.pollSession(
+                            at: logicalPath,
+                            sinceCursor: cursor,
+                            context: context
+                        ) else {
+                            return nil
+                        }
+                        return (delta.payload, delta.cursor)
+                    },
+                    onUpdate: { (decoded: MosaicoSessionPayload, cursor: String) in
+                        lastCursor = cursor
+                        payload = decoded
+                    }
+                )
             }
         }
     }
@@ -68,9 +77,9 @@ public struct MosaicoSessionView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            let artifact = try await context.readVirtualResource(at: logicalPath)
-            payload = try JSONDecoder().decode(MosaicoSessionPayload.self, from: artifact.bytes)
-            lastCursor = artifact.cursor
+            let resource = try await MosaicoResourceClient.readSession(at: logicalPath, context: context)
+            payload = resource.payload
+            lastCursor = resource.cursor
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -89,7 +98,7 @@ public struct MosaicoSessionView: View {
 
     @MainActor
     private func invoke(_ action: MosaicoResourceAction) async -> String? {
-        let result = await action.invokeMounted(context: context, path: logicalPath, returning: MosaicoSessionPayload.self)
+        let result = await MosaicoResourceClient.invokeSessionAction(action, at: logicalPath, context: context)
         if let updated = result.updated { payload = updated }
         if let cursor = result.cursor { lastCursor = cursor }
         return result.error

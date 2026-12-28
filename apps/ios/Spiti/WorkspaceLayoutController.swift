@@ -623,7 +623,7 @@ final class WorkspaceLayoutController: ObservableObject {
             guard let pathA = a.explicitPath, let pathB = b.explicitPath else { return false }
             return pathA.caseInsensitiveCompare(pathB) == .orderedSame
         case (.pluginPane(let a), .pluginPane(let b)):
-            return a.pluginID == b.pluginID && a.paneKind == b.paneKind && a.payloadJSON == b.payloadJSON
+            return a.matchesTarget(of: b)
         default:
             return lhs == rhs
         }
@@ -674,21 +674,14 @@ final class WorkspaceLayoutController: ObservableObject {
         }
     }
 
-    func updatePluginPane(id paneID: UUID, title: String?, payloadJSON: String?) {
+    func updatePluginPane(id paneID: UUID, title: String?) {
         var changed = false
         for idx in tabs.indices where tabs[idx].root.containsPane(id: paneID) {
             tabs[idx].root = tabs[idx].root.updatingPane(id: paneID) { pane in
                 guard case .pluginPane(let current) = pane.selection else { return }
                 let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let nextTitle = (trimmedTitle?.isEmpty == false) ? trimmedTitle! : current.title
-                let nextPayload = payloadJSON ?? current.payloadJSON
-                let updated = PluginPaneDescriptor(
-                    pluginID: current.pluginID,
-                    paneKind: current.paneKind,
-                    payloadJSON: nextPayload,
-                    title: nextTitle,
-                    systemImage: current.systemImage
-                )
+                let updated = current.updatingTitle(nextTitle)
                 if updated != current {
                     let nextSelection = WorkspaceSidebarSelection.pluginPane(updated)
                     pane.selection = nextSelection

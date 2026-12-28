@@ -17,7 +17,7 @@ final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTarg
     var onOpenPluginTarget: ((PluginNavigationTarget, Disposition?, Bool) -> String?)?
     var onOpenResolvedURI: ((String, Disposition, Bool) async -> CommandDispatchResult)?
     var onOpenResolvedFolder: ((SpitiFolderDeepLink, Bool) async -> CommandDispatchResult)?
-    var onUpdatePluginPane: ((UUID, String?, String?) -> Void)?
+    var onUpdatePluginPane: ((UUID, String?) -> Void)?
     var onOwnsPane: ((UUID) -> Bool)?
     var onSelectedLogicalPath: (() -> String?)?
     var onPresentPluginSheet: ((IdentifiedPluginSheet) -> Void)?
@@ -34,8 +34,8 @@ final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTarg
             openPluginTarget: { [weak self] target, placement, revealIfOpen in
                 self?.onOpenPluginTarget?(target, placement, revealIfOpen)
             },
-            updatePluginPane: { [weak self] paneID, title, payloadJSON in
-                self?.onUpdatePluginPane?(paneID, title, payloadJSON)
+            updatePluginPane: { [weak self] paneID, title in
+                self?.onUpdatePluginPane?(paneID, title)
             },
             ownsPane: { [weak self] paneID in
                 self?.onOwnsPane?(paneID) ?? false

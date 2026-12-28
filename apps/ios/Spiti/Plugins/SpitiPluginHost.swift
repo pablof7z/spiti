@@ -42,50 +42,21 @@ struct ScenePluginRouter {
     let openPath: (_ logicalPath: String, _ disposition: Disposition?) -> Void
     let openURL: (_ url: URL) -> Void
     let openPluginTarget: (_ target: PluginNavigationTarget, _ disposition: Disposition?, _ revealIfOpen: Bool) -> String?
-    let updatePluginPane: (_ paneID: UUID, _ title: String?, _ payloadJSON: String?) -> Void
+    let updatePluginPane: (_ paneID: UUID, _ title: String?) -> Void
     let ownsPane: (_ paneID: UUID) -> Bool
     let selectedLogicalPath: () -> String?
     let presentSheet: (_ sheet: IdentifiedPluginSheet) -> Void
     let dismissSheet: () -> Void
 }
 
-/// Off-`@MainActor` snapshot of host-level plugin metadata fetched alongside `ReloadSnapshot`.
-struct PluginHostSnapshot: Sendable {
-    let compiledDescriptors: [FfiPluginDescriptor]
-    let ownedPropertyDescriptors: [FfiPluginPropertyDescriptor]
-    let mounts: [FfiMountBinding]
-    let mountPoints: [PluginMountPoint]
-
-    nonisolated static func fetch(from peer: LocalNotes) -> PluginHostSnapshot {
-        let compiled = peer.compiledPlugins()
-        let ownedProps = peer.pluginOwnedPropertyDescriptors()
-        let mounts = (try? peer.pluginMounts()) ?? []
-        let mountPoints = ((try? peer.workspaceMountPoints()) ?? []).map {
-            PluginMountPoint(
-                mountID: $0.mountId,
-                logicalPath: $0.logicalPath,
-                parentLogicalPath: $0.parentLogicalPath,
-                title: $0.title,
-                pluginID: $0.pluginId,
-                available: $0.available
-            )
-        }
-        return PluginHostSnapshot(
-            compiledDescriptors: compiled,
-            ownedPropertyDescriptors: ownedProps,
-            mounts: mounts,
-            mountPoints: mountPoints
-        )
-    }
-}
-
 /// Central runtime plugin host for one `WorkspaceStore` / group.
 @MainActor
-final class SpitiPluginHost: ObservableObject, PluginHostContext {
+final class SpitiPluginHost: ObservableObject {
     @Published private(set) var compiledDescriptors: [FfiPluginDescriptor] = []
     @Published private(set) var mountPoints: [PluginMountPoint] = []
-    @Published private(set) var mounts: [FfiMountBinding] = []
+    @Published private(set) var mounts: [PluginMountBinding] = []
     @Published private(set) var virtualChildrenByPath: [String: [PluginVirtualNode]] = [:]
+    let transportState = PluginHostTransportState()
     /// Rare local-config invalidation counter for `PluginBlockShell` (not `@Published`).
     private(set) var blockHostRevision: Int = 0
     let blockHostInvalidatedSubject = PassthroughSubject<Void, Never>()
@@ -142,6 +113,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     private var presentedSheetScene: SceneBinding?
     private var noteIndexCancellable: AnyCancellable?
     private var lastSyncedPeerID: ObjectIdentifier?
+    private var lastAttachedPeerID: ObjectIdentifier?
     private var localConfigObserver: NSObjectProtocol?
     private var activeComputedMetadataPluginIDs: Set<String> = []
     private var activeSidebarAccessoryPluginIDs: Set<String> = []
@@ -227,6 +199,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             }
         }
         computedPluginMetadataByPlugin.removeAll()
+        lastSyncedPeerID = nil
+        lastAttachedPeerID = nil
+        transportState.clear()
     }
 
     func acquireSidebarAccessoryObserver() {
@@ -298,11 +273,21 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
         editorDecorationsCache.clearEntries()
         anchoredBlocksCache.clearEntries()
-        for plugin in uiPlugins {
-            plugin.onHostAttached(context: self)
+        let peer = store.notes
+        let peerID = ObjectIdentifier(peer)
+        if lastSyncedPeerID != peerID {
+            applyHostSnapshot(
+                PluginHostSnapshot.fetch(from: peer),
+                peer: peer,
+                forceInvalidateDecorations: true
+            )
+        } else if lastAttachedPeerID != peerID {
+            lastAttachedPeerID = peerID
+            for plugin in uiPlugins {
+                plugin.onHostAttached(context: self)
+            }
+            notifyAnchoredBlockHostsAttached()
         }
-        notifyAnchoredBlockHostsAttached()
-        refreshFromStore()
         syncSidebarAccessoryLifecycle()
         syncWindowToolbarLifecycle()
     }
@@ -420,15 +405,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     ) {
         let peerID = ObjectIdentifier(peer)
         let peerChanged = (lastSyncedPeerID != peerID)
-        if peerChanged {
-            lastSyncedPeerID = peerID
-            editorDecorationsCache.clearEntries()
-            anchoredBlocksCache.clearEntries()
-            for plugin in uiPlugins {
-                plugin.onHostAttached(context: self)
-            }
-            notifyAnchoredBlockHostsAttached()
-        }
+        let needsAttach = (store != nil && lastAttachedPeerID != peerID)
+        lastSyncedPeerID = peerID
+        transportState.replaceGroupSettings(snapshot.groupSettingsByPlugin)
         if compiledDescriptors != snapshot.compiledDescriptors {
             compiledDescriptors = snapshot.compiledDescriptors
         }
@@ -442,6 +421,17 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
         if mountPoints != snapshot.mountPoints {
             mountPoints = snapshot.mountPoints
+        }
+        if peerChanged || needsAttach {
+            editorDecorationsCache.clearEntries()
+            anchoredBlocksCache.clearEntries()
+        }
+        if needsAttach {
+            lastAttachedPeerID = peerID
+            for plugin in uiPlugins {
+                plugin.onHostAttached(context: self)
+            }
+            notifyAnchoredBlockHostsAttached()
         }
         dismissInvalidEditorToolbarModes(clearAll: peerChanged)
         if mountsChanged || peerChanged {
@@ -466,6 +456,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             editorDecorationsCache.clearEntries()
             anchoredBlocksCache.clearEntries()
             lastSyncedPeerID = nil
+            lastAttachedPeerID = nil
+            transportState.clear()
             if !compiledDescriptors.isEmpty { compiledDescriptors = [] }
             if !mountPoints.isEmpty { mountPoints = [] }
             if !mounts.isEmpty { mounts = [] }
@@ -487,15 +479,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         )
     }
 
-    private func refreshHostSnapshotOffMainActor(for peer: LocalNotes) async {
-        guard !isShutDown, store?.notes === peer else { return }
-        guard let snapshot = try? await PluginProviderFFI.call({
-            PluginHostSnapshot.fetch(from: peer)
-        }) else {
-            return
-        }
-        guard !isShutDown, store?.notes === peer else { return }
-        applyHostSnapshot(snapshot, peer: peer)
+    func clearVirtualChildrenCache() {
+        virtualChildrenByPath.removeAll()
     }
 
     var computedPropertyDescriptors: [PluginComputedPropertyDescriptor] {
@@ -574,26 +559,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return langs
     }
 
-    func setPluginLocalConfig(pluginID: String, configJSON: String) throws {
-        guard let peer = store?.notes else { return }
-        try peer.setPluginLocalConfig(pluginId: pluginID, configJson: configJSON)
-        let previouslyLoadedPaths = Array(virtualChildrenByPath.keys)
-        virtualChildrenByPath.removeAll()
-        store?.bumpSidebarRevisionForPluginUpdate()
-        for path in previouslyLoadedPaths {
-            loadVirtualChildrenIfNeeded(for: path)
-        }
-        bumpBlockHostRevision()
-    }
-
     func appSettingsEntries() -> [PluginAppSettingsEntry] {
         uiPlugins.compactMap { $0.appSettingsEntry(context: self) }
-    }
-
-    func upsertMount(_ binding: FfiMountBinding) throws {
-        guard let peer = store?.notes else { return }
-        try peer.upsertPluginMount(mount: binding)
-        refreshFromStore()
     }
 
     func removeMount(id: String) throws {
@@ -891,16 +858,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         )
     }
 
-    func pluginGroupSettingsJSON(for pluginID: String) -> String? {
-        (try? store?.notes.pluginGroupSettings())?[pluginID]
-    }
-
-    func setPluginGroupSettingsJSON(_ settingsJSON: String, for pluginID: String) throws {
-        guard let notes = store?.notes else { return }
-        try notes.setPluginGroupSettingsJson(pluginId: pluginID, settingsJson: settingsJSON)
-        refreshFromStore()
-    }
-
     func makeMountEditorView(
         for pluginID: String,
         binding: PluginMountBinding?,
@@ -945,53 +902,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func mountBindings(for pluginID: String) -> [PluginMountBinding] {
-        mounts
-            .filter { $0.pluginId == pluginID }
-            .map(Self.mapBinding)
-    }
-
-    func upsertMount(_ binding: PluginMountBinding) throws {
-        try upsertMount(Self.ffiBinding(binding))
+        mounts.filter { $0.pluginID == pluginID }
     }
 
     func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String {
         try canonicalPluginMountPath(path: path, relativeTo: relativeTo)
-    }
-
-    func saveMountOptions(
-        expectedGroupID: String, pluginID: String, original: PluginMountBinding?, path: String?, editsJSON: String
-    ) async throws -> PluginMountBinding {
-        guard activeGroupID == expectedGroupID else {
-            throw FfiPluginError.Conflict(detail: "The active group changed. Reopen the mount editor.")
-        }
-        guard let peer = store?.notes else {
-            throw FfiPluginError.NotFound(detail: "Open the group before editing a mount.")
-        }
-        let ffiOriginal = original.map(Self.ffiBinding)
-        do {
-            let saved = try await PluginProviderFFI.call {
-                try peer.savePluginMountOptions(
-                    expectedGroupId: expectedGroupID, pluginId: pluginID, original: ffiOriginal,
-                    path: path, editsJson: editsJSON
-                )
-            }
-            await refreshHostSnapshotOffMainActor(for: peer)
-            return Self.mapBinding(saved)
-        } catch {
-            await refreshHostSnapshotOffMainActor(for: peer)
-            throw error
-        }
-    }
-
-    private static func ffiBinding(_ binding: PluginMountBinding) -> FfiMountBinding {
-        FfiMountBinding(
-            id: binding.id,
-            mountPath: binding.mountPath,
-            pattern: binding.pattern,
-            pluginId: binding.pluginID,
-            optionsJson: binding.optionsJSON,
-            sourceToken: binding.sourceToken
-        )
     }
 
     func presentSheet(_ view: AnyView, onDismiss: (@MainActor () -> Void)?) {
@@ -1025,80 +940,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return observation.raw
     }
 
-    func listVirtualChildren(
-        at logicalPath: String,
-        cursor: String?,
-        limit: UInt32
-    ) async throws -> PluginVirtualPage {
-        guard let peer = store?.notes else {
-            return PluginVirtualPage(nodes: [], nextCursor: nil)
-        }
-        let page = try await PluginProviderFFI.call {
-            try peer.listVirtualChildren(logicalPath: logicalPath, cursor: cursor, limit: limit)
-        }
-        return PluginVirtualPage(
-            nodes: page.nodes.map(Self.mapNode),
-            nextCursor: page.nextCursor
-        )
-    }
-
-    func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload {
-        guard let peer = store?.notes else {
-            throw FfiPluginError.NotFound(detail: logicalPath)
-        }
-        let payload = try await PluginProviderFFI.call {
-            try peer.readVirtualResource(logicalPath: logicalPath)
-        }
-        return Self.mapPayload(payload)
-    }
-
-    func invokeVirtualAction(
-        at logicalPath: String,
-        actionID: String,
-        payloadJSON: String
-    ) async throws -> PluginActionResult {
-        guard let peer = store?.notes else {
-            throw FfiPluginError.NotFound(detail: logicalPath)
-        }
-        let result = try await PluginProviderFFI.call {
-            try peer.invokeVirtualAction(
-                logicalPath: logicalPath,
-                actionId: actionID,
-                payloadJson: payloadJSON
-            )
-        }
-        return Self.mapActionResult(result)
-    }
-
-    static func mapActionResult(_ result: FfiProviderActionResult) -> PluginActionResult {
-        return PluginActionResult(
-            ok: true,
-            message: result.message,
-            updatedPayload: result.updatedPayload.map(Self.mapPayload)
-        )
-    }
-
-    func pollVirtualDelta(
-        at logicalPath: String,
-        sinceCursor: String?,
-        timeoutMs: UInt32
-    ) async throws -> PluginProviderDelta? {
-        guard let peer = store?.notes else { return nil }
-        let delta = try await PluginProviderFFI.call(qos: .utility) {
-            try peer.pollVirtualDelta(
-                logicalPath: logicalPath,
-                sinceCursor: sinceCursor,
-                timeoutMs: timeoutMs
-            )
-        }
-        return delta.map {
-            PluginProviderDelta(cursor: $0.cursor, payload: $0.payload.map(Self.mapPayload))
-        }
-    }
-
-    func updatePluginPane(paneID: UUID, title: String?, payloadJSON: String?) {
+    func updatePluginPane(paneID: UUID, title: String?) {
         let router = sceneRegistry.allEntries.first(where: { $0.ownsPane(paneID) }) ?? sceneRegistry.activeEntry
-        router?.updatePluginPane(paneID, title, payloadJSON)
+        router?.updatePluginPane(paneID, title)
     }
 
     var groupMembers: [PluginGroupMember] {
@@ -1411,49 +1255,4 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     var hostStore: WorkspaceStore? { store }
-
-    private static func mapBinding(_ b: FfiMountBinding) -> PluginMountBinding {
-        PluginMountBinding(
-            id: b.id,
-            pluginID: b.pluginId,
-            mountPath: b.mountPath,
-            pattern: b.pattern,
-            optionsJSON: b.optionsJson,
-            sourceToken: b.sourceToken
-        )
-    }
-
-    private static func mapNode(_ n: FfiVirtualNode) -> PluginVirtualNode {
-        PluginVirtualNode(
-            logicalPath: n.logicalPath,
-            relPath: n.relPath,
-            title: n.title,
-            resourceKind: n.resourceKind,
-            isContainer: n.isContainer,
-            icon: n.icon,
-            badgeText: n.badgeText,
-            statusTone: n.statusTone.map(mapTone)
-        )
-    }
-
-    private static func mapTone(_ t: FfiStatusTone) -> PluginStatusTone {
-        switch t {
-        case .neutral: return .neutral
-        case .active: return .active
-        case .warning: return .warning
-        case .error: return .error
-        }
-    }
-
-    private static func mapPayload(_ p: FfiArtifactPayload) -> PluginArtifactPayload {
-        PluginArtifactPayload(
-            resourceKind: p.resourceKind,
-            contentType: p.contentType,
-            bytes: Data(p.bytes),
-            cursor: p.cursor,
-            readable: p.capabilities.readable,
-            streamable: p.capabilities.streamable,
-            writable: p.capabilities.writable
-        )
-    }
 }

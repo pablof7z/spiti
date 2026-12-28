@@ -123,7 +123,7 @@ struct WorkspacePluginContentView: View {
             if let view = pluginHost.makeResourceView(for: resourceKind, logicalPath: resolvedPath) {
                 view
             } else {
-                PluginPlainTextFallbackView(logicalPath: resolvedPath, context: pluginHost)
+                PluginPlainTextFallbackView(logicalPath: resolvedPath, host: pluginHost)
             }
         case .unavailablePlugin(let pluginID, _, let resolvedPath):
             UnavailablePluginView(

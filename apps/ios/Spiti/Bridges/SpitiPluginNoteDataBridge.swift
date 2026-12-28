@@ -1,41 +1,12 @@
 import Combine
 import Foundation
 import NotesPeer
-import SpitiPluginKit
-
-enum PluginProviderFFI {
-    static func compiledHeadlessAction(peer: LocalNotes, pluginID: String, actionID: String) -> PluginHeadlessAction? {
-        guard let action = try? peer.compiledHeadlessAction(
-            pluginId: pluginID, actionId: actionID
-        ) else { return nil }
-        let fields = action.outputFields.map { field in
-            PluginCommandOutputField(
-                id: field.id, label: field.label, semanticType: CommandSemanticType(rawValue: field.semanticType),
-                mayBeMissing: field.mayBeMissing
-            )
-        }
-        return PluginHeadlessAction(
-            pluginID: pluginID, actionID: action.actionId, canonicalID: action.canonicalId, outputFields: fields
-        )
-    }
-
-    /// Provider FFI can block on remote I/O, so keep it off Swift's cooperative executor.
-    nonisolated static func call<Value: Sendable>(
-        qos: DispatchQoS.QoSClass = .userInitiated,
-        _ call: @escaping @Sendable () throws -> Value
-    ) async throws -> Value {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: qos).async {
-                continuation.resume(with: Result(catching: call))
-            }
-        }
-    }
-}
+@_spi(SpitiHostTransport) import SpitiPluginKit
 
 /// Bridge forwarding per-note plugin CRDT operations and `invokeNoteAction` (with optional
 /// typed `invocationContext`) to `LocalNotes` off `@MainActor`.
 @MainActor
-final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
+final class SpitiPluginNoteDataBridge: PluginNoteDataRawTransport {
     private weak var host: SpitiPluginHost?
 
     init(host: SpitiPluginHost) {
@@ -87,31 +58,37 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
             .eraseToAnyPublisher()
     }
 
-    func invokeNoteAction(
+    func invokeNoteActionRaw<T: Sendable>(
         for logicalPath: String,
         pluginID: String,
         actionID: String,
-        payloadJSON: String,
         author: String,
         role: String,
-        invocationContext: CommandValue?
-    ) async throws -> PluginNoteActionResult {
+        encode: @escaping @Sendable () throws -> (payloadJSON: String, invocationContextJSON: String?),
+        decode: @escaping @Sendable (String) throws -> T
+    ) async throws -> T {
         guard let host, let peer = host.hostStore?.notes else {
-            throw WorkspaceError.Save
+            throw PluginTransportError.unavailable("Open a group before running plugin note actions.")
         }
-        let contextJSON = invocationContext?.encodedJSONString()
-        let (result, pluginDataRev) = try await PluginProviderFFI.call {
-            let res = try peer.invokePluginNoteAction(
-                logicalPath: logicalPath,
-                pluginId: pluginID,
-                actionId: actionID,
-                payloadJson: payloadJSON,
-                author: author,
-                role: role,
-                invocationContextJson: contextJSON
-            )
+        let (result, pluginDataRev, decoded) = try await BlockingFFIRunner.call { () throws -> (FfiPluginNoteActionResult, UInt64?, Result<T, Error>) in
+            let (payloadJSON, contextJSON) = try encode()
+            let res: FfiPluginNoteActionResult
+            do {
+                res = try peer.invokePluginNoteAction(
+                    logicalPath: logicalPath,
+                    pluginId: pluginID,
+                    actionId: actionID,
+                    payloadJson: payloadJSON,
+                    author: author,
+                    role: role,
+                    invocationContextJson: contextJSON
+                )
+            } catch {
+                throw PluginTransportErrorTranslator.translate(error)
+            }
             let rev = res.didMutate ? peer.syncSnapshot().pluginDataRevision : nil
-            return (res, rev)
+            let decoded = Result { try decode(res.payloadJson) }
+            return (res, rev, decoded)
         }
         if result.didMutate, let store = host.hostStore, store.notes === peer {
             if let pluginDataRev {
@@ -129,9 +106,6 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
             }
             host.notifyScopedNoteDataMutation(logicalPath: logicalPath, pluginID: pluginID)
         }
-        return PluginNoteActionResult(
-            ok: true,
-            payloadJSON: result.payloadJson
-        )
+        return try decoded.get()
     }
 }

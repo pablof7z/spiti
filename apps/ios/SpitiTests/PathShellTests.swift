@@ -293,13 +293,10 @@ final class PathShellTests: XCTestCase {
         let dir = try makeTempDir()
         let store = try WorkspaceStore(rootDirectory: dir)
         store.pluginHost.attach(store: store)
-        try store.pluginHost.upsertMount(
-            PluginMountBinding(
-                id: "m1",
-                pluginID: "mosaico",
-                mountPath: "/projects/spiti/mosaico",
-                optionsJSON: "{}"
-            )
+        try store.pluginHost.seedMountForTests(
+            id: "m1",
+            pluginID: "mosaico",
+            mountPath: "/projects/spiti/mosaico"
         )
 
         let mixedCaseTarget = PathActionPolicy.target(

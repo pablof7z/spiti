@@ -8,6 +8,51 @@ import UIKit
 import XCTest
 @testable import Spiti
 
+extension SpitiPluginHost {
+    func seedMountForTests(
+        id: String,
+        pluginID: String,
+        mountPath: String?,
+        pattern: String? = nil,
+        optionsJSON: String = "{}"
+    ) throws {
+        guard let peer = hostStore?.notes else { return }
+        try peer.upsertPluginMount(
+            mount: FfiMountBinding(
+                id: id,
+                mountPath: mountPath,
+                pattern: pattern,
+                pluginId: pluginID,
+                optionsJson: optionsJSON
+            )
+        )
+        refreshFromStore()
+    }
+}
+
+private struct TestPadCreatePayload: Encodable, Sendable {
+    let body: String?
+    let metadata: [String: String]?
+    let utf16_start: Int
+    let utf16_end: Int
+
+    init(body: String? = nil, metadata: [String: String]? = nil, utf16_start: Int, utf16_end: Int) {
+        self.body = body
+        self.metadata = metadata
+        self.utf16_start = utf16_start
+        self.utf16_end = utf16_end
+    }
+}
+
+private struct TestPadReplyPayload: Encodable, Sendable {
+    let thread_id: String
+    let body: String
+}
+
+private struct TestMosaicoSetAgentPayload: Encodable, Sendable {
+    let agent: String
+}
+
 @MainActor
 final class PluginHostTests: XCTestCase {
     private func hostInWindow<V: View>(_ view: V) -> (UIWindow, UIHostingController<V>) {
@@ -82,7 +127,7 @@ final class PluginHostTests: XCTestCase {
         let host = SpitiPluginHost(store: nil, uiPlugins: [])
         let view = PluginPlainTextFallbackView(
             logicalPath: "/virtual/echo/item-1",
-            context: host,
+            host: host,
             initialText: "hello fallback"
         )
         let (window, controller) = hostInWindow(view)
@@ -101,27 +146,20 @@ final class PluginHostTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         store.pluginHost.attach(store: store)
 
-        try store.pluginHost.upsertMount(
-            FfiMountBinding(
-                id: "spiti-mosaico",
-                mountPath: "/projects/spiti/mosaico",
-                pattern: nil,
-                pluginId: "mosaico",
-                optionsJson: "{\"workspace\":\"household\"}"
-            )
+        try store.pluginHost.seedMountForTests(
+            id: "spiti-mosaico",
+            pluginID: "mosaico",
+            mountPath: "/projects/spiti/mosaico",
+            optionsJSON: "{\"workspace\":\"household\"}"
         )
         XCTAssertEqual(store.pluginHost.mountPoints.count, 1)
         XCTAssertEqual(store.pluginHost.mountPoints[0].logicalPath, "/projects/spiti/mosaico")
         XCTAssertTrue(store.pluginHost.mountPoints[0].available)
 
-        try store.pluginHost.upsertMount(
-            FfiMountBinding(
-                id: "missing-plugin-mount",
-                mountPath: "/projects/spiti/missing",
-                pattern: nil,
-                pluginId: "not-installed",
-                optionsJson: "{}"
-            )
+        try store.pluginHost.seedMountForTests(
+            id: "missing-plugin-mount",
+            pluginID: "not-installed",
+            mountPath: "/projects/spiti/missing"
         )
         let resolved = store.pluginHost.resolvePath("/projects/spiti/missing/item")
         if case .unavailablePlugin(let pid, _, _) = resolved {
@@ -335,13 +373,10 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
         store.pluginHost.attach(store: store)
-        try store.pluginHost.upsertMount(
-            PluginMountBinding(
-                id: "spiti-mosaico",
-                pluginID: "mosaico",
-                mountPath: "/projects/spiti/mosaico",
-                optionsJSON: "{}"
-            )
+        try store.pluginHost.seedMountForTests(
+            id: "spiti-mosaico",
+            pluginID: "mosaico",
+            mountPath: "/projects/spiti/mosaico"
         )
 
         let commands = store.pluginHost.launcherCommands()
@@ -386,18 +421,18 @@ final class PluginHostTests: XCTestCase {
         let targetRange = nsFull.range(of: "Launch plan")
         XCTAssertNotEqual(targetRange.location, NSNotFound)
 
-        let createPayload = """
-        {"body":"Should we stage rollout?","utf16_start":\(targetRange.location),"utf16_end":\(NSMaxRange(targetRange))}
-        """
-        let created = try await store.pluginHost.noteData.invokeNoteAction(
+        try await store.pluginHost.noteData.invokeNoteAction(
             for: logicalPath,
             pluginID: "pad",
             actionID: "create",
-            payloadJSON: createPayload,
+            payload: TestPadCreatePayload(
+                body: "Should we stage rollout?",
+                utf16_start: targetRange.location,
+                utf16_end: NSMaxRange(targetRange)
+            ),
             author: "Pablo",
             role: "human"
         )
-        XCTAssertTrue(created.ok)
 
         // Initial editorDecorations call schedules async pad/list without blocking @MainActor or bumping dataRevision
         let revBeforeList = store.pluginHost.noteData.dataRevision(for: logicalPath)
@@ -505,17 +540,14 @@ final class PluginHostTests: XCTestCase {
         XCTAssertFalse(mark.showsPreview, "A mark alone stays out of the margin rail")
         XCTAssertEqual(mark.utf16SourceRange, targetRange.location..<NSMaxRange(targetRange))
 
-        let agentReply = try await store.pluginHost.noteData.invokeNoteAction(
+        try await store.pluginHost.noteData.invokeNoteAction(
             for: logicalPath,
             pluginID: "pad",
             actionID: "reply",
-            payloadJSON: """
-            {"thread_id":"\(mark.id)","body":"Try a small cohort first."}
-            """,
+            payload: TestPadReplyPayload(thread_id: mark.id, body: "Try a small cohort first."),
             author: "Review agent",
             role: "agent"
         )
-        XCTAssertTrue(agentReply.ok)
         var discussion: PluginEditorDecoration?
         for _ in 0..<100 {
             discussion = store.pluginHost.editorDecorations(for: logicalPath)
@@ -537,7 +569,7 @@ final class PluginHostTests: XCTestCase {
                 openPath: { _, _ in },
                 openURL: { _ in },
                 openPluginTarget: { _, _, _ in nil },
-                updatePluginPane: { _, _, _ in },
+                updatePluginPane: { _, _ in },
                 ownsPane: { _ in false },
                 selectedLogicalPath: { logicalPath },
                 presentSheet: { presentedSheet = $0 },
@@ -989,16 +1021,15 @@ final class PluginHostTests: XCTestCase {
         // Raw YAML cannot shadow plugin-owned `mosaico-agent`.
         XCTAssertTrue(store.pluginHost.workspace.noteBindings(propertyKey: "mosaico-agent").isEmpty)
 
-        let result = try await store.pluginHost.noteData.invokeNoteAction(
+        try await store.pluginHost.noteData.invokeNoteAction(
             for: "/projects/spiti/work/alpha",
             pluginID: "mosaico",
             actionID: "set_agent",
-            payloadJSON: #"{"agent":"flint-138-agy"}"#,
+            payload: TestMosaicoSetAgentPayload(agent: "flint-138-agy"),
             author: "pablo",
             role: "human",
             invocationContext: nil
         )
-        XCTAssertTrue(result.ok)
 
         let bindings = store.pluginHost.workspace.noteBindings(propertyKey: "mosaico-agent")
         XCTAssertEqual(bindings.count, 1)
@@ -1120,7 +1151,7 @@ final class PluginHostTests: XCTestCase {
                 openPath: { _, _ in },
                 openURL: { _ in },
                 openPluginTarget: { _, _, _ in nil },
-                updatePluginPane: { _, _, _ in },
+                updatePluginPane: { _, _ in },
                 ownsPane: { _ in false },
                 selectedLogicalPath: { "/review" },
                 presentSheet: { _ in },
@@ -1149,7 +1180,7 @@ final class PluginHostTests: XCTestCase {
                 openPath: { _, _ in },
                 openURL: { _ in },
                 openPluginTarget: { target, _, _ in sceneAOpened.append(target.descriptor); return nil },
-                updatePluginPane: { _, _, _ in },
+                updatePluginPane: { _, _ in },
                 ownsPane: { _ in false },
                 selectedLogicalPath: { "/a" },
                 presentSheet: { _ in },
@@ -1162,7 +1193,7 @@ final class PluginHostTests: XCTestCase {
                 openPath: { _, _ in },
                 openURL: { _ in },
                 openPluginTarget: { target, _, _ in sceneBOpened.append(target.descriptor); return nil },
-                updatePluginPane: { _, _, _ in },
+                updatePluginPane: { _, _ in },
                 ownsPane: { _ in false },
                 selectedLogicalPath: { "/b" },
                 presentSheet: { _ in },
@@ -1177,7 +1208,6 @@ final class PluginHostTests: XCTestCase {
         let descriptor = PluginPaneDescriptor(
             pluginID: "terminal",
             paneKind: "terminal",
-            payloadJSON: "{}",
             title: "Terminal",
             systemImage: "terminal"
         )
@@ -1318,22 +1348,16 @@ final class PluginHostTests: XCTestCase {
                 self.localStore = localStore
             }
 
-            func setPluginLocalConfig(pluginID: String, configJSON: String) throws {
-                localConfigByPlugin[pluginID] = configJSON
+            func setPluginLocalConfig<T: Encodable>(_ value: T, for pluginID: String) throws {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+                let data = try encoder.encode(value)
+                localConfigByPlugin[pluginID] = String(decoding: data, as: UTF8.self)
             }
             func mountPoints(for pluginID: String) -> [PluginMountPoint] { [] }
             func noteProperties(for logicalPath: String) -> [String: String] { [:] }
             func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage {
                 PluginVirtualPage(nodes: [])
-            }
-            func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload {
-                PluginArtifactPayload(resourceKind: "", contentType: "", bytes: Data())
-            }
-            func invokeVirtualAction(at logicalPath: String, actionID: String, payloadJSON: String) async throws -> PluginActionResult {
-                PluginActionResult(ok: true)
-            }
-            func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta? {
-                nil
             }
             func openPath(_ logicalPath: String) {}
         }
@@ -1427,41 +1451,44 @@ final class PluginHostTests: XCTestCase {
         XCTAssertNotEqual(range2.location, NSNotFound)
         XCTAssertNotEqual(range3.location, NSNotFound)
 
-        let create1 = try await store.pluginHost.noteData.invokeNoteAction(
+        try await store.pluginHost.noteData.invokeNoteAction(
             for: logicalPath,
             pluginID: "pad",
             actionID: "create",
-            payloadJSON: """
-            {"body":"Keep phase 1 limited to wide Mac Catalyst windows first.","utf16_start":\(range1.location),"utf16_end":\(NSMaxRange(range1))}
-            """,
+            payload: TestPadCreatePayload(
+                body: "Keep phase 1 limited to wide Mac Catalyst windows first.",
+                utf16_start: range1.location,
+                utf16_end: NSMaxRange(range1)
+            ),
             author: "Pablo",
             role: "human"
         )
-        XCTAssertTrue(create1.ok)
 
-        let create2 = try await store.pluginHost.noteData.invokeNoteAction(
+        try await store.pluginHost.noteData.invokeNoteAction(
             for: logicalPath,
             pluginID: "pad",
             actionID: "create",
-            payloadJSON: """
-            {"body":"Check 8pt gap when two threads land on the same paragraph.","utf16_start":\(range2.location),"utf16_end":\(NSMaxRange(range2))}
-            """,
+            payload: TestPadCreatePayload(
+                body: "Check 8pt gap when two threads land on the same paragraph.",
+                utf16_start: range2.location,
+                utf16_end: NSMaxRange(range2)
+            ),
             author: "Agent",
             role: "agent"
         )
-        XCTAssertTrue(create2.ok)
 
-        let create3 = try await store.pluginHost.noteData.invokeNoteAction(
+        try await store.pluginHost.noteData.invokeNoteAction(
             for: logicalPath,
             pluginID: "pad",
             actionID: "create",
-            payloadJSON: """
-            {"metadata":{"source":"pilot"},"utf16_start":\(range3.location),"utf16_end":\(NSMaxRange(range3))}
-            """,
+            payload: TestPadCreatePayload(
+                metadata: ["source": "pilot"],
+                utf16_start: range3.location,
+                utf16_end: NSMaxRange(range3)
+            ),
             author: "Pablo",
             role: "human"
         )
-        XCTAssertTrue(create3.ok)
 
         func makeEditor() -> some View {
             SegmentedNoteEditor(
@@ -1604,7 +1631,7 @@ final class PluginHostTests: XCTestCase {
         final class GatedPadNoteDataHost: PluginNoteDataHost {
             var currentDataRevision: Int = 1
             var currentDocumentRevision: Int = 1
-            private var pendingContinuations: [(String, CheckedContinuation<PluginNoteActionResult, Error>)] = []
+            private var pendingContinuations: [(String, CheckedContinuation<String, Error>)] = []
 
             func dataRevision(for logicalPath: String) -> Int { currentDataRevision }
             func documentRevision(for logicalPath: String) -> Int { currentDocumentRevision }
@@ -1615,18 +1642,20 @@ final class PluginHostTests: XCTestCase {
                 Empty(completeImmediately: false).eraseToAnyPublisher()
             }
 
-            func invokeNoteAction(
+            func invokeNoteAction<Request: Encodable & Sendable, Response: Decodable & Sendable>(
                 for logicalPath: String,
                 pluginID: String,
                 actionID: String,
-                payloadJSON: String,
+                payload: Request,
                 author: String,
                 role: String,
-                invocationContext: CommandValue?
-            ) async throws -> PluginNoteActionResult {
-                try await withCheckedThrowingContinuation { continuation in
+                invocationContext: CommandValue?,
+                returning responseType: Response.Type
+            ) async throws -> Response {
+                let rawJSON: String = try await withCheckedThrowingContinuation { continuation in
                     pendingContinuations.append((logicalPath, continuation))
                 }
+                return try JSONDecoder().decode(responseType, from: Data(rawJSON.utf8))
             }
 
             var pendingCount: Int { pendingContinuations.count }
@@ -1634,7 +1663,7 @@ final class PluginHostTests: XCTestCase {
             func resumeFirst(with payloadJSON: String) {
                 guard !pendingContinuations.isEmpty else { return }
                 let (_, cont) = pendingContinuations.removeFirst()
-                cont.resume(returning: PluginNoteActionResult(ok: true, payloadJSON: payloadJSON))
+                cont.resume(returning: payloadJSON)
             }
         }
 
@@ -1670,13 +1699,6 @@ final class PluginHostTests: XCTestCase {
             func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage {
                 PluginVirtualPage(nodes: [], nextCursor: nil)
             }
-            func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload {
-                PluginArtifactPayload(resourceKind: "", contentType: "application/json", bytes: Data())
-            }
-            func invokeVirtualAction(at logicalPath: String, actionID: String, payloadJSON: String) async throws -> PluginActionResult {
-                PluginActionResult(ok: true)
-            }
-            func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta? { nil }
             func openPath(_ logicalPath: String) {}
         }
 
@@ -1745,7 +1767,7 @@ final class PluginHostTests: XCTestCase {
                     available: true
                 )
             ]
-            private var pendingReads: [(String, CheckedContinuation<PluginArtifactPayload, Error>)] = []
+            private var pendingReads: [(String, CheckedContinuation<Data, Error>)] = []
 
             func mountPoints(for pluginID: String) -> [PluginMountPoint] {
                 pluginID == "mosaico" ? activeMounts : []
@@ -1754,15 +1776,16 @@ final class PluginHostTests: XCTestCase {
             func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage {
                 PluginVirtualPage(nodes: [], nextCursor: nil)
             }
-            func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload {
-                try await withCheckedThrowingContinuation { continuation in
+            func readVirtualResource<T: Decodable & Sendable>(
+                _ type: T.Type,
+                at logicalPath: String
+            ) async throws -> TypedVirtualResource<T> {
+                let bytes: Data = try await withCheckedThrowingContinuation { continuation in
                     pendingReads.append((logicalPath, continuation))
                 }
+                let decoded = try JSONDecoder().decode(type, from: bytes)
+                return TypedVirtualResource(payload: decoded, cursor: nil)
             }
-            func invokeVirtualAction(at logicalPath: String, actionID: String, payloadJSON: String) async throws -> PluginActionResult {
-                PluginActionResult(ok: true)
-            }
-            func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta? { nil }
             func openPath(_ logicalPath: String) {}
 
             var pendingCount: Int { pendingReads.count }
@@ -1770,11 +1793,7 @@ final class PluginHostTests: XCTestCase {
             func resumeFirst(bytes: Data) {
                 guard !pendingReads.isEmpty else { return }
                 let (_, cont) = pendingReads.removeFirst()
-                cont.resume(returning: PluginArtifactPayload(
-                    resourceKind: "mosaico.roster",
-                    contentType: "application/json",
-                    bytes: bytes
-                ))
+                cont.resume(returning: bytes)
             }
         }
 
@@ -2039,13 +2058,10 @@ final class PluginHostTests: XCTestCase {
         )
 
         // Mount addition triggers refreshFromStore() warm-up with empty query.
-        try spyHost.upsertMount(
-            PluginMountBinding(
-                id: "spy-mount",
-                pluginID: "mosaico",
-                mountPath: "/spy",
-                optionsJSON: "{}"
-            )
+        try spyHost.seedMountForTests(
+            id: "spy-mount",
+            pluginID: "mosaico",
+            mountPath: "/spy"
         )
         XCTAssertTrue(spy.mentionQueries.contains(""), "refreshFromStore() must warm mentions with empty query")
 
@@ -2093,16 +2109,18 @@ final class PluginHostTests: XCTestCase {
         let targetRange = nsMarkdown.range(of: "Lorem ipsum dolor sit amet")
         XCTAssertNotEqual(targetRange.location, NSNotFound)
 
-        let createPayload = #"{"body":"Inline comment demo.","utf16_start":\#(targetRange.location),"utf16_end":\#(NSMaxRange(targetRange))}"#
-        let createResult = try await store.pluginHost.noteData.invokeNoteAction(
+        try await store.pluginHost.noteData.invokeNoteAction(
             for: "/tests/pad-tests/test-1",
             pluginID: "pad",
             actionID: "create",
-            payloadJSON: createPayload,
+            payload: TestPadCreatePayload(
+                body: "Inline comment demo.",
+                utf16_start: targetRange.location,
+                utf16_end: NSMaxRange(targetRange)
+            ),
             author: "Codex",
             role: "agent"
         )
-        XCTAssertTrue(createResult.ok)
         store.pluginHost.invalidateEditorDecorations(for: "/tests/pad-tests/test-1")
 
         let doc = NoteDocument(markdown)
@@ -2636,14 +2654,10 @@ final class PluginHostTests: XCTestCase {
         try store.notes.saveNote(path: "home.md", markdown: "# Home\n")
         try store.reload()
 
-        try store.pluginHost.upsertMount(
-            FfiMountBinding(
-                id: "missing-plugin-mount",
-                mountPath: "/tts29",
-                pattern: nil,
-                pluginId: "uninstalled-plugin",
-                optionsJson: "{}"
-            )
+        try store.pluginHost.seedMountForTests(
+            id: "missing-plugin-mount",
+            pluginID: "uninstalled-plugin",
+            mountPath: "/tts29"
         )
 
         XCTAssertEqual(store.pluginHost.mountPoints.map(\.logicalPath), ["/tts29"])
@@ -2812,15 +2826,14 @@ final class PluginHostTests: XCTestCase {
         let betaDecoRevBefore = store.pluginHost.editorDecorationRevision(for: "/beta")
 
         // Mutating mosaico-agent on /alpha must only notify /alpha + mosaico, never /beta, pad, or host.objectWillChange.
-        let res = try await store.pluginHost.noteData.invokeNoteAction(
+        try await store.pluginHost.noteData.invokeNoteAction(
             for: "/alpha",
             pluginID: "mosaico",
             actionID: "set_agent",
-            payloadJSON: #"{"agent":"flint-agy"}"#,
+            payload: TestMosaicoSetAgentPayload(agent: "flint-agy"),
             author: "Pablo",
             role: "human"
         )
-        XCTAssertTrue(res.ok)
         XCTAssertEqual(hostObjectWillChangeCount, 0, "invokeNoteAction must never fire SpitiPluginHost.objectWillChange")
         XCTAssertEqual(alphaMosaicoChanges.count, 1)
         XCTAssertEqual(alphaMosaicoChanges[0].logicalPath, "/alpha")

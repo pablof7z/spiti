@@ -100,37 +100,13 @@ public enum CommandValue: Hashable, Sendable {
         case .bool(let b): return b ? "true" : "false"
         case .null: return "null"
         case .array, .object:
-            return encodedJSONString() ?? ""
+            return canonicalStorageKey
         }
     }
 
     /// Reads an object field by its exact ID.
     public func field(_ id: String) -> CommandValue? {
         objectValue?[id]
-    }
-
-    public static func decodeJSONData(_ data: Data) throws -> CommandValue {
-        try JSONDecoder().decode(CommandValue.self, from: data)
-    }
-
-    public static func decodeJSONString(_ json: String) throws -> CommandValue {
-        guard let data = json.data(using: .utf8) else {
-            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Invalid UTF-8 JSON string"))
-        }
-        return try decodeJSONData(data)
-    }
-
-    public func encodedJSONData(sortedKeys: Bool = false) throws -> Data {
-        let encoder = JSONEncoder()
-        if sortedKeys {
-            encoder.outputFormatting = [.sortedKeys]
-        }
-        return try encoder.encode(self)
-    }
-
-    public func encodedJSONString(sortedKeys: Bool = false) -> String? {
-        guard let data = try? encodedJSONData(sortedKeys: sortedKeys) else { return nil }
-        return String(data: data, encoding: .utf8)
     }
 }
 

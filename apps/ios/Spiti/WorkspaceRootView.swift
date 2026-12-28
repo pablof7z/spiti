@@ -223,9 +223,9 @@ struct WorkspaceRootView: View {
             commandBridge.onOpenResolvedURI = { uri, disposition, dismissOverlays in
                 await executeOpenResolvedURI(uri, disposition: disposition, dismissNavigationOverlays: dismissOverlays)
             }
-            commandBridge.onUpdatePluginPane = { paneID, title, payloadJSON in
+            commandBridge.onUpdatePluginPane = { paneID, title in
                 #if targetEnvironment(macCatalyst)
-                layoutController.updatePluginPane(id: paneID, title: title, payloadJSON: payloadJSON)
+                layoutController.updatePluginPane(id: paneID, title: title)
                 #endif
             }
             commandBridge.onOwnsPane = { paneID in

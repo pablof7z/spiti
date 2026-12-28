@@ -109,8 +109,7 @@ public struct MosaicoRosterView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            let artifact = try await context.readVirtualResource(at: logicalPath)
-            roster = try JSONDecoder().decode(MosaicoRosterPayload.self, from: artifact.bytes)
+            roster = try await MosaicoResourceClient.readRoster(at: logicalPath, context: context)
             members = context.groupMembers
             errorMessage = nil
         } catch {

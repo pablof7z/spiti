@@ -1411,7 +1411,7 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(externalItems.first?.displayTitle, "Open with System")
 
         let pane = PluginURLPane(
-            descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "item", payloadJSON: "{}", title: "Item", systemImage: "link"),
+            descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "item", title: "Item", systemImage: "link"),
             actionTitle: "Open Item Tab",
             capabilities: .allPaneTargets(default: .newTab)
         )
@@ -1430,7 +1430,7 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(pluginItems.first?.displayTitle, "Open Item Tab")
 
         let updatedPane = PluginURLPane(
-            descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "item", payloadJSON: "{ }", title: "Resolved title", systemImage: "link"),
+            descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "item", title: "Resolved title", systemImage: "link"),
             actionTitle: pane.actionTitle,
             capabilities: pane.capabilities
         )

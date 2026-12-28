@@ -13,19 +13,6 @@ public struct MosaicoChannelPanePayload: Codable, Equatable, Hashable, Sendable 
         self.agent = agent
         self.relay = relay
     }
-
-    public func encodedJSON() -> String {
-        guard let data = try? JSONEncoder().encode(self),
-              let string = String(data: data, encoding: .utf8) else {
-            return "{}"
-        }
-        return string
-    }
-
-    public static func decode(from json: String) -> MosaicoChannelPanePayload? {
-        guard let data = json.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode(MosaicoChannelPanePayload.self, from: data)
-    }
 }
 
 /// Pure parser for canonical `mosaico://<channel>[/<subchannel>][/?agent=<handle>&relay=<wss>]`.
@@ -88,7 +75,7 @@ extension MosaicoUIPlugin: PluginURLHandling, PluginPaneProviding {
         let descriptor = PluginPaneDescriptor(
             pluginID: pluginID,
             paneKind: MosaicoURLParser.channelPaneKind,
-            payloadJSON: payload.encodedJSON(),
+            payload: payload,
             title: title,
             systemImage: "number"
         )
@@ -111,7 +98,7 @@ extension MosaicoUIPlugin: PluginURLHandling, PluginPaneProviding {
               descriptor.paneKind == MosaicoURLParser.channelPaneKind else {
             return nil
         }
-        guard let payload = MosaicoChannelPanePayload.decode(from: descriptor.payloadJSON) else {
+        guard let payload = descriptor.decodePayload(MosaicoChannelPanePayload.self) else {
             return AnyView(
                 ContentUnavailableView(
                     "Invalid Mosaico Link",
@@ -134,7 +121,7 @@ extension MosaicoUIPlugin: PluginURLHandling, PluginPaneProviding {
         descriptor: PluginPaneDescriptor,
         context: any PluginHostContext
     ) -> PluginPanePresentation {
-        let payload = MosaicoChannelPanePayload.decode(from: descriptor.payloadJSON)
+        let payload = descriptor.decodePayload(MosaicoChannelPanePayload.self)
         let subtitle = payload?.agent.map { "@\($0)" }
         return PluginPanePresentation(
             subtitle: subtitle,

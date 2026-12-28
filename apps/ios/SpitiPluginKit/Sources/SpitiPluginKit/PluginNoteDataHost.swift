@@ -23,15 +23,16 @@ public protocol PluginNoteDataHost: AnyObject {
     func documentRevision(for logicalPath: String) -> Int
     func changes(for logicalPath: String, pluginID: String?) -> AnyPublisher<PluginNoteDataChange, Never>
     func documentChanges(for logicalPath: String) -> AnyPublisher<Int, Never>
-    func invokeNoteAction(
+    func invokeNoteAction<Request: Encodable & Sendable, Response: Decodable & Sendable>(
         for logicalPath: String,
         pluginID: String,
         actionID: String,
-        payloadJSON: String,
+        payload: Request,
         author: String,
         role: String,
-        invocationContext: CommandValue?
-    ) async throws -> PluginNoteActionResult
+        invocationContext: CommandValue?,
+        returning responseType: Response.Type
+    ) async throws -> Response
 }
 
 public extension PluginNoteDataHost {
@@ -39,22 +40,58 @@ public extension PluginNoteDataHost {
         changes(for: logicalPath, pluginID: nil)
     }
 
-    func invokeNoteAction(
+    func invokeNoteAction<Request: Encodable & Sendable, Response: Decodable & Sendable>(
         for logicalPath: String,
         pluginID: String,
         actionID: String,
-        payloadJSON: String,
+        payload: Request,
         author: String,
-        role: String
-    ) async throws -> PluginNoteActionResult {
+        role: String,
+        invocationContext: CommandValue?,
+        returning responseType: Response.Type
+    ) async throws -> Response {
+        throw PluginTransportError.unsupported
+    }
+
+    func invokeNoteAction<Request: Encodable & Sendable, Response: Decodable & Sendable>(
+        for logicalPath: String,
+        pluginID: String,
+        actionID: String,
+        payload: Request,
+        author: String,
+        role: String,
+        returning responseType: Response.Type
+    ) async throws -> Response {
         try await invokeNoteAction(
             for: logicalPath,
             pluginID: pluginID,
             actionID: actionID,
-            payloadJSON: payloadJSON,
+            payload: payload,
             author: author,
             role: role,
-            invocationContext: nil
+            invocationContext: nil,
+            returning: responseType
+        )
+    }
+
+    func invokeNoteAction<Request: Encodable & Sendable>(
+        for logicalPath: String,
+        pluginID: String,
+        actionID: String,
+        payload: Request,
+        author: String,
+        role: String,
+        invocationContext: CommandValue? = nil
+    ) async throws {
+        _ = try await invokeNoteAction(
+            for: logicalPath,
+            pluginID: pluginID,
+            actionID: actionID,
+            payload: payload,
+            author: author,
+            role: role,
+            invocationContext: invocationContext,
+            returning: IgnoredNoteActionResponse.self
         )
     }
 }
@@ -76,15 +113,16 @@ public final class NoopPluginNoteDataHost: PluginNoteDataHost {
         Empty(completeImmediately: false).eraseToAnyPublisher()
     }
 
-    public func invokeNoteAction(
+    public func invokeNoteAction<Request: Encodable & Sendable, Response: Decodable & Sendable>(
         for logicalPath: String,
         pluginID: String,
         actionID: String,
-        payloadJSON: String,
+        payload: Request,
         author: String,
         role: String,
-        invocationContext: CommandValue?
-    ) async throws -> PluginNoteActionResult {
-        PluginNoteActionResult(ok: false, payloadJSON: "{}")
+        invocationContext: CommandValue?,
+        returning responseType: Response.Type
+    ) async throws -> Response {
+        throw PluginTransportError.unsupported
     }
 }

@@ -4,6 +4,10 @@ import Foundation
 public struct TTS29PanePayload: Codable, Hashable, Sendable {
     public let itemID: String
 
+    private enum CodingKeys: String, CodingKey {
+        case itemID
+    }
+
     public static func canonicalItemID(_ raw: String) -> String {
         raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
@@ -12,21 +16,9 @@ public struct TTS29PanePayload: Codable, Hashable, Sendable {
         self.itemID = Self.canonicalItemID(itemID)
     }
 
-    public func encodedJSON() -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(self),
-              let json = String(data: data, encoding: .utf8) else {
-            return "{}"
-        }
-        return json
-    }
-
-    public static func decode(from json: String) -> TTS29PanePayload? {
-        guard let data = json.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(TTS29PanePayload.self, from: data) else {
-            return nil
-        }
-        return TTS29PanePayload(itemID: decoded.itemID)
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let raw = try container.decode(String.self, forKey: .itemID)
+        self.itemID = Self.canonicalItemID(raw)
     }
 }

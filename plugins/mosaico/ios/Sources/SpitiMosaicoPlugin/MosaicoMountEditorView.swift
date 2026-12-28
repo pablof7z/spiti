@@ -9,6 +9,8 @@ public struct MosaicoMountEditorView: View {
     public let onCancel: @MainActor () -> Void
     public let onRemove: (@MainActor () throws -> Void)?
 
+    private let loadedOptions: LoadedMountOptions
+
     @State private var editingGroupID: String?
     @State private var mountPath: String
     @State private var viewMode: MosaicoViewMode
@@ -38,23 +40,36 @@ public struct MosaicoMountEditorView: View {
         self.onRemove = onRemove
 
         let initialPath = binding?.mountPath ?? binding?.pattern ?? suggestedMountPath ?? "/mosaico"
-        let opts = MosaicoMountOptions.decode(fromJSON: binding?.optionsJSON ?? "{}")
+        let loaded = MosaicoMountStore.loadMountOptions(from: binding)
+        self.loadedOptions = loaded
+
+        let opts: MosaicoMountOptions
+        let initialFilterError: String?
+        switch loaded {
+        case .valid(let decoded):
+            opts = decoded
+            initialFilterError = nil
+        case .invalid(let error):
+            opts = MosaicoMountOptions()
+            initialFilterError = error
+        }
 
         _editingGroupID = State(initialValue: context.activeGroupID)
         _mountPath = State(initialValue: initialPath)
         _viewMode = State(initialValue: opts.view)
         _includeStoppedSessions = State(initialValue: opts.includeStoppedSessions)
+        _filterError = State(initialValue: initialFilterError)
     }
 
     private var isCreating: Bool { existingBinding == nil }
 
-    private var originalOptions: [String: Any] {
-        let data = Data((existingBinding?.optionsJSON ?? "{}").utf8)
-        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    private var validOptions: MosaicoMountOptions? {
+        if case .valid(let opts) = loadedOptions { return opts }
+        return nil
     }
 
     private func selection(_ filter: MosaicoMountFilter) -> [String] {
-        filters?.selections[filter.rawValue] ?? []
+        filters?.selections[filter] ?? []
     }
 
     private func picker(_ filter: MosaicoMountFilter) -> MosaicoCatalogPickerView {
@@ -206,22 +221,22 @@ public struct MosaicoMountEditorView: View {
 
     @MainActor
     private func loadFilters(_ filter: MosaicoMountFilter? = nil, value: String? = nil) async {
+        guard case .valid(let originalOpts) = loadedOptions else { return }
         guard !isLoadingFilters else { return }
         isLoadingFilters = true
         defer { isLoadingFilters = false }
         do {
-            let input: [String: Any]
+            let input: MosaicoMountFilters
             if let draft = filters?.selections {
-                input = draft
+                input = MosaicoMountFilters(selections: draft)
             } else {
-                let keys = MosaicoMountFilter.allCases.map(\.rawValue)
-                input = originalOptions.filter { key, _ in key == "workspace" || keys.contains(key) }
+                input = originalOpts.filters
             }
-            filters = try await MosaicoMountFilterState.load(
-                context: context,
+            filters = try await MosaicoMountStore.loadFilters(
                 filters: input,
                 catalog: catalog,
-                edit: filter.map { MosaicoMountFilterEdit(filter: $0, value: value) }
+                edit: filter.map { MosaicoMountFilterEdit(filter: $0, value: value) },
+                context: context
             )
             filterError = nil
         } catch {
@@ -231,25 +246,15 @@ public struct MosaicoMountEditorView: View {
 
     @MainActor
     private func loadCatalog() async {
+        guard case .valid(let originalOpts) = loadedOptions else { return }
         guard !isLoadingCatalog, !isLoadingFilters else { return }
         isLoadingCatalog = true
         defer { isLoadingCatalog = false }
         do {
-            let data = try await context.queryPlugin(
-                pluginID: "mosaico",
-                queryID: "catalog",
-                paramsJSON: String(
-                    decoding: try JSONSerialization.data(
-                        withJSONObject: originalOptions["relay"].map { ["relay": $0] } ?? [:]
-                    ),
-                    as: UTF8.self
-                )
+            catalog = try await MosaicoMountStore.loadCatalog(
+                relay: originalOpts.relay,
+                context: context
             )
-            if data.isEmpty {
-                catalog = MosaicoCatalog()
-            } else {
-                catalog = try JSONDecoder().decode(MosaicoCatalog.self, from: data)
-            }
             catalogError = nil
             await loadFilters()
         } catch {
@@ -262,7 +267,7 @@ public struct MosaicoMountEditorView: View {
         defer { saving = false }
         guard let filters else { return }
         do {
-            let saved = try await saveMosaicoMount(
+            let saved = try await MosaicoMountStore.saveMount(
                 context: context,
                 original: existingBinding,
                 newPath: mountPath,

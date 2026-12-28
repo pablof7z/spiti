@@ -365,7 +365,7 @@ enum CommandTarget: Codable, Hashable, Sendable {
                 .sorted { $0.key < $1.key }
                 .map { k, v in
                     let ek = k.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? k
-                    let raw = v.encodedJSONString(sortedKeys: true) ?? v.displayText
+                    let raw = v.canonicalStorageKey
                     let ev = raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? raw
                     return "\(ek)=\(ev)"
                 }
