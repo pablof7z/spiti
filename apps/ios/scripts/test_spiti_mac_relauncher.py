@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import importlib.util
 import json
 import os
@@ -44,6 +45,32 @@ class SpitiMacRelauncherTests(unittest.TestCase):
         self.assertIn('"in"', md)
         for path in paths:
             self.assertIn(path, md)
+
+    def test_plan_changelog_archives_keeps_today_and_yesterday_flat(self) -> None:
+        today = datetime.date(2026, 12, 28)
+        paths = [
+            "/projects/spiti/changelog",
+            "/projects/spiti/changelog/since-last-launch",
+            "/projects/spiti/changelog/2026-12-28-today-item",
+            "/projects/spiti/changelog/2026-12-27-yesterday-item",
+            "/projects/spiti/changelog/2026-12-26-two-days-ago",
+            "/projects/spiti/changelog/2026-11-30-last-month",
+            "/projects/spiti/changelog/2026-12/20-already-archived",
+        ]
+        moves = relauncher.plan_changelog_archives(paths, today=today)
+        self.assertEqual(
+            moves,
+            [
+                (
+                    "/projects/spiti/changelog/2026-12-26-two-days-ago",
+                    "/projects/spiti/changelog/2026-12/26-two-days-ago",
+                ),
+                (
+                    "/projects/spiti/changelog/2026-11-30-last-month",
+                    "/projects/spiti/changelog/2026-11/30-last-month",
+                ),
+            ],
+        )
 
     def test_stage_swap_and_consume_applied_changes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -20,6 +20,7 @@ import json
 import os
 import pathlib
 import plistlib
+import re
 import shutil
 import signal
 import socket as pysocket
@@ -35,6 +36,7 @@ from typing import Any
 
 DEFAULT_PORT = 47291
 DEFAULT_GROUP = "personal"
+CHANGELOG_ROOT_PATH = "/projects/spiti/changelog"
 SINCE_LAST_LAUNCH_PATH = "/projects/spiti/changelog/since-last-launch"
 DARWIN_NOTIFICATION_NAME = "app.pfer.spiti.restart-requested"
 LAUNCH_AGENT_LABEL = "app.pfer.spiti.relauncher"
@@ -189,6 +191,84 @@ def render_since_last_launch_note(changelog_paths: list[str]) -> str:
         f"{json.dumps(view_spec, indent=2)}\n"
         "```\n"
     )
+
+
+_RECENT_CHANGELOG_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})-(.+)$")
+
+
+def plan_changelog_archives(
+    paths: list[str],
+    changelog_root: str = CHANGELOG_ROOT_PATH,
+    today: datetime.date | None = None,
+) -> list[tuple[str, str]]:
+    """Return `(src, dst)` moves for flat `YYYY-MM-DD-<slug>` changelog notes strictly older than yesterday.
+
+    Today's and yesterday's notes remain directly under `changelog_root` so they show up on the tree;
+    older notes move into `<changelog_root>/YYYY-MM/DD-<slug>`.
+    """
+    root = normalize_changelog_path(changelog_root)
+    prefix = f"{root}/"
+    ref_today = today or datetime.date.today()
+    cutoff = ref_today - datetime.timedelta(days=1)
+    moves: list[tuple[str, str]] = []
+    for raw in paths:
+        norm = normalize_changelog_path(raw)
+        if not norm.startswith(prefix):
+            continue
+        rel = norm[len(prefix):]
+        if "/" in rel:
+            continue
+        match = _RECENT_CHANGELOG_RE.match(rel)
+        if not match:
+            continue
+        year_s, month_s, day_s, slug = match.groups()
+        try:
+            entry_date = datetime.date(int(year_s), int(month_s), int(day_s))
+        except ValueError:
+            continue
+        if entry_date < cutoff:
+            dst = f"{root}/{year_s}-{month_s}/{day_s}-{slug}"
+            moves.append((norm, dst))
+    return moves
+
+
+def archive_old_changelogs(
+    group: str = DEFAULT_GROUP,
+    changelog_root: str = CHANGELOG_ROOT_PATH,
+    today: datetime.date | None = None,
+) -> list[tuple[str, str]]:
+    if os.environ.get("SPITI_MAC_RESTART_SKIP_SPITI_SYNC") == "1":
+        return []
+    spiti_bin = shutil.which("spiti") or str(pathlib.Path.home() / ".local" / "bin" / "spiti")
+    if not os.path.exists(spiti_bin):
+        return []
+    root_arg = normalize_changelog_path(changelog_root).lstrip("/")
+    try:
+        ls_proc = subprocess.run(
+            [spiti_bin, "ls", root_arg, "-g", group],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if ls_proc.returncode != 0:
+            return []
+        planned = plan_changelog_archives(ls_proc.stdout.splitlines(), changelog_root=changelog_root, today=today)
+        moved: list[tuple[str, str]] = []
+        for src, dst in planned:
+            mv_proc = subprocess.run(
+                [spiti_bin, "mv", src.lstrip("/"), dst.lstrip("/"), "-g", group],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if mv_proc.returncode == 0:
+                moved.append((src, dst))
+        return moved
+    except Exception as exc:
+        print(f"[relauncher] failed archiving old changelogs: {exc}", file=sys.stderr, flush=True)
+        return []
 
 
 def update_since_last_launch_view(group: str, changelog_paths: list[str]) -> None:
@@ -714,6 +794,7 @@ def cmd_stage(args: argparse.Namespace) -> int:
     now_iso = datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(timespec="seconds")
 
     verify_codesign(src_app)
+    archive_old_changelogs(group=group)
 
     with deploy_lock():
         copy_bundle_atomic(src_app, staged)
@@ -802,6 +883,13 @@ def cmd_install_agent(_args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_archive_old(args: argparse.Namespace) -> int:
+    group = (args.group or DEFAULT_GROUP).strip() or DEFAULT_GROUP
+    moved = archive_old_changelogs(group=group)
+    print(json.dumps({"status": "ok", "group": group, "moved": [{"from": s, "to": d} for s, d in moved]}))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Spiti+ Mac Catalyst graceful deploy & restart helper")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -814,7 +902,7 @@ def main() -> int:
     p_stage.add_argument(
         "--changelog",
         required=True,
-        help="Logical path of the authored Spiti+ changelog note (e.g. projects/spiti/changelog/2026-12/28-slug)",
+        help="Logical path of the authored Spiti+ changelog note (e.g. projects/spiti/changelog/2026-12-28-slug)",
     )
     p_stage.add_argument("--group", default=DEFAULT_GROUP, help="Spiti+ group slug (default: personal)")
     p_stage.add_argument("--build", default=None, help="Optional build/commit identifier")
@@ -827,6 +915,10 @@ def main() -> int:
 
     p_install = sub.add_parser("install-agent", help="Install or refresh the LaunchAgent")
     p_install.set_defaults(func=cmd_install_agent)
+
+    p_archive = sub.add_parser("archive-old", help="Move changelog entries from before yesterday into YYYY-MM/")
+    p_archive.add_argument("--group", default=DEFAULT_GROUP, help="Spiti+ group slug (default: personal)")
+    p_archive.set_defaults(func=cmd_archive_old)
 
     args = parser.parse_args()
     return args.func(args)

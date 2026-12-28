@@ -165,7 +165,7 @@ struct SegmentedInlineViewSection: View {
     private func evaluated(_ view: WorkspaceView) -> ViewEvaluationResult {
         let key = store.viewEvaluationKey(for: view, liveSignalRevision: liveSignalRevision)
         if cache.key == key, let evaluation = cache.evaluation { return evaluation }
-        let evaluation = store.evaluateView(view)
+        let evaluation = store.evaluateView(view, excludingHostPath: parentPath)
         cache.key = key
         cache.evaluation = evaluation
         cache.outline = nil

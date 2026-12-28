@@ -18,6 +18,69 @@ final class ViewsTests: XCTestCase {
         XCTAssertTrue(ViewEvaluator.matchesPathPrefix("projects/move-to-platy-gialos/packing.md", prefix: "/projects/move-to-platy-gialos"))
         XCTAssertFalse(ViewEvaluator.matchesPathPrefix("path10.md", prefix: "/path1"))
         XCTAssertFalse(ViewEvaluator.matchesPathPrefix("other/path1.md", prefix: "/path1"))
+        XCTAssertFalse(ViewEvaluator.matchesPathPrefix("path1.md", prefix: "/path1", strictDescendants: true))
+        XCTAssertFalse(ViewEvaluator.matchesPathPrefix("path1/README.md", prefix: "/path1", strictDescendants: true))
+        XCTAssertTrue(ViewEvaluator.matchesPathPrefix("path1/path2.md", prefix: "/path1", strictDescendants: true))
+    }
+
+    func testPathUnderExcludesContainerAndInlineViewExcludesHostNote() throws {
+        let texts: [String: String] = [
+            "projects/spiti/changelog.md": "# Changelog",
+            "projects/spiti/changelog/2026-12-28-one.md": "# One",
+            "projects/spiti/changelog/2026-12/20-old.md": "# Old",
+        ]
+        let index = WorkspaceIndex.build(
+            paths: Array(texts.keys),
+            textForPath: { texts[$0] ?? "" },
+            modifiedAtForPath: { _ in Date() }
+        )
+        let context = ViewEvaluator.Context(
+            index: index.withResolvedProperties(index.fixtureObservations()),
+            textForPath: { texts[$0] ?? "" },
+            currentMemberID: nil
+        )
+
+        let underView = WorkspaceView(
+            title: "Under",
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .path, op: .startsWith, value: .string("/projects/spiti/changelog")))
+            ]),
+            viewAs: .notes
+        )
+        let underResult = ViewEvaluator.evaluate(view: underView, context: context)
+        XCTAssertEqual(
+            underResult.matchingNotePaths,
+            Set([
+                "projects/spiti/changelog/2026-12-28-one.md",
+                "projects/spiti/changelog/2026-12/20-old.md",
+            ])
+        )
+
+        let inView = WorkspaceView(
+            title: "In",
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .path, op: .inList, value: .stringList(["/projects/spiti/changelog"])))
+            ]),
+            viewAs: .notes
+        )
+        let standaloneIn = ViewEvaluator.evaluate(view: inView, context: context)
+        XCTAssertTrue(standaloneIn.matchingNotePaths.contains("projects/spiti/changelog.md"))
+
+        let inlineContext = ViewEvaluator.Context(
+            index: index.withResolvedProperties(index.fixtureObservations()),
+            textForPath: { texts[$0] ?? "" },
+            currentMemberID: nil,
+            excludingHostPath: "projects/spiti/changelog.md"
+        )
+        let inlineIn = ViewEvaluator.evaluate(view: inView, context: inlineContext)
+        XCTAssertFalse(inlineIn.matchingNotePaths.contains("projects/spiti/changelog.md"))
+        XCTAssertEqual(
+            inlineIn.matchingNotePaths,
+            Set([
+                "projects/spiti/changelog/2026-12-28-one.md",
+                "projects/spiti/changelog/2026-12/20-old.md",
+            ])
+        )
     }
 
     func testBoundedPathQueryRoundTripAndIndexedResults() throws {

@@ -360,6 +360,7 @@ extension WorkspaceStore {
     func evaluateView(
         _ view: WorkspaceView,
         extraSearchText: String = "",
+        excludingHostPath: String? = nil,
         now: Date = Date()
     ) -> ViewEvaluationResult {
         let context = ViewEvaluator.Context(
@@ -375,7 +376,8 @@ extension WorkspaceStore {
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) },
             livePropertiesByPath: liveQueryPropertiesByPath,
-            unavailablePropertyKeys: unavailablePropertyKeys
+            unavailablePropertyKeys: unavailablePropertyKeys,
+            excludingHostPath: excludingHostPath
         )
         return ViewEvaluator.evaluate(view: view, extraSearchText: extraSearchText, context: context)
     }

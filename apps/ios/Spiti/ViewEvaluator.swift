@@ -132,6 +132,7 @@ enum ViewEvaluator {
         let propertyRows: QueryPropertyRows
         let unavailablePropertyKeys: Set<String>
         let candidatePath: String?
+        let excludingHostPath: String?
         let includeViewNotes: Bool
 
         init(
@@ -150,6 +151,7 @@ enum ViewEvaluator {
             livePropertiesByPath: [String: [String: PropertyObservation]]? = nil,
             unavailablePropertyKeys: Set<String> = [],
             candidatePath: String? = nil,
+            excludingHostPath: String? = nil,
             includeViewNotes: Bool = false
         ) {
             self.index = index
@@ -178,6 +180,7 @@ enum ViewEvaluator {
             )
             self.unavailablePropertyKeys = unavailablePropertyKeys
             self.candidatePath = candidatePath
+            self.excludingHostPath = excludingHostPath
             self.includeViewNotes = includeViewNotes
         }
 
@@ -321,19 +324,9 @@ enum ViewEvaluator {
         case .calendar:
             return evaluateCalendar(group: effectiveGroup, sort: view.sort, context: context)
         case .contacts, .notes:
-            return evaluateEntries(
-                group: effectiveGroup,
-                sort: view.sort,
-                contactsOnlyDefault: view.viewAs == .contacts,
-                context: context
-            )
+            return evaluateEntries(group: effectiveGroup, sort: view.sort, contactsOnlyDefault: view.viewAs == .contacts, context: context)
         case .kanban:
-            return evaluateKanban(
-                group: effectiveGroup,
-                sort: view.sort,
-                config: view.effectiveKanbanConfig,
-                context: context
-            )
+            return evaluateKanban(group: effectiveGroup, sort: view.sort, config: view.effectiveKanbanConfig, context: context)
         }
     }
 
@@ -383,12 +376,7 @@ enum ViewEvaluator {
         config: KanbanBoardConfig,
         context: Context
     ) -> ViewEvaluationResult {
-        let base = evaluateEntries(
-            group: group,
-            sort: sort,
-            contactsOnlyDefault: false,
-            context: context
-        )
+        let base = evaluateEntries(group: group, sort: sort, contactsOnlyDefault: false, context: context)
         let board = bucketKanbanEntries(base.entries, config: config, context: context)
         let visibleEntries = board.buckets.flatMap(\.entries)
         var visiblePaths = Set(visibleEntries.map { $0.path.lowercased() })
@@ -690,7 +678,8 @@ enum ViewEvaluator {
         _ candidatePath: String,
         prefix rawPrefix: String,
         catalog: LogicalPathCatalog? = nil,
-        maxDepth: Int32? = nil
+        maxDepth: Int32? = nil,
+        strictDescendants: Bool = false
     ) -> Bool {
         let logicalPrefix = WorkspaceSearchIndex.normalizedPathPrefixQuery(rawPrefix)
         if logicalPrefix.isEmpty, maxDepth == nil { return true }
@@ -703,7 +692,7 @@ enum ViewEvaluator {
             candidateLogical = WorkspaceSearchIndex.pathComparisonKey(single.logicalPath(forStorage: candidatePath))
         }
 
-        if candidateLogical == logicalPrefix { return maxDepth == nil }
+        if candidateLogical == logicalPrefix { return !strictDescendants && maxDepth == nil }
         let descendantPrefix = "\(logicalPrefix)/"
         guard candidateLogical.hasPrefix(descendantPrefix) else { return false }
         guard let maxDepth else { return true }
@@ -895,6 +884,7 @@ enum ViewEvaluator {
         contactsOnlyDefault: Bool,
         context: Context
     ) -> ViewEvaluationResult {
+        let excludedHostLower = context.excludingHostPath?.lowercased()
         let includeHidden = shouldIncludeHidden(for: group, context: context)
         let searchIndex = context.index.searchIndex
         let todoGroupsByPath = searchIndex.todoGroupByLowerPath
@@ -943,6 +933,7 @@ enum ViewEvaluator {
                 continue
             }
             let lowerPath = entry.path.lowercased()
+            if excludedHostLower == lowerPath { continue }
             if todoMatchedPaths.contains(lowerPath) {
                 matched.append(entry)
                 matchingPaths.insert(lowerPath)
@@ -1230,9 +1221,7 @@ enum ViewEvaluator {
     ) -> Bool {
         let prefixes = value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         guard !prefixes.isEmpty else { return true }
-        let matched = prefixes.contains {
-            matchesPathPrefix(path, prefix: $0, catalog: catalog, maxDepth: value.maxPathDepth)
-        }
+        let matched = prefixes.contains { matchesPathPrefix(path, prefix: $0, catalog: catalog, maxDepth: value.maxPathDepth, strictDescendants: op == .startsWith) }
         switch op {
         case .notEquals, .notInList:
             return !matched
