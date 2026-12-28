@@ -3,9 +3,121 @@ import Foundation
 import UIKit
 #endif
 
-/// Tracks the most recently active window scene across both Mac Catalyst and iPadOS.
-/// Exposes a generic observer hook so routers (such as `WorkspaceCommandRouter`) can
-/// react to scene switches without coupling this primitive to any specific router.
+/// Policy-free O(1) ordered recency index backed by a dictionary of doubly-linked nodes.
+/// Supports O(1) `moveToFront`, `appendIfAbsent`, `remove`, `first`, and `contains` without array shifts.
+struct OrderedRecencyIndex<ID: Hashable> {
+    private final class Node {
+        let id: ID
+        var prev: Node?
+        var next: Node?
+        init(id: ID) { self.id = id }
+    }
+
+    private var nodes: [ID: Node] = [:]
+    private var head: Node?
+    private var tail: Node?
+
+    var first: ID? { head?.id }
+    var count: Int { nodes.count }
+    var isEmpty: Bool { nodes.isEmpty }
+
+    func contains(_ id: ID) -> Bool {
+        nodes[id] != nil
+    }
+
+    /// Inserts `id` at the front or promotes an existing `id` to the front in O(1).
+    /// Returns `true` if the head changed or `id` was newly inserted.
+    @discardableResult
+    mutating func moveToFront(_ id: ID) -> Bool {
+        if let existing = nodes[id] {
+            if existing === head { return false }
+            detach(existing)
+            attachFront(existing)
+            return true
+        }
+        let node = Node(id: id)
+        nodes[id] = node
+        attachFront(node)
+        return true
+    }
+
+    /// Appends `id` at the tail in O(1) if not already present.
+    @discardableResult
+    mutating func appendIfAbsent(_ id: ID) -> Bool {
+        guard nodes[id] == nil else { return false }
+        let node = Node(id: id)
+        nodes[id] = node
+        attachBack(node)
+        return true
+    }
+
+    /// Removes `id` in O(1). Returns `true` if `id` was present.
+    @discardableResult
+    mutating func remove(_ id: ID) -> Bool {
+        guard let existing = nodes.removeValue(forKey: id) else { return false }
+        detach(existing)
+        return true
+    }
+
+    /// Materializes elements in front-to-back order (for diagnostics/tests).
+    var orderedElements: [ID] {
+        var result: [ID] = []
+        result.reserveCapacity(nodes.count)
+        var cursor = head
+        while let current = cursor {
+            result.append(current.id)
+            cursor = current.next
+        }
+        return result
+    }
+
+    private mutating func attachFront(_ node: Node) {
+        node.prev = nil
+        node.next = head
+        head?.prev = node
+        head = node
+        if tail == nil {
+            tail = node
+        }
+    }
+
+    private mutating func attachBack(_ node: Node) {
+        node.next = nil
+        node.prev = tail
+        tail?.next = node
+        tail = node
+        if head == nil {
+            head = node
+        }
+    }
+
+    private mutating func detach(_ node: Node) {
+        let prev = node.prev
+        let next = node.next
+        if let prev {
+            prev.next = next
+        } else {
+            head = next
+        }
+        if let next {
+            next.prev = prev
+        } else {
+            tail = prev
+        }
+        node.prev = nil
+        node.next = nil
+    }
+}
+
+/// Lifecycle event emitted by `ActiveSceneTracker` for policy-free observers.
+enum SceneFocusLifecycleEvent {
+    case focused(sceneID: String)
+    case foregroundChanged(sceneID: String, isForeground: Bool)
+    case removed(sceneID: String)
+}
+
+/// Tracks the most recently active window scene across both Mac Catalyst and iPadOS in O(1).
+/// Exposes generic observer hooks so routers can maintain their own projections without coupling.
 @MainActor
 final class ActiveSceneTracker {
     static let shared = ActiveSceneTracker()
@@ -24,10 +136,16 @@ final class ActiveSceneTracker {
         return !trimmed.isEmpty && trimmed != fallbackSceneID
     }
 
-    private(set) var recentSceneIDs: [String] = []
+    private var recentIndex = OrderedRecencyIndex<String>()
+    private var foregroundIndex = OrderedRecencyIndex<String>()
     let windowHandles = OpaqueHandleTable<String>(prefix: "window")
     private var nextObserverID: Int = 1
     private var observers: [Int: () -> Void] = [:]
+    private var lifecycleObservers: [Int: (SceneFocusLifecycleEvent) -> Void] = [:]
+
+    var recentSceneIDs: [String] { recentIndex.orderedElements }
+    var mostRecentSceneID: String? { recentIndex.first }
+    var mostRecentForegroundSceneID: String? { foregroundIndex.first }
 
     init() {}
 
@@ -36,21 +154,40 @@ final class ActiveSceneTracker {
         return windowHandles.handle(for: sceneID)
     }
 
+    func isForeground(sceneID: String) -> Bool {
+        foregroundIndex.contains(sceneID)
+    }
+
     func markActive(sceneID: String) {
         guard !sceneID.isEmpty else { return }
-        let changed = recentSceneIDs.first != sceneID
-        recentSceneIDs.removeAll { $0 == sceneID }
-        recentSceneIDs.insert(sceneID, at: 0)
+        let recencyChanged = recentIndex.moveToFront(sceneID)
+        let fgChanged = foregroundIndex.moveToFront(sceneID)
+        if recencyChanged || fgChanged {
+            notifyLifecycle(.focused(sceneID: sceneID))
+            notifyObservers()
+        }
+    }
+
+    func setForeground(sceneID: String, isForeground: Bool) {
+        guard !sceneID.isEmpty else { return }
+        let changed: Bool
+        if isForeground {
+            changed = foregroundIndex.moveToFront(sceneID)
+        } else {
+            changed = foregroundIndex.remove(sceneID)
+        }
         if changed {
+            notifyLifecycle(.foregroundChanged(sceneID: sceneID, isForeground: isForeground))
             notifyObservers()
         }
     }
 
     func remove(sceneID: String) {
         windowHandles.remove(key: sceneID)
-        let before = recentSceneIDs.count
-        recentSceneIDs.removeAll { $0 == sceneID }
-        if recentSceneIDs.count != before {
+        let removedRecent = recentIndex.remove(sceneID)
+        let removedFg = foregroundIndex.remove(sceneID)
+        if removedRecent || removedFg {
+            notifyLifecycle(.removed(sceneID: sceneID))
             notifyObservers()
         }
     }
@@ -63,32 +200,22 @@ final class ActiveSceneTracker {
         return id
     }
 
-    func removeObserver(_ id: Int) {
-        observers.removeValue(forKey: id)
+    @discardableResult
+    func addLifecycleObserver(_ observer: @escaping (SceneFocusLifecycleEvent) -> Void) -> Int {
+        let id = nextObserverID
+        nextObserverID += 1
+        lifecycleObservers[id] = observer
+        return id
     }
 
-    func foregroundActiveSceneIDs() -> Set<String> {
-        #if canImport(UIKit)
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        return Set(scenes.filter { $0.activationState == .foregroundActive }.map { $0.session.persistentIdentifier })
-        #else
-        return []
-        #endif
+    func removeObserver(_ id: Int) {
+        observers.removeValue(forKey: id)
+        lifecycleObservers.removeValue(forKey: id)
     }
 
     func currentKeySceneID() -> String? {
-        #if canImport(UIKit)
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        if let keyScene = scenes.first(where: {
-            $0.activationState == .foregroundActive && $0.windows.contains(where: \.isKeyWindow)
-        }) {
-            return keyScene.session.persistentIdentifier
-        }
-        if let active = scenes.first(where: { $0.activationState == .foregroundActive }) {
-            return active.session.persistentIdentifier
-        }
-        #endif
-        return nil
+        if let fg = foregroundIndex.first { return fg }
+        return recentIndex.first
     }
 
     #if targetEnvironment(macCatalyst)
@@ -107,12 +234,17 @@ final class ActiveSceneTracker {
             observer()
         }
     }
+
+    private func notifyLifecycle(_ event: SceneFocusLifecycleEvent) {
+        for observer in lifecycleObservers.values {
+            observer(event)
+        }
+    }
 }
 
-/// Generic per-scene registry backed by `ActiveSceneTracker`.
+/// Generic, policy-free per-scene registry backed by `OrderedRecencyIndex<String>` and `ActiveSceneTracker`.
 /// Guards `unregister` with a registration token so overlapping `.onAppear`/`.onDisappear`
-/// transitions (such as switching workspace groups with `.id(ObjectIdentifier(sync))`)
-/// never remove the incoming view's entry.
+/// transitions never remove the incoming view's entry.
 @MainActor
 final class SceneRegistry<Entry> {
     private struct Slot {
@@ -122,17 +254,32 @@ final class SceneRegistry<Entry> {
 
     private let tracker: ActiveSceneTracker
     private var entriesByScene: [String: Slot] = [:]
-    private var insertionOrder: [String] = []
+    private var insertionIndex = OrderedRecencyIndex<String>()
+    private var foregroundIndex = OrderedRecencyIndex<String>()
+    private var recencyIndex = OrderedRecencyIndex<String>()
+    private var trackerObserverID: Int?
 
     init(tracker: ActiveSceneTracker = .shared) {
         self.tracker = tracker
+        self.trackerObserverID = tracker.addLifecycleObserver { [weak self] event in
+            self?.handleTrackerEvent(event)
+        }
+    }
+
+    deinit {
+        if let id = trackerObserverID {
+            let tracker = self.tracker
+            Task { @MainActor in tracker.removeObserver(id) }
+        }
     }
 
     @discardableResult
     func register(sceneID: String, entry: Entry, token: UUID = UUID()) -> UUID {
         entriesByScene[sceneID] = Slot(token: token, entry: entry)
-        if !insertionOrder.contains(sceneID) {
-            insertionOrder.append(sceneID)
+        insertionIndex.appendIfAbsent(sceneID)
+        recencyIndex.appendIfAbsent(sceneID)
+        if tracker.isForeground(sceneID: sceneID) {
+            foregroundIndex.moveToFront(sceneID)
         }
         return token
     }
@@ -148,7 +295,9 @@ final class SceneRegistry<Entry> {
             return
         }
         entriesByScene.removeValue(forKey: sceneID)
-        insertionOrder.removeAll { $0 == sceneID }
+        insertionIndex.remove(sceneID)
+        foregroundIndex.remove(sceneID)
+        recencyIndex.remove(sceneID)
     }
 
     func entry(for sceneID: String) -> Entry? {
@@ -161,42 +310,47 @@ final class SceneRegistry<Entry> {
 
     func sceneID(where matches: (Entry) -> Bool) -> String? {
         if let activeSceneID, let active = entry(for: activeSceneID), matches(active) { return activeSceneID }
-        return insertionOrder.first { id in entry(for: id).map(matches) == true }
+        return insertionIndex.orderedElements.first { id in entry(for: id).map(matches) == true }
     }
 
     var allEntries: [Entry] {
-        insertionOrder.compactMap { entriesByScene[$0]?.entry }
+        insertionIndex.orderedElements.compactMap { entriesByScene[$0]?.entry }
     }
 
     var registeredSceneIDs: [String] {
-        insertionOrder
+        insertionIndex.orderedElements
     }
 
     var isEmpty: Bool {
         entriesByScene.isEmpty
     }
 
+    /// O(1) active scene resolution from maintained foreground, recency, and insertion indexes.
     var activeSceneID: String? {
-        let foregroundIDs = tracker.foregroundActiveSceneIDs()
-        for recentID in tracker.recentSceneIDs where foregroundIDs.contains(recentID) {
-            if entriesByScene[recentID] != nil {
-                return recentID
-            }
-        }
-        if let keySceneID = tracker.currentKeySceneID(), entriesByScene[keySceneID] != nil {
-            return keySceneID
-        }
-        for recentID in tracker.recentSceneIDs where entriesByScene[recentID] != nil {
-            return recentID
-        }
-        for sceneID in insertionOrder where entriesByScene[sceneID] != nil {
-            return sceneID
-        }
-        return nil
+        foregroundIndex.first ?? recencyIndex.first ?? insertionIndex.first
     }
 
     var activeEntry: Entry? {
         guard let id = activeSceneID else { return nil }
         return entriesByScene[id]?.entry
+    }
+
+    private func handleTrackerEvent(_ event: SceneFocusLifecycleEvent) {
+        switch event {
+        case .focused(let sceneID):
+            guard entriesByScene[sceneID] != nil else { return }
+            recencyIndex.moveToFront(sceneID)
+            foregroundIndex.moveToFront(sceneID)
+        case .foregroundChanged(let sceneID, let isForeground):
+            guard entriesByScene[sceneID] != nil else { return }
+            if isForeground {
+                foregroundIndex.moveToFront(sceneID)
+            } else {
+                foregroundIndex.remove(sceneID)
+            }
+        case .removed(let sceneID):
+            foregroundIndex.remove(sceneID)
+            recencyIndex.remove(sceneID)
+        }
     }
 }

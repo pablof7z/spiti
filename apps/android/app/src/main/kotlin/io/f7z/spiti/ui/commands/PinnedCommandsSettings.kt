@@ -22,7 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import io.f7z.spiti.domain.views.PathPinnedCommand
-import io.f7z.spiti.domain.views.PinnedOpenDisposition
+import io.f7z.spiti.domain.views.CommandParameterID
+import io.f7z.spiti.domain.views.OpenDisposition
 import io.f7z.spiti.domain.views.ResolvedPinnedCommand
 
 @Composable
@@ -109,15 +110,15 @@ private fun PinnedCommandEditor(
 ) {
     var label by remember(pin) { mutableStateOf(pin.label.orEmpty()) }
     var directory by remember(pin) { mutableStateOf(pin.arguments["directory"].orEmpty()) }
-    var targetPath by remember(pin) { mutableStateOf(pin.path.orEmpty()) }
+    var uriArg by remember(pin) { mutableStateOf(pin.arguments["uri"].orEmpty()) }
     var disposition by remember(pin) { mutableStateOf(pin.disposition) }
     var dispositionMenu by remember { mutableStateOf(false) }
     var remove by remember { mutableStateOf(false) }
 
-    val isPathPin = pin.commandId.isNullOrBlank() && !pin.path.isNullOrBlank()
-    val commandId = if (isPathPin) null else (pin.commandId ?: WorkspaceCommandID.NEW_NOTE)
-    val valid = if (isPathPin) {
-        targetPath.isNotBlank()
+    val commandId = pin.commandId.ifBlank { WorkspaceCommandID.NEW_NOTE }
+    val isOpenUri = commandId == WorkspaceCommandID.OPEN_URI
+    val valid = if (isOpenUri) {
+        uriArg.isNotBlank()
     } else {
         directory.isBlank() || validDirectory(directory)
     }
@@ -147,11 +148,11 @@ private fun PinnedCommandEditor(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (isPathPin) {
+                if (isOpenUri) {
                     OutlinedTextField(
-                        value = targetPath,
-                        onValueChange = { targetPath = it },
-                        label = { Text("Path") },
+                        value = uriArg,
+                        onValueChange = { uriArg = it },
+                        label = { Text("Path or URI") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -166,15 +167,15 @@ private fun PinnedCommandEditor(
                 }
                 androidx.compose.foundation.layout.Box {
                     TextButton(onClick = { dispositionMenu = true }) {
-                        Text(disposition?.displayName ?: "Open in: Default")
+                        Text(disposition?.wireValue ?: "Open in: Default")
                     }
                     DropdownMenu(expanded = dispositionMenu, onDismissRequest = { dispositionMenu = false }) {
                         DropdownMenuItem(text = { Text("Default") }, onClick = {
                             disposition = null
                             dispositionMenu = false
                         })
-                        PinnedOpenDisposition.entries.forEach { option ->
-                            DropdownMenuItem(text = { Text(option.displayName) }, onClick = {
+                        OpenDisposition.wireDispositions.forEach { option ->
+                            DropdownMenuItem(text = { Text(option.wireValue) }, onClick = {
                                 disposition = option
                                 dispositionMenu = false
                             })
@@ -188,32 +189,27 @@ private fun PinnedCommandEditor(
             TextButton(
                 enabled = valid,
                 onClick = {
-                    if (isPathPin) {
-                        onSave(
-                            pin.copy(
-                                commandId = null,
-                                arguments = emptyMap(),
-                                path = targetPath.trim(),
-                                disposition = disposition,
-                                label = label.trim().takeIf { it.isNotEmpty() },
-                            )
-                        )
-                    } else {
-                        val nextArgs = pin.arguments.toMutableMap()
+                    val nextArgs = pin.arguments.toMutableMap()
+                    if (isOpenUri) {
+                        nextArgs["uri"] = uriArg.trim()
+                    } else if (commandId == WorkspaceCommandID.NEW_NOTE) {
                         val trimmedDir = directory.trim()
-                        if (commandId == WorkspaceCommandID.NEW_NOTE) {
-                            if (trimmedDir.isEmpty()) nextArgs.remove("directory") else nextArgs["directory"] = trimmedDir
-                        }
-                        onSave(
-                            pin.copy(
-                                commandId = commandId,
-                                arguments = nextArgs,
-                                path = null,
-                                disposition = disposition,
-                                label = label.trim().takeIf { it.isNotEmpty() },
-                            )
-                        )
+                        if (trimmedDir.isEmpty()) nextArgs.remove("directory") else nextArgs["directory"] = trimmedDir
                     }
+                    val chosenDisp = disposition
+                    if (chosenDisp == null) {
+                        nextArgs.remove(CommandParameterID.DISPOSITION)
+                        nextArgs.remove(CommandParameterID.SPLIT_SIZE)
+                    } else {
+                        nextArgs[CommandParameterID.DISPOSITION] = chosenDisp.wireValue
+                    }
+                    onSave(
+                        pin.copy(
+                            commandId = commandId,
+                            arguments = nextArgs,
+                            label = label.trim().takeIf { it.isNotEmpty() },
+                        )
+                    )
                 },
             ) { Text("Save") }
         },

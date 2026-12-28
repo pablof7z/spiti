@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 
 struct ContactsTabView: View {
@@ -363,7 +364,7 @@ struct ContactDetailView: View {
         WorkspaceNavigator.openExternalURL(
             url,
             surface: .view,
-            disposition: disposition,
+            placement: disposition.map { PanePlacement(disposition: $0) },
             openURL: openURL,
             openWebLink: webLinkHandler
         )

@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 
 enum KanbanEditorSelection: Hashable {
@@ -167,11 +168,15 @@ struct KanbanColumnsEditorSheet: View {
 
                     NavigationLink(value: KanbanEditorSelection.openTarget) {
                         HStack(spacing: 10) {
-                            SettingsIconBadge(systemImage: draft.openTarget.systemImage, color: .teal, size: 24)
+                            SettingsIconBadge(
+                                systemImage: draft.openTarget.presentation(surface: .kanban).systemImage,
+                                color: .teal,
+                                size: 24
+                            )
                             Text("Open Cards In")
                                 .foregroundStyle(Color(.label))
                             Spacer(minLength: 8)
-                            Text(draft.openTarget.displayName)
+                            Text(draft.openTarget.shortLabel())
                                 .font(.subheadline)
                                 .foregroundStyle(Color(.secondaryLabel))
                         }
@@ -307,26 +312,19 @@ struct KanbanColumnsEditorSheet: View {
     private var openTargetDetailView: some View {
         Form {
             Section {
-                ForEach(KanbanNoteOpenTarget.allCases) { target in
-                    Button {
-                        draft.openTarget = target
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: target.systemImage)
-                                .foregroundStyle(.secondary)
-                                .frame(width: 22)
-                            Text(target.displayName)
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            if draft.openTarget == target {
-                                Image(systemName: "checkmark")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                            }
-                        }
+                Picker("Open Cards In", selection: $draft.openTarget) {
+                    ForEach(KanbanOpenTargets.allowed) { target in
+                        Label(
+                            target.shortLabel(),
+                            systemImage: target.presentation(surface: .kanban).systemImage
+                        )
+                        .tag(target)
+                        .accessibilityIdentifier("kanban-open-target-\(target.wireValue)")
                     }
-                    .accessibilityIdentifier("kanban-open-target-\(target.rawValue)")
                 }
+                .pickerStyle(.inline)
+                .labelsHidden()
+                .accessibilityIdentifier("kanban-editor-open-target-picker")
             } header: {
                 Text("Open Cards In")
             } footer: {
@@ -362,9 +360,12 @@ struct KanbanColumnsEditorSheet: View {
                         .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
 
                     Picker("Open Cards In", selection: $draft.openTarget) {
-                        ForEach(KanbanNoteOpenTarget.allCases) { target in
-                            Label(target.displayName, systemImage: target.systemImage)
-                                .tag(target)
+                        ForEach(KanbanOpenTargets.allowed) { target in
+                            Label(
+                                target.shortLabel(),
+                                systemImage: target.presentation(surface: .kanban).systemImage
+                            )
+                            .tag(target)
                         }
                     }
                     .accessibilityIdentifier("kanban-editor-open-target-picker")
@@ -597,9 +598,12 @@ struct KanbanColumnsSettingsContentView: View {
 
             Section {
                 Picker("Open Cards In", selection: $draft.openTarget) {
-                    ForEach(KanbanNoteOpenTarget.allCases) { target in
-                        Label(target.displayName, systemImage: target.systemImage)
-                            .tag(target)
+                    ForEach(KanbanOpenTargets.allowed) { target in
+                        Label(
+                            target.shortLabel(),
+                            systemImage: target.presentation(surface: .kanban).systemImage
+                        )
+                        .tag(target)
                     }
                 }
                 .accessibilityIdentifier("kanban-settings-open-target-picker")

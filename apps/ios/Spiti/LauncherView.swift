@@ -10,14 +10,10 @@ struct LauncherView: View {
     let layoutScope: WorkspaceLayoutScope
     let layoutName: String
     @Binding var presentation: LauncherPresentationState
-    let onOpenNote: (String, OpenDisposition?) -> Void
-    let onCreateNote: (String, OpenDisposition?) -> Void
-    let onOpenURLAction: (LauncherURLAction, OpenDisposition?, @escaping (Bool) -> Void) -> Void
     let globalCommandsProvider: () -> [LauncherCommand]
     let scopedCommandsProvider: (CanonicalLogicalPath) -> [LauncherCommand]
     let resolveCommandForTarget: (_ target: CommandTarget) -> LauncherCommand?
-    let onRunCommand: (LauncherCommand, _ typedTitle: String?, _ disposition: OpenDisposition?) -> Void
-    let onRunComposedCommand: (LauncherPipelineComposition, _ disposition: OpenDisposition?) -> Void
+    let onDispatch: @MainActor (LauncherDispatchRequest) async -> LauncherDispatchOutcome
     let onDismiss: () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -39,25 +35,23 @@ struct LauncherView: View {
     private var completionRequest: LauncherCompositionSession.CompletionRequest? {
         if let options = presentation.commandOptions,
            let parameter = options.activeParameter,
-           parameter.kind != .text {
+           parameter.kind != .text || ParameterTypeRegistry.shared.provider(for: parameter.semanticType) != nil {
             return LauncherCompositionSession.CompletionRequest(
                 sessionID: presentation.selectionToken, stepID: Self.commandOptionsStepID,
-                commandID: options.commandID, parameterID: parameter.id,
-                parameterKind: parameter.kind,
-                allowsFreeformPath: parameter.allowsFreeformPath,
+                commandID: options.commandID, parameter: parameter,
+                allowsFreeformPath: parameter.acceptsFreeformPath ?? true,
                 scopePath: presentation.spec.pathScope?.path,
                 query: query, arguments: options.boundArguments
             )
         }
         guard let draft = presentation.composition,
               let parameter = draft.activeParameter,
-              parameter.kind == .entity || parameter.kind == .path else { return nil }
+              parameter.kind == .entity || parameter.kind == .path || ParameterTypeRegistry.shared.provider(for: parameter.semanticType) != nil else { return nil }
         let scopePath = draft.contextLogicalPath.map { CanonicalLogicalPath($0) } ?? presentation.spec.pathScope?.path
         return LauncherCompositionSession.CompletionRequest(
             sessionID: presentation.selectionToken, stepID: draft.activeStep.id,
-            commandID: draft.canonicalCommandID, parameterID: parameter.id,
-            parameterKind: parameter.kind,
-            allowsFreeformPath: parameter.allowsFreeformPath,
+            commandID: draft.canonicalCommandID, parameter: parameter,
+            allowsFreeformPath: parameter.acceptsFreeformPath ?? true,
             scopePath: scopePath,
             query: query, arguments: draft.boundArguments
         )
@@ -116,14 +110,10 @@ struct LauncherView: View {
         layoutScope: WorkspaceLayoutScope = .fullVault,
         layoutName: String = "Default",
         presentation: Binding<LauncherPresentationState>,
-        onOpenNote: @escaping (String, OpenDisposition?) -> Void,
-        onCreateNote: @escaping (String, OpenDisposition?) -> Void,
-        onOpenURLAction: @escaping (LauncherURLAction, OpenDisposition?, @escaping (Bool) -> Void) -> Void,
         globalCommandsProvider: @escaping () -> [LauncherCommand],
         scopedCommandsProvider: @escaping (CanonicalLogicalPath) -> [LauncherCommand],
         resolveCommandForTarget: @escaping (_ target: CommandTarget) -> LauncherCommand?,
-        onRunCommand: @escaping (LauncherCommand, _ typedTitle: String?, _ disposition: OpenDisposition?) -> Void,
-        onRunComposedCommand: @escaping (LauncherPipelineComposition, _ disposition: OpenDisposition?) -> Void,
+        onDispatch: @escaping @MainActor (LauncherDispatchRequest) async -> LauncherDispatchOutcome,
         onDismiss: @escaping () -> Void
     ) {
         self.store = store
@@ -133,14 +123,10 @@ struct LauncherView: View {
         self.layoutScope = layoutScope
         self.layoutName = layoutName
         self._presentation = presentation
-        self.onOpenNote = onOpenNote
-        self.onCreateNote = onCreateNote
-        self.onOpenURLAction = onOpenURLAction
         self.globalCommandsProvider = globalCommandsProvider
         self.scopedCommandsProvider = scopedCommandsProvider
         self.resolveCommandForTarget = resolveCommandForTarget
-        self.onRunCommand = onRunCommand
-        self.onRunComposedCommand = onRunComposedCommand
+        self.onDispatch = onDispatch
         self.onDismiss = onDismiss
 
         _pinnedTargetsSnapshot = State(initialValue: pinStore.pinnedTargets())
@@ -216,13 +202,14 @@ struct LauncherView: View {
         if let options = presentation.commandOptions {
             switch options.currentTier {
             case .root: return "Filter options or press ↩ to \(options.footerVerb)…"
-            case .target: return "Choose target…"
-            case .splitSize(let axis):
-                return axis == .vertical
-                    ? "Filter presets or type e.g. 33%, 400px…"
-                    : "Filter presets or type e.g. 33%, 300px…"
             case .parameter(let id):
                 if let param = options.parameters.first(where: { $0.id == id }) {
+                    if param.semanticType == .disposition {
+                        return "Choose target…"
+                    }
+                    if param.semanticType == .splitSize {
+                        return "Filter presets or type e.g. 33%, 400px…"
+                    }
                     return param.kind == .text ? "Type \(param.placeholder)…" : "Choose \(param.placeholder)…"
                 }
                 return "Filter options…"
@@ -445,9 +432,7 @@ struct LauncherView: View {
                     keywords: ["preset", "meta", "save", "launcher", "command", "hotkey"],
                     footerVerb: "save"
                 )
-            ) { _, _ in
-                beginSavePreset()
-            }
+            )
 
             let globalWithViews = globalCommandsProvider() + [savePresetCommand]
 
@@ -468,17 +453,17 @@ struct LauncherView: View {
             let allTrackedTargets = Set(pinnedTargetsSnapshot).union(historySnapshot.keys)
             for target in allTrackedTargets where commandsByTarget[target] == nil {
                 switch target {
-                case .scopedCommand, .launcherPreset, .parameterizedCommand, .pipeline:
+                case .launcherPreset, .parameterizedCommand, .pipeline:
                     if let resolved = resolveCommandForTarget(target) {
                         commandsByTarget[target] = resolved
                     }
-                case .command, .path:
+                case .command:
                     break
                 }
             }
             executableCommands = commandsByTarget
 
-            let nextTargetDescriptors = commandsByTarget.mapValues(\.descriptor)
+            let nextTargetDescriptors = commandsByTarget.mapValues { $0.descriptor }
             let nextGlobalWithViews = globalWithViews.map(\.descriptor)
             let nextGlobalWithoutViews = LauncherRanker.nonViewCommands(from: nextGlobalWithViews)
             let nextScoped = scopedCmds.map(\.descriptor)
@@ -600,7 +585,7 @@ struct LauncherView: View {
         hasher.combine(presentation.composition?.activeStepIndex)
         hasher.combine(presentation.composition?.activeParameterIndex)
         hasher.combine(presentation.composition?.activeStep.boundArguments.count)
-        hasher.combine(presentation.lockedDisposition)
+        hasher.combine(presentation.defaultParameterOverrides)
         return hasher.finalize()
     }
 
@@ -628,8 +613,8 @@ struct LauncherView: View {
             onPipe: { beginPipeSelection() },
             onSubmit: { submitSelectedItem() },
             onShiftSubmit: { submitTypedCreateIfPossible() },
-            onDispositionSubmit: { action in
-                let mods = keymap.navigationModifiers.modifiers(for: action) ?? []
+            onDispositionSubmit: { disposition in
+                let mods = keymap.navigationModifiers.modifiers(for: disposition) ?? []
                 submitSelectedItem(explicitModifiers: mods)
             },
             onLauncherCommand: { commandID in
@@ -650,15 +635,14 @@ struct LauncherView: View {
             } else if let comp = presentation.composition {
                 compositionHeaderPrefix(comp)
             } else {
-                if let locked = presentation.lockedDisposition {
-                    let workspaceSupport = DispositionSupport.allPaneTargets(default: .currentPane)
-                    let info = locked.presentation(surface: .launcher, support: workspaceSupport)
-                    Label(info.actionTitle, systemImage: info.systemImage)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .accessibilityIdentifier("launcher-locked-disposition-badge")
+                if !presentation.defaultParameterOverrides.isEmpty {
+                    LauncherDefaultParameterOverridePills(
+                        overrides: presentation.defaultParameterOverrides,
+                        onClear: { type in
+                            presentation.defaultParameterOverrides.removeValue(forKey: type)
+                            isSearchFocused = true
+                        }
+                    )
 
                     if activeScope != nil {
                         Image(systemName: "chevron.forward")
@@ -693,7 +677,7 @@ struct LauncherView: View {
         presentation.commandOptions = nil
         presentation.composition = nil
         presentation.spec.pathScope = nil
-        presentation.lockedDisposition = nil
+        presentation.defaultParameterOverrides.removeAll()
         presentation.spec.query = ""
         isSearchFocused = true
     }
@@ -784,7 +768,7 @@ struct LauncherView: View {
         }
         guard selectedTab == .commands || activeScope?.mode == .actions || LauncherRanker.parseCommandPrefix(query).isCommandMode,
               let target = selectedItem?.target,
-              let comp = LauncherPipelineComposition.startingPipe(fromTarget: target, catalog: catalog, disposition: presentation.lockedDisposition, snapshot: snapshot) else { return false }
+              let comp = LauncherPipelineComposition.startingPipe(fromTarget: target, catalog: catalog, snapshot: snapshot) else { return false }
         return applyPipe(comp)
     }
 
@@ -1006,8 +990,8 @@ struct LauncherView: View {
         explicitModifiers: NavigationModifiers?
     ) -> OpenDisposition? {
         guard comp.steps.count == 1,
-              let support = store.commandCatalog.dispositionSupport(forCommandID: comp.canonicalCommandID) else {
-            return comp.snapshot?.disposition
+              let capabilities = store.commandCatalog.openTargetCapabilities(forCommandID: comp.canonicalCommandID) else {
+            return nil
         }
         let modifiers: NavigationModifiers
         #if targetEnvironment(macCatalyst)
@@ -1021,8 +1005,8 @@ struct LauncherView: View {
         modifiers = []
         #endif
         return WorkspaceNavigationPolicy.modifierDisposition(
-            for: support, surface: .launcher, modifiers: modifiers, modifierMap: keymap.navigationModifiers
-        ) ?? presentation.lockedDisposition ?? comp.snapshot?.disposition
+            for: capabilities, surface: .launcher, modifiers: modifiers, modifierMap: keymap.navigationModifiers
+        ) ?? presentation.defaultDispositionOverride
     }
 
     private func selectCompositionCompletion(
@@ -1071,11 +1055,17 @@ struct LauncherView: View {
         _ composition: LauncherPipelineComposition, modifiers: NavigationModifiers? = nil
     ) {
         guard !isRefreshingComposition else { return }
-        let disposition = resolvedCompositionDisposition(for: composition, explicitModifiers: modifiers)
+        var steps = composition.toPipelineSteps()
+        if steps.count == 1,
+           let disp = resolvedCompositionDisposition(for: composition, explicitModifiers: modifiers),
+           steps[0].arguments[CommandParameterID.disposition] == nil {
+            steps[0].arguments[CommandParameterID.disposition] = .literal(.string(disp.wireValue))
+        }
         clearMacKeyModifiers()
         isSearchFocused = false
         recordCompositionUse(composition)
-        onRunComposedCommand(composition, disposition)
+        let validate = composition.savedPipelineID != nil || steps.count > 1
+        dispatchRequest(.pipeline(steps: steps, snapshot: composition.snapshot, validate: validate))
     }
 
     private func advanceCompositionSlot(
@@ -1182,7 +1172,7 @@ struct LauncherView: View {
                         let isRecordingItem = (recordingTarget != nil && item.target == recordingTarget)
                         let relativeCrumbs = LauncherRanker.relativeBreadcrumbs(for: item, in: currentScope)
                         let feedforward = WorkspaceNavigationPolicy.feedforwardSuffix(
-                            for: item.dispositionSupport,
+                            for: item.openTargetCapabilities(catalog: store.commandCatalog),
                             surface: .launcher,
                             modifiers: liveMods,
                             modifierMap: navModifierMap
@@ -1349,7 +1339,7 @@ struct LauncherView: View {
                     #endif
                 } else if let activeItem,
                           let suffix = WorkspaceNavigationPolicy.feedforwardSuffix(
-                              for: activeItem.dispositionSupport,
+                              for: activeItem.openTargetCapabilities(catalog: store.commandCatalog),
                               surface: .launcher,
                               modifiers: activeLiveModifiers,
                               modifierMap: keymap.navigationModifiers
@@ -1602,9 +1592,9 @@ struct LauncherView: View {
             return
         }
         guard let item = selectedItem else { return }
-        let isParameterized = item.target.map {
-            store.commandCatalog.isParameterized($0)
-        } ?? false
+        let isParameterized = item.target?.canonicalCommandID.flatMap {
+            store.commandCatalog.command(id: $0)
+        }.map { !$0.parameters.isEmpty } ?? false
         if item.isCommand, (mode == .rightArrow || !isParameterized), openCommandOptionsIfSupported(for: item) {
             return
         }
@@ -1665,7 +1655,7 @@ struct LauncherView: View {
                 pendingRestoredSelectionID = restoredSelection
                 selectedItemID = restoredSelection
             }
-        case .clearedLockedDisposition, .noop:
+        case .clearedDefaultParameterOverrides, .noop:
             break
         }
     }
@@ -1682,20 +1672,17 @@ struct LauncherView: View {
 
     private func openCommandOptionsIfSupported(for item: LauncherItem) -> Bool {
         if case .create(let path) = item.kind {
-            let dispositionSupport = item.dispositionSupport
-            guard dispositionSupport != .none else { return false }
             let logical = store.pathCatalog.canonicalLogicalPath(forStorage: path)
-            let initialDisposition = presentation.lockedDisposition ?? dispositionSupport.defaultDisposition
+            let params: [CommandParameter] = [.disposition(capabilities: .allPaneTargets(default: .currentPane))]
+            let boundArgs = presentation.applyingDefaultOverrides(to: [:], parameters: params)
             presentation.commandOptions = LauncherCommandOptionsSession(
-                commandID: "workspace.create-note-at-path",
+                commandID: CommandID.openURI,
                 title: "Open \(item.displayTitle)",
                 systemImage: "doc.badge.plus",
                 footerVerb: "open",
-                baseTarget: .path(logical),
-                parameters: [],
-                boundArguments: [:],
-                dispositionSupport: dispositionSupport,
-                initialDisposition: initialDisposition,
+                baseTarget: .openPath(logical),
+                parameters: params,
+                boundArguments: boundArgs,
                 parentLauncherItemID: item.id,
                 createPath: path
             )
@@ -1707,27 +1694,20 @@ struct LauncherView: View {
             switch descriptor.target {
             case .command(let id): return (id, [:])
             case .parameterizedCommand(let id, let bound): return (id, bound)
-            case .scopedCommand(let id, _): return (id, [:])
             default: return (descriptor.target.storageID, [:])
             }
         }()
         let execDescriptor = store.commandCatalog.command(id: canonicalID)
-        let parameters = execDescriptor?.parameters ?? []
-        let dispositionSupport = item.dispositionSupport
-        guard LauncherCommandOptionsSession.supportsOptions(
-            parameters: parameters,
-            dispositionSupport: dispositionSupport
-        ) else {
+        let parameters = execDescriptor?.parameters ?? CommandRegistry.builtInsByID[canonicalID]?.parameters ?? []
+        guard LauncherCommandOptionsSession.supportsOptions(parameters: parameters) else {
             return false
         }
 
-        var boundArgs = initialBoundArgs
+        var boundArgs = presentation.applyingDefaultOverrides(to: initialBoundArgs, parameters: parameters)
         let textParamID = BuiltInExecutableCommands.definition(for: canonicalID)?.launcherTextParameterID
         if let textParamID, let typedTitle, !typedTitle.isEmpty, boundArgs[textParamID] == nil {
             boundArgs[textParamID] = .string(typedTitle)
         }
-        let initialDisposition = presentation.lockedDisposition
-            ?? dispositionSupport.defaultDisposition
         let isSaveableTarget: Bool = switch descriptor.target {
         case .command, .parameterizedCommand: true
         default: false
@@ -1744,8 +1724,6 @@ struct LauncherView: View {
             baseTarget: descriptor.target,
             parameters: parameters,
             boundArguments: boundArgs,
-            dispositionSupport: dispositionSupport,
-            initialDisposition: initialDisposition,
             parentLauncherItemID: item.id,
             textParameterID: textParamID,
             canSaveAsCommand: canSaveAsCommand
@@ -1805,8 +1783,7 @@ struct LauncherView: View {
 
     private func executeCommandOptions(
         _ options: LauncherCommandOptionsSession,
-        explicitModifiers: NavigationModifiers?,
-        resolvedDispositionOverride: OpenDisposition? = nil
+        explicitModifiers: NavigationModifiers?
     ) {
         if let missingParamID = options.firstAskParameterID {
             var prompting = options
@@ -1832,41 +1809,43 @@ struct LauncherView: View {
         modifiers = []
         #endif
 
-        let effectiveDisposition: OpenDisposition?
-        if let resolvedDispositionOverride {
-            effectiveDisposition = resolvedDispositionOverride
-        } else {
-            let modifierOverride = WorkspaceNavigationPolicy.modifierDisposition(
-                for: options.dispositionSupport,
-                surface: .launcher,
-                modifiers: modifiers,
-                modifierMap: keymap.navigationModifiers
-            )
-            effectiveDisposition = modifierOverride ?? options.selectedDisposition
+        var effectiveArgs = options.boundArguments
+        if let capabilities = OpenTargetCapabilities(from: options.parameters),
+           let modifierOverride = WorkspaceNavigationPolicy.modifierDisposition(
+               for: capabilities,
+               surface: .launcher,
+               modifiers: modifiers,
+               modifierMap: keymap.navigationModifiers
+           ) {
+            effectiveArgs[CommandParameterID.disposition] = .string(modifierOverride.wireValue)
         }
 
         clearMacKeyModifiers()
         if let createPath = options.createPath {
             isSearchFocused = false
             historyStore.recordUse(target: options.baseTarget)
-            onCreateNote(createPath, effectiveDisposition)
+            effectiveArgs[OpenURIArguments.Parameter.uri.rawValue] = .string(createPath)
+            dispatchRequest(.command(
+                target: .command(id: CommandID.openURI),
+                arguments: effectiveArgs,
+                snapshot: presentation.invocationSnapshot
+            ))
             return
         }
         historyStore.recordUse(target: options.baseTarget)
 
         if let execDescriptor = store.commandCatalog.command(id: options.commandID),
            !execDescriptor.parameters.isEmpty {
-            let explicitStepDisposition = (effectiveDisposition != options.dispositionSupport.defaultDisposition)
-                ? effectiveDisposition : nil
             var comp = LauncherPipelineComposition(
                 canonicalCommandID: execDescriptor.id,
                 title: execDescriptor.title,
                 parameterSummary: execDescriptor.parameterSummary,
                 baseParameters: execDescriptor.parameters,
+                pluginDynamicGroups: options.pluginDynamicGroups,
                 outputFields: execDescriptor.outputFields,
-                boundArguments: options.boundArguments,
-                disposition: explicitStepDisposition,
-                activeParameterIndex: execDescriptor.parameters.count
+                boundArguments: effectiveArgs,
+                activeParameterIndex: execDescriptor.parameters.count,
+                snapshot: presentation.invocationSnapshot
             )
             if let firstUnbound = comp.activeStep.firstUnboundParameterIndex {
                 comp.activeParameterIndex = firstUnbound
@@ -1877,14 +1856,20 @@ struct LauncherView: View {
                 return
             }
             isSearchFocused = false
-            onRunComposedCommand(comp, effectiveDisposition)
+            dispatchRequest(.pipeline(
+                steps: comp.toPipelineSteps(),
+                snapshot: comp.snapshot,
+                validate: false
+            ))
             return
         }
 
         isSearchFocused = false
-        if let cmd = executableCommands[options.baseTarget] {
-            onRunCommand(cmd, options.typedTitleArgument, effectiveDisposition)
-        }
+        dispatchRequest(.command(
+            target: options.baseTarget,
+            arguments: effectiveArgs,
+            snapshot: presentation.invocationSnapshot
+        ))
     }
 
     private func submitSelectedItem(explicitModifiers: NavigationModifiers? = nil) {
@@ -1920,13 +1905,11 @@ struct LauncherView: View {
                     let rows = currentCommandOptionRows(for: options)
                     if let targetRow = rows.first(where: { $0.id == options.selectedRowID }) ?? rows.first {
                         var updated = options
-                        let result = updated.applyAndExecute(row: targetRow)
-                        if result.shouldExecute {
+                        if updated.applyAndExecute(row: targetRow) {
                             presentation.commandOptions = updated
                             executeCommandOptions(
                                 updated,
-                                explicitModifiers: explicitModifiers,
-                                resolvedDispositionOverride: result.resolvedDisposition
+                                explicitModifiers: explicitModifiers
                             )
                             return
                         }
@@ -1977,13 +1960,33 @@ struct LauncherView: View {
             return
         }
         if let existing = store.paths.first(where: { $0.caseInsensitiveCompare(createPath) == .orderedSame }) {
-            historyStore.recordUse(target: LauncherRanker.pathTarget(forStoragePath: existing, pathCatalog: store.pathCatalog))
+            let logical = store.pathCatalog.canonicalLogicalPath(forStorage: existing)
+            historyStore.recordUse(target: .openPath(logical))
             isSearchFocused = false
-            onOpenNote(existing, presentation.effectiveDisposition(modifierOverride: nil))
+            dispatchOpenURI(logical.authoredPath, placement: presentation.effectivePlacement(modifierOverride: nil))
         } else {
             clearMacKeyModifiers()
             isSearchFocused = false
-            onCreateNote(createPath, presentation.effectiveDisposition(modifierOverride: nil))
+            dispatchOpenURI(createPath, placement: presentation.effectivePlacement(modifierOverride: nil))
+        }
+    }
+
+    private func dispatchOpenURI(_ uri: String, placement: PanePlacement?) {
+        dispatchRequest(.openURI(uri, placement: placement, snapshot: presentation.invocationSnapshot))
+    }
+
+    private func dispatchRequest(_ request: LauncherDispatchRequest) {
+        Task { @MainActor in
+            let outcome = await onDispatch(request)
+            switch outcome {
+            case .dismissed:
+                onDismiss()
+            case .prompt(let nextPresentation):
+                presentation = nextPresentation
+                isSearchFocused = true
+            case .failed(let message):
+                urlFeedback = message
+            }
         }
     }
 
@@ -2023,55 +2026,33 @@ struct LauncherView: View {
         modifiers = []
         #endif
 
-        let modifierOverride = WorkspaceNavigationPolicy.modifierDisposition(
-            for: item.dispositionSupport,
-            surface: .launcher,
+        let activation = LauncherDispatchRequest.resolveActivation(
+            for: item,
+            presentation: presentation,
             modifiers: modifiers,
-            modifierMap: keymap.navigationModifiers
+            modifierMap: keymap.navigationModifiers,
+            catalog: store.commandCatalog
         )
-        let resolvedDisposition: OpenDisposition? = {
-            guard item.dispositionSupport != .none else { return nil }
-            if let preferred = presentation.effectiveDisposition(modifierOverride: modifierOverride) {
-                return preferred
-            }
-            return WorkspaceNavigationPolicy.resolve(
-                support: item.dispositionSupport,
-                surface: .launcher,
-                modifiers: modifiers,
-                modifierMap: keymap.navigationModifiers
-            )
-        }()
+        let resolvedPlacement = activation.placement
 
         switch item.kind {
         case .note(let path, _, _):
-            historyStore.recordUse(target: LauncherRanker.pathTarget(forStoragePath: path, pathCatalog: store.pathCatalog))
+            let logical = store.pathCatalog.canonicalLogicalPath(forStorage: path)
+            historyStore.recordUse(target: .openPath(logical))
             isSearchFocused = false
-            onOpenNote(path, resolvedDisposition)
+            dispatchOpenURI(logical.authoredPath, placement: resolvedPlacement)
         case .folder(let path):
-            let dir = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let logical = dir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(dir)"
-            if let existing = store.pathCatalog.resolveStoragePath(forLogical: logical) {
-                historyStore.recordUse(target: LauncherRanker.pathTarget(forStoragePath: existing, pathCatalog: store.pathCatalog))
-                isSearchFocused = false
-                onOpenNote(existing, resolvedDisposition)
-            } else if dir.isEmpty {
-                historyStore.recordUse(target: .path(.root))
-                isSearchFocused = false
-                if let startPath = store.resolvedStartPageStoragePath {
-                    onOpenNote(startPath, resolvedDisposition)
-                }
-            } else {
-                clearMacKeyModifiers()
-                historyStore.recordUse(target: .logicalPath(dir))
-                isSearchFocused = false
-                onCreateNote("\(dir).md", resolvedDisposition)
-            }
+            let dest = LauncherDispatchRequest.resolveFolderDestination(path: path, catalog: store.pathCatalog)
+            if dest.clearsModifiers { clearMacKeyModifiers() }
+            historyStore.recordUse(target: dest.historyTarget)
+            isSearchFocused = false
+            dispatchOpenURI(dest.uri, placement: resolvedPlacement)
         case .create(let path):
             clearMacKeyModifiers()
             isSearchFocused = false
-            onCreateNote(path, resolvedDisposition)
+            dispatchOpenURI(path, placement: resolvedPlacement)
         case .urlAction(let action):
-            activateURLAction(action, disposition: resolvedDisposition)
+            activateURLAction(action, placement: resolvedPlacement)
         case .command(let descriptor, let typedTitle):
             clearMacKeyModifiers()
             if descriptor.target == .globalCommand(CommandID.launcherSavePreset) {
@@ -2079,17 +2060,18 @@ struct LauncherView: View {
                 return
             }
             historyStore.recordUse(target: descriptor.target)
-            if let cmd = lookupExecutableCommand(for: descriptor) {
-                if case .launcherPreset = descriptor.target {
-                    // Preset keeps the Launcher open and updates in place.
-                } else {
-                    isSearchFocused = false
-                }
-                let commandOverride = item.dispositionSupport == .none
-                    ? nil
-                    : presentation.effectiveDisposition(modifierOverride: modifierOverride)
-                onRunCommand(cmd, typedTitle, commandOverride)
+            if case .launcherPreset = descriptor.target {
+                // Preset keeps the Launcher open and updates in place.
+            } else {
+                isSearchFocused = false
             }
+            dispatchRequest(.commandRequest(
+                target: descriptor.target,
+                typedTitle: typedTitle,
+                presentation: presentation,
+                capabilities: activation.capabilities,
+                modifierOverride: activation.modifierOverride
+            ))
         }
     }
 
@@ -2097,7 +2079,7 @@ struct LauncherView: View {
         WorkspaceNavigator.resolveURL(address, inferring: inferred, pluginHost: store.pluginHost)
     }
 
-    private func activateURLAction(_ action: LauncherURLAction, disposition: OpenDisposition?) {
+    private func activateURLAction(_ action: LauncherURLAction, placement: PanePlacement?) {
         let submittedPresentation = presentation
         let input = LauncherRanker.resolveInput(submittedPresentation.spec.query, resolveURL: resolveURL)
         guard let target = input.urlTarget,
@@ -2116,15 +2098,20 @@ struct LauncherView: View {
         let requestID = UUID()
         pendingURLOpen = requestID
         urlFeedback = nil
-        onOpenURLAction(currentAction, disposition) { opened in
+        Task { @MainActor in
+            let outcome = await onDispatch(.urlAction(currentAction, placement: placement))
             guard pendingURLOpen == requestID else { return }
             pendingURLOpen = nil
             guard presentation == submittedPresentation else { return }
-            if opened {
+            switch outcome {
+            case .dismissed:
                 isSearchFocused = false
                 onDismiss()
-            } else {
-                urlFeedback = String(localized: "This URL couldn’t be opened")
+            case .prompt(let next):
+                presentation = next
+                isSearchFocused = true
+            case .failed(let message):
+                urlFeedback = message.isEmpty ? String(localized: "This URL couldn’t be opened") : message
             }
         }
     }

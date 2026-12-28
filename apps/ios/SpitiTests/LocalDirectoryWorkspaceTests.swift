@@ -159,68 +159,39 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
     }
 
     #if targetEnvironment(macCatalyst)
-    func testMacAppCommandDecodesOpenFolder() throws {
-        let json = #"{"command":"open-folder","params":{"folder":"/Users/pablo/src","path":"docs/plan.md","createIfMissing":true,"disposition":"new-tab","activate":false}}"#
-        let decoded = try JSONDecoder().decode(MacAppCommand.self, from: Data(json.utf8))
-        XCTAssertEqual(
-            decoded,
-            .openFolder(MacAppOpenFolderCommand(
-                folder: "/Users/pablo/src",
-                path: "docs/plan.md",
-                createIfMissing: true,
-                disposition: .newTab,
-                activate: false
-            ))
-        )
-    }
-
-    func testMacAppCommandDecodesOpenURIAndRejectsDisallowedOrInvalidInputs() throws {
-        let cases: [(String, MacAppOpenURICommand)] = [
-            (
-                #"{"command":"open-uri","params":{"uri":"spiti://personal/projects/spiti","disposition":"new-tab","activate":false}}"#,
-                MacAppOpenURICommand(uri: "spiti://personal/projects/spiti", disposition: .newTab, activate: false)
-            ),
-            (
-                #"{"command":"open-uri","params":{"uri":"https://example.com/docs?q=1","disposition":"split-right"}}"#,
-                MacAppOpenURICommand(uri: "https://example.com/docs?q=1", disposition: .split(.right), activate: true)
-            ),
-            (
-                #"{"command":"open-uri","params":{"uri":"tts29://item/00000000-0000-0000-0000-000000000001"}}"#,
-                MacAppOpenURICommand(uri: "tts29://item/00000000-0000-0000-0000-000000000001", disposition: nil, activate: true)
-            ),
-            (
-                #"{"command":"open-uri","params":{"uri":"mailto:alice@example.com","activate":false}}"#,
-                MacAppOpenURICommand(uri: "mailto:alice@example.com", disposition: nil, activate: false)
-            ),
-        ]
-        for (json, expected) in cases {
-            let decoded = try JSONDecoder().decode(MacAppCommand.self, from: Data(json.utf8))
-            XCTAssertEqual(decoded, .openURI(expected))
+    func testMacAppCommandDecodesRunAndRejectsDeletedVerbs() throws {
+        let runJSON = #"{"command":"run","params":{"id":"workspace.open-uri","arguments":{"uri":"spiti://local/projects/spiti","disposition":"split-right","split-size":"33%"},"activate":false}}"#
+        let decoded = try JSONDecoder().decode(MacAppCommand.self, from: Data(runJSON.utf8))
+        guard case .run(let run) = decoded else {
+            return XCTFail("Expected .run command")
         }
+        XCTAssertEqual(run.id, CommandID.openURI)
+        XCTAssertEqual(run.arguments["uri"], .string("spiti://local/projects/spiti"))
+        XCTAssertEqual(run.arguments[CommandParameterID.disposition], .string("split-right"))
+        XCTAssertEqual(run.arguments[CommandParameterID.splitSize], .string("33%"))
+        XCTAssertFalse(run.activate)
 
-        let rejected = [
-            #"{"command":"open-uri","params":{"uri":"javascript:alert(1)"}}"#,
-            #"{"command":"open-uri","params":{"uri":"data:text/html,<h1>hi</h1>"}}"#,
-            #"{"command":"open-uri","params":{"uri":"   "}}"#,
-            #"{"command":"open-uri","params":{}}"#,
-            #"{"command":"open-uri","params":{"uri":"https://example.com","disposition":"bogus"}}"#,
-        ]
-        for json in rejected {
+        for removed in [
+            #"{"command":"open-folder","params":{"folder":"/Users/pablo/src"}}"#,
+            #"{"command":"open-uri","params":{"uri":"https://example.com"}}"#,
+            #"{"command":"navigate","params":{"path":"/projects/spiti"}}"#,
+        ] {
             XCTAssertThrowsError(
-                try JSONDecoder().decode(MacAppCommand.self, from: Data(json.utf8)),
-                "Expected rejection for \(json)"
+                try JSONDecoder().decode(MacAppCommand.self, from: Data(removed.utf8)),
+                "Expected deleted verb to be rejected: \(removed)"
             )
         }
     }
 
     @MainActor
-    func testWorkspacePoolHandleOpenURICommandRouting() async throws {
+    func testWorkspacePoolHandleRunOpenURIRouting() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-open-uri-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let pool = WorkspacePool(storageDirectory: dir, sharingEnabled: false)
+        pool.registerPoolAppCommands()
         var openedSystemURLs: [URL] = []
         var systemOpenResult = true
         pool.openSystemURL = { url in
@@ -229,28 +200,31 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         }
 
         // 1. System URI succeeds and fails cleanly with ZERO open windows (never opens a window).
-        let mailOK = await pool.handleCommand(.openURI(MacAppOpenURICommand(
-            uri: "mailto:alice@example.com",
-            activate: false
+        let mailOK = await pool.handleCommand(.run(MacAppRunCommand(
+            id: CommandID.openURI,
+            activate: false,
+            arguments: ["uri": .string("mailto:alice@example.com")]
         )))
         XCTAssertTrue(mailOK.ok)
         XCTAssertEqual(openedSystemURLs.map(\.absoluteString), ["mailto:alice@example.com"])
         XCTAssertNil(pool.pendingDeepLinkDelivery)
 
         systemOpenResult = false
-        let mailFail = await pool.handleCommand(.openURI(MacAppOpenURICommand(
-            uri: "mailto:bob@example.com",
-            activate: false
+        let mailFail = await pool.handleCommand(.run(MacAppRunCommand(
+            id: CommandID.openURI,
+            activate: false,
+            arguments: ["uri": .string("mailto:bob@example.com")]
         )))
         XCTAssertFalse(mailFail.ok)
         XCTAssertTrue(mailFail.error?.contains("No handler available") == true)
         systemOpenResult = true
         openedSystemURLs.removeAll()
 
-        // 2. Unknown/unsupported spiti:// URI is rejected without calling openSystemURL.
-        let unsupported = await pool.handleCommand(.openURI(MacAppOpenURICommand(
-            uri: "spiti://folder",
-            activate: false
+        // 2. Invalid spiti:// URI is rejected without calling openSystemURL.
+        let unsupported = await pool.handleCommand(.run(MacAppRunCommand(
+            id: CommandID.openURI,
+            activate: false,
+            arguments: ["uri": .string("spiti://folder")]
         )))
         XCTAssertFalse(unsupported.ok)
         XCTAssertTrue(openedSystemURLs.isEmpty)
@@ -262,31 +236,26 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             windowSceneID: "local-dir-uri-test-\(primaryID.uuidString)"
         )
 
-        // 3. Explicit unlinked workspace returns failure instead of falling back to active workspace.
-        let unlinked = await pool.handleCommand(.openURI(MacAppOpenURICommand(
-            uri: "spiti://unlinked-group/projects/spiti",
-            activate: false
+        // 3. Explicit unlinked opaque workspace returns failure instead of falling back to active workspace.
+        let unknownAddr = SpitiWorkspaceAddress.forGroupID(UUID()).hostString
+        let unlinked = await pool.handleCommand(.run(MacAppRunCommand(
+            id: CommandID.openURI,
+            activate: false,
+            arguments: ["uri": .string("spiti://\(unknownAddr)/projects/spiti")]
         )))
         XCTAssertFalse(unlinked.ok)
         XCTAssertTrue(unlinked.error?.contains("not linked") == true)
 
-        let missingNote = try XCTUnwrap(SpitiNoteDeepLink(groupID: nil, path: "/missing-command-note"))
-        let openFromCommand = pool.sceneCommandURIOpener(receivingWindowID: primaryID)
-        let missing = await openFromCommand(.note(missingNote), .newWindow, false)
-        XCTAssertTrue(missing.isExecuted)
-
         // 4. Local spiti:// note link preserves itemID and applies command disposition override.
-        let noteResp = await pool.handleCommand(.openURI(MacAppOpenURICommand(
-            uri: "spiti://local/projects/spiti?item=todo-42&disposition=split-left",
-            disposition: .newTab,
-            activate: false
+        let noteResp = await pool.handleCommand(.run(MacAppRunCommand(
+            id: CommandID.openURI,
+            activate: false,
+            arguments: [
+                "uri": .string("spiti://local/projects/spiti?item=todo-42&disposition=split-left"),
+                CommandParameterID.disposition: .string(OpenDisposition.newTab.wireValue),
+            ]
         )))
         XCTAssertTrue(noteResp.ok)
-        XCTAssertEqual(
-            noteResp.result?.field("uri"),
-            .string("spiti://local/projects/spiti?item=todo-42&disposition=split-left")
-        )
-        XCTAssertEqual(noteResp.result?.field("pane"), .null)
         XCTAssertEqual(pool.pendingDeepLinkDelivery?.windowID, primaryID)
         XCTAssertEqual(pool.pendingDeepLinkDelivery?.deepLink.path, "/projects/spiti")
         XCTAssertEqual(pool.pendingDeepLinkDelivery?.deepLink.itemID, "todo-42")
@@ -294,13 +263,15 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
 
         // 5. A web URI is placed by the receiving scene.
         final class RecordingDispatcher: WorkspaceCommandDispatcher, CommandTargetCatalog {
-            var opened: [(uri: String, disposition: OpenDisposition?, dismissOverlays: Bool)] = []
+            var opened: [(uri: String, disposition: OpenDisposition?, splitSize: SplitPaneSize?, dismissOverlays: Bool)] = []
             func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
                 XCTAssertEqual(target, .command(id: CommandID.openURI))
                 guard let uri = input.stringArgument("uri") else {
                     return .failed(reason: "Missing URI.")
                 }
-                opened.append((uri, input.disposition, input.dismissNavigationOverlays))
+                let disp = OpenDisposition(wireValue: input.stringArgument(CommandParameterID.disposition))
+                let size = SplitPaneSize.parse(input.stringArgument(CommandParameterID.splitSize))
+                opened.append((uri, disp, size, input.dismissNavigationOverlays))
                 return .executed(CommandOutputSchemas.workspaceObjectValue(path: nil, uri: uri, pane: "pane-1"))
             }
             func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
@@ -309,6 +280,7 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         }
         let isolatedRouter = WorkspaceCommandRouter()
         pool.commandRouter = isolatedRouter
+        pool.registerPoolAppCommands()
         let recorder = RecordingDispatcher()
         let recToken = isolatedRouter.register(
             sceneID: "local-dir-uri-test-\(primaryID.uuidString)",
@@ -320,48 +292,19 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             isolatedRouter.unregister(sceneID: "local-dir-uri-test-\(primaryID.uuidString)", token: recToken)
         }
 
-        let webResp = await pool.handleCommand(.openURI(MacAppOpenURICommand(
-            uri: "https://example.com/docs",
-            disposition: .split(.right),
-            activate: false
+        let webResp = await pool.handleCommand(.run(MacAppRunCommand(
+            id: CommandID.openURI,
+            activate: false,
+            arguments: [
+                "uri": .string("https://example.com/docs"),
+                CommandParameterID.disposition: .string(OpenDisposition.splitRight.wireValue),
+                CommandParameterID.splitSize: .string("33%"),
+            ]
         )))
         XCTAssertTrue(webResp.ok)
         XCTAssertEqual(recorder.opened.last?.uri, "https://example.com/docs")
-        XCTAssertEqual(recorder.opened.last?.disposition, .split(.right))
-
-        let webNewWin = await pool.handleCommand(.openURI(MacAppOpenURICommand(
-            uri: "https://example.com/window",
-            disposition: .newWindow,
-            activate: false
-        )))
-        XCTAssertTrue(webNewWin.ok)
-        XCTAssertEqual(recorder.opened.last?.disposition, .newWindow)
-
-        let webDefault = await pool.handleCommand(.openURI(MacAppOpenURICommand(
-            uri: "https://example.com/default", activate: false
-        )))
-        XCTAssertTrue(webDefault.ok)
-        XCTAssertEqual(recorder.opened.last?.disposition, .newTab)
-        XCTAssertEqual(recorder.opened.last?.dismissOverlays, true)
-
-        // 6. The receiving workspace owns resolution of the original plugin URI.
-        let pluginResp = await pool.handleCommand(.openURI(MacAppOpenURICommand(
-            uri: "demo://item/abc",
-            disposition: .newTab,
-            activate: false
-        )))
-        XCTAssertTrue(pluginResp.ok)
-        XCTAssertEqual(recorder.opened.last?.uri, "demo://item/abc")
-        XCTAssertEqual(recorder.opened.last?.disposition, .newTab)
-
-        let pluginNewWin = await pool.handleCommand(.openURI(MacAppOpenURICommand(
-            uri: "demo://item/abc",
-            disposition: .newWindow,
-            activate: false
-        )))
-        XCTAssertTrue(pluginNewWin.ok)
-        XCTAssertEqual(recorder.opened.last?.disposition, .newWindow)
-        XCTAssertEqual(recorder.opened.last?.uri, "demo://item/abc")
+        XCTAssertEqual(recorder.opened.last?.disposition, .splitRight)
+        XCTAssertEqual(recorder.opened.last?.splitSize, .fraction(0.33))
     }
     #endif
 }

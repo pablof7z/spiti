@@ -1273,32 +1273,33 @@ async fn run_list(socket: &Path, group: Option<String>, args: ListArgs) -> Resul
 
 async fn run_read(socket: &Path, args: ReadArgs) -> Result<()> {
     let path = args.path.context("specify a note path or a Notes query")?;
-    let (group, path) = if let Some(url) = path.trim().strip_prefix("spiti://") {
-        let target = url.split(['?', '#']).next().unwrap_or_default();
-        let slash = target
-            .find('/')
-            .context("expected spiti://workspace/path")?;
-        let (workspace, encoded_path) = target.split_at(slash);
+    let (group, path) = if path.trim().starts_with("spiti://") {
+        let parsed = notes_peer::workspace_url::parse_spiti_note_url(path.trim().to_owned())
+            .context("expected canonical spiti://<workspace-address>/<path> URL")?;
         ensure!(
-            !workspace.trim().is_empty() && encoded_path != "/",
-            "expected spiti://workspace/path"
+            parsed.path != "/",
+            "expected spiti://<workspace-address>/<path>"
         );
-        let decoded = percent_encoding::percent_decode_str(encoded_path)
-            .decode_utf8()
-            .context("invalid UTF-8 in Spiti URL")?;
-        // A link supplies its own workspace. An explicit flag must agree, even
-        // when the flag and URL use different names for the same workspace.
-        if let Some(flag) = args.group.explicit_flag()
-            && flag != workspace
-        {
+        let url_group = match parsed.workspace_address {
+            notes_peer::workspace_url::FfiWorkspaceAddress::DefaultLocal => None,
+            notes_peer::workspace_url::FfiWorkspaceAddress::Opaque { host } => {
+                let uuid_str =
+                    notes_peer::workspace_url::group_id_for_workspace_address(host.clone())
+                        .with_context(|| format!("unknown workspace address '{host}'"))?;
+                Some(uuid_str)
+            }
+        };
+        if let Some(flag) = args.group.explicit_flag() {
             let (selected, _) = spiti_commands::resolve_group(socket, Some(&flag)).await?;
-            let (linked, _) = spiti_commands::resolve_group(socket, Some(workspace)).await?;
-            ensure!(
-                selected == linked,
-                "workspace flag conflicts with Spiti URL"
-            );
+            if let Some(ref linked_id) = url_group {
+                let (linked, _) = spiti_commands::resolve_group(socket, Some(linked_id)).await?;
+                ensure!(
+                    selected == linked,
+                    "workspace flag conflicts with Spiti URL"
+                );
+            }
         }
-        (Some(workspace.to_owned()), decoded.into_owned())
+        (url_group, parsed.path)
     } else {
         (args.group.resolved(), path)
     };

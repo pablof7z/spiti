@@ -99,8 +99,12 @@ struct SegmentedLinkListSection: View {
         controller.onFocusChange = onFocusChange
         controller.onRequestScrollTo = onRequestScrollTo
         #if targetEnvironment(macCatalyst)
-        controller.openLinkInSplit = openLinkInSplit
-        controller.openWebLink = openWebLink
+        controller.openLinkInSplit = openLinkInSplit.map { handler in
+            { target, disposition in handler(target, PanePlacement(disposition: disposition)) }
+        }
+        controller.openWebLink = openWebLink.map { handler in
+            { url, disposition in handler(url, PanePlacement(disposition: disposition)) }
+        }
         #endif
     }
 
@@ -1362,16 +1366,16 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                 let disposition: OpenDisposition? = {
                     guard let store = controller.store else { return nil }
                     let excluded: Set<NavigationModifiers> = allowsEditing ? [[.shift], [.command]] : []
-                    let support = WorkspaceNavigator
+                    let capabilities = WorkspaceNavigator
                         .classifyWorkspaceLink(item.target, from: controller.parentPath, store: store)?
-                        .dispositionSupport(for: .note) ?? .allPaneTargets()
+                        .capabilities(for: .note) ?? .allPaneTargets()
                     return WorkspaceNavigationPolicy.resolveCurrentMacClick(
-                        support: support,
+                        capabilities: capabilities,
                         surface: .note,
                         trackedModifiers: navModifiers,
                         excludedModifiers: excluded,
                         hoverPreview: hoverPreview
-                    )
+                    ).disposition
                 }()
                 controller.onOpenLink(item.target, disposition)
                 #else
@@ -1481,30 +1485,19 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                 #if targetEnvironment(macCatalyst)
                 if let url = WorkspacePath.webURL(from: item.target), let openWebLink = self.controller.openWebLink {
                     openActions.append(contentsOf: WorkspaceNavigator.openDispositionContextActions(
-                        dispositions: [.split(.right), .split(.down), .newTab, .newWindow, .externalApp],
-                        surface: .note,
-                        support: .webLink(surface: .note)
-                    ) { disposition in
-                        openWebLink(url, disposition)
-                    })
+                        dispositions: [.splitRight, .splitDown, .newTab, .newWindow, .externalApp],
+                        surface: .note, capabilities: .webLink(surface: .note)
+                    ) { openWebLink(url, $0) })
                 } else if let openLinkInSplit = self.controller.openLinkInSplit,
                           let store = self.controller.store,
-                          let support = WorkspaceNavigator.dispositionSupport(
-                              forLinkTarget: item.target,
-                              from: self.controller.parentPath,
-                              store: store,
-                              surface: .note
+                          let capabilities = WorkspaceNavigator.openTargetCapabilities(
+                              forLinkTarget: item.target, from: self.controller.parentPath, store: store, surface: .note
                           ),
-                          case .navigable(_, let supported) = support,
-                          supported.contains(.split(.right)) || supported.contains(.newTab) {
-                    let dispositions: [OpenDisposition] = [.split(.right), .split(.down), .newTab, .newWindow].filter { supported.contains($0) }
+                          capabilities.supported.contains(.splitRight) || capabilities.supported.contains(.newTab) {
+                    let dispositions: [OpenDisposition] = [.splitRight, .splitDown, .newTab, .newWindow].filter { capabilities.supported.contains($0) }
                     openActions.append(contentsOf: WorkspaceNavigator.openDispositionContextActions(
-                        dispositions: dispositions,
-                        surface: .note,
-                        support: support
-                    ) { disposition in
-                        openLinkInSplit(item.target, disposition)
-                    })
+                        dispositions: dispositions, surface: .note, capabilities: capabilities
+                    ) { openLinkInSplit(item.target, $0) })
                 }
                 #endif
                 sections.append(UIMenu(options: .displayInline, children: openActions))

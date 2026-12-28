@@ -42,7 +42,7 @@ fun WorkspaceCalendarItem.toCalendarMirrorEvent(
         },
         description = listOfNotNull(
             "Synced from Spiti+. Edit in Spiti+.",
-            NotesInviteLinkParser.buildNoteDeepLinkUrl(groupId, pagePath, id),
+            NotesInviteLinkParser.buildNoteUrl(groupId, pagePath, id),
         ).joinToString("\n\n"),
         startMs = startMs,
         endMs = endMs,

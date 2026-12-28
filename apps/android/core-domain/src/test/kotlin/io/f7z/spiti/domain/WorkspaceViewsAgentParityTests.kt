@@ -1081,7 +1081,7 @@ class WorkspaceViewsAgentParityTests {
                 val groupId = c["groupId"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull
                 val path = c["path"]!!.jsonPrimitive.content
                 val itemId = c["itemId"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull
-                val built = NotesInviteLinkParser.buildNoteDeepLinkUrl(groupId, path, itemId)
+                val built = NotesInviteLinkParser.buildNoteUrl(groupId, path, itemId)
                 assertEquals(c["expectedUrl"]!!.jsonPrimitive.content, built)
                 val parsed = NotesInviteLinkParser.parseNoteDeepLink(built!!)
                 assertNotNull(parsed)

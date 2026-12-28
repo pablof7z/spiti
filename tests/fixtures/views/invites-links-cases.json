@@ -62,22 +62,26 @@
   "noteDeepLinkCases": [
     {
       "groupId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-      "path": "trips/crete summer+fun.md",
+      "path": "/trips/crete summer+fun.md",
       "itemId": "due:trips/crete summer+fun.md",
-      "expectedUrl": "spiti://note?group=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee&path=trips/crete%20summer+fun.md&item=due:trips/crete%20summer+fun.md"
+      "expectedUrl": "spiti://g-aaaaaaaabbbb4ccc8dddeeeeeeeeeeee/trips/crete%20summer%2Bfun.md?item=due%3Atrips%2Fcrete%20summer%2Bfun.md"
     },
     {
       "groupId": null,
-      "path": "README.md",
+      "path": "/README.md",
       "itemId": null,
-      "expectedUrl": "spiti://note?group=local&path=README.md"
+      "expectedUrl": "spiti://local/README.md"
     },
     {
-      "rawUrl": "spiti://note?group=not-a-uuid&path=README.md",
+      "rawUrl": "spiti://note?group=local&path=README.md",
       "expectedValid": false
     },
     {
-      "rawUrl": "spiti://note?group=local&path=../secret.md",
+      "rawUrl": "spiti://not-a-uuid/README.md",
+      "expectedValid": false
+    },
+    {
+      "rawUrl": "spiti://local/../secret.md",
       "expectedValid": false
     },
     {

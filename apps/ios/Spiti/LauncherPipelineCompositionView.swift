@@ -120,7 +120,7 @@ struct LauncherPipelineHeaderView: View {
             }
         }
         let upstream = composition.upstreamFields(before: stepIndex)
-        let outputs = { (parameter: PluginCommandParameter) in
+        let outputs = { (parameter: CommandParameter) in
             upstream.filter { $0.field.semanticType == parameter.semanticType }
         }
         let menuSlots = Array(step.allParameters.enumerated()).filter { index, parameter in

@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -84,7 +85,7 @@ enum KanbanColumnBlockResolution: Equatable {
         boardLogicalPath: String,
         bucket: KanbanColumnBucket,
         explicitColumns: [KanbanColumn],
-        openTarget: KanbanNoteOpenTarget
+        openTarget: OpenDisposition
     )
     case boardNotFound(path: String)
     case unresolvedBase(boardPath: String, missingBasePath: String)
@@ -425,7 +426,7 @@ struct SegmentedKanbanColumnSection: View {
         view: WorkspaceView,
         bucket: KanbanColumnBucket,
         explicitColumns: [KanbanColumn],
-        openTarget: KanbanNoteOpenTarget
+        openTarget: OpenDisposition
     ) -> some View {
         if bucket.cards.isEmpty {
             Text("No cards in \(bucket.title)")
@@ -459,7 +460,7 @@ struct SegmentedKanbanColumnSection: View {
                                 storagePath: card.entry.path,
                                 catalog: store.pathCatalog,
                                 surface: .kanban,
-                                defaultDisposition: openTarget.openDisposition,
+                                defaultDisposition: openTarget,
                                 visibility: .modifiersOnly
                             ),
                             onOpen: { disposition in
@@ -492,7 +493,7 @@ struct SegmentedKanbanColumnSection: View {
                                             storagePath: child.entry.path,
                                             catalog: store.pathCatalog,
                                             surface: .kanban,
-                                            defaultDisposition: openTarget.openDisposition,
+                                            defaultDisposition: openTarget,
                                             visibility: .modifiersOnly
                                         ),
                                         onOpen: { disposition in

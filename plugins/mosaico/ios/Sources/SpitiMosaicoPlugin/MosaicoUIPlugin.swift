@@ -285,9 +285,10 @@ public final class MosaicoUIPlugin:
                 systemImage: "plus.rectangle.on.folder",
                 parameterSummary: "Mount Mosaico View at {path}",
                 parameters: [
-                    PluginCommandParameter(
+                    CommandParameter(
                         id: "path", placeholder: "mosaico", kind: .path, semanticType: .path,
-                        implicitInput: .invocationPath
+                        implicitInput: .invocationPath,
+                        acceptsFreeformPath: true
                     ),
                 ],
                 outputFields: [
@@ -296,8 +297,7 @@ public final class MosaicoUIPlugin:
                 ],
                 supportsPipelineExecution: true,
                 requiresInteractiveUI: true,
-                acceptsScopedCreationPath: true,
-                perform: { invocation, _ in
+                perform: { invocation in
                     guard let path = invocation.stringArgument("path") else {
                         throw MosaicoCommandError(errorDescription: "A mount path is required.")
                     }
@@ -350,10 +350,10 @@ public final class MosaicoUIPlugin:
                     systemImage: "paperplane",
                     parameterSummary: "Send {action} to {agent}",
                     parameters: [
-                        PluginCommandParameter(id: "action", placeholder: "action", kind: .entity, definesDynamicParameters: true),
-                        PluginCommandParameter(id: "agent", placeholder: "agent", kind: .entity),
+                        CommandParameter(id: "action", placeholder: "action", kind: .entity, definesDynamicParameters: true),
+                        CommandParameter(id: "agent", placeholder: "agent", kind: .entity),
                     ],
-                    perform: { [weak self] invocation, _ in
+                    perform: { [weak self] invocation in
                         guard let self else { return nil }
                         return try await self.performSendAction(invocation: invocation, action: action, context: context)
                     }
@@ -368,7 +368,7 @@ public final class MosaicoUIPlugin:
                 subtitle: "Reload active agents and channels",
                 systemImage: "arrow.clockwise",
                 supportsPipelineExecution: false,
-                perform: { [weak self] _, _ in
+                perform: { [weak self] _ in
                     guard let self else { return nil }
                     let currentMounts = context.mountPoints(for: self.pluginID).filter(\.available)
                     let key = currentMounts.map(\.logicalPath).sorted().joined(separator: "|")
@@ -395,7 +395,7 @@ public final class MosaicoUIPlugin:
         commandID: String,
         parameterID: String,
         query: String,
-        boundArguments: [String: CommandValue],
+        dependencyValues: [String: CommandValue],
         context: any PluginHostContext
     ) async -> [PluginCommandCompletion] {
         guard commandID == "send-action" else { return [] }
@@ -460,24 +460,27 @@ public final class MosaicoUIPlugin:
 
     public func dynamicParameters(
         for commandID: String,
-        boundArguments: [String: CommandValue],
+        selectorParameterID: String,
+        selectorValue: CommandValue,
         context: any PluginHostContext
-    ) async -> [PluginCommandParameter] {
+    ) async -> DynamicParameterGroup {
         guard commandID == "send-action",
-              let actionID = boundArguments["action"]?.stringValue,
+              selectorParameterID == "action",
+              let actionID = selectorValue.stringValue,
               !actionID.isEmpty else {
-            return []
+            return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
         }
         let actions = MosaicoActionsStore.loadActions(context: context)
         guard let action = actions.first(where: { $0.id.caseInsensitiveCompare(actionID) == .orderedSame }) else {
-            return []
+            return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
         }
         guard let inspected = await MosaicoActionsStore.inspectAction(action, context: context) else {
-            return []
+            return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
         }
-        return inspected.askPrompts.map { spec in
-            PluginCommandParameter(id: spec.key, placeholder: spec.question, kind: .text, reuse: .perInvocation)
+        let params = inspected.askPrompts.map { spec in
+            CommandParameter(id: spec.key, placeholder: spec.question, kind: .text, reuse: .perInvocation)
         }
+        return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: params)
     }
 
     public func displayTitle(

@@ -9,60 +9,64 @@ enum CommandInvocationMode: Equatable, Sendable {
     case programmatic
 }
 
+/// Correlation token passed through `AppWindowOpener.openNewWindow` so concurrent
+/// `New Window` and foreground `run` bootstrap requests correlate deterministically
+/// without race-prone scene-set diffing.
+struct NewWindowOpenRequest: Codable, Hashable, Sendable {
+    let requestID: UUID
+
+    init(requestID: UUID = UUID()) {
+        self.requestID = requestID
+    }
+}
+
 /// Unified input envelope passed into `WorkspaceCommandRouter.shared.dispatch(_:input:)`.
 struct CommandInvocationInput: Equatable, Sendable {
     var mode: CommandInvocationMode
     var logicalPath: String?
     var arguments: [String: CommandValue]
     var invocationContext: CommandValue?
-    var disposition: OpenDisposition?
     var dismissNavigationOverlays = false
     var sourcePaneID: UUID?
     var workspaceGroupID: UUID?
     var pipelineExecution: CommandPipelineExecution?
     var pipelineStepIndex: Int?
-    var resolvedDynamicParameters: [PluginCommandParameter]?
+    var resolvedDynamicParameters: [CommandParameter]?
 
     init(
         mode: CommandInvocationMode = .interactive,
         logicalPath: String? = nil,
         arguments: [String: CommandValue] = [:],
-        invocationContext: CommandValue? = nil,
-        disposition: OpenDisposition? = nil
+        invocationContext: CommandValue? = nil
     ) {
         self.mode = mode
         self.logicalPath = logicalPath
         self.arguments = arguments
         self.invocationContext = invocationContext
-        self.disposition = disposition
     }
 
     static func interactive(
         logicalPath: String? = nil,
-        arguments: [String: CommandValue] = [:],
-        disposition: OpenDisposition? = nil
+        arguments: [String: CommandValue] = [:]
     ) -> CommandInvocationInput {
         CommandInvocationInput(
             mode: .interactive,
             logicalPath: logicalPath,
             arguments: arguments,
-            invocationContext: nil,
-            disposition: disposition
+            invocationContext: nil
         )
     }
 
     static func programmatic(
         logicalPath: String? = nil,
         arguments: [String: CommandValue] = [:],
-        invocationContext: CommandValue? = nil,
-        disposition: OpenDisposition? = nil
+        invocationContext: CommandValue? = nil
     ) -> CommandInvocationInput {
         CommandInvocationInput(
             mode: .programmatic,
             logicalPath: logicalPath,
             arguments: arguments,
-            invocationContext: invocationContext,
-            disposition: disposition
+            invocationContext: invocationContext
         )
     }
 
@@ -74,7 +78,7 @@ struct CommandInvocationInput: Equatable, Sendable {
         arguments[key]?.nonEmptyTrimmedString
     }
 
-    func implicitArguments(for parameters: [PluginCommandParameter]) -> [String: CommandValue] {
+    func implicitArguments(for parameters: [CommandParameter]) -> [String: CommandValue] {
         guard mode == .programmatic,
               let path = logicalPath?.trimmingCharacters(in: .whitespacesAndNewlines),
               !path.isEmpty else { return [:] }
@@ -227,16 +231,56 @@ extension CommandTargetCatalog {
 protocol WorkspaceCommandDispatcher: AnyObject {
     func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult
     func dismissLauncherIfOpen()
+    func openResolvedURI(
+        _ uri: String,
+        placement: PanePlacement,
+        dismissNavigationOverlays: Bool
+    ) async -> CommandDispatchResult
+    func openResolvedFolder(
+        _ deepLink: SpitiFolderDeepLink,
+        dismissNavigationOverlays: Bool
+    ) async -> CommandDispatchResult
 }
 
 extension WorkspaceCommandDispatcher {
     func dismissLauncherIfOpen() {}
+
+    func openResolvedURI(
+        _ uri: String,
+        placement: PanePlacement,
+        dismissNavigationOverlays: Bool
+    ) async -> CommandDispatchResult {
+        var args: [String: CommandValue] = [
+            "uri": .string(uri),
+            CommandParameterID.disposition: .string(placement.disposition.rawValue),
+        ]
+        if let splitSize = placement.splitSize {
+            args[CommandParameterID.splitSize] = .string(splitSize.wireValue)
+        }
+        var input = CommandInvocationInput.programmatic(arguments: args)
+        input.dismissNavigationOverlays = dismissNavigationOverlays
+        return await dispatch(.command(id: CommandID.openURI), input: input)
+    }
+
+    func openResolvedFolder(
+        _ deepLink: SpitiFolderDeepLink,
+        dismissNavigationOverlays: Bool
+    ) async -> CommandDispatchResult {
+        guard let file = deepLink.relativePath, !file.isEmpty else {
+            return .executed(nil)
+        }
+        return await openResolvedURI(
+            file,
+            placement: deepLink.placement ?? PanePlacement(disposition: .currentPane),
+            dismissNavigationOverlays: dismissNavigationOverlays
+        )
+    }
 }
 
 /// Imperative SwiftUI window/picker plumbing kept separate from app-command registrations.
 @MainActor
 struct AppWindowOpener {
-    var openNewWindow: () -> Void
+    var openNewWindow: (NewWindowOpenRequest?) -> Void
     var openWorkspaceWindow: ((WorkspaceLocation) -> Void)? = nil
     var openFolderPicker: (() async -> CommandDispatchResult)? = nil
 }
@@ -248,7 +292,21 @@ struct AppCommandRegistration {
     let executionMode: String
     let isAvailable: @MainActor () -> Bool
     let unavailableReason: @MainActor () -> String?
-    let perform: @MainActor (_ input: CommandInvocationInput, _ sceneID: String?) async -> CommandDispatchResult
+    let perform: @MainActor (_ input: CommandInvocationInput, _ sceneID: String?, _ activate: Bool) async -> CommandDispatchResult
+
+    init(
+        id: String,
+        executionMode: String,
+        isAvailable: @MainActor @escaping () -> Bool,
+        unavailableReason: @MainActor @escaping () -> String?,
+        perform: @MainActor @escaping (_ input: CommandInvocationInput, _ sceneID: String?, _ activate: Bool) async -> CommandDispatchResult
+    ) {
+        self.id = id
+        self.executionMode = executionMode
+        self.isAvailable = isAvailable
+        self.unavailableReason = unavailableReason
+        self.perform = perform
+    }
 
     var title: String { CommandRegistry.builtInsByID[id]?.title ?? id }
     var description: String { CommandRegistry.builtInsByID[id]?.subtitle ?? title }
@@ -265,7 +323,6 @@ struct AppCommandRegistration {
             parameterSummary: nil,
             parameters: [],
             outputFields: [],
-            dispositionSupport: nil,
             scope: "app",
             executionMode: executionMode,
             source: "mac_app"
@@ -273,8 +330,20 @@ struct AppCommandRegistration {
     }
 }
 
+/// Keyed readiness tokens for `WorkspaceCommandRouter`.
+enum SceneReadinessKey: Hashable {
+    case anyActiveDispatcher
+    case scene(String)
+    case workspaceGroup(UUID)
+    case newWindowRequest(UUID)
+}
+
 /// Platform-agnostic command router (Mac Catalyst and iPadOS) that keeps active workspace
 /// dispatch reachable from `SpitiCommands`, `SpitiMacAppDelegate`, CLI, and hooks.
+///
+/// Maintains command-routing O(1) projections (`eligibleForegroundScenes`, `eligibleRecencyScenes`,
+/// `eligibleScenesByGroup`, `scenesBySession`) on top of policy-free `SceneRegistry` + `ActiveSceneTracker`,
+/// and uses keyed `ReadinessWaiter<SceneReadinessKey, String>` for zero-polling wakeups.
 @MainActor
 final class WorkspaceCommandRouter: ObservableObject {
     static let shared = WorkspaceCommandRouter()
@@ -283,20 +352,41 @@ final class WorkspaceCommandRouter: ObservableObject {
         weak var dispatcher: (any WorkspaceCommandDispatcher)?
         weak var catalog: (any CommandTargetCatalog)?
         var capabilities: CommandMenuCapabilities
-        let workspaceGroupID: () -> UUID?
+        var sessionID: UUID?
+        var groupID: UUID?
     }
 
-    private let sceneRegistry = SceneRegistry<SceneEntry>(tracker: .shared)
+    private let tracker: ActiveSceneTracker
+    private let sceneRegistry: SceneRegistry<SceneEntry>
     private var windowOpener: AppWindowOpener?
     private var appCommands: [String: AppCommandRegistration] = [:]
-    private var dispatcherWaiters: [UUID: (ready: () -> Bool, continuation: CheckedContinuation<Bool, Never>)] = [:]
-    private var activeSceneObserverID: Int?
+    private let readinessWaiter = ReadinessWaiter<SceneReadinessKey, String>()
+    private var activeSceneLifecycleObserverID: Int?
+
+    // O(1) command-routing projections over dispatcher-bearing scenes.
+    private var eligibleForegroundScenes = OrderedRecencyIndex<String>()
+    private var eligibleRecencyScenes = OrderedRecencyIndex<String>()
+    private var eligibleScenesByGroup: [UUID: OrderedRecencyIndex<String>] = [:]
+    private var scenesBySession: [UUID: Set<String>] = [:]
+    private var completedNewWindowRequests: [UUID: String] = [:]
+
+    /// O(1) reverse-join callback invoked after a scene registers a dispatcher.
+    var onSceneDispatcherRegistered: ((String) -> Void)?
 
     @Published private(set) var menuCapabilities = CommandMenuCapabilities()
 
-    init() {
-        activeSceneObserverID = ActiveSceneTracker.shared.addObserver { [weak self] in
-            self?.syncActiveCapabilities()
+    init(tracker: ActiveSceneTracker = .shared) {
+        self.tracker = tracker
+        self.sceneRegistry = SceneRegistry<SceneEntry>(tracker: tracker)
+        self.activeSceneLifecycleObserverID = tracker.addLifecycleObserver { [weak self] event in
+            self?.handleSceneFocusLifecycle(event)
+        }
+    }
+
+    deinit {
+        if let id = activeSceneLifecycleObserverID {
+            let tracker = self.tracker
+            Task { @MainActor in tracker.removeObserver(id) }
         }
     }
 
@@ -306,6 +396,14 @@ final class WorkspaceCommandRouter: ObservableObject {
 
     var hasActiveDispatcher: Bool {
         activeSceneEntry?.dispatcher != nil
+    }
+
+    func hasDispatcher(forSceneID sceneID: String) -> Bool {
+        sceneRegistry.entry(for: sceneID)?.dispatcher != nil
+    }
+
+    func dispatcher(forSceneID sceneID: String) -> (any WorkspaceCommandDispatcher)? {
+        sceneRegistry.entry(for: sceneID)?.dispatcher
     }
 
     func setWindowOpener(_ opener: AppWindowOpener) {
@@ -331,7 +429,7 @@ final class WorkspaceCommandRouter: ObservableObject {
         #if targetEnvironment(macCatalyst)
         if allowUnmanagedWindow,
            let action = CommandRegistry.builtInsByID[id]?.unmanagedWindowAction,
-           let keySceneID = ActiveSceneTracker.shared.currentKeySceneID(),
+           let keySceneID = tracker.currentKeySceneID(),
            sceneRegistry.entry(for: keySceneID) == nil {
             return .unmanagedWindow(action, sceneID: keySceneID)
         }
@@ -341,9 +439,9 @@ final class WorkspaceCommandRouter: ObservableObject {
     }
 
     @discardableResult
-    func openNewWindowIfAvailable() -> Bool {
+    func openNewWindowIfAvailable(request: NewWindowOpenRequest? = nil) -> Bool {
         guard let windowOpener else { return false }
-        windowOpener.openNewWindow()
+        windowOpener.openNewWindow(request)
         return true
     }
 
@@ -354,63 +452,48 @@ final class WorkspaceCommandRouter: ObservableObject {
         return true
     }
 
+    /// O(1) lookup of an eligible scene registered for `groupID`.
     func sceneID(forWorkspaceGroup groupID: UUID) -> String? {
-        sceneRegistry.sceneID { $0.workspaceGroupID() == groupID && $0.dispatcher != nil }
+        while let candidate = eligibleScenesByGroup[groupID]?.first {
+            if let entry = sceneRegistry.entry(for: candidate),
+               entry.dispatcher != nil,
+               entry.groupID == groupID {
+                return candidate
+            }
+            pruneIneligibleScene(candidate)
+        }
+        return nil
     }
 
     func waitForActiveDispatcher(sceneID: String? = nil, timeout: Duration = .seconds(5)) async -> Bool {
-        await waitForDispatcher(timeout: timeout) { [weak self] in
-            guard let self else { return false }
-            if let sceneID { return self.sceneRegistry.entry(for: sceneID)?.dispatcher != nil }
-            return self.hasActiveDispatcher
+        if let sceneID {
+            let resolved = await readinessWaiter.wait(for: .scene(sceneID), timeout: timeout) {
+                self.hasDispatcher(forSceneID: sceneID) ? sceneID : nil
+            }
+            return resolved != nil
         }
+        let resolved = await readinessWaiter.wait(for: .anyActiveDispatcher, timeout: timeout) {
+            self.activeEligibleSceneID()
+        }
+        return resolved != nil
     }
 
     func waitForWorkspaceGroup(_ id: UUID, timeout: Duration = .seconds(5)) async -> Bool {
-        await waitForDispatcher(timeout: timeout) { [weak self] in self?.sceneID(forWorkspaceGroup: id) != nil }
-    }
-
-    func waitForWindowDispatcher(
-        sceneID: @escaping () -> String?, timeout: Duration = .seconds(5)
-    ) async -> String? {
-        let ready = await waitForDispatcher(timeout: timeout) { [weak self] in
-            guard let self, let id = sceneID() else { return false }
-            return self.sceneRegistry.entry(for: id)?.dispatcher != nil
+        let resolved = await readinessWaiter.wait(for: .workspaceGroup(id), timeout: timeout) {
+            self.sceneID(forWorkspaceGroup: id)
         }
-        guard ready, let id = sceneID(), sceneRegistry.entry(for: id)?.dispatcher != nil else { return nil }
-        return id
+        return resolved != nil
     }
 
-    private func waitForDispatcher(timeout: Duration, ready: @escaping () -> Bool) async -> Bool {
-        if ready() { return true }
-        let token = UUID()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                if ready() {
-                    continuation.resume(returning: true)
-                    return
-                }
-                dispatcherWaiters[token] = (ready, continuation)
-                Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: timeout)
-                    guard let pending = self?.dispatcherWaiters.removeValue(forKey: token) else { return }
-                    pending.continuation.resume(returning: pending.ready())
-                }
+    func waitForNewWindowRequest(_ requestID: UUID, timeout: Duration = .seconds(5)) async -> String? {
+        let sceneID = await readinessWaiter.wait(for: .newWindowRequest(requestID), timeout: timeout) {
+            if let existing = self.completedNewWindowRequests[requestID], self.hasDispatcher(forSceneID: existing) {
+                return existing
             }
-        } onCancel: {
-            Task { @MainActor [weak self] in
-                guard let pending = self?.dispatcherWaiters.removeValue(forKey: token) else { return }
-                pending.continuation.resume(returning: false)
-            }
+            return nil
         }
-    }
-
-    func notifyDispatcherWaiters() {
-        let ready = dispatcherWaiters.filter { $0.value.ready() }
-        for (token, waiter) in ready {
-            dispatcherWaiters.removeValue(forKey: token)
-            waiter.continuation.resume(returning: true)
-        }
+        completedNewWindowRequests.removeValue(forKey: requestID)
+        return sceneID
     }
 
     @discardableResult
@@ -419,22 +502,66 @@ final class WorkspaceCommandRouter: ObservableObject {
         dispatcher: any WorkspaceCommandDispatcher,
         capabilities: CommandMenuCapabilities,
         catalog: any CommandTargetCatalog,
+        sessionID: UUID? = nil,
         workspaceGroupID: @escaping () -> UUID? = { nil },
+        newWindowRequestID: UUID? = nil,
         token: UUID = UUID()
     ) -> UUID {
+        let resolvedGroupID = workspaceGroupID()
+        if let existing = sceneRegistry.entry(for: sceneID) {
+            detachSceneProjections(sceneID: sceneID, sessionID: existing.sessionID, groupID: existing.groupID)
+        }
         let assigned = sceneRegistry.register(
             sceneID: sceneID,
             entry: SceneEntry(
                 dispatcher: dispatcher,
                 catalog: catalog,
                 capabilities: capabilities,
-                workspaceGroupID: workspaceGroupID
+                sessionID: sessionID,
+                groupID: resolvedGroupID
             ),
             token: token
         )
+        attachEligibleSceneProjections(sceneID: sceneID, sessionID: sessionID, groupID: resolvedGroupID)
+        if let newWindowRequestID {
+            completedNewWindowRequests[newWindowRequestID] = sceneID
+        }
         syncActiveCapabilities()
-        notifyDispatcherWaiters()
+
+        // Signal readiness waiters only after all routing state is committed.
+        readinessWaiter.signal(key: .scene(sceneID), value: sceneID)
+        readinessWaiter.signal(key: .anyActiveDispatcher, value: sceneID)
+        if let resolvedGroupID {
+            readinessWaiter.signal(key: .workspaceGroup(resolvedGroupID), value: sceneID)
+        }
+        if let newWindowRequestID {
+            readinessWaiter.signal(key: .newWindowRequest(newWindowRequestID), value: sceneID)
+        }
+        onSceneDispatcherRegistered?(sceneID)
         return assigned
+    }
+
+    /// Rekeys `eligibleScenesByGroup` in O(1) per attached scene when a workspace session switches group.
+    func updateWorkspaceGroup(forSession sessionID: UUID, to newGroupID: UUID?) {
+        guard let attachedScenes = scenesBySession[sessionID] else { return }
+        for sceneID in attachedScenes {
+            guard let token = sceneRegistry.token(for: sceneID),
+                  let existing = sceneRegistry.entry(for: sceneID) else { continue }
+            let oldGroupID = existing.groupID
+            guard oldGroupID != newGroupID else { continue }
+            if let oldGroupID {
+                removeScene(sceneID, fromGroup: oldGroupID)
+            }
+            sceneRegistry.update(sceneID: sceneID, token: token) { entry in
+                entry.groupID = newGroupID
+            }
+            if existing.dispatcher != nil, let newGroupID {
+                var groupIndex = eligibleScenesByGroup[newGroupID] ?? OrderedRecencyIndex<String>()
+                groupIndex.moveToFront(sceneID)
+                eligibleScenesByGroup[newGroupID] = groupIndex
+                readinessWaiter.signal(key: .workspaceGroup(newGroupID), value: sceneID)
+            }
+        }
     }
 
     func update(
@@ -449,10 +576,16 @@ final class WorkspaceCommandRouter: ObservableObject {
     }
 
     func markActive(sceneID: String) {
-        ActiveSceneTracker.shared.markActive(sceneID: sceneID)
+        tracker.markActive(sceneID: sceneID)
     }
 
     func unregister(sceneID: String, token: UUID? = nil) {
+        if let token, let existingToken = sceneRegistry.token(for: sceneID), existingToken != token {
+            return
+        }
+        if let existing = sceneRegistry.entry(for: sceneID) {
+            detachSceneProjections(sceneID: sceneID, sessionID: existing.sessionID, groupID: existing.groupID)
+        }
         sceneRegistry.unregister(sceneID: sceneID, token: token)
         syncActiveCapabilities()
     }
@@ -467,7 +600,6 @@ final class WorkspaceCommandRouter: ObservableObject {
         }
     }
 
-
     func preflightProgrammaticAdmission(for target: CommandTarget) -> String? {
         CommandAdmission.modeUnavailableReason(
             for: target,
@@ -476,41 +608,8 @@ final class WorkspaceCommandRouter: ObservableObject {
         )
     }
 
-    func activeSceneIDsSnapshot() -> Set<String> {
-        Set(ActiveSceneTracker.shared.recentSceneIDs)
-    }
-
-    func waitForNewRegisteredScene(excluding existing: Set<String>, timeout: Duration = .seconds(5)) async -> String? {
-        let ready = await waitForDispatcher(timeout: timeout) { [weak self] in
-            guard let self else { return false }
-            return self.firstNewRegisteredSceneID(excluding: existing) != nil
-        }
-        guard ready else { return nil }
-        return firstNewRegisteredSceneID(excluding: existing)
-    }
-
-    private func firstNewRegisteredSceneID(excluding existing: Set<String>) -> String? {
-        for id in ActiveSceneTracker.shared.recentSceneIDs where ActiveSceneTracker.isRealSceneID(id) && !existing.contains(id) {
-            if sceneRegistry.entry(for: id)?.dispatcher != nil {
-                return id
-            }
-        }
-        for id in sceneRegistry.registeredSceneIDs where ActiveSceneTracker.isRealSceneID(id) && !existing.contains(id) {
-            if sceneRegistry.entry(for: id)?.dispatcher != nil {
-                return id
-            }
-        }
-        if let activeID = sceneRegistry.activeSceneID,
-           ActiveSceneTracker.isRealSceneID(activeID),
-           !existing.contains(activeID),
-           sceneRegistry.entry(for: activeID)?.dispatcher != nil {
-            return activeID
-        }
-        return nil
-    }
-
     func registeredSceneIDs() -> Set<String> {
-        var ids = Set(ActiveSceneTracker.shared.recentSceneIDs.filter(ActiveSceneTracker.isRealSceneID))
+        var ids = Set(tracker.recentSceneIDs.filter(ActiveSceneTracker.isRealSceneID))
         for id in sceneRegistry.registeredSceneIDs where ActiveSceneTracker.isRealSceneID(id) {
             ids.insert(id)
         }
@@ -524,12 +623,13 @@ final class WorkspaceCommandRouter: ObservableObject {
     func dispatch(
         _ target: CommandTarget,
         input: CommandInvocationInput = .interactive(),
-        sceneID: String? = nil
+        sceneID: String? = nil,
+        activate: Bool = false
     ) async -> CommandDispatchResult {
         if let execution = input.pipelineExecution, let token = execution.workspaceToken {
             guard let sceneID, let entry = sceneRegistry.entry(for: sceneID),
                   sceneRegistry.token(for: sceneID) == token,
-                  entry.workspaceGroupID() == execution.workspaceGroupID else {
+                  entry.groupID == execution.workspaceGroupID else {
                 return .unavailable(reason: "The workspace changed while the saved command was running.")
             }
         }
@@ -561,22 +661,26 @@ final class WorkspaceCommandRouter: ObservableObject {
         #endif
         case .app(let registration):
             if let groupID = effectiveInput.workspaceGroupID, let sceneID,
-               sceneRegistry.entry(for: sceneID)?.workspaceGroupID() != groupID {
+               sceneRegistry.entry(for: sceneID)?.groupID != groupID {
                 return .unavailable(reason: "The requested workspace changed before dispatch.")
-            }
-            if effectiveInput.mode == .interactive, effectiveInput.pipelineExecution == nil {
-                activeSceneEntry?.dispatcher?.dismissLauncherIfOpen()
             }
             if !registration.isAvailable() {
                 return .unavailable(reason: registration.unavailableReason() ?? "Command unavailable")
             }
-            return await registration.perform(effectiveInput, sceneID)
+            // Prompting-aware dismissal: only dismiss the launcher if the app command is not
+            // going to prompt for missing required parameters.
+            if effectiveInput.mode == .interactive,
+               effectiveInput.pipelineExecution == nil,
+               !willAppCommandPrompt(registration: registration, input: effectiveInput) {
+                activeSceneEntry?.dispatcher?.dismissLauncherIfOpen()
+            }
+            return await registration.perform(effectiveInput, sceneID, activate)
         case .workspace:
             break
         }
 
         if let groupID = effectiveInput.workspaceGroupID {
-            guard let sceneID, sceneRegistry.entry(for: sceneID)?.workspaceGroupID() == groupID else {
+            guard let sceneID, sceneRegistry.entry(for: sceneID)?.groupID == groupID else {
                 return .unavailable(reason: "The requested workspace changed before dispatch.")
             }
         }
@@ -607,7 +711,7 @@ final class WorkspaceCommandRouter: ObservableObject {
         let capabilities = scene?.capabilities ?? CommandMenuCapabilities()
         let plugins = host?.pluginExecutableCommandDescriptors() ?? []
         let pipelines = CompositeCommandRegistry.shared.all
-        let schemas: [UUID: [PluginCommandParameter]]
+        let schemas: [UUID: [CommandParameter]]
         if includeDynamicParameters, let host, hasWindow {
             let commands = CommandDiscovery.composable(appCommands: registeredCommands, plugins: plugins)
             let byID = Dictionary(commands.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -625,11 +729,112 @@ final class WorkspaceCommandRouter: ObservableObject {
         )
     }
 
+    // MARK: - O(1) Scene Projections
+
     private var activeSceneEntry: SceneEntry? {
-        if let active = sceneRegistry.activeEntry, active.dispatcher != nil {
-            return active
+        guard let id = activeEligibleSceneID() else { return nil }
+        return sceneRegistry.entry(for: id)
+    }
+
+    private func activeEligibleSceneID() -> String? {
+        while let id = eligibleForegroundScenes.first {
+            if sceneRegistry.entry(for: id)?.dispatcher != nil {
+                return id
+            }
+            pruneIneligibleScene(id)
         }
-        return sceneRegistry.allEntries.first(where: { $0.dispatcher != nil })
+        while let id = eligibleRecencyScenes.first {
+            if sceneRegistry.entry(for: id)?.dispatcher != nil {
+                return id
+            }
+            pruneIneligibleScene(id)
+        }
+        return nil
+    }
+
+    private func attachEligibleSceneProjections(sceneID: String, sessionID: UUID?, groupID: UUID?) {
+        eligibleRecencyScenes.moveToFront(sceneID)
+        if tracker.isForeground(sceneID: sceneID) {
+            eligibleForegroundScenes.moveToFront(sceneID)
+        }
+        if let groupID {
+            var groupIndex = eligibleScenesByGroup[groupID] ?? OrderedRecencyIndex<String>()
+            groupIndex.moveToFront(sceneID)
+            eligibleScenesByGroup[groupID] = groupIndex
+        }
+        if let sessionID {
+            scenesBySession[sessionID, default: []].insert(sceneID)
+        }
+    }
+
+    private func detachSceneProjections(sceneID: String, sessionID: UUID?, groupID: UUID?) {
+        eligibleForegroundScenes.remove(sceneID)
+        eligibleRecencyScenes.remove(sceneID)
+        if let groupID {
+            removeScene(sceneID, fromGroup: groupID)
+        }
+        if let sessionID {
+            if var set = scenesBySession[sessionID] {
+                set.remove(sceneID)
+                if set.isEmpty {
+                    scenesBySession.removeValue(forKey: sessionID)
+                } else {
+                    scenesBySession[sessionID] = set
+                }
+            }
+        }
+    }
+
+    private func pruneIneligibleScene(_ sceneID: String) {
+        let entry = sceneRegistry.entry(for: sceneID)
+        detachSceneProjections(sceneID: sceneID, sessionID: entry?.sessionID, groupID: entry?.groupID)
+    }
+
+    private func removeScene(_ sceneID: String, fromGroup groupID: UUID) {
+        guard var groupIndex = eligibleScenesByGroup[groupID] else { return }
+        groupIndex.remove(sceneID)
+        if groupIndex.isEmpty {
+            eligibleScenesByGroup.removeValue(forKey: groupID)
+        } else {
+            eligibleScenesByGroup[groupID] = groupIndex
+        }
+    }
+
+    private func handleSceneFocusLifecycle(_ event: SceneFocusLifecycleEvent) {
+        switch event {
+        case .focused(let sceneID):
+            if let entry = sceneRegistry.entry(for: sceneID), entry.dispatcher != nil {
+                eligibleRecencyScenes.moveToFront(sceneID)
+                eligibleForegroundScenes.moveToFront(sceneID)
+                if let groupID = entry.groupID, var groupIndex = eligibleScenesByGroup[groupID] {
+                    groupIndex.moveToFront(sceneID)
+                    eligibleScenesByGroup[groupID] = groupIndex
+                }
+            }
+        case .foregroundChanged(let sceneID, let isForeground):
+            if isForeground {
+                if sceneRegistry.entry(for: sceneID)?.dispatcher != nil {
+                    eligibleForegroundScenes.moveToFront(sceneID)
+                }
+            } else {
+                eligibleForegroundScenes.remove(sceneID)
+            }
+        case .removed(let sceneID):
+            pruneIneligibleScene(sceneID)
+        }
+        syncActiveCapabilities()
+    }
+
+    private func willAppCommandPrompt(registration: AppCommandRegistration, input: CommandInvocationInput) -> Bool {
+        let baseParameters = registration.descriptor.parameters
+        guard !baseParameters.isEmpty else { return false }
+        let resolved = ParameterTypeRegistry.shared.resolveSchema(
+            base: baseParameters,
+            boundArguments: input.arguments
+        )
+        return resolved.parameters.contains { param in
+            !param.isOptional && input.arguments[param.id] == nil && param.defaultValue == nil
+        }
     }
 
     private func syncActiveCapabilities() {

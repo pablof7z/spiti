@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 import WebKit
@@ -129,7 +130,7 @@ final class WorkspaceWebLinkTests: XCTestCase {
         // Shift+Click opens vertical split pane (right)
         XCTAssertEqual(
             WebPaneNavigationPolicy.classify(url: httpsURL, navigationType: .linkActivated, modifierFlags: [.shift]),
-            .openWeb(httpsURL, .split(.right))
+            .openWeb(httpsURL, .splitRight)
         )
 
         // Cmd+Shift+Click opens new foreground tab
@@ -368,7 +369,7 @@ final class WorkspaceWebLinkTests: XCTestCase {
     }
 
     func testRuntimeHierarchyReadOnlyProseViewContextMenuIncludesWebActions() {
-        var invoked: [(String, OpenDisposition)] = []
+        var invoked: [(String, PanePlacement)] = []
         let view = SegmentedProseTextView(
             readOnlyMarkdown: "Visit [Example](https://example.com) today.",
             accentUIColor: .systemBlue

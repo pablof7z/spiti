@@ -10,33 +10,33 @@ import kotlinx.serialization.json.encodeToJsonElement
 import java.util.Locale
 
 @Serializable
-enum class PinnedOpenDisposition(val displayName: String) {
-    @SerialName("current_pane") CURRENT_PANE("Current Pane"),
-    @SerialName("split_right") SPLIT_RIGHT("Split Right"),
-    @SerialName("split_below") SPLIT_BELOW("Split Below"),
-    @SerialName("new_tab") NEW_TAB("New Tab"),
-    @SerialName("background_tab") BACKGROUND_TAB("Background Tab"),
-    @SerialName("new_window") NEW_WINDOW("New Window"),
-}
-
-@Serializable
 data class PathPinnedCommand(
     val id: String = "",
-    @SerialName("command_id") val commandId: String? = null,
+    @SerialName("command_id") val commandId: String = "",
     val arguments: Map<String, String> = emptyMap(),
-    val path: String? = null,
-    val disposition: PinnedOpenDisposition? = null,
     val label: String? = null,
     val icon: String? = null,
     val order: Int = 0,
 ) {
+    val disposition: OpenDisposition?
+        get() = arguments[CommandParameterID.DISPOSITION]?.let(OpenDisposition::fromWireValue)
+
+    val splitSize: SplitPaneSize?
+        get() = arguments[CommandParameterID.SPLIT_SIZE]?.let(SplitPaneSize::parse)
+
     val isValid: Boolean
-        get() = !commandId.isNullOrBlank() || !path.isNullOrBlank()
+        get() {
+            if (commandId.isBlank()) return false
+            val rawDisp = arguments[CommandParameterID.DISPOSITION]
+            if (rawDisp != null && OpenDisposition.fromWireValue(rawDisp) == null) return false
+            val rawSize = arguments[CommandParameterID.SPLIT_SIZE]
+            if (rawSize != null && SplitPaneSize.parse(rawSize) == null) return false
+            return true
+        }
 
     val displayLabel: String
         get() = label?.takeIf { it.isNotBlank() }
-            ?: commandId?.takeIf { it.isNotBlank() }
-            ?: path?.takeIf { it.isNotBlank() }
+            ?: commandId.takeIf { it.isNotBlank() }
             ?: id
 }
 
@@ -55,7 +55,7 @@ object PathPinnedCommands {
         encodeDefaults = false
         coerceInputValues = false
     }
-    private val knownKeys = setOf("id", "command_id", "arguments", "path", "disposition", "label", "icon", "order")
+    private val knownKeys = setOf("id", "command_id", "arguments", "label", "icon", "order")
     private val ordering = compareBy<PathPinnedCommand> { it.order }
         .thenBy { it.displayLabel.lowercase(Locale.ROOT) }
         .thenBy { it.id.lowercase(Locale.ROOT) }
@@ -77,9 +77,8 @@ object PathPinnedCommands {
                 .toMap()
             decoded.copy(
                 id = stableId,
-                commandId = decoded.commandId?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+                commandId = decoded.commandId.trim().lowercase(Locale.ROOT),
                 arguments = cleanedArgs,
-                path = decoded.path?.trim()?.takeIf { it.isNotEmpty() }?.let(LayeredSettingsResolver::normalizePath),
                 label = decoded.label?.trim()?.takeIf { it.isNotEmpty() },
                 icon = decoded.icon?.trim()?.takeIf { it.isNotEmpty() },
             )
@@ -93,17 +92,14 @@ object PathPinnedCommands {
     }
 
     fun withPinnedCommands(node: SettingsNode, pins: List<PathPinnedCommand>): SettingsNode {
-        val old = node.raw[KEY] as? JsonObject
-        val parsedIds = fromNode(node).orEmpty().mapTo(mutableSetOf()) { it.id.lowercase(Locale.ROOT) }
-        val records = old.orEmpty().filterKeys { it.lowercase(Locale.ROOT) !in parsedIds }.toMutableMap()
-        val used = records.keys.mapTo(mutableSetOf()) { it.lowercase(Locale.ROOT) }
+        val records = linkedMapOf<String, JsonObject>()
+        val used = mutableSetOf<String>()
         pins.filter { it.isValid }.forEachIndexed { index, pin ->
             val id = pin.id.takeIf { it.isNotBlank() && it.lowercase(Locale.ROOT) !in used }
                 ?: makeId(pin.displayLabel, used)
             used.add(id.lowercase(Locale.ROOT))
             val encoded = wire.encodeToJsonElement(pin.copy(id = "", order = index)) as JsonObject
-            val prior = old?.entries?.firstOrNull { it.key.equals(id, ignoreCase = true) }?.value as? JsonObject
-            records[id] = JsonObject(prior.orEmpty().filterKeys { it !in knownKeys } + encoded)
+            records[id] = encoded
         }
         return SettingsNode(if (records.isEmpty()) node.raw - KEY else node.raw + (KEY to JsonObject(records)))
     }

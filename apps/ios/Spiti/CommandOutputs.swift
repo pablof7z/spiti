@@ -215,7 +215,7 @@ enum CommandOutputSchemas {
         return CommandPalettePathFormatter.uri(
             for: canonical,
             in: .empty,
-            groupName: store.groupName
+            groupID: store.groupID
         )
     }
 
@@ -313,12 +313,10 @@ enum CommandAdmission {
             return modeUnavailableReason(forCommandID: id, mode: mode, pluginHost: pluginHost)
         case .parameterizedCommand(let id, _):
             return modeUnavailableReason(forCommandID: id, mode: mode, pluginHost: pluginHost)
-        case .scopedCommand(let id, _):
-            return modeUnavailableReason(forCommandID: id, mode: mode, pluginHost: pluginHost)
         case .pipeline(let id):
             guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) else { return nil }
             return modeUnavailableReason(forPipeline: pipeline, mode: mode, pluginHost: pluginHost)
-        case .path, .launcherPreset:
+        case .launcherPreset:
             return nil
         }
     }

@@ -49,7 +49,6 @@ enum CommandPipelineRunner {
         let logicalPath: String?
         let selection: PluginEditorSelection?
         let invocationContext: CommandValue?
-        var disposition: OpenDisposition?
         let sourcePaneID: UUID?
         let creationDirectory: String?
 
@@ -58,7 +57,6 @@ enum CommandPipelineRunner {
             logicalPath: String? = nil,
             selection: PluginEditorSelection? = nil,
             invocationContext: CommandValue? = nil,
-            disposition: OpenDisposition? = nil,
             sourcePaneID: UUID? = nil,
             creationDirectory: String? = nil
         ) {
@@ -66,7 +64,6 @@ enum CommandPipelineRunner {
             self.logicalPath = logicalPath
             self.selection = selection
             self.invocationContext = invocationContext
-            self.disposition = disposition
             self.sourcePaneID = sourcePaneID
             self.creationDirectory = creationDirectory
         }

@@ -217,7 +217,7 @@ extension WorkspaceRootView {
         }
     }
 
-    func openPluginLogicalPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {
+    func openPluginLogicalPath(_ logicalPath: String, placement: PanePlacement?) {
         let target: WorkspaceSidebarSelection
         switch store.resolveTarget(forLogicalPath: logicalPath) {
         case .root:
@@ -230,17 +230,17 @@ extension WorkspaceRootView {
             return
         }
         #if targetEnvironment(macCatalyst)
-        let modifiers = disposition == nil ? MacKeyModifiers.consumeCurrent() : []
-        let resolvedDisposition = WorkspaceNavigationPolicy.resolve(
+        let modifiers = placement == nil ? MacKeyModifiers.consumeCurrent() : []
+        let resolvedPlacement = WorkspaceNavigationPolicy.resolve(
             selection: target,
             surface: .note,
             modifiers: modifiers,
             modifierMap: KeymapStore.shared.navigationModifiers,
-            explicitDisposition: disposition?.openDisposition
+            explicitPlacement: placement
         )
         WorkspaceNavigator.execute(
             selection: target,
-            disposition: resolvedDisposition,
+            placement: resolvedPlacement,
             sourcePaneID: layoutController.activePaneID,
             controller: layoutController,
             availableSize: macSplitContainerSize.width > 0 ? macSplitContainerSize : nil,
@@ -265,10 +265,10 @@ extension WorkspaceRootView {
             pluginHost: store.pluginHost,
             pluginNavigation: sceneNavigationBox,
             openURL: openURL,
-            openWebLink: { webURL, disposition in
+            openWebLink: { webURL, placement in
                 WorkspaceNavigator.execute(
                     selection: .web(url: webURL.absoluteString),
-                    disposition: disposition,
+                    placement: placement,
                     sourcePaneID: layoutController.activePaneID,
                     controller: layoutController,
                     availableSize: macSplitContainerSize.width > 0 ? macSplitContainerSize : nil,
@@ -294,13 +294,13 @@ extension WorkspaceRootView {
     @discardableResult
     func openPluginTarget(
         _ target: PluginNavigationTarget,
-        disposition: PluginOpenDisposition?,
+        placement: PanePlacement?,
         revealIfOpen: Bool
     ) -> String? {
         #if targetEnvironment(macCatalyst)
-        let placement = WorkspaceNavigator.openPluginTarget(
+        let navPlacement = WorkspaceNavigator.openPluginTarget(
             target,
-            disposition: disposition,
+            placement: placement,
             revealIfOpen: revealIfOpen,
             surface: .note,
             sourcePaneID: layoutController.activePaneID,
@@ -312,7 +312,7 @@ extension WorkspaceRootView {
             }
         )
         sidebarSelection = layoutController.activeSelection
-        return placement.paneID.flatMap { layoutController.paneHandle(for: $0) }
+        return navPlacement.paneID.flatMap { layoutController.paneHandle(for: $0) }
         #else
         let selection = WorkspaceSidebarSelection.pluginPane(target.descriptor)
         compactNavPath = []
@@ -387,7 +387,7 @@ extension WorkspaceRootView {
 
     func consumePendingDeepLink() {
         guard let deepLink = pendingDeepLink else { return }
-        if let targetGroupID = deepLink.groupID, targetGroupID != store.groupID {
+        if !deepLink.matches(groupID: store.groupID) {
             // Wait until the target group's WorkspaceRootView mounts.
             return
         }
@@ -404,12 +404,12 @@ extension WorkspaceRootView {
         }
         showingTreeSheet = false
         launcherSession.dismiss()
-        return openDeepLinkSelection(target, disposition: link.disposition, sourcePaneID: sourcePaneID).didOpen
+        return openDeepLinkSelection(target, placement: link.placement, sourcePaneID: sourcePaneID).didOpen
     }
 
     @discardableResult
     func openDeepLinkSelection(
-        _ target: WorkspaceSidebarSelection, disposition: OpenDisposition?, sourcePaneID: UUID? = nil
+        _ target: WorkspaceSidebarSelection, placement: PanePlacement?, sourcePaneID: UUID? = nil
     ) -> NavigationPlacement {
         let isDraft: Bool
         if case .newDraft = target {
@@ -419,11 +419,11 @@ extension WorkspaceRootView {
         }
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {
-            if let disposition {
-                let placement = WorkspaceNavigator.execute(
+            if let placement {
+                let result = WorkspaceNavigator.execute(
                     selection: target,
                     autoFocus: isDraft,
-                    disposition: disposition,
+                    placement: placement,
                     sourcePaneID: sourcePaneID,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
@@ -431,7 +431,7 @@ extension WorkspaceRootView {
                     openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
                 )
                 sidebarSelection = layoutController.activeSelection
-                return placement
+                return result
             }
             if layoutController.revealSelectionIfOpen(target) {
                 sidebarSelection = layoutController.activeSelection
@@ -523,23 +523,23 @@ extension WorkspaceRootView {
         let target: WorkspaceSidebarSelection = .note(path: selectedPath)
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {
-            let resolvedDisposition: OpenDisposition
+            let resolvedPlacement: PanePlacement
             if let disposition {
-                resolvedDisposition = disposition
+                resolvedPlacement = PanePlacement(disposition: disposition)
             } else {
                 let modifiers = MacKeyModifiers.consumeCurrent()
-                resolvedDisposition = WorkspaceNavigationPolicy.resolve(
+                resolvedPlacement = WorkspaceNavigationPolicy.resolve(
                     selection: target,
                     surface: .launcher,
                     modifiers: modifiers,
                     modifierMap: KeymapStore.shared.navigationModifiers
                 )
             }
-            if resolvedDisposition != .currentPane || sourcePaneID != nil {
+            if resolvedPlacement.disposition != .currentPane || sourcePaneID != nil {
                 let placement = WorkspaceNavigator.execute(
                     selection: target,
                     autoFocus: autoFocus,
-                    disposition: resolvedDisposition,
+                    placement: resolvedPlacement,
                     sourcePaneID: sourcePaneID,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
@@ -671,7 +671,7 @@ extension WorkspaceRootView {
                 let placement = WorkspaceNavigator.execute(
                     selection: target,
                     autoFocus: true,
-                    disposition: disposition ?? .currentPane,
+                    placement: PanePlacement(disposition: disposition ?? .currentPane),
                     sourcePaneID: sourcePaneID,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
@@ -721,7 +721,7 @@ extension WorkspaceRootView {
         {
             launcherSession.open(LauncherPresentationState(
                 spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: ""),
-                lockedDisposition: .newTab
+                defaultParameterOverrides: [.disposition: .string(OpenDisposition.newTab.wireValue)]
             ))
         }
         #else
@@ -741,14 +741,14 @@ extension WorkspaceRootView {
         #endif
     }
 
-    func openInAppBrowser(url: URL, disposition: OpenDisposition? = nil) {
+    func openInAppBrowser(url: URL, placement: PanePlacement? = nil) {
         let selection: WorkspaceSidebarSelection = .web(url: url.absoluteString)
         #if targetEnvironment(macCatalyst)
-        let effectiveDisposition = disposition ?? WorkspaceNavigator.browserDefaultDisposition
+        let effectivePlacement = placement ?? PanePlacement(disposition: WorkspaceNavigator.browserDefaultDisposition)
         if usesSidebarNavigation {
             WorkspaceNavigator.execute(
                 selection: selection,
-                disposition: effectiveDisposition,
+                placement: effectivePlacement,
                 sourcePaneID: nil,
                 controller: layoutController,
                 availableSize: macSplitContainerSize,

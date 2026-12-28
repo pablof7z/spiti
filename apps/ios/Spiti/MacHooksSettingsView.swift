@@ -241,7 +241,7 @@ struct MacHookRuleEditorView: View {
     @State private var frontmatterText: String
     @State private var newArgKey: String = ""
     @State private var isCommandPickerPresented = false
-    @State private var resolvedParameters: [PluginCommandParameter]?
+    @State private var resolvedParameters: [CommandParameter]?
     @State private var paramCompletions: [String: [PluginCommandCompletion]] = [:]
     @State private var testPath: String = ""
     @State private var testGroup: String
@@ -279,12 +279,12 @@ struct MacHookRuleEditorView: View {
         return viewModel.availableCommands.first { $0.id.lowercased() == id }
     }
 
-    private var commandParameters: [PluginCommandParameter] {
+    private var commandParameters: [CommandParameter] {
         guard let id = draft.appCommand?.commandId else { return [] }
         return ParameterizedCommandCatalog.commandParameters(id: id, pluginHost: pluginHost)
     }
 
-    private var allDeclaredParameters: [PluginCommandParameter] {
+    private var allDeclaredParameters: [CommandParameter] {
         resolvedParameters ?? commandParameters
     }
 
@@ -744,7 +744,7 @@ struct MacHookRuleEditorView: View {
             nextCompletions[param.id] = await ParameterizedCommandCatalog.completeCommandArgument(
                 pluginHost: host,
                 canonicalCommandID: commandID,
-                parameterID: param.id,
+                parameter: param,
                 query: "",
                 boundArguments: bound
             )

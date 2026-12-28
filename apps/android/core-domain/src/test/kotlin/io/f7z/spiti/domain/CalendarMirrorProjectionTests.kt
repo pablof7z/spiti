@@ -37,7 +37,7 @@ class CalendarMirrorProjectionTests {
         val link = revised.description.substringAfterLast("\n\n")
         val decoded = NotesInviteLinkParser.parseNoteDeepLink(link)
         assertEquals(group, decoded?.groupId)
-        assertEquals("event.md", decoded?.path)
+        assertEquals("/event.md", decoded?.path)
         assertFalse(revised.description.contains("Private body"))
     }
 

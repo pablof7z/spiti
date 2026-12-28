@@ -1,4 +1,5 @@
 import Foundation
+import SpitiPluginKit
 import XCTest
 @testable import Spiti
 
@@ -205,7 +206,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
 
         let url = link!.url
         XCTAssertEqual(url.scheme, "spiti")
-        XCTAssertEqual(url.host, "note")
+        XCTAssertTrue(url.host?.hasPrefix("g-") == true)
         XCTAssertTrue(SpitiNoteDeepLink.isSpitiNoteURL(url))
 
         let parsed = SpitiNoteDeepLink(url: url)
@@ -216,61 +217,59 @@ final class AppleCalendarMirrorTests: XCTestCase {
         let link = SpitiNoteDeepLink(groupID: nil, path: "README.md")
         XCTAssertNotNil(link)
         let parsed = SpitiNoteDeepLink(url: link!.url)
-        XCTAssertEqual(parsed?.groupID, nil)
-        XCTAssertEqual(parsed?.path, "README.md")
+        XCTAssertEqual(parsed?.workspaceAddress, .defaultLocal)
+        XCTAssertEqual(parsed?.path, "/README.md")
 
         XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://pair#abc")!))
         XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "https://example.com/note?path=README.md")!))
-        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://note?group=not-a-uuid&path=README.md")!))
-        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://note?group=local&path=../secret.md")!))
-        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://note?group=local&path=/../secret")!))
-        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://note?group=local&path=/a&disposition=bogus")!))
+        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://note?group=local&path=README.md")!))
+        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://not-a-uuid/README.md")!))
+        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://local/../secret.md")!))
+        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://local/a?disposition=bogus")!))
     }
 
     func testNoteDeepLinkSupportsOpaqueLogicalPathsAndDispositions() throws {
         let groupID = UUID()
-        let rootURL = try XCTUnwrap(URL(string: "spiti://note?group=\(groupID.uuidString.lowercased())&path=/&disposition=new-window"))
+        let addr = SpitiWorkspaceAddress.forGroupID(groupID).hostString
+        let rootURL = try XCTUnwrap(URL(string: "spiti://\(addr)/?disposition=new-window"))
         let rootLink = try XCTUnwrap(SpitiNoteDeepLink(url: rootURL))
-        XCTAssertEqual(rootLink.groupID, groupID)
+        XCTAssertTrue(rootLink.matches(groupID: groupID))
         XCTAssertEqual(rootLink.path, "/")
         XCTAssertEqual(rootLink.disposition, .newWindow)
         XCTAssertEqual(SpitiNoteDeepLink(url: rootLink.url), rootLink)
 
-        let viewURL = try XCTUnwrap(URL(string: "spiti://note?group=\(groupID.uuidString.lowercased())&path=/views/todos&disposition=split-right"))
+        let viewURL = try XCTUnwrap(URL(string: "spiti://\(addr)/views/todos?disposition=split-right&split-size=33%25"))
         let viewLink = try XCTUnwrap(SpitiNoteDeepLink(url: viewURL))
         XCTAssertEqual(viewLink.path, "/views/todos")
-        XCTAssertEqual(viewLink.disposition, .split(.right))
+        XCTAssertEqual(viewLink.disposition, .splitRight)
+        XCTAssertEqual(viewLink.splitSize, .fraction(0.33))
         XCTAssertEqual(SpitiNoteDeepLink(url: viewLink.url), viewLink)
 
-        let draftURL = try XCTUnwrap(URL(string: "spiti://note?group=\(groupID.uuidString.lowercased())&path=/path1/non-existent&disposition=background-tab"))
+        let draftURL = try XCTUnwrap(URL(string: "spiti://\(addr)/path1/non-existent?disposition=background-tab"))
         let draftLink = try XCTUnwrap(SpitiNoteDeepLink(url: draftURL))
         XCTAssertEqual(draftLink.path, "/path1/non-existent")
         XCTAssertEqual(draftLink.disposition, .backgroundTab)
     }
 
-    func testGroupNameURIRoundTripAndRegistryResolution() throws {
-        let link = try XCTUnwrap(SpitiNoteDeepLink(groupName: "Personal", path: "/projects/spiti/work/uri"))
-        XCTAssertEqual(link.uri.absoluteString, "spiti://personal/projects/spiti/work/uri")
-        XCTAssertEqual(link.url.absoluteString, "spiti://personal/projects/spiti/work/uri")
-        XCTAssertTrue(SpitiNoteDeepLink.isSpitiNoteURL(link.uri))
+    func testOpaqueWorkspaceURIRoundTripAndRegistryResolution() throws {
+        let personalID = UUID()
+        let familyID = UUID()
+        let personalLink = try XCTUnwrap(SpitiNoteDeepLink(groupID: personalID, path: "/projects/spiti/work/uri"))
+        XCTAssertTrue(SpitiNoteDeepLink.isSpitiNoteURL(personalLink.uri))
         XCTAssertFalse(SpitiNoteDeepLink.isSpitiNoteURL(URL(string: "spiti://invite#peer.abc")))
         XCTAssertFalse(SpitiNoteDeepLink.isSpitiNoteURL(URL(string: "spiti://pair#pair.abc")))
         XCTAssertFalse(SpitiNoteDeepLink.isSpitiNoteURL(URL(string: "spiti://folder?path=/tmp")))
 
-        let parsed = try XCTUnwrap(SpitiNoteDeepLink(url: link.uri))
-        XCTAssertEqual(parsed, link)
-        XCTAssertNil(parsed.groupID)
-        XCTAssertEqual(parsed.groupName, "personal")
+        let parsed = try XCTUnwrap(SpitiNoteDeepLink(url: personalLink.uri))
+        XCTAssertEqual(parsed, personalLink)
         XCTAssertEqual(parsed.path, "/projects/spiti/work/uri")
 
-        let spacedURL = try XCTUnwrap(URL(string: "spiti://family-notes/trips/crete%20summer?disposition=split-right"))
+        let familyAddr = SpitiWorkspaceAddress.forGroupID(familyID).hostString
+        let spacedURL = try XCTUnwrap(URL(string: "spiti://\(familyAddr)/trips/crete%20summer?disposition=split-right"))
         let spacedLink = try XCTUnwrap(SpitiNoteDeepLink(url: spacedURL))
-        XCTAssertEqual(spacedLink.groupName, "family-notes")
         XCTAssertEqual(spacedLink.path, "/trips/crete summer")
-        XCTAssertEqual(spacedLink.disposition, .split(.right))
+        XCTAssertEqual(spacedLink.disposition, .splitRight)
 
-        let familyID = UUID()
-        let personalID = UUID()
         let registry = GroupRegistry(groups: [
             JoinedGroupEntry(location: .workspace(personalID), groupID: personalID, name: "Personal"),
             JoinedGroupEntry(location: .workspace(familyID), groupID: familyID, name: "Family Notes"),
@@ -359,37 +358,30 @@ final class AppleCalendarMirrorTests: XCTestCase {
     func testWorkspacePoolCommandRoutingRejectsMistypedParamsAndNeverRoutesToDetached() async throws {
         let dir = try makeTempDir()
         let pool = WorkspacePool(storageDirectory: dir, sharingEnabled: false)
+        pool.registerPoolAppCommands()
         let primaryID = UUID()
         let detachedID = UUID()
         pool.registerWindow(primaryID, location: .legacyRoot, isActive: false, isDetached: false)
         pool.registerWindow(detachedID, location: .legacyRoot, isActive: true, isDetached: true)
 
-        // Mistyped params are rejected at the IPC decode boundary instead of silently ignored.
+        // Mistyped params and deleted verbs are rejected at the IPC decode boundary.
         XCTAssertThrowsError(try JSONDecoder().decode(
             MacAppCommand.self,
-            from: Data(#"{"command":"navigate","params":{"path":"/","activate":"false"}}"#.utf8)
+            from: Data(#"{"command":"run","params":{"id":"workspace.open-uri","activate":"false"}}"#.utf8)
         ))
         XCTAssertThrowsError(try JSONDecoder().decode(
             MacAppCommand.self,
-            from: Data(#"{"command":"navigate","params":{"path":"/","disposition":123}}"#.utf8)
+            from: Data(#"{"command":"navigate","params":{"path":"/"}}"#.utf8)
         ))
 
-        // With detached window focused, navigate still routes to the primary window.
-        let nav = await pool.handleCommand(.navigate(MacAppNavigateCommand(
-            path: "/views/todos",
-            activate: false
+        // With detached window focused, workspace.open-uri routes to the primary window.
+        let nav = await pool.handleCommand(.run(MacAppRunCommand(
+            id: CommandID.openURI,
+            activate: false,
+            arguments: ["uri": .string("spiti://local/views/todos")]
         )))
         XCTAssertTrue(nav.ok)
         XCTAssertEqual(pool.pendingDeepLinkDelivery?.windowID, primaryID)
-
-        // With detached window focused, --new-window still targets the primary window to open the detached scene.
-        let newWin = await pool.handleCommand(.navigate(MacAppNavigateCommand(
-            path: "/",
-            disposition: .newWindow,
-            activate: false
-        )))
-        XCTAssertTrue(newWin.ok)
-        XCTAssertEqual(pool.pendingDetachedOpen?.windowID, primaryID)
     }
     #endif
 
@@ -402,10 +394,11 @@ final class AppleCalendarMirrorTests: XCTestCase {
         defer { server.stop() }
 
         let started = server.start(socketPath: sockPath) { command in
-            if case .navigate(let nav) = command,
-               nav.path == "/views/todos",
-               nav.disposition == .newTab,
-               nav.activate == false {
+            if case .run(let run) = command,
+               run.id == CommandID.openURI,
+               run.arguments["uri"] == .string("/views/todos"),
+               run.arguments[CommandParameterID.disposition] == .string("new-tab"),
+               run.activate == false {
                 return .success
             }
             return .failure("unexpected command: \(command)")
@@ -436,7 +429,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
             }
 
-            let payload = "{\"command\":\"navigate\",\"params\":{\"path\":\"/views/todos\",\"disposition\":\"new-tab\",\"activate\":false}}\n"
+            let payload = "{\"command\":\"run\",\"params\":{\"id\":\"workspace.open-uri\",\"arguments\":{\"uri\":\"/views/todos\",\"disposition\":\"new-tab\"},\"activate\":false}}\n"
             _ = payload.withCString { cstr in
                 Darwin.write(fd, cstr, strlen(cstr))
             }
@@ -783,7 +776,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertFalse(text.replacingOccurrences(of: "\r\n", with: "").contains("\r"))
         XCTAssertTrue(text.contains("DTSTART:20260710T143000Z\r\n"))
         XCTAssertTrue(text.contains("DTEND:20260710T160000Z\r\n"))
-        XCTAssertTrue(text.contains("URL:spiti://note?"))
+        XCTAssertTrue(text.contains("URL:spiti://local/"))
         XCTAssertEqual(ICalendarExporter.suggestedFilename(for: "Summer Trip"), "summer-trip.ics")
     }
 
@@ -842,7 +835,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
             XCTAssertLessThanOrEqual(rawLine.utf8.count, 75, "Line exceeded 75 octets: \(rawLine)")
         }
         let unfolded = text.replacingOccurrences(of: "\r\n ", with: "")
-        XCTAssertTrue(unfolded.contains("URL:spiti://note?"))
+        XCTAssertTrue(unfolded.contains("URL:spiti://g-"))
         let uidLine = try XCTUnwrap(unfolded.components(separatedBy: "\r\n").first { $0.hasPrefix("UID:") })
         XCTAssertFalse(uidLine.contains("/"))
         XCTAssertFalse(uidLine.contains(" "))

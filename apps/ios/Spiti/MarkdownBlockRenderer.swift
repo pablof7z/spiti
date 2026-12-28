@@ -716,30 +716,29 @@ struct MarkdownCardsGridView: View {
                     if let openLinkInSplit {
                         if let webURL = WorkspacePath.webURL(from: resolved.target) {
                             OpenDispositionContextMenuButtons(
-                                dispositions: [.split(.right), .split(.down), .newTab, .newWindow, .externalApp],
+                                dispositions: [.splitRight, .splitDown, .newTab, .newWindow, .externalApp],
                                 surface: .note,
-                                support: .webLink(surface: .note)
+                                capabilities: .webLink(surface: .note)
                             ) { disposition in
-                                openLinkInSplit(webURL.absoluteString, disposition)
+                                openLinkInSplit(webURL.absoluteString, PanePlacement(disposition: disposition))
                             }
-                        } else if let hoverSupport = hoverTarget?.support,
-                                  case .navigable(_, let supported) = hoverSupport,
-                                  supported.contains(.split(.right)) || supported.contains(.newTab) {
-                            let dispositions: [OpenDisposition] = [.split(.right), .split(.down), .newTab, .newWindow].filter { supported.contains($0) }
+                        } else if let hoverCapabilities = hoverTarget?.capabilities,
+                                  hoverCapabilities.supported.contains(.splitRight) || hoverCapabilities.supported.contains(.newTab) {
+                            let dispositions: [OpenDisposition] = [.splitRight, .splitDown, .newTab, .newWindow].filter { hoverCapabilities.supported.contains($0) }
                             OpenDispositionContextMenuButtons(
                                 dispositions: dispositions,
                                 surface: .note,
-                                support: hoverSupport
+                                capabilities: hoverCapabilities
                             ) { disposition in
-                                openLinkInSplit(resolved.target, disposition)
+                                openLinkInSplit(resolved.target, PanePlacement(disposition: disposition))
                             }
                         } else if !resolved.isExternal {
                             OpenDispositionContextMenuButtons(
-                                dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+                                dispositions: [.splitRight, .splitDown, .newTab, .newWindow],
                                 surface: .note,
-                                support: .allPaneTargets()
+                                capabilities: .allPaneTargets()
                             ) { disposition in
-                                openLinkInSplit(resolved.target, disposition)
+                                openLinkInSplit(resolved.target, PanePlacement(disposition: disposition))
                             }
                         }
                     }

@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -42,7 +43,7 @@ struct NotesResultList: View {
             onOpen: { path, disposition in
                 #if targetEnvironment(macCatalyst)
                 if disposition != .currentPane, let openResolvedNote {
-                    openResolvedNote(WorkspaceResolvedNoteTarget(path: path), disposition)
+                    openResolvedNote(WorkspaceResolvedNoteTarget(path: path), PanePlacement(disposition: disposition))
                     return
                 }
                 #endif

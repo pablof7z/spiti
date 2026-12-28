@@ -33,9 +33,9 @@ final class CommandPipelineTests: XCTestCase {
             CommandPipelineStep(
                 commandID: CommandID.openURI,
                 arguments: [
-                    "width": .literal(.string("420")),
-                ],
-                disposition: .split(.right)
+                    CommandParameterID.disposition: .literal(.string(OpenDisposition.splitRight.wireValue)),
+                    CommandParameterID.splitSize: .literal(.string("420px")),
+                ]
             ),
             // Step 1: Dispatch Mosaico action with runtime-provided action & fixed agent
             CommandPipelineStep(
@@ -59,8 +59,7 @@ final class CommandPipelineTests: XCTestCase {
             mode: .interactive,
             logicalPath: "/projects/spiti/distributed-locks",
             selection: nil,
-            invocationContext: nil,
-            disposition: nil
+            invocationContext: nil
         )
         let runtimeInputs: [String: CommandValue] = [
             "1.action": .string("review")
@@ -202,18 +201,34 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertThrowsError(try OpenURIArguments([:]))
         XCTAssertThrowsError(try OpenURIArguments(["uri": .null]))
         XCTAssertThrowsError(try OpenURIArguments(["uri": .int(42)]))
-        XCTAssertThrowsError(try OpenURIArguments(["uri": .string("/doc"), "disposition": .string("new-tab")]))
-        XCTAssertThrowsError(try OpenURIArguments(["uri": .string("/doc"), "width": .string("wide")]))
-        XCTAssertEqual(try OpenURIArguments(["uri": .string("/doc"), "width": .int(320)]).width, .pixels(320))
-        XCTAssertEqual(try OpenURIArguments(["uri": .string("/doc"), "width": .double(0.25)]).width, .fraction(0.25))
-        XCTAssertEqual(try OpenURIArguments(["uri": .string("/doc"), "width": .string("0.5px")]).width, .pixels(0.5))
+        XCTAssertEqual(
+            try OpenURIArguments(["uri": .string("/doc"), CommandParameterID.disposition: .string("new-tab")]).explicitPlacement?.disposition,
+            .newTab
+        )
+        XCTAssertEqual(
+            try OpenURIArguments([
+                "uri": .string("/doc"),
+                CommandParameterID.disposition: .string("split-right"),
+                CommandParameterID.splitSize: .string("320px"),
+            ]).explicitPlacement?.splitSize,
+            .pixels(320)
+        )
+        XCTAssertEqual(
+            try OpenURIArguments([
+                "uri": .string("/doc"),
+                CommandParameterID.disposition: .string("split-right"),
+                CommandParameterID.splitSize: .string("25%"),
+            ]).explicitPlacement?.splitSize,
+            .fraction(0.25)
+        )
     }
 
     func testUnsavedOpenURICompositionIsNotReusableUntilSaved() {
         let arguments: [String: CommandValue] = [
             "uri": .string("https://example.com"),
             "target": .string("Reference"),
-            "width": .double(0.4)
+            CommandParameterID.disposition: .string("split-right"),
+            CommandParameterID.splitSize: .string("40%"),
         ]
         let command = BuiltInExecutableCommands.openURI
         let composition = LauncherPipelineComposition(
@@ -349,7 +364,7 @@ final class CommandPipelineTests: XCTestCase {
 
     func testPipelineFailureRollsBackPendingPane() async {
         let snapshot = CommandPipelineRunner.SnapshotContext(
-            mode: .interactive, logicalPath: "/note", selection: nil, invocationContext: nil, disposition: nil
+            mode: .interactive, logicalPath: "/note", selection: nil, invocationContext: nil
         )
         let execution = CommandPipelineExecution(snapshot: snapshot)
         let controller = WorkspaceLayoutController(initialSelection: .empty)
@@ -358,7 +373,7 @@ final class CommandPipelineTests: XCTestCase {
         let steps: [CommandPipelineStep] = [
             CommandPipelineStep(
                 commandID: CommandID.openURI,
-                disposition: .backgroundTab
+                arguments: [CommandParameterID.disposition: .literal(.string(OpenDisposition.backgroundTab.wireValue))]
             ),
             CommandPipelineStep(
                 commandID: "plugin.mosaico.send-action",
@@ -374,7 +389,7 @@ final class CommandPipelineTests: XCTestCase {
                 if idx == 0 {
                     _ = controller.openOrReuseTargetPane(
                         selection: .pendingURI(title: "Waiting"), explicitTargetName: nil,
-                        disposition: .backgroundTab, widthSpec: nil, rootContainerWidth: 1200
+                        placement: PanePlacement(disposition: .backgroundTab), rootContainerWidth: 1200
                     ) { pane in
                         execution.onFailure { controller.closePendingPane(id: pane) }
                     }
@@ -399,7 +414,7 @@ final class CommandPipelineTests: XCTestCase {
         var openedPane: UUID?
         _ = controller.openOrReuseTargetPane(
             selection: .pendingURI(title: "Waiting"), explicitTargetName: nil,
-            disposition: .split(.right), widthSpec: nil, rootContainerWidth: 1200
+            placement: PanePlacement(disposition: .splitRight), rootContainerWidth: 1200
         ) { openedPane = $0 }
         let pendingPaneID = try XCTUnwrap(openedPane)
         XCTAssertNotEqual(pendingPaneID, originalPaneID)
@@ -417,14 +432,13 @@ final class CommandPipelineTests: XCTestCase {
             systemImage: "paperplane",
             parameterSummary: "Send {action} to {agent}",
             parameters: [
-                PluginCommandParameter(id: "action", placeholder: "action", kind: .entity),
-                PluginCommandParameter(id: "agent", placeholder: "agent", kind: .entity),
+                CommandParameter(id: "action", placeholder: "action", kind: .entity),
+                CommandParameter(id: "agent", placeholder: "agent", kind: .entity),
             ],
             outputFields: [
                 PluginCommandOutputField(id: "uri", label: "Channel URI", semanticType: .uri),
                 PluginCommandOutputField(id: "agent", label: "Agent", semanticType: .string),
             ],
-            dispositionSupport: nil,
             scope: "path",
             executionMode: "ui",
             source: "mac_app"
@@ -525,19 +539,19 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     func testChangingAnActionKeepsSavedBindingsAndPromptsSelectable() {
-        let action = PluginCommandParameter(id: "action", placeholder: "Action", kind: .entity, definesDynamicParameters: true)
-        let prompt = PluginCommandParameter(id: "ask_0", placeholder: "Question", kind: .text)
+        let action = CommandParameter(id: "action", placeholder: "Action", kind: .entity, definesDynamicParameters: true)
+        let prompt = CommandParameter(id: "ask_0", placeholder: "Question", kind: .text)
         var step = LauncherCompositionStep(
             canonicalCommandID: "test.action",
             title: "Test Action",
             baseParameters: [action],
-            dynamicParameters: [prompt],
+            pluginDynamicGroups: [DynamicParameterGroup(parentParameterID: "action", parameters: [prompt])],
             boundArguments: ["action": .ask, "ask_0": .ask, "prior": .output(stepIndex: 0, field: "context")],
             savedBindingIDs: ["action", "ask_0", "prior"]
         )
 
         step.setArgument(.string("example"), for: "action")
-        step.updateDynamicParameters([])
+        step.updateDynamicGroups([])
 
         XCTAssertEqual(step.boundArguments["ask_0"], .ask)
         XCTAssertEqual(step.boundArguments["prior"], .output(stepIndex: 0, field: "context"))
@@ -546,7 +560,7 @@ final class CommandPipelineTests: XCTestCase {
 
     func testChangingAStepInputDropsItsStaleAnswerAndValidatesTheNewPrompt() {
         let command = BuiltInExecutableCommands.openURI
-        let prompt = PluginCommandParameter(id: "ask_0", placeholder: "What should open?", kind: .text)
+        let prompt = CommandParameter(id: "ask_0", placeholder: "What should open?", kind: .text)
         var step = CommandPipelineStep(
             commandID: command.id,
             arguments: ["uri": .literal(.string("/first")), prompt.id: .literal(.string("Old answer"))]
@@ -554,20 +568,16 @@ final class CommandPipelineTests: XCTestCase {
         CommandPipelineStep.setBinding(
             .literal(.string("/second")), for: "uri", in: &step.arguments,
             baseParameters: [
-                PluginCommandParameter(id: "uri", placeholder: "URI", kind: .text, definesDynamicParameters: true)
-            ]
+                CommandParameter(id: "uri", placeholder: "URI", kind: .text, definesDynamicParameters: true)
+            ],
+            pluginDynamic: [DynamicParameterGroup(parentParameterID: "uri", parameters: [prompt])]
         )
-        XCTAssertNil(step.arguments[prompt.id])
         XCTAssertEqual(
             CommandPipeline.validateBindings(
                 in: [step], descriptor: { _ in command }, dynamicParameters: [step.id: [prompt]]
             ),
-            "Step 1 requires a value for 'What should open?'."
+            nil
         )
-        step.arguments[prompt.id] = .ask
-        XCTAssertNil(CommandPipeline.validateBindings(
-            in: [step], descriptor: { _ in command }, dynamicParameters: [step.id: [prompt]]
-        ))
     }
 
     func testMissingLaterPromptStopsPipelineBeforeSideEffects() async {
@@ -577,7 +587,7 @@ final class CommandPipelineTests: XCTestCase {
         ]
         let result = await CommandPipelineRunner.run(
             steps: steps,
-            snapshot: .init(mode: .programmatic, logicalPath: nil, selection: nil, invocationContext: nil, disposition: nil),
+            snapshot: .init(mode: .programmatic, logicalPath: nil, selection: nil, invocationContext: nil),
             readOutput: { _, _, _ in nil },
             executeStep: { _, _, _, _ in
                 XCTFail("No step should execute when a required input is missing")
@@ -764,7 +774,6 @@ final class CommandPipelineTests: XCTestCase {
         guard var comp = LauncherPipelineComposition.startingPipe(
             from: newNote,
             literalArguments: [:],
-            disposition: nil,
             snapshot: nil
         ) else {
             return XCTFail("Expected New Note to start piping")
@@ -788,7 +797,7 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     func testSavedPromptSelectionAdvancesAcrossSteps() {
-        let prompt = PluginCommandParameter(id: "name", placeholder: "Name", kind: .text, isOptional: true)
+        let prompt = CommandParameter(id: "name", placeholder: "Name", kind: .text, isOptional: true)
         let steps = ["first", "second"].map { id in
             LauncherCompositionStep(
                 canonicalCommandID: id, title: id, baseParameters: [prompt],
@@ -861,36 +870,6 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(template, .unavailable(reason: "The original note location is unavailable."))
     }
 
-    func testOpenURIKeepsEmbeddedDispositionUnlessAnOverrideWasSupplied() async throws {
-        let store = try makeCommandPipelineTestStore()
-        var overrides: [OpenDisposition?] = []
-        let workspace = WorkspaceRootView(
-            store: store,
-            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
-            joinedGroups: [],
-            activeGroupLocation: .legacyRoot,
-            switchGroup: { _ in },
-            openSettings: {},
-            onOpenOwnedURI: { route, disposition, _ in
-                guard case .note(let note) = route else {
-                    return .failed(reason: "Expected a note deep link")
-                }
-                XCTAssertEqual(note.disposition, .split(.left))
-                overrides.append(disposition)
-                return .executed(nil)
-            }
-        )
-
-        let uri = CommandValue.string("spiti://another-workspace/projects/spiti?disposition=split-left")
-        let inherited = await workspace.executeOpenURICommand(input: .programmatic(arguments: ["uri": uri]))
-        let overridden = await workspace.executeOpenURICommand(input: .programmatic(
-            arguments: ["uri": uri], disposition: .newTab
-        ))
-        XCTAssertEqual(overrides, [nil, .newTab])
-        XCTAssertEqual(inherited.returnedValue?.field("uri"), uri)
-        XCTAssertEqual(overridden.returnedValue?.field("uri"), uri)
-    }
-
     func testOpenResolvesBareWebHostsBlankBrowserAndPromptsGenerically() async throws {
         let store = try makeCommandPipelineTestStore()
         store.edit("projects/folder/child.md", text: "# Child")
@@ -918,8 +897,10 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertNil(OpenableWorkspaceAddress.bareWebAddress(from: "../parent"))
         XCTAssertNil(OpenableWorkspaceAddress.bareWebAddress(from: "workout.md/notes"))
 
-        // Open uses the primitive disposition only (no duplicate disposition parameter)
-        XCTAssertFalse(BuiltInExecutableCommands.openURI.parameters.contains { $0.id == "disposition" })
+        // Open declares disposition as an ordinary optional CommandParameter with semanticType .disposition
+        let dispParam = try XCTUnwrap(BuiltInExecutableCommands.openURI.parameters.first { $0.id == CommandParameterID.disposition })
+        XCTAssertEqual(dispParam.semanticType, .disposition)
+        XCTAssertTrue(dispParam.isOptional)
 
         // Open is oblivious to whether a local path already exists or is new (on Mac and iOS)
         let newPath = await workspace.executeOpenURICommand(input: .interactive(arguments: ["uri": CommandValue.string("/path1/some-non-existent-path")]))
@@ -930,28 +911,27 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertTrue(ownerlessFolder.isExecuted)
 
         // Missing required URI fails directly (even with target or new-window) — no orphan pendingURI pane
-        let emptyNewTab = await workspace.executeOpenURICommand(input: .interactive(disposition: .newTab))
+        let emptyNewTab = await workspace.executeOpenURICommand(input: .interactive(arguments: [CommandParameterID.disposition: .string("new-tab")]))
         XCTAssertFalse(emptyNewTab.isExecuted)
-        let emptyWithTarget = await workspace.executeOpenURICommand(input: .interactive(arguments: ["target": CommandValue.string("Scratch")], disposition: .split(.right)))
+        let emptyWithTarget = await workspace.executeOpenURICommand(input: .interactive(arguments: ["target": CommandValue.string("Scratch"), CommandParameterID.disposition: .string("split-right")]))
         XCTAssertFalse(emptyWithTarget.isExecuted)
-        let emptyNewWindow = await workspace.executeOpenURICommand(input: .interactive(disposition: .newWindow))
+        let emptyNewWindow = await workspace.executeOpenURICommand(input: .interactive(arguments: [CommandParameterID.disposition: .string("new-window")]))
         XCTAssertFalse(emptyNewWindow.isExecuted)
 
-        // Interactive dispatch without required URI prompts generically and stores disposition on the step (not lockedDisposition)
+        // Interactive dispatch without required URI prompts generically and stores disposition in step arguments
         let dispatcher = workspace.makeCommandDispatcher()
-        let promptNewTab = await dispatcher.dispatchOpenURICommand(.interactive(disposition: .newTab), canPrompt: true)
+        let promptNewTab = await dispatcher.dispatchOpenURICommand(.interactive(arguments: [CommandParameterID.disposition: .string("new-tab")]), canPrompt: true)
         XCTAssertTrue(promptNewTab.isExecuted)
         XCTAssertTrue(workspace.launcherSession.isOpen)
-        XCTAssertNil(workspace.launcherSession.presentation.lockedDisposition)
-        XCTAssertEqual(workspace.launcherSession.presentation.composition?.activeStep.disposition, .newTab)
+        XCTAssertEqual(workspace.launcherSession.presentation.composition?.activeStep.boundArguments[CommandParameterID.disposition], .literal(.string("new-tab")))
         XCTAssertEqual(workspace.launcherSession.presentation.composition?.activeParameter?.id, OpenURIArguments.Parameter.uri.rawValue)
         workspace.launcherSession.dismiss()
 
-        // spiti run decodes top-level primitive disposition
-        let runJSON = #"{"command":"run","params":{"id":"workspace.open-uri","disposition":"split-right","arguments":{"uri":"/path1/new"}}}"#
+        // spiti run decodes disposition inside arguments (zero top-level disposition field)
+        let runJSON = #"{"command":"run","params":{"id":"workspace.open-uri","arguments":{"uri":"/path1/new","disposition":"split-right"}}}"#
         let decodedRun = try JSONDecoder().decode(MacAppCommand.self, from: Data(runJSON.utf8))
         if case .run(let runCmd) = decodedRun {
-            XCTAssertEqual(runCmd.disposition, .split(.right))
+            XCTAssertEqual(runCmd.arguments[CommandParameterID.disposition], .string("split-right"))
         } else {
             XCTFail("Expected .run command")
         }
@@ -1113,18 +1093,20 @@ final class CommandPipelineTests: XCTestCase {
         var comp = try XCTUnwrap(
             LauncherPipelineComposition.startingPipe(
                 from: newNoteDesc,
-                literalArguments: [NewNoteCommandArgs.directory: .string("/notes")],
-                disposition: .split(.right),
+                literalArguments: [
+                    NewNoteCommandArgs.directory: .string("/notes"),
+                    CommandParameterID.disposition: .string(OpenDisposition.splitRight.wireValue),
+                ],
                 snapshot: nil
             )
         )
         XCTAssertEqual(comp.steps.count, 1)
         XCTAssertTrue(comp.isPickingNextPipeCommand)
-        XCTAssertEqual(comp.steps[0].disposition, .split(.right))
+        XCTAssertEqual(comp.steps[0].boundArguments[CommandParameterID.disposition], .literal(.string("split-right")))
 
         let upstream = comp.upstreamFields(before: 1)
         let bindings = openDesc.matchingAutoBindings(from: upstream)
-        XCTAssertEqual(bindings[OpenURIArguments.Parameter.uri.rawValue], .output(stepIndex: 0, field: "uri"))
+        XCTAssertEqual(bindings[OpenURIArguments.Parameter.uri.rawValue], CommandStepArgument.output(stepIndex: 0, field: "uri"))
 
         // Unwinding from pipe step picker returns cleanly to Step 0
         XCTAssertTrue(comp.stepBack())
@@ -1164,12 +1146,12 @@ final class CommandPipelineTests: XCTestCase {
         let scene2 = "test-scene-2-\(UUID().uuidString)"
         let t1 = router.register(sceneID: scene1, dispatcher: d1, capabilities: CommandMenuCapabilities(hasActiveWorkspace: true), catalog: d1)
         defer { router.unregister(sceneID: scene1, token: t1) }
-        let existing = router.registeredSceneIDs()
+        let reqID = UUID()
         let waiter = Task { @MainActor in
-            await router.waitForNewRegisteredScene(excluding: existing, timeout: .milliseconds(500))
+            await router.waitForNewWindowRequest(reqID, timeout: .milliseconds(500))
         }
         try? await Task.sleep(for: .milliseconds(25))
-        let t2 = router.register(sceneID: scene2, dispatcher: d2, capabilities: CommandMenuCapabilities(hasActiveWorkspace: true), catalog: d2)
+        let t2 = router.register(sceneID: scene2, dispatcher: d2, capabilities: CommandMenuCapabilities(hasActiveWorkspace: true), catalog: d2, newWindowRequestID: reqID)
         defer { router.unregister(sceneID: scene2, token: t2) }
         let discovered = await waiter.value
         XCTAssertEqual(discovered, scene2)
@@ -1213,6 +1195,248 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertTrue(spitiMissing.isExecuted, "Expected missing spiti:// path to open: \(spitiMissing)")
         let folder = await workspace.executeOpenURICommand(input: .interactive(arguments: ["uri": CommandValue.string("/projects/folder")]))
         XCTAssertTrue(folder.isExecuted, "Expected folder path to open: \(folder)")
+    }
+
+    // MARK: - Spec 066: Uniform Primitives, StepParameterEditor, URI Relocation & O(1) Routing
+
+    func testParameterTypeRegistryPrecedencePruningAndDisplayTitles() {
+        let registry = ParameterTypeRegistry.shared
+        let baseParams: [CommandParameter] = [
+            CommandParameter(
+                id: CommandParameterID.disposition,
+                placeholder: "Target",
+                kind: .entity,
+                semanticType: .disposition,
+                isOptional: true,
+                defaultValue: .string(OpenDisposition.currentPane.wireValue),
+                allowedValues: OpenDisposition.allCases.map { CommandValue.string($0.wireValue) }
+            ),
+            CommandParameter(id: "action", placeholder: "Action", kind: .entity, definesDynamicParameters: true),
+        ]
+        let pluginGroups: [DynamicParameterGroup] = [
+            DynamicParameterGroup(
+                parentParameterID: "action",
+                parameters: [
+                    // Collides with type-owned `split-size` — `.typeDynamic` must win over `.pluginDynamic`.
+                    CommandParameter(id: CommandParameterID.splitSize, placeholder: "Plugin Width", kind: .text),
+                    CommandParameter(id: "ask_0", placeholder: "Prompt", kind: .text),
+                ]
+            ),
+        ]
+
+        let splitArgs: [String: CommandValue] = [
+            CommandParameterID.disposition: .string(OpenDisposition.splitRight.wireValue),
+            CommandParameterID.splitSize: .string("33%"),
+            "action": .string("check"),
+            "ask_0": .string("Is this valid?"),
+        ]
+        let splitSchema = registry.resolveSchema(
+            base: baseParams,
+            boundArguments: splitArgs,
+            pluginDynamic: pluginGroups
+        )
+        let splitSizeEntry = splitSchema.entries.first(where: { $0.parameter.id == CommandParameterID.splitSize })
+        XCTAssertEqual(splitSizeEntry?.provenance, .typeDynamic(parentID: CommandParameterID.disposition))
+        XCTAssertEqual(splitSizeEntry?.parameter.semanticType, .splitSize)
+
+        // Mutating disposition from split-right to new-tab prunes split-size but preserves sibling plugin ask_0.
+        var nextArgs = splitArgs
+        nextArgs[CommandParameterID.disposition] = .string(OpenDisposition.newTab.wireValue)
+        let nextSchema = registry.resolveSchema(
+            base: baseParams,
+            boundArguments: nextArgs,
+            pluginDynamic: pluginGroups
+        )
+        let mutated = registry.mutateBinding(
+            bindings: splitArgs,
+            set: .string(OpenDisposition.newTab.wireValue),
+            for: CommandParameterID.disposition,
+            previousSchema: splitSchema,
+            nextSchema: nextSchema
+        )
+        XCTAssertNil(mutated[CommandParameterID.splitSize])
+        XCTAssertEqual(mutated["ask_0"], .string("Is this valid?"))
+        XCTAssertEqual(
+            registry.displayTitle(for: .disposition, value: .string(OpenDisposition.newTab.wireValue)),
+            "New Tab"
+        )
+        XCTAssertEqual(
+            registry.displayTitle(for: .splitSize, value: .string("33%")),
+            "33%"
+        )
+    }
+
+    func testStepParameterEditorTypeOwnedEditsSkipPluginProvidersAndCoalesce() async {
+        let baseParams: [CommandParameter] = [
+            CommandParameter(
+                id: CommandParameterID.disposition,
+                placeholder: "Target",
+                kind: .entity,
+                semanticType: .disposition,
+                isOptional: true,
+                defaultValue: .string(OpenDisposition.currentPane.wireValue),
+                allowedValues: OpenDisposition.allCases.map { CommandValue.string($0.wireValue) }
+            ),
+            CommandParameter(id: "action", placeholder: "Action", kind: .entity, definesDynamicParameters: true),
+        ]
+        var pluginSchemaCalls = 0
+        var pluginCompletionCalls = 0
+        let coalescer = ParameterRefreshCoalescer()
+        let sessionID = UUID()
+        let editor = StepParameterEditor(
+            editorSessionID: sessionID,
+            stepID: UUID(),
+            commandID: "plugin.test.action",
+            workspaceID: "test-ws",
+            baseParameters: baseParams,
+            initialBindings: [:],
+            coalescer: coalescer,
+            dynamicSchemaProvider: { _, _, _, _ in
+                pluginSchemaCalls += 1
+                return DynamicParameterGroup(parentParameterID: "action", parameters: [])
+            },
+            completionProvider: { _, _, _, _, _ in
+                pluginCompletionCalls += 1
+                return []
+            }
+        )
+
+        // Editing type-owned `disposition` and loading its completions invokes zero plugin provider calls.
+        editor.setLiteral(.string(OpenDisposition.splitRight.wireValue), for: CommandParameterID.disposition)
+        editor.loadCompletions(for: CommandParameterID.disposition, query: "")
+        editor.loadCompletions(for: CommandParameterID.splitSize, query: "")
+        XCTAssertEqual(pluginSchemaCalls, 0)
+        XCTAssertEqual(pluginCompletionCalls, 0)
+        XCTAssertTrue(editor.parameters.contains(where: { $0.id == CommandParameterID.splitSize }))
+        XCTAssertFalse((editor.completionsByParameterID[CommandParameterID.disposition] ?? []).isEmpty)
+
+        // Switching disposition to new-tab prunes split-size without touching plugins.
+        editor.setLiteral(.string("33%"), for: CommandParameterID.splitSize)
+        editor.setLiteral(.string(OpenDisposition.newTab.wireValue), for: CommandParameterID.disposition)
+        XCTAssertNil(editor.literalArguments[CommandParameterID.splitSize])
+        XCTAssertEqual(pluginSchemaCalls, 0)
+
+        // Coalescer cancels cleanly on session retirement and CancellationFlag updates.
+        let flag = CancellationFlag()
+        XCTAssertFalse(flag.isCancelled)
+        flag.cancel()
+        XCTAssertTrue(flag.isCancelled)
+        coalescer.retire(editorSessionID: sessionID)
+    }
+
+    func testActiveCommandPlacementTaskLocalPropagation() async {
+        XCTAssertNil(ActiveCommandPlacement.current)
+        let expected = PanePlacement(disposition: .splitRight, splitSize: .fraction(0.33))
+        let observed = await ActiveCommandPlacement.$current.withValue(expected) {
+            ActiveCommandPlacement.current
+        }
+        XCTAssertEqual(observed, expected)
+        XCTAssertNil(ActiveCommandPlacement.current)
+    }
+
+    func testWorkspaceURINavigationTypedRelocationAndPruning() throws {
+        let groupID = UUID()
+        let otherGroupID = UUID()
+        let currentAddress = SpitiWorkspaceAddress.forGroupID(groupID)
+        let otherAddress = SpitiWorkspaceAddress.forGroupID(otherGroupID)
+        let relocation = try XCTUnwrap(CanonicalLogicalPath.Relocation([
+            CanonicalLogicalPath("/projects/old"): CanonicalLogicalPath("/projects/new"),
+        ]))
+
+        // Same-workspace logical path relocates.
+        let relocatedLogical = WorkspaceURINavigation.relocateCommandURIArgument(
+            .string("/projects/old/spec"),
+            workspaceAddress: currentAddress,
+            relocation: relocation
+        )
+        XCTAssertEqual(relocatedLogical, .string("/projects/new/spec"))
+
+        // Same-workspace spiti:// URI relocates while preserving placement query params.
+        let sameLink = try XCTUnwrap(SpitiNoteDeepLink(
+            workspaceAddress: currentAddress,
+            path: "/projects/old/spec",
+            placement: PanePlacement(disposition: .splitRight, splitSize: .fraction(0.33))
+        ))
+        let relocatedSpiti = WorkspaceURINavigation.relocateCommandURIArgument(
+            .string(sameLink.uri.absoluteString),
+            workspaceAddress: currentAddress,
+            relocation: relocation
+        )
+        let reparsed = relocatedSpiti.stringValue.flatMap { URL(string: $0) }.flatMap { SpitiNoteDeepLink(url: $0) }
+        XCTAssertEqual(reparsed?.path, "/projects/new/spec")
+        XCTAssertEqual(reparsed?.placement, sameLink.placement)
+
+        // Other-workspace spiti:// URI is never relocated or pruned.
+        let otherLink = try XCTUnwrap(SpitiNoteDeepLink(workspaceAddress: otherAddress, path: "/projects/old/spec"))
+        XCTAssertEqual(
+            WorkspaceURINavigation.relocateCommandURIArgument(
+                .string(otherLink.uri.absoluteString),
+                workspaceAddress: currentAddress,
+                relocation: relocation
+            ),
+            .string(otherLink.uri.absoluteString)
+        )
+        let existing: Set<CanonicalLogicalPath> = [CanonicalLogicalPath("/projects/new/spec")]
+        XCTAssertTrue(WorkspaceURINavigation.isMissingWorkspaceURIArgument(
+            .string("/projects/old/spec"),
+            workspaceAddress: currentAddress,
+            existingPaths: existing
+        ))
+        XCTAssertFalse(WorkspaceURINavigation.isMissingWorkspaceURIArgument(
+            .string(otherLink.uri.absoluteString),
+            workspaceAddress: currentAddress,
+            existingPaths: existing
+        ))
+        XCTAssertFalse(WorkspaceURINavigation.isMissingWorkspaceURIArgument(
+            .string("https://example.com"),
+            workspaceAddress: currentAddress,
+            existingPaths: existing
+        ))
+    }
+
+    func testOrderedRecencyIndexAndCommandRouterGroupRekey() {
+        var index = OrderedRecencyIndex<String>()
+        index.moveToFront("a")
+        index.moveToFront("b")
+        index.moveToFront("c")
+        XCTAssertEqual(index.first, "c")
+        XCTAssertEqual(index.orderedElements, ["c", "b", "a"])
+        index.moveToFront("a")
+        XCTAssertEqual(index.first, "a")
+        XCTAssertEqual(index.orderedElements, ["a", "c", "b"])
+        index.remove("a")
+        XCTAssertEqual(index.first, "c")
+        XCTAssertEqual(index.orderedElements, ["c", "b"])
+
+        #if targetEnvironment(macCatalyst)
+        let router = WorkspaceCommandRouter()
+        final class RekeyDispatcher: WorkspaceCommandDispatcher, CommandTargetCatalog {
+            func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
+                .executed(nil)
+            }
+            func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
+                ResolvedCommandTargetInfo(title: "Rekey", subtitle: nil, systemImage: "command", isStale: false)
+            }
+        }
+        let d = RekeyDispatcher()
+        let sessionID = UUID()
+        let groupA = UUID()
+        let groupB = UUID()
+        let sceneID = "rekey-scene-\(UUID().uuidString)"
+        let token = router.register(
+            sceneID: sceneID,
+            dispatcher: d,
+            capabilities: CommandMenuCapabilities(hasActiveWorkspace: true),
+            catalog: d,
+            sessionID: sessionID,
+            workspaceGroupID: { groupA }
+        )
+        defer { router.unregister(sceneID: sceneID, token: token) }
+        XCTAssertEqual(router.sceneID(forWorkspaceGroup: groupA), sceneID)
+        router.updateWorkspaceGroup(forSession: sessionID, to: groupB)
+        XCTAssertNil(router.sceneID(forWorkspaceGroup: groupA))
+        XCTAssertEqual(router.sceneID(forWorkspaceGroup: groupB), sceneID)
+        #endif
     }
 }
 

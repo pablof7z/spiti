@@ -37,97 +37,75 @@ extension HotkeyModifiers {
     }
 }
 
-/// Configurable modifier-to-disposition actions for opening navigation targets on Mac.
-enum NavigationModifierAction: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
-    case backgroundTab
-    case newTab
-    case splitRight
-    case splitBelow
-    case newWindow
+extension OpenDisposition {
+    /// Configurable modifier-to-disposition actions for opening navigation targets on Mac.
+    static let configurableModifierDispositions: [OpenDisposition] = [
+        .backgroundTab,
+        .newTab,
+        .splitRight,
+        .splitDown,
+        .newWindow,
+    ]
 
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .backgroundTab: return "Background Tab"
-        case .newTab: return "New Tab"
-        case .splitRight: return "Split Right"
-        case .splitBelow: return "Split Below"
-        case .newWindow: return "New Window"
-        }
-    }
-
-    var feedforwardSuffix: String {
-        disposition.presentation(surface: .launcher, support: .allPaneTargets()).feedforwardSuffix ?? ""
-    }
-
-    var defaultModifiers: NavigationModifiers? {
+    var defaultNavigationModifiers: NavigationModifiers? {
         switch self {
         case .backgroundTab: return [.command]
         case .newTab: return [.command, .shift]
         case .splitRight: return [.shift]
-        case .splitBelow: return nil
+        case .splitDown: return nil
         case .newWindow: return [.command, .option]
+        default: return nil
         }
     }
 
-    var disposition: OpenDisposition {
-        switch self {
-        case .backgroundTab: return .backgroundTab
-        case .newTab: return .newTab
-        case .splitRight: return .split(.right)
-        case .splitBelow: return .split(.down)
-        case .newWindow: return .newWindow
-        }
+    var modifierSettingsTitle: String {
+        shortLabel()
     }
 }
 
-/// Bijective table mapping navigation modifier chords to `NavigationModifierAction`s.
-/// Enforces non-empty chords and 1:1 uniqueness across actions.
+/// Bijective table mapping navigation modifier chords directly to `OpenDisposition`s.
+/// Enforces non-empty chords and 1:1 uniqueness across dispositions.
 struct NavigationModifierMap: Equatable, Hashable, Sendable {
-    private var bindings: [NavigationModifierAction: NavigationModifiers]
+    private var bindings: [OpenDisposition: NavigationModifiers]
 
-    init(bindings: [NavigationModifierAction: NavigationModifiers] = [:]) {
+    init(bindings: [OpenDisposition: NavigationModifiers] = [:]) {
         self.bindings = [:]
-        for action in NavigationModifierAction.allCases {
-            if let mods = bindings[action] {
-                set(mods, for: action)
+        for disposition in OpenDisposition.configurableModifierDispositions {
+            if let mods = bindings[disposition] {
+                set(mods, for: disposition)
             }
         }
     }
 
     static let defaults: NavigationModifierMap = {
         var map = NavigationModifierMap()
-        for action in NavigationModifierAction.allCases {
-            if let mods = action.defaultModifiers {
-                map.set(mods, for: action)
+        for disposition in OpenDisposition.configurableModifierDispositions {
+            if let mods = disposition.defaultNavigationModifiers {
+                map.set(mods, for: disposition)
             }
         }
         return map
     }()
 
-    func modifiers(for action: NavigationModifierAction) -> NavigationModifiers? {
-        bindings[action]
-    }
-
-    func action(for modifiers: NavigationModifiers) -> NavigationModifierAction? {
-        guard !modifiers.isEmpty else { return nil }
-        return NavigationModifierAction.allCases.first { bindings[$0] == modifiers }
+    func modifiers(for disposition: OpenDisposition) -> NavigationModifiers? {
+        bindings[disposition]
     }
 
     func disposition(for modifiers: NavigationModifiers) -> OpenDisposition? {
-        action(for: modifiers)?.disposition
+        guard !modifiers.isEmpty else { return nil }
+        return OpenDisposition.configurableModifierDispositions.first { bindings[$0] == modifiers }
     }
 
-    mutating func set(_ modifiers: NavigationModifiers?, for action: NavigationModifierAction) {
+    mutating func set(_ modifiers: NavigationModifiers?, for disposition: OpenDisposition) {
         guard let modifiers, !modifiers.isEmpty else {
-            bindings.removeValue(forKey: action)
+            bindings.removeValue(forKey: disposition)
             return
         }
-        for (existingAction, existingModifiers) in bindings where existingAction != action && existingModifiers == modifiers {
-            bindings.removeValue(forKey: existingAction)
+        for (existingDisposition, existingModifiers) in bindings
+            where existingDisposition != disposition && existingModifiers == modifiers {
+            bindings.removeValue(forKey: existingDisposition)
         }
-        bindings[action] = modifiers
+        bindings[disposition] = modifiers
     }
 }
 
@@ -136,9 +114,9 @@ extension NavigationModifierMap: Codable {
         let container = try decoder.singleValueContainer()
         let raw = try container.decode([String: NavigationModifiers].self)
         var map = NavigationModifierMap()
-        for action in NavigationModifierAction.allCases {
-            if let mods = raw[action.rawValue] {
-                map.set(mods, for: action)
+        for disposition in OpenDisposition.configurableModifierDispositions {
+            if let mods = raw[disposition.wireValue] {
+                map.set(mods, for: disposition)
             }
         }
         self = map
@@ -146,9 +124,9 @@ extension NavigationModifierMap: Codable {
 
     func encode(to encoder: Encoder) throws {
         var raw: [String: NavigationModifiers] = [:]
-        for action in NavigationModifierAction.allCases {
-            if let mods = bindings[action], !mods.isEmpty {
-                raw[action.rawValue] = mods
+        for disposition in OpenDisposition.configurableModifierDispositions {
+            if let mods = bindings[disposition], !mods.isEmpty {
+                raw[disposition.wireValue] = mods
             }
         }
         var container = encoder.singleValueContainer()
@@ -156,73 +134,62 @@ extension NavigationModifierMap: Codable {
     }
 }
 
-/// Declares which open dispositions a navigation target or launcher command supports.
-enum DispositionSupport: Equatable, Hashable, Sendable {
-    case none
-    case navigable(defaultDisposition: OpenDisposition, supported: Set<OpenDisposition>)
-
-    static func navigable(
-        default defaultDisposition: OpenDisposition,
-        supported: Set<OpenDisposition>
-    ) -> DispositionSupport {
-        .navigable(defaultDisposition: defaultDisposition, supported: supported.union([defaultDisposition.baseDisposition]))
-    }
-
-    static func allPaneTargets(default defaultDisposition: OpenDisposition = .currentPane) -> DispositionSupport {
-        .navigable(
-            default: defaultDisposition,
-            supported: [.currentPane, .backgroundTab, .newTab, .split(.left), .split(.right), .split(.up), .split(.down), .newWindow]
-        )
-    }
-
-    static let windowOnly: DispositionSupport = .navigable(
-        default: .currentPane,
-        supported: [.currentPane, .newWindow]
-    )
-
-    static func webLink(surface: NavigationSurface, defaultDisposition: OpenDisposition? = nil) -> DispositionSupport {
+extension OpenTargetCapabilities {
+    static func webLink(
+        surface: NavigationSurface,
+        defaultDisposition: OpenDisposition? = nil
+    ) -> OpenTargetCapabilities {
         let defaultDisp: OpenDisposition
         switch surface {
         case .webPane: defaultDisp = .currentPane
         case .launcher: defaultDisp = .newTab
         default: defaultDisp = .externalApp
         }
-        return .navigable(
-            default: defaultDisposition ?? defaultDisp,
-            supported: [.currentPane, .backgroundTab, .newTab, .split(.right), .split(.down), .newWindow, .externalApp]
+        return OpenTargetCapabilities(
+            defaultDisposition: defaultDisposition ?? defaultDisp,
+            supported: [.currentPane, .backgroundTab, .newTab, .splitRight, .splitDown, .newWindow, .externalApp]
         )
     }
+
+    static let externalOnly = OpenTargetCapabilities(
+        defaultDisposition: .externalApp,
+        supported: [.externalApp]
+    )
 }
 
 /// Pure, deterministic navigation policy shared across platforms and surfaces.
-/// Precedence: explicit disposition > configured modifier map (if supported) > web-link Option flip > target default.
+/// Precedence: explicit placement > configured modifier map (if supported) > web-link Option flip > target default.
 enum WorkspaceNavigationPolicy {
     static func resolve(
-        support: DispositionSupport,
+        capabilities: OpenTargetCapabilities?,
         surface: NavigationSurface,
         modifiers: NavigationModifiers = [],
         modifierMap: NavigationModifierMap = .defaults,
-        explicitDisposition: OpenDisposition? = nil
-    ) -> OpenDisposition {
-        if let explicitDisposition { return explicitDisposition }
-        if let override = modifierDisposition(for: support, surface: surface, modifiers: modifiers, modifierMap: modifierMap) {
-            return override
+        explicitPlacement: PanePlacement? = nil
+    ) -> PanePlacement {
+        if let explicitPlacement { return explicitPlacement }
+        if let override = modifierDisposition(
+            for: capabilities,
+            surface: surface,
+            modifiers: modifiers,
+            modifierMap: modifierMap
+        ) {
+            return PanePlacement(disposition: override)
         }
-        guard case .navigable(let defaultDisposition, _) = support else { return .currentPane }
-        return defaultDisposition
+        return PanePlacement(disposition: capabilities?.defaultDisposition ?? .currentPane)
     }
 
     static func modifierDisposition(
-        for support: DispositionSupport,
+        for capabilities: OpenTargetCapabilities?,
         surface: NavigationSurface,
         modifiers: NavigationModifiers,
         modifierMap: NavigationModifierMap = .defaults
     ) -> OpenDisposition? {
-        guard case .navigable(_, let supported) = support, !modifiers.isEmpty else { return nil }
+        guard let capabilities, !modifiers.isEmpty else { return nil }
         if let mapped = modifierMap.disposition(for: modifiers) {
-            return supported.contains(mapped) ? mapped : nil
+            return capabilities.supports(mapped) ? mapped : nil
         }
-        if modifiers == .option, supported.contains(.externalApp) {
+        if modifiers == .option, capabilities.supports(.externalApp) {
             return surface == .webPane ? .externalApp : .currentPane
         }
         return nil
@@ -233,40 +200,40 @@ enum WorkspaceNavigationPolicy {
         surface: NavigationSurface,
         modifiers: NavigationModifiers = [],
         modifierMap: NavigationModifierMap = .defaults,
-        explicitDisposition: OpenDisposition? = nil,
+        explicitPlacement: PanePlacement? = nil,
         defaultDisposition: OpenDisposition? = nil
-    ) -> OpenDisposition {
-        let support: DispositionSupport = selection.externalWebURL != nil
+    ) -> PanePlacement {
+        let capabilities: OpenTargetCapabilities = selection.externalWebURL != nil
             ? .webLink(surface: surface, defaultDisposition: defaultDisposition)
             : .allPaneTargets(default: defaultDisposition ?? .currentPane)
         return resolve(
-            support: support,
+            capabilities: capabilities,
             surface: surface,
             modifiers: modifiers,
             modifierMap: modifierMap,
-            explicitDisposition: explicitDisposition
+            explicitPlacement: explicitPlacement
         )
     }
 
     static func feedforwardSuffix(
-        for support: DispositionSupport,
+        for capabilities: OpenTargetCapabilities?,
         surface: NavigationSurface = .launcher,
         modifiers: NavigationModifiers,
         modifierMap: NavigationModifierMap = .defaults
     ) -> String? {
-        modifierDisposition(for: support, surface: surface, modifiers: modifiers, modifierMap: modifierMap)?
-            .presentation(surface: surface, support: support).feedforwardSuffix
+        modifierDisposition(for: capabilities, surface: surface, modifiers: modifiers, modifierMap: modifierMap)?
+            .presentation(surface: surface, capabilities: capabilities).feedforwardSuffix
     }
 
     @MainActor
     static func resolveCurrentMacClick(
-        support: DispositionSupport,
+        capabilities: OpenTargetCapabilities?,
         surface: NavigationSurface,
         trackedModifiers: NavigationModifiers = [],
         excludedModifiers: Set<NavigationModifiers> = [],
         hoverPreview: NavigationHoverPreviewController? = nil,
         modifierMap: NavigationModifierMap? = nil
-    ) -> OpenDisposition {
+    ) -> PanePlacement {
         let effectiveMap = modifierMap ?? KeymapStore.shared.navigationModifiers
         #if targetEnvironment(macCatalyst)
         hoverPreview?.clear()
@@ -274,13 +241,13 @@ enum WorkspaceNavigationPolicy {
             .union(MacKeyModifiers.consumeCurrent())
         let effectiveModifiers = excludedModifiers.contains(modifiers) ? [] : modifiers
         return resolve(
-            support: support,
+            capabilities: capabilities,
             surface: surface,
             modifiers: effectiveModifiers,
             modifierMap: effectiveMap
         )
         #else
-        return resolve(support: support, surface: surface, modifierMap: effectiveMap)
+        return resolve(capabilities: capabilities, surface: surface, modifierMap: effectiveMap)
         #endif
     }
 
@@ -289,23 +256,23 @@ enum WorkspaceNavigationPolicy {
         modifiers: NavigationModifiers,
         modifierMap: NavigationModifierMap = .defaults
     ) -> NavigationHoverPreview? {
-        guard case .navigable(let defaultDisposition, _) = target.support else { return nil }
+        guard let capabilities = target.capabilities else { return nil }
         if !modifiers.isEmpty && target.excludedModifiers.contains(modifiers) {
             return nil
         }
         let resolved = resolve(
-            support: target.support,
+            capabilities: capabilities,
             surface: target.surface,
             modifiers: modifiers,
             modifierMap: modifierMap
         )
-        if target.visibility == .modifiersOnly && (modifiers.isEmpty || resolved == defaultDisposition) {
+        if target.visibility == .modifiersOnly && (modifiers.isEmpty || resolved.disposition == capabilities.defaultDisposition) {
             return nil
         }
         return NavigationHoverPreview(
-            presentation: resolved.presentation(surface: target.surface, support: target.support),
+            presentation: resolved.presentation(surface: target.surface, capabilities: capabilities),
             destinationLabel: target.destinationLabel,
-            disposition: resolved
+            disposition: resolved.disposition
         )
     }
 }
@@ -318,12 +285,10 @@ enum NavigationHoverVisibility: Equatable, Hashable, Sendable {
 }
 
 /// Immutable description of a hovered navigation target.
-/// Construct exclusively via canonical boundary factories so path formatting and link
-/// classification stay inside `WorkspaceNavigator` / `LogicalPathCatalog`.
 struct NavigationHoverTarget: Equatable, Hashable, Sendable {
     let id: String
     let destinationLabel: String
-    let support: DispositionSupport
+    let capabilities: OpenTargetCapabilities?
     let surface: NavigationSurface
     let visibility: NavigationHoverVisibility
     let excludedModifiers: Set<NavigationModifiers>
@@ -331,14 +296,14 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
     fileprivate init(
         id: String,
         destinationLabel: String,
-        support: DispositionSupport,
+        capabilities: OpenTargetCapabilities?,
         surface: NavigationSurface,
         visibility: NavigationHoverVisibility,
         excludedModifiers: Set<NavigationModifiers> = []
     ) {
         self.id = id
         self.destinationLabel = destinationLabel
-        self.support = support
+        self.capabilities = capabilities
         self.surface = surface
         self.visibility = visibility
         self.excludedModifiers = excludedModifiers
@@ -357,7 +322,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
         return NavigationHoverTarget(
             id: id,
             destinationLabel: label,
-            support: .allPaneTargets(default: defaultDisposition),
+            capabilities: .allPaneTargets(default: defaultDisposition),
             surface: surface,
             visibility: visibility,
             excludedModifiers: excludedModifiers
@@ -374,7 +339,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
         NavigationHoverTarget(
             id: id,
             destinationLabel: url.absoluteString,
-            support: .webLink(surface: surface),
+            capabilities: .webLink(surface: surface),
             surface: surface,
             visibility: visibility,
             excludedModifiers: excludedModifiers
@@ -391,7 +356,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
         NavigationHoverTarget(
             id: id,
             destinationLabel: url.absoluteString,
-            support: .navigable(default: .externalApp, supported: [.externalApp]),
+            capabilities: .externalOnly,
             surface: surface,
             visibility: visibility,
             excludedModifiers: excludedModifiers
@@ -401,7 +366,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
     static func pluginTarget(
         id: String,
         title: String,
-        support: DispositionSupport,
+        capabilities: OpenTargetCapabilities?,
         surface: NavigationSurface,
         visibility: NavigationHoverVisibility = .always,
         excludedModifiers: Set<NavigationModifiers> = []
@@ -409,7 +374,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
         NavigationHoverTarget(
             id: id,
             destinationLabel: title,
-            support: support,
+            capabilities: capabilities,
             surface: surface,
             visibility: visibility,
             excludedModifiers: excludedModifiers
@@ -448,7 +413,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
             return NavigationHoverTarget(
                 id: id,
                 destinationLabel: pane.descriptor.title.isEmpty ? url.absoluteString : pane.descriptor.title,
-                support: pane.dispositionSupport.dispositionSupport,
+                capabilities: pane.capabilities,
                 surface: surface,
                 visibility: visibility,
                 excludedModifiers: excludedModifiers
@@ -465,7 +430,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
             return NavigationHoverTarget(
                 id: id,
                 destinationLabel: displayName,
-                support: .navigable(default: .externalApp, supported: [.externalApp]),
+                capabilities: .externalOnly,
                 surface: surface,
                 visibility: visibility,
                 excludedModifiers: excludedModifiers
@@ -475,7 +440,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
             return NavigationHoverTarget(
                 id: id,
                 destinationLabel: trimmed.isEmpty ? rawTarget : trimmed,
-                support: .allPaneTargets(),
+                capabilities: .allPaneTargets(),
                 surface: surface,
                 visibility: visibility,
                 excludedModifiers: excludedModifiers
@@ -496,7 +461,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
             return NavigationHoverTarget(
                 id: id,
                 destinationLabel: "Search",
-                support: .allPaneTargets(),
+                capabilities: .allPaneTargets(),
                 surface: surface,
                 visibility: visibility,
                 excludedModifiers: excludedModifiers
@@ -514,7 +479,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
             return NavigationHoverTarget(
                 id: id,
                 destinationLabel: draft.displayTitle,
-                support: .allPaneTargets(),
+                capabilities: .allPaneTargets(),
                 surface: surface,
                 visibility: visibility,
                 excludedModifiers: excludedModifiers
@@ -523,7 +488,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
             return NavigationHoverTarget(
                 id: id,
                 destinationLabel: urlString,
-                support: .webLink(surface: surface),
+                capabilities: .webLink(surface: surface),
                 surface: surface,
                 visibility: visibility,
                 excludedModifiers: excludedModifiers
@@ -532,7 +497,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
             return NavigationHoverTarget(
                 id: id,
                 destinationLabel: descriptor.title,
-                support: .allPaneTargets(),
+                capabilities: .allPaneTargets(),
                 surface: surface,
                 visibility: visibility,
                 excludedModifiers: excludedModifiers
@@ -541,7 +506,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
             return NavigationHoverTarget(
                 id: id,
                 destinationLabel: "What's New",
-                support: .allPaneTargets(),
+                capabilities: .allPaneTargets(),
                 surface: surface,
                 visibility: visibility,
                 excludedModifiers: excludedModifiers
@@ -550,7 +515,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
             return NavigationHoverTarget(
                 id: id,
                 destinationLabel: "Pending Updates",
-                support: .allPaneTargets(),
+                capabilities: .allPaneTargets(),
                 surface: surface,
                 visibility: visibility,
                 excludedModifiers: excludedModifiers
@@ -559,7 +524,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
             return NavigationHoverTarget(
                 id: id,
                 destinationLabel: "",
-                support: .none,
+                capabilities: nil,
                 surface: surface,
                 visibility: visibility,
                 excludedModifiers: excludedModifiers
@@ -576,7 +541,7 @@ struct NavigationHoverPreview: Equatable, Hashable, Sendable {
 }
 
 /// Pure classification result shared by `WorkspaceNavigator.openWorkspaceLink`,
-/// `WorkspaceNavigator.dispositionSupport`, and `NavigationHoverTarget.workspaceLink`.
+/// `WorkspaceNavigator.openTargetCapabilities`, and `NavigationHoverTarget.workspaceLink`.
 enum WorkspaceClassifiedLink: Equatable, Sendable {
     case webURL(URL)
     case pluginPane(PluginURLPane, URL)
@@ -584,29 +549,16 @@ enum WorkspaceClassifiedLink: Equatable, Sendable {
     case note(storagePath: String)
     case attachment(assetPath: String, displayName: String)
 
-    func dispositionSupport(for surface: NavigationSurface) -> DispositionSupport {
+    func capabilities(for surface: NavigationSurface) -> OpenTargetCapabilities {
         switch self {
         case .note:
             return .allPaneTargets()
         case .webURL:
             return .webLink(surface: surface)
         case .pluginPane(let pane, _):
-            return pane.dispositionSupport.dispositionSupport
+            return pane.capabilities
         case .externalURL, .attachment:
-            return .navigable(default: .externalApp, supported: [.externalApp])
-        }
-    }
-}
-
-extension KanbanNoteOpenTarget {
-    var openDisposition: OpenDisposition {
-        switch self {
-        case .currentPane: return .currentPane
-        case .splitRight: return .split(.right)
-        case .splitBelow: return .split(.down)
-        case .foregroundTab: return .newTab
-        case .backgroundTab: return .backgroundTab
-        case .newWindow: return .newWindow
+            return .externalOnly
         }
     }
 }
@@ -632,53 +584,16 @@ enum NavigationSurface: Equatable, Hashable, Sendable {
     case pinnedCommand
 }
 
-extension PluginOpenDisposition {
-    var openDisposition: OpenDisposition {
-        switch self {
-        case .currentPane: return .currentPane
-        case .splitRight: return .split(.right)
-        case .splitBelow: return .split(.down)
-        case .newTab: return .newTab
-        case .backgroundTab: return .backgroundTab
-        case .newWindow: return .newWindow
-        }
-    }
-}
-
-extension OpenDisposition {
-    var pluginOpenDisposition: PluginOpenDisposition? {
-        switch self {
-        case .currentPane: return .currentPane
-        case .split(.right, _): return .splitRight
-        case .split(.down, _): return .splitBelow
-        case .split(.left, _), .split(.up, _): return nil
-        case .newTab: return .newTab
-        case .backgroundTab: return .backgroundTab
-        case .newWindow: return .newWindow
-        case .externalApp: return nil
-        }
-    }
-}
-
-extension PluginDispositionSupport {
-    var dispositionSupport: DispositionSupport {
-        .navigable(
-            default: defaultDisposition.openDisposition,
-            supported: Set(supported.map(\.openDisposition))
-        )
-    }
-}
-
 /// Stable reference-type `PluginNavigationHost` box updated in place so SwiftUI views
 /// never reallocate environment objects on `store.revisionTick`.
 @MainActor
 final class PluginNavigationBox: PluginNavigationHost {
-    var onOpenPath: ((String, PluginOpenDisposition?) -> Void)?
+    var onOpenPath: ((String, PanePlacement?) -> Void)?
     var onOpenURL: ((URL) -> Void)?
-    var onOpenPluginTarget: ((PluginNavigationTarget, PluginOpenDisposition?, Bool) -> String?)?
+    var onOpenPluginTarget: ((PluginNavigationTarget, PanePlacement?, Bool) -> String?)?
 
-    func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {
-        onOpenPath?(logicalPath, disposition)
+    func openPath(_ logicalPath: String, placement: PanePlacement?) {
+        onOpenPath?(logicalPath, placement ?? ActiveCommandPlacement.current)
     }
 
     func openURL(_ url: URL) {
@@ -688,10 +603,10 @@ final class PluginNavigationBox: PluginNavigationHost {
     @discardableResult
     func openPluginTarget(
         _ target: PluginNavigationTarget,
-        disposition: PluginOpenDisposition?,
+        placement: PanePlacement?,
         revealIfOpen: Bool
     ) -> String? {
-        onOpenPluginTarget?(target, disposition, revealIfOpen)
+        onOpenPluginTarget?(target, placement ?? ActiveCommandPlacement.current, revealIfOpen)
     }
 }
 
@@ -741,16 +656,18 @@ struct ResolvedWorkspaceURL: Equatable, Sendable {
 enum WorkspaceNavigator {
     static let browserDefaultDisposition: OpenDisposition = .newTab
 
-    static func pluginDisposition(
-        for target: PluginNavigationTarget, requested: OpenDisposition?,
-        surface: NavigationSurface, modifiers: NavigationModifiers = []
-    ) -> OpenDisposition {
+    static func pluginPlacement(
+        for target: PluginNavigationTarget,
+        requested: PanePlacement?,
+        surface: NavigationSurface,
+        modifiers: NavigationModifiers = []
+    ) -> PanePlacement {
         WorkspaceNavigationPolicy.resolve(
-            support: target.dispositionSupport.dispositionSupport,
+            capabilities: target.capabilities,
             surface: surface,
             modifiers: modifiers,
             modifierMap: KeymapStore.shared.navigationModifiers,
-            explicitDisposition: requested
+            explicitPlacement: requested
         )
     }
 
@@ -899,18 +816,18 @@ enum WorkspaceNavigator {
         }
     }
 
-    static func dispositionSupport(
+    static func openTargetCapabilities(
         forLinkTarget target: String,
         from sourcePath: String,
         store: WorkspaceStore,
         surface: NavigationSurface = .note
-    ) -> DispositionSupport? {
+    ) -> OpenTargetCapabilities? {
         guard let classified = classifyWorkspaceLink(target, from: sourcePath, store: store) else {
             return nil
         }
         switch classified {
         case .note, .webURL, .pluginPane:
-            return classified.dispositionSupport(for: surface)
+            return classified.capabilities(for: surface)
         case .externalURL, .attachment:
             return nil
         }
@@ -919,11 +836,11 @@ enum WorkspaceNavigator {
     static func openExternalURL(
         _ url: URL,
         surface: NavigationSurface = .note,
-        disposition: OpenDisposition? = nil,
+        placement: PanePlacement? = nil,
         pluginHost: SpitiPluginHost? = nil,
         pluginNavigation: (any PluginNavigationHost)? = nil,
         openURL: OpenURLAction,
-        openWebLink: ((URL, OpenDisposition) -> Void)? = nil
+        openWebLink: ((URL, PanePlacement) -> Void)? = nil
     ) {
         guard WorkspacePath.isExternalURL(url.absoluteString) else { return }
         let resolved: ResolvedWorkspaceURL? = if let pluginHost {
@@ -934,16 +851,16 @@ enum WorkspaceNavigator {
         guard let resolved else { return }
         openResolvedURL(
             resolved,
-            externally: disposition == .externalApp,
+            externally: placement?.disposition == .externalApp,
             openURL: openURL,
             openBrowser: { webURL in
-                openBrowserLink(webURL, surface: surface, disposition: disposition, openWebLink: openWebLink)
+                openBrowserLink(webURL, surface: surface, placement: placement, openWebLink: openWebLink)
             },
             openPluginPane: { pane in
                 let nav = pluginNavigation ?? pluginHost?.navigation
                 nav?.openPluginTarget(
                     pane.navigationTarget,
-                    disposition: disposition?.pluginOpenDisposition,
+                    placement: placement,
                     revealIfOpen: false
                 )
             }
@@ -953,18 +870,18 @@ enum WorkspaceNavigator {
     private static func openBrowserLink(
         _ url: URL,
         surface: NavigationSurface,
-        disposition: OpenDisposition? = nil,
-        openWebLink: ((URL, OpenDisposition) -> Void)?,
+        placement: PanePlacement? = nil,
+        openWebLink: ((URL, PanePlacement) -> Void)?,
         override: ((URL) -> Bool)? = nil
     ) -> Bool {
         if override?(url) == true { return true }
         #if targetEnvironment(macCatalyst)
         if let webURL = WorkspacePath.webURL(from: url.absoluteString), let openWebLink {
-            let resolved = disposition ?? WorkspaceNavigationPolicy.resolveCurrentMacClick(
-                support: .webLink(surface: surface),
+            let resolved = placement ?? WorkspaceNavigationPolicy.resolveCurrentMacClick(
+                capabilities: .webLink(surface: surface),
                 surface: surface
             )
-            if resolved != .externalApp {
+            if resolved.disposition != .externalApp {
                 openWebLink(webURL, resolved)
                 return true
             }
@@ -980,28 +897,28 @@ enum WorkspaceNavigator {
         from sourcePath: String,
         store: WorkspaceStore,
         surface: NavigationSurface = .note,
-        disposition: OpenDisposition? = nil,
+        placement: PanePlacement? = nil,
         pluginNavigation: (any PluginNavigationHost)? = nil,
         openURL: OpenURLAction,
-        openWebLink: ((URL, OpenDisposition) -> Void)? = nil,
+        openWebLink: ((URL, PanePlacement) -> Void)? = nil,
         onOpenWebURL: ((URL) -> Bool)? = nil,
-        onOpenNote: (String, OpenDisposition) -> Void,
+        onOpenNote: (String, PanePlacement) -> Void,
         onOpenAttachment: ((URL) -> Void)? = nil,
         onMissingAttachment: (() -> Void)? = nil
     ) {
         guard let classified = classifyWorkspaceLink(target, from: sourcePath, store: store) else { return }
-        let resolvedDisposition = disposition ?? WorkspaceNavigationPolicy.resolveCurrentMacClick(
-            support: classified.dispositionSupport(for: surface),
+        let resolvedPlacement = placement ?? WorkspaceNavigationPolicy.resolveCurrentMacClick(
+            capabilities: classified.capabilities(for: surface),
             surface: surface
         )
         switch classified {
         case .webURL(let webURL):
             guard let resolved = resolveURL(webURL.absoluteString, pluginHost: store.pluginHost) else { return }
-            openResolvedURL(resolved, externally: resolvedDisposition == .externalApp, openURL: openURL, openBrowser: { browserURL in
+            openResolvedURL(resolved, externally: resolvedPlacement.disposition == .externalApp, openURL: openURL, openBrowser: { browserURL in
                 openBrowserLink(
                     browserURL,
                     surface: surface,
-                    disposition: resolvedDisposition,
+                    placement: resolvedPlacement,
                     openWebLink: openWebLink,
                     override: onOpenWebURL
                 )
@@ -1009,13 +926,13 @@ enum WorkspaceNavigator {
         case .pluginPane(let pane, let url):
             openResolvedURL(
                 ResolvedWorkspaceURL(url: url, destination: .plugin(pane)),
-                externally: resolvedDisposition == .externalApp,
+                externally: resolvedPlacement.disposition == .externalApp,
                 openURL: openURL,
                 openPluginPane: { resolvedPane in
                     let nav = pluginNavigation ?? store.pluginHost.navigation
                     nav.openPluginTarget(
                         resolvedPane.navigationTarget,
-                        disposition: resolvedDisposition.pluginOpenDisposition,
+                        placement: resolvedPlacement,
                         revealIfOpen: false
                     )
                 }
@@ -1024,14 +941,14 @@ enum WorkspaceNavigator {
             openExternalURL(
                 url,
                 surface: surface,
-                disposition: resolvedDisposition,
+                placement: resolvedPlacement,
                 pluginHost: store.pluginHost,
                 pluginNavigation: pluginNavigation,
                 openURL: openURL,
                 openWebLink: openWebLink
             )
         case .note(let resolved):
-            onOpenNote(resolved, resolvedDisposition)
+            onOpenNote(resolved, resolvedPlacement)
         case .attachment(let assetPath, _):
             if let localURL = store.localAssetURL(for: assetPath) {
                 if let onOpenAttachment {
@@ -1050,13 +967,13 @@ enum WorkspaceNavigator {
     static func openKanbanCardNote(
         path: String,
         disposition: OpenDisposition,
-        openLinkInSplit: ((_ target: String, _ disposition: OpenDisposition) -> Void)? = nil,
+        openLinkInSplit: ((_ target: String, _ placement: PanePlacement) -> Void)? = nil,
         onOpenPage: (String) -> Void
     ) {
         #if targetEnvironment(macCatalyst)
         if let openLinkInSplit, disposition != .currentPane {
             let rootTarget = path.hasPrefix("/") ? path : "/\(path)"
-            openLinkInSplit(rootTarget, disposition)
+            openLinkInSplit(rootTarget, PanePlacement(disposition: disposition))
             return
         }
         #endif
@@ -1066,11 +983,11 @@ enum WorkspaceNavigator {
     static func openDispositionContextActions(
         dispositions: [OpenDisposition],
         surface: NavigationSurface = .note,
-        support: DispositionSupport = .allPaneTargets(),
+        capabilities: OpenTargetCapabilities = .allPaneTargets(),
         handler: @escaping (OpenDisposition) -> Void
     ) -> [UIMenuElement] {
         dispositions.map { disposition in
-            let presentation = disposition.presentation(surface: surface, support: support)
+            let presentation = disposition.presentation(surface: surface, capabilities: capabilities)
             return UIAction(
                 title: presentation.actionTitle,
                 image: UIImage(systemName: presentation.systemImage)
@@ -1089,14 +1006,14 @@ extension WorkspaceNavigator {
     static func execute(
         selection: WorkspaceSidebarSelection,
         autoFocus: Bool = false,
-        disposition: OpenDisposition,
+        placement: PanePlacement,
         sourcePaneID: UUID?,
         controller: WorkspaceLayoutController,
         availableSize: CGSize?,
         openExternalURL: (URL) -> Void,
         openInNewWindow: ((WorkspaceSidebarSelection, Bool) -> Void)? = nil
     ) -> NavigationPlacement {
-        switch disposition {
+        switch placement.disposition {
         case .newWindow:
             if let openInNewWindow { openInNewWindow(selection, autoFocus); return .openedWithoutPane }
             controller.createTab(opening: selection, autoFocus: autoFocus)
@@ -1107,7 +1024,7 @@ extension WorkspaceNavigator {
             return .openedWithoutPane
         default:
             return controller.placeInWorkspace(
-                selection, autoFocus: autoFocus, disposition: disposition,
+                selection, autoFocus: autoFocus, placement: placement,
                 sourcePaneID: sourcePaneID, availableSize: availableSize
             ).map { .placed(paneID: $0) } ?? .failed
         }
@@ -1118,7 +1035,7 @@ extension WorkspaceNavigator {
     @discardableResult
     static func openPluginTarget(
         _ target: PluginNavigationTarget,
-        disposition: PluginOpenDisposition?,
+        placement: PanePlacement?,
         revealIfOpen: Bool,
         surface: NavigationSurface = .note,
         sourcePaneID: UUID?,
@@ -1128,15 +1045,19 @@ extension WorkspaceNavigator {
         openInNewWindow: ((WorkspaceSidebarSelection, Bool) -> Void)? = nil
     ) -> NavigationPlacement {
         let selection = WorkspaceSidebarSelection.pluginPane(target.descriptor)
-        let modifiers = disposition == nil ? MacKeyModifiers.consumeCurrent() : []
-        if revealIfOpen, disposition == nil, modifiers.isEmpty, controller.revealSelectionIfOpen(selection) {
+        let modifiers = placement == nil ? MacKeyModifiers.consumeCurrent() : []
+        if revealIfOpen, placement == nil, modifiers.isEmpty, controller.revealSelectionIfOpen(selection) {
             return .placed(paneID: controller.activePaneID)
         }
-        let resolvedDisposition = pluginDisposition(for: target, requested: disposition?.openDisposition,
-                                                    surface: surface, modifiers: modifiers)
+        let resolvedPlacement = pluginPlacement(
+            for: target,
+            requested: placement,
+            surface: surface,
+            modifiers: modifiers
+        )
         return execute(
             selection: selection,
-            disposition: resolvedDisposition,
+            placement: resolvedPlacement,
             sourcePaneID: sourcePaneID,
             controller: controller,
             availableSize: availableSize,
@@ -1147,22 +1068,22 @@ extension WorkspaceNavigator {
 
     static func workspaceNoteContextActions<Target>(
         target: Target,
-        openLinkInSplit: @escaping (Target, OpenDisposition) -> Void
+        openLinkInSplit: @escaping (Target, PanePlacement) -> Void
     ) -> [UIMenuElement] {
         openDispositionContextActions(
-            dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+            dispositions: [.splitRight, .splitDown, .newTab, .newWindow],
             surface: .note,
-            support: .allPaneTargets()
+            capabilities: .allPaneTargets()
         ) { disposition in
-            openLinkInSplit(target, disposition)
+            openLinkInSplit(target, PanePlacement(disposition: disposition))
         }
     }
 }
 
 extension EnvironmentValues {
-    @Entry var workspaceOpenLinkInSplit: ((_ target: String, _ disposition: OpenDisposition) -> Void)? = nil
-    @Entry var workspaceOpenResolvedNote: ((WorkspaceResolvedNoteTarget, OpenDisposition) -> Void)? = nil
-    @Entry var workspaceOpenWebLink: ((_ url: URL, _ disposition: OpenDisposition) -> Void)? = nil
+    @Entry var workspaceOpenLinkInSplit: ((_ target: String, _ placement: PanePlacement) -> Void)? = nil
+    @Entry var workspaceOpenResolvedNote: ((WorkspaceResolvedNoteTarget, PanePlacement) -> Void)? = nil
+    @Entry var workspaceOpenWebLink: ((_ url: URL, _ placement: PanePlacement) -> Void)? = nil
     @Entry var workspaceOpenInNewWindow: ((_ selection: WorkspaceSidebarSelection) -> Void)? = nil
 }
 #endif

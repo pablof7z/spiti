@@ -1,10 +1,8 @@
+import SpitiPluginKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct KanbanColumnIssueAlert: Equatable {
-    let title: String
-    let message: String
-}
+struct KanbanColumnIssueAlert: Equatable { let title: String; let message: String }
 
 struct KanbanBoardInteractionState {
     var foldedByBucketID: [String: Bool] = [:]
@@ -13,9 +11,7 @@ struct KanbanBoardInteractionState {
     var composingColumnID: String? = nil
     var activeIssueAlert: KanbanColumnIssueAlert? = nil
 
-    func isFolded(_ bucket: KanbanColumnBucket) -> Bool {
-        foldedByBucketID[bucket.id] ?? bucket.startsFolded
-    }
+    func isFolded(_ bucket: KanbanColumnBucket) -> Bool { foldedByBucketID[bucket.id] ?? bucket.startsFolded }
 
     mutating func syncDefaults(for buckets: [KanbanColumnBucket]) {
         guard !buckets.isEmpty else { return }
@@ -67,7 +63,7 @@ struct KanbanBoardView<FilterBar: View>: View {
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
     var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
-    var openTarget: KanbanNoteOpenTarget = .currentPane
+    var openTarget: OpenDisposition = .currentPane
     var supportsSplitOpen: Bool = false
     var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
@@ -217,7 +213,7 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
     var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
-    var openTarget: KanbanNoteOpenTarget = .currentPane
+    var openTarget: OpenDisposition = .currentPane
     var supportsSplitOpen: Bool = false
     var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
@@ -348,7 +344,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
     var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
-    var openTarget: KanbanNoteOpenTarget = .currentPane
+    var openTarget: OpenDisposition = .currentPane
     var supportsSplitOpen: Bool = false
     var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
@@ -810,7 +806,7 @@ private struct KanbanColumnCardsContent: View {
     let bucket: KanbanColumnBucket
     let explicitColumns: [KanbanColumn]
     let isCompact: Bool
-    var openTarget: KanbanNoteOpenTarget = .currentPane
+    var openTarget: OpenDisposition = .currentPane
     let supportsSplitOpen: Bool
     let pathCatalog: LogicalPathCatalog
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
@@ -902,7 +898,7 @@ private struct KanbanColumnCardsContent: View {
                 storagePath: card.entry.path,
                 catalog: pathCatalog,
                 surface: .kanban,
-                defaultDisposition: openTarget.openDisposition,
+                defaultDisposition: openTarget,
                 visibility: .modifiersOnly
             ),
             onOpen: { disposition in openCardNote(card.entry.path, disposition: disposition) },
@@ -925,7 +921,7 @@ private struct KanbanColumnCardsContent: View {
                     storagePath: child.entry.path,
                     catalog: pathCatalog,
                     surface: .kanban,
-                    defaultDisposition: openTarget.openDisposition,
+                    defaultDisposition: openTarget,
                     visibility: .modifiersOnly
                 ),
                 onOpen: { disposition in openCardNote(child.entry.path, disposition: disposition) }

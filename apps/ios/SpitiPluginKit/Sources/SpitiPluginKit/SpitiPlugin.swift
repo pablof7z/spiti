@@ -618,28 +618,18 @@ public final class NoopPluginEditorHost: PluginEditorHost {
     public func invalidateEditorToolbar() {}
 }
 
-/// Unified open disposition for plugin navigation (`openPath`, `openPluginTarget`).
-public enum PluginOpenDisposition: String, Hashable, Sendable {
-    case currentPane
-    case splitRight
-    case splitBelow
-    case newTab
-    case backgroundTab
-    case newWindow
-}
-
 /// Declarative plugin pane navigation target pairing a serializable pane descriptor
 /// with the open dispositions it supports.
 public struct PluginNavigationTarget: Equatable, Hashable, Sendable {
     public let descriptor: PluginPaneDescriptor
-    public let dispositionSupport: PluginDispositionSupport
+    public let capabilities: OpenTargetCapabilities
 
     public init(
         descriptor: PluginPaneDescriptor,
-        dispositionSupport: PluginDispositionSupport = .allPaneTargets()
+        capabilities: OpenTargetCapabilities = .allPaneTargets()
     ) {
         self.descriptor = descriptor
-        self.dispositionSupport = dispositionSupport
+        self.capabilities = capabilities
     }
 }
 
@@ -649,42 +639,42 @@ public struct PluginNavigationTarget: Equatable, Hashable, Sendable {
 /// - Non-view hooks (launcher commands, background callbacks) call `context.navigation`.
 @MainActor
 public protocol PluginNavigationHost: AnyObject {
-    /// Passing `disposition: nil` honors live Mac modifier keys via `WorkspaceNavigationPolicy`.
-    func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?)
+    /// Passing `placement: nil` inherits `@TaskLocal activeCommandPlacement` or honors live Mac modifier keys.
+    func openPath(_ logicalPath: String, placement: PanePlacement?)
     /// Routes through `WorkspaceNavigator.openExternalURL` (plugin URL -> Mac modifier web-pane -> system openURL).
     func openURL(_ url: URL)
     @discardableResult
     func openPluginTarget(
         _ target: PluginNavigationTarget,
-        disposition: PluginOpenDisposition?,
+        placement: PanePlacement?,
         revealIfOpen: Bool
     ) -> String?
 }
 
 public extension PluginNavigationHost {
     func openPath(_ logicalPath: String) {
-        openPath(logicalPath, disposition: nil)
+        openPath(logicalPath, placement: nil)
     }
 
     @discardableResult
     func openPluginTarget(
         _ target: PluginNavigationTarget,
-        disposition: PluginOpenDisposition? = nil,
+        placement: PanePlacement? = nil,
         revealIfOpen: Bool = false
     ) -> String? {
-        openPluginTarget(target, disposition: disposition, revealIfOpen: revealIfOpen)
+        openPluginTarget(target, placement: placement, revealIfOpen: revealIfOpen)
     }
 }
 
 @MainActor
 public final class NoopPluginNavigationHost: PluginNavigationHost {
     nonisolated public init() {}
-    public func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {}
+    public func openPath(_ logicalPath: String, placement: PanePlacement?) {}
     public func openURL(_ url: URL) {}
     @discardableResult
     public func openPluginTarget(
         _ target: PluginNavigationTarget,
-        disposition: PluginOpenDisposition?,
+        placement: PanePlacement?,
         revealIfOpen: Bool
     ) -> String? { nil }
 }
@@ -1294,20 +1284,20 @@ public extension PluginPaneProviding {
 public struct PluginURLPane: Equatable, Sendable {
     public let descriptor: PluginPaneDescriptor
     public let actionTitle: String
-    public let dispositionSupport: PluginDispositionSupport
+    public let capabilities: OpenTargetCapabilities
 
     public var navigationTarget: PluginNavigationTarget {
-        PluginNavigationTarget(descriptor: descriptor, dispositionSupport: dispositionSupport)
+        PluginNavigationTarget(descriptor: descriptor, capabilities: capabilities)
     }
 
     public init(
         descriptor: PluginPaneDescriptor,
         actionTitle: String,
-        dispositionSupport: PluginDispositionSupport = .allPaneTargets(default: .newTab)
+        capabilities: OpenTargetCapabilities = .allPaneTargets(default: .newTab)
     ) {
         self.descriptor = descriptor
         self.actionTitle = actionTitle
-        self.dispositionSupport = dispositionSupport
+        self.capabilities = capabilities
     }
 }
 

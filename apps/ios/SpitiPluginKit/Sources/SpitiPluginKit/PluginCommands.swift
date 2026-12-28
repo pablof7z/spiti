@@ -1,9 +1,9 @@
 import Foundation
 
 /// Typed parameter slot declared by a composable command (plugin or built-in).
-public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable, Sendable {
+public struct CommandParameter: Identifiable, Equatable, Hashable, Codable, Sendable {
     public enum Kind: String, Equatable, Hashable, Codable, Sendable {
-        /// Discrete choice completed live via `completeLauncherArgument`.
+        /// Discrete choice completed live via `completeLauncherArgument` or `ParameterTypeRegistry`.
         case entity
         /// Workspace logical path input (resolved relative to the active scope).
         case path
@@ -26,10 +26,14 @@ public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable
     public let kind: Kind
     public let semanticType: CommandSemanticType
     public let isOptional: Bool
+    public let defaultValue: CommandValue?
+    public let allowedValues: [CommandValue]?
     public let implicitInput: ImplicitInput?
     public let reuse: Reuse?
-    /// Marks an argument the provider reads when declaring additional parameters.
+    /// Marks an argument the provider reads when declaring additional dynamic parameters.
     public let definesDynamicParameters: Bool?
+    /// Explicit parameter IDs whose bound values may influence this parameter's completions.
+    public let completionDependencyIDs: [String]
     /// Whether a `.path` parameter accepts freeform non-existent paths (defaults to `true` for `.path`).
     public let acceptsFreeformPath: Bool?
 
@@ -43,9 +47,12 @@ public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable
         kind: Kind,
         semanticType: CommandSemanticType = .string,
         isOptional: Bool = false,
+        defaultValue: CommandValue? = nil,
+        allowedValues: [CommandValue]? = nil,
         implicitInput: ImplicitInput? = nil,
         reuse: Reuse? = nil,
         definesDynamicParameters: Bool? = nil,
+        completionDependencyIDs: [String] = [],
         acceptsFreeformPath: Bool? = nil
     ) {
         self.id = id
@@ -53,10 +60,40 @@ public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable
         self.kind = kind
         self.semanticType = semanticType
         self.isOptional = isOptional
+        self.defaultValue = defaultValue
+        self.allowedValues = allowedValues
         self.implicitInput = implicitInput
         self.reuse = reuse
         self.definesDynamicParameters = definesDynamicParameters
+        self.completionDependencyIDs = completionDependencyIDs
         self.acceptsFreeformPath = acceptsFreeformPath
+    }
+}
+
+public extension Array where Element == CommandParameter {
+    /// Uniformly extracts `PanePlacement` from invocation arguments when this schema declares a `.disposition` parameter.
+    func resolvePlacement(from arguments: [String: CommandValue]) -> PanePlacement? {
+        guard let capabilities = OpenTargetCapabilities(from: self) else {
+            return nil
+        }
+        let disposition = OpenDisposition(wireValue: arguments[CommandParameterID.disposition]?.stringValue)
+            .flatMap { capabilities.supports($0) ? $0 : nil }
+            ?? capabilities.defaultDisposition
+        let splitSize: SplitPaneSize? = disposition.isSplit
+            ? SplitPaneSize.parse(arguments[CommandParameterID.splitSize]?.stringValue)
+            : nil
+        return PanePlacement(disposition: disposition, splitSize: splitSize)
+    }
+}
+
+/// Plugin-authored dynamic parameters paired with their authoritative selector parent parameter ID.
+public struct DynamicParameterGroup: Equatable, Hashable, Sendable {
+    public let parentParameterID: String
+    public let parameters: [CommandParameter]
+
+    public init(parentParameterID: String, parameters: [CommandParameter]) {
+        self.parentParameterID = parentParameterID
+        self.parameters = parameters
     }
 }
 
@@ -149,35 +186,7 @@ public struct PluginCommandInvocation: Equatable, Sendable {
     }
 }
 
-/// Declares which open dispositions a plugin launcher command supports.
-public struct PluginDispositionSupport: Equatable, Hashable, Sendable {
-    public let defaultDisposition: PluginOpenDisposition
-    public let supported: Set<PluginOpenDisposition>
-
-    public init(
-        defaultDisposition: PluginOpenDisposition,
-        supported: Set<PluginOpenDisposition>
-    ) {
-        self.defaultDisposition = defaultDisposition
-        self.supported = supported.union([defaultDisposition])
-    }
-
-    public static func allPaneTargets(
-        default defaultDisposition: PluginOpenDisposition = .currentPane
-    ) -> PluginDispositionSupport {
-        PluginDispositionSupport(
-            defaultDisposition: defaultDisposition,
-            supported: [.currentPane, .backgroundTab, .newTab, .splitRight, .splitBelow, .newWindow]
-        )
-    }
-
-    public static let windowOnly = PluginDispositionSupport(
-        defaultDisposition: .currentPane,
-        supported: [.currentPane, .newWindow]
-    )
-}
-
-/// A compiled action resolved by the host for a plugin’s command composer.
+/// A compiled action resolved by the host for a plugin's command composer.
 public struct PluginHeadlessAction: Hashable, Sendable {
     public let pluginID: String
     public let actionID: String
@@ -205,24 +214,25 @@ public struct PluginLauncherCommand: Identifiable {
     public let systemImage: String
     /// Natural-language summary template with `{param_id}` slots (e.g. `"Send {action} to {agent}"`).
     public let parameterSummary: String?
-    public let parameters: [PluginCommandParameter]
+    public let parameters: [CommandParameter]
     public let outputFields: [PluginCommandOutputField]
-    public let dispositionSupport: PluginDispositionSupport?
     public let supportsPipelineExecution: Bool
     public let requiresInteractiveUI: Bool
     public let requiresMountedEditor: Bool
-    /// Explicit opt-in for folder-scoped `.create` / `"mount"` presentation in the launcher.
-    public let acceptsScopedCreationPath: Bool
     /// The launcher prepares this same command for the registered daemon action.
     public let headlessAction: PluginHeadlessAction?
-    public let perform: @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
+    public let perform: @MainActor (_ invocation: PluginCommandInvocation) async throws -> CommandValue?
 
     public var producesOutput: Bool {
         !outputFields.isEmpty
     }
 
     public var acceptsPathInput: Bool {
-        acceptsScopedCreationPath || parameters.contains(where: { $0.semanticType == .path })
+        parameters.contains(where: { $0.semanticType == .path })
+    }
+
+    public var openTargetCapabilities: OpenTargetCapabilities? {
+        OpenTargetCapabilities(from: parameters)
     }
 
     public init(
@@ -231,21 +241,19 @@ public struct PluginLauncherCommand: Identifiable {
         subtitle: String? = nil,
         systemImage: String,
         parameterSummary: String? = nil,
-        parameters: [PluginCommandParameter] = [],
+        parameters: [CommandParameter] = [],
         outputFields: [PluginCommandOutputField] = [],
-        dispositionSupport: PluginDispositionSupport? = nil,
         supportsPipelineExecution: Bool = true,
         requiresInteractiveUI: Bool = false,
         requiresMountedEditor: Bool = false,
-        acceptsScopedCreationPath: Bool = false,
-        perform: @escaping @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
+        perform: @escaping @MainActor (_ invocation: PluginCommandInvocation) async throws -> CommandValue?
     ) {
         self.init(
             registration: .local(id: id, outputFields: outputFields), title: title, subtitle: subtitle,
             systemImage: systemImage, parameterSummary: parameterSummary, parameters: parameters,
-            dispositionSupport: dispositionSupport, supportsPipelineExecution: supportsPipelineExecution,
+            supportsPipelineExecution: supportsPipelineExecution,
             requiresInteractiveUI: requiresInteractiveUI, requiresMountedEditor: requiresMountedEditor,
-            acceptsScopedCreationPath: acceptsScopedCreationPath, perform: perform
+            perform: perform
         )
     }
 
@@ -255,13 +263,11 @@ public struct PluginLauncherCommand: Identifiable {
         subtitle: String? = nil,
         systemImage: String,
         parameterSummary: String? = nil,
-        parameters: [PluginCommandParameter] = [],
-        dispositionSupport: PluginDispositionSupport? = nil,
+        parameters: [CommandParameter] = [],
         supportsPipelineExecution: Bool = true,
         requiresInteractiveUI: Bool = false,
         requiresMountedEditor: Bool = false,
-        acceptsScopedCreationPath: Bool = false,
-        perform: @escaping @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) async throws -> CommandValue?
+        perform: @escaping @MainActor (_ invocation: PluginCommandInvocation) async throws -> CommandValue?
     ) {
         switch registration {
         case .local(let id, let fields):
@@ -278,11 +284,9 @@ public struct PluginLauncherCommand: Identifiable {
         self.systemImage = systemImage
         self.parameterSummary = parameterSummary
         self.parameters = parameters
-        self.dispositionSupport = dispositionSupport
         self.supportsPipelineExecution = supportsPipelineExecution
         self.requiresInteractiveUI = requiresInteractiveUI
         self.requiresMountedEditor = requiresMountedEditor
-        self.acceptsScopedCreationPath = acceptsScopedCreationPath
         self.perform = perform
     }
 }
@@ -293,21 +297,22 @@ public protocol PluginLauncherCommandProviding: SpitiUIPlugin {
     func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand]
 
     /// Async completion provider for `.entity` parameter slots in the omnibar.
+    /// Receives only the projected values declared in `parameter.completionDependencyIDs`.
     func completeLauncherArgument(
         commandID: String,
         parameterID: String,
         query: String,
-        boundArguments: [String: CommandValue],
+        dependencyValues: [String: CommandValue],
         context: any PluginHostContext
     ) async -> [PluginCommandCompletion]
 
-    /// Dynamic trailing parameter slots appended once earlier arguments are bound
-    /// (for example `{ask:...}` inline text prompts for a chosen action).
+    /// Dynamic trailing parameter group for one declared `definesDynamicParameters == true` selector.
     func dynamicParameters(
         for commandID: String,
-        boundArguments: [String: CommandValue],
+        selectorParameterID: String,
+        selectorValue: CommandValue?,
         context: any PluginHostContext
-    ) async -> [PluginCommandParameter]
+    ) async -> DynamicParameterGroup
 
     /// Synchronous display label resolver for persisted pins, recents, and hotkeys.
     func displayTitle(
@@ -323,7 +328,7 @@ public extension PluginLauncherCommandProviding {
         commandID: String,
         parameterID: String,
         query: String,
-        boundArguments: [String: CommandValue],
+        dependencyValues: [String: CommandValue],
         context: any PluginHostContext
     ) async -> [PluginCommandCompletion] {
         []
@@ -331,10 +336,11 @@ public extension PluginLauncherCommandProviding {
 
     func dynamicParameters(
         for commandID: String,
-        boundArguments: [String: CommandValue],
+        selectorParameterID: String,
+        selectorValue: CommandValue?,
         context: any PluginHostContext
-    ) async -> [PluginCommandParameter] {
-        []
+    ) async -> DynamicParameterGroup {
+        DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
     }
 
     func displayTitle(

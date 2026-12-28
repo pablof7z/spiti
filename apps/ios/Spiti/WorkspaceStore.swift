@@ -1682,7 +1682,7 @@ final class WorkspaceStore: ObservableObject {
     func recentlyOpenedNoteDates() -> [String: Date] {
         var result: [String: Date] = [:]
         for (target, entry) in launcherHistory.allEntries() {
-            if case .path(let logicalPath) = target,
+            if let logicalPath = target.openLogicalPath,
                let storagePath = pathCatalog.resolveStoragePath(for: logicalPath) {
                 let lower = storagePath.lowercased()
                 if let existing = result[lower] {
@@ -2541,7 +2541,7 @@ final class WorkspaceStore: ObservableObject {
         if url.scheme?.lowercased() == "spiti" {
             let brandIcon = SpitiBrandIcon.linkIcon
             if let deepLink = SpitiNoteDeepLink(url: url),
-               deepLink.matches(groupID: groupID, groupName: groupName, matchesLocalWhenUnspecified: groupID == nil),
+               deepLink.matches(groupID: groupID),
                case .note(let storagePath) = resolveSelection(forDeepLinkPath: deepLink.path),
                let entry = linkMetadataEntry(forPath: storagePath) {
                 let noteIcon = pluginNoteIcon(forPath: entry.path, frontmatterIcon: entry.icon)

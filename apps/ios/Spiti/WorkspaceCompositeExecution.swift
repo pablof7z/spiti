@@ -24,7 +24,6 @@ extension WorkspaceRootView {
             logicalPath: path,
             selection: useEditor ? selection(in: path) : nil,
             invocationContext: input.invocationContext,
-            disposition: input.disposition,
             sourcePaneID: sourcePane,
             creationDirectory: commandCreationDirectory(for: path, useActiveDirectory: useEditor)
         )
@@ -58,7 +57,7 @@ extension WorkspaceRootView {
             return .unavailable(reason: reason)
         }
         let invocation = CommandInvocationInput(mode: snapshot.mode, logicalPath: snapshot.logicalPath)
-        let schemas: [UUID: [PluginCommandParameter]]
+        let schemas: [UUID: [CommandParameter]]
         if validatePipeline {
             let host = store.pluginHost
             schemas = await host.withActiveScene(sceneID) {
@@ -81,7 +80,7 @@ extension WorkspaceRootView {
             if snapshot.mode == .interactive { showCommandPaletteToast(reason) }
             return .failed(reason: reason)
         }
-        let dynamicParamsByCommandID: [String: [PluginCommandParameter]] = steps.reduce(into: [:]) { acc, step in
+        let dynamicParamsByCommandID: [String: [CommandParameter]] = steps.reduce(into: [:]) { acc, step in
             if let resolved = schemas[step.id] {
                 acc[step.commandID, default: []].append(contentsOf: resolved)
             }
@@ -104,8 +103,7 @@ extension WorkspaceRootView {
                     mode: snap.mode,
                     logicalPath: snap.logicalPath,
                     arguments: arguments,
-                    invocationContext: snap.invocationContext,
-                    disposition: snap.disposition ?? steps[index].disposition
+                    invocationContext: snap.invocationContext
                 )
                 #if targetEnvironment(macCatalyst)
                 stepInput.sourcePaneID = index == 0 ? snap.sourcePaneID : layoutController.activePaneID

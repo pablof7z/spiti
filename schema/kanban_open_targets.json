@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "defaultTarget": "current",
+  "allowedTargets": [
+    "current",
+    "split-right",
+    "split-down",
+    "new-tab",
+    "background-tab",
+    "new-window"
+  ]
+}

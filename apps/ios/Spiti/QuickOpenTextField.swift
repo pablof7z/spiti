@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -21,7 +22,7 @@ struct QuickOpenTextField: UIViewRepresentable {
     var onPipe: (() -> Bool)? = nil
     let onSubmit: () -> Void
     var onShiftSubmit: (() -> Void)? = nil
-    var onDispositionSubmit: ((NavigationModifierAction) -> Void)? = nil
+    var onDispositionSubmit: ((OpenDisposition) -> Void)? = nil
     var onLauncherCommand: ((String) -> Void)? = nil
     var onSelectTab: ((LauncherTab) -> Void)? = nil
     let onCancel: () -> Void
@@ -139,7 +140,7 @@ struct QuickOpenTextField: UIViewRepresentable {
         func moveLeftAtStart() { parent.onMoveLeftAtStart?() }
         func backspaceWhenEmpty() { parent.onBackspaceWhenEmpty?() }
         func shiftSubmit() { parent.onShiftSubmit?() }
-        func dispositionSubmit(_ action: NavigationModifierAction) { parent.onDispositionSubmit?(action) }
+        func dispositionSubmit(_ disposition: OpenDisposition) { parent.onDispositionSubmit?(disposition) }
         func launcherCommand(_ commandID: String) { parent.onLauncherCommand?(commandID) }
         func selectTab(_ tab: LauncherTab) { parent.onSelectTab?(tab) }
         func cancel() { parent.onCancel() }
@@ -357,8 +358,8 @@ struct QuickOpenTextField: UIViewRepresentable {
         @objc private func handleSelectTab4() { handlers?.selectTab(.paths) }
         @objc private func handleDispositionReturn(_ command: UIKeyCommand) {
             guard let raw = command.propertyList as? String,
-                  let action = NavigationModifierAction(rawValue: raw) else { return }
-            handlers?.dispositionSubmit(action)
+                  let disposition = OpenDisposition(wireValue: raw) else { return }
+            handlers?.dispositionSubmit(disposition)
         }
         @objc private func handleLauncherScopedCommand(_ command: UIKeyCommand) {
             guard let commandID = command.propertyList as? String else { return }

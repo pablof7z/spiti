@@ -1,20 +1,52 @@
 package io.f7z.spiti.domain.invites
 
 import io.f7z.spiti.domain.markdown.MemberReference
-import io.f7z.spiti.domain.workspace.WorkspacePath
+import io.f7z.spiti.domain.views.CommandParameterID
+import io.f7z.spiti.domain.views.OpenDisposition
+import io.f7z.spiti.domain.views.SplitPaneSize
 import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 
+sealed class SpitiWorkspaceAddress {
+    data object DefaultLocal : SpitiWorkspaceAddress() {
+        override val wireHost: String = NotesInviteLinkParser.LOCAL_GROUP_TOKEN
+    }
+    data class Opaque(override val wireHost: String) : SpitiWorkspaceAddress()
+
+    abstract val wireHost: String
+}
+
+/**
+ * Pure domain codec boundary for canonical `spiti://` note URLs.
+ * Implemented in `core-peer` by `SpitiDeepLinkNativeCodec` (UniFFI -> `notes_peer::workspace_url`),
+ * with a pure JVM fallback for unit tests that run without JNI.
+ */
+interface SpitiDeepLinkCodec {
+    fun workspaceAddressForGroupId(groupId: String?): SpitiWorkspaceAddress
+    fun groupIdForWorkspaceAddress(address: SpitiWorkspaceAddress): String?
+    fun formatNoteUrl(
+        workspaceAddress: SpitiWorkspaceAddress,
+        path: String,
+        itemId: String? = null,
+        disposition: OpenDisposition? = null,
+        splitSize: SplitPaneSize? = null,
+    ): String?
+    fun parseNoteUrl(rawUrl: String): ParsedSpitiLink.NoteDeepLink?
+}
+
 sealed class ParsedSpitiLink {
     data class GroupInvite(val token: String, val canonicalHttpsUrl: String, val deepLinkUrl: String) : ParsedSpitiLink()
     data class DevicePairing(val token: String, val canonicalHttpsUrl: String, val deepLinkUrl: String) : ParsedSpitiLink()
     data class NoteDeepLink(
+        val workspaceAddress: SpitiWorkspaceAddress,
         val groupId: String?,
         val path: String,
         val itemId: String? = null,
-        val canonicalUrl: String
+        val disposition: OpenDisposition = OpenDisposition.CURRENT_PANE,
+        val splitSize: SplitPaneSize? = null,
+        val canonicalUrl: String,
     ) : ParsedSpitiLink()
 }
 
@@ -26,6 +58,9 @@ object NotesInviteLinkParser {
     const val LOCAL_GROUP_TOKEN = "local"
     const val MAX_INVITE_TOKEN_BYTES = 2048
     const val MAX_PAIR_TOKEN_BYTES = 512
+
+    @Volatile
+    var deepLinkCodec: SpitiDeepLinkCodec = UninitializedDeepLinkCodec
 
     private val trimPunctuationChars = setOf(
         '.', ',', ';', ':', '!', '?', '(', ')', '"', '\'', '<', '>', '[', ']', '{', '}'
@@ -64,53 +99,15 @@ object NotesInviteLinkParser {
         return "spiti://pair#$PAIR_PREFIX$token"
     }
 
-    fun slugifyGroupName(name: String): String {
-        val out = StringBuilder()
-        var prevDash = false
-        for (ch in name) {
-            val isAsciiAlphaNum = ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9'
-            if (isAsciiAlphaNum) {
-                out.append(ch.lowercaseChar())
-                prevDash = false
-            } else if (out.isNotEmpty() && !prevDash) {
-                out.append('-')
-                prevDash = true
-            }
-        }
-        while (out.endsWith("-")) {
-            out.setLength(out.length - 1)
-        }
-        return out.toString()
-    }
-
-    fun buildNoteUri(groupName: String?, logicalPath: String, itemId: String? = null): String? {
-        val trimmed = logicalPath.trim()
-        if (trimmed.isEmpty()) return null
-        val normalizedPath = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
-        val slug = groupName?.let(::slugifyGroupName).orEmpty()
-        val host = slug.ifEmpty { LOCAL_GROUP_TOKEN }
-        val sb = StringBuilder("spiti://")
-        sb.append(host)
-        sb.append(percentEncodeQueryValue(normalizedPath))
-        if (!itemId.isNullOrEmpty()) {
-            sb.append("?item=").append(percentEncodeQueryValue(itemId))
-        }
-        return sb.toString()
-    }
-
-    fun buildNoteDeepLinkUrl(groupId: String?, path: String, itemId: String? = null): String? {
-        val normalizedPath = WorkspacePath.normalize(path) ?: return null
-        val normalizedGroup = when {
-            groupId.isNullOrBlank() || groupId.equals(LOCAL_GROUP_TOKEN, ignoreCase = true) -> LOCAL_GROUP_TOKEN
-            else -> MemberReference.parseUuid(groupId) ?: return null
-        }
-        val sb = StringBuilder("spiti://note?")
-        sb.append("group=").append(normalizedGroup)
-        sb.append("&path=").append(percentEncodeQueryValue(normalizedPath))
-        if (!itemId.isNullOrEmpty()) {
-            sb.append("&item=").append(percentEncodeQueryValue(itemId))
-        }
-        return sb.toString()
+    fun buildNoteUrl(
+        groupId: String?,
+        logicalPath: String,
+        itemId: String? = null,
+        disposition: OpenDisposition? = null,
+        splitSize: SplitPaneSize? = null,
+    ): String? {
+        val address = deepLinkCodec.workspaceAddressForGroupId(groupId)
+        return deepLinkCodec.formatNoteUrl(address, logicalPath, itemId, disposition, splitSize)
     }
 
     fun parse(rawUrl: String): ParsedSpitiLink? {
@@ -119,7 +116,7 @@ object NotesInviteLinkParser {
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
         parseGroupInvite(uri)?.let { return it }
         parseDevicePairing(uri)?.let { return it }
-        parseNoteDeepLink(uri)?.let { return it }
+        deepLinkCodec.parseNoteUrl(trimmed)?.let { return it }
         return null
     }
 
@@ -133,21 +130,12 @@ object NotesInviteLinkParser {
         return parseDevicePairing(uri)
     }
 
-    fun parseNoteDeepLink(rawUrl: String): ParsedSpitiLink.NoteDeepLink? {
-        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return null
-        return parseNoteDeepLink(uri)
-    }
+    fun parseNoteDeepLink(rawUrl: String): ParsedSpitiLink.NoteDeepLink? =
+        deepLinkCodec.parseNoteUrl(rawUrl.trim())
 
-    fun isSpitiNoteUrl(rawUrl: String?): Boolean {
-        if (rawUrl.isNullOrBlank()) return false
-        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
-        return uri.scheme?.equals("spiti", ignoreCase = true) == true &&
-            uri.host?.equals("note", ignoreCase = true) == true
-    }
+    fun isSpitiNoteUrl(rawUrl: String?): Boolean =
+        rawUrl?.let { parseNoteDeepLink(it) != null } == true
 
-    /**
-     * Extracts the first valid invite or device-pairing URL from pasted/shared text.
-     */
     fun extractInviteOrPairUrl(rawText: String): String? {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) return null
@@ -203,85 +191,25 @@ object NotesInviteLinkParser {
             deepLinkUrl = buildPairAppUrl(token)
         )
     }
+}
 
-    private fun parseNoteDeepLink(uri: URI): ParsedSpitiLink.NoteDeepLink? {
-        if (!uri.scheme.equals("spiti", ignoreCase = true)) return null
-        if (!uri.host.equals("note", ignoreCase = true)) return null
-        val rawQuery = uri.rawQuery ?: return null
-        val params = parseQueryParams(rawQuery)
-        val rawPath = params["path"] ?: ""
-        val normalizedPath = WorkspacePath.normalize(rawPath) ?: return null
+/**
+ * Fails loudly if `NotesInviteLinkParser.deepLinkCodec` is invoked before `SpitiApplication`
+ * wires `SpitiDeepLinkNativeCodec` (or a JVM unit test installs its test double).
+ */
+private object UninitializedDeepLinkCodec : SpitiDeepLinkCodec {
+    private fun unconfigured(): Nothing = error(
+        "NotesInviteLinkParser.deepLinkCodec must be wired to SpitiDeepLinkNativeCodec before use."
+    )
 
-        val rawGroup = params["group"]?.trim()
-        val parsedGroup = if (!rawGroup.isNullOrEmpty() && !rawGroup.equals(LOCAL_GROUP_TOKEN, ignoreCase = true)) {
-            MemberReference.parseUuid(rawGroup) ?: return null
-        } else {
-            null
-        }
-        val itemId = params["item"]?.takeIf { it.isNotEmpty() }
-        val canonicalUrl = buildNoteDeepLinkUrl(parsedGroup, normalizedPath, itemId) ?: return null
-        return ParsedSpitiLink.NoteDeepLink(
-            groupId = parsedGroup,
-            path = normalizedPath,
-            itemId = itemId,
-            canonicalUrl = canonicalUrl
-        )
-    }
-
-    private fun parseQueryParams(rawQuery: String): Map<String, String> {
-        val result = linkedMapOf<String, String>()
-        for (pair in rawQuery.split('&')) {
-            if (pair.isEmpty()) continue
-            val eq = pair.indexOf('=')
-            val key = percentDecodeUtf8(if (eq >= 0) pair.substring(0, eq) else pair)
-            val value = if (eq >= 0) percentDecodeUtf8(pair.substring(eq + 1)) else ""
-            if (!result.containsKey(key)) {
-                result[key] = value
-            }
-        }
-        return result
-    }
-
-    private fun percentEncodeQueryValue(value: String): String {
-        val bytes = value.toByteArray(StandardCharsets.UTF_8)
-        val sb = StringBuilder(bytes.size)
-        for (b in bytes) {
-            val c = b.toInt() and 0xFF
-            val keep = c in 'A'.code..'Z'.code ||
-                c in 'a'.code..'z'.code ||
-                c in '0'.code..'9'.code ||
-                c == '-'.code || c == '.'.code || c == '_'.code || c == '~'.code ||
-                c == '/'.code || c == '+'.code || c == ':'.code
-            if (keep) {
-                sb.append(c.toChar())
-            } else {
-                sb.append('%')
-                sb.append("0123456789ABCDEF"[c ushr 4])
-                sb.append("0123456789ABCDEF"[c and 0x0F])
-            }
-        }
-        return sb.toString()
-    }
-
-    private fun percentDecodeUtf8(raw: String): String {
-        if (!raw.contains('%')) return raw
-        val out = ByteArrayOutputStream(raw.length)
-        var i = 0
-        while (i < raw.length) {
-            val ch = raw[i]
-            if (ch == '%' && i + 2 < raw.length) {
-                val hi = Character.digit(raw[i + 1], 16)
-                val lo = Character.digit(raw[i + 2], 16)
-                if (hi >= 0 && lo >= 0) {
-                    out.write((hi shl 4) or lo)
-                    i += 3
-                    continue
-                }
-            }
-            val utf8 = ch.toString().toByteArray(StandardCharsets.UTF_8)
-            out.write(utf8)
-            i++
-        }
-        return String(out.toByteArray(), StandardCharsets.UTF_8)
-    }
+    override fun workspaceAddressForGroupId(groupId: String?): SpitiWorkspaceAddress = unconfigured()
+    override fun groupIdForWorkspaceAddress(address: SpitiWorkspaceAddress): String? = unconfigured()
+    override fun formatNoteUrl(
+        workspaceAddress: SpitiWorkspaceAddress,
+        path: String,
+        itemId: String?,
+        disposition: OpenDisposition?,
+        splitSize: SplitPaneSize?,
+    ): String? = unconfigured()
+    override fun parseNoteUrl(rawUrl: String): ParsedSpitiLink.NoteDeepLink? = unconfigured()
 }

@@ -1,13 +1,6 @@
 import Foundation
 import SpitiPluginKit
 
-extension DispositionSupport {
-    var defaultDisposition: OpenDisposition? {
-        if case .navigable(let defaultValue, _) = self { return defaultValue }
-        return nil
-    }
-}
-
 enum LauncherDrillMode: Equatable, Sendable {
     case tab
     case rightArrow
@@ -26,34 +19,27 @@ enum LauncherCaretBoundary {
 }
 
 /// Active navigation tier inside a command's Transient-style options surface.
+/// Uniform 3-tier model: `.disposition` and `.splitSize` are ordinary `.parameter(id)` tiers.
 enum LauncherCommandOptionsTier: Equatable, Hashable, Sendable {
     case root
-    case target
-    case splitSize(SplitAxis)
     case parameter(String)
     case saveTitle
 
     var breadcrumbTitle: String? {
         switch self {
         case .root: return nil
-        case .target: return "Target"
-        case .splitSize(let axis): return axis.splitSizeTitle
         case .parameter(let id): return id.capitalized
         case .saveTitle: return "Save as Command"
         }
     }
 }
 
-/// A single row rendered in the command options surface.
+/// A single row rendered in the command options surface (5 generic row kinds).
 struct LauncherOptionRow: Identifiable, Equatable, Hashable, Sendable {
     enum Kind: Equatable, Hashable, Sendable {
         case execute
-        case targetOption
-        case splitSizeOption(SplitAxis)
-        case parameterOption(PluginCommandParameter)
+        case parameterOption(CommandParameter)
         case saveAsCommand
-        case dispositionLeaf(OpenDisposition)
-        case splitSizeLeaf(SplitPaneSize?)
         case parameterCompletion(parameterID: String, value: String)
         case clearParameter(parameterID: String)
     }
@@ -66,106 +52,6 @@ struct LauncherOptionRow: Identifiable, Equatable, Hashable, Sendable {
     let hasChildren: Bool
     let isSelectedValue: Bool
     let kind: Kind
-}
-
-/// Pure flat option projection for `OpenDisposition`.
-enum LauncherDispositionOptionTree {
-    static func shortLabel(for disposition: OpenDisposition, support: DispositionSupport) -> String {
-        disposition.shortLabel(support: support)
-    }
-
-    static func rowID(for disposition: OpenDisposition) -> String {
-        "disposition.\(disposition.stableID)"
-    }
-
-    static func targetRows(
-        support: DispositionSupport,
-        current: OpenDisposition?,
-        query: String
-    ) -> [LauncherOptionRow] {
-        guard case .navigable(let defaultDisposition, let supported) = support else { return [] }
-        let active = current ?? defaultDisposition
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
-        return OpenDisposition.pickerOrder.compactMap { disposition -> LauncherOptionRow? in
-            guard supported.contains(disposition) else { return nil }
-            let label = shortLabel(for: disposition, support: support)
-            let presentation = disposition.presentation(surface: .launcher, support: support)
-            if !q.isEmpty,
-               !label.lowercased().contains(q),
-               !presentation.actionTitle.lowercased().contains(q) {
-                return nil
-            }
-            let isActive = active.baseDisposition == disposition
-            return LauncherOptionRow(
-                id: rowID(for: disposition),
-                title: label,
-                subtitle: disposition == defaultDisposition.baseDisposition ? "Default" : nil,
-                systemImage: presentation.systemImage,
-                valueBadge: isActive ? active.splitSize?.shortLabel : nil,
-                hasChildren: false,
-                isSelectedValue: isActive,
-                kind: .dispositionLeaf(disposition)
-            )
-        }
-    }
-
-    static func splitSizeRows(
-        axis: SplitAxis,
-        current: SplitPaneSize?,
-        query: String
-    ) -> [LauncherOptionRow] {
-        let dimension = axis == .vertical ? "Width" : "Height"
-        let icon = axis == .vertical ? "arrow.left.and.right" : "arrow.up.and.down"
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        var rows: [LauncherOptionRow] = []
-
-        if !q.isEmpty, let custom = SplitPaneSize.parse(q) {
-            rows.append(LauncherOptionRow(
-                id: "split-size.custom.\(custom.wireValue)",
-                title: "Set \(dimension) to \(custom.shortLabel)",
-                subtitle: "Custom \(dimension.lowercased())",
-                systemImage: icon,
-                valueBadge: custom.shortLabel,
-                hasChildren: false,
-                isSelectedValue: current == custom,
-                kind: .splitSizeLeaf(custom)
-            ))
-        }
-
-        if q.isEmpty || "default".contains(q) || "50%".contains(q) || "clear".contains(q) {
-            rows.append(LauncherOptionRow(
-                id: "split-size.default",
-                title: "Default (50%)",
-                subtitle: "Equal split",
-                systemImage: icon,
-                valueBadge: nil,
-                hasChildren: false,
-                isSelectedValue: current == nil,
-                kind: .splitSizeLeaf(nil)
-            ))
-        }
-
-        for preset in SplitPaneSize.presets {
-            if !q.isEmpty,
-               !preset.label.lowercased().contains(q),
-               !preset.size.shortLabel.lowercased().contains(q) {
-                continue
-            }
-            rows.append(LauncherOptionRow(
-                id: "split-size.\(preset.size.wireValue)",
-                title: preset.label,
-                subtitle: nil,
-                systemImage: icon,
-                valueBadge: nil,
-                hasChildren: false,
-                isSelectedValue: current == preset.size,
-                kind: .splitSizeLeaf(preset.size)
-            ))
-        }
-
-        return rows
-    }
 }
 
 /// Pure value-type state machine for Transient-style command option configuration and nested drill-down.
@@ -184,8 +70,6 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
     }
 
     static let executeRowID = "option.execute"
-    static let targetRowID = "option.target"
-    static let splitSizeRowID = "option.split-size"
     static let saveAsCommandRowID = "option.save-as-command"
 
     let commandID: String
@@ -193,12 +77,11 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
     let systemImage: String
     let footerVerb: String
     let baseTarget: CommandTarget
-    let parameters: [PluginCommandParameter]
+    let baseParameters: [CommandParameter]
+    var pluginDynamicGroups: [DynamicParameterGroup]
     var boundArguments: [String: CommandValue]
     var askParameters: Set<String>
     var executeAfterNextPick: Bool
-    let dispositionSupport: DispositionSupport
-    var selectedDisposition: OpenDisposition?
     var tierStack: [LauncherCommandOptionsTier]
     var selectionStack: [String]
     var selectedRowID: String?
@@ -213,10 +96,9 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         systemImage: String,
         footerVerb: String,
         baseTarget: CommandTarget,
-        parameters: [PluginCommandParameter],
+        parameters: [CommandParameter],
+        pluginDynamicGroups: [DynamicParameterGroup] = [],
         boundArguments: [String: CommandValue] = [:],
-        dispositionSupport: DispositionSupport,
-        initialDisposition: OpenDisposition? = nil,
         parentLauncherItemID: LauncherItem.ID? = nil,
         textParameterID: String? = nil,
         createPath: String? = nil,
@@ -227,12 +109,11 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         self.systemImage = systemImage
         self.footerVerb = footerVerb
         self.baseTarget = baseTarget
-        self.parameters = parameters
+        self.baseParameters = parameters
+        self.pluginDynamicGroups = pluginDynamicGroups
         self.boundArguments = boundArguments
         self.askParameters = []
         self.executeAfterNextPick = false
-        self.dispositionSupport = dispositionSupport
-        self.selectedDisposition = initialDisposition ?? dispositionSupport.defaultDisposition
         self.tierStack = [.root]
         self.selectionStack = []
         self.selectedRowID = Self.executeRowID
@@ -242,17 +123,29 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         self.canSaveAsCommand = canSaveAsCommand
     }
 
+    var resolvedSchema: ResolvedParameterSchema {
+        ParameterTypeRegistry.shared.resolveSchema(
+            base: baseParameters,
+            boundArguments: boundArguments,
+            pluginDynamic: pluginDynamicGroups
+        )
+    }
+
+    var parameters: [CommandParameter] {
+        resolvedSchema.parameters
+    }
+
     var currentTier: LauncherCommandOptionsTier {
         tierStack.last ?? .root
     }
 
-    var activeParameter: PluginCommandParameter? {
+    var activeParameter: CommandParameter? {
         guard case .parameter(let id) = currentTier else { return nil }
-        return parameters.first { $0.id == id }
+        return resolvedSchema.parameter(id: id)
     }
 
     var isEditingTextParameter: Bool {
-        activeParameter?.kind == .text
+        activeParameter?.kind == .text && activeParameter?.semanticType != .splitSize
     }
 
     var isEditingSaveTitle: Bool {
@@ -263,16 +156,13 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         isEditingTextParameter || isEditingSaveTitle
     }
 
-    /// True if a command has anything configurable in the options surface (parameters or disposition).
-    static func supportsOptions(
-        parameters: [PluginCommandParameter],
-        dispositionSupport: DispositionSupport
-    ) -> Bool {
-        !parameters.isEmpty || dispositionSupport != .none
+    /// True if a command has any parameters configurable in the options surface.
+    static func supportsOptions(parameters: [CommandParameter]) -> Bool {
+        !parameters.isEmpty
     }
 
-    /// Builds a `CommandPipeline` preserving bound arguments, explicit `.ask` / unbound required parameters,
-    /// and the configured `OpenDisposition` (including split size).
+    /// Builds a uniform `CommandPipeline` preserving all bound arguments (including `disposition` and `split-size`)
+    /// and explicit `.ask` / unbound required parameters.
     func makeSavedPipeline(title customTitle: String) -> CommandPipeline {
         var stepArgs: [String: CommandStepArgument] = [:]
         for param in parameters {
@@ -282,16 +172,9 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
                 stepArgs[param.id] = .ask
             }
         }
-        let savedDisposition: OpenDisposition?
-        if let selectedDisposition, dispositionSupport.supports(selectedDisposition) {
-            savedDisposition = selectedDisposition
-        } else {
-            savedDisposition = nil
-        }
         let step = CommandPipelineStep(
             commandID: commandID,
-            arguments: stepArgs,
-            disposition: savedDisposition
+            arguments: stepArgs
         )
         return CommandPipeline(title: customTitle, steps: [step])
     }
@@ -302,7 +185,7 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
 
     @MainActor
     func resolvedTitle(catalog: ParameterizedCommandCatalog) -> String {
-        guard !parameters.isEmpty else { return title }
+        guard !baseParameters.isEmpty else { return title }
         let formatted = catalog.formattedTitle(
             canonicalCommandID: commandID,
             boundArguments: boundArguments,
@@ -341,55 +224,39 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
                     kind: .execute
                 ))
             }
-            if dispositionSupport != .none {
-                let effective = selectedDisposition ?? dispositionSupport.defaultDisposition ?? .currentPane
-                let badge = LauncherDispositionOptionTree.shortLabel(for: effective, support: dispositionSupport)
-                if q.isEmpty || "target".contains(q) || badge.lowercased().contains(q) || "open".contains(q) || "split".contains(q) {
-                    list.append(LauncherOptionRow(
-                        id: Self.targetRowID,
-                        title: "Target",
-                        subtitle: "Where to open",
-                        systemImage: effective.presentation(surface: .launcher, support: dispositionSupport).systemImage,
-                        valueBadge: badge,
-                        hasChildren: true,
-                        isSelectedValue: false,
-                        kind: .targetOption
-                    ))
-                }
-                if let direction = effective.splitDirection {
-                    let axis = direction.splitAxis
-                    let sizeTitle = axis.splitSizeTitle
-                    let sizeSubtitle = axis.splitSizeSubtitle
-                    let sizeBadge = effective.splitSize?.shortLabel ?? "50% (Default)"
-                    if q.isEmpty || sizeTitle.lowercased().contains(q) || "size".contains(q) || sizeBadge.lowercased().contains(q) {
-                        list.append(LauncherOptionRow(
-                            id: Self.splitSizeRowID,
-                            title: sizeTitle,
-                            subtitle: sizeSubtitle,
-                            systemImage: axis == .vertical ? "arrow.left.and.right" : "arrow.up.and.down",
-                            valueBadge: sizeBadge,
-                            hasChildren: true,
-                            isSelectedValue: false,
-                            kind: .splitSizeOption(axis)
-                        ))
-                    }
-                }
-            }
             for param in parameters {
                 let label = param.placeholder.capitalized
                 let badge: String
                 let subtitle: String
                 if let value = boundArguments[param.id], value.isBoundValue {
-                    badge = catalog.displayArgument(for: commandID, parameterID: param.id, value: value)
+                    badge = catalog.displayArgument(
+                        for: commandID,
+                        parameter: param,
+                        parameterID: param.id,
+                        value: value,
+                        boundArguments: boundArguments
+                    )
                     subtitle = param.isOptional ? "Optional" : "Required"
                 } else if askParameters.contains(param.id) {
                     badge = "Ask on run"
                     subtitle = "Will prompt when triggered"
+                } else if let defaultVal = param.defaultValue {
+                    badge = catalog.displayArgument(
+                        for: commandID,
+                        parameter: param,
+                        parameterID: param.id,
+                        value: defaultVal,
+                        boundArguments: boundArguments
+                    )
+                    subtitle = "Default"
                 } else {
                     badge = param.isOptional ? "Default" : "Required"
                     subtitle = param.isOptional ? "Optional" : "Required"
                 }
-                if q.isEmpty || label.lowercased().contains(q) || param.id.lowercased().contains(q) || badge.lowercased().contains(q) {
+                if q.isEmpty
+                    || label.lowercased().contains(q)
+                    || param.id.lowercased().contains(q)
+                    || badge.lowercased().contains(q) {
                     list.append(LauncherOptionRow(
                         id: "option.param.\(param.id)",
                         title: label,
@@ -420,29 +287,26 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         case .saveTitle:
             return []
 
-        case .target:
-            return LauncherDispositionOptionTree.targetRows(
-                support: dispositionSupport,
-                current: selectedDisposition,
-                query: query
-            )
-
-        case .splitSize(let axis):
-            let effective = selectedDisposition ?? dispositionSupport.defaultDisposition ?? .currentPane
-            return LauncherDispositionOptionTree.splitSizeRows(
-                axis: axis,
-                current: effective.splitSize,
-                query: query
-            )
-
         case .parameter(let paramID):
-            guard let param = parameters.first(where: { $0.id == paramID }) else { return [] }
-            if param.kind == .text {
+            guard let param = resolvedSchema.parameter(id: paramID) else { return [] }
+            let isTypeOwned = ParameterTypeRegistry.shared.provider(for: param.semanticType) != nil
+            if param.kind == .text && !isTypeOwned {
                 return []
             }
             var list: [LauncherOptionRow] = []
+            let effectiveCompletions: [PluginCommandCompletion]
+            if let typeCompletions = ParameterTypeRegistry.shared.completions(
+                for: param,
+                query: query
+            ) {
+                effectiveCompletions = typeCompletions
+            } else {
+                effectiveCompletions = completions
+            }
+
             let isBound = boundArguments[paramID] != nil
-            if (isBound || !askParameters.contains(paramID)),
+            if !isTypeOwned,
+               (isBound || !askParameters.contains(paramID)),
                q.isEmpty || "ask".contains(q) || "default".contains(q) || "clear".contains(q) {
                 list.append(LauncherOptionRow(
                     id: "param.clear.\(paramID)",
@@ -454,9 +318,22 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
                     isSelectedValue: askParameters.contains(paramID),
                     kind: .clearParameter(parameterID: paramID)
                 ))
+            } else if isTypeOwned && isBound && param.isOptional,
+                      q.isEmpty || "default".contains(q) || "clear".contains(q) {
+                list.append(LauncherOptionRow(
+                    id: "param.clear.\(paramID)",
+                    title: "Default",
+                    subtitle: "Reset \(param.placeholder.lowercased()) to default",
+                    systemImage: "arrow.counterclockwise",
+                    valueBadge: nil,
+                    hasChildren: false,
+                    isSelectedValue: false,
+                    kind: .clearParameter(parameterID: paramID)
+                ))
             }
-            let currentRaw = boundArguments[paramID]?.stringValue
-            for item in completions {
+
+            let currentRaw = boundArguments[paramID]?.stringValue ?? param.defaultValue?.stringValue
+            for item in effectiveCompletions {
                 list.append(LauncherOptionRow(
                     id: "param.choice.\(paramID).\(item.id)",
                     title: item.title,
@@ -476,16 +353,6 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         switch row.kind {
         case .execute:
             return allowExecute ? .execute : .noop
-        case .targetOption:
-            selectionStack.append(row.id)
-            tierStack.append(.target)
-            selectedRowID = nil
-            return .drilled
-        case .splitSizeOption(let axis):
-            selectionStack.append(row.id)
-            tierStack.append(.splitSize(axis))
-            selectedRowID = nil
-            return .drilled
         case .parameterOption(let param):
             selectionStack.append(row.id)
             tierStack.append(.parameter(param.id))
@@ -496,27 +363,8 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
             tierStack.append(.saveTitle)
             selectedRowID = nil
             return .drilled
-        case .dispositionLeaf(let disposition):
-            if let existingDir = selectedDisposition?.splitDirection,
-               let newDir = disposition.splitDirection,
-               existingDir.splitAxis == newDir.splitAxis {
-                selectedDisposition = disposition.withSplitSize(selectedDisposition?.splitSize)
-            } else {
-                selectedDisposition = disposition
-            }
-            tierStack = [.root]
-            selectionStack.removeAll()
-            selectedRowID = Self.executeRowID
-            return .updatedValue
-        case .splitSizeLeaf(let size):
-            let effective = selectedDisposition ?? dispositionSupport.defaultDisposition ?? .currentPane
-            selectedDisposition = effective.withSplitSize(size)
-            tierStack = [.root]
-            selectionStack.removeAll()
-            selectedRowID = Self.executeRowID
-            return .updatedValue
         case .parameterCompletion(let parameterID, let value):
-            boundArguments[parameterID] = .string(value)
+            mutateBinding(parameterID: parameterID, value: .string(value))
             askParameters.remove(parameterID)
             let shouldAutoExec = executeAfterNextPick
             if shouldAutoExec, let nextAsk = firstAskParameterID {
@@ -531,8 +379,13 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
             selectedRowID = Self.executeRowID
             return shouldAutoExec ? .execute : .updatedValue
         case .clearParameter(let parameterID):
-            boundArguments.removeValue(forKey: parameterID)
-            askParameters.insert(parameterID)
+            mutateBinding(parameterID: parameterID, value: nil)
+            if let param = resolvedSchema.parameter(id: parameterID),
+               ParameterTypeRegistry.shared.provider(for: param.semanticType) == nil {
+                askParameters.insert(parameterID)
+            } else {
+                askParameters.remove(parameterID)
+            }
             executeAfterNextPick = false
             tierStack = [.root]
             selectionStack.removeAll()
@@ -541,25 +394,16 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         }
     }
 
-    /// Applies the highlighted picker row and immediately requests execution, preserving
-    /// the configured Target disposition without letting the `⌘↩` submit chord clobber it.
-    mutating func applyAndExecute(
-        row: LauncherOptionRow
-    ) -> (shouldExecute: Bool, resolvedDisposition: OpenDisposition?) {
+    /// Applies the highlighted picker row and immediately requests execution.
+    mutating func applyAndExecute(row: LauncherOptionRow) -> Bool {
         switch row.kind {
-        case .dispositionLeaf:
-            _ = drillIn(row: row, allowExecute: false)
-            return (true, selectedDisposition)
-        case .splitSizeLeaf:
-            _ = drillIn(row: row, allowExecute: false)
-            return (true, selectedDisposition)
         case .parameterCompletion, .clearParameter:
             _ = drillIn(row: row, allowExecute: false)
-            return (true, selectedDisposition)
+            return true
         case .execute:
-            return (true, selectedDisposition)
-        case .targetOption, .splitSizeOption, .parameterOption, .saveAsCommand:
-            return (false, nil)
+            return true
+        case .parameterOption, .saveAsCommand:
+            return false
         }
     }
 
@@ -575,7 +419,7 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         guard case .parameter(let parameterID) = currentTier else { return .noop }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            boundArguments.removeValue(forKey: parameterID)
+            mutateBinding(parameterID: parameterID, value: nil)
             askParameters.insert(parameterID)
             executeAfterNextPick = false
             tierStack = [.root]
@@ -583,7 +427,7 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
             selectedRowID = Self.executeRowID
             return .updatedValue
         }
-        boundArguments[parameterID] = .string(trimmed)
+        mutateBinding(parameterID: parameterID, value: .string(trimmed))
         askParameters.remove(parameterID)
         let shouldAutoExec = executeAfterNextPick
         if shouldAutoExec, let nextAsk = firstAskParameterID {
@@ -610,22 +454,52 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         return .poppedTier(restoredSelection: restored)
     }
 
+    private mutating func mutateBinding(parameterID: String, value: CommandValue?) {
+        let previousSchema = resolvedSchema
+        var tentative = boundArguments
+        if let value, value.isBoundValue {
+            tentative[parameterID] = value
+        } else {
+            tentative.removeValue(forKey: parameterID)
+        }
+        let nextSchema = ParameterTypeRegistry.shared.resolveSchema(
+            base: baseParameters,
+            boundArguments: tentative,
+            pluginDynamic: pluginDynamicGroups
+        )
+        boundArguments = ParameterTypeRegistry.shared.mutateBinding(
+            bindings: boundArguments,
+            set: (value?.isBoundValue == true) ? value : nil,
+            for: parameterID,
+            previousSchema: previousSchema,
+            nextSchema: nextSchema
+        )
+    }
+
     @MainActor
     private func configuredSummaryParts(catalog: ParameterizedCommandCatalog) -> [String] {
         var parts: [String] = []
-        if let selectedDisposition, dispositionSupport != .none {
-            parts.append(LauncherDispositionOptionTree.shortLabel(for: selectedDisposition, support: dispositionSupport))
-        }
         for param in parameters {
             if let value = boundArguments[param.id], value.isBoundValue {
-                let display = catalog.displayArgument(for: commandID, parameterID: param.id, value: value)
+                let display = catalog.displayArgument(
+                    for: commandID,
+                    parameter: param,
+                    parameterID: param.id,
+                    value: value,
+                    boundArguments: boundArguments
+                )
                 parts.append("\(param.placeholder.capitalized): \(display)")
             }
         }
         return parts
     }
 
-    private func parameterIcon(for param: PluginCommandParameter) -> String {
+    private func parameterIcon(for param: CommandParameter) -> String {
+        switch param.semanticType {
+        case .disposition: return "macwindow"
+        case .splitSize: return "arrow.left.and.right"
+        default: break
+        }
         switch param.kind {
         case .path: return "folder"
         case .text: return "text.cursor"

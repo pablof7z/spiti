@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import XCTest
 @testable import Spiti
 
@@ -16,7 +17,7 @@ final class CommandPipelinePaneTests: XCTestCase {
         let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
         let target = try XCTUnwrap(controller.openOrReuseTargetPane(
             selection: .web(url: "https://example.com"), explicitTargetName: "Example",
-            disposition: .currentPane, widthSpec: nil, rootContainerWidth: 1200
+            placement: PanePlacement(disposition: .currentPane), rootContainerWidth: 1200
         ))
         XCTAssertNotNil(controller.findPane(matchingTarget: target))
         XCTAssertTrue(controller.closeActivePaneOrTab())
@@ -30,8 +31,7 @@ final class CommandPipelinePaneTests: XCTestCase {
         let paneTarget = controller.openOrReuseTargetPane(
             selection: .pendingURI(title: "Waiting…"),
             explicitTargetName: "mosaico-side",
-            disposition: .split(.right),
-            widthSpec: .pixels(360),
+            placement: PanePlacement(disposition: .splitRight, splitSize: .pixels(360)),
             rootContainerWidth: 1200
         )
         XCTAssertEqual(paneTarget, "mosaico-side")
@@ -41,8 +41,7 @@ final class CommandPipelinePaneTests: XCTestCase {
         let reusedTarget = controller.openOrReuseTargetPane(
             selection: .web(url: "https://example.com"),
             explicitTargetName: "mosaico-side",
-            disposition: .split(.right),
-            widthSpec: nil,
+            placement: PanePlacement(disposition: .splitRight),
             rootContainerWidth: 1200
         )
         XCTAssertEqual(reusedTarget, "mosaico-side")
@@ -58,8 +57,8 @@ final class CommandPipelinePaneTests: XCTestCase {
         let target = WorkspaceSidebarSelection.note(path: "target.md")
 
         XCTAssertNotNil(controller.openOrReuseTargetPane(
-            selection: target, explicitTargetName: nil, disposition: .split(.right),
-            widthSpec: nil, rootContainerWidth: 1200, sourcePaneID: sourcePane
+            selection: target, explicitTargetName: nil, placement: PanePlacement(disposition: .splitRight),
+            rootContainerWidth: 1200, sourcePaneID: sourcePane
         ))
         XCTAssertEqual(controller.activeTabID, sourceTab)
         XCTAssertEqual(controller.activePane.selection, target)
@@ -72,16 +71,20 @@ final class CommandPipelinePaneTests: XCTestCase {
         let owner = controller.activeTabID
         let target = try XCTUnwrap(controller.openOrReuseTargetPane(
             selection: .note(path: "right.md"), explicitTargetName: "reference",
-            disposition: .split(.right), widthSpec: nil, rootContainerWidth: 1200
+            placement: PanePlacement(disposition: .splitRight), rootContainerWidth: 1200
         ))
         let foreground = controller.createTab(opening: .note(path: "foreground.md"))
         let selection = WorkspaceSidebarSelection.web(url: "https://example.com")
+        // Non-split dispositions drop splitSize at the PanePlacement boundary.
+        XCTAssertNil(PanePlacement(disposition: .backgroundTab, splitSize: .fraction(0.35)).splitSize)
+        // Updating a named pane in another tab with a split placement updates that tab's split ratio.
         XCTAssertEqual(controller.openOrReuseTargetPane(
-            selection: selection, explicitTargetName: target, disposition: .backgroundTab,
-            widthSpec: .fraction(0.35), rootContainerWidth: 1200
+            selection: selection, explicitTargetName: target, placement: PanePlacement(disposition: .splitRight, splitSize: .fraction(0.35)),
+            rootContainerWidth: 1200
         ), target)
 
-        XCTAssertEqual(controller.activeTabID, foreground)
+        XCTAssertEqual(controller.activeTabID, owner)
+        XCTAssertNotEqual(owner, foreground)
         let tab = try XCTUnwrap(controller.tabs.first { $0.id == owner })
         guard case .split(_, _, let ratio, _, let right) = tab.root else {
             return XCTFail("Expected the target's split in its owning tab")
@@ -115,7 +118,7 @@ final class CommandPipelinePaneTests: XCTestCase {
         let paneID = controller.activePaneID
         let target = try XCTUnwrap(controller.openOrReuseTargetPane(
             selection: .pendingURI(title: "Working"),
-            explicitTargetName: nil, disposition: .currentPane, widthSpec: nil, rootContainerWidth: 1200
+            explicitTargetName: nil, placement: PanePlacement(disposition: .currentPane), rootContainerWidth: 1200
         ))
         XCTAssertNotEqual(target, paneID.uuidString)
         XCTAssertNil(controller.findPane(matchingTarget: paneID.uuidString))
@@ -127,12 +130,12 @@ final class CommandPipelinePaneTests: XCTestCase {
         let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
         let handle = try XCTUnwrap(controller.openOrReuseTargetPane(
             selection: .pendingURI(title: "Working"), explicitTargetName: nil,
-            disposition: .split(.right), widthSpec: nil, rootContainerWidth: 1200
+            placement: PanePlacement(disposition: .splitRight), rootContainerWidth: 1200
         ))
         controller.closePendingPane(id: controller.activePaneID)
         let stale = controller.openOrReuseTargetPane(
             selection: .web(url: "https://example.com"), explicitTargetName: handle,
-            disposition: .currentPane, widthSpec: nil, rootContainerWidth: 1200
+            placement: PanePlacement(disposition: .currentPane), rootContainerWidth: 1200
         )
         XCTAssertNil(stale)
         XCTAssertEqual(controller.activePane.selection, .note(path: "a.md"))
@@ -144,7 +147,7 @@ final class CommandPipelinePaneTests: XCTestCase {
         let rightController = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
         _ = rightController.placeInWorkspace(
             .note(path: "b.md"),
-            disposition: .split(.right, size: .pixels(360)),
+            placement: PanePlacement(disposition: .splitRight, splitSize: .pixels(360)),
             sourcePaneID: nil,
             availableSize: CGSize(width: 1200, height: 800)
         )
@@ -158,7 +161,7 @@ final class CommandPipelinePaneTests: XCTestCase {
         let downController = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
         _ = downController.placeInWorkspace(
             .note(path: "b.md"),
-            disposition: .split(.down, size: .fraction(0.30)),
+            placement: PanePlacement(disposition: .splitDown, splitSize: .fraction(0.30)),
             sourcePaneID: nil,
             availableSize: CGSize(width: 1200, height: 800)
         )
@@ -172,7 +175,7 @@ final class CommandPipelinePaneTests: XCTestCase {
         let upController = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
         _ = upController.placeInWorkspace(
             .note(path: "b.md"),
-            disposition: .split(.up, size: .pixels(240)),
+            placement: PanePlacement(disposition: .splitUp, splitSize: .pixels(240)),
             sourcePaneID: nil,
             availableSize: CGSize(width: 1200, height: 800)
         )

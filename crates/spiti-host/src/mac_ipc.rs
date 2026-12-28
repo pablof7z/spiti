@@ -14,7 +14,7 @@ use notes_peer::plugins::spiti_plugin_api::{CommandDescriptor, CommandInvocation
 use serde::{Deserialize, Serialize};
 
 /// Foreign async callback implemented by Swift (`WorkspacePool`) to execute
-/// Mac UI commands (`list-commands`, `navigate`, `run`) on `@MainActor`.
+/// Mac UI commands (`list-commands`, `run`) on `@MainActor`.
 #[uniffi::export(with_foreign)]
 #[async_trait::async_trait]
 pub trait MacUiCommandBridge: Send + Sync {
@@ -39,7 +39,7 @@ pub struct MacUiRunParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_group_id: Option<uuid::Uuid>,
+    pub workspace_address: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invocation_context: Option<CommandInvocationContext>,
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]

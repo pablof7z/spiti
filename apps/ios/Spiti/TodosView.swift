@@ -673,15 +673,15 @@ struct TodosView: View {
         let target = todoHoverTarget(for: row)
         #if targetEnvironment(macCatalyst)
         if let openResolvedNote {
-            let disposition = WorkspaceNavigationPolicy.resolveCurrentMacClick(
-                support: target.support,
+            let placement = WorkspaceNavigationPolicy.resolveCurrentMacClick(
+                capabilities: target.capabilities,
                 surface: target.surface,
                 excludedModifiers: target.excludedModifiers,
                 hoverPreview: hoverPreview
             )
-            if disposition != .currentPane {
+            if placement.disposition != .currentPane {
                 let targetPath = row.linkedNote?.path ?? row.item.pagePath
-                openResolvedNote(WorkspaceResolvedNoteTarget(path: targetPath), disposition)
+                openResolvedNote(WorkspaceResolvedNoteTarget(path: targetPath), placement)
                 return
             }
         }
@@ -709,10 +709,10 @@ struct TodosView: View {
             pluginNavigation: pluginNavigation,
             openURL: openURL,
             openWebLink: webLinkHandler,
-            onOpenNote: { resolved, disposition in
+            onOpenNote: { resolved, placement in
                 #if targetEnvironment(macCatalyst)
-                if disposition != .currentPane, let openResolvedNote {
-                    openResolvedNote(WorkspaceResolvedNoteTarget(path: resolved), disposition)
+                if placement.disposition != .currentPane, let openResolvedNote {
+                    openResolvedNote(WorkspaceResolvedNoteTarget(path: resolved), placement)
                     return
                 }
                 #endif

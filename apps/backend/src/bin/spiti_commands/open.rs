@@ -1,18 +1,26 @@
 use std::{
     collections::BTreeSet,
     env,
-    fmt::Write as _,
     io::{Write, stdout},
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
-use serde::Serialize;
+use anyhow::{Context, Result, bail};
+use notes_peer::{
+    placement_vocabulary::{
+        DISPOSITION_PARAM_ID, OpenDisposition, SPLIT_SIZE_PARAM_ID, SplitPaneSize,
+    },
+    workspace_url::{
+        FfiSpitiFolderDeepLink, FfiSpitiNoteDeepLink, FfiWorkspaceAddress,
+        apply_spiti_uri_placement, format_spiti_folder_url, format_spiti_note_url,
+        workspace_address_for_group_id,
+    },
+};
 use spiti_host::{
     config::ResolvedConfig,
     control_socket::ControlRequest,
     local_workspaces,
-    mac_ipc::MacUiCommandRequest,
+    mac_ipc::{MacUiCommandRequest, MacUiRunParams},
     open_resolver::{
         KnownWorkspaceRoot, OpenResolveInput, ResolvedOpenTarget, needs_default_workspace_probe,
         resolve_open_target,
@@ -25,36 +33,6 @@ use super::{
     resolve_group, rpc,
 };
 use crate::spiti_cli::OpenArgs;
-
-#[derive(Debug, Serialize)]
-struct NavigateParams<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    group: Option<String>,
-    path: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    disposition: Option<&'static str>,
-    activate: bool,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct OpenFolderParams<'a> {
-    folder: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    path: Option<&'a str>,
-    create_if_missing: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    disposition: Option<&'static str>,
-    activate: bool,
-}
-
-#[derive(Debug, Serialize)]
-struct OpenUriParams<'a> {
-    uri: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    disposition: Option<&'static str>,
-    activate: bool,
-}
 
 pub(crate) async fn open(
     socket: &Path,
@@ -89,58 +67,62 @@ pub(crate) async fn open(
         |candidate| default_logical_paths.contains(candidate.as_str()),
     )?;
 
-    let disposition = disposition_query_value(&args);
+    let disposition = resolve_disposition(&args);
+    let split_size = match args.split_size.as_deref() {
+        Some(raw) => {
+            if !disposition.is_some_and(OpenDisposition::is_split) {
+                bail!("--split-size requires --split");
+            }
+            let parsed = SplitPaneSize::parse(raw)
+                .with_context(|| format!("invalid --split-size '{raw}'"))?;
+            Some(parsed.wire_value())
+        }
+        None => None,
+    };
 
-    match resolved {
+    let canonical_uri = match resolved {
         ResolvedOpenTarget::WorkspacePath {
             group_id,
             selector,
             logical_path,
         } => {
-            let (resolved_group_id, resolved_group_label) = match group_id.or(default_group_id) {
-                Some(id) if selector.is_none() && !args.print_url => (Some(id), None),
-                Some(id) if selector.is_none() => {
-                    let id_str = id.hyphenated().to_string();
-                    match resolve_group(socket, Some(&id_str)).await {
-                        Ok((resolved_id, label)) => (Some(resolved_id), Some(label)),
-                        Err(err) => return Err(err),
-                    }
-                }
+            let resolved_group_id = match group_id.or(default_group_id) {
+                Some(id) if selector.is_none() => Some(id),
                 _ => match resolve_group(socket, selector.as_deref()).await {
-                    Ok((id, label)) => (Some(id), Some(label)),
+                    Ok((id, _)) => Some(id),
                     // Allow `spiti open /` without -w when daemon is stopped (Mac app navigates active workspace).
                     Err(_)
                         if explicit_flag.is_none()
                             && logical_path.as_str() == "/"
                             && !args.print_url =>
                     {
-                        (None, None)
+                        None
                     }
                     Err(err) => return Err(err),
                 },
             };
 
-            if args.print_url {
-                let label = resolved_group_label.context(
-                    "could not resolve workspace name for --print-url; pass -w <workspace> or start `spiti headless`",
-                )?;
-                let url = build_open_url(&label, logical_path.as_str(), disposition);
-                writeln!(stdout().lock(), "{url}")?;
-                return Ok(());
+            if args.print_url && resolved_group_id.is_none() {
+                bail!(
+                    "could not resolve workspace for --print-url; pass -w <workspace> or start `spiti headless`"
+                );
             }
 
-            let request = MacUiCommandRequest {
-                command: "navigate".to_owned(),
-                params: Some(NavigateParams {
-                    group: resolved_group_id.map(|id| id.hyphenated().to_string()),
-                    path: logical_path.as_str(),
-                    disposition,
-                    activate: !args.background,
-                }),
+            let workspace_address = match resolved_group_id {
+                Some(id) => FfiWorkspaceAddress::Opaque {
+                    host: workspace_address_for_group_id(id.hyphenated().to_string())
+                        .context("could not derive workspace address")?,
+                },
+                None => FfiWorkspaceAddress::DefaultLocal,
             };
-            let _ =
-                send_app_command(&request, args.background, "open", ResponseWait::Deadline).await?;
-            Ok(())
+            format_spiti_note_url(FfiSpitiNoteDeepLink {
+                workspace_address,
+                path: logical_path.as_str().to_owned(),
+                item_id: None,
+                disposition: disposition.map(|d| d.wire_value().to_owned()),
+                split_size: split_size.clone(),
+            })
+            .context("could not format canonical spiti:// note URL")?
         }
         ResolvedOpenTarget::LocalDirectory {
             canonical_dir,
@@ -148,63 +130,84 @@ pub(crate) async fn open(
             create_if_missing,
         } => {
             let folder_str = canonical_dir.to_string_lossy().into_owned();
-            if args.print_url {
-                let url = build_open_folder_url(
-                    &folder_str,
-                    relative_path.as_deref(),
-                    create_if_missing,
-                    disposition,
-                );
-                writeln!(stdout().lock(), "{url}")?;
-                return Ok(());
-            }
-
-            let request = MacUiCommandRequest {
-                command: "open-folder".to_owned(),
-                params: Some(OpenFolderParams {
-                    folder: &folder_str,
-                    path: relative_path.as_deref(),
-                    create_if_missing,
-                    disposition,
-                    activate: !args.background,
-                }),
-            };
-            let _ =
-                send_app_command(&request, args.background, "open", ResponseWait::Deadline).await?;
-            Ok(())
+            format_spiti_folder_url(FfiSpitiFolderDeepLink {
+                folder_path: folder_str,
+                relative_path,
+                create_if_missing,
+                disposition: disposition.map(|d| d.wire_value().to_owned()),
+                split_size: split_size.clone(),
+            })
+            .context("could not format canonical spiti:// folder URL")?
         }
         ResolvedOpenTarget::Uri { uri } => {
-            if args.print_url {
-                let printed = format_uri_for_print(&uri, disposition);
-                writeln!(stdout().lock(), "{printed}")?;
-                return Ok(());
-            }
-
-            let request = MacUiCommandRequest {
-                command: "open-uri".to_owned(),
-                params: Some(OpenUriParams {
-                    uri: &uri,
-                    disposition,
-                    activate: !args.background,
-                }),
-            };
-            let _ =
-                send_app_command(&request, args.background, "open", ResponseWait::Deadline).await?;
-            Ok(())
+            format_uri_for_print(&uri, disposition, split_size.as_deref())
         }
+    };
+
+    if args.print_url {
+        writeln!(stdout().lock(), "{canonical_uri}")?;
+        return Ok(());
+    }
+
+    let request = build_open_run_request(
+        &canonical_uri,
+        disposition,
+        split_size.as_deref(),
+        !args.background,
+    );
+    let _ = send_app_command(&request, args.background, "open", ResponseWait::Deadline).await?;
+    Ok(())
+}
+
+pub(crate) fn build_open_run_request(
+    uri: &str,
+    disposition: Option<OpenDisposition>,
+    split_size: Option<&str>,
+    activate: bool,
+) -> MacUiCommandRequest<MacUiRunParams> {
+    let mut arguments = serde_json::Map::new();
+    arguments.insert("uri".to_owned(), serde_json::Value::String(uri.to_owned()));
+    if let Some(disp) = disposition {
+        arguments.insert(
+            DISPOSITION_PARAM_ID.to_owned(),
+            serde_json::Value::String(disp.wire_value().to_owned()),
+        );
+    }
+    if let Some(size) = split_size {
+        arguments.insert(
+            SPLIT_SIZE_PARAM_ID.to_owned(),
+            serde_json::Value::String(size.to_owned()),
+        );
+    }
+    MacUiCommandRequest {
+        command: "run".to_owned(),
+        params: Some(MacUiRunParams {
+            id: "workspace.open-uri".to_owned(),
+            activate,
+            path: None,
+            // Canonical spiti:// URI is the sole destination; omit workspace_address.
+            workspace_address: None,
+            invocation_context: None,
+            arguments,
+        }),
     }
 }
 
-fn format_uri_for_print(uri: &str, disposition: Option<&str>) -> String {
+fn format_uri_for_print(
+    uri: &str,
+    disposition: Option<OpenDisposition>,
+    split_size: Option<&str>,
+) -> String {
     match disposition {
-        Some(disp) => notes_peer::workspace_url::apply_spiti_uri_disposition(uri, disp),
+        Some(disp) => {
+            apply_spiti_uri_placement(uri, disp, split_size.and_then(SplitPaneSize::parse))
+        }
         None => uri.to_owned(),
     }
 }
 
 fn collect_known_workspace_roots() -> Vec<KnownWorkspaceRoot> {
     let mut roots = Vec::new();
-    // 1. Daemon-managed synced group markdown roots (~/spiti/groups/<uuid>/markdown).
     if let Ok(cfg) = ResolvedConfig::load(None, None, None)
         && let Ok(entries) = std::fs::read_dir(&cfg.groups_dir)
     {
@@ -227,7 +230,6 @@ fn collect_known_workspace_roots() -> Vec<KnownWorkspaceRoot> {
             }
         }
     }
-    // 2. Registered local directory workspaces (~/.spiti/workspaces.json).
     if let Ok(base_dir) = local_workspaces::default_workspaces_base_dir()
         && let Ok(records) = local_workspaces::load_registry(&base_dir)
     {
@@ -292,70 +294,17 @@ async fn probe_default_workspace_paths(
     (Some(group_id), prefixes)
 }
 
-fn disposition_query_value(args: &OpenArgs) -> Option<&'static str> {
+fn resolve_disposition(args: &OpenArgs) -> Option<OpenDisposition> {
     if args.new_window {
-        Some("new-window")
+        Some(OpenDisposition::NewWindow)
     } else if args.new_tab {
-        Some("new-tab")
+        Some(OpenDisposition::NewTab)
     } else if args.background_tab {
-        Some("background-tab")
+        Some(OpenDisposition::BackgroundTab)
     } else {
-        args.split.map(|dir| dir.query_value())
+        args.split
+            .map(crate::spiti_cli::OpenSplitDirection::disposition)
     }
-}
-
-pub(crate) fn build_open_url(
-    group_label: &str,
-    logical_path: &str,
-    disposition: Option<&str>,
-) -> String {
-    let encoded_path = percent_encode_query_value(logical_path);
-    let normalized_path = if encoded_path.starts_with('/') {
-        encoded_path
-    } else {
-        format!("/{encoded_path}")
-    };
-    let mut url = format!("spiti://{group_label}{normalized_path}");
-    if let Some(disposition) = disposition {
-        let _ = write!(url, "?disposition={disposition}");
-    }
-    url
-}
-
-pub(crate) fn build_open_folder_url(
-    folder_path: &str,
-    relative_path: Option<&str>,
-    create_if_missing: bool,
-    disposition: Option<&str>,
-) -> String {
-    let mut url = format!(
-        "spiti://folder?path={}",
-        percent_encode_query_value(folder_path)
-    );
-    if let Some(file) = relative_path {
-        let _ = write!(url, "&file={}", percent_encode_query_value(file));
-    }
-    if create_if_missing {
-        url.push_str("&create=1");
-    }
-    if let Some(disposition) = disposition {
-        let _ = write!(url, "&disposition={disposition}");
-    }
-    url
-}
-
-fn percent_encode_query_value(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for byte in raw.bytes() {
-        let is_unreserved =
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/');
-        if is_unreserved {
-            out.push(byte as char);
-        } else {
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -366,59 +315,63 @@ mod tests {
     use crate::spiti_cli::{Cli, Command, OpenSplitDirection};
 
     #[test]
-    fn builds_canonical_logical_path_url() {
+    fn builds_run_rpc_for_split_with_size() {
+        let group_id = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+        let addr = workspace_address_for_group_id(group_id.hyphenated().to_string()).unwrap();
+        let uri = format_spiti_note_url(FfiSpitiNoteDeepLink {
+            workspace_address: FfiWorkspaceAddress::Opaque { host: addr.clone() },
+            path: "/projects/spiti".to_owned(),
+            item_id: None,
+            disposition: Some("split-right".to_owned()),
+            split_size: Some("33%".to_owned()),
+        })
+        .unwrap();
         assert_eq!(
-            build_open_url("personal", "/projects/spiti", None),
-            "spiti://personal/projects/spiti"
+            uri,
+            format!("spiti://{addr}/projects/spiti?disposition=split-right&split-size=33%25")
         );
-        assert_eq!(
-            build_open_url("personal", "/", Some("new-window")),
-            "spiti://personal/?disposition=new-window"
-        );
-        assert_eq!(
-            build_open_url("family-notes", "/notes/my doc & more", Some("split-right")),
-            "spiti://family-notes/notes/my%20doc%20%26%20more?disposition=split-right"
-        );
+        let req =
+            build_open_run_request(&uri, Some(OpenDisposition::SplitRight), Some("33%"), true);
+        assert_eq!(req.command, "run");
+        let params = req.params.unwrap();
+        assert_eq!(params.id, "workspace.open-uri");
+        assert!(params.workspace_address.is_none());
+        assert_eq!(params.arguments["uri"], uri);
+        assert_eq!(params.arguments["disposition"], "split-right");
+        assert_eq!(params.arguments["split-size"], "33%");
     }
 
     #[test]
-    fn formats_uri_for_print_with_and_without_disposition() {
+    fn formats_uri_for_print_with_and_without_placement() {
+        let group_id = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+        let addr = workspace_address_for_group_id(group_id.hyphenated().to_string()).unwrap();
+        let base = format!("spiti://{addr}/projects/spiti");
         assert_eq!(
-            format_uri_for_print("spiti://personal/projects/spiti", Some("new-tab")),
-            "spiti://personal/projects/spiti?disposition=new-tab"
+            format_uri_for_print(&base, Some(OpenDisposition::NewTab), None),
+            format!("spiti://{addr}/projects/spiti?disposition=new-tab")
+        );
+        assert_eq!(
+            format_uri_for_print(&base, Some(OpenDisposition::SplitRight), Some("33%")),
+            format!("spiti://{addr}/projects/spiti?disposition=split-right&split-size=33%25")
         );
         assert_eq!(
             format_uri_for_print(
-                "spiti://personal/projects/spiti?disposition=split-left&item=abc#top",
-                Some("new-window")
+                "https://example.com/docs",
+                Some(OpenDisposition::NewTab),
+                None
             ),
-            "spiti://personal/projects/spiti?item=abc&disposition=new-window#top"
-        );
-        assert_eq!(
-            format_uri_for_print("spiti://invite#secret", Some("new-tab")),
-            "spiti://invite#secret"
-        );
-        assert_eq!(
-            format_uri_for_print("spiti://pair#pair.token", Some("new-tab")),
-            "spiti://pair#pair.token"
-        );
-        assert_eq!(
-            format_uri_for_print("https://example.com/docs", Some("new-tab")),
-            "https://example.com/docs"
-        );
-        assert_eq!(
-            format_uri_for_print("https://example.com/docs", None),
             "https://example.com/docs"
         );
     }
 
     #[test]
-    fn cli_parses_open_with_uri_and_flags() {
+    fn cli_parses_open_with_split_and_split_size() {
         let parsed = Cli::try_parse_from([
             "spiti",
             "open",
             "https://example.com/docs?q=1",
             "--split=right",
+            "--split-size=33%",
             "--print-url",
         ])
         .unwrap();
@@ -427,6 +380,7 @@ mod tests {
         };
         assert_eq!(args.path, "https://example.com/docs?q=1");
         assert_eq!(args.split, Some(OpenSplitDirection::Right));
+        assert_eq!(args.split_size.as_deref(), Some("33%"));
         assert!(args.print_url);
     }
 }

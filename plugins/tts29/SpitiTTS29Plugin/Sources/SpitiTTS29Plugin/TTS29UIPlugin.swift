@@ -110,7 +110,7 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
                     progress: progress,
                     primaryTarget: PluginNavigationTarget(
                         descriptor: descriptor,
-                        dispositionSupport: .allPaneTargets(default: .newTab)
+                        capabilities: .allPaneTargets(default: .newTab)
                     ),
                     actions: [toggleAction]
                 ),
@@ -366,7 +366,7 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
         return .pane(PluginURLPane(
             descriptor: descriptor,
             actionTitle: String(localized: "Open in TTS29 Tab"),
-            dispositionSupport: .allPaneTargets(default: .newTab)
+            capabilities: .allPaneTargets(default: .newTab)
         ))
         #else
         return .system

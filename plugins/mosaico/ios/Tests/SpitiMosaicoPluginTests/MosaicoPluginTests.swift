@@ -38,13 +38,13 @@ private final class MockMosaicoNavigationHost: PluginNavigationHost {
     unowned let owner: MockMosaicoHostContext
     init(owner: MockMosaicoHostContext) { self.owner = owner }
 
-    func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {
+    func openPath(_ logicalPath: String, placement: PanePlacement?) {
         owner.openedPaths.append(logicalPath)
-        owner.openedDispositions.append(disposition)
+        owner.openedPlacements.append(placement)
     }
     func openURL(_ url: URL) {}
     @discardableResult
-    func openPluginTarget(_ target: PluginNavigationTarget, disposition: PluginOpenDisposition?, revealIfOpen: Bool) -> String? { nil }
+    func openPluginTarget(_ target: PluginNavigationTarget, placement: PanePlacement?, revealIfOpen: Bool) -> String? { nil }
 }
 
 @MainActor
@@ -67,7 +67,7 @@ private final class MockMosaicoHostContext: PluginHostContext {
     var existingPaths: Set<String> = ["/projects/spiti", "/projects/spiti/mosaico"]
     var selectedLogicalPath: String? = "/projects/spiti"
     var openedPaths: [String] = []
-    var openedDispositions: [PluginOpenDisposition?] = []
+    var openedPlacements: [PanePlacement?] = []
     var invokedActions: [(String, String, String)] = []
     var saveMountHandler: ((String, String, PluginMountBinding?, String?, String) throws -> PluginMountBinding)?
     var canonicalMountPaths: [String: String] = [:]
@@ -309,14 +309,14 @@ final class MosaicoPluginTests: XCTestCase {
         ]
         let plugin = MosaicoUIPlugin(processState: .init())
         let mountCmd = try XCTUnwrap(plugin.launcherCommands(context: ctx).first { $0.id == "mount-view" })
-        XCTAssertTrue(mountCmd.acceptsScopedCreationPath)
+        XCTAssertTrue(mountCmd.parameters.first(where: { $0.id == "path" })?.acceptsFreeformPath == true)
         XCTAssertTrue(mountCmd.requiresInteractiveUI)
         XCTAssertTrue(mountCmd.supportsPipelineExecution)
         XCTAssertEqual(mountCmd.outputFields.map(\.id), ["path", "uri"])
 
         // Invoked without a path -> does not present sheet
         do {
-            _ = try await mountCmd.perform(PluginCommandInvocation(), nil)
+            _ = try await mountCmd.perform(PluginCommandInvocation())
             XCTFail("Expected a missing mount path to fail")
         } catch {
             XCTAssertEqual(error.localizedDescription, "A mount path is required.")
@@ -325,7 +325,7 @@ final class MosaicoPluginTests: XCTestCase {
 
         // Invoked with an already-existing path -> does not present sheet
         do {
-            _ = try await mountCmd.perform(PluginCommandInvocation(arguments: ["path": .string("/projects/spiti/mosaico")]), nil)
+            _ = try await mountCmd.perform(PluginCommandInvocation(arguments: ["path": .string("/projects/spiti/mosaico")]))
             XCTFail("Expected an existing mount path to fail")
         } catch {
             XCTAssertEqual(error.localizedDescription, "A workspace item already exists at /projects/spiti/mosaico.")
@@ -335,7 +335,7 @@ final class MosaicoPluginTests: XCTestCase {
         // Invoked with a non-existent path -> presents native mount editor sheet and cancels cleanly on dismiss
         ctx.autoDismissPresentedSheet = true
         do {
-            _ = try await mountCmd.perform(PluginCommandInvocation(logicalPath: "/projects/spiti", arguments: ["path": .string("agents")]), nil)
+            _ = try await mountCmd.perform(PluginCommandInvocation(logicalPath: "/projects/spiti", arguments: ["path": .string("agents")]))
             XCTFail("Expected dismissing mount sheet without saving to report cancellation")
         } catch {
             XCTAssertEqual(error.localizedDescription, "Mount cancelled.")

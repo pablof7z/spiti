@@ -99,7 +99,7 @@ extension MosaicoUIPlugin: PluginURLHandling, PluginPaneProviding {
             PluginURLPane(
                 descriptor: descriptor,
                 actionTitle: String(localized: "Open Mosaico Channel"),
-                dispositionSupport: .allPaneTargets(default: .currentPane)
+                capabilities: .allPaneTargets(default: .currentPane)
             )
         )
     }

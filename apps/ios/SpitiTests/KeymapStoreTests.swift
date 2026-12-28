@@ -58,7 +58,7 @@ final class KeymapStoreTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let store = KeymapStore(defaults: defaults, isMac: true)
-        let pathTarget = CommandTarget.path(CanonicalLogicalPath("/projects/spiti"))
+        let pathTarget = CommandTarget.openPath(CanonicalLogicalPath("/projects/spiti"))
         let binding = HotkeyBinding(key: .character("1"), modifiers: [.command, .option])
 
         store.setBinding(binding, for: pathTarget, title: "Spiti+")
@@ -114,7 +114,7 @@ final class KeymapStoreTests: XCTestCase {
           "presets": [{
             "id": "\(id.uuidString)",
             "title": "Project searches",
-            "spec": {"tab": 4, "scopePath": "/projects/spiti", "query": "notes"}
+            "spec": {"tab": 4, "pathScope": {"path": "/projects/spiti", "mode": "subtree"}, "query": "notes"}
           }]
         }
         """
@@ -146,7 +146,7 @@ final class KeymapStoreTests: XCTestCase {
         XCTAssertNil(store.activeBinding(for: .command(id: CommandID.selectTab1), isLauncherOpen: true))
 
         // Global custom binding sharing `⌘⇧K` (launcher.record-hotkey) is suppressed while Launcher is open
-        let customTarget = CommandTarget.path(CanonicalLogicalPath("/projects/spiti"))
+        let customTarget = CommandTarget.openPath(CanonicalLogicalPath("/projects/spiti"))
         let recordHotkey = HotkeyBinding(key: .character("k"), modifiers: [.command, .shift])
         store.setBinding(recordHotkey, for: customTarget, title: "Spiti+")
         XCTAssertEqual(store.activeBinding(for: customTarget, isLauncherOpen: false), recordHotkey)
@@ -176,8 +176,8 @@ final class KeymapStoreTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let store = KeymapStore(defaults: defaults, isMac: true)
-        let first = CommandTarget.path(CanonicalLogicalPath("/projects/a"))
-        let second = CommandTarget.path(CanonicalLogicalPath("/projects/b"))
+        let first = CommandTarget.openPath(CanonicalLogicalPath("/projects/a"))
+        let second = CommandTarget.openPath(CanonicalLogicalPath("/projects/b"))
         let binding = HotkeyBinding(key: .character("8"), modifiers: [.command, .option])
 
         store.setBinding(binding, for: first, title: "A")
@@ -253,8 +253,8 @@ final class KeymapStoreTests: XCTestCase {
         let b4 = HotkeyBinding(key: .character("4"), modifiers: [.command, .option])
         let b5 = HotkeyBinding(key: .character("5"), modifiers: [.command, .option])
 
-        let pathTarget = CommandTarget.path(note)
-        let scopedTarget = CommandTarget.boundCommand(id: CommandID.newNote, scope: project)
+        let pathTarget = CommandTarget.openPath(note)
+        let scopedTarget = CommandTarget.command(id: CommandID.newNote, boundArguments: [NewNoteCommandArgs.directory: .string(project.authoredPath)])
         let paramTarget = CommandTarget.command(
             id: CommandID.newNote,
             boundArguments: [NewNoteCommandArgs.template: .string("/templates/daily"), NewNoteCommandArgs.directory: .string(note.rawValue)]
@@ -263,7 +263,7 @@ final class KeymapStoreTests: XCTestCase {
             id: CommandID.newNote,
             boundArguments: [NewNoteCommandArgs.directory: .string("spiti")]
         )
-        let unrelatedTarget = CommandTarget.path(sibling)
+        let unrelatedTarget = CommandTarget.openPath(sibling)
         let pathParamKeys: (String) -> Set<String> = { id in
             id == CommandID.newNote ? [NewNoteCommandArgs.template, NewNoteCommandArgs.directory] : []
         }
@@ -313,10 +313,10 @@ final class KeymapStoreTests: XCTestCase {
         let bExisting = HotkeyBinding(key: .character("e"), modifiers: [.command, .option])
         let bColliding = HotkeyBinding(key: .character("c"), modifiers: [.command, .option])
 
-        store.setBinding(bNote, for: .path(oldNote), title: "Inbox")
-        store.setBinding(bSub, for: .path(oldImplicitSubdir), title: "Sub")
-        store.setBinding(bExisting, for: .path(existingTarget), title: "Existing")
-        store.setBinding(bColliding, for: .path(collidingSource), title: "Colliding")
+        store.setBinding(bNote, for: .openPath(oldNote), title: "Inbox")
+        store.setBinding(bSub, for: .openPath(oldImplicitSubdir), title: "Sub")
+        store.setBinding(bExisting, for: .openPath(existingTarget), title: "Existing")
+        store.setBinding(bColliding, for: .openPath(collidingSource), title: "Colliding")
 
         let preset = LauncherPreset(
             title: "Spiti Sub Notes",
@@ -347,18 +347,18 @@ final class KeymapStoreTests: XCTestCase {
         XCTAssertEqual(relocated?[NewNoteCommandArgs.title], .literal(.string(oldImplicitSubdir.rawValue)))
         XCTAssertEqual(relocated?[NewNoteCommandArgs.template], .ask)
 
-        XCTAssertNil(store.binding(for: .path(oldNote)))
-        XCTAssertEqual(store.binding(for: .path(newNote)), bNote)
+        XCTAssertNil(store.binding(for: .openPath(oldNote)))
+        XCTAssertEqual(store.binding(for: .openPath(newNote)), bNote)
         // Implicit nested subfolder rewrites via moved parent directory mapping while preserving mode.
-        XCTAssertNil(store.binding(for: .path(oldImplicitSubdir)))
-        XCTAssertEqual(store.binding(for: .path(newImplicitSubdir)), bSub)
+        XCTAssertNil(store.binding(for: .openPath(oldImplicitSubdir)))
+        XCTAssertEqual(store.binding(for: .openPath(newImplicitSubdir)), bSub)
         XCTAssertEqual(
             store.preset(id: preset.id)?.spec.pathScope,
             LauncherPathScope(path: newImplicitSubdir, mode: .actions)
         )
         // Existing unmoved binding wins deterministically on collision.
-        XCTAssertEqual(store.binding(for: .path(existingTarget)), bExisting)
-        XCTAssertNil(store.binding(for: .path(collidingSource)))
+        XCTAssertEqual(store.binding(for: .openPath(existingTarget)), bExisting)
+        XCTAssertNil(store.binding(for: .openPath(collidingSource)))
     }
 
     func testResetAllHotkeysCommandRegisteredInCommandRegistry() {
@@ -378,11 +378,11 @@ final class KeymapStoreTests: XCTestCase {
         XCTAssertFalse(store.hasCustomizedNavigationModifiers)
         XCTAssertFalse(store.hasCustomizations)
 
-        store.setNavigationModifiers([.option], for: .splitBelow)
+        store.setNavigationModifiers([.option], for: .splitDown)
         store.setNavigationModifiers([.shift], for: .newWindow) // steals .shift from .splitRight
         XCTAssertTrue(store.hasCustomizedNavigationModifiers)
         XCTAssertTrue(store.hasCustomizations)
-        XCTAssertEqual(store.navigationModifiers.modifiers(for: .splitBelow), [.option])
+        XCTAssertEqual(store.navigationModifiers.modifiers(for: .splitDown), [.option])
         XCTAssertEqual(store.navigationModifiers.modifiers(for: .newWindow), [.shift])
         XCTAssertNil(store.navigationModifiers.modifiers(for: .splitRight))
 
@@ -415,19 +415,19 @@ final class KeymapStoreTests: XCTestCase {
             $0.action == .dispositionSubmit(.newWindow)
                 && $0.binding == HotkeyBinding(key: .returnKey, modifiers: [.command, .option])
         }))
-        XCTAssertFalse(defaultMacEntries.contains(where: { $0.action == .dispositionSubmit(.splitBelow) }))
+        XCTAssertFalse(defaultMacEntries.contains(where: { $0.action == .dispositionSubmit(.splitDown) }))
 
-        // Unbinding `.shift` re-enables `.shiftSubmit` (`⇧↩`) and binding `.control` to `.splitBelow` registers `⌃↩`
+        // Unbinding `.shift` re-enables `.shiftSubmit` (`⇧↩`) and binding `.control` to `.splitDown` registers `⌃↩`
         var customMap = NavigationModifierMap.defaults
         customMap.set(nil, for: .splitRight)
-        customMap.set([.control], for: .splitBelow)
+        customMap.set([.control], for: .splitDown)
 
         let customMacEntries = LauncherReservedKeys.entries(isMac: true, modifierMap: customMap)
         XCTAssertTrue(customMacEntries.contains(where: {
             $0.action == .shiftSubmit && $0.binding == HotkeyBinding(key: .returnKey, modifiers: [.shift])
         }))
         XCTAssertTrue(customMacEntries.contains(where: {
-            $0.action == .dispositionSubmit(.splitBelow)
+            $0.action == .dispositionSubmit(.splitDown)
                 && $0.binding == HotkeyBinding(key: .returnKey, modifiers: [.control])
         }))
 

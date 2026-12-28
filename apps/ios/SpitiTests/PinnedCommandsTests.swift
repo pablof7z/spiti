@@ -1,42 +1,18 @@
+import SpitiPluginKit
 import XCTest
 @testable import Spiti
 
 final class PinnedCommandsTests: XCTestCase {
-    func testPinnedOpenDispositionWireRoundTripAndIllegalVariants() throws {
-        let encoder = JSONEncoder()
-        let decoder = JSONDecoder()
-
-        for option in PinnedOpenDisposition.allCases {
-            let data = try encoder.encode(option)
-            let decoded = try decoder.decode(PinnedOpenDisposition.self, from: data)
-            XCTAssertEqual(decoded, option)
-            XCTAssertEqual(PinnedOpenDisposition(openDisposition: option.openDisposition), option)
-        }
-
-        XCTAssertNil(PinnedOpenDisposition(openDisposition: .externalApp))
-        XCTAssertNil(PinnedOpenDisposition(openDisposition: .split(.left)))
-        XCTAssertNil(PinnedOpenDisposition(openDisposition: .split(.up)))
-    }
-
-    func testSharedPinnedCommandTargetWireFormatAndLocalPresetExclusion() throws {
-        let cmdTarget = CommandTarget.command(
-            id: CommandID.newNote,
-            boundArguments: [
-                NewNoteCommandArgs.template: .string("/templates/bug"),
-                NewNoteCommandArgs.directory: .string("work"),
-            ]
-        )
-        let sharedTarget = try XCTUnwrap(SharedPinnedCommandTarget(commandTarget: cmdTarget))
-        XCTAssertEqual(sharedTarget.commandTarget, cmdTarget)
-
-        // Device-local presets and ephemeral scoped commands cannot enter shared `.settings.json`.
-        XCTAssertNil(SharedPinnedCommandTarget(commandTarget: .launcherPreset(id: UUID())))
-        XCTAssertNil(SharedPinnedCommandTarget(commandTarget: .boundCommand(id: "page-settings", scope: CanonicalLogicalPath("/projects"))))
-
+    func testPathPinnedCommandWireFormatAndCanonicalDispositionArguments() throws {
         let pin = PathPinnedCommand(
             id: "bug-report",
-            target: sharedTarget,
-            disposition: .splitRight,
+            commandID: CommandID.newNote,
+            arguments: [
+                NewNoteCommandArgs.template: "/templates/bug",
+                NewNoteCommandArgs.directory: "work",
+                CommandParameterID.disposition: OpenDisposition.splitRight.wireValue,
+                CommandParameterID.splitSize: SplitPaneSize.fraction(0.33).wireValue,
+            ],
             label: "Bug Report",
             icon: "ant",
             order: 0
@@ -48,15 +24,18 @@ final class PinnedCommandsTests: XCTestCase {
         XCTAssertTrue(json.contains("\"pinned_commands\""))
         XCTAssertTrue(json.contains("\"command_id\""))
         XCTAssertTrue(json.contains("\"workspace.new-note\""))
-        XCTAssertTrue(json.contains("\"split_right\""))
+        XCTAssertTrue(json.contains("\"split-right\""))
+        XCTAssertTrue(json.contains("\"33%\""))
         XCTAssertFalse(json.contains("\"quick_actions\""))
+        XCTAssertFalse(json.contains("\"split_right\""))
 
         let parsed = try XCTUnwrap(SettingsNode.fromJSON(json))
         let decodedPins = try XCTUnwrap(parsed.pinnedCommands)
         XCTAssertEqual(decodedPins.count, 1)
         XCTAssertEqual(decodedPins[0].id, "bug-report")
-        XCTAssertEqual(decodedPins[0].target, sharedTarget)
-        XCTAssertEqual(decodedPins[0].disposition, .splitRight)
+        XCTAssertEqual(decodedPins[0].commandID, CommandID.newNote)
+        XCTAssertEqual(decodedPins[0].arguments[CommandParameterID.disposition], "split-right")
+        XCTAssertEqual(decodedPins[0].arguments[CommandParameterID.splitSize], "33%")
         XCTAssertEqual(decodedPins[0].label, "Bug Report")
         XCTAssertEqual(decodedPins[0].icon, "ant")
     }
@@ -66,15 +45,21 @@ final class PinnedCommandsTests: XCTestCase {
         rootNode.pinnedCommands = [
             PathPinnedCommand(
                 id: "new-bug",
-                target: .command(id: CommandID.newNote, arguments: [NewNoteCommandArgs.directory: "work"]),
-                disposition: .splitRight,
+                commandID: CommandID.newNote,
+                arguments: [
+                    NewNoteCommandArgs.directory: "work",
+                    CommandParameterID.disposition: OpenDisposition.splitRight.wireValue,
+                ],
                 label: "Root Bug",
                 order: 0
             ),
             PathPinnedCommand(
                 id: "open-inbox",
-                target: .path(CanonicalLogicalPath("/inbox")),
-                disposition: .newTab,
+                commandID: CommandID.openURI,
+                arguments: [
+                    "uri": "/inbox",
+                    CommandParameterID.disposition: OpenDisposition.newTab.wireValue,
+                ],
                 label: "Inbox",
                 order: 1
             ),
@@ -84,8 +69,11 @@ final class PinnedCommandsTests: XCTestCase {
         spitiNode.pinnedCommands = [
             PathPinnedCommand(
                 id: "new-bug",
-                target: .command(id: CommandID.newNote, arguments: [NewNoteCommandArgs.template: "/templates/spiti-bug"]),
-                disposition: .currentPane,
+                commandID: CommandID.newNote,
+                arguments: [
+                    NewNoteCommandArgs.template: "/templates/spiti-bug",
+                    CommandParameterID.disposition: OpenDisposition.currentPane.wireValue,
+                ],
                 label: "Spiti Bug",
                 order: 0
             ),
@@ -112,7 +100,7 @@ final class PinnedCommandsTests: XCTestCase {
         XCTAssertEqual(inherited.map(\.pin.id), ["open-inbox"])
     }
 
-    func testLauncherPinStoreV3PersistsTargetAndDiscardsLegacyDisposition() {
+    func testLauncherPinStorePersistsTarget() {
         let suite = "spiti.pinned-commands.test.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -138,15 +126,17 @@ final class PinnedCommandsTests: XCTestCase {
         store.edit("projects/spiti/README.md", text: "# Spiti+\n")
 
         let catalog = store.commandCatalog
-        XCTAssertFalse(catalog.isParameterized(.command(id: CommandID.newNote)))
+        let newNoteDesc = try XCTUnwrap(catalog.command(id: CommandID.newNote))
+        XCTAssertFalse(newNoteDesc.parameters.isEmpty)
         XCTAssertEqual(
             catalog.pathParameterIDs(for: CommandID.newNote),
             [NewNoteCommandArgs.template, NewNoteCommandArgs.directory]
         )
 
+        let templateParam = try XCTUnwrap(newNoteDesc.parameters.first(where: { $0.id == NewNoteCommandArgs.template }))
         let templateCompletions = await catalog.completeArgument(
             canonicalCommandID: CommandID.newNote,
-            parameterID: NewNoteCommandArgs.template,
+            parameter: templateParam,
             query: "bug",
             boundArguments: [:]
         )

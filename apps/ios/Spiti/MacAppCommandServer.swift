@@ -4,69 +4,11 @@ import SpitiHost
 import SpitiPluginKit
 import UIKit
 
-struct MacAppNavigateCommand: Equatable, Sendable {
-    let path: String
-    let groupID: UUID?
-    let disposition: OpenDisposition?
-    let activate: Bool
-
-    init(
-        path: String,
-        groupID: UUID? = nil,
-        disposition: OpenDisposition? = nil,
-        activate: Bool = true
-    ) {
-        self.path = path
-        self.groupID = groupID
-        self.disposition = disposition
-        self.activate = activate
-    }
-}
-
-struct MacAppOpenFolderCommand: Equatable, Sendable {
-    let folder: String
-    let path: String?
-    let createIfMissing: Bool
-    let disposition: OpenDisposition?
-    let activate: Bool
-
-    init(
-        folder: String,
-        path: String? = nil,
-        createIfMissing: Bool = false,
-        disposition: OpenDisposition? = nil,
-        activate: Bool = true
-    ) {
-        self.folder = folder
-        self.path = path
-        self.createIfMissing = createIfMissing
-        self.disposition = disposition
-        self.activate = activate
-    }
-}
-
-struct MacAppOpenURICommand: Equatable, Sendable {
-    let uri: String
-    let disposition: OpenDisposition?
-    let activate: Bool
-
-    init(
-        uri: String,
-        disposition: OpenDisposition? = nil,
-        activate: Bool = true
-    ) {
-        self.uri = uri
-        self.disposition = disposition
-        self.activate = activate
-    }
-}
-
 struct MacAppRunCommand: Equatable, Sendable {
     let id: String
     let activate: Bool
     let path: String?
-    let workspaceGroupID: UUID?
-    let disposition: OpenDisposition?
+    let workspaceAddress: String?
     let invocationContext: CommandValue?
     let arguments: [String: CommandValue]
 
@@ -74,16 +16,14 @@ struct MacAppRunCommand: Equatable, Sendable {
         id: String,
         activate: Bool = true,
         path: String? = nil,
-        workspaceGroupID: UUID? = nil,
-        disposition: OpenDisposition? = nil,
+        workspaceAddress: String? = nil,
         invocationContext: CommandValue? = nil,
         arguments: [String: CommandValue] = [:]
     ) {
         self.id = id
         self.activate = activate
         self.path = path
-        self.workspaceGroupID = workspaceGroupID
-        self.disposition = disposition
+        self.workspaceAddress = workspaceAddress
         self.invocationContext = invocationContext
         self.arguments = arguments
     }
@@ -106,9 +46,6 @@ enum MacAppCommandError: LocalizedError, Equatable, Sendable {
 enum MacAppCommand: Decodable, Equatable, Sendable {
     case ping
     case listCommands(includeDynamicParameters: Bool)
-    case navigate(MacAppNavigateCommand)
-    case openFolder(MacAppOpenFolderCommand)
-    case openURI(MacAppOpenURICommand)
     case run(MacAppRunCommand)
 
     private enum CodingKeys: String, CodingKey {
@@ -124,33 +61,11 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
         }
     }
 
-    private struct RawNavigateParams: Decodable {
-        let path: String?
-        let group: String?
-        let disposition: String?
-        let activate: Bool?
-    }
-
-    private struct RawOpenFolderParams: Decodable {
-        let folder: String?
-        let path: String?
-        let createIfMissing: Bool?
-        let disposition: String?
-        let activate: Bool?
-    }
-
-    private struct RawOpenURIParams: Decodable {
-        let uri: String?
-        let disposition: String?
-        let activate: Bool?
-    }
-
     private struct RawRunParams: Decodable {
         let id: String?
         let activate: Bool?
         let path: String?
-        let workspaceGroupID: UUID?
-        let disposition: String?
+        let workspaceAddress: String?
         let invocationContext: CommandValue?
         let arguments: [String: CommandValue]?
 
@@ -158,25 +73,10 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
             case id
             case activate
             case path
-            case workspaceGroupID = "workspace_group_id"
-            case disposition
+            case workspaceAddress = "workspace_address"
             case invocationContext = "invocation_context"
             case arguments
         }
-    }
-
-    private static func parseDisposition(_ raw: String?) throws -> OpenDisposition? {
-        guard let raw else { return nil }
-        let trimmed = raw
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        if trimmed.isEmpty {
-            return nil
-        }
-        guard let parsed = OpenDisposition(wireValue: trimmed) else {
-            throw MacAppCommandError.invalidParameter("Invalid disposition: \(trimmed)")
-        }
-        return parsed
     }
 
     init(from decoder: Decoder) throws {
@@ -188,80 +88,18 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
         case "list-commands":
             let params = try container.decodeIfPresent(RawListCommandsParams.self, forKey: .params)
             self = .listCommands(includeDynamicParameters: params?.includeDynamicParameters ?? true)
-        case "navigate":
-            let rawParams = try container.decodeIfPresent(RawNavigateParams.self, forKey: .params)
-            guard let rawPath = rawParams?.path,
-                  let normalizedPath = SpitiNoteDeepLink.normalizePath(rawPath)
-            else {
-                throw MacAppCommandError.invalidParameter("Missing or invalid 'path' parameter.")
-            }
-
-            let disposition = try Self.parseDisposition(rawParams?.disposition)
-
-            let groupID: UUID?
-            if let rawGroup = rawParams?.group {
-                let trimmed = rawGroup.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty && trimmed.lowercased() != SpitiNoteDeepLink.localGroupToken {
-                    guard let parsedUUID = UUID(uuidString: trimmed) else {
-                        throw MacAppCommandError.invalidParameter("Invalid group UUID: \(trimmed)")
-                    }
-                    groupID = parsedUUID
-                } else {
-                    groupID = nil
-                }
-            } else {
-                groupID = nil
-            }
-
-            self = .navigate(MacAppNavigateCommand(
-                path: normalizedPath,
-                groupID: groupID,
-                disposition: disposition,
-                activate: rawParams?.activate ?? true
-            ))
-        case "open-folder":
-            let rawParams = try container.decodeIfPresent(RawOpenFolderParams.self, forKey: .params)
-            guard let rawFolder = rawParams?.folder?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !rawFolder.isEmpty
-            else {
-                throw MacAppCommandError.invalidParameter("Missing or invalid 'folder' parameter.")
-            }
-            let disposition = try Self.parseDisposition(rawParams?.disposition)
-            let trimmedPath = rawParams?.path?.trimmingCharacters(in: .whitespacesAndNewlines)
-            self = .openFolder(MacAppOpenFolderCommand(
-                folder: rawFolder,
-                path: (trimmedPath?.isEmpty == false) ? trimmedPath : nil,
-                createIfMissing: rawParams?.createIfMissing ?? false,
-                disposition: disposition,
-                activate: rawParams?.activate ?? true
-            ))
-        case "open-uri":
-            let rawParams = try container.decodeIfPresent(RawOpenURIParams.self, forKey: .params)
-            guard let trimmedURI = rawParams?.uri?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !trimmedURI.isEmpty,
-                  OpenableWorkspaceAddress.parse(trimmedURI) != nil
-            else {
-                throw MacAppCommandError.invalidParameter("Missing or invalid 'uri' parameter.")
-            }
-            let disposition = try Self.parseDisposition(rawParams?.disposition)
-            self = .openURI(MacAppOpenURICommand(
-                uri: trimmedURI,
-                disposition: disposition,
-                activate: rawParams?.activate ?? true
-            ))
         case "run":
             let rawParams = try container.decodeIfPresent(RawRunParams.self, forKey: .params)
             let normalizedID = CommandID.normalize(rawParams?.id ?? "")
             guard !normalizedID.isEmpty else {
                 throw MacAppCommandError.invalidParameter("Missing or invalid 'id' parameter.")
             }
-            let disposition = try Self.parseDisposition(rawParams?.disposition)
+            let trimmedAddress = rawParams?.workspaceAddress?.trimmingCharacters(in: .whitespacesAndNewlines)
             self = .run(MacAppRunCommand(
                 id: normalizedID,
                 activate: rawParams?.activate ?? true,
                 path: rawParams?.path,
-                workspaceGroupID: rawParams?.workspaceGroupID,
-                disposition: disposition,
+                workspaceAddress: (trimmedAddress?.isEmpty == false) ? trimmedAddress : nil,
                 invocationContext: rawParams?.invocationContext,
                 arguments: rawParams?.arguments ?? [:]
             ))

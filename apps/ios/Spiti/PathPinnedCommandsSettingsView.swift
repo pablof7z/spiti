@@ -41,8 +41,8 @@ struct PathPinnedCommandsSettingsView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(resolvedLabel(for: pin))
                                         .foregroundStyle(.primary)
-                                    if let disposition = pin.disposition {
-                                        Text(disposition.displayName)
+                                    if let summary = pin.placementSummary {
+                                        Text(summary)
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }
@@ -159,7 +159,9 @@ struct PathPinnedCommandsSettingsView: View {
     }
 }
 
-private struct PathPinnedCommandEditorSheet: View {
+/// Presentation-only sheet delegating parameter editing, dynamic schema refresh,
+/// and completion loading to shared `StepParameterEditor`.
+struct PathPinnedCommandEditorSheet: View {
     @ObservedObject var store: WorkspaceStore
     let existingPin: PathPinnedCommand?
     let onSave: (PathPinnedCommand) -> Void
@@ -167,14 +169,8 @@ private struct PathPinnedCommandEditorSheet: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    @State private var isPathPin: Bool
-    @State private var targetPathText: String
     @State private var selectedCommandID: String
-    @State private var arguments: [String: String]
-    @State private var dynamicParams: [PluginCommandParameter] = []
-    @State private var completions: [String: [PluginCommandCompletion]] = [:]
-    @State private var reloadGeneration: Int = 0
-    @State private var disposition: PinnedOpenDisposition?
+    @State private var editor: StepParameterEditor
     @State private var label: String
     @State private var icon: String
 
@@ -189,86 +185,87 @@ private struct PathPinnedCommandEditorSheet: View {
         self.onSave = onSave
         self.onDelete = onDelete
 
-        if let existingPin, case .path(let logicalPath) = existingPin.target {
-            _isPathPin = State(initialValue: true)
-            _targetPathText = State(initialValue: logicalPath.authoredPath)
-            _selectedCommandID = State(initialValue: CommandID.newNote)
-            _arguments = State(initialValue: [:])
-        } else if let existingPin, case .command(let id, let args) = existingPin.target {
-            _isPathPin = State(initialValue: false)
-            _targetPathText = State(initialValue: "")
-            _selectedCommandID = State(initialValue: id)
-            _arguments = State(initialValue: args)
-        } else {
-            _isPathPin = State(initialValue: false)
-            _targetPathText = State(initialValue: "")
-            _selectedCommandID = State(initialValue: CommandID.newNote)
-            _arguments = State(initialValue: [:])
-        }
-        _disposition = State(initialValue: existingPin?.disposition)
+        let initialCommandID = existingPin?.commandID ?? CommandID.newNote
+        let initialBindings = (existingPin?.arguments ?? [:]).mapValues { CommandStepArgument.literal(.string($0)) }
+        _selectedCommandID = State(initialValue: initialCommandID)
+        _editor = State(initialValue: Self.makeEditor(store: store, commandID: initialCommandID, initialBindings: initialBindings))
         _label = State(initialValue: existingPin?.label ?? "")
         _icon = State(initialValue: existingPin?.icon ?? "")
+    }
+
+    private static func makeEditor(
+        store: WorkspaceStore,
+        commandID: String,
+        initialBindings: [String: CommandStepArgument]
+    ) -> StepParameterEditor {
+        let baseParams = store.commandCatalog.command(id: commandID)?.parameters ?? []
+        return StepParameterEditor(
+            commandID: commandID,
+            baseParameters: baseParams,
+            initialBindings: initialBindings,
+            dynamicSchemaProvider: { [weak store] cmdID, selectorID, selectorValue, flag in
+                guard !flag.isCancelled, let host = store?.pluginHost else {
+                    return DynamicParameterGroup(parentParameterID: selectorID, parameters: [])
+                }
+                return await host.dynamicParameters(
+                    for: cmdID,
+                    selectorParameterID: selectorID,
+                    selectorValue: selectorValue
+                )
+            },
+            completionProvider: { [weak store] cmdID, param, query, dependencyValues, flag in
+                guard !flag.isCancelled, let store else { return [] }
+                return await ParameterizedCommandCatalog.completeCommandArgument(
+                    pluginHost: store.pluginHost,
+                    canonicalCommandID: cmdID,
+                    parameter: param,
+                    query: query,
+                    boundArguments: dependencyValues,
+                    store: store
+                )
+            }
+        )
     }
 
     private var availableCommands: [ExecutableCommandDescriptor] {
         store.commandCatalog.allCommands()
     }
 
-    private var selectedSpec: ExecutableCommandDescriptor? {
-        store.commandCatalog.command(id: selectedCommandID)
-    }
-
-    private var allParameters: [PluginCommandParameter] {
-        (selectedSpec?.parameters ?? []) + dynamicParams
-    }
-
     var body: some View {
         Form {
-            if isPathPin {
-                Section("Path") {
-                    TextField("Path", text: $targetPathText)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-            } else {
-                Section("Command") {
-                    Picker("Command", selection: $selectedCommandID) {
-                        ForEach(availableCommands) { spec in
-                            Text(store.commandCatalog.pickerTitle(for: spec))
-                                .tag(spec.id)
-                        }
-                    }
-                    .onChange(of: selectedCommandID) { _, _ in
-                        arguments = [:]
+            Section("Command") {
+                Picker("Command", selection: $selectedCommandID) {
+                    ForEach(availableCommands) { spec in
+                        Text(store.commandCatalog.pickerTitle(for: spec))
+                            .tag(spec.id)
                     }
                 }
-
-                if !allParameters.isEmpty {
-                    Section("Arguments") {
-                        ForEach(allParameters) { param in
-                            let options = completions[param.id] ?? []
-                            if !options.isEmpty {
-                                Picker(param.placeholder.capitalized, selection: argumentBinding(for: param.id, reloads: true)) {
-                                    Text("None").tag("")
-                                    ForEach(options) { option in
-                                        Text(option.title).tag(option.id)
-                                    }
-                                }
-                            } else {
-                                TextField(param.placeholder.capitalized, text: argumentBinding(for: param.id, reloads: false))
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                            }
-                        }
-                    }
+                .onChange(of: selectedCommandID) { _, nextCommandID in
+                    editor.retire()
+                    let nextEditor = Self.makeEditor(store: store, commandID: nextCommandID, initialBindings: [:])
+                    editor = nextEditor
+                    primeEditor(nextEditor)
                 }
             }
 
-            Section("Open In") {
-                Picker("Open Disposition", selection: $disposition) {
-                    Text("Default").tag(Optional<PinnedOpenDisposition>.none)
-                    ForEach(PinnedOpenDisposition.allCases) { option in
-                        Text(option.displayName).tag(Optional(option))
+            if !editor.parameters.isEmpty {
+                Section("Arguments") {
+                    ForEach(editor.parameters) { param in
+                        let options = editor.completionsByParameterID[param.id] ?? []
+                        if !options.isEmpty {
+                            Picker(param.placeholder.capitalized, selection: argumentBinding(for: param)) {
+                                Text(param.defaultValue != nil ? "Default" : "None").tag("")
+                                ForEach(options) { option in
+                                    Text(option.title).tag(option.id)
+                                }
+                            }
+                            .accessibilityIdentifier("pin-param-\(param.id)")
+                        } else {
+                            TextField(param.placeholder.capitalized, text: argumentBinding(for: param))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .accessibilityIdentifier("pin-param-\(param.id)")
+                        }
                     }
                 }
             }
@@ -298,73 +295,52 @@ private struct PathPinnedCommandEditorSheet: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") {
-                    let target: SharedPinnedCommandTarget
-                    if isPathPin {
-                        target = .path(CanonicalLogicalPath(targetPathText.trimmingCharacters(in: .whitespacesAndNewlines)))
-                    } else {
-                        let cleanedArgs = arguments.reduce(into: [String: String]()) { acc, pair in
-                            let v = pair.value.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !v.isEmpty { acc[pair.key] = v }
-                        }
-                        target = .command(id: selectedCommandID, arguments: cleanedArgs)
+                    let cleanedArgs = editor.literalArguments.compactMapValues { value -> String? in
+                        let raw = value.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return raw.isEmpty ? nil : raw
                     }
                     let pin = PathPinnedCommand(
                         id: existingPin?.id ?? "",
-                        target: target,
-                        disposition: disposition,
+                        commandID: selectedCommandID,
+                        arguments: cleanedArgs,
                         label: label,
                         icon: icon,
                         order: existingPin?.order ?? 0
                     )
                     onSave(pin)
                 }
-                .disabled(isPathPin && targetPathText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .task(id: selectedCommandID) {
-            if !isPathPin {
-                await reloadParameters()
-            }
+        .onAppear {
+            primeEditor(editor)
+        }
+        .onDisappear {
+            editor.retire()
         }
     }
 
-    private func argumentBinding(for paramID: String, reloads: Bool) -> Binding<String> {
+    private func primeEditor(_ targetEditor: StepParameterEditor) {
+        targetEditor.refreshAllPluginDynamicSchemas()
+        for param in targetEditor.parameters where param.kind != .text || ParameterTypeRegistry.shared.provider(for: param.semanticType) != nil {
+            targetEditor.loadCompletions(for: param.id, query: "")
+        }
+    }
+
+    private func argumentBinding(for param: CommandParameter) -> Binding<String> {
         Binding(
-            get: { arguments[paramID] ?? "" },
+            get: { editor.literalArguments[param.id]?.displayText ?? "" },
             set: { newValue in
-                if newValue.isEmpty {
-                    arguments.removeValue(forKey: paramID)
-                } else {
-                    arguments[paramID] = newValue
-                }
-                if reloads {
-                    Task { await reloadParameters() }
+                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                editor.setLiteral(trimmed.isEmpty ? nil : .string(trimmed), for: param.id)
+                // Load completions for any newly revealed type-owned or dependent parameter.
+                for p in editor.parameters {
+                    if ParameterTypeRegistry.shared.provider(for: p.semanticType) != nil
+                        || p.completionDependencyIDs.contains(param.id) {
+                        editor.loadCompletions(for: p.id, query: "")
+                    }
                 }
             }
         )
-    }
-
-    private func reloadParameters() async {
-        reloadGeneration += 1
-        let gen = reloadGeneration
-        let cmdID = selectedCommandID
-        let bound = arguments.mapValues(CommandValue.string)
-        let dyn = await store.commandCatalog.dynamicParameters(for: cmdID, boundArguments: bound)
-        guard reloadGeneration == gen, selectedCommandID == cmdID else { return }
-        dynamicParams = dyn
-        let params = (store.commandCatalog.command(id: cmdID)?.parameters ?? []) + dyn
-        var nextCompletions: [String: [PluginCommandCompletion]] = [:]
-        for param in params where param.kind != .text {
-            let items = await store.commandCatalog.completeArgument(
-                canonicalCommandID: cmdID,
-                parameterID: param.id,
-                query: "",
-                boundArguments: bound
-            )
-            guard reloadGeneration == gen, selectedCommandID == cmdID else { return }
-            nextCompletions[param.id] = items
-        }
-        completions = nextCompletions
     }
 }
 

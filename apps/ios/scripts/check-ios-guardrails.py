@@ -944,7 +944,7 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
     # Ceiling counts may only decrease (delete legacy shims on sight; never add new ones).
     legacy_re = re.compile(r"\blegacy[a-z0-9_]*|backward[s]?[-_ ]?compat|compat[-_ ]?shim", re.IGNORECASE)
     legacy_ceilings: dict[str, int] = {
-        "apps/ios/Spiti/AppleCalendarMirror.swift": 1,
+        "apps/ios/Spiti/AppleCalendarMirror.swift": 0,
         "apps/ios/Spiti/DevicePairingCoordinator.swift": 3,
         "apps/ios/Spiti/GroupRegistry.swift": 9,
         "apps/ios/Spiti/SpitiApp.swift": 1,
@@ -2379,6 +2379,22 @@ def check_no_composite_command_ui_jargon(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_placement_vocabulary_sync(root: pathlib.Path) -> list[str]:
+    gen_script = root / "tools" / "gen_placement_vocabulary.py"
+    if not gen_script.is_file():
+        return []
+    res = subprocess.run(
+        [sys.executable, str(gen_script), "--check", "--root", str(root)],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip()
+        return [f"[placement-vocabulary-sync] {detail}"]
+    return []
+
+
 def main(argv: list[str]) -> int:
     args = argv[1:]
     inventory_mode = False
@@ -2431,6 +2447,7 @@ def main(argv: list[str]) -> int:
         + check_big_o_perf_heuristics(root)
         + check_effect_dep_graph(root)
         + check_no_composite_command_ui_jargon(root)
+        + check_placement_vocabulary_sync(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)

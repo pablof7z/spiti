@@ -8,21 +8,35 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
     let canonicalCommandID: String
     let title: String
     let parameterSummary: String?
-    let baseParameters: [PluginCommandParameter]
-    var dynamicParameters: [PluginCommandParameter]
+    let baseParameters: [CommandParameter]
+    var pluginDynamicGroups: [DynamicParameterGroup]
     let outputFields: [PluginCommandOutputField]
     var boundArguments: [String: CommandStepArgument]
-    var disposition: OpenDisposition?
     var activeParameterIndex: Int
     let savedBindingIDs: Set<String>
 
-    var allParameters: [PluginCommandParameter] {
-        baseParameters + dynamicParameters
+    var resolvedSchema: ResolvedParameterSchema {
+        ParameterTypeRegistry.shared.resolveSchema(
+            base: baseParameters,
+            boundArguments: literalArgumentValues,
+            pluginDynamic: pluginDynamicGroups
+        )
     }
 
-    var activeParameter: PluginCommandParameter? {
-        guard allParameters.indices.contains(activeParameterIndex) else { return nil }
-        return allParameters[activeParameterIndex]
+    var allParameters: [CommandParameter] {
+        resolvedSchema.parameters
+    }
+
+    var dynamicParameters: [CommandParameter] {
+        resolvedSchema.parameters.filter { param in
+            !baseParameters.contains(where: { $0.id == param.id })
+        }
+    }
+
+    var activeParameter: CommandParameter? {
+        let params = allParameters
+        guard params.indices.contains(activeParameterIndex) else { return nil }
+        return params[activeParameterIndex]
     }
 
     var firstUnboundParameterIndex: Int? {
@@ -31,7 +45,7 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
             case .ask: return true
             case .literal(let value): return !parameter.isOptional && !value.isBoundValue
             case .output: return false
-            case nil: return !parameter.isOptional
+            case nil: return !parameter.isOptional && parameter.defaultValue == nil
             }
         }
     }
@@ -50,11 +64,10 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
         canonicalCommandID: String,
         title: String,
         parameterSummary: String? = nil,
-        baseParameters: [PluginCommandParameter],
-        dynamicParameters: [PluginCommandParameter] = [],
+        baseParameters: [CommandParameter],
+        pluginDynamicGroups: [DynamicParameterGroup] = [],
         outputFields: [PluginCommandOutputField] = [],
         boundArguments: [String: CommandStepArgument] = [:],
-        disposition: OpenDisposition? = nil,
         activeParameterIndex: Int = 0,
         savedBindingIDs: Set<String> = []
     ) {
@@ -63,10 +76,9 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
         self.title = title
         self.parameterSummary = parameterSummary
         self.baseParameters = baseParameters
-        self.dynamicParameters = dynamicParameters
+        self.pluginDynamicGroups = pluginDynamicGroups
         self.outputFields = outputFields
         self.boundArguments = boundArguments
-        self.disposition = disposition
         self.activeParameterIndex = activeParameterIndex
         self.savedBindingIDs = savedBindingIDs
     }
@@ -79,18 +91,32 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
 
     mutating func setBinding(_ binding: CommandStepArgument?, for parameterID: String) {
         CommandPipelineStep.setBinding(
-            binding, for: parameterID, in: &boundArguments, baseParameters: baseParameters, keeping: savedBindingIDs
+            binding,
+            for: parameterID,
+            in: &boundArguments,
+            baseParameters: baseParameters,
+            pluginDynamic: pluginDynamicGroups,
+            keeping: savedBindingIDs
         )
     }
 
-    mutating func updateDynamicParameters(_ parameters: [PluginCommandParameter]) {
-        let known = Set((baseParameters + parameters).map(\.id))
-        let missingPrompts = boundArguments.keys.sorted().compactMap { id -> PluginCommandParameter? in
+    mutating func updateDynamicGroups(_ groups: [DynamicParameterGroup]) {
+        let resolvedNext = ParameterTypeRegistry.shared.resolveSchema(
+            base: baseParameters,
+            boundArguments: literalArgumentValues,
+            pluginDynamic: groups
+        )
+        let known = Set(resolvedNext.parameters.map(\.id))
+        let existingByID = Dictionary(allParameters.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let missingPrompts = boundArguments.keys.sorted().compactMap { id -> CommandParameter? in
             guard !known.contains(id), case .ask = boundArguments[id] else { return nil }
-            return dynamicParameters.first(where: { $0.id == id })
-                ?? PluginCommandParameter(id: id, placeholder: "Input", kind: .text)
+            return existingByID[id] ?? CommandParameter(id: id, placeholder: "Input", kind: .text)
         }
-        dynamicParameters = parameters + missingPrompts
+        if missingPrompts.isEmpty {
+            pluginDynamicGroups = groups
+        } else {
+            pluginDynamicGroups = groups + [DynamicParameterGroup(parentParameterID: "_ask", parameters: missingPrompts)]
+        }
     }
 
     var reusableParameterIDs: Set<String> {
@@ -98,7 +124,7 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
     }
 
     func toPipelineStep() -> CommandPipelineStep {
-        CommandPipelineStep(id: id, commandID: canonicalCommandID, arguments: boundArguments, disposition: disposition)
+        CommandPipelineStep(id: id, commandID: canonicalCommandID, arguments: boundArguments)
     }
 
     func toSavedPipelineStep() -> CommandPipelineStep {
@@ -143,16 +169,15 @@ struct LauncherPipelineComposition: Equatable, Sendable {
         self.snapshot = snapshot
     }
 
-    /// Convenience single-step initializer matching existing call sites.
+    /// Convenience single-step initializer.
     init(
         canonicalCommandID: String,
         title: String,
         parameterSummary: String? = nil,
-        baseParameters: [PluginCommandParameter],
-        dynamicParameters: [PluginCommandParameter] = [],
+        baseParameters: [CommandParameter],
+        pluginDynamicGroups: [DynamicParameterGroup] = [],
         outputFields: [PluginCommandOutputField] = [],
         boundArguments: [String: CommandValue] = [:],
-        disposition: OpenDisposition? = nil,
         activeParameterIndex: Int = 0,
         snapshot: CommandPipelineRunner.SnapshotContext? = nil
     ) {
@@ -164,10 +189,9 @@ struct LauncherPipelineComposition: Equatable, Sendable {
                     title: title,
                     parameterSummary: parameterSummary,
                     baseParameters: baseParameters,
-                    dynamicParameters: dynamicParameters,
+                    pluginDynamicGroups: pluginDynamicGroups,
                     outputFields: outputFields,
                     boundArguments: stepArgs,
-                    disposition: disposition,
                     activeParameterIndex: activeParameterIndex
                 )
             ],
@@ -185,17 +209,14 @@ struct LauncherPipelineComposition: Equatable, Sendable {
     var canonicalCommandID: String { activeStep.canonicalCommandID }
     var title: String { activeStep.title }
     var parameterSummary: String? { activeStep.parameterSummary }
-    var baseParameters: [PluginCommandParameter] { activeStep.baseParameters }
-    var dynamicParameters: [PluginCommandParameter] {
-        get { activeStep.dynamicParameters }
-        set { steps[activeStepIndex].dynamicParameters = newValue }
-    }
-    var allParameters: [PluginCommandParameter] { activeStep.allParameters }
+    var baseParameters: [CommandParameter] { activeStep.baseParameters }
+    var dynamicParameters: [CommandParameter] { activeStep.dynamicParameters }
+    var allParameters: [CommandParameter] { activeStep.allParameters }
     var activeParameterIndex: Int {
         get { activeStep.activeParameterIndex }
         set { steps[activeStepIndex].activeParameterIndex = newValue }
     }
-    var activeParameter: PluginCommandParameter? {
+    var activeParameter: CommandParameter? {
         isPickingNextPipeCommand ? nil : activeStep.activeParameter
     }
 
@@ -219,9 +240,9 @@ struct LauncherPipelineComposition: Equatable, Sendable {
         activeParameterIndex = allParameters.count
     }
 
-    func updatingActiveParameters(_ parameters: [PluginCommandParameter], advance: Bool) -> Self {
+    func updatingActiveDynamicGroups(_ groups: [DynamicParameterGroup], advance: Bool) -> Self {
         var updated = self
-        updated.activeStep.updateDynamicParameters(parameters)
+        updated.activeStep.updateDynamicGroups(groups)
         if advance { updated.selectNextUnboundParameter() }
         return updated
     }
@@ -238,28 +259,22 @@ struct LauncherPipelineComposition: Equatable, Sendable {
     ) -> LauncherPipelineComposition? {
         guard options.currentTier == .root, options.createPath == nil else { return nil }
         var stepArgs: [String: CommandStepArgument] = [:]
-        for param in descriptor.parameters {
+        for param in options.parameters {
             if let value = options.boundArguments[param.id], value.isBoundValue {
                 stepArgs[param.id] = .literal(value)
             } else if options.askParameters.contains(param.id) {
                 stepArgs[param.id] = .ask
             }
         }
-        let disposition: OpenDisposition?
-        if let selected = options.selectedDisposition, options.dispositionSupport.supports(selected) {
-            disposition = selected
-        } else {
-            disposition = nil
-        }
         let step = LauncherCompositionStep(
             canonicalCommandID: descriptor.id,
             title: descriptor.title,
             parameterSummary: descriptor.parameterSummary,
             baseParameters: descriptor.parameters,
+            pluginDynamicGroups: options.pluginDynamicGroups,
             outputFields: descriptor.outputFields,
             boundArguments: stepArgs,
-            disposition: disposition,
-            activeParameterIndex: descriptor.parameters.count
+            activeParameterIndex: options.parameters.count
         )
         guard step.isFullyBound else { return nil }
         return LauncherPipelineComposition(
@@ -273,7 +288,6 @@ struct LauncherPipelineComposition: Equatable, Sendable {
     static func startingPipe(
         from descriptor: ExecutableCommandDescriptor,
         literalArguments: [String: CommandValue],
-        disposition: OpenDisposition?,
         snapshot: CommandPipelineRunner.SnapshotContext?
     ) -> LauncherPipelineComposition? {
         let step = LauncherCompositionStep(
@@ -283,7 +297,6 @@ struct LauncherPipelineComposition: Equatable, Sendable {
             baseParameters: descriptor.parameters,
             outputFields: descriptor.outputFields,
             boundArguments: literalArguments.mapValues(CommandStepArgument.literal),
-            disposition: disposition,
             activeParameterIndex: descriptor.parameters.count
         )
         guard step.isFullyBound else { return nil }
@@ -298,7 +311,6 @@ struct LauncherPipelineComposition: Equatable, Sendable {
     static func startingPipe(
         fromTarget target: CommandTarget,
         catalog: [ExecutableCommandDescriptor],
-        disposition: OpenDisposition?,
         snapshot: CommandPipelineRunner.SnapshotContext?
     ) -> LauncherPipelineComposition? {
         let (commandID, boundArgs): (String, [String: CommandValue])
@@ -308,7 +320,7 @@ struct LauncherPipelineComposition: Equatable, Sendable {
         default: return nil
         }
         guard let desc = catalog.first(where: { $0.id == commandID }) else { return nil }
-        return startingPipe(from: desc, literalArguments: boundArgs, disposition: disposition, snapshot: snapshot)
+        return startingPipe(from: desc, literalArguments: boundArgs, snapshot: snapshot)
     }
 
     /// All upstream output fields emitted by steps strictly before `stepIndex`.
@@ -357,7 +369,7 @@ struct LauncherPipelineComposition: Equatable, Sendable {
         let upstream = upstreamFields(before: steps.count)
         let autoBindings = descriptor.matchingAutoBindings(from: upstream)
         let firstUnbound = descriptor.parameters.firstIndex { param in
-            !param.isOptional && autoBindings[param.id] == nil
+            !param.isOptional && autoBindings[param.id] == nil && param.defaultValue == nil
         } ?? descriptor.parameters.count
         let newStep = LauncherCompositionStep(
             canonicalCommandID: descriptor.id,

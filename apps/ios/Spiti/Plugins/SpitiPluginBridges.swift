@@ -88,7 +88,7 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
     func workspaceURI(forLogicalPath logicalPath: String) -> String {
         guard let store = host?.hostStore else {
             let canonical = CanonicalLogicalPath(logicalPath).rawValue
-            return CommandPalettePathFormatter.uri(for: canonical, in: .empty, groupName: nil)
+            return CommandPalettePathFormatter.uri(for: canonical, in: .empty, groupID: nil)
         }
         return CommandOutputSchemas.workspaceURI(forLogicalPath: logicalPath, store: store)
     }
@@ -315,6 +315,12 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
     }
 }
 
+/// Task-local command placement propagated transparently into plugin navigation calls
+/// when a plugin passes `placement: nil` (e.g. `TerminalUIPlugin`).
+enum ActiveCommandPlacement {
+    @TaskLocal static var current: PanePlacement?
+}
+
 @MainActor
 final class SpitiPluginSceneNavigationBridge: PluginNavigationHost {
     private weak var host: SpitiPluginHost?
@@ -323,8 +329,8 @@ final class SpitiPluginSceneNavigationBridge: PluginNavigationHost {
         self.host = host
     }
 
-    func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {
-        host?.activeSceneRouter?.openPath(logicalPath, disposition)
+    func openPath(_ logicalPath: String, placement: PanePlacement?) {
+        host?.activeSceneRouter?.openPath(logicalPath, placement ?? ActiveCommandPlacement.current)
     }
 
     func openURL(_ url: URL) {
@@ -334,9 +340,13 @@ final class SpitiPluginSceneNavigationBridge: PluginNavigationHost {
     @discardableResult
     func openPluginTarget(
         _ target: PluginNavigationTarget,
-        disposition: PluginOpenDisposition?,
+        placement: PanePlacement?,
         revealIfOpen: Bool
     ) -> String? {
-        host?.activeSceneRouter?.openPluginTarget(target, disposition, revealIfOpen)
+        host?.activeSceneRouter?.openPluginTarget(
+            target,
+            placement ?? ActiveCommandPlacement.current,
+            revealIfOpen
+        )
     }
 }

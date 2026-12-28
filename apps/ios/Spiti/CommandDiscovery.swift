@@ -8,16 +8,36 @@ enum CommandDiscovery {
     static func composable(
         appCommands: [String: AppCommandRegistration], plugins: [ExecutableCommandDescriptor]
     ) -> [ExecutableCommandDescriptor] {
-        let app = appCommands.values.map(\.descriptor)
-        let window = CommandRegistry.builtIns.compactMap { command -> ExecutableCommandDescriptor? in
-            guard command.discovery != nil, appCommands[command.id] == nil,
-                  command.executable == nil, command.supportsPipelineExecution,
-                  DevicePlatform.isMac || !command.isMacOnly else { return nil }
-            return command.executableDescriptor()
+        var seen: Set<String> = []
+        var result: [ExecutableCommandDescriptor] = []
+
+        for desc in BuiltInExecutableCommands.all where desc.supportsPipelineExecution {
+            if seen.insert(desc.id).inserted {
+                result.append(desc)
+            }
         }
-        let commands = BuiltInExecutableCommands.all + plugins
-            + (app + window).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-        return commands.filter(\.supportsPipelineExecution)
+        for desc in plugins where desc.supportsPipelineExecution {
+            if seen.insert(desc.id).inserted {
+                result.append(desc)
+            }
+        }
+
+        var extra: [ExecutableCommandDescriptor] = []
+        for reg in appCommands.values {
+            let desc = reg.descriptor
+            guard desc.supportsPipelineExecution, seen.insert(desc.id).inserted else { continue }
+            extra.append(desc)
+        }
+        for command in CommandRegistry.builtIns {
+            guard command.discovery != nil,
+                  command.supportsPipelineExecution,
+                  DevicePlatform.isMac || !command.isMacOnly,
+                  seen.insert(command.id).inserted else { continue }
+            extra.append(command.executableDescriptor())
+        }
+        extra.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        result.append(contentsOf: extra)
+        return result
     }
 
     /// Returns live command descriptors for all Mac app commands (app commands, built-in parameterized
@@ -28,7 +48,7 @@ enum CommandDiscovery {
         capabilities caps: CommandMenuCapabilities,
         plugins: [ExecutableCommandDescriptor],
         pipelines: [CommandPipeline],
-        pipelineSchemas: [UUID: [PluginCommandParameter]] = [:],
+        pipelineSchemas: [UUID: [CommandParameter]] = [:],
         excluding daemonCommandIDs: Set<String>,
         mode: CommandInvocationMode = .programmatic
     ) -> [AppCommandDescriptor] {

@@ -416,7 +416,7 @@ struct LauncherReservedKeys {
         case moveUp
         case moveDown
         case shiftSubmit
-        case dispositionSubmit(NavigationModifierAction)
+        case dispositionSubmit(OpenDisposition)
     }
 
     struct Entry: Equatable, Sendable {
@@ -437,7 +437,7 @@ struct LauncherReservedKeys {
             Entry(binding: HotkeyBinding(key: .character("p"), modifiers: .control), action: .moveUp, title: "Launcher: Previous Result"),
             Entry(binding: HotkeyBinding(key: .character("n"), modifiers: .control), action: .moveDown, title: "Launcher: Next Result"),
         ]
-        if !isMac || modifierMap.action(for: .shift) == nil {
+        if !isMac || modifierMap.disposition(for: .shift) == nil {
             list.append(Entry(
                 binding: HotkeyBinding(key: .returnKey, modifiers: .shift),
                 action: .shiftSubmit,
@@ -445,12 +445,13 @@ struct LauncherReservedKeys {
             ))
         }
         if isMac {
-            for action in NavigationModifierAction.allCases {
-                guard let mods = modifierMap.modifiers(for: action), !mods.isEmpty else { continue }
+            for disposition in OpenDisposition.configurableModifierDispositions {
+                guard let mods = modifierMap.modifiers(for: disposition), !mods.isEmpty else { continue }
+                let suffix = disposition.presentation(surface: .launcher).feedforwardSuffix ?? disposition.shortLabel()
                 list.append(Entry(
                     binding: HotkeyBinding(key: .returnKey, modifiers: mods),
-                    action: .dispositionSubmit(action),
-                    title: "Launcher: Open \(action.feedforwardSuffix)"
+                    action: .dispositionSubmit(disposition),
+                    title: "Launcher: Open \(suffix)"
                 ))
             }
         }
@@ -631,7 +632,6 @@ final class KeymapStore: ObservableObject {
         if case .command(let id) = target {
             return CommandRegistry.builtInsByID[id] != nil
                 || CommandID.isPluginCommand(id)
-                || id.hasPrefix("switch-group-")
         }
         return true
     }
@@ -720,10 +720,6 @@ final class KeymapStore: ObservableObject {
         case .parameterizedCommand(let id, let args):
             let summary = args.sorted { $0.key < $1.key }.map(\.value.displayText).joined(separator: " ")
             return summary.isEmpty ? id : "\(id) (\(summary))"
-        case .path(let path):
-            return path.rawValue
-        case .scopedCommand(let commandID, let scopePath):
-            return "\(commandID) on \(scopePath.rawValue)"
         case .launcherPreset:
             return "Deleted Launcher Command"
         case .pipeline:
@@ -773,23 +769,49 @@ final class KeymapStore: ObservableObject {
 
     func prunePathOverrides(
         for paths: [CanonicalLogicalPath],
-        pathParameterIDs: (String) -> Set<String> = { _ in [] }
+        workspaceAddress: SpitiWorkspaceAddress = .defaultLocal,
+        existingPaths: Set<CanonicalLogicalPath>? = nil,
+        pathParameterIDs: (String) -> Set<String> = { _ in [] },
+        uriParameterIDs: (String) -> Set<String> = { id in id == CommandID.openURI ? ["uri"] : [] }
     ) {
         let prunedPaths = Set(paths.filter { !$0.isRoot })
         guard !prunedPaths.isEmpty else { return }
 
         let keysToRemove = overrides.keys.filter { target in
             switch target {
-            case .path(let path):
-                return prunedPaths.contains(path)
-            case .scopedCommand(_, let scopePath):
-                return prunedPaths.contains(scopePath)
             case .parameterizedCommand(let id, let boundArguments):
                 let pathKeys = pathParameterIDs(id)
+                let uriKeys = uriParameterIDs(id)
                 return boundArguments.contains { key, argument in
-                    guard pathKeys.contains(key), let value = argument.stringValue,
-                          let path = CanonicalLogicalPath(absoluteReference: value) else { return false }
-                    return prunedPaths.contains(path)
+                    if pathKeys.contains(key),
+                       let value = argument.stringValue,
+                       let path = CanonicalLogicalPath(absoluteReference: value) {
+                        return prunedPaths.contains(path)
+                    }
+                    if uriKeys.contains(key) {
+                        if let existingPaths {
+                            return WorkspaceURINavigation.isMissingWorkspaceURIArgument(
+                                argument,
+                                workspaceAddress: workspaceAddress,
+                                existingPaths: existingPaths
+                            )
+                        }
+                        // Fallback when caller supplies only deleted paths: treat non-pruned paths as existing.
+                        if let raw = argument.nonEmptyTrimmedString {
+                            let addr = WorkspaceURIAddress(raw)
+                            switch addr.destination {
+                            case .logicalPath:
+                                if let p = CanonicalLogicalPath(absoluteReference: raw) {
+                                    return prunedPaths.contains(p)
+                                }
+                            case .workspace(.note(let link)) where link.workspaceAddress == workspaceAddress:
+                                return prunedPaths.contains(CanonicalLogicalPath(link.path))
+                            default:
+                                break
+                            }
+                        }
+                    }
+                    return false
                 }
             case .command, .launcherPreset, .pipeline:
                 return false
@@ -804,7 +826,9 @@ final class KeymapStore: ObservableObject {
 
     func rekeyPathOverrides(
         mapping: [CanonicalLogicalPath: CanonicalLogicalPath],
-        pathParameterIDs: (String) -> Set<String> = { _ in [] }
+        workspaceAddress: SpitiWorkspaceAddress = .defaultLocal,
+        pathParameterIDs: (String) -> Set<String> = { _ in [] },
+        uriParameterIDs: (String) -> Set<String> = { id in id == CommandID.openURI ? ["uri"] : [] }
     ) {
         guard let relocation = CanonicalLogicalPath.Relocation(mapping) else { return }
 
@@ -815,16 +839,21 @@ final class KeymapStore: ObservableObject {
         for (target, override) in overrides {
             let updatedTarget: CommandTarget
             switch target {
-            case .path(let path):
-                let next = relocation.resolve(path)
-                updatedTarget = next == path ? target : .path(next)
-            case .scopedCommand(let commandID, let scopePath):
-                let next = relocation.resolve(scopePath)
-                updatedTarget = next == scopePath ? target : .scopedCommand(commandID: commandID, scopePath: next)
             case .parameterizedCommand(let id, let boundArguments):
                 var remapped = boundArguments
                 for key in pathParameterIDs(id) {
-                    if let argument = remapped[key] { remapped[key] = relocation.rewriteCommandPathArgument(argument) }
+                    if let argument = remapped[key] {
+                        remapped[key] = relocation.rewriteCommandPathArgument(argument)
+                    }
+                }
+                for key in uriParameterIDs(id) {
+                    if let argument = remapped[key] {
+                        remapped[key] = WorkspaceURINavigation.relocateCommandURIArgument(
+                            argument,
+                            workspaceAddress: workspaceAddress,
+                            relocation: relocation
+                        )
+                    }
                 }
                 updatedTarget = remapped == boundArguments ? target : .command(id: id, boundArguments: remapped)
             case .command, .launcherPreset, .pipeline:
@@ -867,7 +896,16 @@ final class KeymapStore: ObservableObject {
             presets = nextPresets
         }
         let compositesChanged = compositeCommands.relocatePaths(
-            parameterIDs: pathParameterIDs, rewrite: relocation.rewriteCommandPathArgument
+            parameterIDs: { id in pathParameterIDs(id).union(uriParameterIDs(id)) },
+            rewrite: { arg in
+                let afterPath = relocation.rewriteCommandPathArgument(arg)
+                if afterPath != arg { return afterPath }
+                return WorkspaceURINavigation.relocateCommandURIArgument(
+                    arg,
+                    workspaceAddress: workspaceAddress,
+                    relocation: relocation
+                )
+            }
         )
         if changed && !compositesChanged { persistAndNotify() }
     }
@@ -895,9 +933,9 @@ final class KeymapStore: ObservableObject {
         }
     }
 
-    func setNavigationModifiers(_ modifiers: NavigationModifiers?, for action: NavigationModifierAction) {
+    func setNavigationModifiers(_ modifiers: NavigationModifiers?, for disposition: OpenDisposition) {
         var next = navigationModifiers
-        next.set(modifiers, for: action)
+        next.set(modifiers, for: disposition)
         guard next != navigationModifiers else { return }
         navigationModifiers = next
         Self.saveNavigationModifiers(next, to: defaults)

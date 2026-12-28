@@ -189,6 +189,8 @@ public struct CommandSemanticType: RawRepresentable, Codable, Hashable, Sendable
     public static let attachment = CommandSemanticType(rawValue: "attachment")
     public static let attachmentList = CommandSemanticType(rawValue: "attachment-list")
     public static let annotation = CommandSemanticType(rawValue: "annotation")
+    public static let disposition = CommandSemanticType(rawValue: "disposition")
+    public static let splitSize = CommandSemanticType(rawValue: "split-size")
 
     public var isTypedForPipeAutoBinding: Bool {
         self != .string

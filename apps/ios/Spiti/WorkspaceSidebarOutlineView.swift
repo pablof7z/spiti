@@ -1,4 +1,5 @@
 import Combine
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -1206,9 +1207,9 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         guard let onOpenWithDisposition else { return [] }
         #if targetEnvironment(macCatalyst)
         return WorkspaceNavigator.openDispositionContextActions(
-            dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+            dispositions: [.splitRight, .splitDown, .newTab, .newWindow],
             surface: .sidebar,
-            support: .allPaneTargets()
+            capabilities: .allPaneTargets()
         ) { disposition in
             onOpenWithDisposition(target, disposition)
         }
@@ -3049,12 +3050,12 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             return .currentPane
         }
         return WorkspaceNavigationPolicy.resolveCurrentMacClick(
-            support: target.support,
+            capabilities: target.capabilities,
             surface: target.surface,
             trackedModifiers: tracked,
             excludedModifiers: target.excludedModifiers,
             hoverPreview: hoverPreview
-        )
+        ).disposition
     }
     #endif
 

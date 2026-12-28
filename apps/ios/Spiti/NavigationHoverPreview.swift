@@ -1,4 +1,5 @@
 import Observation
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -52,13 +53,13 @@ struct NavigationTargetButton<Label: View>: View {
 
     var body: some View {
         Button {
-            let disposition = WorkspaceNavigationPolicy.resolveCurrentMacClick(
-                support: target.support,
+            let placement = WorkspaceNavigationPolicy.resolveCurrentMacClick(
+                capabilities: target.capabilities,
                 surface: target.surface,
                 excludedModifiers: target.excludedModifiers,
                 hoverPreview: hoverPreview
             )
-            action(disposition)
+            action(placement.disposition)
         } label: {
             label()
         }
@@ -237,17 +238,17 @@ struct NavigationHoverPreviewPill: View {
     }
 }
 
-/// Shared SwiftUI context-menu buttons derived from `OpenDisposition.presentation(surface:support:)`.
+/// Shared SwiftUI context-menu buttons derived from `OpenDisposition.presentation(surface:capabilities:)`.
 struct OpenDispositionContextMenuButtons: View {
     let dispositions: [OpenDisposition]
     var surface: NavigationSurface = .note
-    var support: DispositionSupport = .allPaneTargets()
+    var capabilities: OpenTargetCapabilities = .allPaneTargets()
     let onSelect: (OpenDisposition) -> Void
 
     var body: some View {
         ForEach(dispositions.indices, id: \.self) { index in
             let disposition = dispositions[index]
-            let presentation = disposition.presentation(surface: surface, support: support)
+            let presentation = disposition.presentation(surface: surface, capabilities: capabilities)
             Button(presentation.actionTitle, systemImage: presentation.systemImage) {
                 onSelect(disposition)
             }

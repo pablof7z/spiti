@@ -16,8 +16,11 @@ extension WorkspacePool {
     }
 
     func openLocalFolderWindow(
-        folderURL: URL, relativePath: String?, disposition: OpenDisposition?,
-        activate: Bool, createIfMissing: Bool
+        folderURL: URL,
+        relativePath: String?,
+        placement: PanePlacement,
+        activate: Bool,
+        createIfMissing: Bool
     ) async -> Result<OpenedFolderWindow, OpenedFolderWindowError> {
         let opened: (location: WorkspaceLocation, session: WorkspaceSession, resolvedRelativePath: String?)
         do {
@@ -30,61 +33,27 @@ extension WorkspacePool {
         let normalizedLogicalPath: String? = {
             guard let raw = opened.resolvedRelativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !raw.isEmpty else { return nil }
-            if raw.hasPrefix("/") { return SpitiNoteDeepLink.normalizePath(raw) }
-            if let normalizedStorage = WorkspacePath.normalize(raw) {
-                let logical = opened.session.store.pathCatalog.logicalPath(forStorage: normalizedStorage)
-                return SpitiNoteDeepLink.normalizePath(logical)
-            }
-            return SpitiNoteDeepLink.normalizePath("/\(raw)")
+            return CanonicalLogicalPath(raw).authoredPath
         }()
 
-        let existingWindowID = primaryWindowID(for: targetLocation)
-
-        if disposition == .newWindow, let normalizedLogicalPath, let hostWindowID = existingWindowID ?? primaryFallbackWindowID() {
-            guard let selection = opened.session.store.resolveSelection(forDeepLinkPath: normalizedLogicalPath) else {
-                return .failure(OpenedFolderWindowError(detail: "Could not resolve path: \(normalizedLogicalPath)"))
-            }
-            let isDraft: Bool
-            if case .newDraft = selection { isDraft = true } else { isDraft = false }
-            pendingDetachedOpen = PendingDetachedOpen(
-                windowID: hostWindowID,
-                target: DetachedWindowTarget(location: targetLocation, sidebarSelection: selection, autoFocus: isDraft || createIfMissing),
-                activate: activate
-            )
-            if activate { MacMenuBarBridge.shared.activateApp() }
-            let resolvedSceneID: String?
-            if let existing = windowSceneIDs[hostWindowID] {
-                resolvedSceneID = existing
-            } else {
-                resolvedSceneID = await waitForCommandScene(windowID: hostWindowID)
-            }
-            return .success(OpenedFolderWindow(windowID: hostWindowID, sceneID: resolvedSceneID, folderURL: folderURL.standardizedFileURL))
-        }
-
+        let existingWindowID = windowRegistry.primaryWindowID(for: targetLocation)
         let targetWindowID: UUID
-        if let existingWindowID {
+
+        if let existingWindowID, placement.disposition != .newWindow {
             targetWindowID = existingWindowID
         } else {
             if activate {
                 SpitiMacAppDelegate.allowWindowCreation()
                 MacMenuBarBridge.shared.activateApp()
             }
-            if !WorkspaceCommandRouter.shared.openWorkspaceWindowIfAvailable(targetLocation) {
-                if !WorkspaceCommandRouter.shared.openNewWindowIfAvailable() {
+            if !commandRouter.openWorkspaceWindowIfAvailable(targetLocation) {
+                let request = NewWindowOpenRequest()
+                if !commandRouter.openNewWindowIfAvailable(request: request) {
                     UIApplication.shared.requestSceneSessionActivation(nil, userActivity: nil, options: nil, errorHandler: nil)
                 }
             }
-            var resolvedID: UUID? = nil
-            let deadline = Date().addingTimeInterval(4.0)
-            while Date() < deadline {
-                if let match = primaryWindowID(for: targetLocation) {
-                    resolvedID = match
-                    break
-                }
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-            if let resolvedID {
-                targetWindowID = resolvedID
+            if let readyWindowID = await windowRegistry.waitForWindow(at: targetLocation, timeout: .seconds(4)) {
+                targetWindowID = readyWindowID
             } else if let fallback = primaryFallbackWindowID() {
                 if let entry = groupRegistry.entry(forLocation: targetLocation) {
                     _ = try? await switchGroup(to: entry, in: fallback)
@@ -96,38 +65,33 @@ extension WorkspacePool {
             }
         }
 
+        let resolvedSceneID = await waitForCommandScene(windowID: targetWindowID)
         if let normalizedLogicalPath,
-           let deepLink = SpitiNoteDeepLink(
-               groupID: opened.session.store.groupID,
-               path: normalizedLogicalPath,
-               disposition: disposition == .newWindow ? nil : disposition
-           ) {
-            routeDeepLink(deepLink, toWindowID: targetWindowID, activate: activate)
+           let resolvedSceneID,
+           let dispatcher = commandRouter.dispatcher(forSceneID: resolvedSceneID) {
+            let folderDeepLink = SpitiFolderDeepLink(
+                folderPath: folderURL.standardizedFileURL.path,
+                relativePath: normalizedLogicalPath,
+                createIfMissing: createIfMissing,
+                placement: placement.disposition == .newWindow ? PanePlacement(disposition: .currentPane) : placement
+            )
+            _ = await dispatcher.openResolvedFolder(folderDeepLink, dismissNavigationOverlays: activate)
         }
 
         if activate { MacMenuBarBridge.shared.activateApp() }
-        let resolvedSceneID: String?
-        if let existing = windowSceneIDs[targetWindowID] {
-            resolvedSceneID = existing
-        } else {
-            resolvedSceneID = await waitForCommandScene(windowID: targetWindowID)
-        }
         return .success(OpenedFolderWindow(windowID: targetWindowID, sceneID: resolvedSceneID, folderURL: folderURL.standardizedFileURL))
     }
 
-    private func primaryWindowID(for location: WorkspaceLocation) -> UUID? {
-        windowLocations.first { $0.value == location && !detachedWindowIDs.contains($0.key) }?.key
-    }
-    /// Registers app-scoped commands owned by `WorkspacePool` (`app.add-device`) into
-    /// `WorkspaceCommandRouter` so CLI, hooks, and UI share one authoritative handler.
-    func registerPoolAppCommands() {
-        WorkspaceCommandRouter.shared.registerAppCommand(
+    /// Registers app-scoped commands owned solely by `WorkspacePool` on Mac:
+    /// `app.add-device`, `workspace.open-folder`, and `workspace.open-uri`.
+    func registerPoolAppCommands(openFolderPicker: (@MainActor () async -> CommandDispatchResult)? = nil) {
+        commandRouter.registerAppCommand(
             AppCommandRegistration(
                 id: CommandID.addDevice,
                 executionMode: "headless",
                 isAvailable: { true },
                 unavailableReason: { nil },
-                perform: { [weak self] input, sceneID in
+                perform: { [weak self] input, sceneID, _ in
                     guard let self else {
                         return .unavailable(reason: "Workspace pool unavailable")
                     }
@@ -144,6 +108,80 @@ extension WorkspacePool {
                 }
             )
         )
+
+        commandRouter.registerAppCommand(
+            AppCommandRegistration(
+                id: CommandID.openFolder,
+                executionMode: "ui",
+                isAvailable: { true },
+                unavailableReason: { nil },
+                perform: { [weak self] input, _, activate in
+                    guard let self else {
+                        return .unavailable(reason: "Workspace pool unavailable")
+                    }
+                    if let folderPath = input.stringArgument("folder") ?? input.stringArgument("path") {
+                        let placement = BuiltInExecutableCommands.openURI.parameters.resolvePlacement(from: input.arguments)
+                            ?? PanePlacement(disposition: .currentPane)
+                        switch await self.openLocalFolderWindow(
+                            folderURL: URL(fileURLWithPath: folderPath, isDirectory: true),
+                            relativePath: input.stringArgument("file"),
+                            placement: placement,
+                            activate: activate || input.mode == .interactive,
+                            createIfMissing: input.arguments["create_if_missing"] == .bool(true)
+                        ) {
+                        case .success(let opened):
+                            return .executed(CommandOutputSchemas.folderWindowValue(
+                                window: ActiveSceneTracker.shared.windowHandle(for: opened.sceneID),
+                                uri: opened.folderURL.absoluteString,
+                                folder: opened.folderURL.path
+                            ))
+                        case .failure(let error):
+                            return .failed(reason: error.localizedDescription)
+                        }
+                    }
+                    if let openFolderPicker {
+                        return await openFolderPicker()
+                    }
+                    return .unavailable(reason: "Folder picker unavailable")
+                }
+            )
+        )
+
+        commandRouter.registerAppCommand(
+            AppCommandRegistration(
+                id: CommandID.openURI,
+                executionMode: "ui",
+                isAvailable: { true },
+                unavailableReason: { nil },
+                perform: { [weak self] input, sceneID, activate in
+                    guard let self else {
+                        return .unavailable(reason: "Workspace pool unavailable")
+                    }
+                    return await self.dispatchMacOpenURI(input: input, sceneID: sceneID, activate: activate)
+                }
+            )
+        )
+    }
+
+    private func dispatchMacOpenURI(
+        input: CommandInvocationInput,
+        sceneID: String?,
+        activate: Bool
+    ) async -> CommandDispatchResult {
+        let parsed: OpenURIArguments
+        do {
+            parsed = try OpenURIArguments(input.arguments)
+        } catch {
+            return .failed(reason: error.localizedDescription)
+        }
+        let address = WorkspaceURIAddress(parsed.uri)
+        let receivingWindowID = sceneID.flatMap { windowRegistry.windowID(for: $0) }
+        return await openExternalURI(
+            address,
+            placement: parsed.explicitPlacement,
+            activate: activate || input.mode == .interactive,
+            receivingWindowID: receivingWindowID
+        )
     }
 
     func handleRunCommand(_ command: MacAppRunCommand) async -> MacAppCommandResponse {
@@ -155,45 +193,63 @@ extension WorkspacePool {
         var input = CommandInvocationInput.programmatic(
             logicalPath: command.path,
             arguments: command.arguments,
-            invocationContext: command.invocationContext,
-            disposition: command.disposition
+            invocationContext: command.invocationContext
         )
 
-        input.workspaceGroupID = command.workspaceGroupID
+        // Resolve opaque `workspace_address` strictly at the GroupRegistry boundary.
+        let targetGroupID: UUID?
+        if let rawAddress = command.workspaceAddress {
+            guard let address = SpitiWorkspaceAddress(wireHost: rawAddress),
+                  let entry = groupRegistry.entry(forWorkspaceAddress: address) else {
+                return .unavailable("Workspace '\(rawAddress)' is not linked on this device.")
+            }
+            targetGroupID = entry.groupID
+        } else {
+            targetGroupID = nil
+        }
+        input.workspaceGroupID = targetGroupID
+
         let destination = router.dispatchDestination(
-            for: target, allowUnmanagedWindow: command.workspaceGroupID == nil
+            for: target, allowUnmanagedWindow: targetGroupID == nil
         )
         guard case .workspace = destination else {
-            return finishCommand(await router.dispatch(target, input: input), activate: command.activate)
+            return finishCommand(
+                await router.dispatch(target, input: input, activate: command.activate),
+                activate: command.activate
+            )
         }
-        if let groupID = command.workspaceGroupID {
+        if let groupID = targetGroupID {
             if router.sceneID(forWorkspaceGroup: groupID) == nil,
-               command.activate, let location = groupRegistry.entry(forGroupID: groupID)?.location,
+               command.activate,
+               let location = groupRegistry.entry(forGroupID: groupID)?.location,
                router.openWorkspaceWindowIfAvailable(location) {
                 _ = await router.waitForWorkspaceGroup(groupID)
             }
             guard let sceneID = router.sceneID(forWorkspaceGroup: groupID) else {
                 return .unavailable("No command window for the requested workspace.")
             }
-            let result = await router.dispatch(target, input: input, sceneID: sceneID)
+            let result = await router.dispatch(target, input: input, sceneID: sceneID, activate: command.activate)
             return finishCommand(result, activate: command.activate)
         }
 
-        // Foreground window-scoped commands open one workspace window if none is open and wait for readiness.
+        // Foreground window-scoped commands bootstrap a correlated window if none is open.
         if !router.hasActiveDispatcher {
             if !command.activate {
                 return .unavailable("No active workspace window")
             }
-            guard router.openNewWindowIfAvailable() else {
+            let request = NewWindowOpenRequest()
+            guard router.openNewWindowIfAvailable(request: request) else {
                 return .failure("Failed to open workspace window")
             }
-            let registered = await router.waitForActiveDispatcher(timeout: .seconds(5))
-            guard registered else {
+            let newSceneID = await router.waitForNewWindowRequest(request.requestID, timeout: .seconds(5))
+            guard let newSceneID else {
                 return .failure("Timed out waiting for workspace window to become ready")
             }
+            let result = await router.dispatch(target, input: input, sceneID: newSceneID, activate: command.activate)
+            return finishCommand(result, activate: command.activate)
         }
 
-        let result = await router.dispatch(target, input: input)
+        let result = await router.dispatch(target, input: input, activate: command.activate)
         return finishCommand(result, activate: command.activate)
     }
 
@@ -213,27 +269,19 @@ extension WorkspacePool {
         }
     }
 
-    func sceneCommandURIOpener(
-        receivingWindowID: UUID
-    ) -> (WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult {
-        { route, disposition, activate in
-            await self.openOwnedURI(
-                route, disposition: disposition, activate: activate,
-                receivingWindowID: receivingWindowID, existingNoteOnly: false
-            )
-        }
-    }
-
-    private func openOwnedURI(
-        _ route: WorkspaceOwnedURI, disposition: OpenDisposition?, activate: Bool,
-        receivingWindowID: UUID? = nil, existingNoteOnly: Bool = false
+    func openOwnedURI(
+        _ route: WorkspaceOwnedURI,
+        placement: PanePlacement?,
+        activate: Bool,
+        receivingWindowID: UUID? = nil,
+        existingNoteOnly: Bool = false
     ) async -> CommandDispatchResult {
         switch route {
         case .folder(let folderLink):
             switch await openLocalFolderWindow(
                 folderURL: URL(fileURLWithPath: folderLink.folderPath, isDirectory: true),
                 relativePath: folderLink.relativePath,
-                disposition: disposition ?? folderLink.disposition,
+                placement: placement ?? folderLink.placement ?? PanePlacement(disposition: .currentPane),
                 activate: activate,
                 createIfMissing: folderLink.createIfMissing
             ) {
@@ -248,7 +296,7 @@ extension WorkspacePool {
             }
         case .note(let noteLink):
             return await routeNoteDeepLink(
-                noteLink.withDisposition(disposition ?? noteLink.disposition),
+                noteLink.withPlacement(placement ?? noteLink.placement),
                 activate: activate,
                 receivingWindowID: receivingWindowID,
                 existingNoteOnly: existingNoteOnly
@@ -267,14 +315,10 @@ extension WorkspacePool {
         }
     }
 
-    func handleOpenURICommand(_ command: MacAppOpenURICommand) async -> MacAppCommandResponse {
-        finishCommand(await openExternalURI(
-            WorkspaceURIAddress(command.uri), disposition: command.disposition, activate: command.activate
-        ))
-    }
-
     func openExternalURI(
-        _ address: WorkspaceURIAddress, disposition: OpenDisposition?, activate: Bool,
+        _ address: WorkspaceURIAddress,
+        placement: PanePlacement?,
+        activate: Bool,
         receivingWindowID: UUID? = nil
     ) async -> CommandDispatchResult {
         let destination = await WorkspaceNavigator.macAppURIDestination(
@@ -289,15 +333,24 @@ extension WorkspacePool {
         switch destination {
         case .owned(let route):
             let outcome = await openOwnedURI(
-                route, disposition: disposition, activate: activate, receivingWindowID: receivingWindowID
+                route, placement: placement, activate: activate, receivingWindowID: receivingWindowID
             )
             return OpenURIArguments.workspaceResult(uri: address.rawValue, outcome: outcome)
         case .system(let target):
             let outcome = await WorkspaceNavigator.openSystemTarget(
-                target, disposition: disposition, using: openSystemURL
+                target, placement: placement, using: openSystemURL
             )
             return OpenURIArguments.systemResult(outcome)
         case .invalid:
+            if let receivingWindowID,
+               let sceneID = await waitForCommandScene(windowID: receivingWindowID),
+               let dispatcher = commandRouter.dispatcher(forSceneID: sceneID) {
+                return await dispatcher.openResolvedURI(
+                    address.rawValue,
+                    placement: placement ?? PanePlacement(disposition: .currentPane),
+                    dismissNavigationOverlays: activate
+                )
+            }
             return .failed(reason: "Invalid URI: \(address.rawValue)")
         case .workspace:
             let windowID: UUID
@@ -309,16 +362,17 @@ extension WorkspacePool {
                 case .failed(let reason): return .failed(reason: reason)
                 }
             }
-            guard let sceneID = await waitForCommandScene(windowID: windowID) else {
+            guard let sceneID = await waitForCommandScene(windowID: windowID),
+                  let dispatcher = commandRouter.dispatcher(forSceneID: sceneID) else {
                 return .unavailable(reason: "Requested workspace window is unavailable")
             }
-            var input = CommandInvocationInput.programmatic(
-                arguments: [OpenURIArguments.Parameter.uri.rawValue: .string(address.rawValue)],
-                disposition: disposition ?? address.defaultExternalDisposition
-            )
-            input.dismissNavigationOverlays = true
-            let result = await commandRouter.dispatch(
-                .command(id: CommandID.openURI), input: input, sceneID: sceneID
+            let effectivePlacement = placement
+                ?? address.defaultExternalDisposition.map { PanePlacement(disposition: $0) }
+                ?? PanePlacement(disposition: .currentPane)
+            let result = await dispatcher.openResolvedURI(
+                address.rawValue,
+                placement: effectivePlacement,
+                dismissNavigationOverlays: true
             )
             if activate, OpenURIArguments.placedPane(result) {
                 MacMenuBarBridge.shared.activateApp()

@@ -1,4 +1,5 @@
 import Foundation
+import SpitiPluginKit
 
 /// URLs owned by the workspace lifecycle, independent of the way they were invoked.
 enum WorkspaceOwnedURI {
@@ -55,6 +56,64 @@ struct WorkspaceURIAddress {
     }
 }
 
+/// Workspace-aware `.uri` argument relocation and missing-path pruning helpers used by `KeymapStore`.
+enum WorkspaceURINavigation {
+    /// Rewrites a `.uri` command argument when `relocation` renames or moves a note/folder in `workspaceAddress`.
+    /// - Bare local logical paths (e.g. `/projects/foo`) are relocated directly.
+    /// - Same-workspace `spiti://` note deep links are relocated and reformatted preserving placement & itemID.
+    /// - Other-workspace `spiti://` links, folder links, and external URLs are returned unchanged.
+    static func relocateCommandURIArgument(
+        _ argument: CommandValue,
+        workspaceAddress: SpitiWorkspaceAddress,
+        relocation: CanonicalLogicalPath.Relocation
+    ) -> CommandValue {
+        guard let raw = argument.nonEmptyTrimmedString else { return argument }
+        let address = WorkspaceURIAddress(raw)
+        switch address.destination {
+        case .logicalPath:
+            guard let current = CanonicalLogicalPath(absoluteReference: raw) else { return argument }
+            let mapped = relocation.resolve(current)
+            return mapped == current ? argument : .string(mapped.authoredPath)
+        case .workspace(.note(let link)):
+            guard link.workspaceAddress == workspaceAddress else { return argument }
+            let current = CanonicalLogicalPath(link.path)
+            let mapped = relocation.resolve(current)
+            guard mapped != current else { return argument }
+            guard let updated = SpitiNoteDeepLink(
+                workspaceAddress: link.workspaceAddress,
+                path: mapped.authoredPath,
+                itemID: link.itemID,
+                placement: link.placement
+            ) else { return argument }
+            return .string(updated.uri.absoluteString)
+        case .workspace(.folder), .workspace(.invitation), .url:
+            return argument
+        }
+    }
+
+    /// Returns `true` iff `argument` references a path in `workspaceAddress` that is not in `existingPaths`.
+    /// Other-workspace `spiti://` links, folder links, and external URLs always return `false`.
+    static func isMissingWorkspaceURIArgument(
+        _ argument: CommandValue,
+        workspaceAddress: SpitiWorkspaceAddress,
+        existingPaths: Set<CanonicalLogicalPath>
+    ) -> Bool {
+        guard let raw = argument.nonEmptyTrimmedString else { return false }
+        let address = WorkspaceURIAddress(raw)
+        switch address.destination {
+        case .logicalPath:
+            guard let current = CanonicalLogicalPath(absoluteReference: raw) else { return false }
+            return !existingPaths.contains(current)
+        case .workspace(.note(let link)):
+            guard link.workspaceAddress == workspaceAddress else { return false }
+            let current = CanonicalLogicalPath(link.path)
+            return !existingPaths.contains(current)
+        case .workspace(.folder), .workspace(.invitation), .url:
+            return false
+        }
+    }
+}
+
 extension WorkspaceNavigator {
     enum OwnedURIDestination {
         case existingNote(SpitiNoteDeepLink)
@@ -64,21 +123,20 @@ extension WorkspaceNavigator {
 
     static func ownedURIDestination(
         _ route: WorkspaceOwnedURI,
-        groupID: UUID?, groupName: String?,
-        disposition: OpenDisposition?,
+        currentWorkspaceAddress: SpitiWorkspaceAddress,
+        placement: PanePlacement?,
         allowsWorkspaceChange: Bool
     ) -> OwnedURIDestination {
         if case .note(let link) = route {
-            let effective = disposition ?? link.disposition
+            let effective = placement ?? link.placement ?? PanePlacement(disposition: .currentPane)
             #if !targetEnvironment(macCatalyst)
-            if let effective, effective != .currentPane {
+            if effective.disposition != .currentPane {
                 return .unavailable("This device opens links in the current workspace.")
             }
             #endif
-            if (link.groupID != nil || link.groupName != nil || groupID == nil),
-               link.matches(groupID: groupID, groupName: groupName, matchesLocalWhenUnspecified: true),
-               effective != .newWindow && effective != .externalApp {
-                return .existingNote(link.withDisposition(effective))
+            if link.workspaceAddress == currentWorkspaceAddress,
+               effective.disposition != .newWindow && effective.disposition != .externalApp {
+                return .existingNote(link.withPlacement(effective))
             }
         }
         guard allowsWorkspaceChange else {
@@ -109,11 +167,12 @@ extension WorkspaceNavigator {
 
     static func openSystemTarget(
         _ target: ResolvedWorkspaceURL,
-        disposition: OpenDisposition? = nil,
+        placement: PanePlacement? = nil,
         hasPaneOptions: Bool = false,
         using open: (URL) async -> Bool
     ) async -> SystemURIOpenOutcome {
-        guard !hasPaneOptions, disposition == nil || disposition == .externalApp else {
+        guard !hasPaneOptions,
+              placement == nil || placement?.disposition == .externalApp || placement?.disposition == .currentPane else {
             return .unavailable("This link opens in an external app and cannot be placed in a pane.")
         }
         guard canOpenInSystem(target) else {
@@ -142,8 +201,6 @@ extension WorkspaceNavigator {
         case .workspace(let route):
             return .owned(route)
         case .url(let addressType):
-            // Without a window, an external link may open directly in the system.
-            // A plugin pane is always resolved in the host of the receiving window.
             if !hasWindow, case .external = addressType {
                 guard let resolved = resolveURIURL(address, pluginHost: await windowlessPluginHost()) else {
                     return .invalid

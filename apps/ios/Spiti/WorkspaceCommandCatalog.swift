@@ -9,7 +9,7 @@ struct WorkspaceCommandCatalog {
     private var env: WorkspaceCommandEnvironment { dispatcher.environment }
     private var store: WorkspaceStore { env.store }
 
-    private static func firstPathParameter(in parameters: [PluginCommandParameter]) -> PluginCommandParameter? {
+    private static func firstPathParameter(in parameters: [CommandParameter]) -> CommandParameter? {
         for parameter in parameters where parameter.kind == .path {
             return parameter
         }
@@ -43,16 +43,9 @@ struct WorkspaceCommandCatalog {
                 keywords: ["template", "new", "create", template.title, template.displayPath],
                 acceptsTypedTitle: scope != nil,
                 boundTarget: destination,
-                footerVerb: "create",
-                dispositionSupport: .allPaneTargets(default: .currentPane)
+                footerVerb: "create"
             )
-        ) { typedTitle, disposition in
-            Task { @MainActor in
-                var args: [String: CommandValue] = [:]
-                if let typedTitle, !typedTitle.isEmpty { args[NewNoteCommandArgs.title] = .string(typedTitle) }
-                _ = await dispatcher.routeWorkspaceCommand(target, input: .interactive(arguments: args, disposition: disposition))
-            }
-        }
+        )
     }
 
     func makePinnedCommand(_ resolved: ResolvedPinnedCommand, contextNotePath: String?) -> LauncherCommand {
@@ -62,19 +55,13 @@ struct WorkspaceCommandCatalog {
             descriptor: LauncherCommandDescriptor(
                 target: resolved.target,
                 title: title,
-                subtitle: nil,
+                subtitle: resolved.pin.placementSummary,
                 category: .pinned,
                 systemImage: icon,
                 keywords: ["pinned", title],
-                footerVerb: "run",
-                dispositionSupport: store.commandCatalog.dispositionSupport(
-                    for: resolved.target,
-                    defaultOverride: resolved.pin.disposition?.openDisposition
-                )
+                footerVerb: "run"
             )
-        ) { _, disposition in
-            dispatcher.executePinnedCommand(resolved, contextNotePath: contextNotePath, explicitDisposition: disposition)
-        }
+        )
     }
 
     /// Single source of truth for all path-targeted commands and pins (used both
@@ -92,8 +79,11 @@ struct WorkspaceCommandCatalog {
         ) else { return [] }
         let isActiveNote = activeNotePath != nil
 
-        func commandTarget(for id: String) -> CommandTarget {
-            isActiveNote ? .globalCommand(id) : .boundCommand(id: id, scope: canonicalScope)
+        func pathTarget(for id: String) -> CommandTarget {
+            if isActiveNote {
+                return .command(id: id)
+            }
+            return .command(id: id, boundArguments: [PathActionCommandArgs.path: .string(canonicalScope.authoredPath)])
         }
 
         func add(
@@ -105,13 +95,11 @@ struct WorkspaceCommandCatalog {
             keywords: [String],
             acceptsTypedTitle: Bool = false,
             isDestructive: Bool = false,
-            footerVerb: String = "run",
-            dispositionSupport: DispositionSupport = .none,
-            perform: @escaping @MainActor (String?, OpenDisposition?) -> Void
+            footerVerb: String = "run"
         ) {
             commands.append(LauncherCommand(
                 descriptor: LauncherCommandDescriptor(
-                    target: explicitTarget ?? commandTarget(for: id),
+                    target: explicitTarget ?? pathTarget(for: id),
                     title: title,
                     subtitle: nil,
                     category: category,
@@ -120,189 +108,167 @@ struct WorkspaceCommandCatalog {
                     acceptsTypedTitle: acceptsTypedTitle,
                     isDestructive: isDestructive,
                     boundTarget: target,
-                    footerVerb: footerVerb,
-                    dispositionSupport: dispositionSupport
-                ),
-                perform: perform
+                    footerVerb: footerVerb
+                )
             ))
         }
 
-        func addCopy(
-            _ id: String,
-            title: String,
-            systemImage: String,
-            keywords: [String],
-            toast: String,
-            value: @escaping @MainActor () -> String
-        ) {
-            add(id, title: title, category: .clipboard, systemImage: systemImage, keywords: keywords, footerVerb: "copy") { _, _ in
-                UIPasteboard.general.string = value()
-                env.showToast(toast)
-            }
-        }
-
-        // 1. Path Pinned Commands resolved for this scope
-        for resolved in store.resolvedPinnedCommands(in: canonicalScope) {
+        // 1. Pinned commands for this path
+        let resolvedPins = store.resolvedPinnedCommands(in: canonicalScope)
+        for resolved in resolvedPins {
             commands.append(makePinnedCommand(resolved, contextNotePath: activeNotePath))
         }
 
-        // 2. Scoped creation actions (when drilled into a path scope)
+        // 2. Scoped creation commands when drilled into a path
         if includeScopedCreation {
-            let scopedNewNote = CommandTarget.command(
-                id: CommandID.newNote,
-                boundArguments: [NewNoteCommandArgs.directory: .string(canonicalScope.rawValue)]
+            let dirArgs: [String: CommandValue] = canonicalScope.isRoot
+                ? [:]
+                : [NewNoteCommandArgs.directory: .string(canonicalScope.authoredPath)]
+            add(
+                CommandID.newNote,
+                target: .command(id: CommandID.newNote, boundArguments: dirArgs),
+                title: "New Note",
+                category: .create,
+                systemImage: "square.and.pencil",
+                keywords: ["new", "create", "note", "draft"],
+                acceptsTypedTitle: true,
+                footerVerb: "create"
             )
-            add(CommandID.newNote, target: scopedNewNote, title: "New Note", category: .create, systemImage: "square.and.pencil",
-                keywords: ["new", "create", "note", "page"], footerVerb: "create",
-                dispositionSupport: .allPaneTargets(default: .currentPane)) { typedTitle, disposition in
-                Task { @MainActor in
-                    let arguments = typedTitle.map { [NewNoteCommandArgs.title: CommandValue.string($0)] } ?? [:]
-                    _ = await dispatcher.routeWorkspaceCommand(scopedNewNote, input: .interactive(arguments: arguments, disposition: disposition))
-                }
-            }
-            let scopedNewView = CommandTarget.command(
-                id: CommandID.newView,
-                boundArguments: [NewNoteCommandArgs.directory: .string(canonicalScope.rawValue)]
+            add(
+                CommandID.newView,
+                target: .command(id: CommandID.newView, boundArguments: dirArgs),
+                title: "New View",
+                category: .create,
+                systemImage: "rectangle.grid.1x2",
+                keywords: ["new", "create", "view", "kanban", "calendar", "todos", "contacts"],
+                acceptsTypedTitle: true,
+                footerVerb: "create"
             )
-            add(CommandID.newView, target: scopedNewView, title: "New View", category: .create, systemImage: "rectangle.grid.1x2",
-                keywords: ["new", "create", "view", "kanban", "table", "list", "calendar"],
-                acceptsTypedTitle: true, footerVerb: "create",
-                dispositionSupport: .allPaneTargets(default: .currentPane)) { typedTitle, disposition in
-                Task { @MainActor in
-                    let arguments = typedTitle.map { [NewNoteCommandArgs.title: CommandValue.string($0)] } ?? [:]
-                    _ = await dispatcher.routeWorkspaceCommand(scopedNewView, input: .interactive(arguments: arguments, disposition: disposition))
-                }
-            }
-            let scopedNewContact = CommandTarget.command(
-                id: CommandID.newContact,
-                boundArguments: [NewNoteCommandArgs.directory: .string(canonicalScope.rawValue)]
+            add(
+                CommandID.newContact,
+                target: .command(id: CommandID.newContact, boundArguments: dirArgs),
+                title: "New Contact",
+                category: .create,
+                systemImage: "person.crop.circle.badge.plus",
+                keywords: ["new", "create", "contact", "person"],
+                acceptsTypedTitle: true,
+                footerVerb: "create"
             )
-            add(CommandID.newContact, target: scopedNewContact, title: "New Contact", category: .create, systemImage: "person.crop.circle.badge.plus",
-                keywords: ["new", "create", "contact", "person", "people"],
-                acceptsTypedTitle: true, footerVerb: "create",
-                dispositionSupport: .allPaneTargets(default: .currentPane)) { typedTitle, disposition in
-                Task { @MainActor in
-                    let arguments = typedTitle.map { [NewNoteCommandArgs.title: CommandValue.string($0)] } ?? [:]
-                    _ = await dispatcher.routeWorkspaceCommand(scopedNewContact, input: .interactive(arguments: arguments, disposition: disposition))
-                }
-            }
-            let scopedNewTemplate = CommandTarget.command(
-                id: CommandID.newTemplate,
-                boundArguments: [NewNoteCommandArgs.directory: .string(canonicalScope.rawValue)]
-            )
-            add(CommandID.newTemplate, target: scopedNewTemplate, title: "New Template", category: .create,
+            add(
+                CommandID.newTemplate,
+                target: .command(id: CommandID.newTemplate, boundArguments: dirArgs),
+                title: "New Template",
+                category: .create,
                 systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
                 keywords: ["new", "create", "template"],
-                acceptsTypedTitle: true, footerVerb: "create",
-                dispositionSupport: .allPaneTargets(default: .currentPane)) { typedTitle, disposition in
-                Task { @MainActor in
-                    let arguments = typedTitle.map { [NewNoteCommandArgs.title: CommandValue.string($0)] } ?? [:]
-                    _ = await dispatcher.routeWorkspaceCommand(scopedNewTemplate, input: .interactive(arguments: arguments, disposition: disposition))
-                }
+                acceptsTypedTitle: true,
+                footerVerb: "create"
+            )
+
+            for template in TemplateChoice.options(from: store.allTemplates) {
+                commands.append(makeTemplateCommand(template, scope: canonicalScope, destination: target))
             }
-            commands += TemplateChoice.options(from: store.allTemplates).map { template in
-                makeTemplateCommand(template, scope: canonicalScope, destination: target)
-            }
-            for hostCmd in store.pluginHost.launcherCommands() where hostCmd.command.acceptsScopedCreationPath {
-                let pluginCmd = hostCmd.command
-                let pathParam = Self.firstPathParameter(in: pluginCmd.parameters)
-                add(hostCmd.canonicalCommandID, title: pluginCmd.title,
-                    category: .create, systemImage: pluginCmd.systemImage,
-                    keywords: ["plugin", "mount", pluginCmd.title],
-                    acceptsTypedTitle: true, footerVerb: "mount",
-                    dispositionSupport: pluginCmd.dispositionSupport?.dispositionSupport ?? .none) { typedTitle, disposition in
-                    var args: [String: CommandValue] = [:]
-                    if let pathParam,
-                       let raw = typedTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-                        let scope = canonicalScope.isRoot ? nil : canonicalScope
-                        if let resolved = CanonicalLogicalPath.resolvedPromptPath(scopePath: scope, input: raw)?.rawValue {
-                            args[pathParam.id] = .string(resolved)
-                        }
-                    }
-                    let logicalPath = store.pathCatalog.displayLogicalPath(for: canonicalScope)
-                    let cmdTarget = CommandTarget.command(id: hostCmd.canonicalCommandID)
-                    let invocation = CommandInvocationInput.interactive(
-                        logicalPath: logicalPath,
-                        arguments: args,
-                        disposition: disposition
-                    )
-                    Task { @MainActor in
-                        _ = await dispatcher.routeWorkspaceCommand(cmdTarget, input: invocation)
-                    }
-                }
+
+            // Plugin commands declaring a freeform path parameter (replaces acceptsScopedCreationPath)
+            for hostCmd in store.pluginHost.launcherCommands() {
+                guard let pathParam = Self.firstPathParameter(in: hostCmd.command.parameters),
+                      pathParam.acceptsFreeformPath == true else { continue }
+                let scopedTarget = CommandTarget.command(
+                    id: hostCmd.canonicalCommandID,
+                    boundArguments: [pathParam.id: .string(canonicalScope.authoredPath)]
+                )
+                add(
+                    hostCmd.canonicalCommandID,
+                    target: scopedTarget,
+                    title: hostCmd.command.title,
+                    category: .create,
+                    systemImage: hostCmd.command.systemImage,
+                    keywords: ["plugin", hostCmd.command.title],
+                    footerVerb: "create"
+                )
             }
         }
 
-        // 3. Note-only commands (only when an owning note/README exists at this path)
-        if let notePath = activeNotePath ?? target.ownerNotePath {
-            let noteURI = CommandPalettePathFormatter.uri(
-                for: notePath,
-                in: store.pathCatalog,
-                groupName: store.groupName
-            )
-            let fullPath = CommandPalettePathFormatter.fullFilePath(
-                for: notePath,
-                mirrorFolderURL: store.markdownFolderURL
-            )
+        // 3. Note actions when scope resolves to an existing note
+        let resolvedNotePath: String? = activeNotePath ?? target.ownerNotePath
+        if let notePath = resolvedNotePath, store.exists(notePath) {
             let currentLayoutID = env.layoutController.activeLayoutID
             let pinned = store.isPinned(path: notePath, in: currentLayoutID)
 
             if isActiveNote {
-                add(CommandID.saveNote, target: .command(id: CommandID.saveNote), title: "Save Note",
-                    category: .note, systemImage: "square.and.arrow.down",
+                add(
+                    CommandID.saveNote,
+                    target: .command(id: CommandID.saveNote),
+                    title: "Save Note",
+                    category: .note,
+                    systemImage: "square.and.arrow.down",
                     keywords: ["save", "note", "flush", "sync", "hook"],
-                    footerVerb: "save") { _, _ in
-                    env.saveActiveNote()
-                }
+                    footerVerb: "save"
+                )
             }
 
-            add("toggle-pin-note", title: pinned ? "Unpin Note" : "Pin Note", category: .note,
+            add(
+                CommandID.togglePinNote,
+                title: pinned ? "Unpin Note" : "Pin Note",
+                category: .note,
                 systemImage: pinned ? "pin.slash" : "pin",
                 keywords: ["pin", "unpin", "favorite", "sidebar"],
-                footerVerb: pinned ? "unpin" : "pin") { _, _ in
-                do {
-                    try store.setPinned(!pinned, path: notePath, in: currentLayoutID)
-                    env.showToast(pinned ? "Note unpinned" : "Note pinned")
-                } catch {
-                    env.presentAlert(error.localizedDescription)
-                }
-            }
-
-            add("page-settings", title: "Page Settings", category: .note, systemImage: "slider.horizontal.3",
+                footerVerb: pinned ? "unpin" : "pin"
+            )
+            add(
+                CommandID.pageSettings,
+                title: "Page Settings",
+                category: .note,
+                systemImage: "slider.horizontal.3",
                 keywords: ["page", "settings", "properties", "quick actions", "icon", "appearance", "views", "versions", "history"],
-                footerVerb: "open") { _, _ in
-                env.presentPageSettings(notePath)
-            }
-
-            addCopy("copy-uri", title: "Copy URI", systemImage: "link",
-                    keywords: ["copy", "uri", "url", "link", "spiti", "path", "relative", "deep link"],
-                    toast: "Copied URI") { noteURI }
-            addCopy("copy-full-path", title: "Copy Absolute Path", systemImage: "doc.on.clipboard",
-                    keywords: ["copy", "absolute", "full", "path", "mirror", "disk", "file"],
-                    toast: "Copied absolute path") { fullPath }
-            addCopy("copy-markdown", title: "Copy Markdown Content", systemImage: "doc.plaintext",
-                    keywords: ["copy", "markdown", "md", "content", "source", "text"],
-                    toast: "Copied Markdown content") { store.text(for: notePath) }
+                footerVerb: "open"
+            )
+            add(
+                CommandID.copyURI,
+                title: "Copy URI",
+                category: .note,
+                systemImage: "link",
+                keywords: ["copy", "uri", "url", "link", "spiti", "path", "relative", "deep link"],
+                footerVerb: "copy"
+            )
+            add(
+                CommandID.copyFullPath,
+                title: "Copy Absolute Path",
+                category: .note,
+                systemImage: "doc.on.clipboard",
+                keywords: ["copy", "absolute", "full", "path", "mirror", "disk", "file"],
+                footerVerb: "copy"
+            )
+            add(
+                CommandID.copyMarkdown,
+                title: "Copy Markdown Content",
+                category: .note,
+                systemImage: "doc.plaintext",
+                keywords: ["copy", "markdown", "md", "content", "source", "text"],
+                footerVerb: "copy"
+            )
 
             if store.canArchive(path: notePath) {
                 let isArchived = store.isDirectlyArchived(path: notePath)
-                add("archive-note", title: isArchived ? "Unarchive Note" : "Archive Note", category: .note,
+                add(
+                    CommandID.archiveNote,
+                    title: isArchived ? "Unarchive Note" : "Archive Note",
+                    category: .note,
                     systemImage: isArchived ? "tray.and.arrow.up" : "archivebox",
                     keywords: isArchived ? ["unarchive", "restore", "archive"] : ["archive", "hide", "done"],
-                    footerVerb: isArchived ? "unarchive" : "archive") { _, _ in
-                    do {
-                        try store.setArchived(!isArchived, path: notePath)
-                        env.showToast(isArchived ? "Note unarchived" : "Note archived")
-                    } catch {
-                        env.presentAlert(error.localizedDescription)
-                    }
-                }
+                    footerVerb: isArchived ? "unarchive" : "archive"
+                )
             }
 
-            add("delete-note", title: "Delete Note", category: .note, systemImage: "trash",
-                keywords: ["delete", "remove", "trash"], isDestructive: true, footerVerb: "delete") { _, _ in
-                env.confirmDeleteNote(notePath)
-            }
+            add(
+                CommandID.deleteNote,
+                title: "Delete Note",
+                category: .note,
+                systemImage: "trash",
+                keywords: ["delete", "remove", "trash"],
+                isDestructive: true,
+                footerVerb: "delete"
+            )
         }
 
         return commands
@@ -320,9 +286,7 @@ struct WorkspaceCommandCatalog {
             systemImage: String,
             keywords: [String],
             boundTarget: LauncherBoundTarget? = nil,
-            footerVerb: String = "run",
-            dispositionSupport: DispositionSupport = .none,
-            perform: @escaping @MainActor (OpenDisposition?) -> Void
+            footerVerb: String = "run"
         ) {
             commands.append(LauncherCommand(
                 descriptor: LauncherCommandDescriptor(
@@ -333,22 +297,21 @@ struct WorkspaceCommandCatalog {
                     systemImage: systemImage,
                     keywords: keywords,
                     boundTarget: boundTarget,
-                    footerVerb: footerVerb,
-                    dispositionSupport: dispositionSupport
+                    footerVerb: footerVerb
                 )
-            ) { _, disposition in perform(disposition) })
+            ))
         }
 
         func addDispatched(
             _ id: String,
+            target: CommandTarget? = nil,
             title: String,
             subtitle: String? = nil,
             category: LauncherCommandCategory,
             systemImage: String,
             keywords: [String],
             boundTarget: LauncherBoundTarget? = nil,
-            footerVerb: String = "run",
-            dispositionSupport: DispositionSupport = .none
+            footerVerb: String = "run"
         ) {
             guard CommandRegistry.builtInsByID[id]?.availability?.unavailableReason(
                 hasWindow: true,
@@ -356,19 +319,15 @@ struct WorkspaceCommandCatalog {
             ) == nil else { return }
             add(
                 id,
+                target: target,
                 title: title,
                 subtitle: subtitle,
                 category: category,
                 systemImage: systemImage,
                 keywords: keywords,
                 boundTarget: boundTarget,
-                footerVerb: footerVerb,
-                dispositionSupport: dispositionSupport
-            ) { disposition in
-                Task { @MainActor in
-                    _ = await dispatcher.routeWorkspaceCommand(.command(id: id), input: .interactive(disposition: disposition))
-                }
-            }
+                footerVerb: footerVerb
+            )
         }
 
         // Contextual active-note commands & pinned commands
@@ -386,16 +345,12 @@ struct WorkspaceCommandCatalog {
         }
 
         if env.canInsertDocumentBlockInScene() {
-            add(CommandID.insertInlineView, target: .command(id: CommandID.insertInlineView),
-                title: "Insert Inline View…", category: .note, systemImage: "list.bullet.rectangle",
-                keywords: ["insert", "view", "filter", "embed"], footerVerb: "insert") { _ in
-                _ = env.sendDocumentBlockRequest(.inlineView)
-            }
-            add(CommandID.insertKanbanColumn, target: .command(id: CommandID.insertKanbanColumn),
-                title: "Insert Kanban Column", category: .note, systemImage: "rectangle.split.3x1",
-                keywords: ["insert", "kanban", "column", "embed"], footerVerb: "insert") { _ in
-                _ = env.sendDocumentBlockRequest(.kanbanColumn)
-            }
+            addDispatched(CommandID.insertInlineView, title: "Insert Inline View",
+                subtitle: "Embed a live View in the current note", category: .editor,
+                systemImage: "square.grid.2x2", keywords: ["insert", "view", "embed", "inline", "table", "list"], footerVerb: "insert")
+            addDispatched(CommandID.insertKanbanColumn, title: "Insert Kanban Column",
+                subtitle: "Embed a Kanban board column in the current note", category: .editor,
+                systemImage: "rectangle.split.3x1", keywords: ["insert", "kanban", "column", "board", "embed"], footerVerb: "insert")
         }
 
         let activeDir = env.activeNewNoteDirectory()
@@ -407,8 +362,12 @@ struct WorkspaceCommandCatalog {
                 pathCatalog: store.pathCatalog
             )
 
+        let pathActionIDs: Set<String> = [
+            CommandID.togglePinNote, CommandID.pageSettings, CommandID.copyURI,
+            CommandID.copyFullPath, CommandID.copyMarkdown, CommandID.archiveNote, CommandID.deleteNote,
+        ]
         for builtIn in CommandRegistry.builtIns {
-            guard let definition = builtIn.executable else { continue }
+            guard let definition = builtIn.executable, !pathActionIDs.contains(builtIn.id) else { continue }
             let command = builtIn.executableDescriptor()
             let destination = definition.showsCreationLocation ? activeCreateTarget : nil
             let subtitle = definition.showsCreationLocation && destination == nil
@@ -416,8 +375,7 @@ struct WorkspaceCommandCatalog {
             addDispatched(
                 command.id, title: command.title, subtitle: subtitle, category: definition.launcherCategory,
                 systemImage: command.systemImage, keywords: definition.launcherKeywords,
-                boundTarget: destination, footerVerb: definition.launcherFooterVerb,
-                dispositionSupport: command.dispositionSupport ?? .none
+                boundTarget: destination, footerVerb: definition.launcherFooterVerb
             )
         }
 
@@ -427,8 +385,7 @@ struct WorkspaceCommandCatalog {
             category: .navigation, systemImage: "magnifyingglass",
             keywords: ["search", "find", "grep", "query", "workspace"], footerVerb: "open")
         addDispatched(CommandID.goHome, title: "Go to Home", category: .navigation, systemImage: "house",
-            keywords: ["home", "root", "start"], footerVerb: "open",
-            dispositionSupport: store.commandCatalog.dispositionSupport(forCommandID: CommandID.goHome) ?? .none)
+            keywords: ["home", "root", "start"], footerVerb: "open")
 
         addDispatched(CommandID.layoutNew, title: "Layout: New Layout…",
             subtitle: "Create a live workspace layout",
@@ -471,27 +428,19 @@ struct WorkspaceCommandCatalog {
 
         if env.showsSidebar {
             for entry in env.joinedGroups where entry.location != env.activeGroupLocation {
-                add("switch-group-\(entry.id)", title: "Switch Group: \(entry.name)",
-                    subtitle: "Switch active workspace", category: .groups, systemImage: "person.2",
-                    keywords: ["group", "switch", "workspace", "household", entry.name], footerVerb: "switch",
-                    dispositionSupport: env.openGroupInNewWindow != nil ? .windowOnly : .none) { disposition in
-                    if disposition == .newWindow, let openGroupInNewWindow = env.openGroupInNewWindow {
-                        openGroupInNewWindow(entry)
-                        return
-                    }
-                    Task {
-                        #if targetEnvironment(macCatalyst)
-                        env.layoutController.flushAllPanes()
-                        env.layoutController.persistImmediately()
-                        #endif
-                        env.evictWebViews()
-                        do {
-                            try await env.switchGroup(entry)
-                        } catch {
-                            env.presentAlert(error.localizedDescription)
-                        }
-                    }
-                }
+                let target: CommandTarget = .switchGroupTarget(
+                    address: entry.groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal
+                )
+                add(
+                    CommandID.switchGroup,
+                    target: target,
+                    title: "Switch Group: \(entry.name)",
+                    subtitle: "Switch active workspace",
+                    category: .groups,
+                    systemImage: "person.2",
+                    keywords: ["group", "switch", "workspace", "household", entry.name],
+                    footerVerb: "switch"
+                )
             }
         }
 
@@ -574,20 +523,17 @@ struct WorkspaceCommandCatalog {
             if cmd.requiresMountedEditor && !env.commandMenuCapabilities().canEditPersistedNote {
                 continue
             }
+            let allowsFreeformPath = Self.firstPathParameter(in: cmd.parameters)?.acceptsFreeformPath == true
+            let requiresPrompt = store.commandCatalog.requiresPrompting(commandID: hostCmd.canonicalCommandID)
+            let hasDisposition = OpenTargetCapabilities(from: cmd.parameters) != nil
             add(
                 hostCmd.canonicalCommandID,
                 title: cmd.title,
                 subtitle: cmd.subtitle,
-                category: cmd.acceptsScopedCreationPath ? .create : .navigation,
+                category: allowsFreeformPath ? .create : .navigation,
                 systemImage: cmd.systemImage,
                 keywords: ["plugin", cmd.title],
-                footerVerb: cmd.parameters.isEmpty ? (cmd.dispositionSupport != nil ? "open" : "run") : "compose",
-                dispositionSupport: cmd.dispositionSupport?.dispositionSupport ?? .none,
-                perform: { disposition in
-                    Task { @MainActor in
-                        _ = await dispatcher.routeWorkspaceCommand(.command(id: hostCmd.canonicalCommandID), input: .interactive(disposition: disposition))
-                    }
-                }
+                footerVerb: requiresPrompt ? "compose" : (hasDisposition ? "open" : "run")
             )
         }
 
@@ -606,16 +552,11 @@ struct WorkspaceCommandCatalog {
                 keywords: ["preset", "launcher", "meta", preset.spec.tab.title, preset.spec.query],
                 footerVerb: "open"
             )
-        ) { _, _ in
-            Task { @MainActor in
-                _ = await dispatcher.routeWorkspaceCommand(.launcherPreset(id: preset.id), input: .interactive())
-            }
-        }
+        )
     }
 
     func makePipelineCommand(_ pipeline: CommandPipeline) -> LauncherCommand {
         let target = CommandTarget.pipeline(id: pipeline.id)
-        let support = store.commandCatalog.dispositionSupport(for: target)
         let subtitle: String
         let systemImage: String
         if pipeline.steps.count == 1, let step = pipeline.steps.first {
@@ -626,8 +567,9 @@ struct WorkspaceCommandCatalog {
             let resolvedBase = base.isEmpty
                 ? (CommandRegistry.builtInsByID[step.commandID]?.title ?? step.commandID)
                 : base
-            if let disp = step.disposition, support != .none {
-                subtitle = "\(resolvedBase) · \(disp.shortLabel(support: support))"
+            if let placement = store.commandCatalog.command(id: step.commandID)?.parameters.resolvePlacement(from: step.literalArguments),
+               placement.disposition != .currentPane || placement.splitSize != nil {
+                subtitle = "\(resolvedBase) · \(placement.shortLabel())"
             } else {
                 subtitle = resolvedBase
             }
@@ -644,17 +586,9 @@ struct WorkspaceCommandCatalog {
                 category: .navigation,
                 systemImage: systemImage,
                 keywords: ["saved", "pipeline", "command", pipeline.title, subtitle],
-                footerVerb: "run",
-                dispositionSupport: support
+                footerVerb: "run"
             )
-        ) { _, disposition in
-            Task { @MainActor in
-                _ = await dispatcher.routeWorkspaceCommand(
-                    target,
-                    input: .interactive(disposition: disposition)
-                )
-            }
-        }
+        )
     }
 
     func resolveLauncherCommand(for target: CommandTarget) -> LauncherCommand? {
@@ -672,28 +606,9 @@ struct WorkspaceCommandCatalog {
                     systemImage: descriptor.systemImage,
                     keywords: [title] + boundArguments.values.map(\.displayText),
                     acceptsTypedTitle: definition?.launcherTextParameterID != nil,
-                    footerVerb: definition?.launcherFooterVerb ?? "run",
-                    dispositionSupport: descriptor.dispositionSupport ?? .none
+                    footerVerb: definition?.launcherFooterVerb ?? "run"
                 )
-            ) { typedTitle, disposition in
-                Task { @MainActor in
-                    var arguments: [String: CommandValue] = [:]
-                    if let typedTitle, let key = definition?.launcherTextParameterID {
-                        arguments[key] = .string(typedTitle)
-                    }
-                    _ = await dispatcher.routeWorkspaceCommand(
-                        target,
-                        input: .interactive(arguments: arguments, disposition: disposition)
-                    )
-                }
-            }
-        case .scopedCommand(_, let scopePath):
-            let scoped = buildPathTargetCommands(
-                scope: scopePath,
-                activeNotePath: nil,
-                includeScopedCreation: true
             )
-            return Self.indexByTarget(scoped)[target]
         case .launcherPreset(let id):
             guard let preset = KeymapStore.shared.preset(id: id) else { return nil }
             return makeLauncherPresetCommand(preset)
@@ -701,14 +616,37 @@ struct WorkspaceCommandCatalog {
             return CompositeCommandRegistry.shared.pipeline(id: id).map(makePipelineCommand)
         case .command:
             return globalCommand(for: target)
-        case .path:
-            return nil
         }
     }
 
     func resolveCatalogInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
         switch target {
-        case .parameterizedCommand:
+        case .parameterizedCommand(let id, let boundArgs):
+            if id == CommandID.openURI, let uri = boundArgs["uri"]?.nonEmptyTrimmedString {
+                switch store.resolveTarget(forLogicalPath: uri) {
+                case .note(let storagePath, let isArchived) where !isArchived:
+                    let entry = store.linkMetadataEntry(forPath: storagePath)
+                    let displayTitle = (entry?.title.isEmpty == false ? entry?.title : nil)
+                        ?? WorkspacePath.fileStem(for: storagePath, in: store.pathCatalog)
+                    return ResolvedCommandTargetInfo(
+                        title: displayTitle,
+                        subtitle: uri,
+                        systemImage: "doc.text",
+                        isStale: false
+                    )
+                case .root:
+                    return ResolvedCommandTargetInfo(title: "Home", subtitle: uri, systemImage: "house", isStale: false)
+                case .folder(let dir, _):
+                    return ResolvedCommandTargetInfo(
+                        title: WorkspacePath.displayName(forDirectory: dir),
+                        subtitle: uri,
+                        systemImage: "folder",
+                        isStale: false
+                    )
+                default:
+                    break
+                }
+            }
             if let command = resolveLauncherCommand(for: target) {
                 return ResolvedCommandTargetInfo(
                     title: command.descriptor.title,
@@ -749,65 +687,6 @@ struct WorkspaceCommandCatalog {
                 systemImage: "command",
                 isStale: true
             )
-
-        case .path(let canonicalPath):
-            switch store.resolveTarget(forLogicalPath: canonicalPath.rawValue) {
-            case .note(let storagePath, let isArchived) where !isArchived:
-                let entry = store.linkMetadataEntry(forPath: storagePath)
-                let displayTitle = (entry?.title.isEmpty == false ? entry?.title : nil)
-                    ?? WorkspacePath.fileStem(for: storagePath, in: store.pathCatalog)
-                return ResolvedCommandTargetInfo(
-                    title: displayTitle,
-                    subtitle: canonicalPath.rawValue,
-                    systemImage: "doc.text",
-                    isStale: false
-                )
-            case .root:
-                return ResolvedCommandTargetInfo(
-                    title: "Home",
-                    subtitle: canonicalPath.rawValue,
-                    systemImage: "house",
-                    isStale: false
-                )
-            case .virtualPlugin:
-                return ResolvedCommandTargetInfo(
-                    title: KeymapStore.shared.title(for: target),
-                    subtitle: canonicalPath.rawValue,
-                    systemImage: "puzzlepiece",
-                    isStale: false
-                )
-            case .folder(let dir, _):
-                return ResolvedCommandTargetInfo(
-                    title: WorkspacePath.displayName(forDirectory: dir),
-                    subtitle: canonicalPath.rawValue,
-                    systemImage: "folder",
-                    isStale: false
-                )
-            case .note, .missing, .storageCollision, .invalidPath:
-                return ResolvedCommandTargetInfo(
-                    title: KeymapStore.shared.title(for: target),
-                    subtitle: canonicalPath.rawValue,
-                    systemImage: "doc.text",
-                    isStale: true
-                )
-            }
-
-        case .scopedCommand(_, let scopePath):
-            if let cmd = resolveLauncherCommand(for: target) {
-                return ResolvedCommandTargetInfo(
-                    title: cmd.descriptor.title,
-                    subtitle: store.pathCatalog.displayLogicalPath(for: scopePath),
-                    systemImage: cmd.descriptor.systemImage,
-                    isStale: false
-                )
-            }
-            return ResolvedCommandTargetInfo(
-                title: KeymapStore.shared.title(for: target),
-                subtitle: store.pathCatalog.displayLogicalPath(for: scopePath),
-                systemImage: "command",
-                isStale: true
-            )
-
         case .launcherPreset(let id):
             if let preset = KeymapStore.shared.preset(id: id) {
                 return ResolvedCommandTargetInfo(title: preset.title, subtitle: preset.spec.summarySubtitle, systemImage: preset.spec.tab.systemImage, isStale: false)

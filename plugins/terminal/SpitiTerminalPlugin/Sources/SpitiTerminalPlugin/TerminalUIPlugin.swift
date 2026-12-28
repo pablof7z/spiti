@@ -56,20 +56,22 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
                 title: "New Terminal",
                 subtitle: "Open a persistent terminal in the active project directory",
                 systemImage: "terminal",
+                parameters: [
+                    .disposition(capabilities: .allPaneTargets(default: .newTab)),
+                ],
                 outputFields: [
                     PluginCommandOutputField(id: "pane", label: "Pane Target", semanticType: .pane, mayBeMissing: true),
                     PluginCommandOutputField(id: "cwd", label: "Working Directory", semanticType: .string),
                 ],
-                dispositionSupport: .allPaneTargets(default: .newTab),
-                perform: { [weak self] _, disposition in
+                perform: { [weak self] _ in
                     guard let self else { return nil }
-                    return self.openTerminal(disposition: disposition ?? .newTab, context: context)
+                    return self.openTerminal(context: context)
                 }
             ),
         ]
     }
 
-    private func openTerminal(disposition: PluginOpenDisposition, context: any PluginHostContext) -> CommandValue {
+    private func openTerminal(context: any PluginHostContext) -> CommandValue {
         let cwd = TerminalCwdResolver.resolve(
             selectedLogicalPath: context.selectedLogicalPath,
             context: context,
@@ -97,9 +99,9 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
         let paneHandle = context.navigation.openPluginTarget(
             PluginNavigationTarget(
                 descriptor: descriptor,
-                dispositionSupport: .allPaneTargets(default: .newTab)
+                capabilities: .allPaneTargets(default: .newTab)
             ),
-            disposition: disposition,
+            placement: nil,
             revealIfOpen: false
         )
         return .object([

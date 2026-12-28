@@ -9,7 +9,6 @@ enum CommandStepArgument: Codable, Hashable, Sendable {
     case ask
     /// Bind dynamically to a named output field from an earlier step (`0 <= stepIndex < currentStepIndex`).
     case output(stepIndex: Int, field: String)
-
 }
 
 /// One step in a saved or ad-hoc `CommandPipeline`.
@@ -17,19 +16,16 @@ struct CommandPipelineStep: Codable, Hashable, Identifiable, Sendable {
     let id: UUID
     var commandID: String
     var arguments: [String: CommandStepArgument]
-    var disposition: OpenDisposition?
     fileprivate var inputNumber: Int?
 
     init(
         id: UUID = UUID(),
         commandID: String,
-        arguments: [String: CommandStepArgument] = [:],
-        disposition: OpenDisposition? = nil
+        arguments: [String: CommandStepArgument] = [:]
     ) {
         self.id = id
         self.commandID = CommandID.normalize(commandID)
         self.arguments = arguments
-        self.disposition = disposition
     }
 
     var literalArguments: [String: CommandValue] {
@@ -48,7 +44,7 @@ struct CommandPipelineStep: Codable, Hashable, Identifiable, Sendable {
     }
 
     func schemaInput(
-        for parameters: [PluginCommandParameter], implicitArguments: [String: CommandValue] = [:]
+        for parameters: [CommandParameter], implicitArguments: [String: CommandValue] = [:]
     ) -> SchemaInput {
         let selectors = parameters.filter { $0.definesDynamicParameters == true }
         let available = implicitArguments.merging(literalArguments) { _, literal in literal }
@@ -74,19 +70,45 @@ struct CommandPipelineStep: Codable, Hashable, Identifiable, Sendable {
     }
 
     static func setBinding(
-        _ binding: CommandStepArgument?, for parameterID: String,
+        _ binding: CommandStepArgument?,
+        for parameterID: String,
         in arguments: inout [String: CommandStepArgument],
-        baseParameters: [PluginCommandParameter], keeping savedBindings: Set<String> = []
+        baseParameters: [CommandParameter],
+        pluginDynamic: [DynamicParameterGroup] = [],
+        keeping savedBindings: Set<String> = []
     ) {
-        let baseIDs = Set(baseParameters.map(\.id))
-        let changesSchema = baseParameters.contains { $0.id == parameterID && $0.definesDynamicParameters == true }
-        if changesSchema, arguments[parameterID] != binding {
-            arguments = arguments.filter { id, argument in
-                if case .literal = argument { return baseIDs.contains(id) || savedBindings.contains(id) }
-                return true
+        let currentLiterals = literalArguments(in: arguments)
+        let currentSchema = ParameterTypeRegistry.shared.resolveSchema(
+            base: baseParameters,
+            boundArguments: currentLiterals,
+            pluginDynamic: pluginDynamic
+        )
+        var nextLiterals = currentLiterals
+        if let binding, case .literal(let value) = binding, value.isBoundValue {
+            nextLiterals[parameterID] = value
+        } else {
+            nextLiterals.removeValue(forKey: parameterID)
+        }
+        let nextSchema = ParameterTypeRegistry.shared.resolveSchema(
+            base: baseParameters,
+            boundArguments: nextLiterals,
+            pluginDynamic: pluginDynamic
+        )
+        let nextBindings = ParameterTypeRegistry.shared.mutateBinding(
+            bindings: arguments,
+            set: binding,
+            for: parameterID,
+            previousSchema: currentSchema,
+            nextSchema: nextSchema
+        )
+        // Preserve explicitly saved non-literal bindings if requested
+        var merged = nextBindings
+        for key in savedBindings where merged[key] == nil {
+            if let existing = arguments[key] {
+                merged[key] = existing
             }
         }
-        arguments[parameterID] = binding
+        arguments = merged
     }
 }
 
@@ -130,8 +152,13 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         var filled = self
         for index in filled.steps.indices {
             guard let command = descriptor(filled.steps[index].commandID) else { continue }
-            let dynamic = schemas[filled.steps[index].schemaInput(for: command.parameters)]?.parameters ?? []
-            for param in (command.parameters + dynamic) where !param.isOptional {
+            let dynamicGroups = schemas[filled.steps[index].schemaInput(for: command.parameters)]?.groups ?? []
+            let resolved = ParameterTypeRegistry.shared.resolveSchema(
+                base: command.parameters,
+                boundArguments: filled.steps[index].literalArguments,
+                pluginDynamic: dynamicGroups
+            )
+            for param in resolved.parameters where !param.isOptional {
                 if let existing = filled.steps[index].arguments[param.id] {
                     if case .literal(let value) = existing, !value.isBoundValue {
                         filled.steps[index].arguments[param.id] = .ask
@@ -192,7 +219,7 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
 
     func authoringError(
         descriptor: (String) -> ExecutableCommandDescriptor?,
-        dynamicParameters: [UUID: [PluginCommandParameter]]
+        dynamicParameters: [UUID: [CommandParameter]]
     ) -> String? {
         guard !steps.isEmpty else { return "Add at least one command step." }
         return Self.unavailableStepReason(in: steps, descriptor: descriptor)
@@ -203,7 +230,7 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         descriptor: (String) -> ExecutableCommandDescriptor?,
         schemas: PipelineSchemaSnapshot?
     ) -> (canSave: Bool, bindingError: String?) {
-        var knownParameters: [UUID: [PluginCommandParameter]] = [:]
+        var knownParameters: [UUID: [CommandParameter]] = [:]
         for step in steps {
             if let command = descriptor(step.commandID),
                let schema = schemas?[step.schemaInput(for: command.parameters)] {
@@ -220,14 +247,21 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
     static func validateBindings(
         in steps: [CommandPipelineStep],
         descriptor: (String) -> ExecutableCommandDescriptor? = { _ in nil },
-        dynamicParameters: [UUID: [PluginCommandParameter]] = [:],
+        dynamicParameters: [UUID: [CommandParameter]] = [:],
         implicitInputs: (ExecutableCommandDescriptor) -> Set<String> = { _ in [] }
     ) -> String? {
         for (index, step) in steps.enumerated() {
             if let command = descriptor(step.commandID) {
                 let implicit = implicitInputs(command)
-                let parameters = command.parameters + (dynamicParameters[step.id] ?? [])
-                for parameter in parameters where !parameter.isOptional && !implicit.contains(parameter.id) {
+                let pluginGroups = (dynamicParameters[step.id] ?? []).isEmpty
+                    ? []
+                    : [DynamicParameterGroup(parentParameterID: "_dynamic", parameters: dynamicParameters[step.id] ?? [])]
+                let resolved = ParameterTypeRegistry.shared.resolveSchema(
+                    base: command.parameters,
+                    boundArguments: step.literalArguments,
+                    pluginDynamic: pluginGroups
+                )
+                for parameter in resolved.parameters where !parameter.isOptional && !implicit.contains(parameter.id) {
                     if let binding = step.arguments[parameter.id] {
                         if case .literal(let value) = binding, !value.isBoundValue {
                             return "Step \(index + 1) requires a value for '\(parameter.placeholder)'."
@@ -252,19 +286,23 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
 
     func promptParameters(
         descriptor: (String) -> ExecutableCommandDescriptor?,
-        dynamicParameters: [UUID: [PluginCommandParameter]] = [:]
-    ) -> [PluginCommandParameter] {
+        dynamicParameters: [UUID: [CommandParameter]] = [:]
+    ) -> [CommandParameter] {
         promptSlots(descriptor: descriptor, dynamicParameters: dynamicParameters).map { slot in
-            PluginCommandParameter(
-                id: slot.key, placeholder: "Step \(slot.stepIndex + 1): \(slot.parameter?.placeholder ?? "Input")",
-                kind: .text, semanticType: slot.parameter?.semanticType ?? .string
+            CommandParameter(
+                id: slot.key,
+                placeholder: "Step \(slot.stepIndex + 1): \(slot.parameter?.placeholder ?? "Input")",
+                kind: slot.parameter?.kind ?? .text,
+                semanticType: slot.parameter?.semanticType ?? .string,
+                defaultValue: slot.parameter?.defaultValue,
+                allowedValues: slot.parameter?.allowedValues
             )
         }
     }
 
     func promptInputSchema(
         descriptor: (String) -> ExecutableCommandDescriptor?,
-        dynamicParameters: [UUID: [PluginCommandParameter]] = [:]
+        dynamicParameters: [UUID: [CommandParameter]] = [:]
     ) -> [String: CommandValue] {
         Dictionary(uniqueKeysWithValues: promptSlots(descriptor: descriptor, dynamicParameters: dynamicParameters).map { slot in
             (slot.key, .string(slot.parameter?.semanticType.rawValue ?? "value"))
@@ -273,13 +311,21 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
 
     private func promptSlots(
         descriptor: (String) -> ExecutableCommandDescriptor?,
-        dynamicParameters: [UUID: [PluginCommandParameter]]
-    ) -> [(stepIndex: Int, key: String, parameter: PluginCommandParameter?)] {
+        dynamicParameters: [UUID: [CommandParameter]]
+    ) -> [(stepIndex: Int, key: String, parameter: CommandParameter?)] {
         Self.askSlots(in: steps).map { slot in
             let step = steps[slot.stepIndex]
-            let parameters = (descriptor(step.commandID)?.parameters ?? []) + (dynamicParameters[step.id] ?? [])
+            let base = descriptor(step.commandID)?.parameters ?? []
+            let pluginGroups = (dynamicParameters[step.id] ?? []).isEmpty
+                ? []
+                : [DynamicParameterGroup(parentParameterID: "_dynamic", parameters: dynamicParameters[step.id] ?? [])]
+            let resolved = ParameterTypeRegistry.shared.resolveSchema(
+                base: base,
+                boundArguments: step.literalArguments,
+                pluginDynamic: pluginGroups
+            )
             let key = step.runtimeInputKey(parameterID: slot.parameterID, stepIndex: slot.stepIndex)
-            return (slot.stepIndex, key, parameters.first { $0.id == slot.parameterID })
+            return (slot.stepIndex, key, resolved.parameter(id: slot.parameterID))
         }
     }
 

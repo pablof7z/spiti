@@ -799,9 +799,9 @@ object IcsExporter {
                 item.title
             }
             val uid = "$groupToken-${item.id}".replace(" ", "_") + "@spiti.app"
-            val deepLink = NotesInviteLinkParser.buildNoteDeepLinkUrl(
+            val deepLink = NotesInviteLinkParser.buildNoteUrl(
                 groupId = groupId,
-                path = item.pagePath,
+                logicalPath = item.pagePath,
                 itemId = item.id
             )
 

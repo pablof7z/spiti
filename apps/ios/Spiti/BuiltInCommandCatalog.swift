@@ -42,6 +42,8 @@ struct BuiltInCommandDefinition: Identifiable, Sendable {
     let macDefault: HotkeyBinding?
     let iPadDefault: HotkeyBinding?
 
+    /// Sole authoritative owner of base `CommandParameter`s for this built-in command.
+    var parameters: [CommandParameter] = []
     var discovery: BuiltInCommandDiscovery? = nil
     var outputFields: [PluginCommandOutputField] = []
     var requiresInteractiveUI = false
@@ -50,14 +52,16 @@ struct BuiltInCommandDefinition: Identifiable, Sendable {
     var unmanagedWindowAction: UnmanagedWindowAction? = nil
     var executable: BuiltInExecutableCommands.Definition? = nil
     var executableAvailability: BuiltInCommandAvailability? = nil
-    var explicitDispositionSupport: DispositionSupport? = nil
 
     var availability: BuiltInCommandAvailability? { executableAvailability ?? discovery?.availability }
-    var dispositionSupport: DispositionSupport? { executable?.dispositionSupport ?? explicitDispositionSupport }
+    var openTargetCapabilities: OpenTargetCapabilities? { OpenTargetCapabilities(from: parameters) }
     var supportsPipelineExecution: Bool { !requiresStandaloneInvocation }
     var requiresMountedEditor: Bool { CommandID.editorAction(for: id) != nil }
 
-    func executableDescriptor(scope overrideScope: String? = nil, executionMode overrideMode: String? = nil) -> ExecutableCommandDescriptor {
+    func executableDescriptor(
+        scope overrideScope: String? = nil,
+        executionMode overrideMode: String? = nil
+    ) -> ExecutableCommandDescriptor {
         if let executable {
             return ExecutableCommandDescriptor(
                 id: id,
@@ -65,9 +69,8 @@ struct BuiltInCommandDefinition: Identifiable, Sendable {
                 subtitle: executable.subtitle,
                 systemImage: executable.systemImage,
                 parameterSummary: executable.parameterSummary,
-                parameters: executable.parameters,
+                parameters: parameters,
                 outputFields: outputFields,
-                dispositionSupport: executable.dispositionSupport,
                 scope: overrideScope ?? executable.scope,
                 executionMode: overrideMode ?? executable.executionMode,
                 source: "mac_app",
@@ -82,9 +85,8 @@ struct BuiltInCommandDefinition: Identifiable, Sendable {
             subtitle: discovery?.description ?? subtitle,
             systemImage: "command",
             parameterSummary: nil,
-            parameters: [],
+            parameters: parameters,
             outputFields: outputFields,
-            dispositionSupport: explicitDispositionSupport,
             scope: overrideScope ?? discovery?.scope.rawValue ?? "window",
             executionMode: overrideMode ?? "ui",
             source: "mac_app",
@@ -128,16 +130,77 @@ struct BuiltInCommandDefinition: Identifiable, Sendable {
     }
 }
 
-/// Authoritative registry of built-in Spiti+ commands with default bindings and shortcut hosts.
+/// Authoritative registry of built-in Spiti+ commands with default bindings, shortcut hosts,
+/// and the single authoritative `parameters: [CommandParameter]` declaration for every built-in.
 enum CommandRegistry {
+    private static let paneDispositionCapabilities: OpenTargetCapabilities = {
+        #if targetEnvironment(macCatalyst)
+        .allPaneTargets(default: .currentPane)
+        #else
+        OpenTargetCapabilities(defaultDisposition: .currentPane, supported: [.currentPane])
+        #endif
+    }()
+
+    private static let optionalPathParameter = CommandParameter(
+        id: "path",
+        placeholder: "note",
+        kind: .path,
+        semanticType: .path,
+        isOptional: true,
+        implicitInput: .invocationPath,
+        acceptsFreeformPath: false
+    )
+
     static let builtIns: [BuiltInCommandDefinition] = [
         // General
         executable(
-            BuiltInExecutableCommands.openURIDefinition, host: .dynamicShortcutsMenu,
+            BuiltInExecutableCommands.openURIDefinition,
+            parameters: [
+                CommandParameter(
+                    id: OpenURIArguments.Parameter.uri.rawValue,
+                    placeholder: "path or URI",
+                    kind: .text,
+                    semanticType: .uri,
+                    isOptional: false
+                ),
+                CommandParameter(
+                    id: OpenURIArguments.Parameter.target.rawValue,
+                    placeholder: "pane target",
+                    kind: .text,
+                    semanticType: .pane,
+                    isOptional: true
+                ),
+                .disposition(capabilities: paneDispositionCapabilities),
+            ],
+            host: .dynamicShortcutsMenu,
             outputFields: CommandOutputSchemas.workspaceObject
         ),
         executable(
-            BuiltInExecutableCommands.newNoteDefinition, host: .menuBar,
+            BuiltInExecutableCommands.newNoteDefinition,
+            parameters: [
+                CommandParameter(
+                    id: NewNoteCommandArgs.template,
+                    placeholder: "template",
+                    kind: .path,
+                    isOptional: true,
+                    acceptsFreeformPath: false
+                ),
+                CommandParameter(
+                    id: NewNoteCommandArgs.directory,
+                    placeholder: "folder",
+                    kind: .path,
+                    isOptional: true
+                ),
+                CommandParameter(
+                    id: NewNoteCommandArgs.title,
+                    placeholder: "title",
+                    kind: .text,
+                    isOptional: true,
+                    reuse: .perInvocation
+                ),
+                .disposition(capabilities: .allPaneTargets(default: .currentPane)),
+            ],
+            host: .menuBar,
             binding: HotkeyBinding(key: .character("n"), modifiers: .command),
             availability: .init(
                 capability: \CommandMenuCapabilities.hasActiveWorkspace, explanation: "No active workspace"
@@ -145,11 +208,44 @@ enum CommandRegistry {
             outputFields: CommandOutputSchemas.workspaceObject
         ),
         executable(
-            BuiltInExecutableCommands.newTemplateDefinition, host: .menuBar,
+            BuiltInExecutableCommands.newTemplateDefinition,
+            parameters: [
+                CommandParameter(
+                    id: NewNoteCommandArgs.directory,
+                    placeholder: "folder",
+                    kind: .path,
+                    isOptional: true
+                ),
+                CommandParameter(
+                    id: NewNoteCommandArgs.title,
+                    placeholder: "title",
+                    kind: .text,
+                    isOptional: true,
+                    reuse: .perInvocation
+                ),
+                .disposition(capabilities: .allPaneTargets(default: .currentPane)),
+            ],
+            host: .menuBar,
             availability: .init(
                 capability: \CommandMenuCapabilities.hasActiveWorkspace, explanation: "No active workspace"
             ),
             outputFields: CommandOutputSchemas.workspaceObject
+        ),
+        executable(
+            BuiltInExecutableCommands.switchGroupDefinition,
+            parameters: [
+                CommandParameter(
+                    id: SwitchGroupCommandArgs.group,
+                    placeholder: "group",
+                    kind: .entity,
+                    semanticType: .string,
+                    isOptional: false
+                ),
+                .disposition(capabilities: .windowOnly),
+            ],
+            host: .dynamicShortcutsMenu,
+            availability: .init(requiresWindow: true),
+            outputFields: CommandOutputSchemas.window
         ),
         BuiltInCommandDefinition(
             id: CommandID.newWindow, title: "New Window", subtitle: "Open a new workspace window",
@@ -173,6 +269,58 @@ enum CommandRegistry {
             iPadDefault: HotkeyBinding(key: .character("s"), modifiers: .command),
             discovery: .init(scope: .path, description: "Flush and save the active note", capability: \CommandMenuCapabilities.canEditActiveNote, unavailableReason: "No editable note active"),
             requiresNoteContext: true, requiresStandaloneInvocation: true
+        ),
+        // 7 Path actions (registered with optional `path` implicitInput: .invocationPath)
+        executable(
+            BuiltInExecutableCommands.togglePinNoteDefinition,
+            parameters: [optionalPathParameter],
+            host: .dynamicShortcutsMenu,
+            availability: .init(capability: \CommandMenuCapabilities.hasActiveWorkspace, explanation: "No active workspace"),
+            requiresNoteContext: true
+        ),
+        executable(
+            BuiltInExecutableCommands.pageSettingsDefinition,
+            parameters: [optionalPathParameter],
+            host: .dynamicShortcutsMenu,
+            availability: .init(capability: \CommandMenuCapabilities.hasActiveWorkspace, explanation: "No active workspace"),
+            requiresInteractiveUI: true,
+            requiresNoteContext: true
+        ),
+        executable(
+            BuiltInExecutableCommands.copyURIDefinition,
+            parameters: [optionalPathParameter],
+            host: .dynamicShortcutsMenu,
+            availability: .init(capability: \CommandMenuCapabilities.hasActiveWorkspace, explanation: "No active workspace"),
+            requiresNoteContext: true
+        ),
+        executable(
+            BuiltInExecutableCommands.copyFullPathDefinition,
+            parameters: [optionalPathParameter],
+            host: .dynamicShortcutsMenu,
+            availability: .init(capability: \CommandMenuCapabilities.hasActiveWorkspace, explanation: "No active workspace"),
+            requiresNoteContext: true
+        ),
+        executable(
+            BuiltInExecutableCommands.copyMarkdownDefinition,
+            parameters: [optionalPathParameter],
+            host: .dynamicShortcutsMenu,
+            availability: .init(capability: \CommandMenuCapabilities.hasActiveWorkspace, explanation: "No active workspace"),
+            requiresNoteContext: true
+        ),
+        executable(
+            BuiltInExecutableCommands.archiveNoteDefinition,
+            parameters: [optionalPathParameter],
+            host: .dynamicShortcutsMenu,
+            availability: .init(capability: \CommandMenuCapabilities.hasActiveWorkspace, explanation: "No active workspace"),
+            requiresNoteContext: true
+        ),
+        executable(
+            BuiltInExecutableCommands.deleteNoteDefinition,
+            parameters: [optionalPathParameter],
+            host: .dynamicShortcutsMenu,
+            availability: .init(capability: \CommandMenuCapabilities.hasActiveWorkspace, explanation: "No active workspace"),
+            requiresInteractiveUI: true,
+            requiresNoteContext: true
         ),
         BuiltInCommandDefinition(
             id: CommandID.insertInlineView, title: "Insert Inline View", subtitle: "Embed a live View in the current note",
@@ -301,9 +449,9 @@ enum CommandRegistry {
             scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: nil,
             iPadDefault: HotkeyBinding(key: .character("1"), modifiers: .command),
+            parameters: [.disposition(capabilities: .allPaneTargets(default: .currentPane))],
             discovery: .init(scope: .window, description: "Navigate to workspace home"),
-            outputFields: CommandOutputSchemas.workspaceObject,
-            explicitDispositionSupport: .allPaneTargets(default: .currentPane)
+            outputFields: CommandOutputSchemas.workspaceObject
         ),
         BuiltInCommandDefinition(
             id: CommandID.calendarToday, title: "Jump to Today", subtitle: "Calendar view",
@@ -334,7 +482,17 @@ enum CommandRegistry {
             requiresInteractiveUI: true
         ),
         executable(
-            BuiltInExecutableCommands.layoutSwitchDefinition, host: .dynamicShortcutsMenu,
+            BuiltInExecutableCommands.layoutSwitchDefinition,
+            parameters: [
+                CommandParameter(
+                    id: LayoutSwitchArgs.layout,
+                    placeholder: "layout",
+                    kind: .entity,
+                    semanticType: .layout,
+                    isOptional: false
+                ),
+            ],
+            host: .dynamicShortcutsMenu,
             outputFields: CommandOutputSchemas.layout
         ),
 
@@ -530,7 +688,24 @@ enum CommandRegistry {
             macDefault: nil, iPadDefault: nil
         ),
         executable(
-            BuiltInExecutableCommands.newContactDefinition, host: .menuBar,
+            BuiltInExecutableCommands.newContactDefinition,
+            parameters: [
+                CommandParameter(
+                    id: NewNoteCommandArgs.directory,
+                    placeholder: "folder",
+                    kind: .path,
+                    isOptional: true
+                ),
+                CommandParameter(
+                    id: NewNoteCommandArgs.title,
+                    placeholder: "name",
+                    kind: .text,
+                    isOptional: true,
+                    reuse: .perInvocation
+                ),
+                .disposition(capabilities: .allPaneTargets(default: .currentPane)),
+            ],
+            host: .menuBar,
             availability: .init(
                 capability: \CommandMenuCapabilities.hasNewContact, explanation: "Contacts unavailable in current workspace"
             ),
@@ -538,7 +713,24 @@ enum CommandRegistry {
             requiresInteractiveUI: true
         ),
         executable(
-            BuiltInExecutableCommands.newViewDefinition, host: .menuBar,
+            BuiltInExecutableCommands.newViewDefinition,
+            parameters: [
+                CommandParameter(
+                    id: NewNoteCommandArgs.directory,
+                    placeholder: "folder",
+                    kind: .path,
+                    isOptional: true
+                ),
+                CommandParameter(
+                    id: NewNoteCommandArgs.title,
+                    placeholder: "title",
+                    kind: .text,
+                    isOptional: true,
+                    reuse: .perInvocation
+                ),
+                .disposition(capabilities: .allPaneTargets(default: .currentPane)),
+            ],
+            host: .menuBar,
             availability: .init(
                 capability: \CommandMenuCapabilities.hasNewView, explanation: "Views unavailable in current workspace"
             ),
@@ -549,16 +741,27 @@ enum CommandRegistry {
 
     private static func executable(
         _ definition: BuiltInExecutableCommands.Definition,
-        host: ShortcutHost, binding: HotkeyBinding? = nil,
+        parameters: [CommandParameter],
+        host: ShortcutHost,
+        binding: HotkeyBinding? = nil,
         availability: BuiltInCommandAvailability = .init(),
         outputFields: [PluginCommandOutputField] = [],
-        requiresInteractiveUI: Bool = false
+        requiresInteractiveUI: Bool = false,
+        requiresNoteContext: Bool = false
     ) -> BuiltInCommandDefinition {
         BuiltInCommandDefinition(
-            id: definition.id, title: definition.title, subtitle: definition.subtitle,
-            scope: .global, host: host, isMacOnly: false, macDefault: binding, iPadDefault: binding,
+            id: definition.id,
+            title: definition.title,
+            subtitle: definition.subtitle,
+            scope: .global,
+            host: host,
+            isMacOnly: false,
+            macDefault: binding,
+            iPadDefault: binding,
+            parameters: parameters,
             outputFields: outputFields,
             requiresInteractiveUI: requiresInteractiveUI,
+            requiresNoteContext: requiresNoteContext,
             executable: definition,
             executableAvailability: availability
         )

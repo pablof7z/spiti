@@ -132,7 +132,7 @@ final class LauncherTests: XCTestCase {
         )
 
         let agentTarget = LauncherRanker.resolveTarget(forScope: CanonicalLogicalPath("/projects/pod0/ideas/agent"), entries: entries)
-        let scopedCmdKey = CommandTarget.boundCommand(id: "page-settings", scope: CanonicalLogicalPath("/projects/pod0/ideas/agent"))
+        let scopedCmdKey = CommandTarget.command(id: CommandID.pageSettings, boundArguments: [PathActionCommandArgs.path: .string("/projects/pod0/ideas/agent")])
         let scopedCmdDescriptor = LauncherCommandDescriptor(
             target: scopedCmdKey,
             title: "Page Settings",
@@ -143,7 +143,7 @@ final class LauncherTests: XCTestCase {
             boundTarget: agentTarget
         )
 
-        let noteKey = CommandTarget.logicalPath("/projects/pod0")
+        let noteKey = CommandTarget.openPath(CanonicalLogicalPath("/projects/pod0"))
         let globalCmdKey = CommandTarget.globalCommand("open-settings")
 
         pinStore.togglePin(noteKey)
@@ -232,7 +232,7 @@ final class LauncherTests: XCTestCase {
 
         // Record mixed MRU: note (t1), global command (t2), pinned command (t3)
         let historyStore = LauncherHistoryStore(namespace: "test-workspace", defaults: defaults)
-        let noteKey = CommandTarget.logicalPath("/archive/old")
+        let noteKey = CommandTarget.openPath(CanonicalLogicalPath("/archive/old"))
         let cmdKey = CommandTarget.globalCommand("open-settings")
         let qaKey = CommandTarget.command(
             id: CommandID.newNote,
@@ -397,7 +397,7 @@ final class LauncherTests: XCTestCase {
                 boundTarget: agentTarget
             ),
             LauncherCommandDescriptor(
-                target: .boundCommand(id: "page-settings", scope: CanonicalLogicalPath(scope.directoryPath)),
+                target: .command(id: CommandID.pageSettings, boundArguments: [PathActionCommandArgs.path: .string(CanonicalLogicalPath(scope.directoryPath).authoredPath)]),
                 title: "Page Settings",
                 category: .note,
                 systemImage: "slider.horizontal.3",
@@ -406,7 +406,7 @@ final class LauncherTests: XCTestCase {
                 footerVerb: "open"
             ),
             LauncherCommandDescriptor(
-                target: .boundCommand(id: "copy-uri", scope: CanonicalLogicalPath(scope.directoryPath)),
+                target: .command(id: CommandID.copyURI, boundArguments: [PathActionCommandArgs.path: .string(CanonicalLogicalPath(scope.directoryPath).authoredPath)]),
                 title: "Copy URI",
                 category: .clipboard,
                 systemImage: "link",
@@ -415,7 +415,7 @@ final class LauncherTests: XCTestCase {
                 footerVerb: "copy"
             ),
             LauncherCommandDescriptor(
-                target: .boundCommand(id: "create-view", scope: CanonicalLogicalPath(scope.directoryPath)),
+                target: .command(id: CommandID.newView, boundArguments: [NewNoteCommandArgs.directory: .string(CanonicalLogicalPath(scope.directoryPath).authoredPath)]),
                 title: "New View",
                 category: .create,
                 systemImage: "rectangle.grid.1x2",
@@ -440,8 +440,8 @@ final class LauncherTests: XCTestCase {
         )
 
         XCTAssertTrue(scopedOpen.contains(where: { $0.notePath == "projects/pod0/ideas/agent/open-questions.md" }))
-        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.target == .boundCommand(id: "page-settings", scope: CanonicalLogicalPath(scope.directoryPath)) }))
-        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.target == .boundCommand(id: "copy-uri", scope: CanonicalLogicalPath(scope.directoryPath)) }))
+        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.target == .command(id: CommandID.pageSettings, boundArguments: [PathActionCommandArgs.path: .string(CanonicalLogicalPath(scope.directoryPath).authoredPath)]) }))
+        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.target == .command(id: CommandID.copyURI, boundArguments: [PathActionCommandArgs.path: .string(CanonicalLogicalPath(scope.directoryPath).authoredPath)]) }))
         XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.target == actionTarget }))
         let createOpen = scopedOpen.first(where: \.isCreate)
         XCTAssertNotNil(createOpen)
@@ -536,19 +536,22 @@ final class LauncherTests: XCTestCase {
             "/Users/pablo/SpitiMirror/projects/spiti/ideas/launcher.md"
         )
 
-        let uri = CommandPalettePathFormatter.uri(for: rawPath, groupName: "Personal")
-        XCTAssertEqual(uri, "spiti://personal/projects/spiti/ideas/launcher")
+        let personalID = UUID()
+        let personalAddr = SpitiWorkspaceAddress.forGroupID(personalID).hostString
+        let uri = CommandPalettePathFormatter.uri(for: rawPath, groupID: personalID)
+        XCTAssertEqual(uri, "spiti://\(personalAddr)/projects/spiti/ideas/launcher")
         let parsed = URL(string: uri).flatMap { SpitiNoteDeepLink(url: $0) }
-        XCTAssertNil(parsed?.groupID)
-        XCTAssertEqual(parsed?.groupName, "personal")
+        XCTAssertTrue(parsed?.matches(groupID: personalID) == true)
         XCTAssertEqual(parsed?.path, "/projects/spiti/ideas/launcher")
 
+        let familyID = UUID()
+        let familyAddr = SpitiWorkspaceAddress.forGroupID(familyID).hostString
         XCTAssertEqual(
-            CommandPalettePathFormatter.uri(for: "README.md", groupName: "Family Notes"),
-            "spiti://family-notes/"
+            CommandPalettePathFormatter.uri(for: "README.md", groupID: familyID),
+            "spiti://\(familyAddr)/"
         )
         XCTAssertEqual(
-            CommandPalettePathFormatter.uri(for: rawPath, groupName: nil),
+            CommandPalettePathFormatter.uri(for: rawPath, groupID: nil),
             "spiti://local/projects/spiti/ideas/launcher"
         )
     }
@@ -877,7 +880,7 @@ final class LauncherTests: XCTestCase {
             tab: .pinned,
             input: LauncherRanker.resolveInput(""),
             entries: entries,
-            pinnedTargets: [.logicalPath("/Archive/Former Contacts")]
+            pinnedTargets: [.openPath(CanonicalLogicalPath("/Archive/Former Contacts"))]
         )
         XCTAssertEqual(pinnedRanked.first?.displayTitle, "Former Contacts")
         XCTAssertEqual(pinnedRanked.first?.breadcrumbs.map(\.title), ["Archive"])
@@ -889,7 +892,7 @@ final class LauncherTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let pinStore = LauncherPinStore(namespace: "test-folder-readme", defaults: defaults)
-        let folderTarget = CommandTarget.logicalPath("/Projects/Pod0")
+        let folderTarget = CommandTarget.openPath(CanonicalLogicalPath("/Projects/Pod0"))
         pinStore.togglePin(folderTarget)
         XCTAssertTrue(pinStore.isPinned(folderTarget))
 
@@ -980,7 +983,7 @@ final class LauncherTests: XCTestCase {
 
     func testSingleCommandListFilteringExcludesViewOpenCommandsWhenPathsAreVisible() {
         let viewCommand = LauncherCommandDescriptor(
-            target: .logicalPath("/views/board"),
+            target: .openPath(CanonicalLogicalPath("/views/board")),
             title: "Open Board",
             category: .views,
             systemImage: "rectangle.grid.1x2"
@@ -1078,14 +1081,10 @@ final class LauncherTests: XCTestCase {
                 historyStore: store.launcherHistory,
                 activeFolder: nil,
                 presentation: binding,
-                onOpenNote: { _, _ in },
-                onCreateNote: { _, _ in },
-                onOpenURLAction: { _, _, _ in },
                 globalCommandsProvider: { [] },
                 scopedCommandsProvider: { _ in [] },
                 resolveCommandForTarget: { _ in nil },
-                onRunCommand: { _, _, _ in },
-                onRunComposedCommand: { _, _ in },
+                onDispatch: { _ in .dismissed },
                 onDismiss: {}
             )
         )
@@ -1147,7 +1146,7 @@ final class LauncherTests: XCTestCase {
             canonicalCommandID: CommandID.plugin(pluginID: "mosaico", commandID: "mount"),
             title: "Mosaico: Mount Mosaico View",
             parameterSummary: "Mount Mosaico View at {path}",
-            baseParameters: [PluginCommandParameter(id: "path", placeholder: "mosaico", kind: .path)]
+            baseParameters: [CommandParameter(id: "path", placeholder: "mosaico", kind: .path)]
         )
         presentation = LauncherPresentationState(
             spec: LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: CanonicalLogicalPath("/projects/spiti")), query: "mosaico"),
@@ -1180,11 +1179,13 @@ final class LauncherTests: XCTestCase {
             title: "Mosaico: Send Action to Agent",
             parameterSummary: "Send {action} to {agent}",
             baseParameters: [
-                PluginCommandParameter(id: "action", placeholder: "action", kind: .entity),
-                PluginCommandParameter(id: "agent", placeholder: "agent", kind: .entity),
+                CommandParameter(id: "action", placeholder: "action", kind: .entity),
+                CommandParameter(id: "agent", placeholder: "agent", kind: .entity),
             ],
-            dynamicParameters: [
-                PluginCommandParameter(id: "ask_0", placeholder: "What do you want?", kind: .text, reuse: .perInvocation),
+            pluginDynamicGroups: [
+                DynamicParameterGroup(parentParameterID: "action", parameters: [
+                    CommandParameter(id: "ask_0", placeholder: "What do you want?", kind: .text, reuse: .perInvocation),
+                ])
             ],
             boundArguments: ["action": .string("check"), "agent": .string("pi-dev"), "ask_0": .string("is this true?")],
             snapshot: .init(logicalPath: "/projects/locks")
@@ -1321,7 +1322,7 @@ final class LauncherTests: XCTestCase {
         let pane = PluginURLPane(
             descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "item", payloadJSON: "{}", title: "Item", systemImage: "link"),
             actionTitle: "Open Item Tab",
-            dispositionSupport: .allPaneTargets(default: .newTab)
+            capabilities: .allPaneTargets(default: .newTab)
         )
         let input = LauncherRanker.resolveInput("test://update") { address, inferred in
             WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .pane(pane) }
@@ -1334,7 +1335,7 @@ final class LauncherTests: XCTestCase {
         let updatedPane = PluginURLPane(
             descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "item", payloadJSON: "{ }", title: "Resolved title", systemImage: "link"),
             actionTitle: pane.actionTitle,
-            dispositionSupport: pane.dispositionSupport
+            capabilities: pane.capabilities
         )
         let updated = LauncherRanker.resolveInput("test://update") { address, inferred in
             WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .pane(updatedPane) }
@@ -1375,14 +1376,13 @@ final class LauncherTests: XCTestCase {
             historyStore: store.launcherHistory,
             activeFolder: nil,
             presentation: .constant(presentation),
-            onOpenNote: { _, _ in XCTFail("Displaying URL actions must not open a note") },
-            onCreateNote: { _, _ in XCTFail("Displaying URL actions must not create a note") },
-            onOpenURLAction: { _, _, _ in XCTFail("Displaying URL actions must not open the URL") },
             globalCommandsProvider: { [] },
             scopedCommandsProvider: { _ in [] },
             resolveCommandForTarget: { _ in nil },
-            onRunCommand: { _, _, _ in },
-            onRunComposedCommand: { _, _ in },
+            onDispatch: { _ in
+                XCTFail("Displaying URL actions must not dispatch")
+                return .dismissed
+            },
             onDismiss: {}
         ))
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 600))
@@ -1640,10 +1640,10 @@ final class LauncherTests: XCTestCase {
 
         for (corpusName, entries) in corpora {
             let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
-            let pinnedTargets = entries.prefix(12).map { CommandTarget.path(CanonicalLogicalPath($0.path)) }
+            let pinnedTargets = entries.prefix(12).map { CommandTarget.openPath(CanonicalLogicalPath($0.path)) }
             var history: [CommandTarget: LauncherHistoryEntry] = [:]
             for (idx, entry) in entries.prefix(60).enumerated() {
-                let target = CommandTarget.path(CanonicalLogicalPath(entry.path))
+                let target = CommandTarget.openPath(CanonicalLogicalPath(entry.path))
                 history[target] = LauncherHistoryEntry(
                     target: target,
                     useCount: 1 + (idx % 12),
@@ -1692,35 +1692,30 @@ final class LauncherTests: XCTestCase {
         }
     }
 
-    func testLauncherItemDispositionSupportMatchesTargetKinds() {
+    @MainActor
+    func testLauncherItemDispositionSupportMatchesTargetKinds() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-launcher-caps-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = try WorkspaceStore(rootDirectory: tempDir)
+        let catalog = store.commandCatalog
         let noteItem = LauncherItem(kind: .note(path: "notes/a.md", title: "A", icon: nil))
         let folderItem = LauncherItem(kind: .folder(path: "projects"))
         let createItem = LauncherItem(kind: .create(path: "notes/new.md"))
         let target = WorkspaceNavigator.resolveURL("https://example.com")!
         let webItem = LauncherItem(kind: .urlAction(LauncherURLAction(target: target, operation: .open)))
-        let terminalCmd = LauncherItem(kind: .command(
-            descriptor: LauncherCommandDescriptor(
-                target: .globalCommand("plugin.terminal.new"),
-                title: "Terminal: New Terminal",
-                category: .navigation,
-                systemImage: "terminal",
-                dispositionSupport: .allPaneTargets(default: .newTab)
-            ),
-            typedTitle: nil
-        ))
         let groupCmd = LauncherItem(kind: .command(
             descriptor: LauncherCommandDescriptor(
-                target: .globalCommand("switch-group-1"),
+                target: CommandTarget.switchGroupTarget(id: UUID()),
                 title: "Switch Group: Personal",
                 category: .groups,
-                systemImage: "person.2",
-                dispositionSupport: .windowOnly
+                systemImage: "person.2"
             ),
             typedTitle: nil
         ))
         let copyCmd = LauncherItem(kind: .command(
             descriptor: LauncherCommandDescriptor(
-                target: .globalCommand("copy-uri"),
+                target: .command(id: "copy-uri"),
                 title: "Copy URI",
                 category: .clipboard,
                 systemImage: "link"
@@ -1728,13 +1723,12 @@ final class LauncherTests: XCTestCase {
             typedTitle: nil
         ))
 
-        XCTAssertEqual(noteItem.dispositionSupport, .allPaneTargets(default: .currentPane))
-        XCTAssertEqual(folderItem.dispositionSupport, .allPaneTargets(default: .currentPane))
-        XCTAssertEqual(createItem.dispositionSupport, .allPaneTargets(default: .currentPane))
-        XCTAssertEqual(webItem.dispositionSupport, .webLink(surface: .launcher))
-        XCTAssertEqual(terminalCmd.dispositionSupport, .allPaneTargets(default: .newTab))
-        XCTAssertEqual(groupCmd.dispositionSupport, .windowOnly)
-        XCTAssertEqual(copyCmd.dispositionSupport, .none)
+        XCTAssertEqual(noteItem.openTargetCapabilities(catalog: catalog), .allPaneTargets(default: .currentPane))
+        XCTAssertEqual(folderItem.openTargetCapabilities(catalog: catalog), .allPaneTargets(default: .currentPane))
+        XCTAssertEqual(createItem.openTargetCapabilities(catalog: catalog), .allPaneTargets(default: .currentPane))
+        XCTAssertEqual(webItem.openTargetCapabilities(catalog: catalog), .webLink(surface: .launcher))
+        XCTAssertEqual(groupCmd.openTargetCapabilities(catalog: catalog), OpenTargetCapabilities.windowOnly)
+        XCTAssertNil(copyCmd.openTargetCapabilities(catalog: catalog))
     }
 
     #if targetEnvironment(macCatalyst)
@@ -1755,7 +1749,7 @@ final class LauncherTests: XCTestCase {
             composition: nil
         )
         let binding = Binding(get: { state }, set: { state = $0 })
-        var opened: [(String, OpenDisposition?)] = []
+        var dispatched: [(CommandTarget, [String: CommandValue])] = []
 
         let host = UIHostingController(
             rootView: LauncherView(
@@ -1764,16 +1758,15 @@ final class LauncherTests: XCTestCase {
                 historyStore: store.launcherHistory,
                 activeFolder: nil,
                 presentation: binding,
-                onOpenNote: { path, disposition in
-                    opened.append((path, disposition))
-                },
-                onCreateNote: { _, _ in },
-                onOpenURLAction: { _, _, _ in },
                 globalCommandsProvider: { [] },
                 scopedCommandsProvider: { _ in [] },
                 resolveCommandForTarget: { _ in nil },
-                onRunCommand: { _, _, _ in },
-                onRunComposedCommand: { _, _ in },
+                onDispatch: { request in
+                    if case .command(let target, let arguments, _) = request {
+                        dispatched.append((target, arguments))
+                    }
+                    return .dismissed
+                },
                 onDismiss: {}
             )
         )
@@ -1794,16 +1787,21 @@ final class LauncherTests: XCTestCase {
         let textField = try XCTUnwrap(findTextField(in: host.view))
         let newWindowCmd = try XCTUnwrap(
             textField.keyCommands?.first(where: {
-                ($0.propertyList as? String) == NavigationModifierAction.newWindow.rawValue
+                ($0.propertyList as? String) == OpenDisposition.newWindow.rawValue
             }),
             "Expected dynamic disposition UIKeyCommand for .newWindow"
         )
         let action = try XCTUnwrap(newWindowCmd.action)
         textField.perform(action, with: newWindowCmd)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 
-        XCTAssertEqual(opened.count, 1)
-        XCTAssertEqual(opened.first?.0, "projects/spiti/README.md")
-        XCTAssertEqual(opened.first?.1, .newWindow)
+        XCTAssertEqual(dispatched.count, 1)
+        XCTAssertEqual(dispatched.first?.0, .command(id: CommandID.openURI))
+        XCTAssertEqual(dispatched.first?.1["uri"], .string("/projects/spiti"))
+        XCTAssertEqual(
+            dispatched.first?.1[CommandParameterID.disposition],
+            .string(OpenDisposition.newWindow.rawValue)
+        )
     }
 
     @MainActor
@@ -1819,11 +1817,16 @@ final class LauncherTests: XCTestCase {
             title: "Mosaico: Send Action to Agent",
             parameterSummary: "Send {action} to {agent}",
             baseParameters: [
-                PluginCommandParameter(id: "action", placeholder: "action", kind: .entity),
-                PluginCommandParameter(id: "agent", placeholder: "agent", kind: .entity),
+                CommandParameter(id: "action", placeholder: "action", kind: .entity),
+                CommandParameter(id: "agent", placeholder: "agent", kind: .entity),
             ],
-            dynamicParameters: [
-                PluginCommandParameter(id: "ask_0", placeholder: "What do you want?", kind: .text),
+            pluginDynamicGroups: [
+                DynamicParameterGroup(
+                    parentParameterID: "action",
+                    parameters: [
+                        CommandParameter(id: "ask_0", placeholder: "What do you want?", kind: .text),
+                    ]
+                )
             ],
             boundArguments: ["action": .string("check"), "agent": .string("pi-dev")],
             activeParameterIndex: 2,
@@ -1851,14 +1854,15 @@ final class LauncherTests: XCTestCase {
                 historyStore: store.launcherHistory,
                 activeFolder: nil,
                 presentation: binding,
-                onOpenNote: { _, _ in },
-                onCreateNote: { _, _ in },
-                onOpenURLAction: { _, _, _ in XCTFail("Composition input must stay in the command") },
                 globalCommandsProvider: { [] },
                 scopedCommandsProvider: { _ in [] },
                 resolveCommandForTarget: { _ in nil },
-                onRunCommand: { _, _, _ in },
-                onRunComposedCommand: { _, _ in },
+                onDispatch: { request in
+                    if case .urlAction = request {
+                        XCTFail("Composition input must stay in the command")
+                    }
+                    return .dismissed
+                },
                 onDismiss: {}
             )
         )
@@ -1912,7 +1916,7 @@ final class LauncherTests: XCTestCase {
         let spitiPath = CanonicalLogicalPath("/Projects/Spiti")
         let spitiItem = LauncherItem(
             kind: .note(path: "Projects/Spiti/README.md", title: "Spiti+", icon: nil),
-            target: .path(spitiPath)
+            target: .openPath(spitiPath)
         )
         // Unscoped folder with visible descendant enters subtree.
         XCTAssertEqual(
@@ -1965,7 +1969,7 @@ final class LauncherTests: XCTestCase {
         let leafPath = CanonicalLogicalPath("/Inbox/Leaf")
         let leafItem = LauncherItem(
             kind: .note(path: "Inbox/Leaf.md", title: "Leaf", icon: nil),
-            target: .path(leafPath)
+            target: .openPath(leafPath)
         )
         XCTAssertEqual(
             LauncherRanker.tabTransition(
@@ -1991,7 +1995,7 @@ final class LauncherTests: XCTestCase {
         let archivedParentPath = CanonicalLogicalPath("/Projects/OnlyArchived")
         let archivedParentItem = LauncherItem(
             kind: .note(path: "Projects/OnlyArchived/README.md", title: "OnlyArchived", icon: nil),
-            target: .path(archivedParentPath)
+            target: .openPath(archivedParentPath)
         )
         XCTAssertEqual(
             LauncherRanker.tabTransition(
@@ -2008,7 +2012,7 @@ final class LauncherTests: XCTestCase {
         let hiddenParentPath = CanonicalLogicalPath("/Projects/OnlyHidden")
         let hiddenParentItem = LauncherItem(
             kind: .note(path: "Projects/OnlyHidden/README.md", title: "OnlyHidden", icon: nil),
-            target: .path(hiddenParentPath)
+            target: .openPath(hiddenParentPath)
         )
         XCTAssertEqual(
             LauncherRanker.tabTransition(
@@ -2082,13 +2086,19 @@ final class LauncherTests: XCTestCase {
         let spitiPath = CanonicalLogicalPath("/Projects/Spiti")
         let scopedCommands = [
             LauncherCommandDescriptor(
-                target: .boundCommand(id: "copy-uri", scope: spitiPath),
+                target: .parameterizedCommand(
+                    id: "copy-uri",
+                    boundArguments: [PathActionCommandArgs.path: .string(spitiPath.authoredPath)]
+                ),
                 title: "Copy URI",
                 category: .clipboard,
                 systemImage: "link"
             ),
             LauncherCommandDescriptor(
-                target: .boundCommand(id: "roadmap-report", scope: spitiPath),
+                target: .parameterizedCommand(
+                    id: "roadmap-report",
+                    boundArguments: [PathActionCommandArgs.path: .string(spitiPath.authoredPath)]
+                ),
                 title: "Roadmap Report",
                 category: .note,
                 systemImage: "doc.text"
@@ -2190,14 +2200,20 @@ final class LauncherTests: XCTestCase {
 
     func testPluginCommandIDAndPresetSummarySubtitle() {
         XCTAssertNil(CommandTarget.command(id: CommandID.settings).pluginCommandID)
-        XCTAssertNil(CommandTarget.scopedCommand(commandID: "copy-uri", scopePath: CanonicalLogicalPath("/a")).pluginCommandID)
-        XCTAssertNil(CommandTarget.path(CanonicalLogicalPath("/a")).pluginCommandID)
+        XCTAssertNil(CommandTarget.parameterizedCommand(
+            id: "copy-uri",
+            boundArguments: [PathActionCommandArgs.path: .string("/a")]
+        ).pluginCommandID)
+        XCTAssertNil(CommandTarget.openPath(CanonicalLogicalPath("/a")).pluginCommandID)
         XCTAssertEqual(
             CommandTarget.command(id: "plugin.mosaico.mount").pluginCommandID,
             "plugin.mosaico.mount"
         )
         XCTAssertEqual(
-            CommandTarget.scopedCommand(commandID: "plugin.mosaico.mount", scopePath: CanonicalLogicalPath("/a")).pluginCommandID,
+            CommandTarget.parameterizedCommand(
+                id: "plugin.mosaico.mount",
+                boundArguments: [PathActionCommandArgs.path: .string("/a")]
+            ).pluginCommandID,
             "plugin.mosaico.mount"
         )
         XCTAssertEqual(
@@ -2304,14 +2320,10 @@ final class LauncherTests: XCTestCase {
                     historyStore: store.launcherHistory,
                     activeFolder: nil,
                     presentation: binding,
-                    onOpenNote: { _, _ in },
-                    onCreateNote: { _, _ in },
-                    onOpenURLAction: { _, _, _ in },
                     globalCommandsProvider: { [] },
                     scopedCommandsProvider: { _ in [] },
                     resolveCommandForTarget: { _ in nil },
-                    onRunCommand: { _, _, _ in },
-                    onRunComposedCommand: { _, _ in },
+                    onDispatch: { _ in .dismissed },
                     onDismiss: {}
                 )
             )
@@ -2385,8 +2397,8 @@ final class LauncherTests: XCTestCase {
         let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
         // Even if projects/spiti/work has heavy history and a README.md, projects/pod0/work must rank #1
         // when the active note is inside projects/pod0/work.
-        let spitiWorkTarget = CommandTarget.path(CanonicalLogicalPath("/projects/spiti/work"))
-        let favaWorkTarget = CommandTarget.path(CanonicalLogicalPath("/projects/fava2/work"))
+        let spitiWorkTarget = CommandTarget.openPath(CanonicalLogicalPath("/projects/spiti/work"))
+        let favaWorkTarget = CommandTarget.openPath(CanonicalLogicalPath("/projects/fava2/work"))
         let history: [CommandTarget: LauncherHistoryEntry] = [
             spitiWorkTarget: LauncherHistoryEntry(target: spitiWorkTarget, useCount: 25, lastUsedAt: now),
             favaWorkTarget: LauncherHistoryEntry(target: favaWorkTarget, useCount: 5, lastUsedAt: now.addingTimeInterval(-60)),
@@ -2401,13 +2413,13 @@ final class LauncherTests: XCTestCase {
             pathCatalog: catalog
         )
 
-        XCTAssertEqual(results.first?.target, .path(CanonicalLogicalPath("/projects/pod0/work")),
+        XCTAssertEqual(results.first?.target, .openPath(CanonicalLogicalPath("/projects/pod0/work")),
                        "Current parent folder must rank #1 over distant note-backed or frequently used folders")
         // Among equally distant other projects, frecency orders Spiti+ before Fava2 before Cauce.
         let folderTargets = results.compactMap(\.target)
         let spitiIdx = folderTargets.firstIndex(of: spitiWorkTarget)
         let favaIdx = folderTargets.firstIndex(of: favaWorkTarget)
-        let cauceIdx = folderTargets.firstIndex(of: .path(CanonicalLogicalPath("/projects/cauce/work")))
+        let cauceIdx = folderTargets.firstIndex(of: .openPath(CanonicalLogicalPath("/projects/cauce/work")))
         XCTAssertNotNil(spitiIdx)
         XCTAssertNotNil(favaIdx)
         XCTAssertNotNil(cauceIdx)
@@ -2460,7 +2472,7 @@ final class LauncherTests: XCTestCase {
         )
         XCTAssertEqual(
             results.first?.target,
-            .path(CanonicalLogicalPath("/projects/mosaico")),
+            .openPath(CanonicalLogicalPath("/projects/mosaico")),
             "Top-level /projects/mosaico README must rank above deeply nested /projects/tts29-29er/work/mosaico when searching from root/Inbox"
         )
     }

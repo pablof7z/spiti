@@ -27,7 +27,7 @@ fn spawn_mock_mac_socket(sock_path: PathBuf) -> (mpsc::Receiver<Value>, thread::
     let listener = UnixListener::bind(&sock_path).expect("bind mock mac-app.sock");
     let (tx, rx) = mpsc::channel();
     let handle = thread::spawn(move || {
-        for stream in listener.incoming().take(4) {
+        for stream in listener.incoming().take(5) {
             let mut stream = stream.expect("accept client");
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
@@ -54,7 +54,7 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
     let ws_base = tmp.path().join("spiti-home");
     let (rx, handle) = spawn_mock_mac_socket(sock_path.clone());
 
-    // 1. `spiti open .` with daemon stopped and SPITI_GROUP set
+    // 1. `spiti open .` with daemon stopped routes through `"run"` (`workspace.open-uri`)
     let out = Command::new(spiti_bin())
         .current_dir(&work)
         .env("SPITI_APP_SOCKET", &sock_path)
@@ -71,13 +71,14 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
         String::from_utf8_lossy(&out.stderr)
     );
     let msg1 = rx.recv().unwrap();
-    assert_eq!(msg1["command"], "open-folder");
-    assert_eq!(
-        msg1["params"]["folder"],
-        canonical_work.to_string_lossy().as_ref()
-    );
-    assert!(msg1["params"]["path"].is_null());
-    assert_eq!(msg1["params"]["createIfMissing"], false);
+    assert_eq!(msg1["command"], "run");
+    assert_eq!(msg1["params"]["id"], "workspace.open-uri");
+    assert!(msg1["params"]["workspace_address"].is_null());
+    let uri1 = msg1["params"]["arguments"]["uri"].as_str().unwrap();
+    let parsed1 = notes_peer::workspace_url::parse_spiti_folder_url(uri1.to_owned()).unwrap();
+    assert_eq!(parsed1.folder_path, canonical_work.to_string_lossy());
+    assert_eq!(parsed1.relative_path, None);
+    assert!(!parsed1.create_if_missing);
 
     // 2. `spiti open README.md` (existing file in cwd)
     let out = Command::new(spiti_bin())
@@ -95,15 +96,15 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
         String::from_utf8_lossy(&out.stderr)
     );
     let msg2 = rx.recv().unwrap();
-    assert_eq!(msg2["command"], "open-folder");
-    assert_eq!(
-        msg2["params"]["folder"],
-        canonical_work.to_string_lossy().as_ref()
-    );
-    assert_eq!(msg2["params"]["path"], "README.md");
-    assert_eq!(msg2["params"]["createIfMissing"], false);
+    assert_eq!(msg2["command"], "run");
+    assert_eq!(msg2["params"]["id"], "workspace.open-uri");
+    let uri2 = msg2["params"]["arguments"]["uri"].as_str().unwrap();
+    let parsed2 = notes_peer::workspace_url::parse_spiti_folder_url(uri2.to_owned()).unwrap();
+    assert_eq!(parsed2.folder_path, canonical_work.to_string_lossy());
+    assert_eq!(parsed2.relative_path.as_deref(), Some("README.md"));
+    assert!(!parsed2.create_if_missing);
 
-    // 3. `spiti open ./draft.md` (missing file in existing cwd -> draft buffer)
+    // 3. `spiti open ./draft.md --new-window`
     let out = Command::new(spiti_bin())
         .current_dir(&work)
         .env("SPITI_APP_SOCKET", &sock_path)
@@ -119,12 +120,16 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
         String::from_utf8_lossy(&out.stderr)
     );
     let msg3 = rx.recv().unwrap();
-    assert_eq!(msg3["command"], "open-folder");
-    assert_eq!(msg3["params"]["path"], "draft.md");
-    assert_eq!(msg3["params"]["createIfMissing"], true);
-    assert_eq!(msg3["params"]["disposition"], "new-window");
+    assert_eq!(msg3["command"], "run");
+    assert_eq!(msg3["params"]["id"], "workspace.open-uri");
+    assert_eq!(msg3["params"]["arguments"]["disposition"], "new-window");
+    let uri3 = msg3["params"]["arguments"]["uri"].as_str().unwrap();
+    let parsed3 = notes_peer::workspace_url::parse_spiti_folder_url(uri3.to_owned()).unwrap();
+    assert_eq!(parsed3.relative_path.as_deref(), Some("draft.md"));
+    assert!(parsed3.create_if_missing);
+    assert_eq!(parsed3.disposition.as_deref(), Some("new-window"));
 
-    // 4. `spiti open /` NEVER opens macOS `/` as a local folder; sends logical navigate `/`
+    // 4. `spiti open /` NEVER opens macOS `/` as a local folder; sends `spiti://local/`
     let out = Command::new(spiti_bin())
         .current_dir(&work)
         .env("SPITI_APP_SOCKET", &sock_path)
@@ -140,12 +145,34 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
         String::from_utf8_lossy(&out.stderr)
     );
     let msg4 = rx.recv().unwrap();
-    assert_eq!(msg4["command"], "navigate");
-    assert_eq!(msg4["params"]["path"], "/");
+    assert_eq!(msg4["command"], "run");
+    assert_eq!(msg4["params"]["id"], "workspace.open-uri");
+    assert_eq!(msg4["params"]["arguments"]["uri"], "spiti://local/");
+
+    // 5. `spiti open README.md --split=right --split-size=33%`
+    let out = Command::new(spiti_bin())
+        .current_dir(&work)
+        .env("SPITI_APP_SOCKET", &sock_path)
+        .env("SPITI_PEER_SOCKET", &daemon_sock)
+        .env("SPITI_WORKSPACES_BASE_DIR", &ws_base)
+        .env("SPITI_NO_AUTOSTART", "1")
+        .args(["open", "README.md", "--split=right", "--split-size=33%"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "spiti open --split=right --split-size=33% failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let msg5 = rx.recv().unwrap();
+    assert_eq!(msg5["command"], "run");
+    assert_eq!(msg5["params"]["id"], "workspace.open-uri");
+    assert_eq!(msg5["params"]["arguments"]["disposition"], "split-right");
+    assert_eq!(msg5["params"]["arguments"]["split-size"], "33%");
 
     handle.join().unwrap();
 
-    // 5. `--print-url` prints spiti://folder?path=...
+    // 6. `--print-url` prints canonical `spiti://folder?path=...&file=README.md`
     let out = Command::new(spiti_bin())
         .current_dir(&work)
         .env("SPITI_PEER_SOCKET", &daemon_sock)

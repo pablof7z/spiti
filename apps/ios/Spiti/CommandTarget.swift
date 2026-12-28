@@ -21,6 +21,16 @@ enum CommandID {
     static let newWindow = "window.new"
     static let openFolder = "workspace.open-folder"
     static let openURI = "workspace.open-uri"
+    static let switchGroup = "workspace.switch-group"
+
+    // Path actions
+    static let togglePinNote = "note.toggle-pin"
+    static let pageSettings = "note.page-settings"
+    static let copyURI = "note.copy-uri"
+    static let copyFullPath = "note.copy-full-path"
+    static let copyMarkdown = "note.copy-markdown"
+    static let archiveNote = "note.archive"
+    static let deleteNote = "note.delete"
 
     // Search & Launcher
     static let launcher = "launcher.open"
@@ -171,6 +181,17 @@ enum CommandID {
         id.hasPrefix("plugin.")
     }
 
+    static func pluginID(for commandID: String) -> String {
+        let normalized = normalize(commandID)
+        if normalized.hasPrefix("plugin.") {
+            let rest = normalized.dropFirst("plugin.".count)
+            if let dot = rest.firstIndex(of: ".") {
+                return String(rest[..<dot])
+            }
+        }
+        return "builtin"
+    }
+
     static func normalize(_ raw: String) -> String {
         raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
@@ -204,10 +225,6 @@ enum CommandTarget: Codable, Hashable, Sendable {
     case command(id: String)
     /// A partially-applied command with non-empty bound arguments (empty args collapse to `.command(id:)`).
     case parameterizedCommand(id: String, boundArguments: [String: CommandValue])
-    /// Canonical logical path (note, folder, or mounted plugin path — resolved via `LogicalPathCatalog`).
-    case path(CanonicalLogicalPath)
-    /// A command bound to a specific canonical logical path scope.
-    case scopedCommand(commandID: String, scopePath: CanonicalLogicalPath)
     /// A saved pre-filled launcher invocation ("meta-command").
     case launcherPreset(id: UUID)
     /// A saved command pipeline.
@@ -233,8 +250,42 @@ enum CommandTarget: Codable, Hashable, Sendable {
         return .parameterizedCommand(id: normalizedID, boundArguments: cleaned)
     }
 
+    static func openURI(_ uri: String, extraArguments: [String: CommandValue] = [:]) -> CommandTarget {
+        var args = extraArguments
+        args["uri"] = .string(uri)
+        return command(id: CommandID.openURI, boundArguments: args)
+    }
+
+    static func openPath(_ path: CanonicalLogicalPath) -> CommandTarget {
+        openURI(path.authoredPath)
+    }
+
+    var openLogicalPath: CanonicalLogicalPath? {
+        guard case .parameterizedCommand(let id, let args) = self,
+              id == CommandID.openURI,
+              let uri = args["uri"]?.stringValue,
+              let canonical = CanonicalLogicalPath(absoluteReference: uri) else {
+            return nil
+        }
+        return canonical
+    }
+
     static func switchLayoutTarget(id: WorkspaceLayoutID) -> CommandTarget {
         command(id: CommandID.layoutSwitch, boundArguments: [LayoutSwitchArgs.layout: .string(id.rawValue)])
+    }
+
+    static func switchGroupTarget(id: UUID) -> CommandTarget {
+        command(
+            id: CommandID.switchGroup,
+            boundArguments: [SwitchGroupCommandArgs.group: .string(SpitiWorkspaceAddress.forGroupID(id).hostString)]
+        )
+    }
+
+    static func switchGroupTarget(address: SpitiWorkspaceAddress) -> CommandTarget {
+        command(
+            id: CommandID.switchGroup,
+            boundArguments: [SwitchGroupCommandArgs.group: .string(address.hostString)]
+        )
     }
 
     /// Collapses `.parameterizedCommand(id, bound)` into `(.command(id), mergedArgs)` once at dispatch entry,
@@ -256,24 +307,20 @@ enum CommandTarget: Codable, Hashable, Sendable {
         }
     }
 
-    static func logicalPath(_ rawPath: String) -> CommandTarget {
-        .path(CanonicalLogicalPath(rawPath))
-    }
-
-    static func boundCommand(id: String, scope: CanonicalLogicalPath) -> CommandTarget {
-        .scopedCommand(commandID: CommandID.normalize(id), scopePath: scope)
-    }
-
-    var isPath: Bool {
-        if case .path = self { return true }
-        return false
+    var canonicalCommandID: String? {
+        switch self {
+        case .command(let id), .parameterizedCommand(let id, _):
+            return id
+        case .launcherPreset, .pipeline:
+            return nil
+        }
     }
 
     var pluginCommandID: String? {
         switch self {
-        case .command(let id), .scopedCommand(let id, _), .parameterizedCommand(let id, _):
+        case .command(let id), .parameterizedCommand(let id, _):
             return CommandID.isPluginCommand(id) ? id : nil
-        case .path, .launcherPreset, .pipeline:
+        case .launcherPreset, .pipeline:
             return nil
         }
     }
@@ -293,10 +340,6 @@ enum CommandTarget: Codable, Hashable, Sendable {
                 }
                 .joined(separator: "&")
             return "cmd:\(id)?\(encoded)"
-        case .path(let path):
-            return "path:\(path.rawValue)"
-        case .scopedCommand(let commandID, let scopePath):
-            return "scoped-cmd:\(commandID)@\(scopePath.rawValue)"
         case .launcherPreset(let id):
             return "preset:\(id.uuidString.lowercased())"
         case .pipeline(let id):
@@ -342,21 +385,11 @@ struct LauncherPresetSpec: Codable, Equatable, Hashable, Sendable {
         case tab, pathScope, query
     }
 
-    private enum PreviousCodingKeys: String, CodingKey {
-        case scopePath
-    }
-
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         tab = try values.decode(LauncherTab.self, forKey: .tab)
         query = try values.decode(String.self, forKey: .query)
         pathScope = try values.decodeIfPresent(LauncherPathScope.self, forKey: .pathScope)
-        if !values.contains(.pathScope) {
-            let previous = try decoder.container(keyedBy: PreviousCodingKeys.self)
-            if let path = try previous.decodeIfPresent(CanonicalLogicalPath.self, forKey: .scopePath) {
-                pathScope = LauncherPathScope(path: path, mode: .subtree)
-            }
-        }
     }
 
     /// Human-readable summary shared by Launcher rows, Settings rows, and catalog metadata.
@@ -393,6 +426,13 @@ enum LauncherQuerySelection: String, Codable, Hashable, Sendable {
     case selectAll
 }
 
+/// Result of dispatching any item through `LauncherView.onDispatch`.
+enum LauncherDispatchOutcome: Equatable, Sendable {
+    case dismissed
+    case prompt(LauncherPresentationState)
+    case failed(String)
+}
+
 /// Unified inline composition state for parameterized commands in the Omnibar.
 /// Ephemeral runtime presentation state owned by `WorkspaceViews` and bound into `LauncherView`.
 enum LauncherPopOutcome: Equatable, Sendable {
@@ -401,7 +441,7 @@ enum LauncherPopOutcome: Equatable, Sendable {
     case updatedComposition(LauncherPipelineComposition)
     case exitedComposition
     case poppedScope
-    case clearedLockedDisposition
+    case clearedDefaultParameterOverrides
     case noop
 }
 
@@ -411,7 +451,8 @@ struct LauncherPresentationState: Equatable, Sendable {
     var selectionToken: UUID
     var composition: LauncherPipelineComposition?
     var commandOptions: LauncherCommandOptionsSession?
-    var lockedDisposition: OpenDisposition?
+    /// Generic semantic-type parameter default overrides (e.g. `⌘T` sets `[.disposition: .string("new-tab")]`).
+    var defaultParameterOverrides: [CommandSemanticType: CommandValue]
     var invocationSnapshot: CommandPipelineRunner.SnapshotContext?
 
     init(
@@ -420,7 +461,7 @@ struct LauncherPresentationState: Equatable, Sendable {
         selectionToken: UUID = UUID(),
         composition: LauncherPipelineComposition? = nil,
         commandOptions: LauncherCommandOptionsSession? = nil,
-        lockedDisposition: OpenDisposition? = nil,
+        defaultParameterOverrides: [CommandSemanticType: CommandValue] = [:],
         invocationSnapshot: CommandPipelineRunner.SnapshotContext? = nil
     ) {
         self.spec = spec
@@ -428,18 +469,48 @@ struct LauncherPresentationState: Equatable, Sendable {
         self.selectionToken = selectionToken
         self.composition = composition
         self.commandOptions = commandOptions
-        self.lockedDisposition = lockedDisposition
+        self.defaultParameterOverrides = defaultParameterOverrides
         self.invocationSnapshot = invocationSnapshot
     }
 
     /// Single source of truth for Row 1 context visibility and hiding the view switcher.
     var hasActiveHeaderContext: Bool {
-        spec.pathScope != nil || commandOptions != nil || composition != nil || lockedDisposition != nil
+        spec.pathScope != nil || commandOptions != nil || composition != nil || !defaultParameterOverrides.isEmpty
     }
 
-    /// Resolves the open disposition outside `commandOptions` (existing or prospective paths).
-    func effectiveDisposition(modifierOverride: OpenDisposition?) -> OpenDisposition? {
-        modifierOverride ?? lockedDisposition
+    /// Resolves any active `.disposition` default override from `defaultParameterOverrides`.
+    var defaultDispositionOverride: OpenDisposition? {
+        defaultParameterOverrides[.disposition]?.stringValue.flatMap(OpenDisposition.init(wireValue:))
+    }
+
+    /// Applies matching `defaultParameterOverrides` to `arguments` only for parameters declared by
+    /// `parameters` whose `allowedValues` accept the override value.
+    func applyingDefaultOverrides(
+        to arguments: [String: CommandValue],
+        parameters: [CommandParameter]
+    ) -> [String: CommandValue] {
+        guard !defaultParameterOverrides.isEmpty else { return arguments }
+        var merged = arguments
+        for param in parameters where merged[param.id] == nil {
+            guard let overrideVal = defaultParameterOverrides[param.semanticType] else { continue }
+            if let allowed = param.allowedValues, !allowed.isEmpty, !allowed.contains(overrideVal) {
+                continue
+            }
+            merged[param.id] = overrideVal
+        }
+        return merged
+    }
+
+    /// Resolves the open placement outside `commandOptions` (existing or prospective paths).
+    func effectivePlacement(modifierOverride: OpenDisposition?) -> PanePlacement? {
+        if let modifierOverride {
+            return PanePlacement(disposition: modifierOverride)
+        }
+        if let disp = defaultDispositionOverride {
+            let splitSize = defaultParameterOverrides[.splitSize]?.stringValue.flatMap(SplitPaneSize.parse)
+            return PanePlacement(disposition: disp, splitSize: splitSize)
+        }
+        return nil
     }
 
     /// Pure single-step context unwind for `←` (when empty), `⇧Tab`, Backspace (when empty), and Row 1 back.
@@ -477,9 +548,9 @@ struct LauncherPresentationState: Equatable, Sendable {
             }
             return .poppedScope
         }
-        if lockedDisposition != nil {
-            lockedDisposition = nil
-            return .clearedLockedDisposition
+        if !defaultParameterOverrides.isEmpty {
+            defaultParameterOverrides.removeAll()
+            return .clearedDefaultParameterOverrides
         }
         return .noop
     }

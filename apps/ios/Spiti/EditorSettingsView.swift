@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -150,8 +151,8 @@ struct EditorSettingsView: View {
             }
 
             Section("Navigation Modifiers") {
-                ForEach(NavigationModifierAction.allCases) { action in
-                    navigationModifierRow(for: action)
+                ForEach(OpenDisposition.configurableModifierDispositions) { disposition in
+                    navigationModifierRow(for: disposition)
                 }
                 if keymap.hasCustomizedNavigationModifiers {
                     Button("Reset Navigation Modifiers") {
@@ -177,8 +178,8 @@ struct EditorSettingsView: View {
 
     #if targetEnvironment(macCatalyst)
     @ViewBuilder
-    private func navigationModifierRow(for action: NavigationModifierAction) -> some View {
-        let current = keymap.navigationModifiers.modifiers(for: action)
+    private func navigationModifierRow(for disposition: OpenDisposition) -> some View {
+        let current = keymap.navigationModifiers.modifiers(for: disposition)
         let choices: [NavigationModifiers?] = {
             if let current, !Self.navigationModifierChordChoices.contains(current) {
                 return Self.navigationModifierChordChoices + [current]
@@ -186,8 +187,8 @@ struct EditorSettingsView: View {
             return Self.navigationModifierChordChoices
         }()
         let selection = Binding<NavigationModifiers?>(
-            get: { keymap.navigationModifiers.modifiers(for: action) },
-            set: { keymap.setNavigationModifiers($0, for: action) }
+            get: { keymap.navigationModifiers.modifiers(for: disposition) },
+            set: { keymap.setNavigationModifiers($0, for: disposition) }
         )
 
         Picker(selection: selection) {
@@ -203,21 +204,21 @@ struct EditorSettingsView: View {
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(action.title)
-                    if current != action.defaultModifiers {
+                    Text(disposition.modifierSettingsTitle)
+                    if current != disposition.defaultNavigationModifiers {
                         Circle()
                             .fill(Color.accentColor)
                             .frame(width: 6, height: 6)
                             .accessibilityLabel("Customized")
                     }
                 }
-                Text("Open \(action.feedforwardSuffix)")
+                Text("Open \(disposition.presentation(surface: .note).feedforwardSuffix)")
                     .font(.caption)
                     .foregroundStyle(HighContrastTint.secondaryText)
             }
         }
         .pickerStyle(.menu)
-        .accessibilityIdentifier("hotkey-nav-modifier-\(action.rawValue)")
+        .accessibilityIdentifier("hotkey-nav-modifier-\(disposition.rawValue)")
     }
     #endif
 

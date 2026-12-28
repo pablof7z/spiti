@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": 1,
+  "parameterIDs": {
+    "disposition": "disposition",
+    "splitSize": "split-size"
+  },
+  "dispositions": [
+    {
+      "swiftCase": "currentPane",
+      "rustVariant": "CurrentPane",
+      "kotlinCase": "CURRENT_PANE",
+      "wireValue": "current",
+      "isSplit": false,
+      "splitAxis": null,
+      "isWire": true
+    },
+    {
+      "swiftCase": "newTab",
+      "rustVariant": "NewTab",
+      "kotlinCase": "NEW_TAB",
+      "wireValue": "new-tab",
+      "isSplit": false,
+      "splitAxis": null,
+      "isWire": true
+    },
+    {
+      "swiftCase": "backgroundTab",
+      "rustVariant": "BackgroundTab",
+      "kotlinCase": "BACKGROUND_TAB",
+      "wireValue": "background-tab",
+      "isSplit": false,
+      "splitAxis": null,
+      "isWire": true
+    },
+    {
+      "swiftCase": "splitRight",
+      "rustVariant": "SplitRight",
+      "kotlinCase": "SPLIT_RIGHT",
+      "wireValue": "split-right",
+      "isSplit": true,
+      "splitAxis": "vertical",
+      "isWire": true
+    },
+    {
+      "swiftCase": "splitLeft",
+      "rustVariant": "SplitLeft",
+      "kotlinCase": "SPLIT_LEFT",
+      "wireValue": "split-left",
+      "isSplit": true,
+      "splitAxis": "vertical",
+      "isWire": true
+    },
+    {
+      "swiftCase": "splitDown",
+      "rustVariant": "SplitDown",
+      "kotlinCase": "SPLIT_DOWN",
+      "wireValue": "split-down",
+      "isSplit": true,
+      "splitAxis": "horizontal",
+      "isWire": true
+    },
+    {
+      "swiftCase": "splitUp",
+      "rustVariant": "SplitUp",
+      "kotlinCase": "SPLIT_UP",
+      "wireValue": "split-up",
+      "isSplit": true,
+      "splitAxis": "horizontal",
+      "isWire": true
+    },
+    {
+      "swiftCase": "newWindow",
+      "rustVariant": "NewWindow",
+      "kotlinCase": "NEW_WINDOW",
+      "wireValue": "new-window",
+      "isSplit": false,
+      "splitAxis": null,
+      "isWire": true
+    },
+    {
+      "swiftCase": "externalApp",
+      "rustVariant": "ExternalApp",
+      "kotlinCase": "EXTERNAL_APP",
+      "wireValue": "external",
+      "isSplit": false,
+      "splitAxis": null,
+      "isWire": false
+    }
+  ],
+  "splitPaneSize": {
+    "fractionMinExclusive": 0.0,
+    "fractionMaxExclusive": 1.0,
+    "percentMinExclusive": 0.0,
+    "percentMaxExclusive": 100.0,
+    "pixelsMinExclusive": 0.0,
+    "presets": [
+      { "label": "Compact (25%)", "fraction": 0.25 },
+      { "label": "Third (33%)", "fraction": 0.3333333333333333 },
+      { "label": "Half (50%)", "fraction": 0.5 },
+      { "label": "Two-Thirds (67%)", "fraction": 0.6666666666666666 },
+      { "label": "Wide (75%)", "fraction": 0.75 }
+    ]
+  }
+}

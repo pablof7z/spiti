@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import Combine
 import SwiftUI
 import UIKit
@@ -44,14 +45,14 @@ enum WebPaneNavigationPolicy {
                 #if targetEnvironment(macCatalyst)
                 var effectiveModifiers = NavigationModifiers(uiKeyModifierFlags: modifierFlags)
                 effectiveModifiers.formUnion(fallbackModifiers)
-                let disposition = WorkspaceNavigationPolicy.resolve(
+                let placement = WorkspaceNavigationPolicy.resolve(
                     selection: .web(url: url.absoluteString),
                     surface: .webPane,
                     modifiers: effectiveModifiers,
                     modifierMap: modifierMap
                 )
-                if disposition != .currentPane {
-                    return .openWeb(url, disposition)
+                if placement.disposition != .currentPane {
+                    return .openWeb(url, placement.disposition)
                 }
                 #endif
             }
@@ -522,7 +523,7 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
                 surface: .webPane,
                 modifiers: effectiveModifiers,
                 modifierMap: KeymapStore.shared.navigationModifiers
-            )
+            ).disposition
         #else
         let disposition: OpenDisposition = .newTab
         #endif
@@ -543,9 +544,9 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         let config = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] suggestedActions in
             #if targetEnvironment(macCatalyst)
             let webActions = WorkspaceNavigator.openDispositionContextActions(
-                dispositions: [.split(.right), .split(.down), .newTab, .newWindow, .externalApp],
+                dispositions: [.splitRight, .splitDown, .newTab, .newWindow, .externalApp],
                 surface: .webPane,
-                support: .webLink(surface: .webPane)
+                capabilities: .webLink(surface: .webPane)
             ) { disposition in
                 self?.onOpenWebLink?(valid, disposition)
             }
@@ -553,7 +554,7 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
             let webActions = WorkspaceNavigator.openDispositionContextActions(
                 dispositions: [.newTab, .externalApp],
                 surface: .webPane,
-                support: .webLink(surface: .webPane)
+                capabilities: .webLink(surface: .webPane)
             ) { disposition in
                 self?.onOpenWebLink?(valid, disposition)
             }
@@ -1200,9 +1201,9 @@ final class WebPaneToolbarContainerView: UIView {
 
     private func makeActionsMenu() -> UIMenu {
         let layoutActions = WorkspaceNavigator.openDispositionContextActions(
-            dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+            dispositions: [.splitRight, .splitDown, .newTab, .newWindow],
             surface: .webPane,
-            support: .webLink(surface: .webPane)
+            capabilities: .webLink(surface: .webPane)
         ) { [weak self] disposition in
             self?.onOpenWebLink?(disposition)
         }
@@ -1494,9 +1495,9 @@ struct WorkspaceWebPaneView: View {
                     Menu {
                         Section {
                             OpenDispositionContextMenuButtons(
-                                dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+                                dispositions: [.splitRight, .splitDown, .newTab, .newWindow],
                                 surface: .webPane,
-                                support: .webLink(surface: .webPane)
+                                capabilities: .webLink(surface: .webPane)
                             ) { disposition in
                                 onOpenWebLink(session.effectiveURL, disposition)
                             }

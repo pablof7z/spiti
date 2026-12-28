@@ -1,113 +1,8 @@
 import Foundation
 import SpitiPluginKit
 
-/// Cross-platform wire enum for open dispositions persisted in shared `.settings.json`
-/// (`pinned_commands`), personal pins (`LauncherPinStore`), and hotkey overrides (`KeymapStore`).
-/// Excludes non-persistable / platform-only dispositions (`.externalApp`, `.split(.left)`, `.split(.up)`).
-enum PinnedOpenDisposition: String, Codable, CaseIterable, Equatable, Hashable, Identifiable, Sendable {
-    case currentPane = "current_pane"
-    case splitRight = "split_right"
-    case splitBelow = "split_below"
-    case newTab = "new_tab"
-    case backgroundTab = "background_tab"
-    case newWindow = "new_window"
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .currentPane: return "Current Pane"
-        case .splitRight: return "Split Right"
-        case .splitBelow: return "Split Below"
-        case .newTab: return "New Tab"
-        case .backgroundTab: return "Background Tab"
-        case .newWindow: return "New Window"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .currentPane: return "arrow.right.circle"
-        case .splitRight: return "rectangle.split.2x1"
-        case .splitBelow: return "rectangle.split.1x2"
-        case .newTab: return "plus.square.on.square"
-        case .backgroundTab: return "square.stack"
-        case .newWindow: return "macwindow.badge.plus"
-        }
-    }
-
-    var openDisposition: OpenDisposition {
-        switch self {
-        case .currentPane: return .currentPane
-        case .splitRight: return .split(.right)
-        case .splitBelow: return .split(.down)
-        case .newTab: return .newTab
-        case .backgroundTab: return .backgroundTab
-        case .newWindow: return .newWindow
-        }
-    }
-
-    var pluginOpenDisposition: PluginOpenDisposition {
-        switch self {
-        case .currentPane: return .currentPane
-        case .splitRight: return .splitRight
-        case .splitBelow: return .splitBelow
-        case .newTab: return .newTab
-        case .backgroundTab: return .backgroundTab
-        case .newWindow: return .newWindow
-        }
-    }
-
-    init?(openDisposition: OpenDisposition) {
-        switch openDisposition {
-        case .currentPane: self = .currentPane
-        case .split(.right, _): self = .splitRight
-        case .split(.down, _): self = .splitBelow
-        case .newTab: self = .newTab
-        case .backgroundTab: self = .backgroundTab
-        case .newWindow: self = .newWindow
-        case .split(.left, _), .split(.up, _), .externalApp:
-            return nil
-        }
-    }
-}
-
-/// Cross-platform wire target for commands persisted in group-synced `.settings.json` (`pinned_commands`).
-/// Device-local `.launcherPreset(UUID)` and ephemeral `.scopedCommand` are intentionally unrepresentable.
-enum SharedPinnedCommandTarget: Equatable, Hashable, Sendable {
-    case command(id: String, arguments: [String: String])
-    case path(CanonicalLogicalPath)
-
-    var commandTarget: CommandTarget {
-        switch self {
-        case .command(let id, let arguments):
-            return CommandTarget.command(id: id, boundArguments: arguments.mapValues(CommandValue.string))
-        case .path(let logicalPath):
-            return .path(logicalPath)
-        }
-    }
-
-    init?(commandTarget: CommandTarget) {
-        switch commandTarget {
-        case .command(let id):
-            let normalized = CommandID.normalize(id)
-            guard !normalized.isEmpty else { return nil }
-            self = .command(id: normalized, arguments: [:])
-        case .parameterizedCommand(let id, let boundArguments):
-            let normalized = CommandID.normalize(id)
-            guard !normalized.isEmpty else { return nil }
-            let strings = boundArguments.compactMapValues(\.stringValue)
-            guard strings.count == boundArguments.count else { return nil }
-            self = .command(id: normalized, arguments: strings)
-        case .path(let logicalPath):
-            self = .path(logicalPath)
-        case .scopedCommand, .launcherPreset, .pipeline:
-            return nil
-        }
-    }
-}
-
 /// A command pinned to a workspace path inside shared `.settings.json` under `"pinned_commands"`.
+/// Uses uniform `command_id` + `arguments` (including optional `"disposition"` and `"split-size"`).
 struct PathPinnedCommand: Codable, Equatable, Hashable, Identifiable, Sendable {
     static let curatedIcons: [String] = [
         "pin.fill",
@@ -130,23 +25,45 @@ struct PathPinnedCommand: Codable, Equatable, Hashable, Identifiable, Sendable {
     ]
 
     var id: String
-    var target: SharedPinnedCommandTarget
-    var disposition: PinnedOpenDisposition?
+    var commandID: String
+    var arguments: [String: String]
     var label: String?
     var icon: String?
     var order: Int
 
+    var commandTarget: CommandTarget {
+        CommandTarget.command(
+            id: commandID,
+            boundArguments: arguments.mapValues(CommandValue.string)
+        )
+    }
+
+    var placementSummary: String? {
+        guard let rawDisp = arguments[CommandParameterID.disposition],
+              let disp = OpenDisposition(wireValue: rawDisp) else {
+            return nil
+        }
+        let splitSize = arguments[CommandParameterID.splitSize].flatMap(SplitPaneSize.parse)
+        return disp.shortLabel(splitSize: splitSize)
+    }
+
     init(
         id: String,
-        target: SharedPinnedCommandTarget,
-        disposition: PinnedOpenDisposition? = nil,
+        commandID: String,
+        arguments: [String: String] = [:],
         label: String? = nil,
         icon: String? = nil,
         order: Int = 0
     ) {
         self.id = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.target = target
-        self.disposition = disposition
+        self.commandID = CommandID.normalize(commandID)
+        self.arguments = arguments.reduce(into: [String: String]()) { acc, pair in
+            let k = pair.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            let v = pair.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !k.isEmpty, !v.isEmpty {
+                acc[k] = v
+            }
+        }
         let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.label = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
         let trimmedIcon = icon?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -158,8 +75,6 @@ struct PathPinnedCommand: Codable, Equatable, Hashable, Identifiable, Sendable {
         case id
         case commandID = "command_id"
         case arguments
-        case path
-        case disposition
         case label
         case icon
         case order
@@ -168,39 +83,43 @@ struct PathPinnedCommand: Codable, Equatable, Hashable, Identifiable, Sendable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
-        let disposition = try container.decodeIfPresent(PinnedOpenDisposition.self, forKey: .disposition)
+        let rawCommandID = try container.decode(String.self, forKey: .commandID)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawCommandID.isEmpty else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: container.codingPath,
+                    debugDescription: "PathPinnedCommand requires a non-empty 'command_id'"
+                )
+            )
+        }
+        let rawArgs = try container.decodeIfPresent([String: String].self, forKey: .arguments) ?? [:]
+        if let rawDisp = rawArgs[CommandParameterID.disposition],
+           OpenDisposition(wireValue: rawDisp) == nil {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: container.codingPath,
+                    debugDescription: "Invalid canonical OpenDisposition '\(rawDisp)' in pinned command arguments"
+                )
+            )
+        }
+        if let rawSplitSize = rawArgs[CommandParameterID.splitSize],
+           SplitPaneSize.parse(rawSplitSize) == nil {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: container.codingPath,
+                    debugDescription: "Invalid SplitPaneSize '\(rawSplitSize)' in pinned command arguments"
+                )
+            )
+        }
         let label = try container.decodeIfPresent(String.self, forKey: .label)
         let icon = try container.decodeIfPresent(String.self, forKey: .icon)
         let order = try container.decodeIfPresent(Int.self, forKey: .order) ?? 0
 
-        let target: SharedPinnedCommandTarget
-        if let rawCommandID = try container.decodeIfPresent(String.self, forKey: .commandID),
-           !rawCommandID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let rawArgs = try container.decodeIfPresent([String: String].self, forKey: .arguments) ?? [:]
-            let cleanedArgs = rawArgs.reduce(into: [String: String]()) { acc, pair in
-                let k = pair.key.trimmingCharacters(in: .whitespacesAndNewlines)
-                let v = pair.value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !k.isEmpty, !v.isEmpty {
-                    acc[k] = v
-                }
-            }
-            target = .command(id: CommandID.normalize(rawCommandID), arguments: cleanedArgs)
-        } else if let rawPath = try container.decodeIfPresent(String.self, forKey: .path),
-                  !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            target = .path(CanonicalLogicalPath(rawPath))
-        } else {
-            throw DecodingError.dataCorrupted(
-                DecodingError.Context(
-                    codingPath: container.codingPath,
-                    debugDescription: "PathPinnedCommand requires either 'command_id' or 'path'"
-                )
-            )
-        }
-
         self.init(
             id: id,
-            target: target,
-            disposition: disposition,
+            commandID: rawCommandID,
+            arguments: rawArgs,
             label: label,
             icon: icon,
             order: order
@@ -209,16 +128,10 @@ struct PathPinnedCommand: Codable, Equatable, Hashable, Identifiable, Sendable {
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        switch target {
-        case .command(let commandID, let arguments):
-            try container.encode(commandID, forKey: .commandID)
-            if !arguments.isEmpty {
-                try container.encode(arguments, forKey: .arguments)
-            }
-        case .path(let logicalPath):
-            try container.encode(logicalPath.authoredPath, forKey: .path)
+        try container.encode(commandID, forKey: .commandID)
+        if !arguments.isEmpty {
+            try container.encode(arguments, forKey: .arguments)
         }
-        try container.encodeIfPresent(disposition, forKey: .disposition)
         try container.encodeIfPresent(label, forKey: .label)
         try container.encodeIfPresent(icon, forKey: .icon)
         if order != 0 {
@@ -247,10 +160,10 @@ struct ResolvedPinnedCommand: Equatable, Hashable, Identifiable, Sendable {
     let definedAtScopePath: CanonicalLogicalPath
 
     var id: String { "\(definedAtScopePath.rawValue)::\(pin.id.lowercased())" }
-    var target: CommandTarget { pin.target.commandTarget }
+    var target: CommandTarget { pin.commandTarget }
 }
 
-/// A personal global pin stored in `LauncherPinStore` (carries optional default `PinnedOpenDisposition`).
+/// A personal global pin stored in `LauncherPinStore`.
 struct PinnedLauncherEntry: Codable, Equatable, Hashable, Sendable {
     var target: CommandTarget
 
@@ -297,7 +210,7 @@ extension SettingsNode {
             for (index, item) in pins.enumerated() {
                 var normalized = item
                 if normalized.id.isEmpty || usedIDs.contains(normalized.id.lowercased()) {
-                    let seed = normalized.label ?? normalized.target.commandTarget.storageID
+                    let seed = normalized.label ?? normalized.commandTarget.storageID
                     normalized.id = PathPinnedCommand.makeID(from: seed, existingIDs: usedIDs)
                 }
                 usedIDs.insert(normalized.id.lowercased())
@@ -367,8 +280,6 @@ extension LayeredSettingsResolver {
 // MARK: - Path Pinned Commands Resolver (Ancestor-Merge by ID)
 
 enum PathPinnedCommandResolver {
-    /// Resolves all pinned commands applicable to `scope` by walking `scope.ancestors`
-    /// deepest-first and merging by `pin.id` (deepest definition wins on matching `id`).
     static func resolve(
         in scope: CanonicalLogicalPath,
         shared: [String: SettingsNode]
@@ -395,7 +306,6 @@ enum PathPinnedCommandResolver {
         return results
     }
 
-    /// Returns pinned commands inherited from ancestor paths (excluding those defined directly at `scope`).
     static func resolveInherited(
         in scope: CanonicalLogicalPath,
         shared: [String: SettingsNode]

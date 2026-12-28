@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 import WebKit
@@ -19,27 +20,27 @@ final class NavigationHoverPreviewTests: XCTestCase {
     // MARK: - OpenDispositionPresentation
 
     func testOpenDispositionPresentationCoversAllDirectionsAndWebFlip() {
-        let noteSupport = DispositionSupport.allPaneTargets()
-        XCTAssertEqual(OpenDisposition.currentPane.presentation(surface: .note, support: noteSupport).actionTitle, "Open")
-        XCTAssertNil(OpenDisposition.currentPane.presentation(surface: .note, support: noteSupport).feedforwardSuffix)
+        let noteCapabilities = OpenTargetCapabilities.allPaneTargets()
+        XCTAssertEqual(OpenDisposition.currentPane.presentation(surface: .note, capabilities: noteCapabilities).actionTitle, "Open")
+        XCTAssertNil(OpenDisposition.currentPane.presentation(surface: .note, capabilities: noteCapabilities).feedforwardSuffix)
 
-        XCTAssertEqual(OpenDisposition.split(.right).presentation(surface: .note, support: noteSupport).actionTitle, "Open in Split Right")
-        XCTAssertEqual(OpenDisposition.split(.left).presentation(surface: .note, support: noteSupport).actionTitle, "Open in Split Left")
-        XCTAssertEqual(OpenDisposition.split(.down).presentation(surface: .note, support: noteSupport).actionTitle, "Open in Split Below")
-        XCTAssertEqual(OpenDisposition.split(.up).presentation(surface: .note, support: noteSupport).actionTitle, "Open in Split Above")
-        XCTAssertEqual(OpenDisposition.newTab.presentation(surface: .note, support: noteSupport).actionTitle, "Open in New Tab")
-        XCTAssertEqual(OpenDisposition.backgroundTab.presentation(surface: .note, support: noteSupport).actionTitle, "Open in Background Tab")
-        XCTAssertEqual(OpenDisposition.newWindow.presentation(surface: .note, support: noteSupport).actionTitle, "Open in New Window")
-        XCTAssertEqual(OpenDisposition.externalApp.presentation(surface: .note, support: .webLink(surface: .note)).actionTitle, "Open in Browser")
+        XCTAssertEqual(OpenDisposition.splitRight.presentation(surface: .note, capabilities: noteCapabilities).actionTitle, "Open in Split Right")
+        XCTAssertEqual(OpenDisposition.splitLeft.presentation(surface: .note, capabilities: noteCapabilities).actionTitle, "Open in Split Left")
+        XCTAssertEqual(OpenDisposition.splitDown.presentation(surface: .note, capabilities: noteCapabilities).actionTitle, "Open in Split Below")
+        XCTAssertEqual(OpenDisposition.splitUp.presentation(surface: .note, capabilities: noteCapabilities).actionTitle, "Open in Split Above")
+        XCTAssertEqual(OpenDisposition.newTab.presentation(surface: .note, capabilities: noteCapabilities).actionTitle, "Open in New Tab")
+        XCTAssertEqual(OpenDisposition.backgroundTab.presentation(surface: .note, capabilities: noteCapabilities).actionTitle, "Open in Background Tab")
+        XCTAssertEqual(OpenDisposition.newWindow.presentation(surface: .note, capabilities: noteCapabilities).actionTitle, "Open in New Window")
+        XCTAssertEqual(OpenDisposition.externalApp.presentation(surface: .note, capabilities: .webLink(surface: .note)).actionTitle, "Open in Browser")
 
-        let noteWebSupport = DispositionSupport.webLink(surface: .note)
-        let inApp = OpenDisposition.currentPane.presentation(surface: .note, support: noteWebSupport)
+        let noteWebCapabilities = OpenTargetCapabilities.webLink(surface: .note)
+        let inApp = OpenDisposition.currentPane.presentation(surface: .note, capabilities: noteWebCapabilities)
         XCTAssertEqual(inApp.actionTitle, "Open in App")
         XCTAssertEqual(inApp.feedforwardSuffix, "in App")
         XCTAssertEqual(inApp.systemImage, "macwindow")
 
-        let webPaneSupport = DispositionSupport.webLink(surface: .webPane)
-        let webCurrent = OpenDisposition.currentPane.presentation(surface: .webPane, support: webPaneSupport)
+        let webPaneCapabilities = OpenTargetCapabilities.webLink(surface: .webPane)
+        let webCurrent = OpenDisposition.currentPane.presentation(surface: .webPane, capabilities: webPaneCapabilities)
         XCTAssertEqual(webCurrent.actionTitle, "Open")
         XCTAssertNil(webCurrent.feedforwardSuffix)
     }
@@ -109,7 +110,7 @@ final class NavigationHoverPreviewTests: XCTestCase {
         let shift = WorkspaceNavigationPolicy.hoverPreview(for: noteLink, modifiers: [.shift], modifierMap: .defaults)
         XCTAssertEqual(shift?.presentation.actionTitle, "Open in Split Right")
         XCTAssertEqual(shift?.presentation.systemImage, "rectangle.split.2x1")
-        XCTAssertEqual(shift?.disposition, .split(.right))
+        XCTAssertEqual(shift?.disposition, .splitRight)
 
         let cmd = WorkspaceNavigationPolicy.hoverPreview(for: noteLink, modifiers: [.command], modifierMap: .defaults)
         XCTAssertEqual(cmd?.presentation.actionTitle, "Open in Background Tab")
@@ -179,7 +180,7 @@ final class NavigationHoverPreviewTests: XCTestCase {
             storagePath: "projects/spiti/architecture.md",
             catalog: store.pathCatalog,
             surface: .kanban,
-            defaultDisposition: .split(.right),
+            defaultDisposition: .splitRight,
             visibility: .modifiersOnly
         )
         XCTAssertNil(WorkspaceNavigationPolicy.hoverPreview(for: kanbanCard, modifiers: [], modifierMap: .defaults))

@@ -1750,7 +1750,9 @@ pub async fn execute_hook(
                 id: normalized_command_id.clone(),
                 activate: app_cmd.activate,
                 path: Some(note_path.clone()),
-                workspace_group_id: Some(workspace_group_id),
+                workspace_address: notes_peer::workspace_url::workspace_address_for_group_id(
+                    workspace_group_id.hyphenated().to_string(),
+                ),
                 invocation_context: Some(invocation_ctx),
                 arguments: rendered_arg_values,
             };
@@ -6412,8 +6414,11 @@ esac
         assert_eq!(captured_json["params"]["activate"], false);
         assert_eq!(captured_json["params"]["path"], "/notes/trigger");
         assert_eq!(
-            captured_json["params"]["workspace_group_id"],
-            workspace_group_id.to_string()
+            captured_json["params"]["workspace_address"],
+            notes_peer::workspace_url::workspace_address_for_group_id(
+                workspace_group_id.hyphenated().to_string()
+            )
+            .unwrap()
         );
         assert_eq!(
             captured_json["params"]["arguments"]["note"],

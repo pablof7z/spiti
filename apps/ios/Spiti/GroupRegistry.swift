@@ -155,6 +155,14 @@ struct JoinedGroupEntry: Codable, Equatable, Identifiable, Hashable {
 struct GroupRegistry: Codable, Equatable {
     static let currentSchemaVersion = 1
 
+    @MainActor
+    static var activeGroupsProvider: (@MainActor () -> [JoinedGroupEntry])?
+
+    @MainActor
+    static var activeGroups: [JoinedGroupEntry] {
+        activeGroupsProvider?() ?? []
+    }
+
     var schemaVersion: Int
     var groups: [JoinedGroupEntry]
 
@@ -177,22 +185,22 @@ struct GroupRegistry: Codable, Equatable {
         groups.first { $0.groupID == groupID }
     }
 
-    func entry(matchingGroupName name: String) -> JoinedGroupEntry? {
-        let slug = SpitiNoteDeepLink.slugifyGroupName(name)
-        return sortedGroups.first { entry in
-            entry.name.localizedCaseInsensitiveCompare(name) == .orderedSame
-                || (!slug.isEmpty && SpitiNoteDeepLink.slugifyGroupName(entry.name) == slug)
+    /// Resolves an opaque `SpitiWorkspaceAddress` strictly by immutable workspace identity.
+    /// Returns `nil` when no registered workspace matches (never falls back to another workspace).
+    func entry(forWorkspaceAddress address: SpitiWorkspaceAddress) -> JoinedGroupEntry? {
+        switch address {
+        case .defaultLocal:
+            return groups.first { $0.isLocalOnly && !$0.location.isLocalFolder }
+        case .opaque:
+            if let groupID = address.resolveGroupID() {
+                return entry(forGroupID: groupID)
+            }
+            return nil
         }
     }
 
     func entry(matching deepLink: SpitiNoteDeepLink) -> JoinedGroupEntry? {
-        sortedGroups.first { entry in
-            deepLink.matches(
-                groupID: entry.groupID,
-                groupName: entry.name,
-                matchesLocalWhenUnspecified: false
-            )
-        }
+        entry(forWorkspaceAddress: deepLink.workspaceAddress)
     }
 
     func entry(forLocation location: WorkspaceLocation) -> JoinedGroupEntry? {

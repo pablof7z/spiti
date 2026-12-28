@@ -53,8 +53,7 @@ internal fun workspaceLauncherCommands(
             addCommand(WorkspaceCommandID.PAGE_SETTINGS, "Page Settings", "Note") { onPageAction(LauncherPageAction.SETTINGS) }
             addCommand(WorkspaceCommandID.NOTE_HISTORY, "Changes", "Note") { onPageAction(LauncherPageAction.CHANGES) }
             addCommand(WorkspaceCommandID.COPY_MARKDOWN, "Copy Markdown", "Clipboard") { onCopy(currentNote) }
-            val activeGroupName = state.joinedGroups.firstOrNull { it.id == groupId }?.name
-            NotesInviteLinkParser.buildNoteUri(activeGroupName, logicalPath)?.let { uri ->
+            NotesInviteLinkParser.buildNoteUrl(groupId, logicalPath)?.let { uri ->
                 addCommand(WorkspaceCommandID.COPY_URI, "Copy URI", "Clipboard") { onCopy(uri) }
             }
         }
@@ -67,7 +66,14 @@ internal fun workspaceLauncherCommands(
             add(WorkspaceCommand(LauncherTarget.Path(catalog.logicalPath(view.id)), view.title, "Views"))
         }
         for (group in state.joinedGroups) {
-            addCommand(WorkspaceCommandID.switchGroup(group.id), group.name, "Groups") { store.switchGroup(group.id) }
+            add(WorkspaceCommand(
+                WorkspaceCommandID.switchGroupTarget(group.id),
+                group.name,
+                "Groups",
+            ) {
+                store.switchGroup(group.id)
+                PluginCommandOutcome.Handled
+            })
         }
         for (plugin in store.pluginHost.launcherCommands()) {
             val command = plugin.command
@@ -84,33 +90,31 @@ internal fun workspaceLauncherCommands(
     val pinnedCommands = buildList {
         for (resolved in store.resolveWorkspacePinnedCommands(scope).launchableInWorkspace()) {
             val pin = resolved.pin
-            val cmdId = pin.commandId?.takeIf { it.isNotBlank() }
-            val pinPath = pin.path?.takeIf { it.isNotBlank() }
-            if (cmdId != null) {
-                if (cmdId == WorkspaceCommandID.NEW_NOTE) {
-                    if (!state.canMutateGroupSettings) continue
-                    val target = LauncherTarget.Command(cmdId, pin.arguments)
-                    add(WorkspaceCommand(target, pin.displayLabel, "Pinned", resolved.definedAt.authoredPath) {
-                        val dirArg = pin.arguments["directory"].orEmpty()
-                        val dir = store.resolvePinnedCommandDirectory(scope, dirArg)
-                            ?: return@WorkspaceCommand PluginCommandOutcome.Handled
-                        store.createNote(inDirectory = dir)
-                        PluginCommandOutcome.Handled
-                    })
-                } else {
-                    val base = baseByTarget[LauncherTarget.Command(cmdId)] ?: continue
-                    val target = LauncherTarget.Command(cmdId, pin.arguments)
-                    if (target !in baseByTarget) {
-                        add(WorkspaceCommand(target, pin.displayLabel, "Pinned", resolved.definedAt.authoredPath, base.perform))
-                    }
-                }
-            } else if (pinPath != null) {
-                val target = LauncherTarget.Path(pinPath)
+            val cmdId = pin.commandId.takeIf { it.isNotBlank() } ?: continue
+            if (cmdId == WorkspaceCommandID.OPEN_URI) {
+                val uri = pin.arguments["uri"]?.takeIf { it.isNotBlank() } ?: continue
+                val target = LauncherTarget.Command(cmdId, pin.arguments)
                 if (target !in baseByTarget) {
                     add(WorkspaceCommand(target, pin.displayLabel, "Pinned", resolved.definedAt.authoredPath) {
-                        store.openLogicalPath(pinPath) {}
+                        store.openLogicalPath(uri) {}
                         PluginCommandOutcome.Handled
                     })
+                }
+            } else if (cmdId == WorkspaceCommandID.NEW_NOTE) {
+                if (!state.canMutateGroupSettings) continue
+                val target = LauncherTarget.Command(cmdId, pin.arguments)
+                add(WorkspaceCommand(target, pin.displayLabel, "Pinned", resolved.definedAt.authoredPath) {
+                    val dirArg = pin.arguments["directory"].orEmpty()
+                    val dir = store.resolvePinnedCommandDirectory(scope, dirArg)
+                        ?: return@WorkspaceCommand PluginCommandOutcome.Handled
+                    store.createNote(inDirectory = dir)
+                    PluginCommandOutcome.Handled
+                })
+            } else {
+                val base = baseByTarget[LauncherTarget.Command(cmdId)] ?: continue
+                val target = LauncherTarget.Command(cmdId, pin.arguments)
+                if (target !in baseByTarget) {
+                    add(WorkspaceCommand(target, pin.displayLabel, "Pinned", resolved.definedAt.authoredPath, base.perform))
                 }
             }
         }

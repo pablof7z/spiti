@@ -337,7 +337,7 @@ final class PluginHostTests: XCTestCase {
         )
 
         let commands = store.pluginHost.launcherCommands()
-        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Mount Mosaico View" && $0.command.acceptsScopedCreationPath })
+        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Mount Mosaico View" && $0.command.parameters.first(where: { $0.id == "path" })?.acceptsFreeformPath == true })
         XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Send Action to Agent" && $0.command.parameters.count == 2 })
         XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Refresh Roster" })
         XCTAssertFalse(commands.contains { $0.pluginID == "mosaico" && ($0.command.id == "open-channels" || $0.command.id == "open-sessions") })
@@ -1179,8 +1179,8 @@ final class PluginHostTests: XCTestCase {
         )
         host.withActiveScene("scene-b") {
             host.navigation.openPluginTarget(
-                PluginNavigationTarget(descriptor: descriptor, dispositionSupport: .allPaneTargets(default: .newTab)),
-                disposition: .newTab,
+                PluginNavigationTarget(descriptor: descriptor, capabilities: .allPaneTargets(default: .newTab)),
+                placement: PanePlacement(disposition: .newTab),
                 revealIfOpen: false
             )
         }
@@ -1192,8 +1192,8 @@ final class PluginHostTests: XCTestCase {
             host.unregisterScene(sceneID: "scene-b", token: tokenB)
             XCTAssertFalse(host.isCommandSceneAvailable)
             host.navigation.openPluginTarget(
-                PluginNavigationTarget(descriptor: descriptor, dispositionSupport: .allPaneTargets(default: .newTab)),
-                disposition: .newTab,
+                PluginNavigationTarget(descriptor: descriptor, capabilities: .allPaneTargets(default: .newTab)),
+                placement: PanePlacement(disposition: .newTab),
                 revealIfOpen: false
             )
         }
@@ -1213,7 +1213,7 @@ final class PluginHostTests: XCTestCase {
                         title: "Bad Action",
                         subtitle: nil,
                         systemImage: "hammer",
-                        perform: { _, _ in nil }
+                        perform: { _ in nil }
                     )
                 ]
             }
@@ -1258,14 +1258,14 @@ final class PluginHostTests: XCTestCase {
             executionMode: "foreground",
             isAvailable: { true },
             unavailableReason: { nil },
-            perform: { _, _ in .executed(nil) }
+            perform: { _, _, _ in .executed(nil) }
         ))
         router.registerAppCommand(AppCommandRegistration(
             id: CommandID.newWindow,
             executionMode: "foreground",
             isAvailable: { true },
             unavailableReason: { nil },
-            perform: { _, _ in .executed(nil) }
+            perform: { _, _, _ in .executed(nil) }
         ))
 
         // At zero windows: programmatic app-scoped commands (e.g. window.new) are available,
@@ -2576,7 +2576,7 @@ final class PluginHostTests: XCTestCase {
 
     func testSpitiDeepLinkPresentationRespectsLocalGroupAndRootPath() throws {
         let localLink = try XCTUnwrap(SpitiNoteDeepLink(url: URL(string: "spiti://local/books")!))
-        XCTAssertFalse(localLink.matches(groupID: UUID(), groupName: "Family", matchesLocalWhenUnspecified: false))
+        XCTAssertFalse(localLink.matches(groupID: UUID()))
 
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-deeplink-pres-\(UUID().uuidString)")
@@ -2587,7 +2587,7 @@ final class PluginHostTests: XCTestCase {
         try store.notes.saveNote(path: "projects/alpha.md", markdown: "# Alpha\n")
         try store.reload()
 
-        let pres = try XCTUnwrap(store.linkPresentation(for: "spiti://note?group=local&path=books.md", from: "projects/alpha.md"))
+        let pres = try XCTUnwrap(store.linkPresentation(for: "spiti://local/books.md", from: "projects/alpha.md"))
         XCTAssertEqual(pres.title, "Root Books")
         XCTAssertEqual(pres.icon, .text("📚"))
     }

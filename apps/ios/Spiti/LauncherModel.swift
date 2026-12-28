@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import Foundation
 
 // MARK: - Launcher Tabs & Persistent Keys
@@ -242,17 +243,15 @@ enum CommandPalettePathFormatter {
     static func uri(
         for rawPath: String,
         in catalog: LogicalPathCatalog = .empty,
-        groupName: String?
+        groupID: UUID?
     ) -> String {
         let relative = relativePath(for: rawPath)
-        let logical = catalog.logicalPath(forStorage: relative)
-        if let deepLink = SpitiNoteDeepLink(groupName: groupName, path: logical) {
+        let logical = relative.lowercased() == "readme.md" ? "/" : catalog.logicalPath(forStorage: relative)
+        let address: SpitiWorkspaceAddress = groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal
+        if let deepLink = SpitiNoteDeepLink(workspaceAddress: address, path: logical) {
             return deepLink.uri.absoluteString
         }
-        let slug = groupName.map(SpitiNoteDeepLink.slugifyGroupName) ?? ""
-        let host = slug.isEmpty ? SpitiNoteDeepLink.localGroupToken : slug
-        let normalizedLogical = logical.hasPrefix("/") ? logical : "/\(logical)"
-        return "spiti://\(host)\(normalizedLogical)"
+        return logical
     }
 }
 
@@ -388,7 +387,6 @@ struct LauncherCommandDescriptor: Equatable, Hashable {
     let isDestructive: Bool
     let boundTarget: LauncherBoundTarget?
     let footerVerb: String
-    let dispositionSupport: DispositionSupport
 
     init(
         target: CommandTarget,
@@ -400,8 +398,7 @@ struct LauncherCommandDescriptor: Equatable, Hashable {
         acceptsTypedTitle: Bool = false,
         isDestructive: Bool = false,
         boundTarget: LauncherBoundTarget? = nil,
-        footerVerb: String = "run",
-        dispositionSupport: DispositionSupport = .none
+        footerVerb: String = "run"
     ) {
         self.target = target
         self.title = title
@@ -413,13 +410,11 @@ struct LauncherCommandDescriptor: Equatable, Hashable {
         self.isDestructive = isDestructive
         self.boundTarget = boundTarget
         self.footerVerb = footerVerb
-        self.dispositionSupport = dispositionSupport
     }
 }
 
-struct LauncherCommand {
+struct LauncherCommand: Equatable, Hashable {
     let descriptor: LauncherCommandDescriptor
-    let perform: @MainActor (_ typedTitle: String?, _ disposition: OpenDisposition?) -> Void
 
     var target: CommandTarget { descriptor.target }
 }
@@ -517,9 +512,9 @@ struct LauncherItem: Identifiable, Equatable {
         } else {
             switch kind {
             case .note(let path, _, _):
-                self.target = .path(LogicalPathCatalog.empty.canonicalLogicalPath(forStorage: path))
+                self.target = .openPath(LogicalPathCatalog.empty.canonicalLogicalPath(forStorage: path))
             case .folder(let path):
-                self.target = .path(CanonicalLogicalPath(path))
+                self.target = .openPath(CanonicalLogicalPath(path))
             case .create, .urlAction:
                 self.target = nil
             case .command(let descriptor, _):
@@ -576,24 +571,23 @@ struct LauncherItem: Identifiable, Equatable {
         commandDescriptor?.boundTarget
     }
 
-    var dispositionSupport: DispositionSupport {
+    @MainActor
+    func openTargetCapabilities(catalog: ParameterizedCommandCatalog? = nil) -> OpenTargetCapabilities? {
         switch kind {
-        case .note, .folder:
+        case .note, .folder, .create:
             return .allPaneTargets(default: .currentPane)
         case .urlAction(let action):
-            guard action.operation == .open else { return .none }
+            guard action.operation == .open else { return nil }
             switch action.target.destination {
             case .browser:
                 return .webLink(surface: .launcher)
             case .plugin(let pane):
-                return pane.dispositionSupport.dispositionSupport
+                return pane.capabilities
             case .system:
-                return .none
+                return nil
             }
         case .command(let descriptor, _):
-            return descriptor.dispositionSupport
-        case .create:
-            return .allPaneTargets(default: .currentPane)
+            return catalog?.openTargetCapabilities(for: descriptor.target)
         }
     }
 
@@ -787,10 +781,10 @@ enum LauncherRanker {
         return LauncherInput(text: text, query: parsed.query, mode: mode)
     }
 
-    /// Excludes view-open commands (whose `target` is `.path`) when paths are also shown,
+    /// Excludes view-open commands (whose `target` is an open-URI path) when paths are also shown,
     /// preventing duplicate rows alongside the view's own note entry.
     static func nonViewCommands(from commands: [LauncherCommandDescriptor]) -> [LauncherCommandDescriptor] {
-        commands.filter { !$0.target.isPath }
+        commands.filter { $0.target.openLogicalPath == nil }
     }
 
     /// Strips the leading active-scope breadcrumb prefix from an item's breadcrumbs
@@ -815,7 +809,7 @@ enum LauncherRanker {
         forStoragePath path: String,
         pathCatalog: LogicalPathCatalog
     ) -> CommandTarget {
-        .path(pathCatalog.canonicalLogicalPath(forStorage: path))
+        .openPath(pathCatalog.canonicalLogicalPath(forStorage: path))
     }
 
     static func isPinnedNote(
@@ -911,7 +905,7 @@ enum LauncherRanker {
         if item.isCommand { return isParameterizedCommand ? .composeCommand : .none }
         if item.urlAction != nil || item.isCreate { return .none }
         if item.isFolder || item.notePath != nil,
-           case .path(let logicalPath) = item.target,
+           let logicalPath = item.target?.openLogicalPath,
            canonicalDirectory(for: logicalPath, pathCatalog: pathCatalog) != nil {
             if mode == .rightArrow || currentScope?.logicalPath == logicalPath || !visibleParentScopes.contains(logicalPath) {
                 return .lockTargetActions(logicalPath)
@@ -1100,8 +1094,7 @@ enum LauncherRanker {
         context: RankContext,
         commandLookup: [CommandTarget: LauncherCommandDescriptor]
     ) -> LauncherItem? {
-        switch target {
-        case .path(let canonicalPath):
+        if let canonicalPath = target.openLogicalPath {
             if let storagePath = context.pathCatalog.resolveStoragePath(for: canonicalPath),
                let entry = context.visibleEntries.first(where: { $0.path.caseInsensitiveCompare(storagePath) == .orderedSame }) {
                 return makeNoteItem(for: entry, context: context)
@@ -1117,8 +1110,9 @@ enum LauncherRanker {
                 isLauncherPinned: context.pinnedSet.contains(target),
                 isHidden: folderHidden
             )
-
-        case .command, .parameterizedCommand, .scopedCommand, .launcherPreset, .pipeline:
+        }
+        switch target {
+        case .command, .parameterizedCommand, .launcherPreset, .pipeline:
             guard let descriptor = commandLookup[target] else { return nil }
             return LauncherItem(
                 kind: .command(descriptor: descriptor, typedTitle: nil),
@@ -1369,7 +1363,7 @@ enum LauncherRanker {
                 results.append(makeNoteItem(for: ownerEntry, context: context, breadcrumbs: scopeBreadcrumbs))
             } else {
                 let folderPath = scopeDirectory + "/"
-                let target = CommandTarget.path(scope)
+                let target = CommandTarget.openPath(scope)
                 results.append(LauncherItem(
                     kind: .folder(path: folderPath),
                     target: target,
@@ -1639,7 +1633,7 @@ enum LauncherRanker {
                 band = .pathOrFuzzy
                 score = match.score - 20
             }
-            let target = CommandTarget.path(folderScope)
+            let target = CommandTarget.openPath(folderScope)
             let hist = context.history[target]
             let proximity = LauncherPathProximity.compute(anchorSegments: anchorSegments, candidateDir: folderDir, isFolderCandidate: true)
             let parentOfFolder = WorkspacePath.parentDirectory(of: folderDir).lowercased()

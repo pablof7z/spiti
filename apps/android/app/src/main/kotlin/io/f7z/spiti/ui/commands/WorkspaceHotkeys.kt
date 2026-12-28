@@ -61,13 +61,15 @@ data class WorkspaceShortcut(val keyCode: Int, val modifiers: Int) {
 /** Command identifiers shared with the Apple launcher. Plugin commands use the host's canonical ID. */
 internal object WorkspaceCommandID {
     const val NEW_NOTE = "workspace.new-note"
+    const val OPEN_URI = "workspace.open-uri"
+    const val SWITCH_GROUP = "workspace.switch-group"
     const val SAVE_NOTE = "note.save"
-    const val TOGGLE_PIN = "toggle-pin-note"
-    const val DELETE_NOTE = "delete-note"
-    const val PAGE_SETTINGS = "page-settings"
+    const val TOGGLE_PIN = "note.toggle-pin"
+    const val DELETE_NOTE = "note.delete"
+    const val PAGE_SETTINGS = "note.page-settings"
     const val NOTE_HISTORY = "note-history"
-    const val COPY_MARKDOWN = "copy-markdown"
-    const val COPY_URI = "copy-uri"
+    const val COPY_MARKDOWN = "note.copy-markdown"
+    const val COPY_URI = "note.copy-uri"
     const val LAUNCHER = "launcher.open"
     const val SEARCH = "workspace.search"
     const val HOME = "navigation.home"
@@ -75,7 +77,11 @@ internal object WorkspaceCommandID {
     const val FORWARD = "navigation.forward"
     const val SETTINGS = "app.settings"
 
-    fun switchGroup(groupId: String): String = "switch-group-$groupId"
+    fun switchGroupTarget(groupId: String?): LauncherTarget.Command {
+        val address = io.f7z.spiti.domain.invites.NotesInviteLinkParser.deepLinkCodec
+            .workspaceAddressForGroupId(groupId)
+        return LauncherTarget.Command(SWITCH_GROUP, mapOf("group" to address.wireHost))
+    }
 }
 
 @Serializable

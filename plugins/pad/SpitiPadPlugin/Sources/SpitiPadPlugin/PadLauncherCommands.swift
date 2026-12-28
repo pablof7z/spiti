@@ -11,7 +11,14 @@ extension PadUIPlugin {
                 subtitle: "Start an anchored comment thread on the current note",
                 systemImage: "text.bubble",
                 parameters: [
-                    PluginCommandParameter(id: "path", placeholder: "note", kind: .path, semanticType: .path, isOptional: true),
+                    CommandParameter(
+                        id: "path",
+                        placeholder: "note",
+                        kind: .path,
+                        semanticType: .path,
+                        isOptional: true,
+                        acceptsFreeformPath: false
+                    ),
                 ],
                 outputFields: [
                     PluginCommandOutputField(id: "path", label: "Note Path", semanticType: .path),
@@ -20,7 +27,7 @@ extension PadUIPlugin {
                 supportsPipelineExecution: true,
                 requiresInteractiveUI: true,
                 requiresMountedEditor: true,
-                perform: { [weak self, weak context] invocation, _ in
+                perform: { [weak self, weak context] invocation in
                     guard let self, let context,
                           let targetPath = invocation.stringArgument("path") ?? invocation.logicalPath else {
                         throw PadMissingCommandNoteError()
@@ -64,7 +71,7 @@ extension PadUIPlugin {
                 subtitle: "Show or hide the annotation toolbar for this note",
                 systemImage: "highlighter",
                 requiresMountedEditor: true,
-                perform: { [weak self, weak context] invocation, _ in
+                perform: { [weak self, weak context] invocation in
                     guard let self, let context, let targetPath = invocation.logicalPath else {
                         throw PadMissingCommandNoteError()
                     }

@@ -353,6 +353,21 @@ def check_plugin_registry_sync(errors: list[str], root: pathlib.Path = REPO_ROOT
         )
 
 
+def check_placement_vocabulary_sync(errors: list[str], root: pathlib.Path = REPO_ROOT) -> None:
+    gen_script = root / "tools" / "gen_placement_vocabulary.py"
+    if not gen_script.is_file():
+        return
+    res = subprocess.run(
+        [sys.executable, str(gen_script), "--check", "--root", str(root)],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip()
+        errors.append(f"[placement-vocabulary-sync] {detail}")
+
+
 def main() -> int:
     errors: list[str] = []
     check_manifest_backup(errors)
@@ -372,6 +387,7 @@ def main() -> int:
     check_path_layer_guardrails(errors)
     check_no_uniffi_error_message_field(errors)
     check_plugin_registry_sync(errors)
+    check_placement_vocabulary_sync(errors)
 
     if errors:
         print("Android guardrails FAILED:", file=sys.stderr)

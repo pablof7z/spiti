@@ -7,12 +7,16 @@ import org.junit.Test
 
 class PathPinnedCommandsTest {
     @Test
-    fun roundTripsPinnedCommandsAndDropsQuickActions() {
+    fun roundTripsPinnedCommandsWithCanonicalArguments() {
         val pin = PathPinnedCommand(
             id = "bug-report",
             commandId = "workspace.new-note",
-            arguments = mapOf("template" to "/templates/bug", "directory" to "work"),
-            disposition = PinnedOpenDisposition.SPLIT_RIGHT,
+            arguments = mapOf(
+                "template" to "/templates/bug",
+                "directory" to "work",
+                CommandParameterID.DISPOSITION to OpenDisposition.SPLIT_RIGHT.wireValue,
+                CommandParameterID.SPLIT_SIZE to SplitPaneSize.ONE_THIRD.wireValue,
+            ),
             label = "Bug Report",
             icon = "ant",
             order = 0,
@@ -21,8 +25,10 @@ class PathPinnedCommandsTest {
         val encoded = node.toJsonString()!!
         assertTrue(encoded.contains("\"pinned_commands\""))
         assertTrue(encoded.contains("\"command_id\""))
-        assertTrue(encoded.contains("\"split_right\""))
+        assertTrue(encoded.contains("\"split-right\""))
+        assertTrue(encoded.contains("\"33%\""))
         assertFalse(encoded.contains("\"quick_actions\""))
+        assertFalse(encoded.contains("\"split_right\""))
 
         val decoded = SettingsNode.fromJson(encoded)!!
         val pins = PathPinnedCommands.fromNode(decoded)!!
@@ -31,7 +37,8 @@ class PathPinnedCommandsTest {
         assertEquals("workspace.new-note", pins[0].commandId)
         assertEquals("/templates/bug", pins[0].arguments["template"])
         assertEquals("work", pins[0].arguments["directory"])
-        assertEquals(PinnedOpenDisposition.SPLIT_RIGHT, pins[0].disposition)
+        assertEquals(OpenDisposition.SPLIT_RIGHT.wireValue, pins[0].arguments[CommandParameterID.DISPOSITION])
+        assertEquals(SplitPaneSize.ONE_THIRD.wireValue, pins[0].arguments[CommandParameterID.SPLIT_SIZE])
     }
 
     @Test
@@ -40,7 +47,12 @@ class PathPinnedCommandsTest {
             SettingsNode(),
             listOf(
                 PathPinnedCommand(id = "new-bug", commandId = "workspace.new-note", label = "Root Bug"),
-                PathPinnedCommand(id = "inbox", path = "/inbox", label = "Inbox"),
+                PathPinnedCommand(
+                    id = "inbox",
+                    commandId = "workspace.open-uri",
+                    arguments = mapOf("uri" to "/inbox"),
+                    label = "Inbox",
+                ),
             ),
         )
         val spitiNode = PathPinnedCommands.withPinnedCommands(

@@ -6,7 +6,7 @@ import SwiftUI
 enum PluginCommandExecutionOutcome {
     case executed(CommandValue?)
     case missingParameters(
-        dynamicParameters: [PluginCommandParameter],
+        dynamicGroups: [DynamicParameterGroup],
         firstUnboundIndex: Int,
         resolvedArguments: [String: CommandValue]
     )
@@ -27,6 +27,8 @@ extension WorkspaceRootView {
 extension WorkspaceSceneCommandDispatcher {
     /// Pure execution path for plugin launcher commands (used by interactive Omnibar,
     /// `CommandPipelineRunner`, `spiti run`, and hooks). Never touches `launcherSession`.
+    /// Resolves `PanePlacement` from `CommandParameter`s via `ParameterTypeRegistry` and
+    /// propagates it into plugin navigation via `@TaskLocal ActiveCommandPlacement.current`.
     func executePluginLauncherCommand(
         _ hostCmd: PluginLauncherRegistration,
         input: CommandInvocationInput,
@@ -38,27 +40,37 @@ extension WorkspaceSceneCommandDispatcher {
         let resolvedArgs = input.implicitArguments(for: hostCmd.command.parameters)
             .merging(input.arguments) { implicit, supplied in supplied.isBoundValue ? supplied : implicit }
 
-        let dynamic: [PluginCommandParameter]
+        let dynamicGroups: [DynamicParameterGroup]
         if let resolved = input.resolvedDynamicParameters {
-            dynamic = resolved
+            dynamicGroups = resolved.isEmpty ? [] : [DynamicParameterGroup(parentParameterID: "_resolved", parameters: resolved)]
         } else {
-            dynamic = await store.commandCatalog.dynamicParameters(for: hostCmd.canonicalCommandID, boundArguments: resolvedArgs)
+            dynamicGroups = await store.commandCatalog.dynamicParameterGroups(
+                for: hostCmd.canonicalCommandID,
+                boundArguments: resolvedArgs
+            )
         }
         guard !Task.isCancelled, canProceed() else { return .cancelled }
         guard store.pluginHost.isCommandSceneAvailable else {
             return .unavailable("The invoking workspace window closed.")
         }
-        let allParams = hostCmd.command.parameters + dynamic
+
+        let resolvedSchema = ParameterTypeRegistry.shared.resolveSchema(
+            base: hostCmd.command.parameters,
+            boundArguments: resolvedArgs,
+            pluginDynamic: dynamicGroups
+        )
+        let allParams = resolvedSchema.parameters
         if let firstUnbound = allParams.firstIndex(where: { param in
-            !param.isOptional && (resolvedArgs[param.id]?.isBoundValue != true)
+            !param.isOptional && (resolvedArgs[param.id]?.isBoundValue != true) && param.defaultValue == nil
         }) {
             return .missingParameters(
-                dynamicParameters: dynamic,
+                dynamicGroups: dynamicGroups,
                 firstUnboundIndex: firstUnbound,
                 resolvedArguments: resolvedArgs
             )
         }
 
+        let placement = allParams.resolvePlacement(from: resolvedArgs)
         let invocation = PluginCommandInvocation(
             logicalPath: invocationPath,
             selection: contextSelection,
@@ -71,7 +83,9 @@ extension WorkspaceSceneCommandDispatcher {
             return .unavailable("The invoking workspace window closed.")
         }
         do {
-            let value = try await hostCmd.command.perform(invocation, input.disposition?.pluginOpenDisposition)
+            let value = try await ActiveCommandPlacement.$current.withValue(placement) {
+                try await hostCmd.command.perform(invocation)
+            }
             guard store.pluginHost.isCommandSceneAvailable else {
                 return .unavailable("The invoking workspace window closed.")
             }
@@ -83,13 +97,19 @@ extension WorkspaceSceneCommandDispatcher {
 
     /// Generic prompt handoff when any built-in executable command is invoked interactively
     /// without all of its required parameters bound.
-    private func promptIfMissingRequiredParameter(
+    func promptIfMissingRequiredParameter(
         for command: ExecutableCommandDescriptor,
         input: CommandInvocationInput,
         canPrompt: Bool
     ) -> Bool {
+        let resolved = ParameterTypeRegistry.shared.resolveSchema(
+            base: command.parameters,
+            boundArguments: input.arguments
+        )
         guard canPrompt,
-              let firstUnbound = command.parameters.firstIndex(where: { !$0.isOptional && input.arguments[$0.id]?.isBoundValue != true }) else {
+              let firstUnbound = resolved.parameters.firstIndex(where: {
+                  !$0.isOptional && input.arguments[$0.id]?.isBoundValue != true && $0.defaultValue == nil
+              }) else {
             return false
         }
         let composition = LauncherPipelineComposition(
@@ -99,7 +119,6 @@ extension WorkspaceSceneCommandDispatcher {
             baseParameters: command.parameters,
             outputFields: command.outputFields,
             boundArguments: input.arguments,
-            disposition: input.disposition,
             activeParameterIndex: firstUnbound,
             snapshot: environment.capturePipelineContext(input)
         )
@@ -141,6 +160,39 @@ extension WorkspaceSceneCommandDispatcher {
         return .failed(reason: "Choose a layout to switch to.")
     }
 
+    func dispatchSwitchGroupCommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
+        let rawGroup = input.stringArgument(SwitchGroupCommandArgs.group)
+        var matchedEntry: JoinedGroupEntry?
+        if let raw = rawGroup, let address = SpitiWorkspaceAddress(wireHost: raw) {
+            let byAddress = Dictionary(
+                environment.joinedGroups.map { entry in
+                    (entry.groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal, entry)
+                },
+                uniquingKeysWith: { first, _ in first }
+            )
+            matchedEntry = byAddress[address]
+        }
+        guard let entry = matchedEntry else {
+            if promptIfMissingRequiredParameter(for: BuiltInExecutableCommands.switchGroup, input: input, canPrompt: canPrompt) {
+                return .executed(nil)
+            }
+            return .failed(reason: "Choose a workspace group to switch to.")
+        }
+        let placement = BuiltInExecutableCommands.switchGroup.parameters.resolvePlacement(from: input.arguments)
+        await environment.dismissLauncherBeforeCommand()
+        if placement?.disposition == .newWindow, let openInNewWindow = environment.openGroupInNewWindow {
+            openInNewWindow(entry)
+            return .executed(nil)
+        }
+        do {
+            try await environment.switchGroup(entry)
+            return .executed(nil)
+        } catch {
+            if input.mode == .interactive { environment.presentAlert(error.localizedDescription) }
+            return .failed(reason: error.localizedDescription)
+        }
+    }
+
     func dispatchCommandTargetAsync(
         _ target: CommandTarget,
         input: CommandInvocationInput
@@ -173,17 +225,6 @@ extension WorkspaceSceneCommandDispatcher {
         let canProceed = {
             guard let launcherToken else { return true }
             return launcherSession.isOpen && launcherSession.presentation.selectionToken == launcherToken
-        }
-
-        func dispatchSynchronousCommand() -> CommandDispatchResult {
-            let useAmbientContext = input.pipelineExecution == nil && input.allowsAmbientEditorContext
-            return dispatchCommandTargetSync(
-                target,
-                invocation: input,
-                disposition: input.disposition,
-                sourcePaneID: input.sourcePaneID,
-                capturedContext: useAmbientContext ? nil : snapshot
-            )
         }
 
         switch target {
@@ -293,10 +334,14 @@ extension WorkspaceSceneCommandDispatcher {
                 switch outcome {
                 case .executed(let value):
                     return .executed(value)
-                case .missingParameters(let dynamic, let firstUnbound, let resolvedArgs):
+                case .missingParameters(let dynamicGroups, let firstUnbound, let resolvedArgs):
                     if canPrompt {
-                        let allParams = hostCmd.command.parameters + dynamic
-                        let activeParam = allParams[firstUnbound]
+                        let resolvedSchema = ParameterTypeRegistry.shared.resolveSchema(
+                            base: hostCmd.command.parameters,
+                            boundArguments: resolvedArgs,
+                            pluginDynamic: dynamicGroups
+                        )
+                        let activeParam = resolvedSchema.parameters[firstUnbound]
                         let initialQuery = activeParam.kind == .path ? activeParam.placeholder : ""
                         launcherSession.open(LauncherPresentationState(
                             spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: initialQuery),
@@ -307,7 +352,7 @@ extension WorkspaceSceneCommandDispatcher {
                                 title: hostCmd.displayTitle,
                                 parameterSummary: hostCmd.command.parameterSummary,
                                 baseParameters: hostCmd.command.parameters,
-                                dynamicParameters: dynamic,
+                                pluginDynamicGroups: dynamicGroups,
                                 outputFields: hostCmd.command.outputFields,
                                 boundArguments: resolvedArgs,
                                 activeParameterIndex: firstUnbound,
@@ -316,7 +361,12 @@ extension WorkspaceSceneCommandDispatcher {
                         ))
                         return .executed(nil)
                     }
-                    let missing = (hostCmd.command.parameters + dynamic)[firstUnbound].placeholder
+                    let resolvedSchema = ParameterTypeRegistry.shared.resolveSchema(
+                        base: hostCmd.command.parameters,
+                        boundArguments: resolvedArgs,
+                        pluginDynamic: dynamicGroups
+                    )
+                    let missing = resolvedSchema.parameters[firstUnbound].placeholder
                     return .failed(reason: "Enter '\(missing)' to run \(hostCmd.displayTitle).")
                 case .cancelled:
                     return .unavailable(reason: "Command cancelled")
@@ -329,7 +379,18 @@ extension WorkspaceSceneCommandDispatcher {
                     return .failed(reason: reason)
                 }
             }
-            return dispatchSynchronousCommand()
+            let useAmbientContext = input.pipelineExecution == nil && input.allowsAmbientEditorContext
+            return dispatchBuiltInCommand(
+                id: id,
+                target: target,
+                invocation: input,
+                capturedContext: useAmbientContext ? nil : snapshot
+            )
+
+        case .parameterizedCommand(let id, let boundArgs):
+            var mergedInput = input
+            mergedInput.arguments = boundArgs.merging(input.arguments) { _, incoming in incoming }
+            return await dispatchSnapshotCommand(.command(id: id), input: mergedInput, snapshot: snapshot, sceneID: sceneID)
 
         case .pipeline(let pipelineID):
             guard input.pipelineExecution == nil else {
@@ -360,10 +421,12 @@ extension WorkspaceSceneCommandDispatcher {
                         baseParameters: desc?.parameters ?? [],
                         outputFields: desc?.outputFields ?? [],
                         boundArguments: step.arguments,
-                        disposition: step.disposition,
                         savedBindingIDs: Set(pipeline.steps[index].arguments.keys)
                     )
-                    draftStep.updateDynamicParameters(schemas[step.id] ?? [])
+                    let dynamic = schemas[step.id] ?? []
+                    if !dynamic.isEmpty {
+                        draftStep.updateDynamicGroups([DynamicParameterGroup(parentParameterID: "_dynamic", parameters: dynamic)])
+                    }
                     compSteps.append(draftStep)
                 }
                 var composition = LauncherPipelineComposition(
@@ -387,8 +450,19 @@ extension WorkspaceSceneCommandDispatcher {
             }
             return await environment.executePipelineSteps(steps, snapshot, true)
 
-        default:
-            return dispatchSynchronousCommand()
+        case .launcherPreset(let id):
+            guard let preset = KeymapStore.shared.preset(id: id) else {
+                let label = KeymapStore.shared.title(for: target)
+                environment.showToast("Preset not found: \(label)")
+                return .staleTarget(label: label)
+            }
+            launcherSession.open(LauncherPresentationState(
+                spec: preset.spec,
+                querySelection: .end,
+                selectionToken: UUID(),
+                composition: nil
+            ))
+            return .executed(nil)
         }
     }
 }

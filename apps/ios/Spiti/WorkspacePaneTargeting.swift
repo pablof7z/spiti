@@ -203,14 +203,14 @@ extension WorkspaceLayoutController {
     func placeInWorkspace(
         _ selection: WorkspaceSidebarSelection,
         autoFocus: Bool = false,
-        disposition: OpenDisposition,
+        placement: PanePlacement,
         sourcePaneID: UUID?,
         availableSize: CGSize?
     ) -> UUID? {
         let paneID = sourcePaneID ?? activePaneID
         guard let sourceTab = tabs.first(where: { $0.root.containsPane(id: paneID) }) else { return nil }
         let size = availableSize.flatMap { $0.width > 0 ? $0 : nil }
-        switch disposition {
+        switch placement.disposition {
         case .currentPane:
             if !selection.isPendingURI {
                 navigatePane(id: paneID, to: selection)
@@ -219,14 +219,15 @@ extension WorkspaceLayoutController {
                 }
             }
             return paneID
-        case .split(let direction, let splitSize):
+        case .splitRight, .splitLeft, .splitDown, .splitUp:
+            guard let direction = placement.disposition.splitDirection else { return nil }
             if sourceTab.id != activeTabID { selectTab(id: sourceTab.id) }
             if !splitPane(
                 id: paneID, direction: direction, opening: selection,
                 autoFocus: autoFocus, availableSize: size
             ) {
                 createTab(opening: selection, autoFocus: autoFocus)
-            } else if let splitSize {
+            } else if let splitSize = placement.splitSize {
                 applySplitSize(
                     forPaneID: activePaneID,
                     axis: direction.splitAxis,
@@ -252,8 +253,7 @@ extension WorkspaceLayoutController {
     func openOrReuseTargetPane(
         selection: WorkspaceSidebarSelection,
         explicitTargetName: String?,
-        disposition: OpenDisposition,
-        widthSpec: SplitPaneSize?,
+        placement: PanePlacement,
         rootContainerWidth: CGFloat,
         availableSize: CGSize? = nil,
         sourcePaneID: UUID? = nil,
@@ -263,19 +263,19 @@ extension WorkspaceLayoutController {
             ?? CGSize(width: rootContainerWidth, height: 800)
         let target = PaneCommandTarget(explicitTargetName)
         if let target, let existing = findPane(matching: target) {
-            if disposition != .backgroundTab && existing.tabID != activeTabID {
+            if placement.disposition != .backgroundTab && existing.tabID != activeTabID {
                 selectTab(id: existing.tabID)
             }
             if !selection.isPendingURI {
                 navigatePane(id: existing.paneID, to: selection)
             }
-            if disposition != .backgroundTab {
+            if placement.disposition != .backgroundTab {
                 focusPane(id: existing.paneID)
             }
-            if let explicitSize = widthSpec ?? disposition.splitSize {
+            if let explicitSize = placement.splitSize {
                 applySplitSize(
                     forPaneID: existing.paneID,
-                    axis: disposition.splitDirection?.splitAxis ?? .vertical,
+                    axis: placement.disposition.splitDirection?.splitAxis ?? .vertical,
                     size: explicitSize,
                     rootContainerSize: resolvedContainerSize
                 )
@@ -286,7 +286,7 @@ extension WorkspaceLayoutController {
 
         let originalPaneID = sourcePaneID ?? activePaneID
         guard let resolvedPaneID = placeInWorkspace(
-            selection, disposition: disposition, sourcePaneID: originalPaneID,
+            selection, placement: placement, sourcePaneID: originalPaneID,
             availableSize: availableSize
         ) else { return nil }
 
@@ -295,14 +295,6 @@ extension WorkspaceLayoutController {
                 pane.targetName = name
             }
             persistImmediately()
-        }
-        if let widthSpec {
-            applySplitSize(
-                forPaneID: resolvedPaneID,
-                axis: disposition.splitDirection?.splitAxis ?? .vertical,
-                size: widthSpec,
-                rootContainerSize: resolvedContainerSize
-            )
         }
         if selection.isPendingURI && resolvedPaneID != originalPaneID {
             onPendingPaneCreated(resolvedPaneID)

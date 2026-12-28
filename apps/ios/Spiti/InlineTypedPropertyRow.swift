@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -756,7 +757,7 @@ struct InlineTypedPropertyRow: View {
                 WorkspaceNavigator.openExternalURL(
                     webURL,
                     surface: .note,
-                    disposition: disposition,
+                    placement: PanePlacement(disposition: disposition),
                     openURL: openURL,
                     openWebLink: webLinkHandler
                 )

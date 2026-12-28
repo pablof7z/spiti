@@ -87,18 +87,11 @@ final class WorkspacePool: ObservableObject {
     }
 
     #if targetEnvironment(macCatalyst)
-    /// Pending detached-window open request originating from the local IPC command server.
-    struct PendingDetachedOpen: Equatable {
-        let token = UUID()
-        let windowID: UUID
-        let target: DetachedWindowTarget
-        let activate: Bool
-    }
-    @Published var pendingDetachedOpen: PendingDetachedOpen?
     private var activeCliPairingHost: DevicePairingHost?
     private var activeCliPairingTask: Task<Void, Never>?
     #endif
 
+    let windowRegistry = WorkspaceWindowRegistry()
     let storageDirectory: URL
     let pairingCoordinator: DevicePairingCoordinator
     let sharingEnabled: Bool
@@ -133,6 +126,9 @@ final class WorkspacePool: ObservableObject {
         self.pairingCoordinator = DevicePairingCoordinator(storageDirectory: storageDirectory)
         self.groupRegistry = (try? GroupRegistryStore(storageDirectory: storageDirectory).load()) ?? GroupRegistry()
         self.lastActiveLocation = Self.loadSelectedLocation(in: storageDirectory)
+        GroupRegistry.activeGroupsProvider = { [weak self] in
+            self?.groupRegistry.groups ?? []
+        }
 
         self.memoryWarningObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -353,9 +349,8 @@ final class WorkspacePool: ObservableObject {
     ) {
         windowLocations[windowID] = location
         windowActiveStates[windowID] = isActive
-        if let windowSceneID, !windowSceneID.isEmpty,
-           windowSceneIDs.updateValue(windowSceneID, forKey: windowID) != windowSceneID {
-            commandRouter.notifyDispatcherWaiters()
+        if let windowSceneID, !windowSceneID.isEmpty {
+            windowSceneIDs[windowID] = windowSceneID
         }
         if isDetached {
             detachedWindowIDs.insert(windowID)
@@ -367,6 +362,22 @@ final class WorkspacePool: ObservableObject {
             focusedWindowID = windowID
             focusedLocation = location
         }
+        if !isDetached {
+            let crossedZeroToNonZero = windowRegistry.registerWindow(
+                id: windowID,
+                location: location,
+                sceneID: windowSceneID,
+                hasDispatcher: { [weak self] id in self?.commandRouter.hasDispatcher(forSceneID: id) ?? false }
+            )
+            #if targetEnvironment(macCatalyst)
+            if crossedZeroToNonZero {
+                MacMenuBarBridge.shared.setWindowVisible(true)
+            }
+            #endif
+        }
+        commandRouter.onSceneDispatcherRegistered = { [weak self] sceneID in
+            self?.windowRegistry.handleSceneDispatcherRegistered(sceneID: sceneID)
+        }
         reconcileSyncActivity()
     }
 
@@ -376,9 +387,11 @@ final class WorkspacePool: ObservableObject {
     }
 
     func waitForCommandScene(windowID: UUID) async -> String? {
-        await commandRouter.waitForWindowDispatcher(sceneID: { [weak self] in
-            self?.windowSceneIDs[windowID]
-        })
+        await windowRegistry.waitForCommandScene(
+            windowID: windowID,
+            timeout: .seconds(5),
+            hasDispatcher: { [weak self] id in self?.commandRouter.hasDispatcher(forSceneID: id) ?? false }
+        )
     }
 
     func setWindowActiveLayout(_ layoutID: WorkspaceLayoutID, for windowID: UUID) {
@@ -423,20 +436,15 @@ final class WorkspacePool: ObservableObject {
     }
 
     func setWindowActive(_ windowID: UUID, isActive: Bool) {
-        let previouslyActive = hasActiveWindow
         windowActiveStates[windowID] = isActive
         if isActive {
             focusedWindowID = windowID
             if let location = windowLocations[windowID] {
                 focusedLocation = location
             }
+            windowRegistry.markWindowFocused(windowID)
         }
         reconcileSyncActivity()
-        if !previouslyActive && hasActiveWindow {
-            for session in sessions.values {
-                session.store.scheduleReconcileFolder()
-            }
-        }
     }
 
     func unregisterWindow(_ windowID: UUID) {
@@ -445,8 +453,14 @@ final class WorkspacePool: ObservableObject {
         windowSceneIDs.removeValue(forKey: windowID)
         activeLayoutByWindow.removeValue(forKey: windowID)
         detachedWindowIDs.remove(windowID)
+        let crossedToZero = windowRegistry.unregisterWindow(id: windowID)
+        #if targetEnvironment(macCatalyst)
+        if crossedToZero && windowLocations.isEmpty {
+            MacMenuBarBridge.shared.setWindowVisible(false)
+        }
+        #endif
         if focusedWindowID == windowID {
-            if let nextActive = windowActiveStates.first(where: { $0.value })?.key ?? windowLocations.keys.first {
+            if let nextActive = windowRegistry.primaryFallbackWindowID() ?? windowLocations.keys.first {
                 focusedWindowID = nextActive
                 focusedLocation = windowLocations[nextActive]
             } else {
@@ -480,14 +494,11 @@ final class WorkspacePool: ObservableObject {
 
     func reconcileSyncActivity() {
         #if targetEnvironment(macCatalyst)
-        // On Mac Catalyst, Spiti+ stays resident in the menu bar as the machine's Spiti node
-        // even when all windows are closed, so P2P sync remains active while switching the
-        // Dock activation policy between `.regular` (windows open) and `.accessory` (menu bar).
         let shouldBeActive = !ProcessInfo.isBenchmarkIsolated
-        MacMenuBarBridge.shared.setWindowVisible(!windowLocations.isEmpty)
         #else
         let shouldBeActive = hasActiveWindow
         #endif
+        guard wasAnyWindowActive != shouldBeActive else { return }
         wasAnyWindowActive = shouldBeActive
         for session in sessions.values {
             session.coordinator.setActive(shouldBeActive)
@@ -501,27 +512,11 @@ final class WorkspacePool: ObservableObject {
     }
 
     func primaryFallbackWindowID() -> UUID? {
-        if let focusedWindowID, !detachedWindowIDs.contains(focusedWindowID), windowLocations[focusedWindowID] != nil {
-            return focusedWindowID
-        }
-        if let activePrimary = windowActiveStates.first(where: { $0.value && !detachedWindowIDs.contains($0.key) })?.key {
-            return activePrimary
-        }
-        return windowLocations.keys.first(where: { !detachedWindowIDs.contains($0) })
+        windowRegistry.primaryFallbackWindowID()
     }
 
     func preferredWindowID(for location: WorkspaceLocation, fallback: UUID) -> UUID {
-        let matchingPrimary = windowLocations.compactMap { id, loc -> UUID? in
-            guard loc == location, !detachedWindowIDs.contains(id) else { return nil }
-            return id
-        }
-        if let focusedWindowID, matchingPrimary.contains(focusedWindowID) {
-            return focusedWindowID
-        }
-        if let activeMatch = matchingPrimary.first(where: { windowActiveStates[$0] == true }) {
-            return activeMatch
-        }
-        return matchingPrimary.first ?? fallback
+        windowRegistry.primaryWindowID(for: location) ?? fallback
     }
 
     func routeDeepLink(_ deepLink: SpitiNoteDeepLink, toWindowID windowID: UUID, activate: Bool = true) {
@@ -545,12 +540,6 @@ final class WorkspacePool: ObservableObject {
     }
 
     #if targetEnvironment(macCatalyst)
-    func consumePendingDetachedOpen(_ token: UUID) {
-        if pendingDetachedOpen?.token == token {
-            pendingDetachedOpen = nil
-        }
-    }
-
     func handleCommand(_ command: MacAppCommand) async -> MacAppCommandResponse {
         switch command {
         case .ping:
@@ -566,30 +555,6 @@ final class WorkspacePool: ObservableObject {
             } catch {
                 return .failure(error.localizedDescription)
             }
-        case .navigate(let navigate):
-            return await handleNavigateCommand(navigate)
-        case .openFolder(let openFolder):
-            switch await openLocalFolderWindow(
-                folderURL: URL(fileURLWithPath: openFolder.folder, isDirectory: true),
-                relativePath: openFolder.path,
-                disposition: openFolder.disposition,
-                activate: openFolder.activate,
-                createIfMissing: openFolder.createIfMissing
-            ) {
-            case .success(let opened):
-                return finishCommand(
-                    .executed(CommandOutputSchemas.folderWindowValue(
-                        window: ActiveSceneTracker.shared.windowHandle(for: opened.sceneID),
-                        uri: opened.folderURL.absoluteString,
-                        folder: opened.folderURL.path
-                    )),
-                    activate: openFolder.activate
-                )
-            case .failure(let error):
-                return .failure(error.localizedDescription)
-            }
-        case .openURI(let openURI):
-            return await handleOpenURICommand(openURI)
         case .run(let run):
             return await handleRunCommand(run)
         }
@@ -676,7 +641,8 @@ final class WorkspacePool: ObservableObject {
         }
         SpitiMacAppDelegate.allowWindowCreation()
         MacMenuBarBridge.shared.activateApp()
-        if !WorkspaceCommandRouter.shared.openNewWindowIfAvailable() {
+        let request = NewWindowOpenRequest()
+        if !commandRouter.openNewWindowIfAvailable(request: request) {
             UIApplication.shared.requestSceneSessionActivation(
                 nil,
                 userActivity: nil,
@@ -684,12 +650,8 @@ final class WorkspacePool: ObservableObject {
                 errorHandler: nil
             )
         }
-        let deadline = Date().addingTimeInterval(3.0)
-        while Date() < deadline {
-            if let id = primaryFallbackWindowID() {
-                return .ready(id)
-            }
-            try? await Task.sleep(for: .milliseconds(50))
+        if let readyID = await windowRegistry.waitForPrimaryWindow(timeout: .seconds(3)) {
+            return .ready(readyID)
         }
         return .failed("Timed out opening a Spiti+ workspace window.")
     }
@@ -700,24 +662,40 @@ final class WorkspacePool: ObservableObject {
         receivingWindowID: UUID? = nil,
         existingNoteOnly: Bool = false
     ) async -> CommandDispatchResult {
-        let targetGroupID: UUID?
+        let targetEntry = groupRegistry.entry(forWorkspaceAddress: deepLink.workspaceAddress)
         let targetLocation: WorkspaceLocation
-        let targetEntry: JoinedGroupEntry?
-        if deepLink.groupID != nil || deepLink.groupName != nil {
-            guard let entry = groupRegistry.entry(matching: deepLink) else {
-                return .failed(reason: "Workspace is not linked on this device.")
-            }
-            targetGroupID = entry.groupID
-            targetLocation = entry.location
-            targetEntry = entry
+        if let targetEntry {
+            targetLocation = targetEntry.location
+        } else if deepLink.workspaceAddress == .defaultLocal {
+            targetLocation = lastActiveLocation
         } else {
-            targetLocation = receivingWindowID.flatMap { windowLocations[$0] } ?? focusedLocation ?? lastActiveLocation
-            targetEntry = groupRegistry.entry(forLocation: targetLocation)
-            targetGroupID = targetEntry?.groupID
+            return .failed(reason: "Workspace is not linked on this device.")
         }
 
         if existingNoteOnly, !(await existingNoteIsAvailable(deepLink, in: targetLocation)) {
             return .unavailable(reason: "That note is unavailable.")
+        }
+
+        if deepLink.placement?.disposition == .newWindow {
+            if activate {
+                SpitiMacAppDelegate.allowWindowCreation()
+                MacMenuBarBridge.shared.activateApp()
+            }
+            if !commandRouter.openWorkspaceWindowIfAvailable(targetLocation) {
+                let request = NewWindowOpenRequest()
+                _ = commandRouter.openNewWindowIfAvailable(request: request)
+                _ = await commandRouter.waitForNewWindowRequest(request.requestID, timeout: .seconds(5))
+            }
+            if let windowID = await windowRegistry.waitForWindow(at: targetLocation, timeout: .seconds(4)),
+               let sceneID = await waitForCommandScene(windowID: windowID),
+               let dispatcher = commandRouter.dispatcher(forSceneID: sceneID) {
+                return await dispatcher.openResolvedURI(
+                    deepLink.path,
+                    placement: PanePlacement(disposition: .currentPane),
+                    dismissNavigationOverlays: activate
+                )
+            }
+            return .failed(reason: "Timed out opening a new workspace window.")
         }
 
         let fallbackPrimaryID: UUID
@@ -728,51 +706,8 @@ final class WorkspacePool: ObservableObject {
             return .failed(reason: message)
         }
 
-        if deepLink.disposition == .newWindow {
-            let session: WorkspaceSession
-            if let warm = cachedSession(for: targetLocation) {
-                session = warm
-            } else {
-                do {
-                    session = try await openSession(for: targetLocation, priority: .userInitiated)
-                } catch {
-                    return .failed(reason: "Failed to open group workspace: \(error.localizedDescription)")
-                }
-            }
-            guard let selection = session.store.resolveSelection(
-                forDeepLinkPath: deepLink.path, existingOnly: existingNoteOnly
-            ) else {
-                return .failed(reason: "Could not resolve path: \(deepLink.path)")
-            }
-            let isDraft: Bool
-            if case .newDraft = selection { isDraft = true } else { isDraft = false }
-            let target = DetachedWindowTarget(
-                location: targetLocation,
-                sidebarSelection: selection,
-                autoFocus: isDraft
-            )
-            pendingDetachedOpen = PendingDetachedOpen(
-                windowID: fallbackPrimaryID,
-                target: target,
-                activate: activate
-            )
-            if activate {
-                MacMenuBarBridge.shared.activateApp()
-            }
-            return .executed(nil)
-        }
-
-        guard let resolvedDeepLink = SpitiNoteDeepLink(
-            groupID: targetGroupID,
-            path: deepLink.path,
-            itemID: deepLink.itemID,
-            disposition: deepLink.disposition
-        ) else {
-            return .failed(reason: "Could not construct navigation target for path: \(deepLink.path)")
-        }
-
         let targetWindowID = preferredWindowID(for: targetLocation, fallback: fallbackPrimaryID)
-        if let targetEntry, windowLocations[targetWindowID] != targetLocation {
+        if windowLocations[targetWindowID] != targetLocation, let targetEntry {
             do {
                 _ = try await switchGroup(to: targetEntry, in: targetWindowID)
                 pendingWindowSwitch = PendingWindowSwitch(windowID: targetWindowID, location: targetLocation)
@@ -780,22 +715,20 @@ final class WorkspacePool: ObservableObject {
                 return .failed(reason: error.localizedDescription)
             }
         }
-        routeDeepLink(resolvedDeepLink, toWindowID: targetWindowID, activate: activate)
+        if let sceneID = await waitForCommandScene(windowID: targetWindowID),
+           let dispatcher = commandRouter.dispatcher(forSceneID: sceneID) {
+            if activate { MacMenuBarBridge.shared.activateApp() }
+            return await dispatcher.openResolvedURI(
+                deepLink.path,
+                placement: deepLink.placement ?? PanePlacement(disposition: .currentPane),
+                dismissNavigationOverlays: activate
+            )
+        }
+        routeDeepLink(deepLink, toWindowID: targetWindowID, activate: activate)
         if activate {
             MacMenuBarBridge.shared.activateApp()
         }
         return .executed(nil)
-    }
-
-    private func handleNavigateCommand(_ command: MacAppNavigateCommand) async -> MacAppCommandResponse {
-        guard let deepLink = SpitiNoteDeepLink(
-            groupID: command.groupID,
-            path: command.path,
-            disposition: command.disposition
-        ) else {
-            return .failure("Missing or invalid 'path' parameter.")
-        }
-        return finishCommand(await routeNoteDeepLink(deepLink, activate: command.activate))
     }
     #endif
 

@@ -39,9 +39,9 @@ struct HostSidebarAccessory: Identifiable {
 /// Per-scene navigation and sheet routing registered by each `WorkspaceRootView`.
 @MainActor
 struct ScenePluginRouter {
-    let openPath: (_ logicalPath: String, _ disposition: PluginOpenDisposition?) -> Void
+    let openPath: (_ logicalPath: String, _ placement: PanePlacement?) -> Void
     let openURL: (_ url: URL) -> Void
-    let openPluginTarget: (_ target: PluginNavigationTarget, _ disposition: PluginOpenDisposition?, _ revealIfOpen: Bool) -> String?
+    let openPluginTarget: (_ target: PluginNavigationTarget, _ placement: PanePlacement?, _ revealIfOpen: Bool) -> String?
     let updatePluginPane: (_ paneID: UUID, _ title: String?, _ payloadJSON: String?) -> Void
     let ownsPane: (_ paneID: UUID) -> Bool
     let selectedLogicalPath: () -> String?
@@ -769,7 +769,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 parameterSummary: hostCmd.command.parameterSummary,
                 parameters: hostCmd.command.parameters,
                 outputFields: hostCmd.command.outputFields,
-                dispositionSupport: hostCmd.command.dispositionSupport?.dispositionSupport,
                 scope: hostCmd.command.acceptsPathInput ? "path" : "window",
                 executionMode: "ui",
                 source: "mac_app",
@@ -785,7 +784,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         canonicalCommandID: String,
         parameterID: String,
         query: String,
-        boundArguments: [String: CommandValue]
+        dependencyValues: [String: CommandValue]
     ) async -> [PluginCommandCompletion] {
         guard let resolved = resolveLauncherProvider(canonicalCommandID: canonicalCommandID) else {
             return []
@@ -794,21 +793,23 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             commandID: resolved.command.id,
             parameterID: parameterID,
             query: query,
-            boundArguments: boundArguments,
+            dependencyValues: dependencyValues,
             context: self
         )
     }
 
     func dynamicParameters(
         for canonicalCommandID: String,
-        boundArguments: [String: CommandValue]
-    ) async -> [PluginCommandParameter] {
+        selectorParameterID: String,
+        selectorValue: CommandValue
+    ) async -> DynamicParameterGroup {
         guard let resolved = resolveLauncherProvider(canonicalCommandID: canonicalCommandID) else {
-            return []
+            return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
         }
         return await resolved.provider.dynamicParameters(
             for: resolved.command.id,
-            boundArguments: boundArguments,
+            selectorParameterID: selectorParameterID,
+            selectorValue: selectorValue,
             context: self
         )
     }

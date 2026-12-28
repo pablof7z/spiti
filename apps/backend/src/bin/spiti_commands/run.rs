@@ -148,11 +148,16 @@ pub(crate) async fn run_app_command(
         .await;
     }
 
-    let workspace_group_id = match selector {
-        Some(group) => match group_selector_id(group) {
-            Some(id) => Some(id),
-            None => Some(resolve_group(daemon_socket, Some(group)).await?.0),
-        },
+    let workspace_address = match selector {
+        Some(group) => {
+            let group_id = match group_selector_id(group) {
+                Some(id) => id,
+                None => resolve_group(daemon_socket, Some(group)).await?.0,
+            };
+            notes_peer::workspace_url::workspace_address_for_group_id(
+                group_id.hyphenated().to_string(),
+            )
+        }
         None => None,
     };
     let request = MacUiCommandRequest {
@@ -161,7 +166,7 @@ pub(crate) async fn run_app_command(
             id: command_id.clone(),
             activate: !args.background,
             path: args.path.clone(),
-            workspace_group_id,
+            workspace_address,
             invocation_context: None,
             arguments: parsed_arguments,
         }),

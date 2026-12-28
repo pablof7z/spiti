@@ -1698,15 +1698,15 @@ struct WorkspaceDocumentScreen: View {
             from: effectivePath,
             store: store,
             surface: .note,
-            disposition: disposition,
+            placement: disposition.map { PanePlacement(disposition: $0) },
             pluginNavigation: pluginNavigation,
             openURL: openURL,
             openWebLink: webHandler,
-            onOpenNote: { resolved, resolvedDisposition in
+            onOpenNote: { resolved, resolvedPlacement in
                 activeEditorTarget?.resolveCreatePage(resolved)
                 #if targetEnvironment(macCatalyst)
-                if resolvedDisposition != .currentPane, let openResolvedNote {
-                    openResolvedNote(WorkspaceResolvedNoteTarget(path: resolved), resolvedDisposition)
+                if resolvedPlacement.disposition != .currentPane, let openResolvedNote {
+                    openResolvedNote(WorkspaceResolvedNoteTarget(path: resolved), resolvedPlacement)
                     return
                 }
                 #endif

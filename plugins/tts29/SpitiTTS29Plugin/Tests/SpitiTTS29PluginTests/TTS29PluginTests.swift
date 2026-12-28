@@ -45,7 +45,7 @@ final class TTS29PluginTests: XCTestCase {
             }
             XCTAssertEqual(pane.descriptor.pluginID, TTS29UIPlugin.id)
             XCTAssertEqual(pane.descriptor.paneKind, TTS29UIPlugin.paneKind)
-            XCTAssertEqual(pane.dispositionSupport, .allPaneTargets(default: .newTab))
+            XCTAssertEqual(pane.capabilities, .allPaneTargets(default: .newTab))
             let payload = try XCTUnwrap(TTS29PanePayload.decode(from: pane.descriptor.payloadJSON))
             XCTAssertEqual(payload.itemID, itemID)
             if itemID == "triple-42" { XCTAssertEqual(pane.descriptor.title, "Known title") }

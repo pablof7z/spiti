@@ -535,7 +535,17 @@ object ViewDocument {
         val childNotes = data["childNotes"]?.takeUnless { it == JsonNull }?.let {
             runCatching { wireJson.decodeFromJsonElement<KanbanChildNotesMode>(it) }.getOrNull()
         } ?: KanbanChildNotesMode.SEPARATE
-        val openTarget = data.string("openTarget")?.trim()?.takeIf(String::isNotEmpty)
+        val rawOpenTarget = data.string("openTarget")?.trim()?.takeIf(String::isNotEmpty)
+        val openTarget = if (rawOpenTarget != null) {
+            val parsed = OpenDisposition.fromWireValue(rawOpenTarget)
+                ?: throw IllegalArgumentException("Unsupported Kanban openTarget '$rawOpenTarget'")
+            if (!KanbanOpenTargets.isAllowed(parsed)) {
+                throw IllegalArgumentException("Disallowed Kanban openTarget '$rawOpenTarget'")
+            }
+            parsed
+        } else {
+            KanbanOpenTargets.DEFAULT
+        }
         return KanbanBoardConfig(columns, childNotes, openTarget)
     }
 
@@ -567,8 +577,8 @@ object ViewDocument {
             if (config.childNotes != KanbanChildNotesMode.SEPARATE) {
                 put("childNotes", wireJson.encodeToJsonElement(config.childNotes))
             }
-            config.openTarget?.trim()?.takeIf { it.isNotEmpty() && it != "current_pane" }?.let {
-                put("openTarget", JsonPrimitive(it))
+            if (config.openTarget != KanbanOpenTargets.DEFAULT && KanbanOpenTargets.isAllowed(config.openTarget)) {
+                put("openTarget", JsonPrimitive(config.openTarget.wireValue))
             }
         })
     }

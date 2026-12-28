@@ -4,11 +4,15 @@ import SpitiPluginKit
 struct PipelineSchemaSnapshot {
     enum Schema {
         case deferred
-        case resolved([PluginCommandParameter])
+        case resolved([DynamicParameterGroup])
 
-        var parameters: [PluginCommandParameter]? {
-            guard case .resolved(let parameters) = self else { return nil }
-            return parameters
+        var groups: [DynamicParameterGroup]? {
+            guard case .resolved(let groups) = self else { return nil }
+            return groups
+        }
+
+        var parameters: [CommandParameter]? {
+            groups?.flatMap(\.parameters)
         }
     }
 
@@ -18,9 +22,15 @@ struct PipelineSchemaSnapshot {
         parameters[input]
     }
 
-    var byStepID: [UUID: [PluginCommandParameter]] {
+    var byStepID: [UUID: [CommandParameter]] {
         Dictionary(uniqueKeysWithValues: parameters.compactMap { input, schema in
             schema.parameters.map { (input.stepID, $0) }
+        })
+    }
+
+    var groupsByStepID: [UUID: [DynamicParameterGroup]] {
+        Dictionary(uniqueKeysWithValues: parameters.compactMap { input, schema in
+            schema.groups.map { (input.stepID, $0) }
         })
     }
 }
@@ -36,7 +46,11 @@ final class ParameterizedCommandCatalog {
 
     func allCommands() -> [ExecutableCommandDescriptor] {
         let plugins = store?.pluginHost.pluginExecutableCommandDescriptors() ?? []
-        return (BuiltInExecutableCommands.all + plugins).filter { !$0.parameters.isEmpty }
+        let builtIns = CommandRegistry.builtIns.compactMap { def -> ExecutableCommandDescriptor? in
+            guard def.executable != nil || !def.parameters.isEmpty else { return nil }
+            return def.executableDescriptor()
+        }
+        return (builtIns + plugins).filter { !$0.parameters.isEmpty }
     }
 
     func command(id: String) -> ExecutableCommandDescriptor? {
@@ -56,14 +70,48 @@ final class ParameterizedCommandCatalog {
             ?? pluginHost?.pluginExecutableCommandDescriptors().first { $0.id == id }
     }
 
-    func isParameterized(_ target: CommandTarget) -> Bool {
+    /// True if executing `target` with `boundArguments` requires interactive prompting
+    /// for at least one required, unbound parameter without a default value.
+    func requiresPrompting(
+        for target: CommandTarget,
+        boundArguments: [String: CommandValue] = [:]
+    ) -> Bool {
+        switch target {
+        case .command(let id):
+            return requiresPrompting(commandID: id, boundArguments: boundArguments)
+        case .parameterizedCommand(let id, let existing):
+            let merged = existing.merging(boundArguments) { _, incoming in incoming }
+            return requiresPrompting(commandID: id, boundArguments: merged)
+        case .pipeline(let id):
+            guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) else { return false }
+            return !CommandPipeline.askSlots(in: pipeline.steps).isEmpty
+        case .launcherPreset:
+            return false
+        }
+    }
+
+    func requiresPrompting(
+        commandID: String,
+        boundArguments: [String: CommandValue] = [:]
+    ) -> Bool {
+        guard let desc = command(id: commandID) else { return false }
+        let resolved = ParameterTypeRegistry.shared.resolveSchema(
+            base: desc.parameters,
+            boundArguments: boundArguments
+        )
+        return resolved.parameters.contains { param in
+            !param.isOptional && boundArguments[param.id] == nil && param.defaultValue == nil
+        }
+    }
+
+    func hasAnyParameters(for target: CommandTarget) -> Bool {
         switch target {
         case .command(let id), .parameterizedCommand(let id, _):
-            if let definition = BuiltInExecutableCommands.definition(for: id) {
-                return definition.composesInLauncher
-            }
-            return command(id: id)?.parameters.isEmpty == false
-        default:
+            return !(command(id: id)?.parameters.isEmpty ?? true)
+        case .pipeline(let id):
+            guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) else { return false }
+            return !CommandPipeline.askSlots(in: pipeline.steps).isEmpty
+        case .launcherPreset:
             return false
         }
     }
@@ -71,25 +119,57 @@ final class ParameterizedCommandCatalog {
     static func completeCommandArgument(
         pluginHost: SpitiPluginHost,
         canonicalCommandID: String,
-        parameterID: String,
+        parameter: CommandParameter,
         query: String,
         boundArguments: [String: CommandValue],
         store: WorkspaceStore? = nil
     ) async -> [PluginCommandCompletion] {
+        // 1. Type-owned completions via ParameterTypeRegistry (e.g. .disposition, .splitSize) — zero plugin calls.
+        if let typeCompletions = ParameterTypeRegistry.shared.completions(
+            for: parameter,
+            query: query
+        ) {
+            return typeCompletions
+        }
+        // 2. Built-in command completions.
         if let definition = BuiltInExecutableCommands.definition(for: canonicalCommandID) {
-            return definition.complete(parameterID, query, store)
+            return definition.complete(parameter.id, query, store)
+        }
+        // 3. Plugin command completions (projected strictly to declared completionDependencyIDs).
+        var dependencyValues: [String: CommandValue] = [:]
+        for depID in parameter.completionDependencyIDs {
+            if let value = boundArguments[depID] {
+                dependencyValues[depID] = value
+            }
         }
         return await pluginHost.completeLauncherArgument(
-            canonicalCommandID: canonicalCommandID, parameterID: parameterID, query: query,
-            boundArguments: boundArguments
+            canonicalCommandID: canonicalCommandID,
+            parameterID: parameter.id,
+            query: query,
+            dependencyValues: dependencyValues
         )
     }
 
     func displayArgument(
         for commandID: String,
+        parameter: CommandParameter? = nil,
         parameterID: String,
-        value: CommandValue
+        value: CommandValue,
+        boundArguments: [String: CommandValue] = [:]
     ) -> String {
+        let resolvedParam = parameter ?? command(id: commandID)?.parameters.first { $0.id == parameterID }
+            ?? ParameterTypeRegistry.shared.resolveSchema(
+                base: command(id: commandID)?.parameters ?? [],
+                boundArguments: boundArguments
+            ).parameter(id: parameterID)
+        if let resolvedParam,
+           let typeTitle = ParameterTypeRegistry.shared.displayTitle(
+               for: resolvedParam.semanticType,
+               value: value,
+               parameter: resolvedParam
+           ) {
+            return typeTitle
+        }
         return BuiltInExecutableCommands.definition(for: commandID)?.display(parameterID, value, store)
             ?? store?.pluginHost.displayTitle(for: commandID, parameterID: parameterID, value: value)
             ?? value.displayText
@@ -101,7 +181,7 @@ final class ParameterizedCommandCatalog {
         canonicalCommandID: String,
         fallbackTitle: String,
         parameterSummary: String?,
-        parameters: [PluginCommandParameter],
+        parameters: [CommandParameter],
         boundArguments: [String: CommandValue],
         includePluginPrefix: Bool
     ) -> String {
@@ -112,16 +192,27 @@ final class ParameterizedCommandCatalog {
             if let value = boundArguments[param.id], value.isBoundValue {
                 let label = displayArgument(
                     for: canonicalCommandID,
+                    parameter: param,
                     parameterID: param.id,
-                    value: value
+                    value: value,
+                    boundArguments: boundArguments
                 )
                 rendered = rendered.replacingOccurrences(of: token, with: label)
             }
         }
         if parameters.contains(where: { rendered.contains("{\($0.id)}") }) {
             let firstValue = parameters.compactMap { parameter -> String? in
-                guard let value = boundArguments[parameter.id], value.isBoundValue else { return nil }
-                return displayArgument(for: canonicalCommandID, parameterID: parameter.id, value: value)
+                guard parameter.semanticType != .disposition,
+                      parameter.semanticType != .splitSize,
+                      let value = boundArguments[parameter.id],
+                      value.isBoundValue else { return nil }
+                return displayArgument(
+                    for: canonicalCommandID,
+                    parameter: parameter,
+                    parameterID: parameter.id,
+                    value: value,
+                    boundArguments: boundArguments
+                )
             }.first
             rendered = firstValue.map { "\(fallbackTitle): \($0)" } ?? fallbackTitle
         }
@@ -134,7 +225,7 @@ final class ParameterizedCommandCatalog {
         return rendered
     }
 
-    static func commandParameters(id: String, pluginHost: SpitiPluginHost?) -> [PluginCommandParameter] {
+    static func commandParameters(id: String, pluginHost: SpitiPluginHost?) -> [CommandParameter] {
         let id = CommandID.normalize(id)
         if let pipeline = CompositeCommandRegistry.shared.pipeline(commandID: id) {
             return pipeline.promptParameters(descriptor: { descriptor(id: $0, pluginHost: pluginHost) })
@@ -144,7 +235,7 @@ final class ParameterizedCommandCatalog {
 
     static func resolvedCommandParameters(
         id: String, pluginHost: SpitiPluginHost, boundArguments: [String: CommandValue]
-    ) async -> [PluginCommandParameter] {
+    ) async -> [CommandParameter] {
         let id = CommandID.normalize(id)
         func lookup(_ commandID: String) -> ExecutableCommandDescriptor? {
             descriptor(id: commandID, pluginHost: pluginHost)
@@ -154,7 +245,12 @@ final class ParameterizedCommandCatalog {
             let dynamic = await resolveCommandSchema(
                 id: id, parameters: base, arguments: boundArguments, pluginHost: pluginHost
             )
-            return base + (dynamic.parameters ?? [])
+            let resolved = ParameterTypeRegistry.shared.resolveSchema(
+                base: base,
+                boundArguments: boundArguments,
+                pluginDynamic: dynamic.groups ?? []
+            )
+            return resolved.parameters
         }
         let schemas = await resolvedPipelineStepSchemas(
             for: CommandPipelineRunner.bindRuntimeInputs(boundArguments, to: pipeline.steps),
@@ -168,7 +264,7 @@ final class ParameterizedCommandCatalog {
         pluginHost: SpitiPluginHost,
         descriptor: (String) -> ExecutableCommandDescriptor?,
         implicitArguments: (ExecutableCommandDescriptor) -> [String: CommandValue] = { _ in [:] }
-    ) async -> [UUID: [PluginCommandParameter]] {
+    ) async -> [UUID: [CommandParameter]] {
         let inputs = steps.compactMap { step -> CommandPipelineStep.SchemaInput? in
             guard let command = descriptor(step.commandID) else { return nil }
             return step.schemaInput(for: command.parameters, implicitArguments: implicitArguments(command))
@@ -204,63 +300,74 @@ final class ParameterizedCommandCatalog {
         _ input: CommandPipelineStep.SchemaInput, pluginHost: SpitiPluginHost?
     ) async -> PipelineSchemaSnapshot.Schema {
         guard !input.isDeferred else { return .deferred }
-        return .resolved(await pluginHost?.dynamicParameters(for: input.commandID, boundArguments: input.arguments) ?? [])
+        guard let pluginHost else { return .resolved([]) }
+        var groups: [DynamicParameterGroup] = []
+        for (selectorID, selectorValue) in input.arguments.sorted(by: { $0.key < $1.key }) {
+            let group = await pluginHost.dynamicParameters(
+                for: input.commandID,
+                selectorParameterID: selectorID,
+                selectorValue: selectorValue
+            )
+            if !group.parameters.isEmpty {
+                groups.append(group)
+            }
+        }
+        return .resolved(groups)
     }
 
     private static func resolveCommandSchema(
-        id: String, parameters: [PluginCommandParameter], arguments: [String: CommandValue], pluginHost: SpitiPluginHost?
+        id: String, parameters: [CommandParameter], arguments: [String: CommandValue], pluginHost: SpitiPluginHost?
     ) async -> PipelineSchemaSnapshot.Schema {
         let step = CommandPipelineStep(commandID: id, arguments: arguments.mapValues(CommandStepArgument.literal))
         return await resolveStepSchema(step.schemaInput(for: parameters), pluginHost: pluginHost)
     }
 
-    func dispositionSupport(forCommandID id: String) -> DispositionSupport? {
+    func openTargetCapabilities(forCommandID id: String) -> OpenTargetCapabilities? {
         let normalized = CommandID.normalize(id)
-        return command(id: normalized)?.dispositionSupport
-            ?? CommandRegistry.builtInsByID[normalized]?.dispositionSupport
+        return command(id: normalized)?.openTargetCapabilities
+            ?? CommandRegistry.builtInsByID[normalized]?.openTargetCapabilities
     }
 
-    func dispositionSupport(for target: CommandTarget, defaultOverride: OpenDisposition? = nil) -> DispositionSupport {
+    func openTargetCapabilities(
+        for target: CommandTarget,
+        defaultOverride: OpenDisposition? = nil
+    ) -> OpenTargetCapabilities? {
+        let base: OpenTargetCapabilities?
         switch target {
         case .command(let id), .parameterizedCommand(let id, _):
-            guard let support = dispositionSupport(forCommandID: id) else { return .none }
-            if let defaultOverride,
-               case .navigable(_, let supported) = support,
-               support.supports(defaultOverride) {
-                return .navigable(default: defaultOverride, supported: supported)
-            }
-            return support
+            base = openTargetCapabilities(forCommandID: id)
         case .pipeline(let id):
             guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id),
                   pipeline.steps.count == 1,
-                  let step = pipeline.steps.first,
-                  let support = dispositionSupport(forCommandID: step.commandID) else {
-                return .none
+                  let step = pipeline.steps.first else {
+                return nil
             }
-            let effectiveDefault = defaultOverride ?? step.disposition
-            if let effectiveDefault,
-               case .navigable(_, let supported) = support,
-               support.supports(effectiveDefault) {
-                return .navigable(default: effectiveDefault, supported: supported)
-            }
-            return support
-        case .path:
-            return .allPaneTargets(default: defaultOverride ?? .currentPane)
-        case .scopedCommand, .launcherPreset:
-            return .none
+            base = openTargetCapabilities(forCommandID: step.commandID)
+        case .launcherPreset:
+            return nil
         }
+        guard let base else { return nil }
+        if let defaultOverride, base.supports(defaultOverride) {
+            return OpenTargetCapabilities(defaultDisposition: defaultOverride, supported: base.supported)
+        }
+        return base
     }
 
     /// Synchronous schema query for `KeymapStore` path pruning/rekeying.
-    /// Returns parameter IDs declared with `kind == .path` for any built-in or plugin command.
     func pathParameterIDs(for commandID: String) -> Set<String> {
         guard let spec = command(id: commandID) else { return [] }
-        return Set(spec.parameters.filter { $0.kind == .path }.map(\.id))
+        return Set(spec.parameters.filter { $0.kind == .path || $0.semanticType == .path }.map(\.id))
+    }
+
+    /// Synchronous schema query for `KeymapStore` `.uri` relocation/pruning.
+    func uriParameterIDs(for commandID: String) -> Set<String> {
+        guard let spec = command(id: commandID) else { return [] }
+        return Set(spec.parameters.filter { $0.semanticType == .uri }.map(\.id))
     }
 
     func completeArgument(
         canonicalCommandID: String,
-        parameterID: String,
+        parameter: CommandParameter,
         query: String,
         boundArguments: [String: CommandValue]
     ) async -> [PluginCommandCompletion] {
@@ -269,23 +376,23 @@ final class ParameterizedCommandCatalog {
         return await Self.completeCommandArgument(
             pluginHost: pluginHost,
             canonicalCommandID: normalized,
-            parameterID: parameterID,
+            parameter: parameter,
             query: query,
             boundArguments: boundArguments,
             store: store
         )
     }
 
-    func dynamicParameters(
+    func dynamicParameterGroups(
         for canonicalCommandID: String,
         boundArguments: [String: CommandValue]
-    ) async -> [PluginCommandParameter] {
+    ) async -> [DynamicParameterGroup] {
         let normalized = CommandID.normalize(canonicalCommandID)
         let schema = await Self.resolveCommandSchema(
             id: normalized, parameters: command(id: normalized)?.parameters ?? [],
             arguments: boundArguments, pluginHost: store?.pluginHost
         )
-        return schema.parameters ?? []
+        return schema.groups ?? []
     }
 
     func formattedTitle(
@@ -313,28 +420,19 @@ final class ParameterizedCommandCatalog {
 
     func displayTitle(for pin: PathPinnedCommand) -> String {
         if let label = pin.label, !label.isEmpty { return label }
-        switch pin.target {
-        case .command(let id, let args):
-            if !args.isEmpty {
-                return formattedTitle(canonicalCommandID: id, boundArguments: args.mapValues(CommandValue.string))
-            }
-            if let spec = command(id: id) {
-                return spec.title
-            }
-            return KeymapStore.shared.title(for: pin.target.commandTarget)
-        case .path(let logicalPath):
-            return logicalPath.authoredPath
+        let args = pin.arguments.mapValues(CommandValue.string)
+        if !args.isEmpty {
+            return formattedTitle(canonicalCommandID: pin.commandID, boundArguments: args)
         }
+        if let spec = command(id: pin.commandID) {
+            return spec.title
+        }
+        return KeymapStore.shared.title(for: pin.commandTarget)
     }
 
     func displayIcon(for pin: PathPinnedCommand) -> String {
         if let icon = pin.icon, !icon.isEmpty { return icon }
-        switch pin.target {
-        case .command(let id, _):
-            return command(id: id)?.systemImage ?? "pin.fill"
-        case .path:
-            return "doc.text"
-        }
+        return command(id: pin.commandID)?.systemImage ?? "pin.fill"
     }
 
     enum NewNoteResolution: Equatable {

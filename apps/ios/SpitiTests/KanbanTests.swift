@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 import XCTest
@@ -1426,7 +1427,7 @@ final class KanbanTests: XCTestCase {
     // MARK: - Inline Kanban Column & Note Open Target Tests
 
     func testKanbanNoteOpenTargetRoundTripAndDefaults() throws {
-        for target in KanbanNoteOpenTarget.allCases {
+        for target in KanbanOpenTargets.allowed {
             var view = WorkspaceView(title: "Board", viewAs: .kanban)
             var config = KanbanBoardConfig.fizzyDefaults
             config.openTarget = target
@@ -1440,8 +1441,8 @@ final class KanbanTests: XCTestCase {
                 )
             } else {
                 XCTAssertTrue(
-                    markdown.contains("\"openTarget\" : \"\(target.rawValue)\""),
-                    "Expected serialized JSON to include openTarget \(target.rawValue)"
+                    markdown.contains("\"openTarget\" : \"\(target.wireValue)\""),
+                    "Expected serialized JSON to include openTarget \(target.wireValue)"
                 )
             }
 
@@ -1449,20 +1450,20 @@ final class KanbanTests: XCTestCase {
             XCTAssertEqual(parsed.effectiveKanbanConfig.openTarget, target)
         }
 
-        // Legacy board without openTarget defaults to .currentPane
-        let legacyMarkdown = """
+        // Board without openTarget defaults to .currentPane
+        let defaultMarkdown = """
         ---
         type: view
         ---
 
-        # Legacy Board
+        # Default Board
 
         ```spiti-view
         {"viewAs":"kanban","kanbanConfig":{"columns":[{"id":"done","title":"Done","color":"green","startsFolded":false}]}}
         ```
         """
-        let legacyParsed = try XCTUnwrap(ViewDocument.parse(path: "legacy.md", markdown: legacyMarkdown))
-        XCTAssertEqual(legacyParsed.effectiveKanbanConfig.openTarget, .currentPane)
+        let defaultParsed = try XCTUnwrap(ViewDocument.parse(path: "default.md", markdown: defaultMarkdown))
+        XCTAssertEqual(defaultParsed.effectiveKanbanConfig.openTarget, .currentPane)
     }
 
     func testKanbanColumnBlockParserValidAndInvalid() {
@@ -1563,7 +1564,7 @@ final class KanbanTests: XCTestCase {
                         ])
                     ),
                 ],
-                openTarget: .backgroundTab
+                openTarget: .newTab
             )
         )
         store.edit("work/board.md", text: ViewDocument.serialize(boardView))
@@ -1577,7 +1578,7 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(logicalPath, "/work/board")
         XCTAssertEqual(bucket.id, "col-high")
         XCTAssertEqual(bucket.entries.map(\.path), ["work/item-b.md"])
-        XCTAssertEqual(openTarget, .backgroundTab)
+        XCTAssertEqual(openTarget, .newTab)
 
         // Duplicate column titles resolve unambiguously by stable ID
         let specDupB = KanbanColumnBlockSpec(path: "/work/board", column: "col-dup-b")
@@ -1954,7 +1955,7 @@ final class KanbanTests: XCTestCase {
                 surface: .kanban,
                 modifiers: [],
                 defaultDisposition: .backgroundTab
-            ),
+            ).disposition,
             .backgroundTab
         )
         XCTAssertEqual(
@@ -1962,9 +1963,9 @@ final class KanbanTests: XCTestCase {
                 selection: selection,
                 surface: .kanban,
                 modifiers: [],
-                defaultDisposition: .split(.right)
-            ),
-            .split(.right)
+                defaultDisposition: .splitRight
+            ).disposition,
+            .splitRight
         )
 
         // Modifier clicks override board default disposition
@@ -1973,8 +1974,8 @@ final class KanbanTests: XCTestCase {
                 selection: selection,
                 surface: .kanban,
                 modifiers: [.command, .option],
-                defaultDisposition: .split(.right)
-            ),
+                defaultDisposition: .splitRight
+            ).disposition,
             .newWindow
         )
         XCTAssertEqual(
@@ -1983,7 +1984,7 @@ final class KanbanTests: XCTestCase {
                 surface: .kanban,
                 modifiers: [.command],
                 defaultDisposition: .newWindow
-            ),
+            ).disposition,
             .backgroundTab
         )
         XCTAssertEqual(
@@ -1992,19 +1993,19 @@ final class KanbanTests: XCTestCase {
                 surface: .kanban,
                 modifiers: [.shift],
                 defaultDisposition: .backgroundTab
-            ),
-            .split(.right)
+            ).disposition,
+            .splitRight
         )
 
-        // Explicit disposition overrides both modifiers and board default
+        // Explicit placement overrides both modifiers and board default
         XCTAssertEqual(
             WorkspaceNavigationPolicy.resolve(
                 selection: selection,
                 surface: .kanban,
                 modifiers: [.shift],
-                explicitDisposition: .newWindow,
+                explicitPlacement: PanePlacement(disposition: .newWindow),
                 defaultDisposition: .backgroundTab
-            ),
+            ).disposition,
             .newWindow
         )
     }
@@ -2016,7 +2017,7 @@ final class KanbanTests: XCTestCase {
 
         let handled = WorkspaceNavigator.execute(
             selection: .note(path: "work/card-1.md"),
-            disposition: KanbanNoteOpenTarget.backgroundTab.openDisposition,
+            placement: PanePlacement(disposition: .backgroundTab),
             sourcePaneID: initiatingPaneID,
             controller: controller,
             availableSize: CGSize(width: 1200, height: 800),
@@ -2030,7 +2031,7 @@ final class KanbanTests: XCTestCase {
         // Also test nested child note open into split right, and fallback to new tab when container is too narrow
         let narrowHandled = WorkspaceNavigator.execute(
             selection: .note(path: "work/card-1/child.md"),
-            disposition: KanbanNoteOpenTarget.splitRight.openDisposition,
+            placement: PanePlacement(disposition: .splitRight),
             sourcePaneID: initiatingPaneID,
             controller: controller,
             availableSize: CGSize(width: 320, height: 800),

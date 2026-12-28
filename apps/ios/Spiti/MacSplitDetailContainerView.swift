@@ -6,7 +6,7 @@ import SwiftUI
 enum MacSplitPaneNavigation {
     static func openWebLink(
         url: URL,
-        disposition: OpenDisposition,
+        placement: PanePlacement,
         sourcePaneID: UUID?,
         layoutController: WorkspaceLayoutController?,
         containerSize: CGSize,
@@ -20,7 +20,7 @@ enum MacSplitPaneNavigation {
         }
         WorkspaceNavigator.execute(
             selection: .web(url: validURL.absoluteString),
-            disposition: disposition,
+            placement: placement,
             sourcePaneID: sourcePaneID,
             controller: layoutController,
             availableSize: containerSize,
@@ -31,7 +31,7 @@ enum MacSplitPaneNavigation {
 
     static func openSelection(
         _ selection: WorkspaceSidebarSelection,
-        disposition: OpenDisposition,
+        placement: PanePlacement,
         sourcePaneID: UUID?,
         controller: WorkspaceLayoutController,
         containerSize: CGSize,
@@ -40,7 +40,7 @@ enum MacSplitPaneNavigation {
     ) {
         WorkspaceNavigator.execute(
             selection: selection,
-            disposition: disposition,
+            placement: placement,
             sourcePaneID: sourcePaneID,
             controller: controller,
             availableSize: containerSize,
@@ -51,7 +51,7 @@ enum MacSplitPaneNavigation {
 
     static func openResolvedNote(
         _ target: WorkspaceResolvedNoteTarget,
-        disposition: OpenDisposition,
+        placement: PanePlacement,
         sourcePaneID: UUID?,
         controller: WorkspaceLayoutController,
         containerSize: CGSize,
@@ -60,7 +60,7 @@ enum MacSplitPaneNavigation {
     ) {
         openSelection(
             target.selection,
-            disposition: disposition,
+            placement: placement,
             sourcePaneID: sourcePaneID,
             controller: controller,
             containerSize: containerSize,
@@ -82,7 +82,7 @@ enum MacSplitPaneNavigation {
         let activePaneIDs = Set(controller.tabs.flatMap { $0.root.allLeaves.map(\.id) })
         registry.prune(keeping: activePaneIDs.union([paneID]))
         let box = registry.box(for: paneID)
-        box.onOpenPath = { logicalPath, disposition in
+        box.onOpenPath = { logicalPath, placement in
             let target: WorkspaceSidebarSelection
             switch store.resolveTarget(forLogicalPath: logicalPath) {
             case .root:
@@ -94,17 +94,17 @@ enum MacSplitPaneNavigation {
             case .folder, .missing, .storageCollision, .invalidPath:
                 return
             }
-            let modifiers = disposition == nil ? MacKeyModifiers.consumeCurrent() : []
-            let resolvedDisposition = WorkspaceNavigationPolicy.resolve(
+            let modifiers = placement == nil ? MacKeyModifiers.consumeCurrent() : []
+            let resolvedPlacement = WorkspaceNavigationPolicy.resolve(
                 selection: target,
                 surface: .note,
                 modifiers: modifiers,
                 modifierMap: KeymapStore.shared.navigationModifiers,
-                explicitDisposition: disposition?.openDisposition
+                explicitPlacement: placement
             )
             WorkspaceNavigator.execute(
                 selection: target,
-                disposition: resolvedDisposition,
+                placement: resolvedPlacement,
                 sourcePaneID: paneID,
                 controller: controller,
                 availableSize: containerSize.width > 0 ? containerSize : nil,
@@ -122,10 +122,10 @@ enum MacSplitPaneNavigation {
                 pluginHost: store.pluginHost,
                 pluginNavigation: box,
                 openURL: openURL,
-                openWebLink: { webURL, disposition in
+                openWebLink: { webURL, placement in
                     openWebLink(
                         url: webURL,
-                        disposition: disposition,
+                        placement: placement,
                         sourcePaneID: paneID,
                         layoutController: controller,
                         containerSize: containerSize,
@@ -135,10 +135,10 @@ enum MacSplitPaneNavigation {
                 }
             )
         }
-        box.onOpenPluginTarget = { target, disposition, revealIfOpen in
-            let placement = WorkspaceNavigator.openPluginTarget(
+        box.onOpenPluginTarget = { target, placement, revealIfOpen in
+            let result = WorkspaceNavigator.openPluginTarget(
                 target,
-                disposition: disposition,
+                placement: placement,
                 revealIfOpen: revealIfOpen,
                 surface: .note,
                 sourcePaneID: paneID,
@@ -150,14 +150,14 @@ enum MacSplitPaneNavigation {
                 }
             )
             onSelectionSync(controller.activeSelection)
-            return placement.paneID.flatMap { controller.paneHandle(for: $0) }
+            return result.paneID.flatMap { controller.paneHandle(for: $0) }
         }
         return box
     }
 
     static func openLink(
         target: String,
-        disposition: OpenDisposition,
+        placement: PanePlacement,
         fromPath: String,
         sourcePaneID: UUID?,
         controller: WorkspaceLayoutController,
@@ -183,13 +183,13 @@ enum MacSplitPaneNavigation {
             from: fromPath,
             store: store,
             surface: .note,
-            disposition: disposition,
+            placement: placement,
             pluginNavigation: navBox,
             openURL: openURL,
             onOpenWebURL: { webURL in
                 openWebLink(
                     url: webURL,
-                    disposition: disposition,
+                    placement: placement,
                     sourcePaneID: sourcePaneID,
                     layoutController: controller,
                     containerSize: containerSize,
@@ -198,10 +198,10 @@ enum MacSplitPaneNavigation {
                 )
                 return true
             },
-            onOpenNote: { resolved, resolvedDisposition in
+            onOpenNote: { resolved, resolvedPlacement in
                 openResolvedNote(
                     WorkspaceResolvedNoteTarget(path: resolved),
-                    disposition: resolvedDisposition,
+                    placement: resolvedPlacement,
                     sourcePaneID: sourcePaneID,
                     controller: controller,
                     containerSize: containerSize,
@@ -269,7 +269,7 @@ enum MacSplitPaneNavigation {
             onOpenWebLink: { targetURL, mode in
                 openWebLink(
                     url: targetURL,
-                    disposition: mode,
+                    placement: PanePlacement(disposition: mode),
                     sourcePaneID: pane.id,
                     layoutController: controller,
                     containerSize: containerSize,
@@ -335,15 +335,15 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
         Group {
             if controller.isSingleTabSinglePane {
                 singlePaneContent(activeLeadingToolbar)
-                    .environment(\.workspaceOpenLinkInSplit) { target, disposition in
+                    .environment(\.workspaceOpenLinkInSplit) { target, placement in
                         let fromPath = selection?.activeNotePath ?? (store.resolvedStartPageStoragePath ?? "")
-                        openLink(target: target, disposition: disposition, fromPath: fromPath, sourcePaneID: controller.activePaneID)
+                        openLink(target: target, placement: placement, fromPath: fromPath, sourcePaneID: controller.activePaneID)
                     }
-                    .environment(\.workspaceOpenResolvedNote) { target, disposition in
-                        openResolvedNote(target, disposition: disposition, sourcePaneID: controller.activePaneID)
+                    .environment(\.workspaceOpenResolvedNote) { target, placement in
+                        openResolvedNote(target, placement: placement, sourcePaneID: controller.activePaneID)
                     }
-                    .environment(\.workspaceOpenWebLink) { url, disposition in
-                        openWebLink(url: url, disposition: disposition, sourcePaneID: controller.activePaneID)
+                    .environment(\.workspaceOpenWebLink) { url, placement in
+                        openWebLink(url: url, placement: placement, sourcePaneID: controller.activePaneID)
                     }
                     .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
                         { targetSelection in
@@ -490,12 +490,12 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
         pane: WorkspacePaneState,
         isActive: Bool
     ) -> some View {
-        let perPaneLinkHandler: (String, OpenDisposition) -> Void = { target, disposition in
+        let perPaneLinkHandler: (String, PanePlacement) -> Void = { target, placement in
             let fromPath = pane.selection.activeNotePath ?? (store.resolvedStartPageStoragePath ?? "")
-            openLink(target: target, disposition: disposition, fromPath: fromPath, sourcePaneID: pane.id)
+            openLink(target: target, placement: placement, fromPath: fromPath, sourcePaneID: pane.id)
         }
-        let perPaneWebLinkHandler: (URL, OpenDisposition) -> Void = { url, disposition in
-            openWebLink(url: url, disposition: disposition, sourcePaneID: pane.id)
+        let perPaneWebLinkHandler: (URL, PanePlacement) -> Void = { url, placement in
+            openWebLink(url: url, placement: placement, sourcePaneID: pane.id)
         }
 
         let paneNavBox = configuredNavigationBox(for: pane.id)
@@ -503,8 +503,8 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
             .environment(\.isActiveWorkspacePane, isActive)
             .environment(\.pluginNavigation, paneNavBox)
             .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
-            .environment(\.workspaceOpenResolvedNote) { target, disposition in
-                openResolvedNote(target, disposition: disposition, sourcePaneID: pane.id)
+            .environment(\.workspaceOpenResolvedNote) { target, placement in
+                openResolvedNote(target, placement: placement, sourcePaneID: pane.id)
             }
             .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
             .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
@@ -529,12 +529,12 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
             }
         )
         let paneTitle = pane.displayTitle(using: store)
-        let perPaneLinkHandler: (String, OpenDisposition) -> Void = { target, disposition in
+        let perPaneLinkHandler: (String, PanePlacement) -> Void = { target, placement in
             let fromPath = pane.selection.activeNotePath ?? (store.resolvedStartPageStoragePath ?? "")
-            openLink(target: target, disposition: disposition, fromPath: fromPath, sourcePaneID: pane.id)
+            openLink(target: target, placement: placement, fromPath: fromPath, sourcePaneID: pane.id)
         }
-        let perPaneWebLinkHandler: (URL, OpenDisposition) -> Void = { url, disposition in
-            openWebLink(url: url, disposition: disposition, sourcePaneID: pane.id)
+        let perPaneWebLinkHandler: (URL, PanePlacement) -> Void = { url, placement in
+            openWebLink(url: url, placement: placement, sourcePaneID: pane.id)
         }
 
         let showsGenericPaneHeader = isMultiPane && !pane.selection.isWeb
@@ -575,8 +575,8 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
         .environment(\.isActiveWorkspacePane, isActive)
         .environment(\.pluginNavigation, configuredNavigationBox(for: pane.id))
         .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
-        .environment(\.workspaceOpenResolvedNote) { target, disposition in
-            openResolvedNote(target, disposition: disposition, sourcePaneID: pane.id)
+        .environment(\.workspaceOpenResolvedNote) { target, placement in
+            openResolvedNote(target, placement: placement, sourcePaneID: pane.id)
         }
         .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
         .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
@@ -682,7 +682,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                 WorkspaceNavigator.execute(
                     selection: target,
                     autoFocus: autoFocus,
-                    disposition: .split(.right),
+                    placement: PanePlacement(disposition: .splitRight),
                     sourcePaneID: pane.id,
                     controller: controller,
                     availableSize: macSplitContainerSize,
@@ -784,14 +784,14 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                 switch target {
                 case .note(let parentPath):
                     if disposition != .currentPane {
-                        openResolvedNote(WorkspaceResolvedNoteTarget(path: parentPath), disposition: disposition, sourcePaneID: paneID)
+                        openResolvedNote(WorkspaceResolvedNoteTarget(path: parentPath), placement: PanePlacement(disposition: disposition), sourcePaneID: paneID)
                         return
                     }
                     controller.navigatePane(id: paneID, to: .note(path: parentPath))
                 case .contactsRoot:
                     if let contactsViewPath {
                         if disposition != .currentPane {
-                            openResolvedNote(WorkspaceResolvedNoteTarget(path: contactsViewPath), disposition: disposition, sourcePaneID: paneID)
+                            openResolvedNote(WorkspaceResolvedNoteTarget(path: contactsViewPath), placement: PanePlacement(disposition: disposition), sourcePaneID: paneID)
                             return
                         }
                         controller.navigatePane(id: paneID, to: .note(path: contactsViewPath))
@@ -800,7 +800,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
             },
             onOpenPath: { path, disposition in
                 if disposition != .currentPane {
-                    openResolvedNote(WorkspaceResolvedNoteTarget(path: path), disposition: disposition, sourcePaneID: paneID)
+                    openResolvedNote(WorkspaceResolvedNoteTarget(path: path), placement: PanePlacement(disposition: disposition), sourcePaneID: paneID)
                     return
                 }
                 controller.navigatePane(id: paneID, to: .note(path: path))
@@ -907,10 +907,10 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
         )
     }
 
-    private func openWebLink(url: URL, disposition: OpenDisposition, sourcePaneID: UUID?) {
+    private func openWebLink(url: URL, placement: PanePlacement, sourcePaneID: UUID?) {
         MacSplitPaneNavigation.openWebLink(
             url: url,
-            disposition: disposition,
+            placement: placement,
             sourcePaneID: sourcePaneID,
             layoutController: controller,
             containerSize: macSplitContainerSize,
@@ -919,10 +919,10 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
         )
     }
 
-    private func openSelection(_ selection: WorkspaceSidebarSelection, disposition: OpenDisposition, sourcePaneID: UUID?) {
+    private func openSelection(_ selection: WorkspaceSidebarSelection, placement: PanePlacement, sourcePaneID: UUID?) {
         MacSplitPaneNavigation.openSelection(
             selection,
-            disposition: disposition,
+            placement: placement,
             sourcePaneID: sourcePaneID,
             controller: controller,
             containerSize: macSplitContainerSize,
@@ -931,10 +931,10 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
         )
     }
 
-    private func openResolvedNote(_ target: WorkspaceResolvedNoteTarget, disposition: OpenDisposition, sourcePaneID: UUID?) {
+    private func openResolvedNote(_ target: WorkspaceResolvedNoteTarget, placement: PanePlacement, sourcePaneID: UUID?) {
         MacSplitPaneNavigation.openResolvedNote(
             target,
-            disposition: disposition,
+            placement: placement,
             sourcePaneID: sourcePaneID,
             controller: controller,
             containerSize: macSplitContainerSize,
@@ -943,10 +943,10 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
         )
     }
 
-    private func openLink(target: String, disposition: OpenDisposition, fromPath: String, sourcePaneID: UUID?) {
+    private func openLink(target: String, placement: PanePlacement, fromPath: String, sourcePaneID: UUID?) {
         MacSplitPaneNavigation.openLink(
             target: target,
-            disposition: disposition,
+            placement: placement,
             fromPath: fromPath,
             sourcePaneID: sourcePaneID,
             controller: controller,

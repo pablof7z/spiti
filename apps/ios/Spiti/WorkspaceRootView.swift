@@ -18,7 +18,7 @@ struct WorkspaceRootView: View {
     var tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
     var onDeepLinkNoteMissing: (() -> Void)? = nil
-    let onOpenOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult)?
+    let onOpenOwnedURI: ((WorkspaceOwnedURI, PanePlacement?, Bool) async -> CommandDispatchResult)?
     var showsSidebar: Bool = true
     var initialDetachedTarget: DetachedWindowTarget? = nil
     var onDetachedTitleChange: ((String) -> Void)? = nil
@@ -44,7 +44,7 @@ struct WorkspaceRootView: View {
         tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil,
         pendingDeepLink: Binding<SpitiNoteDeepLink?> = .constant(nil),
         onDeepLinkNoteMissing: (() -> Void)? = nil,
-        onOpenOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult)? = nil,
+        onOpenOwnedURI: ((WorkspaceOwnedURI, PanePlacement?, Bool) async -> CommandDispatchResult)? = nil,
         showsSidebar: Bool = true,
         initialDetachedTarget: DetachedWindowTarget? = nil,
         onDetachedTitleChange: ((String) -> Void)? = nil
@@ -202,18 +202,21 @@ struct WorkspaceRootView: View {
                 makeCommandDispatcher().catalog.resolveCatalogInfo(for: target)
             }
             commandBridge.commandPluginHost = store.pluginHost
-            let sceneOpenPath: (String, PluginOpenDisposition?) -> Void = { logicalPath, disposition in
-                openPluginLogicalPath(logicalPath, disposition: disposition)
+            let sceneOpenPath: (String, PanePlacement?) -> Void = { logicalPath, placement in
+                openPluginLogicalPath(logicalPath, placement: placement)
             }
             let sceneOpenURL: (URL) -> Void = { url in
                 openPluginExternalURL(url)
             }
-            let sceneOpenPluginTarget: (PluginNavigationTarget, PluginOpenDisposition?, Bool) -> String? = { target, disposition, revealIfOpen in
-                openPluginTarget(target, disposition: disposition, revealIfOpen: revealIfOpen)
+            let sceneOpenPluginTarget: (PluginNavigationTarget, PanePlacement?, Bool) -> String? = { target, placement, revealIfOpen in
+                openPluginTarget(target, placement: placement, revealIfOpen: revealIfOpen)
             }
             commandBridge.onOpenPluginPath = sceneOpenPath
             commandBridge.onOpenPluginURL = sceneOpenURL
             commandBridge.onOpenPluginTarget = sceneOpenPluginTarget
+            commandBridge.onOpenResolvedURI = { uri, placement, dismissOverlays in
+                await executeOpenResolvedURI(uri, placement: placement, dismissNavigationOverlays: dismissOverlays)
+            }
             commandBridge.onUpdatePluginPane = { paneID, title, payloadJSON in
                 #if targetEnvironment(macCatalyst)
                 layoutController.updatePluginPane(id: paneID, title: title, payloadJSON: payloadJSON)
@@ -849,42 +852,6 @@ struct WorkspaceRootView: View {
                 layoutScope: activeLayoutScope,
                 layoutName: activeLayoutDefinition.name,
                 presentation: presentationBinding,
-                onOpenNote: { path, disposition in
-                    launcherSession.dismiss()
-                    openEntry(path, disposition: disposition)
-                },
-                onCreateNote: { path, disposition in
-                    launcherSession.dismiss()
-                    if let normalized = WorkspacePath.normalize(path),
-                       let existing = store.paths.first(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
-                        openEntry(existing, disposition: disposition)
-                    } else if let draft = store.prepareNewNoteDraft(atPath: path) {
-                        openNewDraft(draft, disposition: disposition)
-                    }
-                },
-                onOpenURLAction: { action, disposition, completion in
-                    WorkspaceNavigator.openResolvedURL(
-                        action.target,
-                        externally: action.operation == .openExternally || disposition == .externalApp,
-                        openURL: openURL,
-                        openBrowser: { url in
-                            if usesSidebarNavigation {
-                                openInAppBrowser(url: url, disposition: disposition)
-                            } else {
-                                pendingLauncherAction = { openInAppBrowser(url: url, disposition: disposition) }
-                            }
-                            return true
-                        },
-                        openPluginPane: { pane in
-                            openPluginTarget(
-                                pane.navigationTarget,
-                                disposition: disposition?.pluginOpenDisposition,
-                                revealIfOpen: false
-                            )
-                        },
-                        completion: completion
-                    )
-                },
                 globalCommandsProvider: {
                     makeCommandDispatcher().catalog.buildGlobalLauncherCommands()
                 },
@@ -898,40 +865,75 @@ struct WorkspaceRootView: View {
                 resolveCommandForTarget: { target in
                     makeCommandDispatcher().catalog.resolveLauncherCommand(for: target)
                 },
-                onRunCommand: { command, typedTitle, disposition in
-                    let keepsLauncherOpen: Bool = {
-                        if case .launcherPreset = command.target { return true }
-                        return store.commandCatalog.isParameterized(command.target)
-                    }()
-                    if usesSidebarNavigation {
-                        if keepsLauncherOpen {
-                            command.perform(typedTitle, disposition)
-                        } else {
-                            launcherSession.dismiss()
-                            command.perform(typedTitle, disposition)
-                        }
-                    } else if keepsLauncherOpen {
-                        command.perform(typedTitle, disposition)
-                    } else {
-                        pendingLauncherAction = {
-                            command.perform(typedTitle, disposition)
-                        }
-                        launcherSession.dismiss()
-                    }
-                },
-                onRunComposedCommand: { composition, disposition in
-                    if usesSidebarNavigation {
-                        launcherSession.dismiss()
-                        makeCommandDispatcher().executeComposedPluginCommand(composition, disposition: disposition)
-                    } else {
-                        pendingLauncherAction = {
-                            makeCommandDispatcher().executeComposedPluginCommand(composition, disposition: disposition)
-                        }
-                        launcherSession.dismiss()
-                    }
+                onDispatch: { request in
+                    await handleLauncherDispatch(request)
                 },
                 onDismiss: { launcherSession.dismiss() }
             )
+        }
+    }
+
+    private func handleLauncherDispatch(_ request: LauncherDispatchRequest) async -> LauncherDispatchOutcome {
+        let dispatcher = makeCommandDispatcher()
+        switch request {
+        case .command(let target, let arguments, _):
+            let result = await dispatcher.routeWorkspaceCommand(
+                target,
+                input: .interactive(arguments: arguments)
+            )
+            switch result {
+            case .executed:
+                if case .launcherPreset = target {
+                    return .prompt(launcherSession.presentation)
+                }
+                if launcherSession.isOpen,
+                   launcherSession.presentation.composition != nil || launcherSession.presentation.commandOptions != nil {
+                    return .prompt(launcherSession.presentation)
+                }
+                return .dismissed
+            case .failed(let reason), .unavailable(let reason):
+                return .failed(reason)
+            case .staleTarget(let label):
+                return .failed("Target unavailable: \(label)")
+            }
+
+        case .pipeline(let steps, let snapshot, let validate):
+            let effectiveSnapshot = snapshot ?? capturePipelineContext(.interactive())
+            let result = await executePipelineSteps(steps, snapshot: effectiveSnapshot, validatePipeline: validate)
+            switch result {
+            case .executed:
+                return .dismissed
+            case .failed(let reason), .unavailable(let reason):
+                return .failed(reason)
+            case .staleTarget(let label):
+                return .failed("Target unavailable: \(label)")
+            }
+
+        case .urlAction(let action, let placement):
+            let opened: Bool = await withCheckedContinuation { continuation in
+                WorkspaceNavigator.openResolvedURL(
+                    action.target,
+                    externally: action.operation == .openExternally || placement?.disposition == .externalApp,
+                    openURL: openURL,
+                    openBrowser: { url in
+                        if usesSidebarNavigation {
+                            openInAppBrowser(url: url, placement: placement)
+                        } else {
+                            pendingLauncherAction = { openInAppBrowser(url: url, placement: placement) }
+                        }
+                        return true
+                    },
+                    openPluginPane: { pane in
+                        openPluginTarget(
+                            pane.navigationTarget,
+                            placement: placement,
+                            revealIfOpen: false
+                        )
+                    },
+                    completion: { continuation.resume(returning: $0) }
+                )
+            }
+            return opened ? .dismissed : .failed(String(localized: "This URL couldn’t be opened"))
         }
     }
 

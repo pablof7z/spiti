@@ -221,7 +221,7 @@ struct SidebarAccessoriesHostView: View {
                             accessory: item.accessory,
                             onPrimaryTap: {
                                 if let target = item.accessory.primaryTarget {
-                                    pluginNavigation.openPluginTarget(target, disposition: nil, revealIfOpen: true)
+                                    pluginNavigation.openPluginTarget(target, placement: nil, revealIfOpen: true)
                                 }
                             }
                         )
@@ -288,20 +288,20 @@ struct SidebarAccessoryCardView: View {
                             NavigationHoverTarget.pluginTarget(
                                 id: "sidebar-accessory-\(accessory.id)",
                                 title: accessory.title,
-                                support: target.dispositionSupport.dispositionSupport,
+                                capabilities: target.capabilities,
                                 surface: .sidebar,
                                 visibility: .modifiersOnly
                             )
                         )
                         .contextMenu {
                             OpenDispositionContextMenuButtons(
-                                dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+                                dispositions: [.splitRight, .splitDown, .newTab, .newWindow],
                                 surface: .sidebar,
-                                support: target.dispositionSupport.dispositionSupport
+                                capabilities: target.capabilities
                             ) { disposition in
                                 pluginNavigation.openPluginTarget(
                                     target,
-                                    disposition: disposition.pluginOpenDisposition,
+                                    placement: PanePlacement(disposition: disposition),
                                     revealIfOpen: false
                                 )
                             }

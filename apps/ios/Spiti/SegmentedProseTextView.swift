@@ -1996,33 +1996,33 @@ struct SegmentedProseTextView: UIViewRepresentable {
             if let openLinkInSplit = parent.openLinkInSplit {
                 if let webURL = WorkspacePath.webURL(from: link.target) {
                     let webActions = WorkspaceNavigator.openDispositionContextActions(
-                        dispositions: [.split(.right), .split(.down), .newTab, .newWindow, .externalApp],
+                        dispositions: [.splitRight, .splitDown, .newTab, .newWindow, .externalApp],
                         surface: .note,
-                        support: .webLink(surface: .note)
+                        capabilities: .webLink(surface: .note)
                     ) { disposition in
-                        openLinkInSplit(webURL.absoluteString, disposition)
+                        openLinkInSplit(webURL.absoluteString, PanePlacement(disposition: disposition))
                     }
                     return UIMenu(children: pluginMenuElements + [UIMenu(options: .displayInline, children: webActions)] + suggestedActions + [editAction])
                 } else if let hoverTarget = parent.resolveHoverTarget?("link-menu", link.target),
-                          case .navigable(_, let supported) = hoverTarget.support,
-                          supported.contains(.split(.right)) || supported.contains(.newTab) {
-                    let dispositions: [OpenDisposition] = [.split(.right), .split(.down), .newTab, .newWindow].filter { supported.contains($0) }
+                          let hoverCapabilities = hoverTarget.capabilities,
+                          hoverCapabilities.supported.contains(.splitRight) || hoverCapabilities.supported.contains(.newTab) {
+                    let dispositions: [OpenDisposition] = [.splitRight, .splitDown, .newTab, .newWindow].filter { hoverCapabilities.supported.contains($0) }
                     let linkActions = WorkspaceNavigator.openDispositionContextActions(
                         dispositions: dispositions,
                         surface: .note,
-                        support: hoverTarget.support
+                        capabilities: hoverCapabilities
                     ) { disposition in
-                        openLinkInSplit(link.target, disposition)
+                        openLinkInSplit(link.target, PanePlacement(disposition: disposition))
                     }
                     return UIMenu(children: pluginMenuElements + [UIMenu(options: .displayInline, children: linkActions)] + suggestedActions + [editAction])
                 } else if !WorkspacePath.isExternalURL(link.target),
                           !link.target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("file:") {
                     let noteActions = WorkspaceNavigator.openDispositionContextActions(
-                        dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+                        dispositions: [.splitRight, .splitDown, .newTab, .newWindow],
                         surface: .note,
-                        support: .allPaneTargets()
+                        capabilities: .allPaneTargets()
                     ) { disposition in
-                        openLinkInSplit(link.target, disposition)
+                        openLinkInSplit(link.target, PanePlacement(disposition: disposition))
                     }
                     return UIMenu(children: pluginMenuElements + [UIMenu(options: .displayInline, children: noteActions)] + suggestedActions + [editAction])
                 }

@@ -9,21 +9,36 @@ final class LauncherCompositionSession {
         let sessionID: UUID
         let stepID: UUID
         let commandID: String
-        let parameterID: String
-        let parameterKind: PluginCommandParameter.Kind
+        let parameter: CommandParameter
         let allowsFreeformPath: Bool
         let scopePath: CanonicalLogicalPath?
         let query: String
         let arguments: [String: CommandValue]
+
+        var parameterID: String { parameter.id }
+        var parameterKind: CommandParameter.Kind { parameter.kind }
     }
 
+    private let editorSessionID = UUID()
+    private let coalescer: ParameterRefreshCoalescer
     private var completionResult: (request: CompletionRequest, items: [PluginCommandCompletion])?
+    private var saveTask: Task<Void, Never>?
+    private var saveCancellationFlag: CancellationFlag?
     private var mutation: UInt64 = 0
     private(set) var isRefreshing = false
     var selectedCompletionID: String?
 
+    init(coalescer: ParameterRefreshCoalescer = .shared) {
+        self.coalescer = coalescer
+    }
+
     func reset() {
         mutation &+= 1
+        coalescer.retire(editorSessionID: editorSessionID)
+        saveCancellationFlag?.cancel()
+        saveCancellationFlag = nil
+        saveTask?.cancel()
+        saveTask = nil
         isRefreshing = false
         completionResult = nil
         selectedCompletionID = nil
@@ -62,6 +77,9 @@ final class LauncherCompositionSession {
 
     func isLoading(_ request: CompletionRequest?) -> Bool {
         guard let request else { return false }
+        if ParameterTypeRegistry.shared.provider(for: request.parameter.semanticType) != nil {
+            return false
+        }
         return completionResult?.request != request
     }
 
@@ -75,9 +93,23 @@ final class LauncherCompositionSession {
             selectedCompletionID = nil
             return
         }
+        // Type-owned parameters resolve synchronously with zero plugin provider calls.
+        if let typeCompletions = ParameterTypeRegistry.shared.completions(
+            for: request.parameter,
+            query: request.query
+        ) {
+            completionResult = (request, typeCompletions)
+            if !typeCompletions.contains(where: { $0.id == selectedCompletionID }) {
+                selectedCompletionID = typeCompletions.first?.id
+            }
+            return
+        }
+
         let items = await catalog.completeArgument(
-            canonicalCommandID: request.commandID, parameterID: request.parameterID,
-            query: request.query, boundArguments: request.arguments
+            canonicalCommandID: request.commandID,
+            parameter: request.parameter,
+            query: request.query,
+            boundArguments: request.arguments
         )
         guard !Task.isCancelled, request == current() else { return }
         completionResult = (request, items)
@@ -87,21 +119,54 @@ final class LauncherCompositionSession {
         }
     }
 
+    /// Refreshes plugin dynamic parameters for `draft.activeStep` via `ParameterRefreshCoalescer`.
+    /// Type-owned selectors (`.disposition`, `.splitSize`) require zero plugin calls and resolve synchronously.
     func refresh(
         _ draft: LauncherPipelineComposition,
         advance: Bool,
         catalog: ParameterizedCommandCatalog,
+        workspaceID: String = "default",
         isCurrent: @escaping () -> Bool,
         onReady: @escaping (LauncherPipelineComposition) -> Void
     ) {
         let step = draft.activeStep
+        let hasPluginSelectors = step.baseParameters.contains {
+            $0.definesDynamicParameters == true && ParameterTypeRegistry.shared.provider(for: $0.semanticType) == nil
+        }
+        guard hasPluginSelectors else {
+            let updated = draft.updatingActiveDynamicGroups([], advance: advance)
+            onReady(updated)
+            return
+        }
+
         let input = step.toPipelineStep().schemaInput(for: step.baseParameters)
-        perform(isCurrent: isCurrent, work: {
-            let schemas = await catalog.resolveStepSchemas([input], snapshot: draft.snapshot)
-            return draft.updatingActiveParameters(schemas[input]?.parameters ?? [], advance: advance)
-        }, onReady: onReady)
+        let key = ParameterRefreshCoalescer.WorkKey(
+            editorSessionID: editorSessionID,
+            stepID: step.id,
+            outputKey: .dynamicSchema(selectorParameterID: "_step")
+        )
+        let pluginID = CommandID.pluginID(for: step.canonicalCommandID)
+        isRefreshing = true
+        coalescer.schedule(
+            key: key,
+            workspaceID: workspaceID,
+            pluginID: pluginID,
+            operation: { flag in
+                guard !flag.isCancelled else { return [DynamicParameterGroup]() }
+                let schemas = await catalog.resolveStepSchemas([input], snapshot: draft.snapshot)
+                return schemas[input]?.groups ?? []
+            },
+            onResult: { [weak self] groups in
+                guard let self else { return }
+                self.isRefreshing = false
+                guard isCurrent() else { return }
+                onReady(draft.updatingActiveDynamicGroups(groups, advance: advance))
+            }
+        )
     }
 
+    /// Saves a `CommandPipeline` using a tracked, cancellable `Task` + `CancellationFlag`
+    /// that is cancelled cleanly on `reset()` or dismissal.
     func save(
         _ pipeline: CommandPipeline,
         commands: [ExecutableCommandDescriptor],
@@ -111,15 +176,34 @@ final class LauncherCompositionSession {
         isCurrent: @escaping () -> Bool,
         onSaved: @escaping (CommandPipeline) -> Void
     ) {
+        saveCancellationFlag?.cancel()
+        saveTask?.cancel()
+
+        mutation &+= 1
+        let token = mutation
+        let flag = CancellationFlag()
+        saveCancellationFlag = flag
+        isRefreshing = true
+
         let descriptorLookup: (String) -> ExecutableCommandDescriptor? = { id in
             commands.first { $0.id == id }
         }
         let inputs = pipeline.steps.map { step in
             step.schemaInput(for: descriptorLookup(step.commandID)?.parameters ?? [])
         }
-        perform(isCurrent: isCurrent) {
-            await catalog.resolveStepSchemas(inputs, snapshot: snapshot)
-        } onReady: { schemas in
+
+        saveTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.mutation == token {
+                    self.isRefreshing = false
+                    self.saveTask = nil
+                    self.saveCancellationFlag = nil
+                }
+            }
+            guard !flag.isCancelled, !Task.isCancelled else { return }
+            let schemas = await catalog.resolveStepSchemas(inputs, snapshot: snapshot)
+            guard !flag.isCancelled, !Task.isCancelled,
+                  let self, self.mutation == token, isCurrent() else { return }
             let prepared = pipeline.fillingMissingRequiredArgumentsWithAsk(
                 descriptor: descriptorLookup,
                 schemas: schemas
@@ -127,23 +211,6 @@ final class LauncherCompositionSession {
             if registry.save(prepared, descriptor: descriptorLookup, schemas: schemas) {
                 onSaved(registry.pipeline(id: prepared.id) ?? prepared)
             }
-        }
-    }
-
-    private func perform<Result>(
-        isCurrent: @escaping () -> Bool,
-        work: @escaping () async -> Result,
-        onReady: @escaping (Result) -> Void
-    ) {
-        mutation &+= 1
-        let token = mutation
-        isRefreshing = true
-        Task { @MainActor in
-            defer { if mutation == token { isRefreshing = false } }
-            let result = await work()
-            guard !Task.isCancelled, mutation == token, isCurrent() else { return }
-            isRefreshing = false
-            onReady(result)
         }
     }
 }

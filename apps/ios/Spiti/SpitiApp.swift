@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import NotesPeer
 import OSLog
 import SwiftUI
@@ -130,9 +131,6 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
             }
             // Foreground UI commands explicitly allow window creation.
             switch command {
-            case .navigate(let nav) where nav.activate:
-                SpitiMacAppDelegate.allowWindowCreation()
-                MacMenuBarBridge.shared.activateApp()
             case .run(let run) where run.activate:
                 SpitiMacAppDelegate.allowWindowCreation()
                 MacMenuBarBridge.shared.activateApp()
@@ -489,7 +487,7 @@ struct SpitiApp: App {
         switch await pool.openLocalFolderWindow(
             folderURL: url,
             relativePath: nil,
-            disposition: nil,
+            placement: PanePlacement(disposition: .currentPane),
             activate: true,
             createIfMissing: false
         ) {
@@ -519,16 +517,17 @@ struct SpitiApp: App {
                 #if targetEnvironment(macCatalyst)
                 SpitiAppCommandRegistration.register(
                     opener: AppWindowOpener(
-                        openNewWindow: { openWindow(id: "workspace") },
+                        openNewWindow: { _ in openWindow(id: "workspace") },
                         openWorkspaceWindow: { location in openWindow(id: "workspace", value: location) },
                         openFolderPicker: { await presentMacOpenFolderPicker() }
                     ),
                     canOpenSettings: { canOpenSettings },
                     openSettings: { openSettingsWindow() }
                 )
+                pool.registerPoolAppCommands(openFolderPicker: { await presentMacOpenFolderPicker() })
                 #else
                 SpitiAppCommandRegistration.register(
-                    opener: AppWindowOpener(openNewWindow: { openWindow(id: "workspace") }),
+                    opener: AppWindowOpener(openNewWindow: { _ in openWindow(id: "workspace") }),
                     canOpenSettings: { false },
                     openSettings: {}
                 )
@@ -772,8 +771,7 @@ private struct WorkspaceWindowHost: View {
             guard let delivery, delivery.windowID == windowID else { return }
             pool.consumePendingDeepLinkDelivery(delivery.token)
             closeSettings()
-            if let targetGroupID = delivery.deepLink.groupID,
-               let entry = pool.groupRegistry.sortedGroups.first(where: { $0.groupID == targetGroupID }),
+            if let entry = pool.groupRegistry.entry(forWorkspaceAddress: delivery.deepLink.workspaceAddress),
                entry.location != activeLocation {
                 pendingDeepLink = delivery.deepLink
                 Task {
@@ -810,11 +808,6 @@ private struct WorkspaceWindowHost: View {
             #endif
         }
         #if targetEnvironment(macCatalyst)
-        .onChange(of: pool.pendingDetachedOpen) { _, pending in
-            guard let pending, pending.windowID == windowID else { return }
-            pool.consumePendingDetachedOpen(pending.token)
-            openWindow(id: "detached", value: pending.target)
-        }
         .alert(
             "Couldn’t Open Link",
             isPresented: Binding(
@@ -895,7 +888,7 @@ private struct WorkspaceWindowHost: View {
     private func handleIncomingURL(_ url: URL) {
         Task {
             let result = await pool.openExternalURI(
-                WorkspaceURIAddress(url.absoluteString), disposition: nil, activate: true, receivingWindowID: windowID
+                WorkspaceURIAddress(url.absoluteString), placement: nil, activate: true, receivingWindowID: windowID
             )
             switch result {
             case .executed: break
@@ -968,9 +961,12 @@ private struct WorkspaceWindowHost: View {
         #endif
     }
 
-    private var sceneOwnedURIOpener: ((WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult)? {
+    private var sceneOwnedURIOpener: ((WorkspaceOwnedURI, PanePlacement?, Bool) async -> CommandDispatchResult)? {
         #if targetEnvironment(macCatalyst)
-        return pool.sceneCommandURIOpener(receivingWindowID: windowID)
+        return { [weak pool, windowID] route, placement, activate in
+            guard let pool else { return .unavailable(reason: "Workspace pool unavailable.") }
+            return await pool.openOwnedURI(route, placement: placement, activate: activate, receivingWindowID: windowID)
+        }
         #else
         return nil
         #endif
@@ -1101,7 +1097,7 @@ private struct WorkspaceWindowHost: View {
                             _ = await pool.openLocalFolderWindow(
                                 folderURL: url,
                                 relativePath: nil,
-                                disposition: nil,
+                                placement: PanePlacement(disposition: .currentPane),
                                 activate: true,
                                 createIfMissing: false
                             )
@@ -1406,7 +1402,7 @@ private struct DetachedWorkspaceWindowHost: View {
                     openGroupInNewWindow: nil,
                     windowSceneID: windowSceneID,
                     pendingDeepLink: $pendingDeepLink,
-                    onOpenOwnedURI: pool.sceneCommandURIOpener(receivingWindowID: windowID),
+                    onOpenOwnedURI: nil,
                     showsSidebar: false,
                     initialDetachedTarget: target,
                     onDetachedTitleChange: { nextTitle in
@@ -1462,7 +1458,7 @@ private struct DetachedWorkspaceWindowHost: View {
             Task {
                 _ = await pool.openExternalURI(
                     WorkspaceURIAddress(url.absoluteString),
-                    disposition: nil, activate: true, receivingWindowID: windowID
+                    placement: nil, activate: true, receivingWindowID: windowID
                 )
             }
         }
@@ -1522,7 +1518,7 @@ private struct SpitiRoot: View {
     let openSettings: () -> Void
     var openAddDevice: (() -> Void)? = nil
     let closeSettings: () -> Void
-    let openOwnedURI: ((WorkspaceOwnedURI, OpenDisposition?, Bool) async -> CommandDispatchResult)?
+    let openOwnedURI: ((WorkspaceOwnedURI, PanePlacement?, Bool) async -> CommandDispatchResult)?
     let existingNoteIsAvailable: (SpitiNoteDeepLink, WorkspaceLocation) async -> Bool
     @State private var joining = false
     @State private var alertState: RootAlert?
@@ -1570,18 +1566,18 @@ private struct SpitiRoot: View {
                             message: "That note is no longer in this workspace."
                         )
                     },
-                    onOpenOwnedURI: openOwnedURI ?? { route, disposition, interactive in
+                    onOpenOwnedURI: openOwnedURI ?? { route, placement, interactive in
                         guard interactive else {
                             return .unavailable(reason: "This link requires opening another workspace interactively.")
                         }
                         if case .note(let link) = route,
                            let entry = joinedGroups.first(where: {
-                               link.matches(groupID: $0.groupID, groupName: $0.name, matchesLocalWhenUnspecified: false)
+                               ($0.groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal) == link.workspaceAddress
                            }),
                            !(await existingNoteIsAvailable(link, entry.location)) {
                             return .unavailable(reason: "That note is unavailable.")
                         }
-                        return await handleOwnedURI(route, disposition: disposition)
+                        return await handleOwnedURI(route, placement: placement)
                     }
                 )
             }
@@ -1590,7 +1586,7 @@ private struct SpitiRoot: View {
             guard let url else { return }
             incomingURL = nil
             if let route = WorkspaceOwnedURI(url: url) {
-                Task { _ = await handleOwnedURI(route, disposition: nil) }
+                Task { _ = await handleOwnedURI(route, placement: nil) }
             } else {
                 handleExternalInviteURL(url)
             }
@@ -1661,10 +1657,10 @@ private struct SpitiRoot: View {
         }
     }
 
-    private func handleOwnedURI(_ route: WorkspaceOwnedURI, disposition: OpenDisposition?) async -> CommandDispatchResult {
+    private func handleOwnedURI(_ route: WorkspaceOwnedURI, placement: PanePlacement?) async -> CommandDispatchResult {
         switch route {
         case .note(let link):
-            return await handleNoteDeepLink(link.withDisposition(disposition ?? link.disposition))
+            return await handleNoteDeepLink(link.withPlacement(placement ?? link.placement))
         case .invitation(let url):
             handleExternalInviteURL(url)
             return .unavailable(reason: "Complete the invitation in Spiti+.")
@@ -1683,14 +1679,10 @@ private struct SpitiRoot: View {
             return unavailable("Note Unavailable", "Join or open a household workspace before opening a note link.")
         }
         closeSettings()
-        let currentGroupID = sync.store.groupID
-        if !deepLink.matches(
-            groupID: currentGroupID,
-            groupName: sync.store.groupName,
-            matchesLocalWhenUnspecified: true
-        ) {
+        let currentAddress = sync.store.groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal
+        if deepLink.workspaceAddress != currentAddress {
             guard let entry = joinedGroups.first(where: {
-                deepLink.matches(groupID: $0.groupID, groupName: $0.name, matchesLocalWhenUnspecified: false)
+                ($0.groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal) == deepLink.workspaceAddress
             }) else {
                 return unavailable("Workspace Not Linked", "That household isn’t linked on this device.")
             }
@@ -1702,8 +1694,6 @@ private struct SpitiRoot: View {
                 alertState = RootAlert(title: "Couldn’t Open Note", message: error.localizedDescription)
                 return .failed(reason: error.localizedDescription)
             }
-        } else if deepLink.groupID == nil && deepLink.groupName == nil && currentGroupID != nil {
-            return unavailable("Note Unavailable", "That link points to a local workspace that isn’t currently open.")
         } else {
             pendingDeepLink = deepLink
         }

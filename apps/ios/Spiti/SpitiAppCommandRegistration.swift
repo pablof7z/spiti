@@ -1,3 +1,5 @@
+import Foundation
+
 /// Registers app-owned commands when SpitiApp configures its window actions.
 @MainActor
 enum SpitiAppCommandRegistration {
@@ -13,10 +15,10 @@ enum SpitiAppCommandRegistration {
             executionMode: "ui",
             isAvailable: { true },
             unavailableReason: { nil },
-            perform: { _, _ in
-                let existing = router.registeredSceneIDs()
-                opener.openNewWindow()
-                let newSceneID = await router.waitForNewRegisteredScene(excluding: existing, timeout: .seconds(5))
+            perform: { _, _, _ in
+                let request = NewWindowOpenRequest()
+                opener.openNewWindow(request)
+                let newSceneID = await router.waitForNewWindowRequest(request.requestID, timeout: .seconds(5))
                 return .executed(CommandOutputSchemas.windowValue(
                     window: ActiveSceneTracker.shared.windowHandle(for: newSceneID)
                 ))
@@ -28,7 +30,7 @@ enum SpitiAppCommandRegistration {
             executionMode: "ui",
             isAvailable: canOpenSettings,
             unavailableReason: { "Settings unavailable" },
-            perform: { _, _ in
+            perform: { _, _, _ in
                 openSettings()
                 return .executed(nil)
             }
@@ -38,22 +40,11 @@ enum SpitiAppCommandRegistration {
             executionMode: "ui",
             isAvailable: { true },
             unavailableReason: { nil },
-            perform: { _, _ in
+            perform: { _, _, _ in
                 EditorPreferencesStore.shared.toggleToolbar()
                 return .executed(nil)
             }
         ))
-        if let openFolder = opener.openFolderPicker {
-            router.registerAppCommand(AppCommandRegistration(
-                id: CommandID.openFolder,
-                executionMode: "ui",
-                isAvailable: { true },
-                unavailableReason: { nil },
-                perform: { _, _ in
-                    await openFolder()
-                }
-            ))
-        }
         #endif
     }
 }

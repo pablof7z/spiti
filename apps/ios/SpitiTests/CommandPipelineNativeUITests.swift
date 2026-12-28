@@ -169,14 +169,10 @@ final class CommandPipelineNativeUITests: XCTestCase {
             historyStore: store.launcherHistory,
             activeFolder: nil,
             presentation: .constant(presentation),
-            onOpenNote: { _, _ in },
-            onCreateNote: { _, _ in },
-            onOpenURLAction: { _, _, _ in },
             globalCommandsProvider: { [] },
             scopedCommandsProvider: { _ in [] },
             resolveCommandForTarget: { _ in nil },
-            onRunCommand: { _, _, _ in },
-            onRunComposedCommand: { _, _ in },
+            onDispatch: { _ in .dismissed },
             onDismiss: {}
         )
     }
@@ -248,8 +244,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
         let target = try XCTUnwrap(controller.openOrReuseTargetPane(
             selection: .pendingURI(title: "Waiting for command"),
             explicitTargetName: nil,
-            disposition: .split(.right),
-            widthSpec: nil,
+            placement: PanePlacement(disposition: .splitRight),
             rootContainerWidth: 900,
             availableSize: window.bounds.size
         ))
@@ -258,8 +253,8 @@ final class CommandPipelineNativeUITests: XCTestCase {
 
         let selection = WorkspaceSidebarSelection.note(path: "destination.md")
         let resolved = controller.openOrReuseTargetPane(
-            selection: selection, explicitTargetName: target, disposition: .currentPane,
-            widthSpec: nil, rootContainerWidth: 900
+            selection: selection, explicitTargetName: target, placement: PanePlacement(disposition: .currentPane),
+            rootContainerWidth: 900
         )
         XCTAssertEqual(resolved, target)
         XCTAssertEqual(controller.activePane.selection, selection)
@@ -345,5 +340,155 @@ final class CommandPipelineNativeUITests: XCTestCase {
             }
         }
         return views.compactMap { ($0 as? UIButton)?.menu }.contains(where: containsAction)
+    }
+
+    func testSpec066NativeUIContractMountedHierarchies() throws {
+        let store = try makeCommandPipelineTestStore()
+        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        try store.reload()
+
+        // 1. LauncherView + QuickOpenTextField + native bordered capsule override pill ("New Tab")
+        let launcherState = LauncherPresentationState(
+            spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: ""),
+            defaultParameterOverrides: [.disposition: .string(OpenDisposition.newTab.wireValue)]
+        )
+        withMountedViews(makeLauncher(store: store, presentation: launcherState)) { views in
+            XCTAssertTrue(views.contains { $0 is UICollectionView || $0 is UITableView },
+                          "LauncherView must mount a native UICollectionView/UITableView")
+            XCTAssertTrue(views.contains { $0 is UITextField },
+                          "QuickOpenTextField must mount a native UITextField")
+        }
+        let emptyPillsHost = UIHostingController(rootView: LauncherDefaultParameterOverridePills(
+            overrides: [:],
+            onClear: { _ in }
+        ))
+        let populatedPillsHost = UIHostingController(rootView: LauncherDefaultParameterOverridePills(
+            overrides: [.disposition: .string(OpenDisposition.newTab.wireValue)],
+            onClear: { _ in }
+        ))
+        let emptySize = emptyPillsHost.sizeThatFits(in: CGSize(width: 400, height: 100))
+        let populatedSize = populatedPillsHost.sizeThatFits(in: CGSize(width: 400, height: 100))
+        XCTAssertEqual(emptySize.width, 0, accuracy: 0.5, "Empty override pills must occupy zero width")
+        XCTAssertGreaterThan(populatedSize.width, 40, "Populated native bordered capsule pill must measure non-zero width")
+        XCTAssertGreaterThan(populatedSize.height, 12, "Populated native bordered capsule pill must measure non-zero height")
+        XCTAssertEqual(
+            ParameterTypeRegistry.shared.displayTitle(for: .disposition, value: .string(OpenDisposition.newTab.wireValue)),
+            "New Tab"
+        )
+
+        // 2. LauncherCommandOptionsListView 3-tier generic options (Target -> Split Right reveals Width -> New Tab prunes Width)
+        var optionsSession = LauncherCommandOptionsSession(
+            commandID: CommandID.newNote,
+            title: "New Note",
+            systemImage: "square.and.pencil",
+            footerVerb: "create",
+            baseTarget: .command(id: CommandID.newNote),
+            parameters: BuiltInExecutableCommands.newNote.parameters,
+            boundArguments: [:]
+        )
+        let beforeSplit = optionsSession.resolvedSchema
+        var tentativeSplit = optionsSession.boundArguments
+        tentativeSplit[CommandParameterID.disposition] = .string(OpenDisposition.splitRight.wireValue)
+        let afterSplit = ParameterTypeRegistry.shared.resolveSchema(
+            base: optionsSession.baseParameters,
+            boundArguments: tentativeSplit,
+            pluginDynamic: optionsSession.pluginDynamicGroups
+        )
+        optionsSession.boundArguments = ParameterTypeRegistry.shared.mutateBinding(
+            bindings: optionsSession.boundArguments,
+            set: .string(OpenDisposition.splitRight.wireValue),
+            for: CommandParameterID.disposition,
+            previousSchema: beforeSplit,
+            nextSchema: afterSplit
+        )
+        XCTAssertTrue(
+            optionsSession.resolvedSchema.parameters.contains(where: { $0.id == CommandParameterID.splitSize }),
+            "Selecting Split Right must reveal dynamic split-size parameter"
+        )
+        let beforeTab = optionsSession.resolvedSchema
+        var tentativeTab = optionsSession.boundArguments
+        tentativeTab[CommandParameterID.disposition] = .string(OpenDisposition.newTab.wireValue)
+        let afterTab = ParameterTypeRegistry.shared.resolveSchema(
+            base: optionsSession.baseParameters,
+            boundArguments: tentativeTab,
+            pluginDynamic: optionsSession.pluginDynamicGroups
+        )
+        optionsSession.boundArguments = ParameterTypeRegistry.shared.mutateBinding(
+            bindings: optionsSession.boundArguments,
+            set: .string(OpenDisposition.newTab.wireValue),
+            for: CommandParameterID.disposition,
+            previousSchema: beforeTab,
+            nextSchema: afterTab
+        )
+        XCTAssertFalse(
+            optionsSession.resolvedSchema.parameters.contains(where: { $0.id == CommandParameterID.splitSize }),
+            "Switching Target to New Tab must prune split-size parameter"
+        )
+        let optionRows = optionsSession.rows(query: "", catalog: store.commandCatalog, completions: [])
+        withMountedViews(LauncherCommandOptionsListView(
+            session: optionsSession,
+            rows: optionRows,
+            selectedRowID: optionRows.first?.id,
+            isLoadingCompletions: false,
+            onSelectRow: { _ in }
+        )) { views in
+            XCTAssertTrue(views.contains { $0 is UICollectionView || $0 is UITableView },
+                          "LauncherCommandOptionsListView must mount a native UICollectionView/UITableView")
+        }
+
+        // 3. KanbanColumnsEditorSheet native Form + Picker (openTarget detail + compact) + KanbanBoardConfig filtering
+        XCTAssertFalse(KanbanBoardConfig.openTargetCapabilities.supports(.externalApp))
+        XCTAssertFalse(KanbanBoardConfig.openTargetCapabilities.supports(.splitLeft))
+        XCTAssertFalse(KanbanBoardConfig.openTargetCapabilities.supports(.splitUp))
+        XCTAssertTrue(KanbanBoardConfig.openTargetCapabilities.supports(.splitRight))
+        withMountedViews(
+            KanbanColumnsEditorSheet(store: store, config: .fizzyDefaults, initialSelection: .openTarget) { _ in },
+            height: 840
+        ) { views in
+            XCTAssertTrue(views.contains { $0 is UICollectionView },
+                          "KanbanColumnsEditorSheet must mount a native UICollectionView")
+            XCTAssertTrue(views.contains { $0 is UICollectionViewListCell },
+                          "KanbanColumnsEditorSheet must mount native UICollectionViewListCell rows")
+        }
+
+        // 4. PathPinnedCommandsSettingsView + PathPinnedCommandEditorSheet native Form + canonical persistence
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        withMountedViews(NavigationStack {
+            PathPinnedCommandsSettingsView(
+                store: store,
+                sync: sync,
+                target: SettingsPathTarget(scopePath: "/projects/spiti", isDirectory: true, displayTitle: "Spiti+")
+            )
+        }, height: 840) { views in
+            XCTAssertTrue(views.contains { $0 is UICollectionView || $0 is UITableView },
+                          "PathPinnedCommandsSettingsView must mount a native UICollectionView/UITableView")
+        }
+        let pin = PathPinnedCommand(
+            id: UUID().uuidString,
+            commandID: CommandID.openURI,
+            arguments: [
+                "uri": "/projects/spiti",
+                CommandParameterID.disposition: OpenDisposition.splitRight.wireValue,
+                CommandParameterID.splitSize: "33%",
+            ],
+            label: "Open Split",
+            icon: nil,
+            order: 0
+        )
+        withMountedViews(
+            PathPinnedCommandEditorSheet(store: store, existingPin: pin, onSave: { _ in }, onDelete: nil),
+            height: 840
+        ) { views in
+            XCTAssertTrue(views.contains { $0 is UICollectionView },
+                          "PathPinnedCommandEditorSheet must mount a native UICollectionView backing Form")
+            XCTAssertTrue(views.contains { $0 is UICollectionViewListCell },
+                          "PathPinnedCommandEditorSheet must mount native UICollectionViewListCell rows")
+            XCTAssertTrue(views.contains { $0 is UITextField },
+                          "PathPinnedCommandEditorSheet must mount native UITextField controls")
+        }
+        let encoded = try JSONEncoder().encode(pin)
+        let decoded = try JSONDecoder().decode(PathPinnedCommand.self, from: encoded)
+        XCTAssertEqual(decoded.arguments[CommandParameterID.disposition], "split-right")
+        XCTAssertEqual(decoded.arguments[CommandParameterID.splitSize], "33%")
     }
 }

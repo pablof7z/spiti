@@ -21,6 +21,8 @@ pub mod markdown;
 pub mod nostr_identity;
 pub mod pairing;
 pub mod path_scope;
+#[path = "placement_vocabulary.generated.rs"]
+pub mod placement_vocabulary;
 pub use ffi::{
     FfiWritePathResolution, LocalNotes, LogicalPathMapping, LogicalPathResolver, PeerAssetMeta,
     PeerAttachmentKind, PeerConditionalSaveResult, PeerDevice, PeerInviteInfo, PeerNoteChange,

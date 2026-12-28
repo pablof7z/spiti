@@ -448,14 +448,25 @@ pub(crate) enum OpenSplitDirection {
 }
 
 impl OpenSplitDirection {
-    pub(crate) fn query_value(self) -> &'static str {
+    pub(crate) fn disposition(self) -> notes_peer::placement_vocabulary::OpenDisposition {
+        use notes_peer::placement_vocabulary::OpenDisposition;
         match self {
-            Self::Right => "split-right",
-            Self::Left => "split-left",
-            Self::Down => "split-down",
-            Self::Up => "split-up",
+            Self::Right => OpenDisposition::SplitRight,
+            Self::Left => OpenDisposition::SplitLeft,
+            Self::Down => OpenDisposition::SplitDown,
+            Self::Up => OpenDisposition::SplitUp,
         }
     }
+}
+
+fn parse_split_size_arg(raw: &str) -> Result<String, String> {
+    notes_peer::placement_vocabulary::SplitPaneSize::parse(raw)
+        .map(|size| size.wire_value())
+        .ok_or_else(|| {
+            format!(
+                "invalid split size '{raw}': expected a percentage (e.g. 33%), fraction (e.g. 0.4), or pixel width (e.g. 420px)"
+            )
+        })
 }
 
 #[derive(Debug, Args)]
@@ -491,6 +502,10 @@ pub(crate) struct OpenArgs {
         default_missing_value = "right"
     )]
     pub(crate) split: Option<OpenSplitDirection>,
+
+    /// Explicit split pane size (e.g. `33%`, `0.4`, `420px`); valid with `--split`
+    #[arg(long, value_name = "SIZE", value_parser = parse_split_size_arg)]
+    pub(crate) split_size: Option<String>,
 
     /// Open without bringing Spiti+ to the foreground
     #[arg(long)]

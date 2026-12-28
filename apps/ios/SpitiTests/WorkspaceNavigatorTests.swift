@@ -52,7 +52,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
         let pane = PluginURLPane(
             descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "update", payloadJSON: "{}", title: "Update", systemImage: "link"),
             actionTitle: "Open Update",
-            dispositionSupport: .allPaneTargets(default: .newTab)
+            capabilities: .allPaneTargets(default: .newTab)
         )
         let resolved = try XCTUnwrap(WorkspaceNavigator.resolveURL(url.absoluteString) { _ in .pane(pane) })
         var dispatched: [URL] = []
@@ -69,12 +69,12 @@ final class WorkspaceNavigatorTests: XCTestCase {
     }
 
     func testLauncherModifierDispositionOnlyOverridesAnExplicitChoice() {
-        let support = BuiltInExecutableCommands.openURI.dispositionSupport ?? .none
-        XCTAssertNil(WorkspaceNavigationPolicy.modifierDisposition(for: support, surface: .launcher, modifiers: []))
+        let capabilities = OpenTargetCapabilities(from: BuiltInExecutableCommands.openURI.parameters)
+        XCTAssertNil(WorkspaceNavigationPolicy.modifierDisposition(for: capabilities, surface: .launcher, modifiers: []))
         #if targetEnvironment(macCatalyst)
         XCTAssertEqual(
-            WorkspaceNavigationPolicy.modifierDisposition(for: support, surface: .launcher, modifiers: .shift),
-            .split(.right)
+            WorkspaceNavigationPolicy.modifierDisposition(for: capabilities, surface: .launcher, modifiers: .shift),
+            .splitRight
         )
         #endif
         XCTAssertNil(
@@ -175,51 +175,39 @@ final class WorkspaceNavigatorTests: XCTestCase {
         }
     }
 
-    func testPinnedOpenDispositionMapsToOpenDisposition() {
-        XCTAssertEqual(PinnedOpenDisposition.splitRight.openDisposition, .split(.right))
-        XCTAssertEqual(PinnedOpenDisposition.splitBelow.openDisposition, .split(.down))
-        XCTAssertEqual(PinnedOpenDisposition.currentPane.openDisposition, .currentPane)
-        XCTAssertEqual(PinnedOpenDisposition.newTab.openDisposition, .newTab)
-        XCTAssertEqual(PinnedOpenDisposition.backgroundTab.openDisposition, .backgroundTab)
-        XCTAssertEqual(PinnedOpenDisposition.newWindow.openDisposition, .newWindow)
-        XCTAssertNil(PinnedOpenDisposition(openDisposition: .externalApp))
-        XCTAssertNil(PinnedOpenDisposition(openDisposition: .split(.left)))
-        XCTAssertNil(PinnedOpenDisposition(openDisposition: .split(.up)))
-    }
-
-    // MARK: - NavigationModifierMap, DispositionSupport & Feedforward (Cross-Platform)
+    // MARK: - NavigationModifierMap, OpenTargetCapabilities & Feedforward (Cross-Platform)
 
     func testNavigationModifierMapDefaultsUniquenessAndCodableRoundTrip() throws {
         var map = NavigationModifierMap.defaults
         XCTAssertEqual(map.modifiers(for: .backgroundTab), [.command])
         XCTAssertEqual(map.modifiers(for: .newTab), [.command, .shift])
         XCTAssertEqual(map.modifiers(for: .splitRight), [.shift])
-        XCTAssertNil(map.modifiers(for: .splitBelow))
+        XCTAssertNil(map.modifiers(for: .splitDown))
         XCTAssertEqual(map.modifiers(for: .newWindow), [.command, .option])
-        XCTAssertNil(map.action(for: []))
+        XCTAssertNil(map.disposition(for: []))
         XCTAssertEqual(map.disposition(for: [.command, .option]), .newWindow)
 
         // Assigning an existing chord steals it to preserve 1:1 uniqueness
         map.set([.command], for: .newWindow)
         XCTAssertEqual(map.modifiers(for: .newWindow), [.command])
         XCTAssertNil(map.modifiers(for: .backgroundTab))
-        XCTAssertEqual(map.action(for: [.command]), .newWindow)
+        XCTAssertEqual(map.disposition(for: [.command]), .newWindow)
 
-        // Assigning empty modifiers clears the action
+        // Assigning empty modifiers clears the disposition
         map.set([], for: .splitRight)
         XCTAssertNil(map.modifiers(for: .splitRight))
 
-        // Assigning a new chord to splitBelow and verifying Codable round-trip
-        map.set([.option], for: .splitBelow)
+        // Assigning a new chord to splitDown and verifying Codable round-trip
+        map.set([.option], for: .splitDown)
         let data = try JSONEncoder().encode(map)
         let decoded = try JSONDecoder().decode(NavigationModifierMap.self, from: data)
         XCTAssertEqual(decoded, map)
-        XCTAssertEqual(decoded.disposition(for: [.option]), .split(.down))
+        XCTAssertEqual(decoded.disposition(for: [.option]), .splitDown)
         XCTAssertEqual(decoded.disposition(for: [.command]), .newWindow)
         XCTAssertNil(decoded.modifiers(for: .backgroundTab))
     }
 
-    func testWorkspaceNavigationPolicyWithRemappedModifiersAndDispositionSupportClamping() {
+    func testWorkspaceNavigationPolicyWithRemappedModifiersAndCapabilitiesClamping() {
         var customMap = NavigationModifierMap.defaults
         customMap.set([.shift], for: .newWindow)
         customMap.set([.option], for: .backgroundTab)
@@ -229,58 +217,58 @@ final class WorkspaceNavigatorTests: XCTestCase {
 
         // Custom remapped chords apply uniformly
         XCTAssertEqual(
-            WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.shift], modifierMap: customMap),
+            WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.shift], modifierMap: customMap).disposition,
             .newWindow
         )
         XCTAssertEqual(
-            WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.option], modifierMap: customMap),
+            WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.option], modifierMap: customMap).disposition,
             .backgroundTab
         )
         // Explicit `.option` binding in modifierMap takes precedence over web-link Option flip
         XCTAssertEqual(
-            WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.option], modifierMap: customMap),
+            WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.option], modifierMap: customMap).disposition,
             .backgroundTab
         )
 
-        // `.windowOnly` clamps unsupported `.split(.right)` back to `.currentPane` while honoring `.newWindow`
+        // `.windowOnly` clamps unsupported `.splitRight` back to `.currentPane` while honoring `.newWindow`
         XCTAssertEqual(
             WorkspaceNavigationPolicy.resolve(
-                support: .windowOnly,
+                capabilities: .windowOnly,
                 surface: .launcher,
                 modifiers: [.shift],
                 modifierMap: .defaults
-            ),
+            ).disposition,
             .currentPane
         )
         XCTAssertEqual(
             WorkspaceNavigationPolicy.resolve(
-                support: .windowOnly,
+                capabilities: .windowOnly,
                 surface: .launcher,
                 modifiers: [.command, .option],
                 modifierMap: .defaults
-            ),
+            ).disposition,
             .newWindow
         )
 
-        // `.none` ignores all modifiers
+        // `nil` capabilities ignore all modifiers
         XCTAssertEqual(
             WorkspaceNavigationPolicy.resolve(
-                support: .none,
+                capabilities: nil,
                 surface: .launcher,
                 modifiers: [.command, .option],
                 modifierMap: .defaults
-            ),
+            ).disposition,
             .currentPane
         )
     }
 
-    func testWorkspaceNavigationPolicyFeedforwardSuffixRespectsSupportAndCustomMap() {
-        let allPane = DispositionSupport.allPaneTargets(default: .currentPane)
-        let terminalDefaultTab = DispositionSupport.allPaneTargets(default: .newTab)
-        let webLauncher = DispositionSupport.webLink(surface: .launcher)
+    func testWorkspaceNavigationPolicyFeedforwardSuffixRespectsCapabilitiesAndCustomMap() {
+        let allPane = OpenTargetCapabilities.allPaneTargets(default: .currentPane)
+        let terminalDefaultTab = OpenTargetCapabilities.allPaneTargets(default: .newTab)
+        let webLauncher = OpenTargetCapabilities.webLink(surface: .launcher)
 
         XCTAssertNil(WorkspaceNavigationPolicy.feedforwardSuffix(for: allPane, modifiers: [], modifierMap: .defaults))
-        XCTAssertNil(WorkspaceNavigationPolicy.feedforwardSuffix(for: .none, modifiers: [.command, .option], modifierMap: .defaults))
+        XCTAssertNil(WorkspaceNavigationPolicy.feedforwardSuffix(for: nil, modifiers: [.command, .option], modifierMap: .defaults))
 
         XCTAssertEqual(
             WorkspaceNavigationPolicy.feedforwardSuffix(for: allPane, modifiers: [.command], modifierMap: .defaults),
@@ -298,12 +286,10 @@ final class WorkspaceNavigatorTests: XCTestCase {
             WorkspaceNavigationPolicy.feedforwardSuffix(for: .windowOnly, modifiers: [.command, .option], modifierMap: .defaults),
             "in New Window"
         )
-        // Unsupported modifier for `.windowOnly` emits nil
         XCTAssertNil(
             WorkspaceNavigationPolicy.feedforwardSuffix(for: .windowOnly, modifiers: [.shift], modifierMap: .defaults)
         )
 
-        // Option on web link flips external <-> in-app when Option is unbound
         XCTAssertEqual(
             WorkspaceNavigationPolicy.feedforwardSuffix(for: webLauncher, surface: .launcher, modifiers: [.option], modifierMap: .defaults),
             "in App"
@@ -318,28 +304,11 @@ final class WorkspaceNavigatorTests: XCTestCase {
             "in Browser"
         )
 
-        // Custom remapped Option chord shows the remapped action suffix
         var remapped = NavigationModifierMap.defaults
-        remapped.set([.option], for: .splitBelow)
+        remapped.set([.option], for: .splitDown)
         XCTAssertEqual(
             WorkspaceNavigationPolicy.feedforwardSuffix(for: webLauncher, surface: .launcher, modifiers: [.option], modifierMap: remapped),
             "in Split Below"
-        )
-    }
-
-    func testPluginDispositionSupportAlwaysIncludesDefaultAndMapsToHostSupport() {
-        let custom = PluginDispositionSupport(defaultDisposition: .newTab, supported: [.splitRight])
-        XCTAssertTrue(custom.supported.contains(.newTab))
-        XCTAssertTrue(custom.supported.contains(.splitRight))
-
-        let mapped = custom.dispositionSupport
-        XCTAssertEqual(
-            mapped,
-            .navigable(default: .newTab, supported: [.newTab, .split(.right)])
-        )
-        XCTAssertEqual(
-            PluginDispositionSupport.windowOnly.dispositionSupport,
-            .windowOnly
         )
     }
 
@@ -352,38 +321,33 @@ final class WorkspaceNavigatorTests: XCTestCase {
         let web = WorkspaceSidebarSelection.web(url: url.absoluteString)
         let blankWeb = WorkspaceSidebarSelection.web(url: WorkspacePath.blankBrowserURLString)
 
-        // Plain-click defaults
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note), .currentPane)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note), .externalApp)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane), .currentPane)
-        // about:blank is an in-app browser tab, not an external web link
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: blankWeb, surface: .note), .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note).disposition, .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note).disposition, .externalApp)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane).disposition, .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: blankWeb, surface: .note).disposition, .currentPane)
 
-        // Global modifier grammar (identical across note and web targets)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .command), .backgroundTab)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .command), .backgroundTab)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .shift), .split(.right))
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .shift), .split(.right))
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.command, .shift]), .newTab)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.command, .shift]), .newTab)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.command, .option]), .newWindow)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: [.command, .option]), .newWindow)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.command, .option]), .newWindow)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .command).disposition, .backgroundTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .command).disposition, .backgroundTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .shift).disposition, .splitRight)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .shift).disposition, .splitRight)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.command, .shift]).disposition, .newTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.command, .shift]).disposition, .newTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.command, .option]).disposition, .newWindow)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: [.command, .option]).disposition, .newWindow)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.command, .option]).disposition, .newWindow)
 
-        // Option flips external <-> in-app for web URLs only
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: .option), .externalApp)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .option), .currentPane)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .option), .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: .option).disposition, .externalApp)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .option).disposition, .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .option).disposition, .currentPane)
 
-        // Explicit disposition wins over modifiers and defaults
         XCTAssertEqual(
             WorkspaceNavigationPolicy.resolve(
                 selection: note,
                 surface: .note,
                 modifiers: .command,
-                explicitDisposition: .split(.left)
-            ),
-            .split(.left)
+                explicitPlacement: PanePlacement(disposition: .splitLeft)
+            ).disposition,
+            .splitLeft
         )
     }
 
@@ -396,10 +360,9 @@ final class WorkspaceNavigatorTests: XCTestCase {
         controller.navigateActivePane(to: .note(path: "notes/current.md"))
         XCTAssertEqual(controller.tabs.count, 1)
 
-        // Narrow window (< 561pt): split cannot fit -> canonical fallback opens a new tab and preserves current pane.
         let handled = WorkspaceNavigator.execute(
             selection: .note(path: "notes/overflow.md"),
-            disposition: .split(.right),
+            placement: PanePlacement(disposition: .splitRight),
             sourcePaneID: controller.activePaneID,
             controller: controller,
             availableSize: CGSize(width: 480, height: 600),
@@ -422,7 +385,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
 
         WorkspaceNavigator.execute(
             selection: .note(path: "notes/left.md"),
-            disposition: .split(.left),
+            placement: PanePlacement(disposition: .splitLeft),
             sourcePaneID: originalPaneID,
             controller: controller,
             availableSize: CGSize(width: 1000, height: 600),
@@ -446,7 +409,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
         let handled = WorkspaceNavigator.execute(
             selection: .note(path: "notes/detached.md"),
             autoFocus: true,
-            disposition: .newWindow,
+            placement: PanePlacement(disposition: .newWindow),
             sourcePaneID: controller.activePaneID,
             controller: controller,
             availableSize: CGSize(width: 1000, height: 700),
@@ -462,10 +425,9 @@ final class WorkspaceNavigatorTests: XCTestCase {
         XCTAssertEqual(controller.activeTab.paneCount, 1)
         XCTAssertEqual(controller.activeSelection, .note(path: "notes/origin.md"))
 
-        // Without a new-window handler, falls back cleanly to opening a new tab.
         let fallbackHandled = WorkspaceNavigator.execute(
             selection: .note(path: "notes/fallback.md"),
-            disposition: .newWindow,
+            placement: PanePlacement(disposition: .newWindow),
             sourcePaneID: controller.activePaneID,
             controller: controller,
             availableSize: CGSize(width: 1000, height: 700),
@@ -528,14 +490,14 @@ final class WorkspaceNavigatorTests: XCTestCase {
                 systemImage: "waveform"
             ),
             actionTitle: "Open Fixture",
-            dispositionSupport: .allPaneTargets(default: .newTab)
+            capabilities: .allPaneTargets(default: .newTab)
         )
         let controller = WorkspaceLayoutController(initialSelection: .note(path: "notes/origin.md"))
 
         // Plain click uses the plugin target's default disposition (.newTab).
         WorkspaceNavigator.openPluginTarget(
             pane.navigationTarget,
-            disposition: nil,
+            placement: nil,
             revealIfOpen: false,
             surface: .note,
             sourcePaneID: controller.activePaneID,
@@ -551,7 +513,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
         MacKeyModifiers.record(flags: [.shift])
         WorkspaceNavigator.openPluginTarget(
             pane.navigationTarget,
-            disposition: nil,
+            placement: nil,
             revealIfOpen: false,
             surface: .note,
             sourcePaneID: controller.activePaneID,

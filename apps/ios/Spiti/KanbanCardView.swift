@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 
 extension KanbanColumnColor {
@@ -74,7 +75,7 @@ struct KanbanCardView: View {
         .padding(.vertical, 4)
         .contextMenu {
             Button {
-                onOpen(WorkspaceNavigationPolicy.resolve(support: hoverTarget.support, surface: hoverTarget.surface))
+                onOpen(WorkspaceNavigationPolicy.resolve(capabilities: hoverTarget.capabilities, surface: hoverTarget.surface).disposition)
             } label: {
                 Label("Open Note", systemImage: "doc.text")
             }
@@ -178,7 +179,7 @@ struct KanbanChildRowView: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button {
-                onOpen(WorkspaceNavigationPolicy.resolve(support: hoverTarget.support, surface: hoverTarget.surface))
+                onOpen(WorkspaceNavigationPolicy.resolve(capabilities: hoverTarget.capabilities, surface: hoverTarget.surface).disposition)
             } label: {
                 Label("Open Note", systemImage: "doc.text")
             }

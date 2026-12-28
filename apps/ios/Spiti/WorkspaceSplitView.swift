@@ -116,7 +116,7 @@ struct WorkspaceSplitView: View {
                             return { target, disposition in
                                 MacSplitPaneNavigation.openSelection(
                                     target,
-                                    disposition: disposition,
+                                    placement: PanePlacement(disposition: disposition),
                                     sourcePaneID: nil,
                                     controller: controller,
                                     containerSize: macSplitContainerSize,
@@ -382,7 +382,7 @@ struct WorkspaceSplitView: View {
                           case .note(let parentPath):
                               MacSplitPaneNavigation.openResolvedNote(
                                   WorkspaceResolvedNoteTarget(path: parentPath),
-                                  disposition: disposition,
+                                  placement: PanePlacement(disposition: disposition),
                                   sourcePaneID: nil,
                                   controller: layoutController,
                                   containerSize: macSplitContainerSize,
@@ -394,7 +394,7 @@ struct WorkspaceSplitView: View {
                               if let contactsViewPath {
                                   MacSplitPaneNavigation.openResolvedNote(
                                       WorkspaceResolvedNoteTarget(path: contactsViewPath),
-                                      disposition: disposition,
+                                      placement: PanePlacement(disposition: disposition),
                                       sourcePaneID: nil,
                                       controller: layoutController,
                                       containerSize: macSplitContainerSize,
@@ -412,7 +412,7 @@ struct WorkspaceSplitView: View {
                       if disposition != .currentPane, let layoutController {
                           MacSplitPaneNavigation.openResolvedNote(
                               WorkspaceResolvedNoteTarget(path: path),
-                              disposition: disposition,
+                              placement: PanePlacement(disposition: disposition),
                               sourcePaneID: nil,
                               controller: layoutController,
                               containerSize: macSplitContainerSize,
@@ -653,7 +653,7 @@ struct WorkspaceSplitView: View {
                     WorkspaceNavigator.execute(
                         selection: target,
                         autoFocus: autoFocus,
-                        disposition: .split(.right),
+                        placement: PanePlacement(disposition: .splitRight),
                         sourcePaneID: controller.activePaneID,
                         controller: controller,
                         availableSize: macSplitContainerSize,

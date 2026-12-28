@@ -1,4 +1,46 @@
+import SpitiPluginKit
 import SwiftUI
+
+/// Renders generic `defaultParameterOverrides` pills in Row 1 using `ParameterTypeRegistry.displayTitle`.
+struct LauncherDefaultParameterOverridePills: View {
+    let overrides: [CommandSemanticType: CommandValue]
+    let onClear: (CommandSemanticType) -> Void
+
+    private var orderedOverrides: [(type: CommandSemanticType, value: CommandValue)] {
+        overrides.keys.sorted { $0.rawValue < $1.rawValue }.compactMap { type in
+            overrides[type].map { (type, $0) }
+        }
+    }
+
+    var body: some View {
+        ForEach(orderedOverrides, id: \.type) { entry in
+            let title = displayTitle(for: entry.type, value: entry.value)
+            Button {
+                onClear(entry.type)
+            } label: {
+                Label(title, systemImage: icon(for: entry.type, value: entry.value))
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.mini)
+            .accessibilityLabel("\(title) override")
+            .accessibilityIdentifier("launcher-default-override-\(entry.type.rawValue)")
+        }
+    }
+
+    private func displayTitle(for type: CommandSemanticType, value: CommandValue) -> String {
+        ParameterTypeRegistry.shared.displayTitle(for: type, value: value)
+            ?? value.displayText
+    }
+
+    private func icon(for type: CommandSemanticType, value: CommandValue) -> String {
+        if type == .disposition,
+           let disp = OpenDisposition(wireValue: value.stringValue) {
+            return disp.presentation(surface: .launcher).systemImage
+        }
+        return "slider.horizontal.3"
+    }
+}
 
 /// Single shared Row 1 context strip rendered above the full-width Omnibar input.
 /// Owns horizontal scrolling, scroll-to-tail anchoring, optional back control, and trailing clear control.
@@ -83,7 +125,7 @@ struct LauncherSearchHeaderView<Row1Content: View>: View {
     var onPipe: (() -> Bool)? = nil
     let onSubmit: () -> Void
     let onShiftSubmit: () -> Void
-    let onDispositionSubmit: (NavigationModifierAction) -> Void
+    let onDispositionSubmit: (OpenDisposition) -> Void
     let onLauncherCommand: (String) -> Void
     let onClearQuery: () -> Void
     let onTapBack: () -> Void

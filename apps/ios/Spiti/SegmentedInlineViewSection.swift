@@ -592,11 +592,11 @@ struct SegmentedInlineViewSection: View {
                 let rootTarget = targetPath.hasPrefix("/") ? targetPath : "/\(targetPath)"
                 Divider()
                 OpenDispositionContextMenuButtons(
-                    dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+                    dispositions: [.splitRight, .splitDown, .newTab, .newWindow],
                     surface: .note,
-                    support: .allPaneTargets()
+                    capabilities: .allPaneTargets()
                 ) { disposition in
-                    openLinkInSplit(rootTarget, disposition)
+                    openLinkInSplit(rootTarget, PanePlacement(disposition: disposition))
                 }
             }
             #endif
@@ -693,10 +693,10 @@ struct SegmentedInlineViewSection: View {
             pluginNavigation: pluginNavigation,
             openURL: openURL,
             openWebLink: webLinkHandler,
-            onOpenNote: { resolved, disposition in
+            onOpenNote: { resolved, placement in
                 #if targetEnvironment(macCatalyst)
-                if disposition != .currentPane, let openResolvedNote {
-                    openResolvedNote(WorkspaceResolvedNoteTarget(path: resolved), disposition)
+                if placement.disposition != .currentPane, let openResolvedNote {
+                    openResolvedNote(WorkspaceResolvedNoteTarget(path: resolved), placement)
                     return
                 }
                 #endif

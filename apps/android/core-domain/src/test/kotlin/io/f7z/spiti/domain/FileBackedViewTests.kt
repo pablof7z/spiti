@@ -354,7 +354,7 @@ class FileBackedViewTests {
     }
 
     @Test
-    fun `kanban view round-trip preserves openTarget across unrelated board edits`() {
+    fun `kanban view round-trip preserves canonical openTarget and rejects disallowed tokens`() {
         val originalMarkdown = """
             ---
             type: view
@@ -363,18 +363,23 @@ class FileBackedViewTests {
             # Work Board
 
             ```spiti-view
-            {"viewAs":"kanban","kanbanConfig":{"columns":[{"id":"todo","title":"To Do","color":"blue","startsFolded":false}],"openTarget":"background_tab"}}
+            {"viewAs":"kanban","kanbanConfig":{"columns":[{"id":"todo","title":"To Do","color":"blue","startsFolded":false}],"openTarget":"split-right"}}
             ```
         """.trimIndent()
 
         val parsed = checkNotNull(ViewDocument.parse("work/board.md", originalMarkdown))
-        assertEquals("background_tab", parsed.kanbanConfig?.openTarget)
+        assertEquals(io.f7z.spiti.domain.views.OpenDisposition.SPLIT_RIGHT, parsed.kanbanConfig?.openTarget)
 
         val folded = parsed.copy(kanbanConfig = parsed.kanbanConfig?.withColumnFolded("todo", true))
         val serialized = ViewDocument.serialize(folded, existingMarkdown = originalMarkdown)
         val reparsed = checkNotNull(ViewDocument.parse("work/board.md", serialized))
         assertEquals(true, reparsed.kanbanConfig?.columns?.first()?.startsFolded)
-        assertEquals("background_tab", reparsed.kanbanConfig?.openTarget)
+        assertEquals(io.f7z.spiti.domain.views.OpenDisposition.SPLIT_RIGHT, reparsed.kanbanConfig?.openTarget)
+
+        val disallowedMarkdown = originalMarkdown.replace("\"split-right\"", "\"background-tab\"")
+        assertNull(ViewDocument.parseForExecution("work/board.md", disallowedMarkdown))
+        val invalidMarkdown = originalMarkdown.replace("\"split-right\"", "\"background_tab\"")
+        assertNull(ViewDocument.parseForExecution("work/board.md", invalidMarkdown))
     }
 
     @Test

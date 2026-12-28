@@ -775,12 +775,12 @@ struct ReadOnlyLinkList: UIViewRepresentable {
             #if targetEnvironment(macCatalyst)
             hoverBridge?.clearHover()
             #endif
-            let disposition = WorkspaceNavigationPolicy.resolveCurrentMacClick(
-                support: .allPaneTargets(),
+            let placement = WorkspaceNavigationPolicy.resolveCurrentMacClick(
+                capabilities: .allPaneTargets(),
                 surface: list.surface,
                 hoverPreview: hoverPreview
             )
-            list.onOpen(row.path, disposition)
+            list.onOpen(row.path, placement.disposition)
         }
 
         func collectionView(
