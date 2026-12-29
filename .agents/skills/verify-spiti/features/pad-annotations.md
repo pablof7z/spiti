@@ -6,6 +6,7 @@ Pad places highlights and discussions directly on the selected text. A comment a
 
 - `highlight` saves a passage from the selection menu.
 - `discussion` opens from highlighted text, a margin card, or the note’s annotation list.
+- `review` stages answers at inline questions and replies in Annotations. **Send replies** submits them together.
 - The CLI can set and filter annotation metadata, and create questions with ordered options.
 
 ## How to get to it (user POV)
@@ -19,6 +20,7 @@ Pad places highlights and discussions directly on the selected text. A comment a
 Preconditions: Generate NotesPeer and use a disposable simulator with synthetic notes.
 
 - Exercise the selection, anchor, and editor presentation. Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive pad-annotations --simulator-id <UUID>`. The tests verify selection actions and the unchanged annotation ID after a reply. Inspect the screenshots of the wide margin and compact annotation.
+- Exercise the mixed review with `tools/verify pad-review-ui`. The synthetic fixture captures the open question, both pending drafts, a pre-dispatch failure with both drafts retained, and the saved decision after retry. On M3, use the shared simulator lease from the native UI guide for iPhone captures.
 - Exercise the CLI. Run `tools/bazelw test //plugins/pad/rust:unit_test //apps/backend:unified_command_discovery`. The tests create a highlight, reply to it, query it by a property, and compare discovered question options with the options returned by create and list.
 
 ## Gotchas
