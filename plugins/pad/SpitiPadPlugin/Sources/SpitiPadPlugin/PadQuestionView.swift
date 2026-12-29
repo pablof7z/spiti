@@ -38,6 +38,7 @@ struct PadQuestionView: View {
                         .lineLimit(1)
                         .accessibilityLabel("Saved answer: \(saved.answer?.wording ?? saved.body)")
                 }
+                .disclosureGroupStyle(PadSavedAnswerDisclosureStyle())
             } else {
                 if showsPrompt, let prompt = thread.messages.first {
                     PadMessageBody(text: prompt.body)
@@ -165,6 +166,32 @@ struct PadQuestionView: View {
         showWrittenAnswer = false
         editedOption = editing ? option.id : nil
         focusActions?.claimFocus()
+    }
+}
+
+private struct PadSavedAnswerDisclosureStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading) {
+            Button {
+                configuration.isExpanded.toggle()
+            } label: {
+                HStack {
+                    configuration.label
+                    Spacer(minLength: 8)
+                    Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
+
+            if configuration.isExpanded {
+                configuration.content
+            }
+        }
     }
 }
 
