@@ -252,7 +252,7 @@ func setFrontmost(pid: pid_t) {
         AXUIElementPerformAction(firstWin, kAXRaiseAction as CFString)
     }
     if let app = NSRunningApplication(processIdentifier: pid) {
-        app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        app.activate(options: [.activateAllWindows])
     }
 }
 
@@ -430,11 +430,13 @@ func postClick(pid: pid_t, source: CGEventSource?, point: CGPoint) {
         move.setIntegerValueField(.eventSourceUserData, value: syntheticMagicTag)
         down.setIntegerValueField(.eventSourceUserData, value: syntheticMagicTag)
         up.setIntegerValueField(.eventSourceUserData, value: syntheticMagicTag)
-        move.postToPid(pid)
-        Thread.sleep(forTimeInterval: 0.03)
-        down.postToPid(pid)
-        Thread.sleep(forTimeInterval: 0.03)
-        up.postToPid(pid)
+        down.setIntegerValueField(.mouseEventClickState, value: 1)
+        up.setIntegerValueField(.mouseEventClickState, value: 1)
+        move.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.05)
+        down.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.05)
+        up.post(tap: .cghidEventTap)
     }
 }
 
@@ -778,12 +780,21 @@ private struct SidebarFailure: Error, CustomStringConvertible {
     init(_ description: String) { self.description = description }
 }
 
+private func axWindows(_ app: AXUIElement) -> [AXUIElement] {
+    var val: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &val) == .success,
+          let windows = val as? [AXUIElement], !windows.isEmpty else {
+        return [app]
+    }
+    return windows
+}
+
 private func firstAXElement(
-    under root: AXUIElement, matching: (AXUIElement) -> Bool
+    under roots: [AXUIElement], maxNodes: Int = 12000, matching: (AXUIElement) -> Bool
 ) -> AXUIElement? {
-    var queue = [root]
+    var queue = roots
     var index = 0
-    while index < queue.count && index < 4000 {
+    while index < queue.count && index < maxNodes {
         let element = queue[index]
         index += 1
         if matching(element) { return element }
@@ -799,16 +810,33 @@ private func runPinnedSidebar(pid: pid_t, outputDirectory: String, minIdleSecond
     defer { watcher.stop() }
 
     let source = CGEventSource(stateID: .privateState)
-    let hoistHeader = "sidebar-hoist-root-projects/spiti.md"
+    let hoistHeader = "sidebar-hoist-root-projects.md"
     let settings = "sidebar-settings-button"
     let identifierAttribute = kAXIdentifierAttribute as String
     var checks: [SidebarCheck] = []
     var screenshots: [String] = []
 
     func find(_ identifier: String, prefix: Bool = false) -> AXUIElement? {
-        firstAXElement(under: app) { element in
+        if let byID = firstAXElement(under: axWindows(app), matching: { element in
             guard let actual = axString(element, identifierAttribute) else { return false }
             return prefix ? actual.hasPrefix(identifier) : actual == identifier
+        }) {
+            return byID
+        }
+        // Mac Catalyst SwiftUI ToolbarItem buttons expose accessibilityLabel as
+        // AXDescription/AXTitle on the NSToolbar AXButton rather than AXIdentifier.
+        let fallbackDescriptionPrefix: String?
+        switch identifier {
+        case "sidebar-settings-button": fallbackDescriptionPrefix = "Settings"
+        case "mac-history-back": fallbackDescriptionPrefix = "Back"
+        default: fallbackDescriptionPrefix = nil
+        }
+        guard let descPrefix = fallbackDescriptionPrefix else { return nil }
+        return firstAXElement(under: axWindows(app)) { element in
+            guard axString(element, kAXRoleAttribute as String) == (kAXButtonRole as String) else { return false }
+            let desc = axString(element, kAXDescriptionAttribute as String) ?? ""
+            let title = axString(element, kAXTitleAttribute as String) ?? ""
+            return desc.hasPrefix(descPrefix) || title.hasPrefix(descPrefix)
         }
     }
 
@@ -904,6 +932,7 @@ private func runPinnedSidebar(pid: pid_t, outputDirectory: String, minIdleSecond
 
         try click("mac-history-back")
         try requireElement(hoistHeader)
+        try click("sidebar-disclosure-projects/spiti.md")
         try click("sidebar-note-projects/spiti/work.md")
         try click("sidebar-note-projects/spiti/work/editor.md")
         try click("sidebar-note-projects/spiti/work/editor/mac-editor-toolbar.md")
@@ -922,8 +951,8 @@ private func runPinnedSidebar(pid: pid_t, outputDirectory: String, minIdleSecond
         return 0
     } catch {
         var identifiers: [String] = []
-        if watcher.reason == nil, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
-            _ = firstAXElement(under: app) { element in
+        if watcher.reason == nil, isFrontmost(pid: pid) {
+            _ = firstAXElement(under: axWindows(app)) { element in
                 if let identifier = axString(element, identifierAttribute), !identifier.isEmpty {
                     identifiers.append(identifier)
                 }

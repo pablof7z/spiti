@@ -43,8 +43,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DRIVER_SRC = REPO_ROOT / "tools" / "verify-harness" / "ConcurrentEditorDriver.swift"
+HUD_SRC = REPO_ROOT / "tools" / "perf" / "hud" / "BenchCountdownHUD.swift"
 DRIVER_APP = Path.home() / "Applications" / "Spiti UI Driver.app"
 BIN_CACHE = Path("/tmp/spiti-ui-driver-bin")
+HUD_BIN_CACHE = Path("/tmp/spiti-typing-bench-bin") / "BenchCountdownHUD"
 EVIDENCE_ROOT = Path("/tmp/spiti-concurrent-evidence")
 
 
@@ -426,13 +428,154 @@ def open_note_in_mac_app(app_sock: Path, group_id: str, logical_path: str) -> di
     })
 
 
-def verify_mac_ready(driver_bin: Path, min_idle_s: float = 120.0) -> None:
+def compile_hud() -> Path | None:
+    if not HUD_SRC.is_file():
+        return None
+    if HUD_BIN_CACHE.is_file() and HUD_BIN_CACHE.stat().st_mtime >= HUD_SRC.stat().st_mtime:
+        return HUD_BIN_CACHE
+    HUD_BIN_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "xcrun", "swiftc", "-O", str(HUD_SRC), "-o", str(HUD_BIN_CACHE),
+        "-framework", "AppKit",
+        "-framework", "ApplicationServices",
+        "-framework", "CoreGraphics",
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        print(f"[harness] Warning: could not compile countdown HUD:\n{res.stderr}", file=sys.stderr)
+        return None
+    return HUD_BIN_CACHE
+
+
+class FloatingHUD:
+    """Manages the external non-activating floating countdown/ETA HUD child process."""
+
+    def __init__(self, hud_bin: Path):
+        self.hud_bin = hud_bin
+        self.proc: subprocess.Popen | None = None
+        self.action: dict | None = None
+        self.paused: bool = False
+        self._reader_thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self.proc = subprocess.Popen(
+            [str(self.hud_bin)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+        )
+        self._reader_thread = threading.Thread(target=self._read_actions, daemon=True)
+        self._reader_thread.start()
+
+    def _read_actions(self) -> None:
+        assert self.proc and self.proc.stdout
+        for line in self.proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                parsed = json.loads(line)
+                act = parsed.get("action")
+                if act == "pause":
+                    self.paused = True
+                elif act == "resume":
+                    self.paused = False
+                else:
+                    self.action = parsed
+            except Exception:
+                pass
+
+    def send(self, payload: dict) -> None:
+        if self.proc and self.proc.poll() is None and self.proc.stdin:
+            try:
+                self.proc.stdin.write(json.dumps(payload) + "\n")
+                self.proc.stdin.flush()
+            except BrokenPipeError:
+                pass
+
+    def close(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            self.send({"phase": "done"})
+            try:
+                if self.proc.stdin:
+                    self.proc.stdin.close()
+                self.proc.wait(timeout=2)
+            except Exception:
+                self.proc.kill()
+
+
+class HUDDismissed(Exception):
+    def __init__(self, exit_code: int, message: str):
+        super().__init__(message)
+        self.exit_code = exit_code
+
+
+def wait_for_hud_countdown(
+    driver_bin: Path,
+    hud: FloatingHUD,
+    title: str,
+    countdown_s: int,
+    est_run_secs: int,
+) -> None:
+    hud.start()
+    rem = max(0, countdown_s)
+    while rem > 0:
+        if hud.action:
+            break
+        if hud.paused:
+            hud.send({
+                "phase": "paused",
+                "title": title,
+                "detail": "Paused — press F1 or ⌃⌥P to resume",
+            })
+            time.sleep(0.25)  # timer-allow: HUD countdown tick while user paused
+            continue
+        code, preflight = run_driver(driver_bin, ["--preflight"])
+        idle_s = preflight.get("hid_idle_s", 10.0) if (code == 0 and isinstance(preflight, dict)) else 0.0
+        if idle_s < 2.0:
+            rem = max(1, countdown_s)
+            hud.send({
+                "phase": "idle_wait",
+                "title": title,
+                "detail": "Waiting for you to pause typing/mouse…",
+                "progress": 0,
+            })
+            time.sleep(0.5)  # timer-allow: HUD idle-wait poll before taking focus
+            continue
+        hud.send({
+            "phase": "countdown",
+            "title": title,
+            "remaining": rem,
+            "eta": est_run_secs,
+            "progress": (countdown_s - rem) / max(1, countdown_s),
+        })
+        time.sleep(1.0)  # timer-allow: 1s HUD countdown tick
+        rem -= 1
+    if hud.action:
+        act = hud.action.get("action")
+        hud.close()
+        if act == "snooze":
+            secs = hud.action.get("seconds", 300)
+            raise HUDDismissed(75, f"Snoozed by user for {secs}s.")
+        raise HUDDismissed(76, "Cancelled by user.")
+    hud.send({
+        "phase": "running",
+        "title": title,
+        "detail": "Hands off — driving Spiti+…",
+        "eta": est_run_secs,
+        "progress": 0.1,
+    })
+
+
+def verify_mac_ready(driver_bin: Path, min_idle_s: float = 120.0, enforce_idle: bool = True) -> None:
     code, preflight = run_driver(driver_bin, ["--preflight"])
     if (
         code != 0
         or not isinstance(preflight, dict)
         or not preflight.get("ready")
-        or preflight.get("hid_idle_s", 0) < min_idle_s
+        or (enforce_idle and preflight.get("hid_idle_s", 0) < min_idle_s)
     ):
         raise RuntimeError(f"Mac GUI preflight failed: {preflight}")
     print(f"[harness] Preflight OK: {json.dumps(preflight)}", flush=True)
@@ -446,18 +589,26 @@ class MacReview:
     review_id: str
     out_dir: Path
     min_idle_s: float = 120.0
+    hud_bin: Path | None = None
+    countdown_s: int = 5
 
     @property
     def app_path(self) -> Path:
         return self.app_exec.parents[2]
 
-    def launch(self, environment: dict[str, str], app_log) -> subprocess.Popen:
-        verify_mac_ready(self.driver_bin, min_idle_s=self.min_idle_s)
+    def launch(self, environment: dict[str, str], app_log, hud_title: str = "Spiti+ Mac Verification", est_run_secs: int = 15) -> tuple[subprocess.Popen, FloatingHUD | None]:
+        hud: FloatingHUD | None = None
+        if self.hud_bin is not None:
+            verify_mac_ready(self.driver_bin, min_idle_s=0.0, enforce_idle=False)
+            hud = FloatingHUD(self.hud_bin)
+            wait_for_hud_countdown(self.driver_bin, hud, hud_title, self.countdown_s, est_run_secs)
+        else:
+            verify_mac_ready(self.driver_bin, min_idle_s=self.min_idle_s, enforce_idle=True)
         environment["SPITI_UI_REVIEW_ID"] = self.review_id
         # The exported app can still reference the shared build slot in LC_RPATH.
         environment["DYLD_FRAMEWORK_PATH"] = str(self.app_path.resolve() / "Contents" / "Frameworks")
         print(f"[harness] Launching Mac Catalyst Spiti.app (review_id={self.review_id})", flush=True)
-        return subprocess.Popen([str(self.app_exec)], env=environment, stdout=app_log, stderr=subprocess.STDOUT)
+        return subprocess.Popen([str(self.app_exec)], env=environment, stdout=app_log, stderr=subprocess.STDOUT), hud
 
 
 def stop_process(process: subprocess.Popen | None) -> None:
@@ -496,19 +647,31 @@ def run_pinned_sidebar(args: argparse.Namespace, review: MacReview) -> int:
         "overall_passed": False,
     }
     app_proc = None
+    hud = None
     try:
         with (review.out_dir / "app.log").open("w") as app_log:
-            app_proc = review.launch(environment, app_log)
+            app_proc, hud = review.launch(
+                environment,
+                app_log,
+                hud_title=f"Spiti+ Pinned Sidebar Review ({args.label})",
+                est_run_secs=15,
+            )
+            effective_min_idle = 0.0 if hud is not None else review.min_idle_s
             code, result = run_driver(
                 review.driver_bin,
-                ["--pinned-sidebar", "--pid", str(app_proc.pid), "--out", str(review.out_dir), "--min-idle", str(review.min_idle_s)],
+                ["--pinned-sidebar", "--pid", str(app_proc.pid), "--out", str(review.out_dir), "--min-idle", str(effective_min_idle)],
             )
         report["driver"] = result
         report["driver_exit_code"] = code
         report["overall_passed"] = code == 0 and isinstance(result, dict) and result.get("passed") is True
+    except HUDDismissed as dismissed:
+        print(f"[harness] {dismissed} Exiting with code {dismissed.exit_code}.", flush=True)
+        return dismissed.exit_code
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         report["failure"] = str(error)
     finally:
+        if hud is not None:
+            hud.close()
         stop_process(app_proc)
         (review.out_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"[harness] Pinned sidebar passed={report['overall_passed']}; report: {review.out_dir / 'report.json'}", flush=True)
@@ -530,7 +693,9 @@ def main() -> int:
     scenario.add_argument("--scenarios", default="disjoint-paragraphs,same-paragraph,clear-during-burst",
                           help="Comma-separated list of concurrent editor scenarios to run")
     scenario.add_argument("--pinned-sidebar", action="store_true", help="Drive the pinned sidebar UI without a CLI peer")
-    parser.add_argument("--min-idle", type=float, default=float(os.environ.get("SPITI_MIN_IDLE_SECONDS", "120")), help="Minimum HID idle seconds required before sending GUI input (default 120)")
+    parser.add_argument("--min-idle", type=float, default=float(os.environ.get("SPITI_MIN_IDLE_SECONDS", "120")), help="Minimum HID idle seconds required before sending GUI input when --no-hud is set (default 120)")
+    parser.add_argument("--countdown", type=int, default=5, help="Countdown HUD seconds before launching Spiti (default 5)")
+    parser.add_argument("--no-hud", action="store_true", help="Disable the floating countdown/Snooze HUD")
     parser.add_argument("--keep-runtime", action="store_true", help="Keep temporary runtime dirs for inspection")
     parser.add_argument("--install-driver", metavar="SIGNING_IDENTITY", help="Install ~/Applications/Spiti UI Driver.app with this codesigning identity")
     parser.add_argument("--preflight", action="store_true", help="Check Mac Accessibility and idle state without launching Spiti")
@@ -553,9 +718,10 @@ def main() -> int:
         if not selected_scenarios or set(selected_scenarios) - {"disjoint-paragraphs", "same-paragraph", "clear-during-burst"}:
             parser.error("Choose at least one known scenario")
     driver_bin = compile_driver()
+    hud_bin = None if args.no_hud else compile_hud()
 
     try:
-        verify_mac_ready(driver_bin, min_idle_s=args.min_idle)
+        verify_mac_ready(driver_bin, min_idle_s=args.min_idle, enforce_idle=(hud_bin is None))
     except RuntimeError as error:
         print(f"[harness] ERROR: {error}", file=sys.stderr)
         return 2
@@ -585,6 +751,8 @@ def main() -> int:
             review_id=review_id,
             out_dir=out_dir,
             min_idle_s=args.min_idle,
+            hud_bin=hud_bin,
+            countdown_s=args.countdown,
         )
         if args.pinned_sidebar:
             return run_pinned_sidebar(args, review)
@@ -636,6 +804,7 @@ def run_concurrent_editor(
 
     daemon_proc = None
     app_proc = None
+    hud = None
     daemon_log = open(out_dir / "daemon.log", "w")
     app_log = open(out_dir / "app.log", "w")
 
@@ -779,7 +948,12 @@ def run_concurrent_editor(
         app_env.pop("SPITI_BENCHMARK_STORAGE_DIR", None)
         app_env.pop("SPITI_UI_REVIEW_SCENARIO", None)
 
-        app_proc = review.launch(app_env, app_log)
+        app_proc, hud = review.launch(
+            app_env,
+            app_log,
+            hud_title=f"Spiti+ Concurrent Editor Review ({args.label})",
+            est_run_secs=45,
+        )
 
         # Wait for Mac Catalyst app command socket + P2P sync of seeded notes
         app_notes_dir = app_review_dir / "notes"
@@ -1215,7 +1389,12 @@ def run_concurrent_editor(
         print(f"[harness] OVERALL PASSED = {report['overall_passed']}", flush=True)
         return 0 if report["overall_passed"] else 1
 
+    except HUDDismissed as dismissed:
+        print(f"[harness] {dismissed} Exiting with code {dismissed.exit_code}.", flush=True)
+        return dismissed.exit_code
     finally:
+        if hud is not None:
+            hud.close()
         stop_process(app_proc)
         stop_process(daemon_proc)
         daemon_log.close()
