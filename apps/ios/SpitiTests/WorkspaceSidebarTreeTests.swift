@@ -38,6 +38,229 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         )
     }
 
+    private func activityEntry(
+        _ path: String,
+        updatedAt: Date,
+        kind: NoteDocument.DocumentKind = .note,
+        admitted: Bool = true,
+        hidden: Bool = false
+    ) -> WorkspaceEntrySummary {
+        var entry = WorkspaceEntrySummary(
+            path: path,
+            title: path,
+            preview: nil,
+            updatedAt: updatedAt,
+            tags: [],
+            documentKind: kind,
+            directoryLabel: nil,
+            icon: nil,
+            isPinned: false
+        )
+        entry.isDiscoveryAdmitted = admitted
+        entry.isHidden = hidden
+        return entry
+    }
+
+    func testLinkListActivitySnapshotPreservesEveryDirectActivityReasonAtCutoff() {
+        let cutoff = Date(timeIntervalSince1970: 1_800_000_000)
+        let stale = activityEntry("Projects/App.md", updatedAt: cutoff.addingTimeInterval(-1))
+        let modifiedAtCutoff = activityEntry("Projects/Modified.md", updatedAt: cutoff)
+
+        XCTAssertTrue(LinkListActivitySnapshot.isDirectlyActive(
+            stale,
+            recentCutoff: cutoff,
+            activeLowerPath: "projects/app.md",
+            recentOpens: [:],
+            unseenLower: []
+        ))
+        XCTAssertTrue(LinkListActivitySnapshot.isDirectlyActive(
+            stale,
+            recentCutoff: cutoff,
+            activeLowerPath: nil,
+            recentOpens: ["projects/app.md": cutoff],
+            unseenLower: []
+        ))
+        XCTAssertTrue(LinkListActivitySnapshot.isDirectlyActive(
+            stale,
+            recentCutoff: cutoff,
+            activeLowerPath: nil,
+            recentOpens: [:],
+            unseenLower: ["projects/app.md"]
+        ))
+        XCTAssertTrue(LinkListActivitySnapshot.isDirectlyActive(
+            modifiedAtCutoff,
+            recentCutoff: cutoff,
+            activeLowerPath: nil,
+            recentOpens: [:],
+            unseenLower: []
+        ))
+        XCTAssertFalse(LinkListActivitySnapshot.isDirectlyActive(
+            stale,
+            recentCutoff: cutoff,
+            activeLowerPath: nil,
+            recentOpens: ["projects/app.md": cutoff.addingTimeInterval(-1)],
+            unseenLower: []
+        ))
+    }
+
+    func testLinkListActivitySnapshotIndexesOnlyEligibleDescendants() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let old = now.addingTimeInterval(-7_200)
+        let recent = now.addingTimeInterval(-60)
+        let root = activityEntry("home.md", updatedAt: old)
+        let projects = activityEntry("projects.md", updatedAt: old)
+        let app = activityEntry("projects/app.md", updatedAt: old)
+        let app2 = activityEntry("projects/app2.md", updatedAt: old)
+        let hidden = activityEntry("hidden.md", updatedAt: old)
+        let rejected = activityEntry("rejected.md", updatedAt: old)
+        let people = activityEntry("people.md", updatedAt: old)
+        let entries = [
+            root,
+            projects,
+            app,
+            app2,
+            hidden,
+            rejected,
+            people,
+            activityEntry("projects/app/nested/log.md", updatedAt: recent),
+            activityEntry("projects/app2/stale.md", updatedAt: old),
+            activityEntry("hidden/recent.md", updatedAt: recent, hidden: true),
+            activityEntry("rejected/recent.md", updatedAt: recent, admitted: false),
+            activityEntry("people/alex.md", updatedAt: recent, kind: .contact),
+        ]
+        let pathCatalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
+        let snapshot = LinkListActivitySnapshot(
+            entries: entries,
+            pathCatalog: pathCatalog,
+            showHiddenPaths: false,
+            recentCutoff: now.addingTimeInterval(-3_600),
+            activeLowerPath: nil,
+            recentOpens: [:],
+            unseenLower: []
+        )
+
+        let rootDirectory = try XCTUnwrap(LinkListActivitySnapshot.companionDirectory(of: root, pathCatalog: pathCatalog))
+        let projectsDirectory = try XCTUnwrap(LinkListActivitySnapshot.companionDirectory(of: projects, pathCatalog: pathCatalog))
+        let appDirectory = try XCTUnwrap(LinkListActivitySnapshot.companionDirectory(of: app, pathCatalog: pathCatalog))
+        let app2Directory = try XCTUnwrap(LinkListActivitySnapshot.companionDirectory(of: app2, pathCatalog: pathCatalog))
+        let hiddenDirectory = try XCTUnwrap(LinkListActivitySnapshot.companionDirectory(of: hidden, pathCatalog: pathCatalog))
+        let rejectedDirectory = try XCTUnwrap(LinkListActivitySnapshot.companionDirectory(of: rejected, pathCatalog: pathCatalog))
+        let peopleDirectory = try XCTUnwrap(LinkListActivitySnapshot.companionDirectory(of: people, pathCatalog: pathCatalog))
+
+        XCTAssertFalse(
+            snapshot.containsActiveDescendant(in: rootDirectory),
+            "A root link without an eligible descendant must remain inactive"
+        )
+        XCTAssertTrue(snapshot.containsActiveDescendant(in: projectsDirectory))
+        XCTAssertTrue(snapshot.containsActiveDescendant(in: appDirectory))
+        XCTAssertFalse(
+            snapshot.containsActiveDescendant(in: app2Directory),
+            "Sibling prefix app2 must not be rescued by activity under app"
+        )
+        XCTAssertFalse(snapshot.containsActiveDescendant(in: hiddenDirectory))
+        XCTAssertFalse(snapshot.containsActiveDescendant(in: rejectedDirectory))
+        XCTAssertFalse(snapshot.containsActiveDescendant(in: peopleDirectory))
+
+        let showingHidden = LinkListActivitySnapshot(
+            entries: entries,
+            pathCatalog: pathCatalog,
+            showHiddenPaths: true,
+            recentCutoff: now.addingTimeInterval(-3_600),
+            activeLowerPath: nil,
+            recentOpens: [:],
+            unseenLower: []
+        )
+        XCTAssertTrue(showingHidden.containsActiveDescendant(in: hiddenDirectory))
+    }
+
+    @MainActor
+    func testLinkListProjectionPreservesResultsBypassesAndNavigationCoherence() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-link-list-projection-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let now = Date()
+        let old = now.addingTimeInterval(-7_200)
+        let recent = now.addingTimeInterval(-60)
+        let totalFolders = WorkspaceSidebarTree.siblingCollapseTriggerCount + 2
+        let keepCount = WorkspaceSidebarTree.siblingCollapseKeepCount
+        for index in 1...totalFolders {
+            let name = String(format: "f%02d", index)
+            store.edit("\(name).md", text: "# Folder \(name)\n")
+            store.setReviewModifiedAt(old, for: "\(name).md")
+        }
+        store.edit("f10/task.md", text: "# Task\n")
+        store.setReviewModifiedAt(old, for: "f10/task.md")
+        store.edit("home.md", text: "# Home\n")
+
+        let folderItems = (1...totalFolders).map { index -> SegmentedLinkListItem in
+            let name = String(format: "f%02d", index)
+            return SegmentedLinkListItem(target: "\(name).md", label: "Folder \(name)", alias: nil, usesWikilink: false)
+        }
+        let items = folderItems + [SegmentedLinkListItem(target: "missing.md", label: "Missing", alias: nil, usesWikilink: false)]
+        let keptTargets = (1...keepCount).map { String(format: "f%02d.md", $0) }
+        let displayOptions = LinkListDisplayOptions(
+            folderSort: .defaultFolder,
+            collapseWindow: .oneHour,
+            appliesFolderOrdering: true
+        )
+
+        func project(
+            _ projectedItems: [SegmentedLinkListItem]? = nil,
+            expanded: Bool = false,
+            options projectedOptions: LinkListDisplayOptions? = nil
+        ) -> LinkListProjection {
+            LinkListDisplayProjection.project(
+                items: projectedItems ?? items,
+                store: store,
+                parentPath: "home.md",
+                options: projectedOptions ?? displayOptions,
+                isExpanded: expanded,
+                now: now
+            )
+        }
+
+        var projection = project()
+        XCTAssertEqual(projection.displayed.map(\.target), keptTargets + ["missing.md"])
+        XCTAssertEqual(projection.collapsedCount, totalFolders - keepCount)
+        XCTAssertTrue(projection.appliesFolderOrdering)
+
+        store.setReviewModifiedAt(recent, for: "f10/task.md")
+        projection = project()
+        XCTAssertEqual(projection.displayed.map(\.target), keptTargets + ["f10.md", "missing.md"])
+        XCTAssertEqual(projection.collapsedCount, totalFolders - keepCount - 1)
+
+        let token = UUID()
+        store.beginViewing(token: token, path: "f11.md")
+        projection = project()
+        XCTAssertEqual(projection.displayed.map(\.target), keptTargets + ["f10.md", "f11.md", "missing.md"])
+        XCTAssertEqual(projection.collapsedCount, totalFolders - keepCount - 2)
+
+        XCTAssertEqual(project(expanded: true).displayed.map(\.target), items.map(\.target))
+        XCTAssertEqual(project(expanded: true).collapsedCount, 0)
+        var never = displayOptions
+        never.collapseWindow = .never
+        XCTAssertEqual(project(options: never).displayed.map(\.target), items.map(\.target))
+        let atTrigger = Array(items.prefix(WorkspaceSidebarTree.siblingCollapseTriggerCount))
+        XCTAssertEqual(project(atTrigger).displayed.map(\.target), atTrigger.map(\.target))
+
+        let session = SegmentedEditorSession()
+        session.store = store
+        session.path = "home.md"
+        session.loadFromBody(items.map { "- [\($0.label)](\($0.target))" }.joined(separator: "\n"))
+        session.syncLinkListDisplayOptions(displayOptions)
+        guard case .linkList(let blockID, _) = session.parsed.blocks.first else {
+            return XCTFail("Expected link-list block")
+        }
+        let sessionProjection = session.linkListProjection(for: blockID, now: now)
+        XCTAssertEqual(sessionProjection.displayed.map(\.target), projection.displayed.map(\.target))
+        XCTAssertEqual(session.displayedLinkItemIDs(for: blockID), sessionProjection.displayed.map(\.id))
+        XCTAssertTrue(session.isGapBoundary(at: 0))
+        XCTAssertTrue(session.isGapBoundary(at: 1))
+    }
+
     func testBuildsNestedFoldersAndCompanionNoteHierarchyAndExcludesRootAndContacts() {
         let entries = [
             makeEntry(path: "home.md", title: "Household Home"),

@@ -981,42 +981,6 @@ final class WorkspaceStore {
         notifyMetadataIndexChanged()
     }
 
-    /// Returns `true` when `entry` itself or any visible descendant under its companion directory
-    /// is currently open, recently opened, unread, or modified at/after `recentCutoff`.
-    /// Keeps folder link lists and the passive unlinked-children footer in sync with `WorkspaceSidebarTree`.
-    func entryOrDescendantIsActive(
-        _ entry: WorkspaceEntrySummary,
-        recentCutoff: Date,
-        activeLowerPath: String?,
-        recentOpens: [String: Date],
-        unseenLower: Set<String>
-    ) -> Bool {
-        let lowerPath = entry.path.lowercased()
-        if activeLowerPath == lowerPath
-            || (recentOpens[lowerPath].map { $0 >= recentCutoff } ?? false)
-            || unseenLower.contains(lowerPath)
-            || entry.updatedAt >= recentCutoff {
-            return true
-        }
-        let dir = pathCatalog.companionDirectory(forStorage: entry.path)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !dir.isEmpty else { return false }
-        let prefix = "/\(dir.lowercased())/"
-        for candidate in linkMetadata.entries {
-            guard candidate.isDiscoveryAdmitted, (showHiddenPaths || !candidate.isHidden), !candidate.isContact else { continue }
-            let candidateLogical = pathCatalog.logicalPath(forStorage: candidate.path).lowercased()
-            guard candidateLogical.hasPrefix(prefix) else { continue }
-            let candidateLower = candidate.path.lowercased()
-            if activeLowerPath == candidateLower
-                || (recentOpens[candidateLower].map { $0 >= recentCutoff } ?? false)
-                || unseenLower.contains(candidateLower)
-                || candidate.updatedAt >= recentCutoff {
-                return true
-            }
-        }
-        return false
-    }
-
     // MARK: - Path Pinned Commands
 
     func resolvedPinnedCommands(forNotePath notePath: String?) -> [ResolvedPinnedCommand] {
