@@ -429,8 +429,27 @@ pub trait PluginNoteStore: Send + Sync {
 
     fn read_entry(&self, plugin_id: &str, key: &str) -> Result<Option<String>, PluginError>;
 
-    fn upsert_entry(&self, plugin_id: &str, key: &str, value_json: &str)
-    -> Result<(), PluginError>;
+    fn upsert_entry(
+        &self,
+        plugin_id: &str,
+        key: &str,
+        value_json: &str,
+    ) -> Result<(), PluginError> {
+        self.upsert_entries(
+            plugin_id,
+            &[PluginNoteEntry {
+                key: key.to_owned(),
+                value_json: value_json.to_owned(),
+            }],
+        )
+    }
+
+    /// Persists all entries in one checkpoint, or leaves the sidecar unchanged.
+    fn upsert_entries(
+        &self,
+        plugin_id: &str,
+        entries: &[PluginNoteEntry],
+    ) -> Result<(), PluginError>;
 
     fn delete_entry(&self, plugin_id: &str, key: &str) -> Result<bool, PluginError>;
 

@@ -2,25 +2,6 @@ import Foundation
 import SpitiPluginKit
 import SwiftUI
 
-struct PadProperties: View {
-    let properties: [String: PadPropertyValue]
-
-    var body: some View {
-        let keys = properties.keys.sorted()
-        if !keys.isEmpty {
-            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 2) {
-                ForEach(keys, id: \.self) { key in
-                    GridRow {
-                        Text(key).foregroundStyle(.secondary)
-                        Text(properties[key]?.label ?? "")
-                    }
-                }
-            }
-            .font(.caption)
-        }
-    }
-}
-
 // MARK: - Anchored Floating Annotation Card
 
 struct PadAnnotationCardView: View {
@@ -37,48 +18,27 @@ struct PadAnnotationCardView: View {
     @State private var error: String?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let thread {
-                HStack(alignment: .top, spacing: 6) {
-                    if !thread.resolvedAnchor.exact.isEmpty {
-                        Text("“\(thread.resolvedAnchor.exact)”")
-                            .font(.caption.italic())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(isFocused ? 3 : 1)
-                            .multilineTextAlignment(.leading)
-                    } else {
-                        Label("Anchored point", systemImage: "pin")
-                            .font(.caption)
+                if isFocused {
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
-                    Spacer(minLength: 4)
-                    if isFocused {
-                        Button {
-                            onDismiss()
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("Dismiss annotation")
-                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Dismiss annotation")
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
 
                 let visibleMessages = isFocused ? thread.messages : Array(thread.messages.prefix(1))
                 ForEach(visibleMessages) { msg in
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 4) {
-                            Text(msg.author)
-                                .font(.caption.weight(.semibold))
-                            if msg.role == "agent" {
-                                Text("Agent")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
+                        Text(msg.author)
+                            .font(.caption.weight(.semibold))
                         if isFocused {
                             Text(msg.body)
                                 .font(.callout)
@@ -100,7 +60,6 @@ struct PadAnnotationCardView: View {
                 }
 
                 if isFocused {
-                    PadProperties(properties: thread.metadata)
                     Divider()
                     TextField(thread.commentPrompt, text: $replyText, axis: .vertical)
                         .textFieldStyle(.roundedBorder)
@@ -163,9 +122,9 @@ struct PadAnnotationCardView: View {
         )
         .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(
-                    isFocused ? Color.orange.opacity(0.65) : Color(uiColor: .separator).opacity(0.55),
-                    lineWidth: isFocused ? 1.5 : 0.75
+                .strokeBorder(
+                    Color(uiColor: isFocused ? .opaqueSeparator : .separator),
+                    lineWidth: 1 / displayScale
                 )
         }
         .shadow(color: .black.opacity(isFocused ? 0.1 : 0.04), radius: isFocused ? 8 : 3, y: isFocused ? 3 : 1)
@@ -224,6 +183,7 @@ struct PadNewCommentCardView: View {
     @State private var isSubmitting: Bool = false
     @State private var postFailed = false
     @FocusState private var isInputFocused: Bool
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -277,7 +237,7 @@ struct PadNewCommentCardView: View {
         )
         .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.orange.opacity(0.65), lineWidth: 1.5)
+                .strokeBorder(Color(uiColor: .opaqueSeparator), lineWidth: 1 / displayScale)
         }
         .shadow(color: .black.opacity(0.1), radius: 8, y: 3)
         .accessibilityElement(children: .contain)
@@ -323,6 +283,7 @@ struct PadAnnotationsPopoverView: View {
     @State private var isLoading: Bool = true
     @State private var replyDraftByThread: [String: String] = [:]
     @State private var busyThreadIDs: Set<String> = []
+    @State private var needsSelection = false
 
     var body: some View {
         NavigationStack {
@@ -380,6 +341,9 @@ struct PadAnnotationsPopoverView: View {
         .frame(minWidth: 300, idealWidth: 340, minHeight: 260, idealHeight: 380)
         .presentationDetents([.medium, .large])
         .accessibilityIdentifier("pad-annotations-popover")
+        .alert("Select a passage or place the caret in the note to comment.", isPresented: $needsSelection) {
+            Button("OK", role: .cancel) {}
+        }
     }
 
     private func isJumpable(_ thread: PadThreadDTO) -> Bool {
@@ -397,15 +361,8 @@ struct PadAnnotationsPopoverView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     threadHeader(thread)
                     if let first = thread.messages.first {
-                        HStack(spacing: 4) {
-                            Text(first.author)
-                                .font(.caption.weight(.semibold))
-                            if first.role == "agent" {
-                                Text("Agent")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
+                        Text(first.author)
+                            .font(.caption.weight(.semibold))
                         Text(first.body)
                             .font(.callout)
                             .foregroundStyle(.primary)
@@ -425,19 +382,11 @@ struct PadAnnotationsPopoverView: View {
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 threadHeader(thread)
-                PadProperties(properties: thread.metadata)
 
                 ForEach(thread.messages) { msg in
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 4) {
-                            Text(msg.author)
-                                .font(.caption.weight(.semibold))
-                            if msg.role == "agent" {
-                                Text("Agent")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
+                        Text(msg.author)
+                            .font(.caption.weight(.semibold))
                         Text(msg.body)
                             .font(.callout)
                             .textSelection(.enabled)
@@ -515,11 +464,9 @@ struct PadAnnotationsPopoverView: View {
     }
 
     private func startNewCommentFromCurrentSelection() {
-        let range: Range<Int>
-        if let sel = context.editor.currentSelection, sel.logicalPath == logicalPath {
-            range = sel.utf16SourceRange
-        } else {
-            range = 0..<0
+        guard let selection = context.editor.currentSelection, selection.logicalPath == logicalPath else {
+            needsSelection = true
+            return
         }
         dismiss()
         context.editor.presentEditorOverlay(
@@ -527,7 +474,7 @@ struct PadAnnotationsPopoverView: View {
                 id: "pad.new",
                 pluginID: plugin.pluginID,
                 logicalPath: logicalPath,
-                anchorRange: range
+                anchorRange: selection.utf16SourceRange
             )
         )
     }

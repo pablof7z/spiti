@@ -68,8 +68,8 @@ public final class PadUIPlugin:
             let s = Int(start)
             let e = Int(max(start, end))
             let style: PluginEditorDecorationStyle = (s == e)
-                ? .caretMarker(.orange)
-                : .highlight(thread.isHighlight ? .yellow : .orange)
+                ? .caretMarker(.secondary)
+                : .highlight(thread.isHighlight ? .yellow : .secondary)
             let label = thread.messages.first.map { "Pad comment: \($0.body)" } ?? "Pad highlight"
             decorations.append(
                 PluginEditorDecoration(
@@ -220,18 +220,24 @@ public final class PadUIPlugin:
             systemImage: "text.bubble",
             kind: .action { [weak self, weak context] in
                 guard let self, let context else { return }
-                let range: Range<Int>
-                if let sel = context.editor.currentSelection, sel.logicalPath == logicalPath {
-                    range = sel.utf16SourceRange
-                } else {
-                    range = 0..<0
+                guard let selection = context.editor.currentSelection, selection.logicalPath == logicalPath else {
+                    context.presentSheet(AnyView(
+                        ContentUnavailableView {
+                            Label("Select a Passage", systemImage: "text.bubble")
+                        } description: {
+                            Text("Select text or place the caret in this note, then choose Comment Here again.")
+                        } actions: {
+                            Button("Done") { context.dismissSheet() }
+                        }
+                    ))
+                    return
                 }
                 context.editor.presentEditorOverlay(
                     PluginEditorOverlay(
                         id: "pad.new",
                         pluginID: self.pluginID,
                         logicalPath: logicalPath,
-                        anchorRange: range
+                        anchorRange: selection.utf16SourceRange
                     )
                 )
             }
@@ -583,7 +589,6 @@ struct PadResolvedAnchorDTO: Codable, Equatable, Sendable {
 
 struct PadThreadDTO: Identifiable, Decodable, Equatable, Sendable {
     let id: String
-    let metadata: [String: PadPropertyValue]
     let createdAtMs: Int64
     let resolvedAnchor: PadResolvedAnchorDTO
     let messages: [PadMessageDTO]
@@ -593,25 +598,8 @@ struct PadThreadDTO: Identifiable, Decodable, Equatable, Sendable {
     var commentAction: String { isHighlight ? "Add Comment" : "Reply" }
 
     enum CodingKeys: String, CodingKey {
-        case id, metadata, messages
+        case id, messages
         case createdAtMs = "created_at_ms"
         case resolvedAnchor = "resolved_anchor"
-    }
-}
-
-struct PadPropertyValue: Decodable, Equatable, Sendable {
-    let label: String
-
-    init(from decoder: any Decoder) throws {
-        let value = try decoder.singleValueContainer()
-        if let text = try? value.decode(String.self) {
-            label = text
-        } else if let flag = try? value.decode(Bool.self) {
-            label = flag.description
-        } else if let number = try? value.decode(Decimal.self) {
-            label = number.description
-        } else {
-            label = try value.decode(Double.self).description
-        }
     }
 }

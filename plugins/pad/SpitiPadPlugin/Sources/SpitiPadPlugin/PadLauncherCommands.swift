@@ -32,13 +32,10 @@ extension PadUIPlugin {
                           let targetPath = invocation.stringArgument("path") ?? invocation.logicalPath else {
                         throw PadMissingCommandNoteError()
                     }
-                    let range: Range<Int>
-                    if let selection = invocation.selection, selection.logicalPath == targetPath {
-                        range = selection.utf16SourceRange
-                    } else {
-                        range = 0..<0
+                    guard let selection = invocation.selection, selection.logicalPath == targetPath else {
+                        throw PadMissingCommentSelectionError()
                     }
-                    let overlay = PluginEditorOverlay(id: "pad.new", pluginID: pid, logicalPath: targetPath, anchorRange: range)
+                    let overlay = PluginEditorOverlay(id: "pad.new", pluginID: pid, logicalPath: targetPath, anchorRange: selection.utf16SourceRange)
                     let pending = SingleShotAction<String>()
                     self.pendingCommentCompletions[overlay.invocationID] = { [weak self] threadID in
                         self?.pendingCommentCompletions.removeValue(forKey: overlay.invocationID)
@@ -94,4 +91,8 @@ private struct PadMissingCommandNoteError: LocalizedError {
 
 private struct PadCommentCancelledError: LocalizedError {
     let errorDescription: String? = "Comment cancelled."
+}
+
+private struct PadMissingCommentSelectionError: LocalizedError {
+    let errorDescription: String? = "Select text or place the caret in the intended note, then invoke Comment Here again."
 }
