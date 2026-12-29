@@ -243,8 +243,15 @@ final class PadReview {
                 }
                 continue
             }
-            guard let thread = byID[draft.id], !draft.isAnswer || thread.savedAnswer == nil else {
-                error = "A conversation changed. Open Annotations to review or discard its draft."
+            guard let thread = byID[draft.id] else {
+                let title = draft.title.split(whereSeparator: \.isNewline).first.map { String($0.prefix(80)) }
+                let label = title.map { " for “\($0)”" } ?? ""
+                let kind = draft.isAnswer ? "answer" : "reply"
+                error = "The \(kind) draft\(label) no longer has a conversation. Open Annotations to review or discard it."
+                return
+            }
+            if draft.isAnswer, thread.savedAnswer != nil {
+                error = "This question already has a saved answer. Open Annotations to review or discard your draft."
                 return
             }
             guard draft.entry != nil else {

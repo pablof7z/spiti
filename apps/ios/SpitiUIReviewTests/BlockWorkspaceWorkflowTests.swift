@@ -146,8 +146,14 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let decisionLabel = NSPredicate(format: "label CONTAINS %@", "Saved answer: Keep Tuesday")
         XCTAssertTrue(sheet.descendants(matching: .any).matching(decisionLabel).firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         sheet.buttons["Done"].firstMatch.tap()
-        XCTAssertTrue(app.descendants(matching: .any).matching(decisionLabel).firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        let decision = app.buttons.matching(decisionLabel).firstMatch
+        XCTAssertTrue(decision.waitForExistence(timeout: 10), app.debugDescription)
         capture("Pad collapsed saved decision", in: app)
+        decision.tap()
+        let disclosedPrompt = app.staticTexts["When should we deliver?"].firstMatch
+        XCTAssertTrue(disclosedPrompt.waitForExistence(timeout: 5), app.debugDescription)
+        decision.tap()
+        XCTAssertTrue(disclosedPrompt.waitForNonExistence(timeout: 5), app.debugDescription)
     }
 
     @MainActor
