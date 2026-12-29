@@ -426,13 +426,13 @@ def open_note_in_mac_app(app_sock: Path, group_id: str, logical_path: str) -> di
     })
 
 
-def verify_mac_ready(driver_bin: Path) -> None:
+def verify_mac_ready(driver_bin: Path, min_idle_s: float = 120.0) -> None:
     code, preflight = run_driver(driver_bin, ["--preflight"])
     if (
         code != 0
         or not isinstance(preflight, dict)
         or not preflight.get("ready")
-        or preflight.get("hid_idle_s", 0) < 120
+        or preflight.get("hid_idle_s", 0) < min_idle_s
     ):
         raise RuntimeError(f"Mac GUI preflight failed: {preflight}")
     print(f"[harness] Preflight OK: {json.dumps(preflight)}", flush=True)
@@ -445,13 +445,14 @@ class MacReview:
     runtime_dir: Path
     review_id: str
     out_dir: Path
+    min_idle_s: float = 120.0
 
     @property
     def app_path(self) -> Path:
         return self.app_exec.parents[2]
 
     def launch(self, environment: dict[str, str], app_log) -> subprocess.Popen:
-        verify_mac_ready(self.driver_bin)
+        verify_mac_ready(self.driver_bin, min_idle_s=self.min_idle_s)
         environment["SPITI_UI_REVIEW_ID"] = self.review_id
         # The exported app can still reference the shared build slot in LC_RPATH.
         environment["DYLD_FRAMEWORK_PATH"] = str(self.app_path.resolve() / "Contents" / "Frameworks")
@@ -500,7 +501,7 @@ def run_pinned_sidebar(args: argparse.Namespace, review: MacReview) -> int:
             app_proc = review.launch(environment, app_log)
             code, result = run_driver(
                 review.driver_bin,
-                ["--pinned-sidebar", "--pid", str(app_proc.pid), "--out", str(review.out_dir)],
+                ["--pinned-sidebar", "--pid", str(app_proc.pid), "--out", str(review.out_dir), "--min-idle", str(review.min_idle_s)],
             )
         report["driver"] = result
         report["driver_exit_code"] = code
@@ -529,6 +530,7 @@ def main() -> int:
     scenario.add_argument("--scenarios", default="disjoint-paragraphs,same-paragraph,clear-during-burst",
                           help="Comma-separated list of concurrent editor scenarios to run")
     scenario.add_argument("--pinned-sidebar", action="store_true", help="Drive the pinned sidebar UI without a CLI peer")
+    parser.add_argument("--min-idle", type=float, default=float(os.environ.get("SPITI_MIN_IDLE_SECONDS", "120")), help="Minimum HID idle seconds required before sending GUI input (default 120)")
     parser.add_argument("--keep-runtime", action="store_true", help="Keep temporary runtime dirs for inspection")
     parser.add_argument("--install-driver", metavar="SIGNING_IDENTITY", help="Install ~/Applications/Spiti UI Driver.app with this codesigning identity")
     parser.add_argument("--preflight", action="store_true", help="Check Mac Accessibility and idle state without launching Spiti")
@@ -553,7 +555,7 @@ def main() -> int:
     driver_bin = compile_driver()
 
     try:
-        verify_mac_ready(driver_bin)
+        verify_mac_ready(driver_bin, min_idle_s=args.min_idle)
     except RuntimeError as error:
         print(f"[harness] ERROR: {error}", file=sys.stderr)
         return 2
@@ -582,6 +584,7 @@ def main() -> int:
             runtime_dir=runtime_dir,
             review_id=review_id,
             out_dir=out_dir,
+            min_idle_s=args.min_idle,
         )
         if args.pinned_sidebar:
             return run_pinned_sidebar(args, review)

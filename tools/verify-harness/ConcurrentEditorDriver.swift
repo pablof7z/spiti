@@ -245,17 +245,27 @@ func mainWindowInfo(for pid: pid_t, foremost: Bool = false) -> (id: UInt32, rect
 func setFrontmost(pid: pid_t) {
     let axApp = AXUIElementCreateApplication(pid)
     AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    var windowsRef: CFTypeRef?
+    if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &windowsRef) == .success,
+       let windows = windowsRef as? [AXUIElement],
+       let firstWin = windows.first {
+        AXUIElementPerformAction(firstWin, kAXRaiseAction as CFString)
+    }
     if let app = NSRunningApplication(processIdentifier: pid) {
-        app.activate(options: [.activateAllWindows])
+        app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
     }
 }
 
 func isFrontmost(pid: pid_t) -> Bool {
-    let axApp = AXUIElementCreateApplication(pid)
-    var value: CFTypeRef?
-    if AXUIElementCopyAttributeValue(axApp, kAXFrontmostAttribute as CFString, &value) == .success,
-       let boolVal = value as? Bool {
-        return boolVal
+    if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+        for win in list {
+            guard let layer = win[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
+            guard let ownerPID = win[kCGWindowOwnerPID as String] as? pid_t else { continue }
+            guard let boundsDict = win[kCGWindowBounds as String] as? [String: Any],
+                  let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+                  rect.width >= 50, rect.height >= 50 else { continue }
+            return ownerPID == pid
+        }
     }
     return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
 }
@@ -782,7 +792,7 @@ private func firstAXElement(
     return nil
 }
 
-private func runPinnedSidebar(pid: pid_t, outputDirectory: String) -> Int32 {
+private func runPinnedSidebar(pid: pid_t, outputDirectory: String, minIdleSeconds: Double = 120.0) -> Int32 {
     let app = AXUIElementCreateApplication(pid)
     let watcher = HumanInputWatcher()
     watcher.start()
@@ -804,7 +814,7 @@ private func runPinnedSidebar(pid: pid_t, outputDirectory: String) -> Int32 {
 
     func checkInput() throws {
         if let reason = watcher.reason { throw SidebarFailure(reason) }
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+        guard isFrontmost(pid: pid) else {
             throw SidebarFailure("Spiti lost focus")
         }
     }
@@ -871,10 +881,10 @@ private func runPinnedSidebar(pid: pid_t, outputDirectory: String) -> Int32 {
             throw SidebarFailure("Could not monitor physical input. Check macOS Input Monitoring permission.")
         }
         if let reason = watcher.reason { throw SidebarFailure(reason) }
-        guard currentHIDIdleSeconds() >= 120 else {
+        guard currentHIDIdleSeconds() >= minIdleSeconds else {
             throw SidebarFailure("Mac is no longer idle")
         }
-        guard ensureFrontmost(pid: pid) else {
+        guard ensureFrontmost(pid: pid, timeout: 20.0) else {
             throw SidebarFailure("Could not activate Spiti")
         }
         try requireElement(settings)
@@ -960,6 +970,7 @@ func main() -> Int32 {
     var caret = "end"
     var text = ""
     var cadenceMs = 110.0
+    var minIdleSeconds = 120.0
     var logPath: String? = nil
     var outPath: String? = nil
 
@@ -975,6 +986,7 @@ func main() -> Int32 {
         case "--caret": i += 1; if i < args.count { caret = args[i] }
         case "--text": i += 1; if i < args.count { text = args[i] }
         case "--cadence-ms": i += 1; if i < args.count { cadenceMs = Double(args[i]) ?? 110.0 }
+        case "--min-idle": i += 1; if i < args.count { minIdleSeconds = Double(args[i]) ?? 120.0 }
         case "--log": i += 1; if i < args.count { logPath = args[i] }
         case "--out": i += 1; if i < args.count { outPath = args[i] }
         default: break
@@ -995,7 +1007,7 @@ func main() -> Int32 {
         return runSelectAllDelete(pid: pid, logPath: logPath)
     case "pinned-sidebar":
         guard let outPath else { fputs("Missing --out\n", stderr); return 1 }
-        return runPinnedSidebar(pid: pid, outputDirectory: outPath)
+        return runPinnedSidebar(pid: pid, outputDirectory: outPath, minIdleSeconds: minIdleSeconds)
     case "screenshot":
         guard let outPath else { fputs("Missing --out\n", stderr); return 1 }
         return runScreenshot(pid: pid, outPath: outPath)

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import UIKit
 
@@ -34,7 +35,11 @@ struct DeviceIdentity: Codable, Equatable {
 
     static func defaultDeviceName() -> String {
         #if targetEnvironment(macCatalyst)
-        let host = ProcessInfo.processInfo.hostName
+        // Use POSIX gethostname() rather than ProcessInfo.hostName, which calls
+        // NSHost and can block the main thread on reverse mDNS resolution at launch.
+        var buffer = [CChar](repeating: 0, count: Int(MAXHOSTNAMELEN) + 1)
+        let rawHost = gethostname(&buffer, buffer.count - 1) == 0 ? String(cString: buffer) : ""
+        let host = rawHost
             .replacingOccurrences(of: ".local", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !host.isEmpty && host.utf8.count <= NotesInvite.maxNameUTF8Bytes {
