@@ -1884,6 +1884,109 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         )
         XCTAssertEqual(controller.notesSectionSnapshotApplyCount, flatApplies)
     }
+
+    @MainActor
+    func testUnseenChangesRebuildOnlyWhenCollapsedLeafVisibilityCanChange() {
+        let old = Date().addingTimeInterval(-12 * 3600)
+
+        func leaf(_ name: String) -> WorkspaceSidebarNode {
+            WorkspaceSidebarNode(
+                id: "work/\(name).md",
+                title: name,
+                notePath: "work/\(name).md",
+                logicalPath: "/work/\(name)",
+                childDirectory: "work/\(name)",
+                isDirectory: false,
+                iconKind: .document,
+                icon: nil,
+                updatedAt: old,
+                children: nil
+            )
+        }
+
+        let children = (1...55).map { leaf(String(format: "stale-%02d", $0)) }
+        let root = WorkspaceSidebarNode(
+            id: "work.md",
+            title: "Work",
+            notePath: "work.md",
+            logicalPath: "/work",
+            childDirectory: "work",
+            isDirectory: true,
+            iconKind: .folder,
+            icon: nil,
+            updatedAt: old,
+            children: children
+        )
+        let controller = WorkspaceSidebarOutlineController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 280, height: 520))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        controller.update(
+            mode: .fullSidebar,
+            tree: [root],
+            pinnedItems: [],
+            unseenPaths: ["work/stale-51.md"],
+            selection: .note(path: "work/stale-51.md"),
+            expandedNodeIDs: [root.id],
+            hoistRootPath: root.notePath
+        )
+        let initialApplies = controller.notesSectionSnapshotApplyCount
+        XCTAssertTrue(controller.visibleNoteRowPathsForTesting.contains("work/stale-51.md"))
+
+        controller.update(
+            mode: .fullSidebar,
+            tree: [root],
+            pinnedItems: [],
+            unseenPaths: [],
+            selection: .note(path: "work/stale-51.md"),
+            expandedNodeIDs: [root.id],
+            hoistRootPath: root.notePath
+        )
+        XCTAssertEqual(
+            controller.notesSectionSnapshotApplyCount,
+            initialApplies,
+            "Clearing unseen from the selected note must only reconfigure its row"
+        )
+        XCTAssertTrue(controller.visibleNoteRowPathsForTesting.contains("work/stale-51.md"))
+
+        controller.update(
+            mode: .fullSidebar,
+            tree: [root],
+            pinnedItems: [],
+            unseenPaths: [],
+            selection: .web(url: "https://example.com"),
+            expandedNodeIDs: [root.id],
+            hoistRootPath: root.notePath
+        )
+        XCTAssertEqual(controller.notesSectionSnapshotApplyCount, initialApplies + 1)
+        XCTAssertFalse(controller.visibleNoteRowPathsForTesting.contains("work/stale-51.md"))
+
+        controller.update(
+            mode: .fullSidebar,
+            tree: [root],
+            pinnedItems: [],
+            unseenPaths: ["work/stale-52.md"],
+            selection: .web(url: "https://example.com"),
+            expandedNodeIDs: [root.id],
+            hoistRootPath: root.notePath
+        )
+        XCTAssertEqual(controller.notesSectionSnapshotApplyCount, initialApplies + 2)
+        XCTAssertTrue(controller.visibleNoteRowPathsForTesting.contains("work/stale-52.md"))
+
+        controller.update(
+            mode: .fullSidebar,
+            tree: [root],
+            pinnedItems: [],
+            unseenPaths: [],
+            selection: .web(url: "https://example.com"),
+            expandedNodeIDs: [root.id],
+            hoistRootPath: root.notePath
+        )
+        XCTAssertEqual(controller.notesSectionSnapshotApplyCount, initialApplies + 3)
+        XCTAssertFalse(controller.visibleNoteRowPathsForTesting.contains("work/stale-52.md"))
+    }
 }
 
 @MainActor

@@ -1669,7 +1669,12 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 previous: previousRecentlyOpenedLower,
                 next: nextRecentlyOpenedLower
             )
-        let leafCollapseInputsChanged = (selectionAffectsCollapse || unseenChanged || recentlyOpenedAffectsCollapse)
+        let unseenAffectsCollapse = unseenChanged
+            && unseenChangeAffectsLeafCollapse(
+                previous: previousUnseenLower,
+                next: nextUnseenLower
+            )
+        let leafCollapseInputsChanged = (selectionAffectsCollapse || unseenAffectsCollapse || recentlyOpenedAffectsCollapse)
             && (mode == .fullSidebar || mode == .compactDrawer)
         let displayedTreeChanged = treeChanged || hoistChanged
         if modeChanged || displayedTreeChanged || projectionKindChanged || emptyRootsChanged || pinnedChanged || expandedChanged || leafCollapseInputsChanged {

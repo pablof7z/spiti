@@ -194,6 +194,39 @@ extension WorkspaceSidebarOutlineController {
         return false
     }
 
+    func unseenChangeAffectsLeafCollapse(
+        previous: Set<String>,
+        next: Set<String>
+    ) -> Bool {
+        guard dataSource != nil else { return true }
+        let notesSnapshot = dataSource.snapshot(for: .notes)
+        let selectedLower: String? = {
+            if case .note(let path) = currentSelection { return path.lowercased() }
+            return nil
+        }()
+
+        for lowerPath in next.subtracting(previous) {
+            if let nodeID = effectiveSnapshotNodeID(forLowerPath: lowerPath),
+               !notesSnapshot.contains(.note(nodeID)) {
+                return true
+            }
+        }
+        for lowerPath in previous.subtracting(next) {
+            if lowerPath == selectedLower {
+                if let nodeID = effectiveSnapshotNodeID(forLowerPath: lowerPath),
+                   notesSnapshot.contains(.note(nodeID)) {
+                    activeRescuedNotePathsLower.insert(lowerPath)
+                }
+                continue
+            }
+            if let nodeID = effectiveSnapshotNodeID(forLowerPath: lowerPath),
+               notesSnapshot.contains(.note(nodeID)) {
+                return true
+            }
+        }
+        return false
+    }
+
     func activeSelectedNotePathsLower() -> Set<String> {
         if case .note(let path) = currentSelection { return [path.lowercased()] }
         return []
