@@ -196,13 +196,12 @@ struct PadEditorReviewAccessory: View {
     private func accessory(_ review: PadReview) -> some View {
         let covered = showsAnnotations || review.showsAnnotations(from: origin)
         return VStack(spacing: 0) {
-            if showsAnnotations || review.hasPending || review.error != nil {
+            if covered {
+                Color.clear.frame(height: 44).accessibilityHidden(true)
+            } else if review.hasPending || review.error != nil {
                 PadSendAccessory(review: review, annotations: { showsAnnotations = true }) {
                     plugin.sendReview(for: logicalPath, context: context)
                 }
-                .opacity(covered ? 0 : 1)
-                .accessibilityHidden(covered)
-                .allowsHitTesting(!covered)
             }
         }
     }
