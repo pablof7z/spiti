@@ -23,6 +23,7 @@ enum CommandID {
     static let openURI = "workspace.open-uri"
     static let switchGroup = "workspace.switch-group"
     static let clipboardCopy = "clipboard.copy"
+    static let deleteCommand = "commands.delete"
 
     // Path actions
     static let togglePinNote = "note.toggle-pin"
@@ -212,6 +213,11 @@ enum LayoutSwitchArgs {
 /// Canonical parameter IDs for the built-in `clipboard.copy` parameterized command.
 enum ClipboardCopyArgs {
     static let text = "text"
+}
+
+/// Canonical parameter IDs for the built-in `commands.delete` parameterized command.
+enum DeleteCommandArgs {
+    static let command = "command"
 }
 
 /// Canonical parameter IDs for the built-in `launcher.open` parameterized command.

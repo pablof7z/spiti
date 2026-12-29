@@ -300,6 +300,7 @@ struct WorkspaceCommandCatalog {
             category: LauncherCommandCategory,
             systemImage: String,
             keywords: [String],
+            isDestructive: Bool = false,
             boundTarget: LauncherBoundTarget? = nil,
             footerVerb: String = "run"
         ) {
@@ -311,6 +312,7 @@ struct WorkspaceCommandCatalog {
                     category: category,
                     systemImage: systemImage,
                     keywords: keywords,
+                    isDestructive: isDestructive,
                     boundTarget: boundTarget,
                     footerVerb: footerVerb
                 )
@@ -325,6 +327,7 @@ struct WorkspaceCommandCatalog {
             category: LauncherCommandCategory,
             systemImage: String,
             keywords: [String],
+            isDestructive: Bool = false,
             boundTarget: LauncherBoundTarget? = nil,
             footerVerb: String = "run"
         ) {
@@ -340,6 +343,7 @@ struct WorkspaceCommandCatalog {
                 category: category,
                 systemImage: systemImage,
                 keywords: keywords,
+                isDestructive: isDestructive,
                 boundTarget: boundTarget,
                 footerVerb: footerVerb
             )
@@ -390,6 +394,7 @@ struct WorkspaceCommandCatalog {
             addDispatched(
                 command.id, title: command.title, subtitle: subtitle, category: definition.launcherCategory,
                 systemImage: command.systemImage, keywords: definition.launcherKeywords,
+                isDestructive: definition.isDestructive,
                 boundTarget: destination, footerVerb: definition.launcherFooterVerb
             )
         }

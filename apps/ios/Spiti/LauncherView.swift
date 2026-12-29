@@ -624,6 +624,7 @@ struct LauncherView: View {
             onMoveRightAtEnd: { completeSelectedItem(mode: .rightArrow) },
             onMoveLeftAtStart: { popScopeLevel() },
             onBackspaceWhenEmpty: { popScopeLevel() },
+            onSpaceWhenEmpty: { toggleSelectedMultiSelectOption() },
             onPipe: { beginPipeSelection() },
             onSubmit: { submitSelectedItem() },
             onCommandSubmit: { submitCommandSessionWithCommandReturn() },
@@ -999,6 +1000,9 @@ struct LauncherView: View {
                 onSelectRow: { row in
                     applyCommandOptionRow(row, activation: .select)
                 },
+                onToggleRow: { row in
+                    applyCommandOptionRow(row, activation: .toggle)
+                },
                 onDrillInRow: { row in
                     applyCommandOptionRow(row, activation: .drillIn)
                 }
@@ -1311,6 +1315,9 @@ struct LauncherView: View {
                             keyHint("⇧↩", label: "New line")
                             keyHint("Esc", label: "Back")
                         } else {
+                            if session.isEditingMultiSelectParameter {
+                                keyHint("Space", label: "Toggle")
+                            }
                             keyHint("↩", label: executeWhenReady ? verb : "Select")
                             if selectedRow?.hasChildren == true {
                                 keyHint("→", label: "Size")
@@ -1716,6 +1723,18 @@ struct LauncherView: View {
         return true
     }
 
+    private func toggleSelectedMultiSelectOption() -> Bool {
+        guard let session = presentation.commandSession, session.isEditingMultiSelectParameter else {
+            return false
+        }
+        let rows = currentCommandOptionRows(for: session)
+        guard let targetRow = rows.first(where: { $0.id == session.selectedRowID }) ?? rows.first else {
+            return false
+        }
+        applyCommandOptionRow(targetRow, activation: .toggle)
+        return true
+    }
+
     private func activateSelectedCommandOption(via activation: LauncherCommandSession.RowActivation) {
         guard let session = presentation.commandSession else { return }
         if session.isPickingNextPipeCommand {
@@ -1728,6 +1747,22 @@ struct LauncherView: View {
         let rows = currentCommandOptionRows(for: session)
         let targetRow = rows.first(where: { $0.id == session.selectedRowID }) ?? rows.first
         guard let targetRow else {
+            if activation == .select, session.isEditingMultiSelectParameter, !session.stagedMultiSelection.isEmpty {
+                var updated = session
+                switch updated.commitStagedMultiSelection() {
+                case .execute:
+                    presentation.commandSession = updated
+                    presentation.query = ""
+                    executeCommandSession(updated, explicitModifiers: nil)
+                case .updatedValue:
+                    presentation.commandSession = updated
+                    presentation.query = ""
+                    isSearchFocused = true
+                default:
+                    break
+                }
+                return
+            }
             if activation == .select && session.mode == .parameterList && session.isFullyBound {
                 executeCommandSession(session, explicitModifiers: nil)
             }
@@ -1790,7 +1825,9 @@ struct LauncherView: View {
         case .savePipeline(let title):
             saveCommandSessionAsPipeline(session, title: title)
         case .noop:
-            break
+            if session != presentation.commandSession {
+                presentation.commandSession = session
+            }
         }
     }
 
@@ -1835,7 +1872,9 @@ struct LauncherView: View {
         case .savePipeline(let title):
             saveCommandSessionAsPipeline(session, title: title)
         case .noop:
-            break
+            if session != presentation.commandSession {
+                presentation.commandSession = session
+            }
         }
     }
 
@@ -1843,6 +1882,19 @@ struct LauncherView: View {
         guard !isRefreshingSession, let session = presentation.commandSession else { return }
         if session.isEditingTextParameter {
             commitCommandSessionTextParameter(allowExecute: true, forceExecute: true)
+            return
+        }
+        if session.isEditingMultiSelectParameter {
+            if !session.stagedMultiSelection.isEmpty {
+                var updated = session
+                if case .execute = updated.commitStagedMultiSelection(forceExecute: true) {
+                    presentation.commandSession = updated
+                    presentation.query = ""
+                    executeCommandSession(updated, explicitModifiers: nil)
+                    return
+                }
+            }
+            activateSelectedCommandOption(via: .select)
             return
         }
         executeCommandSession(session, explicitModifiers: nil)

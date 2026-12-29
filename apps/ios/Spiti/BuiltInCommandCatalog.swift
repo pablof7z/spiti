@@ -259,6 +259,21 @@ enum CommandRegistry {
             host: .dynamicShortcutsMenu,
             availability: .init(requiresWindow: false)
         ),
+        executable(
+            BuiltInExecutableCommands.deleteCommandDefinition,
+            parameters: [
+                CommandParameter(
+                    id: DeleteCommandArgs.command,
+                    placeholder: "command",
+                    kind: .entity,
+                    semanticType: .string,
+                    isOptional: false,
+                    allowsMultiple: true
+                ),
+            ],
+            host: .dynamicShortcutsMenu,
+            availability: .init(requiresWindow: false)
+        ),
         BuiltInCommandDefinition(
             id: CommandID.newWindow, title: "New Window", subtitle: "Open a new workspace window",
             scope: .global, host: .menuBar, isMacOnly: true,

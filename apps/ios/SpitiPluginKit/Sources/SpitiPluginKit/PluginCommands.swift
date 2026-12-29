@@ -38,9 +38,15 @@ public struct CommandParameter: Identifiable, Equatable, Hashable, Codable, Send
     public let acceptsFreeformPath: Bool?
     /// Whether this parameter receives the user's typed launcher query text when invoked from the Omnibar.
     public let acceptsLauncherText: Bool?
+    /// Whether this parameter accepts multiple discrete selections encoded as `CommandValue.array([.string(...)])`.
+    public let allowsMultiple: Bool?
 
     public var allowsFreeformPath: Bool {
         acceptsFreeformPath ?? (kind == .path)
+    }
+
+    public var supportsMultipleSelection: Bool {
+        allowsMultiple == true
     }
 
     public init(
@@ -56,7 +62,8 @@ public struct CommandParameter: Identifiable, Equatable, Hashable, Codable, Send
         definesDynamicParameters: Bool? = nil,
         completionDependencyIDs: [String] = [],
         acceptsFreeformPath: Bool? = nil,
-        acceptsLauncherText: Bool? = nil
+        acceptsLauncherText: Bool? = nil,
+        allowsMultiple: Bool? = nil
     ) {
         self.id = id
         self.placeholder = placeholder
@@ -71,6 +78,7 @@ public struct CommandParameter: Identifiable, Equatable, Hashable, Codable, Send
         self.completionDependencyIDs = completionDependencyIDs
         self.acceptsFreeformPath = acceptsFreeformPath
         self.acceptsLauncherText = acceptsLauncherText
+        self.allowsMultiple = allowsMultiple
     }
 }
 

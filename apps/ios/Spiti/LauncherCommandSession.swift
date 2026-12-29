@@ -41,6 +41,7 @@ struct LauncherOptionRow: Identifiable, Equatable, Hashable, Sendable {
     let valueBadge: String?
     let hasChildren: Bool
     let isSelectedValue: Bool
+    let isMultiSelectChecked: Bool?
     let pathItem: LauncherItem?
     let kind: Kind
 
@@ -52,6 +53,7 @@ struct LauncherOptionRow: Identifiable, Equatable, Hashable, Sendable {
         valueBadge: String?,
         hasChildren: Bool,
         isSelectedValue: Bool,
+        isMultiSelectChecked: Bool? = nil,
         pathItem: LauncherItem? = nil,
         kind: Kind
     ) {
@@ -62,6 +64,7 @@ struct LauncherOptionRow: Identifiable, Equatable, Hashable, Sendable {
         self.valueBadge = valueBadge
         self.hasChildren = hasChildren
         self.isSelectedValue = isSelectedValue
+        self.isMultiSelectChecked = isMultiSelectChecked
         self.pathItem = pathItem
         self.kind = kind
     }
@@ -96,8 +99,10 @@ struct LauncherCommandSession: Equatable, Sendable {
     }
 
     enum RowActivation: Equatable, Sendable {
-        /// Return key or clicking the row body: selects/commits picker choices or opens parameter rows.
+        /// Return key: selects/commits picker choices (or toggled multi-select set) or opens parameter rows.
         case select
+        /// Space key or tapping a row in an `allowsMultiple` picker: toggles inclusion without committing.
+        case toggle
         /// Right Arrow, Tab, or clicking a trailing chevron: drills deeper into drillable rows (including split variants).
         case drillIn
     }
@@ -121,6 +126,7 @@ struct LauncherCommandSession: Equatable, Sendable {
     var activeStepIndex: Int
     var mode: Mode
     var selectedRowID: String?
+    var stagedMultiSelection: [String] = []
     let baseTarget: CommandTarget
     let parentLauncherItemID: LauncherItem.ID?
     var savedPipelineID: UUID?
@@ -158,6 +164,9 @@ struct LauncherCommandSession: Equatable, Sendable {
         self.savedPipelineTitle = savedPipelineTitle
         self.canSaveAsCommand = canSaveAsCommand
         self.snapshot = snapshot
+        if case .parameterValue(let parameterID, _) = mode, steps.indices.contains(clamped) {
+            self.stagedMultiSelection = Self.initialMultiSelection(parameterID: parameterID, in: steps[clamped])
+        }
         if let selectedRowID {
             self.selectedRowID = selectedRowID
         } else {
@@ -247,9 +256,7 @@ struct LauncherCommandSession: Equatable, Sendable {
         guard !missing.isEmpty else { return nil }
         if missing.count == 1 {
             session.activeStepIndex = missing[0].stepIndex
-            let paramID = missing[0].parameter.id
-            session.mode = .parameterValue(parameterID: paramID, executeWhenReady: true)
-            session.selectedRowID = session.initialSelectionForParameterValue(parameterID: paramID)
+            session.enterParameterValue(parameterID: missing[0].parameter.id, executeWhenReady: true)
         } else {
             session.activeStepIndex = missing[0].stepIndex
             session.mode = .parameterList
@@ -290,6 +297,11 @@ struct LauncherCommandSession: Equatable, Sendable {
     var isEditingTextParameter: Bool {
         guard case .parameterValue = mode, let param = activeParameter else { return false }
         return param.usesInlineTextEditor
+    }
+
+    var isEditingMultiSelectParameter: Bool {
+        guard case .parameterValue = mode, let param = activeParameter else { return false }
+        return param.supportsMultipleSelection
     }
 
     var unboundRequiredSlots: [(stepIndex: Int, parameter: CommandParameter)] {
@@ -390,10 +402,20 @@ struct LauncherCommandSession: Equatable, Sendable {
         Self.initialSelectionForSplitSize(parameterID: parameterID, direction: direction, in: activeStep)
     }
 
+    static func initialMultiSelection(parameterID: String, in step: CommandBindingStep) -> [String] {
+        guard step.resolvedSchema.parameter(id: parameterID)?.supportsMultipleSelection == true else { return [] }
+        return step.literalArguments[parameterID]?.stringArrayValues ?? []
+    }
+
+    private mutating func enterParameterValue(parameterID: String, executeWhenReady: Bool) {
+        mode = .parameterValue(parameterID: parameterID, executeWhenReady: executeWhenReady)
+        stagedMultiSelection = Self.initialMultiSelection(parameterID: parameterID, in: activeStep)
+        selectedRowID = initialSelectionForParameterValue(parameterID: parameterID)
+    }
+
     mutating func focusParameter(stepIndex: Int, parameterID: String) {
         activeStepIndex = min(max(0, stepIndex), max(0, steps.count - 1))
-        mode = .parameterValue(parameterID: parameterID, executeWhenReady: false)
-        selectedRowID = initialSelectionForParameterValue(parameterID: parameterID)
+        enterParameterValue(parameterID: parameterID, executeWhenReady: false)
     }
 
     /// All upstream output fields emitted by steps strictly before `stepIndex`.
@@ -526,9 +548,7 @@ struct LauncherCommandSession: Equatable, Sendable {
         activeStepIndex = steps.count - 1
         let missing = newStep.unboundRequiredParameters
         if missing.count == 1 {
-            let paramID = missing[0].id
-            mode = .parameterValue(parameterID: paramID, executeWhenReady: false)
-            selectedRowID = initialSelectionForParameterValue(parameterID: paramID)
+            enterParameterValue(parameterID: missing[0].id, executeWhenReady: false)
         } else {
             mode = .parameterList
             selectedRowID = missing.first.map { parameterRowID(stepIndex: activeStepIndex, parameterID: $0.id) }
@@ -649,6 +669,8 @@ struct LauncherCommandSession: Equatable, Sendable {
                 asyncCompletions: completions
             )
 
+            let isMultiSelect = param.supportsMultipleSelection
+            let stagedSet = isMultiSelect ? Set(stagedMultiSelection) : []
             let currentRaw = activeStep.literalArguments[paramID]?.stringValue ?? param.defaultValue?.stringValue
             let currentDisposition = isDisposition ? Disposition(wireValue: currentRaw) : nil
             var list: [LauncherOptionRow] = []
@@ -659,7 +681,7 @@ struct LauncherCommandSession: Equatable, Sendable {
                     ? DispositionKind(wireValue: item.id)?.splitDirection
                     : nil
                 let matchesCurrentSplit = splitDirection != nil && currentDisposition?.splitDirection == splitDirection
-                let isSelected = matchesCurrentSplit || currentRaw == item.id
+                let isSelected = isMultiSelect ? stagedSet.contains(item.id) : (matchesCurrentSplit || currentRaw == item.id)
                 let badge: String? = {
                     if matchesCurrentSplit, let size = currentDisposition?.splitSize {
                         return size.shortLabel
@@ -674,6 +696,7 @@ struct LauncherCommandSession: Equatable, Sendable {
                     valueBadge: badge,
                     hasChildren: splitDirection != nil,
                     isSelectedValue: isSelected,
+                    isMultiSelectChecked: isMultiSelect ? stagedSet.contains(item.id) : nil,
                     pathItem: option.pathItem,
                     kind: .parameterCompletion(parameterID: paramID, value: item.id)
                 ))
@@ -722,12 +745,12 @@ struct LauncherCommandSession: Equatable, Sendable {
         switch row.kind {
         case .parameterOption(let stepIndex, let param):
             activeStepIndex = stepIndex
-            mode = .parameterValue(parameterID: param.id, executeWhenReady: false)
-            selectedRowID = initialSelectionForParameterValue(parameterID: param.id)
+            enterParameterValue(parameterID: param.id, executeWhenReady: false)
             return .drilled
 
         case .saveAsCommand:
             mode = .saveTitle
+            stagedMultiSelection.removeAll()
             selectedRowID = nil
             return .drilled
 
@@ -737,6 +760,25 @@ struct LauncherCommandSession: Equatable, Sendable {
                 shouldAutoExec = exec
             } else {
                 shouldAutoExec = false
+            }
+            if activeStep.resolvedSchema.parameter(id: parameterID)?.supportsMultipleSelection == true {
+                if activation == .toggle {
+                    if let existingIndex = stagedMultiSelection.firstIndex(of: value) {
+                        stagedMultiSelection.remove(at: existingIndex)
+                    } else {
+                        stagedMultiSelection.append(value)
+                    }
+                    selectedRowID = row.id
+                    return .noop
+                }
+                let committed = stagedMultiSelection.isEmpty ? [value] : stagedMultiSelection
+                let effect = activeStep.setLiteral(.array(committed.map(CommandValue.string)), for: parameterID)
+                stagedMultiSelection.removeAll()
+                return finishParameterMutation(
+                    parameterID: parameterID,
+                    refreshSelectorID: effect.refreshSelectorID,
+                    executeWhenReady: shouldAutoExec
+                )
             }
             if activation == .drillIn,
                activeStep.resolvedSchema.parameter(id: parameterID)?.semanticType == .disposition,
@@ -773,11 +815,32 @@ struct LauncherCommandSession: Equatable, Sendable {
         }
     }
 
+    /// Commits `stagedMultiSelection` when inside an `allowsMultiple` picker (e.g. pressing Return
+    /// when a filter matches 0 rows or clicking the submit button).
+    mutating func commitStagedMultiSelection(forceExecute: Bool = false) -> DrillInOutcome {
+        guard case .parameterValue(let parameterID, let executeWhenReady) = mode,
+              activeStep.resolvedSchema.parameter(id: parameterID)?.supportsMultipleSelection == true,
+              !stagedMultiSelection.isEmpty else {
+            return .noop
+        }
+        let effect = activeStep.setLiteral(.array(stagedMultiSelection.map(CommandValue.string)), for: parameterID)
+        stagedMultiSelection.removeAll()
+        return finishParameterMutation(
+            parameterID: parameterID,
+            refreshSelectorID: effect.refreshSelectorID,
+            executeWhenReady: forceExecute || executeWhenReady
+        )
+    }
+
     /// Applies the highlighted picker row and immediately requests execution (used by `⌘↩`).
     mutating func applyAndExecute(row: LauncherOptionRow) -> (shouldExecute: Bool, refreshSelectorID: String?) {
         switch row.kind {
         case .parameterCompletion(let parameterID, let value):
-            let effect = activeStep.setLiteral(.string(value), for: parameterID)
+            let literal: CommandValue = activeStep.resolvedSchema.parameter(id: parameterID)?.supportsMultipleSelection == true
+                ? .array((stagedMultiSelection.isEmpty ? [value] : stagedMultiSelection).map(CommandValue.string))
+                : .string(value)
+            let effect = activeStep.setLiteral(literal, for: parameterID)
+            stagedMultiSelection.removeAll()
             mode = .parameterList
             selectedRowID = parameterRowID(stepIndex: activeStepIndex, parameterID: parameterID)
             return (true, effect.refreshSelectorID)
@@ -855,9 +918,7 @@ struct LauncherCommandSession: Equatable, Sendable {
             }
             if missing.count == 1 {
                 activeStepIndex = missing[0].stepIndex
-                let nextParamID = missing[0].parameter.id
-                mode = .parameterValue(parameterID: nextParamID, executeWhenReady: true)
-                selectedRowID = initialSelectionForParameterValue(parameterID: nextParamID)
+                enterParameterValue(parameterID: missing[0].parameter.id, executeWhenReady: true)
                 return .drilled
             }
             activeStepIndex = missing[0].stepIndex
@@ -882,6 +943,7 @@ struct LauncherCommandSession: Equatable, Sendable {
 
         case .parameterValue(let parameterID, _):
             let rowID = parameterRowID(stepIndex: activeStepIndex, parameterID: parameterID)
+            stagedMultiSelection.removeAll()
             mode = .parameterList
             selectedRowID = rowID
             return .stayedInSession(restoredSelection: rowID)
@@ -926,9 +988,7 @@ struct LauncherCommandSession: Equatable, Sendable {
         }
         if missing.count == 1 {
             activeStepIndex = missing[0].stepIndex
-            let nextParamID = missing[0].parameter.id
-            mode = .parameterValue(parameterID: nextParamID, executeWhenReady: true)
-            selectedRowID = initialSelectionForParameterValue(parameterID: nextParamID)
+            enterParameterValue(parameterID: missing[0].parameter.id, executeWhenReady: true)
             return false
         }
         activeStepIndex = missing[0].stepIndex

@@ -63,15 +63,29 @@ public enum CommandValue: Hashable, Sendable {
         return nil
     }
 
+    /// Non-empty trimmed string values extracted from `.array([.string(...)])` or a single `.string(...)`.
+    public var stringArrayValues: [String] {
+        switch self {
+        case .array(let items):
+            return items.compactMap(\.nonEmptyTrimmedString)
+        case .string:
+            return nonEmptyTrimmedString.map { [$0] } ?? []
+        default:
+            return []
+        }
+    }
+
     /// True when the value represents a meaningfully bound command argument
-    /// (non-null, and if string, non-empty after trimming whitespace).
+    /// (non-null, non-empty string, or non-empty array).
     public var isBoundValue: Bool {
         switch self {
         case .null:
             return false
         case .string(let s):
             return !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .int, .unsignedInt, .double, .bool, .array, .object:
+        case .array(let items):
+            return !items.isEmpty
+        case .int, .unsignedInt, .double, .bool, .object:
             return true
         }
     }

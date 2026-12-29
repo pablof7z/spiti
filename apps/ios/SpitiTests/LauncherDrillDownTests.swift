@@ -1800,4 +1800,118 @@ final class LauncherDrillDownTests: XCTestCase {
             XCTAssertFalse(labels.contains("Open"), "Flat icon-only submit button must not render variable text CTA labels")
         }
     }
+
+    func testDeleteUserCommandMultiSelectTogglingAndExecutionDeletesMultipleSavedCommands() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+
+        let openDesc = BuiltInExecutableCommands.openURI
+        let cmd1 = CommandPipeline(
+            title: "Open Docs",
+            steps: [CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .literal(.string("https://docs.example.com"))])]
+        )
+        let cmd2 = CommandPipeline(
+            title: "Open Blog",
+            steps: [CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .literal(.string("https://blog.example.com"))])]
+        )
+        let cmd3 = CommandPipeline(
+            title: "Keep Me",
+            steps: [CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .literal(.string("https://keep.example.com"))])]
+        )
+
+        for pipeline in [cmd1, cmd2, cmd3] {
+            let schemas = await store.commandCatalog.resolveStepSchemas([pipeline.steps[0].schemaInput(for: openDesc.parameters)])
+            XCTAssertTrue(CompositeCommandRegistry.shared.save(pipeline, descriptor: { _ in openDesc }, schemas: schemas))
+        }
+        defer {
+            for pipeline in [cmd1, cmd2, cmd3] {
+                CompositeCommandRegistry.shared.delete(id: pipeline.id)
+            }
+        }
+
+        // Pin cmd1 and assign a custom hotkey to cmd2 so we verify cleanup on deletion.
+        let target1 = CommandTarget.pipeline(id: cmd1.id)
+        let target2 = CommandTarget.pipeline(id: cmd2.id)
+        store.launcherPins.togglePin(target1)
+        XCTAssertTrue(store.launcherPins.isPinned(target1))
+        let testBinding = HotkeyBinding(key: .character("9"), modifiers: [.command, .option, .shift])
+        KeymapStore.shared.setBinding(testBinding, for: target2, title: cmd2.title)
+        XCTAssertEqual(KeymapStore.shared.binding(for: target2), testBinding)
+
+        // 1. Prompting commands.delete opens straight into multi-select command picker.
+        let deleteDesc = BuiltInExecutableCommands.deleteCommand
+        let commandParam = try XCTUnwrap(deleteDesc.parameters.first(where: { $0.id == DeleteCommandArgs.command }))
+        XCTAssertTrue(commandParam.supportsMultipleSelection)
+
+        let step = CommandBindingStep(
+            commandID: deleteDesc.id,
+            title: deleteDesc.title,
+            systemImage: deleteDesc.systemImage,
+            footerVerb: "delete",
+            parameterSummary: deleteDesc.parameterSummary,
+            baseParameters: deleteDesc.parameters
+        )
+        var session = try XCTUnwrap(LauncherCommandSession.promptingForMissingRequired(
+            steps: [step],
+            baseTarget: .command(id: deleteDesc.id)
+        ))
+        XCTAssertTrue(session.isEditingMultiSelectParameter)
+
+        let rows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
+        let row1 = try XCTUnwrap(rows.first(where: { $0.title == "Open Docs" }))
+        let row2 = try XCTUnwrap(rows.first(where: { $0.title == "Open Blog" }))
+        XCTAssertEqual(row1.subtitle, "Open docs.example.com")
+        XCTAssertEqual(row1.isMultiSelectChecked, false)
+
+        // 2. Single Return with zero toggled items commits the highlighted row in one step.
+        var singleReturnSession = session
+        XCTAssertEqual(singleReturnSession.activate(row: row1, via: .select), .execute(refreshSelectorID: nil))
+        XCTAssertEqual(
+            singleReturnSession.boundArguments[DeleteCommandArgs.command],
+            .array([.string(cmd1.id.uuidString.lowercased())])
+        )
+
+        // 3. Toggling row1 and row2 with Space/tap (.toggle) checks both, then Return commits both!
+        XCTAssertEqual(session.activate(row: row1, via: .toggle), .noop)
+        XCTAssertEqual(session.activate(row: row2, via: .toggle), .noop)
+        let toggledRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
+        XCTAssertEqual(toggledRows.first(where: { $0.title == "Open Docs" })?.isMultiSelectChecked, true)
+        XCTAssertEqual(toggledRows.first(where: { $0.title == "Open Blog" })?.isMultiSelectChecked, true)
+        XCTAssertEqual(toggledRows.first(where: { $0.title == "Keep Me" })?.isMultiSelectChecked, false)
+
+        XCTAssertEqual(session.activate(row: row2, via: .select), .execute(refreshSelectorID: nil))
+        let committedValue = try XCTUnwrap(session.boundArguments[DeleteCommandArgs.command])
+        XCTAssertEqual(
+            committedValue,
+            .array([.string(cmd1.id.uuidString.lowercased()), .string(cmd2.id.uuidString.lowercased())])
+        )
+        XCTAssertEqual(
+            store.commandCatalog.formattedTitle(
+                canonicalCommandID: CommandID.deleteCommand,
+                boundArguments: [DeleteCommandArgs.command: committedValue]
+            ),
+            "Delete Open Docs, Open Blog"
+        )
+
+        // 4. Executing commands.delete removes both selected saved commands, their pins, and their hotkeys, while keeping cmd3.
+        let workspace = WorkspaceRootView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: .localFolder(dir.path),
+            switchGroup: { _ in },
+            openSettings: {}
+        )
+        let dispatchResult = await workspace.makeCommandDispatcher().dispatchDeleteCommand(
+            .interactive(arguments: [DeleteCommandArgs.command: committedValue]),
+            canPrompt: false
+        )
+        XCTAssertTrue(dispatchResult.isExecuted, "commands.delete must execute cleanly: \(dispatchResult)")
+        XCTAssertNil(CompositeCommandRegistry.shared.pipeline(id: cmd1.id))
+        XCTAssertNil(CompositeCommandRegistry.shared.pipeline(id: cmd2.id))
+        XCTAssertNotNil(CompositeCommandRegistry.shared.pipeline(id: cmd3.id), "Unselected saved command must remain")
+        XCTAssertFalse(store.launcherPins.isPinned(target1), "Pin for deleted saved command must be removed")
+        XCTAssertNil(KeymapStore.shared.binding(for: target2), "Hotkey for deleted saved command must be removed")
+    }
 }

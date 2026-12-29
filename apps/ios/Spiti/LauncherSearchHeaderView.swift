@@ -106,6 +106,7 @@ struct LauncherSearchHeaderView<Row1Content: View>: View {
     let onMoveRightAtEnd: () -> Void
     let onMoveLeftAtStart: () -> Void
     let onBackspaceWhenEmpty: () -> Void
+    var onSpaceWhenEmpty: (() -> Bool)? = nil
     var onPipe: (() -> Bool)? = nil
     let onSubmit: () -> Void
     var onCommandSubmit: (() -> Void)? = nil
@@ -221,6 +222,7 @@ struct LauncherSearchHeaderView<Row1Content: View>: View {
                     onMoveRightAtEnd: onMoveRightAtEnd,
                     onMoveLeftAtStart: onMoveLeftAtStart,
                     onBackspaceWhenEmpty: onBackspaceWhenEmpty,
+                    onSpaceWhenEmpty: onSpaceWhenEmpty,
                     onPipe: onPipe,
                     onSubmit: onSubmit,
                     onCommandSubmit: onCommandSubmit,

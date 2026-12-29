@@ -197,6 +197,36 @@ extension WorkspaceSceneCommandDispatcher {
         }
     }
 
+    func dispatchDeleteCommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
+        let rawIDs = input.arguments[DeleteCommandArgs.command]?.stringArrayValues ?? []
+        var matchedIDs: [UUID] = []
+        var seen: Set<UUID> = []
+        for raw in rawIDs {
+            if let uuid = UUID(uuidString: raw),
+               CompositeCommandRegistry.shared.pipeline(id: uuid) != nil,
+               seen.insert(uuid).inserted {
+                matchedIDs.append(uuid)
+            }
+        }
+        guard !matchedIDs.isEmpty else {
+            if promptIfMissingRequiredParameter(for: BuiltInExecutableCommands.deleteCommand, input: input, canPrompt: canPrompt) {
+                return .executed(nil)
+            }
+            return .failed(reason: "Choose one or more saved commands to delete.")
+        }
+        await environment.dismissLauncherBeforeCommand()
+        for uuid in matchedIDs {
+            let target = CommandTarget.pipeline(id: uuid)
+            if store.launcherPins.isPinned(target) {
+                store.launcherPins.togglePin(target)
+            }
+            CompositeCommandRegistry.shared.delete(id: uuid)
+        }
+        let count = matchedIDs.count
+        environment.showToast(count == 1 ? "Deleted 1 saved command" : "Deleted \(count) saved commands")
+        return .executed(.array(matchedIDs.map { .string($0.uuidString.lowercased()) }))
+    }
+
     func dispatchClipboardCopyCommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
         guard let text = input.stringArgument(ClipboardCopyArgs.text) else {
             if promptIfMissingRequiredParameter(for: BuiltInExecutableCommands.clipboardCopy, input: input, canPrompt: canPrompt) {

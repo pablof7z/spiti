@@ -394,6 +394,7 @@ struct LauncherCommandOptionsListView: View {
     var resolvePathIcon: ((LauncherItem) -> LauncherResolvedIcon?)? = nil
     var resolveBreadcrumbs: (([QuickOpenBreadcrumb]) -> [LauncherResolvedBreadcrumb])? = nil
     let onSelectRow: (LauncherOptionRow) -> Void
+    var onToggleRow: ((LauncherOptionRow) -> Void)? = nil
     var onDrillInRow: ((LauncherOptionRow) -> Void)? = nil
 
     private var effectiveSelectedID: String? {
@@ -449,15 +450,29 @@ struct LauncherCommandOptionsListView: View {
                     get: { activeSelectedID },
                     set: { nextID in
                         guard let nextID, let row = rows.first(where: { $0.id == nextID }) else { return }
-                        onSelectRow(row)
+                        if row.isMultiSelectChecked != nil, let onToggleRow {
+                            onToggleRow(row)
+                        } else {
+                            onSelectRow(row)
+                        }
                     }
                 )) {
                     ForEach(rows) { row in
                         HStack(spacing: 8) {
                             Button {
-                                onSelectRow(row)
+                                if row.isMultiSelectChecked != nil, let onToggleRow {
+                                    onToggleRow(row)
+                                } else {
+                                    onSelectRow(row)
+                                }
                             } label: {
                                 HStack(spacing: 10) {
+                                    if let isChecked = row.isMultiSelectChecked {
+                                        Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
+                                            .font(.system(size: 15, weight: .medium))
+                                            .foregroundStyle(isChecked ? Color.spitiAccent : Color.secondary.opacity(0.6))
+                                            .frame(width: 20)
+                                    }
                                     if let pathItem = row.pathItem {
                                         let resolvedIcon = resolvePathIcon?(pathItem) ?? .system("doc.text")
                                         let resolvedCrumbs = resolveBreadcrumbs?(pathItem.breadcrumbs)
