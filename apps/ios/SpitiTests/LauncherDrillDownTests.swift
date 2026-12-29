@@ -1914,4 +1914,151 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertFalse(store.launcherPins.isPinned(target1), "Pin for deleted saved command must be removed")
         XCTAssertNil(KeymapStore.shared.binding(for: target2), "Hotkey for deleted saved command must be removed")
     }
+
+    func testEditUserCommandRenamesAndUpdatesIconsAndSurfacesInCatalog() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-edit-command-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let openDesc = BuiltInExecutableCommands.openURI
+
+        let saved = CommandPipeline(
+            title: "Open Docs",
+            steps: [CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .literal(.string("https://docs.example.com"))])]
+        )
+        let schemas = await store.commandCatalog.resolveStepSchemas([saved.steps[0].schemaInput(for: openDesc.parameters)])
+        XCTAssertTrue(CompositeCommandRegistry.shared.save(saved, descriptor: { _ in openDesc }, schemas: schemas))
+        defer { CompositeCommandRegistry.shared.delete(id: saved.id) }
+
+        let target = CommandTarget.pipeline(id: saved.id)
+        let testBinding = HotkeyBinding(key: .character("8"), modifiers: [.command, .option, .shift])
+        KeymapStore.shared.setBinding(testBinding, for: target, title: saved.title)
+        defer { KeymapStore.shared.reset(target) }
+
+        // 1. Prompting commands.edit opens straight into single-select command picker.
+        let editDesc = BuiltInExecutableCommands.editCommand
+        let commandParam = try XCTUnwrap(editDesc.parameters.first(where: { $0.id == EditCommandArgs.command }))
+        XCTAssertFalse(commandParam.isOptional)
+        XCTAssertFalse(commandParam.supportsMultipleSelection)
+        let nameParam = try XCTUnwrap(editDesc.parameters.first(where: { $0.id == EditCommandArgs.name }))
+        XCTAssertTrue(nameParam.isOptional)
+        XCTAssertEqual(nameParam.kind, .text)
+        let iconParam = try XCTUnwrap(editDesc.parameters.first(where: { $0.id == EditCommandArgs.icon }))
+        XCTAssertTrue(iconParam.isOptional)
+        XCTAssertEqual(iconParam.kind, .text)
+
+        let step = CommandBindingStep(
+            commandID: editDesc.id,
+            title: editDesc.title,
+            systemImage: editDesc.systemImage,
+            footerVerb: "save",
+            parameterSummary: editDesc.parameterSummary,
+            baseParameters: editDesc.parameters
+        )
+        var session = try XCTUnwrap(LauncherCommandSession.promptingForMissingRequired(
+            steps: [step],
+            baseTarget: .command(id: editDesc.id)
+        ))
+        XCTAssertFalse(session.isEditingMultiSelectParameter)
+
+        let rows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
+        let row = try XCTUnwrap(rows.first(where: { $0.title == "Open Docs" }))
+        XCTAssertEqual(row.subtitle, "Open docs.example.com")
+        XCTAssertNil(row.isMultiSelectChecked)
+        XCTAssertEqual(session.activate(row: row, via: .select), .execute(refreshSelectorID: nil))
+        let boundCommandValue = try XCTUnwrap(session.boundArguments[EditCommandArgs.command])
+        XCTAssertEqual(boundCommandValue, .string(saved.id.uuidString.lowercased()))
+        XCTAssertEqual(
+            store.commandCatalog.formattedTitle(
+                canonicalCommandID: CommandID.editCommand,
+                boundArguments: [EditCommandArgs.command: boundCommandValue]
+            ),
+            "Edit Open Docs"
+        )
+
+        let workspace = WorkspaceRootView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: .localFolder(dir.path),
+            switchGroup: { _ in },
+            openSettings: {}
+        )
+        let dispatcher = workspace.makeCommandDispatcher()
+        let catalog = WorkspaceCommandCatalog(dispatcher: dispatcher)
+        let displayCache = LauncherRowDisplayCache()
+
+        // 2. Rename and set an emoji icon.
+        let emojiResult = await dispatcher.dispatchEditCommand(
+            .interactive(arguments: [
+                EditCommandArgs.command: boundCommandValue,
+                EditCommandArgs.name: .string("API Reference"),
+                EditCommandArgs.icon: .string("🚀"),
+            ]),
+            canPrompt: false
+        )
+        XCTAssertTrue(emojiResult.isExecuted, "commands.edit must execute cleanly: \(emojiResult)")
+        let afterEmoji = try XCTUnwrap(CompositeCommandRegistry.shared.pipeline(id: saved.id))
+        XCTAssertEqual(afterEmoji.title, "API Reference")
+        XCTAssertEqual(afterEmoji.icon, "🚀")
+        XCTAssertEqual(KeymapStore.shared.title(for: target), "API Reference")
+
+        let emojiLauncherCmd = catalog.makePipelineCommand(afterEmoji)
+        XCTAssertEqual(emojiLauncherCmd.descriptor.title, "API Reference")
+        XCTAssertEqual(emojiLauncherCmd.descriptor.emojiIcon, "🚀")
+        XCTAssertEqual(emojiLauncherCmd.descriptor.systemImage, openDesc.systemImage)
+        XCTAssertEqual(
+            displayCache.resolvedIcon(for: LauncherItem(kind: .command(descriptor: emojiLauncherCmd.descriptor)), in: store),
+            .emoji("🚀")
+        )
+
+        // 3. Switch icon to an SF Symbol while omitting name (keeps existing title).
+        let symbolResult = await dispatcher.dispatchEditCommand(
+            .interactive(arguments: [
+                EditCommandArgs.command: boundCommandValue,
+                EditCommandArgs.icon: .string("bolt.fill"),
+            ]),
+            canPrompt: false
+        )
+        XCTAssertTrue(symbolResult.isExecuted, "commands.edit must update SF Symbol icon cleanly: \(symbolResult)")
+        let afterSymbol = try XCTUnwrap(CompositeCommandRegistry.shared.pipeline(id: saved.id))
+        XCTAssertEqual(afterSymbol.title, "API Reference")
+        XCTAssertEqual(afterSymbol.icon, "bolt.fill")
+
+        let symbolLauncherCmd = catalog.makePipelineCommand(afterSymbol)
+        XCTAssertNil(symbolLauncherCmd.descriptor.emojiIcon)
+        XCTAssertEqual(symbolLauncherCmd.descriptor.systemImage, "bolt.fill")
+        XCTAssertEqual(
+            displayCache.resolvedIcon(for: LauncherItem(kind: .command(descriptor: symbolLauncherCmd.descriptor)), in: store),
+            .system("bolt.fill")
+        )
+
+        // 4. Clearing icon falls back to the step's default SF Symbol.
+        let clearResult = await dispatcher.dispatchEditCommand(
+            .interactive(arguments: [
+                EditCommandArgs.command: boundCommandValue,
+                EditCommandArgs.icon: .string(""),
+            ]),
+            canPrompt: false
+        )
+        XCTAssertTrue(clearResult.isExecuted)
+        let afterClear = try XCTUnwrap(CompositeCommandRegistry.shared.pipeline(id: saved.id))
+        XCTAssertNil(afterClear.icon)
+        let clearedLauncherCmd = catalog.makePipelineCommand(afterClear)
+        XCTAssertNil(clearedLauncherCmd.descriptor.emojiIcon)
+        XCTAssertEqual(clearedLauncherCmd.descriptor.systemImage, openDesc.systemImage)
+        XCTAssertEqual(
+            displayCache.resolvedIcon(for: LauncherItem(kind: .command(descriptor: clearedLauncherCmd.descriptor)), in: store),
+            .system(openDesc.systemImage)
+        )
+
+        // 5. Non-interactive call with neither name nor icon fails explicitly.
+        let emptyUpdate = await dispatcher.dispatchEditCommand(
+            .interactive(arguments: [EditCommandArgs.command: boundCommandValue]),
+            canPrompt: false
+        )
+        XCTAssertFalse(emptyUpdate.isExecuted)
+    }
 }

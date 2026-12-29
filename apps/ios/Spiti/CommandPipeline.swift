@@ -118,19 +118,40 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
     let id: UUID
     private(set) var commandID: String
     var title: String
+    var icon: String? = nil
     private(set) var steps: [CommandPipelineStep]
     private var nextInputNumber: Int?
 
     init(
         id: UUID = UUID(),
         title: String,
+        icon: String? = nil,
         steps: [CommandPipelineStep],
         commandID: String = "pipeline.\(UUID().uuidString.lowercased())"
     ) {
         self.id = id
         self.commandID = commandID
         self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.icon = Self.normalizedIcon(icon)
         self.steps = steps
+    }
+
+    static func normalizedIcon(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    var emojiIcon: String? {
+        Self.normalizedIcon(icon).flatMap { NoteDocument.isEmoji($0) ? $0 : nil }
+    }
+
+    var systemIcon: String? {
+        guard let normalized = Self.normalizedIcon(icon), !NoteDocument.isEmoji(normalized) else {
+            return nil
+        }
+        return normalized
     }
 
     mutating func rewritePathArguments(
@@ -149,6 +170,7 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         var saved = self
         saved.commandID = previous?.commandID ?? commandID
         saved.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        saved.icon = Self.normalizedIcon(icon)
         if var previous {
             previous.assignInputNumbers()
             saved.nextInputNumber = previous.nextInputNumber

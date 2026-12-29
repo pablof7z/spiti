@@ -116,7 +116,7 @@ final class LauncherRowDisplayCache {
                 return store.folderIconImage(forDirectory: directory).map(LauncherResolvedIcon.image)
             }
         case .command(let descriptor):
-            return .system(descriptor.systemImage)
+            return .commandIcon(emojiIcon: descriptor.emojiIcon, systemImage: descriptor.systemImage)
         }
     }
 
@@ -148,10 +148,20 @@ final class LauncherRowDisplayCache {
 
 // MARK: - Supporting Icon, Breadcrumb & Canonical Path Row Views
 
-enum LauncherResolvedIcon {
+enum LauncherResolvedIcon: Equatable {
     case image(UIImage)
     case emoji(String)
     case system(String)
+
+    static func commandIcon(emojiIcon: String?, systemImage: String) -> Self {
+        if let emoji = emojiIcon, !emoji.isEmpty {
+            return .emoji(emoji)
+        }
+        if NoteDocument.isEmoji(systemImage) {
+            return .emoji(systemImage)
+        }
+        return .system(systemImage)
+    }
 }
 
 struct LauncherResolvedBreadcrumb {

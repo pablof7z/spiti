@@ -560,7 +560,7 @@ struct WorkspaceCommandCatalog {
     func makePipelineCommand(_ pipeline: CommandPipeline) -> LauncherCommand {
         let target = CommandTarget.pipeline(id: pipeline.id)
         let subtitle: String
-        let systemImage: String
+        let defaultSystemImage: String
         if pipeline.steps.count == 1, let step = pipeline.steps.first {
             let base = store.commandCatalog.formattedTitle(
                 canonicalCommandID: step.commandID,
@@ -569,10 +569,10 @@ struct WorkspaceCommandCatalog {
             subtitle = base.isEmpty
                 ? (CommandRegistry.builtInsByID[step.commandID]?.title ?? step.commandID)
                 : base
-            systemImage = store.commandCatalog.command(id: step.commandID)?.systemImage ?? "command"
+            defaultSystemImage = store.commandCatalog.command(id: step.commandID)?.systemImage ?? "command"
         } else {
             subtitle = "Saved command (\(pipeline.steps.count) steps)"
-            systemImage = "arrow.triangle.branch"
+            defaultSystemImage = "arrow.triangle.branch"
         }
         return LauncherCommand(
             descriptor: LauncherCommandDescriptor(
@@ -580,7 +580,8 @@ struct WorkspaceCommandCatalog {
                 title: pipeline.title,
                 subtitle: subtitle,
                 category: .navigation,
-                systemImage: systemImage,
+                systemImage: pipeline.systemIcon ?? defaultSystemImage,
+                emojiIcon: pipeline.emojiIcon,
                 keywords: ["saved", "pipeline", "command", pipeline.title, subtitle],
                 footerVerb: "run"
             )
@@ -683,7 +684,12 @@ struct WorkspaceCommandCatalog {
         case .pipeline(let id):
             if let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) {
                 let sub = pipeline.steps.count == 1 ? "Saved command" : "\(pipeline.steps.count) steps"
-                return ResolvedCommandTargetInfo(title: pipeline.title, subtitle: sub, systemImage: "command", isStale: false)
+                return ResolvedCommandTargetInfo(
+                    title: pipeline.title,
+                    subtitle: sub,
+                    systemImage: pipeline.systemIcon ?? "command",
+                    isStale: false
+                )
             }
             return ResolvedCommandTargetInfo(title: KeymapStore.shared.title(for: target), subtitle: "Deleted saved command", systemImage: "command", isStale: true)
         }

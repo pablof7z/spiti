@@ -227,6 +227,83 @@ extension WorkspaceSceneCommandDispatcher {
         return .executed(.array(matchedIDs.map { .string($0.uuidString.lowercased()) }))
     }
 
+    func dispatchEditCommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
+        let rawID = input.arguments[EditCommandArgs.command]?.nonEmptyTrimmedString
+        guard let rawID,
+              let uuid = UUID(uuidString: rawID),
+              var updated = CompositeCommandRegistry.shared.pipeline(id: uuid) else {
+            if promptIfMissingRequiredParameter(for: BuiltInExecutableCommands.editCommand, input: input, canPrompt: canPrompt) {
+                return .executed(nil)
+            }
+            return .failed(reason: "Choose a saved command to edit.")
+        }
+
+        let newName = input.arguments[EditCommandArgs.name]?.nonEmptyTrimmedString
+        let hasIconArgument = input.arguments[EditCommandArgs.icon] != nil
+        let newIcon = input.arguments[EditCommandArgs.icon]?.nonEmptyTrimmedString
+
+        guard newName != nil || hasIconArgument else {
+            if canPrompt {
+                let editDesc = BuiltInExecutableCommands.editCommand
+                let boundArgs: [String: CommandValue] = [EditCommandArgs.command: .string(uuid.uuidString.lowercased())]
+                let step = CommandBindingStep(
+                    commandID: editDesc.id,
+                    title: editDesc.title,
+                    systemImage: editDesc.systemImage,
+                    footerVerb: BuiltInExecutableCommands.editCommandDefinition.launcherFooterVerb,
+                    parameterSummary: editDesc.parameterSummary,
+                    baseParameters: editDesc.parameters,
+                    outputFields: editDesc.outputFields,
+                    arguments: boundArgs.mapValues(CommandStepArgument.literal)
+                )
+                let session = LauncherCommandSession(
+                    steps: [step],
+                    activeStepIndex: 0,
+                    mode: .parameterList,
+                    selectedRowID: LauncherCommandSession.parameterRowID(stepCount: 1, stepIndex: 0, parameterID: EditCommandArgs.name),
+                    baseTarget: .command(id: editDesc.id, boundArguments: boundArgs),
+                    canSaveAsCommand: true,
+                    snapshot: environment.capturePipelineContext(input)
+                )
+                launcherSession.open(LauncherPresentationState(
+                    tab: .commands,
+                    pathScope: nil,
+                    query: "",
+                    querySelection: .end,
+                    selectionToken: UUID(),
+                    commandSession: session
+                ))
+                return .executed(nil)
+            }
+            return .failed(reason: "Provide a new name or icon to update.")
+        }
+
+        if let newName {
+            updated.title = newName
+        }
+        if hasIconArgument {
+            updated.icon = newIcon
+        }
+
+        let descriptorLookup: (String) -> ExecutableCommandDescriptor? = { [store] commandID in
+            store.commandCatalog.command(id: commandID)
+        }
+        let inputs = updated.steps.compactMap { step -> CommandPipelineStep.SchemaInput? in
+            guard let command = descriptorLookup(step.commandID) else { return nil }
+            return step.schemaInput(for: command.parameters)
+        }
+        let schemas = await store.commandCatalog.resolveStepSchemas(
+            inputs,
+            snapshot: environment.capturePipelineContext(input)
+        )
+        guard CompositeCommandRegistry.shared.save(updated, descriptor: descriptorLookup, schemas: schemas) else {
+            return .failed(reason: "Could not save changes to “\(updated.title)”.")
+        }
+        await environment.dismissLauncherBeforeCommand()
+        environment.showToast("Updated “\(updated.title)”")
+        return .executed(.string(updated.id.uuidString.lowercased()))
+    }
+
     func dispatchClipboardCopyCommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
         guard let text = input.stringArgument(ClipboardCopyArgs.text) else {
             if promptIfMissingRequiredParameter(for: BuiltInExecutableCommands.clipboardCopy, input: input, canPrompt: canPrompt) {

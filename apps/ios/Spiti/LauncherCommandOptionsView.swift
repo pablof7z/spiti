@@ -485,10 +485,11 @@ struct LauncherCommandOptionsListView: View {
                                             isHidden: pathItem.isHidden
                                         )
                                     } else {
-                                        Image(systemName: row.systemImage)
-                                            .font(.system(size: 14, weight: .medium))
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: 22)
+                                        LauncherIconView(
+                                            icon: .commandIcon(emojiIcon: nil, systemImage: row.systemImage),
+                                            size: 18
+                                        )
+                                        .frame(width: 22)
 
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(row.title)

@@ -26,6 +26,66 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(decoded.field("count")?.intValue, 42)
     }
 
+    func testCommandPipelineIconCodableRoundTripAndMissingIconDecoding() throws {
+        let step = CommandPipelineStep(
+            commandID: CommandID.openURI,
+            arguments: ["uri": .literal(.string("https://example.com"))]
+        )
+
+        let emojiPipeline = CommandPipeline(title: "Launch Docs", icon: " 🚀 ", steps: [step])
+        XCTAssertEqual(emojiPipeline.icon, "🚀")
+        XCTAssertEqual(emojiPipeline.emojiIcon, "🚀")
+        XCTAssertNil(emojiPipeline.systemIcon)
+
+        let emojiData = try JSONEncoder().encode(emojiPipeline)
+        let decodedEmoji = try JSONDecoder().decode(CommandPipeline.self, from: emojiData)
+        XCTAssertEqual(decodedEmoji, emojiPipeline)
+        XCTAssertEqual(decodedEmoji.icon, "🚀")
+        XCTAssertEqual(decodedEmoji.emojiIcon, "🚀")
+        XCTAssertNil(decodedEmoji.systemIcon)
+
+        let symbolPipeline = CommandPipeline(title: "Quick Bolt", icon: "bolt.fill", steps: [step])
+        XCTAssertEqual(symbolPipeline.icon, "bolt.fill")
+        XCTAssertNil(symbolPipeline.emojiIcon)
+        XCTAssertEqual(symbolPipeline.systemIcon, "bolt.fill")
+
+        let symbolData = try JSONEncoder().encode(symbolPipeline)
+        let decodedSymbol = try JSONDecoder().decode(CommandPipeline.self, from: symbolData)
+        XCTAssertEqual(decodedSymbol, symbolPipeline)
+        XCTAssertEqual(decodedSymbol.systemIcon, "bolt.fill")
+
+        let blankIconPipeline = CommandPipeline(title: "Default Icon", icon: "   ", steps: [step])
+        XCTAssertNil(blankIconPipeline.icon)
+        XCTAssertNil(blankIconPipeline.emojiIcon)
+        XCTAssertNil(blankIconPipeline.systemIcon)
+
+        let pipelineID = UUID()
+        let stepID = UUID()
+        let jsonWithoutIcon = """
+        {
+          "id": "\(pipelineID.uuidString)",
+          "commandID": "pipeline.\(pipelineID.uuidString.lowercased())",
+          "title": "Existing Command",
+          "steps": [
+            {
+              "id": "\(stepID.uuidString)",
+              "commandID": "workspace.open-uri",
+              "arguments": {}
+            }
+          ]
+        }
+        """
+        let decodedWithoutIcon = try JSONDecoder().decode(
+            CommandPipeline.self,
+            from: Data(jsonWithoutIcon.utf8)
+        )
+        XCTAssertEqual(decodedWithoutIcon.id, pipelineID)
+        XCTAssertEqual(decodedWithoutIcon.title, "Existing Command")
+        XCTAssertNil(decodedWithoutIcon.icon)
+        XCTAssertNil(decodedWithoutIcon.emojiIcon)
+        XCTAssertNil(decodedWithoutIcon.systemIcon)
+    }
+
     func testThreeStepInstantPanePipelineSnapshotsContextAndBindsOutputs() async {
         var executedSteps: [(Int, String, [String: CommandValue], String?)] = []
         let steps: [CommandPipelineStep] = [

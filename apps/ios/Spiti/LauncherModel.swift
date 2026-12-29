@@ -401,6 +401,7 @@ struct LauncherCommandDescriptor: Equatable, Hashable, Sendable {
     let subtitle: String?
     let category: LauncherCommandCategory
     let systemImage: String
+    let emojiIcon: String?
     let keywords: [String]
     /// Parameter ID (with `acceptsLauncherText == true`) that absorbs unmatched launcher text directly into `boundArguments`.
     let launcherTextParameterID: String?
@@ -414,6 +415,7 @@ struct LauncherCommandDescriptor: Equatable, Hashable, Sendable {
         subtitle: String? = nil,
         category: LauncherCommandCategory,
         systemImage: String,
+        emojiIcon: String? = nil,
         keywords: [String] = [],
         launcherTextParameterID: String? = nil,
         isDestructive: Bool = false,
@@ -425,6 +427,7 @@ struct LauncherCommandDescriptor: Equatable, Hashable, Sendable {
         self.subtitle = subtitle
         self.category = category
         self.systemImage = systemImage
+        self.emojiIcon = emojiIcon
         self.keywords = keywords
         self.launcherTextParameterID = launcherTextParameterID
         self.isDestructive = isDestructive
@@ -454,6 +457,7 @@ struct LauncherCommandDescriptor: Equatable, Hashable, Sendable {
             subtitle: "Create “\(trimmed)”",
             category: category,
             systemImage: systemImage,
+            emojiIcon: emojiIcon,
             keywords: keywords,
             launcherTextParameterID: paramID,
             isDestructive: isDestructive,

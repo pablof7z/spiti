@@ -138,6 +138,10 @@ enum BuiltInExecutableCommands {
         CommandRegistry.builtInsByID[CommandID.deleteCommand]!.executableDescriptor()
     }
 
+    static var editCommand: ExecutableCommandDescriptor {
+        CommandRegistry.builtInsByID[CommandID.editCommand]!.executableDescriptor()
+    }
+
     static var launcherOpen: ExecutableCommandDescriptor {
         CommandRegistry.builtInsByID[CommandID.launcher]!.executableDescriptor()
     }
@@ -332,13 +336,41 @@ enum BuiltInExecutableCommands {
         showsCreationLocation: false,
         isDestructive: true,
         complete: { parameter, query, store in
-            DeleteCommandArgs.completions(parameterID: parameter, query: query, store: store)
+            parameter == DeleteCommandArgs.command ? SavedCommandCompletions.completions(query: query, store: store) : []
         },
         display: { parameter, value, _ in
-            DeleteCommandArgs.displayTitle(parameterID: parameter, value: value)
+            parameter == DeleteCommandArgs.command ? SavedCommandCompletions.displayTitle(for: value) : nil
         },
         dispatch: { dispatcher, input, canPrompt in
             await dispatcher.dispatchDeleteCommand(input, canPrompt: canPrompt)
+        }
+    )
+
+    static let editCommandDefinition = Definition(
+        id: CommandID.editCommand,
+        title: "Edit User Command",
+        subtitle: "Change a saved command’s name or icon",
+        systemImage: "pencil",
+        parameterSummary: "Edit {\(EditCommandArgs.command)}",
+        launcherCategory: .settings,
+        launcherKeywords: ["edit", "rename", "icon", "emoji", "symbol", "saved", "command", "pipeline", "user"],
+        launcherFooterVerb: "save",
+        showsCreationLocation: false,
+        complete: { parameter, query, store in
+            parameter == EditCommandArgs.command ? SavedCommandCompletions.completions(query: query, store: store) : []
+        },
+        display: { parameter, value, _ in
+            switch parameter {
+            case EditCommandArgs.command:
+                return SavedCommandCompletions.displayTitle(for: value)
+            case EditCommandArgs.name, EditCommandArgs.icon:
+                return value.nonEmptyTrimmedString
+            default:
+                return nil
+            }
+        },
+        dispatch: { dispatcher, input, canPrompt in
+            await dispatcher.dispatchEditCommand(input, canPrompt: canPrompt)
         }
     )
 
@@ -513,17 +545,12 @@ enum BuiltInExecutableCommands {
 }
 
 @MainActor
-private extension DeleteCommandArgs {
-    static func completions(
-        parameterID: String,
-        query: String,
-        store: WorkspaceStore?
-    ) -> [PluginCommandCompletion] {
-        guard parameterID == DeleteCommandArgs.command else { return [] }
+private enum SavedCommandCompletions {
+    static func completions(query: String, store: WorkspaceStore?) -> [PluginCommandCompletion] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return CompositeCommandRegistry.shared.all.compactMap { pipeline in
             let subtitle: String
-            let systemImage: String
+            let defaultSystemImage: String
             if pipeline.steps.count == 1, let step = pipeline.steps.first {
                 let formatted = store?.commandCatalog.formattedTitle(
                     canonicalCommandID: step.commandID,
@@ -532,7 +559,7 @@ private extension DeleteCommandArgs {
                 subtitle = formatted.isEmpty
                     ? (CommandRegistry.builtInsByID[step.commandID]?.title ?? step.commandID)
                     : formatted
-                systemImage = store?.commandCatalog.command(id: step.commandID)?.systemImage ?? "command"
+                defaultSystemImage = store?.commandCatalog.command(id: step.commandID)?.systemImage ?? "command"
             } else {
                 let joined = pipeline.steps.compactMap { step -> String? in
                     let formatted = store?.commandCatalog.formattedTitle(
@@ -544,7 +571,7 @@ private extension DeleteCommandArgs {
                         : formatted
                 }.joined(separator: " | ")
                 subtitle = joined.isEmpty ? "Saved command (\(pipeline.steps.count) steps)" : joined
-                systemImage = "arrow.triangle.branch"
+                defaultSystemImage = "arrow.triangle.branch"
             }
             if !q.isEmpty,
                !pipeline.title.lowercased().contains(q),
@@ -555,23 +582,19 @@ private extension DeleteCommandArgs {
                 id: pipeline.id.uuidString.lowercased(),
                 title: pipeline.title,
                 subtitle: subtitle,
-                systemImage: systemImage,
+                systemImage: CommandPipeline.normalizedIcon(pipeline.icon) ?? defaultSystemImage,
                 section: "Saved Commands"
             )
         }
     }
 
-    static func displayTitle(parameterID: String, value: CommandValue) -> String? {
-        guard parameterID == DeleteCommandArgs.command else { return nil }
+    static func displayTitle(for value: CommandValue) -> String? {
         let ids = value.stringArrayValues
         guard !ids.isEmpty else { return nil }
         let titles = ids.map { raw in
             UUID(uuidString: raw).flatMap { CompositeCommandRegistry.shared.pipeline(id: $0)?.title } ?? raw
         }
-        if titles.count <= 2 {
-            return titles.joined(separator: ", ")
-        }
-        return "\(titles.count) commands"
+        return titles.count <= 2 ? titles.joined(separator: ", ") : "\(titles.count) commands"
     }
 }
 
