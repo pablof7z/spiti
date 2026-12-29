@@ -184,7 +184,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let firstRow = app.cells.containing(.staticText, identifier: "“Lorem ipsum dolor sit amet”").firstMatch
         firstRow.buttons["Reveal passage"].firstMatch.tap()
 
-        XCTAssertTrue(app.staticTexts["Discussion"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        let heading = app.staticTexts["Discussion"].firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertGreaterThan(heading.frame.minY, app.frame.height * 0.45, "Discussion should leave the passage in view")
         XCTAssertTrue(app.staticTexts["Lorem ipsum dolor sit amet"].firstMatch.exists)
         XCTAssertTrue(app.textViews["Reply…"].firstMatch.exists)
         capture("Pad compact discussion and passage", in: app)

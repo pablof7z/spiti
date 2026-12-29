@@ -206,6 +206,8 @@ struct EditorAnchoredPopoverHostView: View {
         var id: EditorAnchorKey { key }
     }
 
+    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var readyKey: EditorAnchorKey?
     @State private var deferTask: Task<Void, Never>?
 
@@ -249,6 +251,24 @@ struct EditorAnchoredPopoverHostView: View {
         }
     }
 
+    @ViewBuilder
+    private func compactPresentation<Content: View>(_ content: Content) -> some View {
+        if width == .compact {
+            ScrollView {
+                content.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.fraction(0.32), .large])
+            .presentationDragIndicator(.visible)
+        } else {
+            ViewThatFits(in: .vertical) {
+                content
+                ScrollView { content }
+            }
+            .frame(minWidth: 280, idealWidth: 340)
+            .presentationSizing(.form.fitted(horizontal: false, vertical: true))
+        }
+    }
+
     var body: some View {
         let rect = resolvedRect
         let popoverBinding = Binding<PopoverItem?>(
@@ -275,16 +295,11 @@ struct EditorAnchoredPopoverHostView: View {
                     onDismiss: onDismissAnnotation
                 )
                 .equatable()
-                ViewThatFits(in: .vertical) {
-                    body
-                    ScrollView { body }
-                }
-                .frame(minWidth: 280, idealWidth: 340)
-                .presentationSizing(.form.fitted(horizontal: false, vertical: true))
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    let accessories = pluginHost.editorAccessories(logicalPath: logicalPath, origin: origin, surface: .annotation)
-                    ForEach(accessories.indices, id: \.self) { accessories[$0] }
-                }
+                compactPresentation(body)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        let accessories = pluginHost.editorAccessories(logicalPath: logicalPath, origin: origin, surface: .annotation)
+                        ForEach(accessories.indices, id: \.self) { accessories[$0] }
+                    }
             }
             .onAppear {
                 syncPresentationReadiness(for: annotationFocus.anchorKey)
