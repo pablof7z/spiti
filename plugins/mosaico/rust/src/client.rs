@@ -138,13 +138,28 @@ struct ResolvedDefaultConfig {
     signer: Option<Arc<LocalSigner>>,
 }
 
-type DefaultsCacheKey = (Option<String>, Option<String>);
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct DefaultsCacheKey {
+    generation: u64,
+    env_relay: Option<String>,
+    env_nsec: Option<String>,
+    env_config: Option<String>,
+    env_home: Option<String>,
+    env_mosaico: Option<String>,
+}
+
 type DefaultsCacheSlot = Arc<OnceLock<Result<ResolvedDefaultConfig, PluginError>>>;
+
+#[derive(Default)]
+struct DefaultsCacheState {
+    generation: u64,
+    slots: HashMap<DefaultsCacheKey, DefaultsCacheSlot>,
+}
 
 /// Fava2-backed NIP-29 client shared by `MosaicoPathProvider`.
 pub struct MosaicoNip29Client {
     config: RwLock<MosaicoLocalConfig>,
-    resolved_defaults: Mutex<HashMap<DefaultsCacheKey, DefaultsCacheSlot>>,
+    resolved_defaults: Mutex<DefaultsCacheState>,
     transport_override: Option<Arc<dyn Transport>>,
     initial_sync_timeout: Duration,
     runtime: Mutex<Option<Arc<Runtime>>>,
@@ -163,7 +178,7 @@ impl MosaicoNip29Client {
     pub fn new() -> Self {
         Self {
             config: RwLock::new(MosaicoLocalConfig::default()),
-            resolved_defaults: Mutex::new(HashMap::new()),
+            resolved_defaults: Mutex::new(DefaultsCacheState::default()),
             transport_override: None,
             initial_sync_timeout: INITIAL_SYNC_TIMEOUT,
             runtime: Mutex::new(None),
@@ -178,7 +193,7 @@ impl MosaicoNip29Client {
     pub fn with_transport(config: MosaicoLocalConfig, transport: Arc<dyn Transport>) -> Self {
         Self {
             config: RwLock::new(config.normalized()),
-            resolved_defaults: Mutex::new(HashMap::new()),
+            resolved_defaults: Mutex::new(DefaultsCacheState::default()),
             transport_override: Some(transport),
             initial_sync_timeout: INITIAL_SYNC_TIMEOUT,
             runtime: Mutex::new(None),
@@ -195,11 +210,16 @@ impl MosaicoNip29Client {
     }
 
     pub fn update_local_config(&self, config: MosaicoLocalConfig) {
-        if let Ok(mut guard) = self.config.write() {
+        // Hold the defaults cache mutex while updating `config` and advancing `generation`
+        // so a concurrent `resolve_defaults` reader can never insert a stale-generation slot.
+        if let Ok(mut cache) = self.resolved_defaults.lock() {
+            if let Ok(mut guard) = self.config.write() {
+                *guard = config.normalized();
+            }
+            cache.generation = cache.generation.wrapping_add(1);
+            cache.slots.clear();
+        } else if let Ok(mut guard) = self.config.write() {
             *guard = config.normalized();
-        }
-        if let Ok(mut guard) = self.resolved_defaults.lock() {
-            guard.clear();
         }
         if let Ok(mut guard) = self.sessions.lock() {
             guard.clear();
@@ -314,38 +334,83 @@ impl MosaicoNip29Client {
     }
 
     fn resolve_defaults(&self) -> Result<ResolvedDefaultConfig, PluginError> {
-        let local_cfg = self.local_config();
-        let env_relay_raw = if local_cfg.relay.is_none() {
-            std::env::var("MOSAICO_RELAY").ok()
-        } else {
-            None
-        };
-        let env_nsec_raw = if local_cfg.nsec.is_none() {
-            std::env::var("MOSAICO_NSEC").ok()
-        } else {
-            None
-        };
-        let cache_key = (env_relay_raw, env_nsec_raw);
-        let slot = {
-            let mut guard = self.resolved_defaults.lock().map_err(|_| {
+        let (local_cfg, cache_key, slot) = {
+            let mut cache = self.resolved_defaults.lock().map_err(|_| {
                 PluginError::ProviderFailure("Mosaico defaults cache lock poisoned".to_string())
             })?;
-            Arc::clone(
-                guard
-                    .entry(cache_key)
+            let local_cfg = self.local_config();
+            let env_relay = if local_cfg.relay.is_none() {
+                std::env::var("MOSAICO_RELAY").ok()
+            } else {
+                None
+            };
+            let env_nsec = if local_cfg.nsec.is_none() {
+                std::env::var("MOSAICO_NSEC").ok()
+            } else {
+                None
+            };
+            let env_config = if local_cfg.relay.is_none() || local_cfg.nsec.is_none() {
+                std::env::var("MOSAICO_CONFIG").ok()
+            } else {
+                None
+            };
+            let env_home = if local_cfg.relay.is_none() || local_cfg.nsec.is_none() {
+                std::env::var("MOSAICO_HOME").ok()
+            } else {
+                None
+            };
+            let env_mosaico = if local_cfg.relay.is_none() || local_cfg.nsec.is_none() {
+                std::env::var("MOSAICO").ok()
+            } else {
+                None
+            };
+            let cache_key = DefaultsCacheKey {
+                generation: cache.generation,
+                env_relay,
+                env_nsec,
+                env_config,
+                env_home,
+                env_mosaico,
+            };
+            let slot = Arc::clone(
+                cache
+                    .slots
+                    .entry(cache_key.clone())
                     .or_insert_with(|| Arc::new(OnceLock::new())),
-            )
+            );
+            (local_cfg, cache_key, slot)
         };
-        slot.get_or_init(|| {
-            let default_relay_url = resolve_relay_url(None, &local_cfg);
-            let signer = self.resolve_signer(&local_cfg)?.map(Arc::new);
-            self.signer_resolution_count.fetch_add(1, Ordering::AcqRel);
-            Ok(ResolvedDefaultConfig {
-                default_relay_url,
-                signer,
+
+        let result = slot
+            .get_or_init(|| {
+                let default_relay_url = resolve_relay_url(None, &local_cfg);
+                let signer = self.resolve_signer(&local_cfg)?.map(Arc::new);
+                self.signer_resolution_count.fetch_add(1, Ordering::AcqRel);
+                Ok(ResolvedDefaultConfig {
+                    default_relay_url,
+                    signer,
+                })
             })
-        })
-        .clone()
+            .clone();
+
+        // Never permanently cache a missing/invalid relay or signer error; evict the failed
+        // slot so creating or repairing `~/.mosaico/config.json` recovers on the next call.
+        let should_evict = match &result {
+            Err(_) => true,
+            Ok(cfg) => cfg.default_relay_url.is_err(),
+        };
+        if should_evict {
+            if let Ok(mut cache) = self.resolved_defaults.lock() {
+                if cache
+                    .slots
+                    .get(&cache_key)
+                    .is_some_and(|existing| Arc::ptr_eq(existing, &slot))
+                {
+                    cache.slots.remove(&cache_key);
+                }
+            }
+        }
+        result
     }
 
     fn runtime(&self) -> Result<Arc<Runtime>, PluginError> {
@@ -1028,4 +1093,158 @@ pub fn all_tag_values(event: &Event, name: &str) -> Vec<String> {
 /// Helper to build a custom tag from string slices.
 pub fn custom_tag(name: &str, values: impl IntoIterator<Item = impl Into<String>>) -> Tag {
     Tag::custom(name, values)
+}
+
+#[cfg(test)]
+pub(crate) static ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+mod defaults_cache_tests {
+    use super::*;
+    use std::ffi::OsString;
+    use std::sync::{Arc, Barrier};
+
+    struct EnvGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        vars: Vec<(&'static str, Option<OsString>)>,
+    }
+
+    impl EnvGuard {
+        fn set(pairs: &[(&'static str, Option<&str>)]) -> Self {
+            let lock = ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let mut vars = Vec::with_capacity(pairs.len());
+            for &(k, v) in pairs {
+                vars.push((k, std::env::var_os(k)));
+                match v {
+                    Some(val) => unsafe { std::env::set_var(k, val) },
+                    None => unsafe { std::env::remove_var(k) },
+                }
+            }
+            Self { _lock: lock, vars }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, prev) in &self.vars {
+                match prev {
+                    Some(val) => unsafe { std::env::set_var(k, val) },
+                    None => unsafe { std::env::remove_var(k) },
+                }
+            }
+        }
+    }
+
+    fn temp_config_path(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "spiti-defaults-cache-{}-{}",
+            std::process::id(),
+            name
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("config.json")
+    }
+
+    #[test]
+    fn default_relay_error_is_not_permanently_cached_after_config_created() {
+        let cfg_path = temp_config_path("relay-err");
+        let _env = EnvGuard::set(&[
+            ("MOSAICO_RELAY", None),
+            ("MOSAICO_NSEC", None),
+            ("MOSAICO", None),
+            ("MOSAICO_HOME", None),
+            ("MOSAICO_CONFIG", Some(cfg_path.to_str().unwrap())),
+        ]);
+        let client = MosaicoNip29Client::new();
+        let first = client.resolve_defaults().unwrap().default_relay_url;
+        assert!(first.is_err(), "expected missing-config error initially");
+
+        std::fs::write(&cfg_path, r#"{"relay":"wss://recovered.test.local"}"#).unwrap();
+        let second = client.resolve_defaults().unwrap().default_relay_url;
+        assert_eq!(second.as_deref(), Ok("wss://recovered.test.local"));
+    }
+
+    #[test]
+    fn mosaico_config_env_change_invalidates_defaults_cache() {
+        let cfg_a = temp_config_path("cfg-a");
+        let cfg_b = temp_config_path("cfg-b");
+        std::fs::write(&cfg_a, r#"{"relay":"wss://a.test.local"}"#).unwrap();
+        std::fs::write(&cfg_b, r#"{"relay":"wss://b.test.local"}"#).unwrap();
+        let _env = EnvGuard::set(&[
+            ("MOSAICO_RELAY", None),
+            ("MOSAICO_NSEC", None),
+            ("MOSAICO", None),
+            ("MOSAICO_HOME", None),
+            ("MOSAICO_CONFIG", Some(cfg_a.to_str().unwrap())),
+        ]);
+        let client = MosaicoNip29Client::new();
+        assert_eq!(
+            client
+                .resolve_defaults()
+                .unwrap()
+                .default_relay_url
+                .as_deref(),
+            Ok("wss://a.test.local")
+        );
+        unsafe { std::env::set_var("MOSAICO_CONFIG", &cfg_b) };
+        assert_eq!(
+            client
+                .resolve_defaults()
+                .unwrap()
+                .default_relay_url
+                .as_deref(),
+            Ok("wss://b.test.local")
+        );
+    }
+
+    #[test]
+    fn concurrent_update_local_config_never_poisons_defaults_cache() {
+        let _lock = ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg_1 = MosaicoLocalConfig {
+            relay: Some("wss://old.test.local".to_string()),
+            nsec: Some("11".repeat(32)),
+        };
+        let cfg_2 = MosaicoLocalConfig {
+            relay: Some("wss://new.test.local".to_string()),
+            nsec: Some("22".repeat(32)),
+        };
+        let signer_2 = parse_local_signer(cfg_2.nsec.as_deref().unwrap()).unwrap();
+        for _ in 0..500 {
+            let client = Arc::new(MosaicoNip29Client::new());
+            client.update_local_config(cfg_1.clone());
+            let barrier = Arc::new(Barrier::new(5));
+            let mut readers = Vec::new();
+            for _ in 0..4 {
+                let c1 = Arc::clone(&client);
+                let b1 = Arc::clone(&barrier);
+                readers.push(std::thread::spawn(move || {
+                    b1.wait();
+                    let _ = c1.resolve_defaults();
+                }));
+            }
+            let c2 = Arc::clone(&client);
+            let b2 = Arc::clone(&barrier);
+            let new_cfg = cfg_2.clone();
+            let t2 = std::thread::spawn(move || {
+                b2.wait();
+                std::thread::yield_now();
+                c2.update_local_config(new_cfg);
+            });
+            for t in readers {
+                t.join().unwrap();
+            }
+            t2.join().unwrap();
+
+            let resolved = client.resolve_defaults().unwrap();
+            assert_eq!(
+                resolved.default_relay_url.as_deref(),
+                Ok("wss://new.test.local")
+            );
+            assert_eq!(
+                resolved.signer.map(|s| s.public_key()),
+                Some(signer_2.public_key())
+            );
+        }
+    }
 }

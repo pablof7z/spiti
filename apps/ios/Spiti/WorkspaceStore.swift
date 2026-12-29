@@ -89,12 +89,30 @@ final class WorkspaceStore {
     let livePropertySignalBus = LivePropertySignalBus()
     let pinnedViewSummariesSubject = PassthroughSubject<[String: ViewSidebarSummary], Never>()
     private var liveSignalCancellable: AnyCancellable?
-    var sidebarRevisionTick = 0
-    private(set) var todosRevisionTick = 0
-    private(set) var viewsDefinitionRevisionTick = 0
-    var linkMetadataTick = 0
-    var directoryTopologyRevision = 0
-    var pinnedViewSummariesTick = 0
+    var sidebarRevisionTick: Int {
+        get { catalog.sidebarRevisionTick }
+        set { catalog.sidebarRevisionTick = newValue }
+    }
+    var todosRevisionTick: Int {
+        get { catalog.todosRevisionTick }
+        set { catalog.todosRevisionTick = newValue }
+    }
+    var viewsDefinitionRevisionTick: Int {
+        get { catalog.viewsDefinitionRevisionTick }
+        set { catalog.viewsDefinitionRevisionTick = newValue }
+    }
+    var linkMetadataTick: Int {
+        get { catalog.linkMetadataTick }
+        set { catalog.linkMetadataTick = newValue }
+    }
+    var directoryTopologyRevision: Int {
+        get { catalog.directoryTopologyRevision }
+        set { catalog.directoryTopologyRevision = newValue }
+    }
+    var pinnedViewSummariesTick: Int {
+        get { catalog.pinnedViewSummariesTick }
+        set { catalog.pinnedViewSummariesTick = newValue }
+    }
 
     func bumpRevisionTick(notifyUI: Bool = true) {
         catalog.bumpRevisionTick(notifyUI: notifyUI)
@@ -395,7 +413,10 @@ final class WorkspaceStore {
     var failedDrafts: [String: FailedDraft] = [:]
     var failedLinkSaves: [String: (String) -> Void] = [:]
     /// Storage paths currently marked as unpublished Loro drafts (`PeerNote.isDraft == true`).
-    var draftPaths: Set<String> = []
+    var draftPaths: Set<String> {
+        get { catalog.draftPaths }
+        set { catalog.draftPaths = newValue }
+    }
     private var indexPages = WorkspaceIndex.PageCache()
     private var cachedIndexTick = -1
     private var cachedIndexAssetTick = -1
@@ -2508,6 +2529,7 @@ final class WorkspaceStore {
     }
 
     func folderIconImage(forDirectory directory: String) -> UIImage? {
+        _ = catalog.assetRevisionTick
         guard let assetPath = folderIconAssetByDirectory[directory.lowercased()] else { return nil }
         return image(forNormalizedAssetPath: assetPath)
     }

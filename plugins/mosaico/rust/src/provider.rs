@@ -3166,6 +3166,9 @@ mod tests {
 
     #[test]
     fn interrogate_r3_resolve_defaults_invalidates_cache_on_env_mutation() {
+        let _env_lock = crate::client::ENV_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         struct EnvGuard {
             prev_relay: Option<std::ffi::OsString>,
             prev_nsec: Option<std::ffi::OsString>,

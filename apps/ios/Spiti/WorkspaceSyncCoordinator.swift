@@ -44,6 +44,7 @@ final class WorkspaceSyncStatusModel {
 @MainActor
 @Observable
 final class WorkspacePresenceState {
+    var openPath: String?
     var collaborators: [PeerPresence] = []
     var liveMarkers: [LiveCollaboratorMarker] = []
     var liveHighlights: [AuthoredRange] = []
@@ -70,7 +71,7 @@ final class WorkspaceSyncCoordinator {
     private var pausing: Task<Void, Never>?
     private var presenceUpdates: Task<Void, Never>?
     private var groupPresenceUpdates: Task<Void, Never>?
-    private(set) var openPath: String?
+    var openPath: String? { presence.openPath }
     private var editing = false
     private var selectionRange: Range<Int>?
     private var highlightsState = LiveEditHighlights()
@@ -363,7 +364,7 @@ final class WorkspaceSyncCoordinator {
                 presence.collaborators = []
             }
         }
-        openPath = path
+        presence.openPath = path
         self.editing = editing
         self.selectionRange = selection
         if reviewOverridePath == path {
@@ -393,7 +394,7 @@ final class WorkspaceSyncCoordinator {
 
     func hideNote(_ path: String) {
         guard openPath == path else { return }
-        openPath = nil
+        presence.openPath = nil
         selectionRange = nil
         presence.collaborators = []
         highlightsState.clear()

@@ -12,8 +12,15 @@ import Observation
 @Observable
 final class WorkspaceCatalogState {
     var paths: [String] = []
+    var draftPaths: Set<String> = []
     private(set) var uiRevisionTick: Int = 0
     @ObservationIgnored private var silentRevisionTick: Int = 0
+    var sidebarRevisionTick: Int = 0
+    var todosRevisionTick: Int = 0
+    var viewsDefinitionRevisionTick: Int = 0
+    var linkMetadataTick: Int = 0
+    var directoryTopologyRevision: Int = 0
+    var pinnedViewSummariesTick: Int = 0
     var assetRevisionTick: Int = 0
     var recentSearches: [RecentSearchEntry] = []
     var unseenPaths: Set<String> = []

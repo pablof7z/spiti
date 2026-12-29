@@ -890,13 +890,25 @@ class TestDiffMermaidAndPerf(unittest.TestCase):
                     "    }\n"
                     "}\n"
                 ),
+                "crates/notes-peer/src/markdown.rs": (
+                    "impl MarkdownRoot {\n"
+                    "    pub fn list_direct_attachment_assets(&self) -> Vec<String> {\n"
+                    "        let _ = std::fs::read_dir(\"/tmp\");\n"
+                    "        vec![]\n"
+                    "    }\n"
+                    "}\n"
+                ),
                 "crates/notes-peer/src/ffi.rs": (
                     "#[uniffi::export]\n"
                     "impl LocalNotes {\n"
                     "    pub fn list_assets(&self) -> Vec<String> {\n"
-                    "        let _ = std::fs::read_dir(\"/tmp\");\n"
+                    "        let _ = self.folder.list_direct_attachment_assets();\n"
+                    "        let _ = self.sneaky_read_config();\n"
                     "        let _ = std::fs::write(\"/tmp/bad\", b\"x\");\n"
                     "        vec![]\n"
+                    "    }\n"
+                    "    fn sneaky_read_config(&self) {\n"
+                    "        let _ = std::fs::read_to_string(\"/etc/hosts\");\n"
                     "    }\n"
                     "}\n"
                 ),
@@ -904,11 +916,73 @@ class TestDiffMermaidAndPerf(unittest.TestCase):
             graph, _sw, _rs = dep_graph.build_graph(root)
             violations = dep_graph.check_violations(graph, {"rust-query-purity"})
             pairs = {(v.entry, v.target) for v in violations}
+            penultimates = {(v.entry, v.path[-2], v.target) for v in violations}
             # wait_for_pairing is a mutating ceremony, not a read query
             self.assertNotIn(("rust::notes-peer::DevicePairingHost::wait_for_pairing", "sink::FS_IO"), pairs)
-            # list_assets allows read-only FS_IO, but still blocks STATE_MUTATION
-            self.assertNotIn(("rust::notes-peer::LocalNotes::list_assets", "sink::FS_IO"), pairs)
+            # list_assets allows only the scoped read-only attachment helper, NOT arbitrary FS_IO or STATE_MUTATION
+            self.assertNotIn(
+                (
+                    "rust::notes-peer::LocalNotes::list_assets",
+                    "rust::notes-peer::MarkdownRoot::list_direct_attachment_assets",
+                    "sink::FS_IO",
+                ),
+                penultimates,
+            )
+            self.assertIn(
+                (
+                    "rust::notes-peer::LocalNotes::list_assets",
+                    "rust::notes-peer::LocalNotes::sneaky_read_config",
+                    "sink::FS_IO",
+                ),
+                penultimates,
+            )
             self.assertIn(("rust::notes-peer::LocalNotes::list_assets", "sink::STATE_MUTATION"), pairs)
+
+    def test_single_line_observable_and_transitive_wrapper_fanout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            views = "\n".join(
+                f"struct SubView{i}: View {{\n"
+                f"    let store: WrapperStore\n"
+                f"    var body: some View {{ let _ = store.paths; Text(\"v{i}\") }}\n"
+                f"}}\n"
+                for i in range(1, 7)
+            )
+            _write_files(root, {
+                "apps/ios/Spiti/Stores.swift": (
+                    "@Observable final class CatalogState {\n"
+                    "    var paths: [String] = []\n"
+                    "    var quiet: Int = 0\n"
+                    "}\n"
+                    "final class WrapperStore {\n"
+                    "    let catalog = CatalogState()\n"
+                    "    var paths: [String] {\n"
+                    "        get { catalog.paths }\n"
+                    "        set { catalog.paths = newValue }\n"
+                    "    }\n"
+                    "}\n"
+                    + views
+                ),
+                "plugins/demo/Sources/Demo/DemoFeed.swift": (
+                    "final class DemoFeed {\n"
+                    "    let store: WrapperStore\n"
+                    "    func pollLoop() async {\n"
+                    "        while !Task.isCancelled {\n"
+                    "            store.paths = [\"a\"]\n"
+                    "            store.catalog.quiet += 1\n"
+                    "        }\n"
+                    "    }\n"
+                    "}\n"
+                ),
+            })
+            graph, sw_info, _rs = dep_graph.build_graph(root)
+            self.assertIn("CatalogState", sw_info["global_broadcasters"])
+            violations = dep_graph.check_violations(graph, {"inverted-signal-fanout"})
+            targets = {v.target for v in violations}
+            # paths is read by 6 views through WrapperStore -> flagged
+            self.assertIn("broadcast::CatalogState.paths", targets)
+            # quiet is read by 0 views -> NOT flagged
+            self.assertNotIn("broadcast::CatalogState.quiet", targets)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
 import NotesPeer
 import Observation
+import SwiftUI
+import UIKit
 import XCTest
 @testable import Spiti
 
@@ -1713,5 +1715,313 @@ final class WorkspaceStoreTests: XCTestCase {
             "Presence heartbeats must not synchronously invalidate WorkspaceStore catalog observation and rebuild WorkspaceSplitView/toolbar"
         )
         XCTAssertEqual(store.presenceByPath["home.md"]?.activeCount, 1)
+    }
+}
+
+@MainActor
+final class ObservableReactivityRegressionTests: XCTestCase {
+    private func makeTempStore() throws -> (WorkspaceStore, URL) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = try WorkspaceStore(rootDirectory: root)
+        return (store, root)
+    }
+
+    private func mountInWindow<V: View>(
+        _ view: V,
+        size: CGSize = CGSize(width: 900, height: 700)
+    ) -> (UIWindow, UIHostingController<V>) {
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        pump(host, seconds: 0.1)
+        return (window, host)
+    }
+
+    private func pump(_ vc: UIViewController, seconds: TimeInterval = 0.15) {
+        vc.view.setNeedsLayout()
+        vc.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+        vc.view.setNeedsLayout()
+        vc.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
+
+    private func allViewControllers(from root: UIViewController) -> [UIViewController] {
+        var result: [UIViewController] = [root]
+        for child in root.children {
+            result.append(contentsOf: allViewControllers(from: child))
+        }
+        if let presented = root.presentedViewController {
+            result.append(contentsOf: allViewControllers(from: presented))
+        }
+        return result
+    }
+
+    private func allViews(in root: UIView) -> [UIView] {
+        var result: [UIView] = [root]
+        for sub in root.subviews {
+            result.append(contentsOf: allViews(in: sub))
+        }
+        return result
+    }
+
+    func testWorkspaceSettingsStoreWarmCachePreservesObservationTracking() throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        store.edit("work/doc.md", text: "# Doc\nBody\n")
+
+        XCTAssertTrue(store.resolvedPinnedCommands(forNotePath: "work/doc.md").isEmpty)
+        var pinnedInvalidated = false
+        withObservationTracking {
+            _ = store.resolvedPinnedCommands(forNotePath: "work/doc.md")
+        } onChange: {
+            pinnedInvalidated = true
+        }
+
+        let pin = PathPinnedCommand(id: "pin-1", commandID: CommandID.newNote, label: "Quick Note")
+        let target = SettingsPathTarget(scopePath: "/work", isDirectory: true, displayTitle: "work")
+        try sync.setSharedPathPinnedCommands([pin], for: target)
+        XCTAssertEqual(store.resolvedPinnedCommands(forNotePath: "work/doc.md").count, 1)
+        XCTAssertTrue(pinnedInvalidated)
+
+        XCTAssertFalse(store.hasAnyHiddenPaths)
+        XCTAssertFalse(store.isHidden(scopePath: "/work"))
+        var hiddenInvalidated = false
+        withObservationTracking {
+            _ = store.hasAnyHiddenPaths
+            _ = store.isHidden(scopePath: "/work")
+        } onChange: {
+            hiddenInvalidated = true
+        }
+
+        try sync.setSharedPathHidden(true, for: target)
+        XCTAssertTrue(store.hasAnyHiddenPaths)
+        XCTAssertTrue(store.isHidden(scopePath: "/work"))
+        XCTAssertTrue(hiddenInvalidated)
+    }
+
+    @Observable
+    fileprivate final class SplitSelectionDriver {
+        var selection: WorkspaceSidebarSelection? = .note(path: "alpha.md")
+    }
+
+    private struct SplitHostWrapper: View {
+        let store: WorkspaceStore
+        let sync: WorkspaceSyncCoordinator
+        let driver: SplitSelectionDriver
+        @State private var detailNavPath: [WorkspaceDestination] = []
+        @State private var pendingAutoFocusPath: String? = nil
+        @State private var searchQuery = ""
+        @State private var searchSelectedTags: Set<String> = []
+        @State private var pendingSearchFocus = false
+
+        var body: some View {
+            WorkspaceSplitView(
+                store: store,
+                sync: sync,
+                joinedGroups: [],
+                activeGroupLocation: .legacyRoot,
+                selection: Binding(
+                    get: { driver.selection },
+                    set: { driver.selection = $0 }
+                ),
+                detailNavPath: $detailNavPath,
+                pendingAutoFocusPath: $pendingAutoFocusPath,
+                searchQuery: $searchQuery,
+                searchSelectedTags: $searchSelectedTags,
+                pendingSearchFocus: $pendingSearchFocus,
+                onShowSettings: {},
+                onShowSearch: { _, _ in },
+                onOpenEntry: { _ in },
+                onCreateNote: { _ in },
+                onSelectHistoryTarget: { _ in },
+                canGoBack: false,
+                canGoForward: false,
+                onGoBack: {},
+                onGoForward: {}
+            )
+        }
+    }
+
+    func testWorkspaceSplitViewSidebarUpdatesWhenFolderSortChanges() throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        store.edit("alpha.md", text: "# Alpha\n")
+        store.edit("zeta.md", text: "# Zeta\n")
+
+        let driver = SplitSelectionDriver()
+        let (window, host) = mountInWindow(
+            SplitHostWrapper(store: store, sync: sync, driver: driver),
+            size: CGSize(width: 1100, height: 800)
+        )
+        defer { window.isHidden = true }
+
+        let outlineVC = try XCTUnwrap(
+            allViewControllers(from: host).compactMap { $0 as? WorkspaceSidebarOutlineController }.first
+        )
+        XCTAssertEqual(outlineVC.visibleNoteRowPathsForTesting, ["alpha.md", "zeta.md"])
+
+        driver.selection = .note(path: "zeta.md")
+        pump(host, seconds: 0.15)
+
+        try store.setPersonalPathFolderSort(SortSpec(key: .title, direction: .descending), forScopePath: "/")
+        XCTAssertEqual(store.sidebarTree.map(\.notePath), ["zeta.md", "alpha.md"])
+
+        pump(host, seconds: 0.25)
+        XCTAssertEqual(outlineVC.visibleNoteRowPathsForTesting, ["zeta.md", "alpha.md"])
+    }
+
+    func testFilterPathCriterionViewUpdatesWhenNoteCreatedOnWarmSidebarTree() throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        store.edit("alpha.md", text: "# Alpha\n")
+        XCTAssertEqual(store.sidebarTree.map(\.notePath), ["alpha.md"])
+
+        struct PickerHost: View {
+            let store: WorkspaceStore
+            @State private var state = FilterCriterionEditorState(
+                existingRuleID: nil,
+                field: .path,
+                initialRule: nil
+            )
+            @State private var searchText = ""
+
+            var body: some View {
+                FilterPathCriterionView(
+                    store: store,
+                    state: $state,
+                    searchText: $searchText,
+                    englishPreview: nil
+                )
+            }
+        }
+
+        let (window, host) = mountInWindow(PickerHost(store: store), size: CGSize(width: 420, height: 640))
+        defer { window.isHidden = true }
+
+        let outlineVC = try XCTUnwrap(
+            allViewControllers(from: host).compactMap { $0 as? WorkspaceSidebarOutlineController }.first
+        )
+        XCTAssertEqual(outlineVC.visibleNoteRowPathsForTesting, ["alpha.md"])
+
+        store.edit("beta.md", text: "# Beta\n")
+        pump(host, seconds: 0.25)
+        XCTAssertEqual(outlineVC.visibleNoteRowPathsForTesting, ["alpha.md", "beta.md"])
+    }
+
+    func testSyncOpenPathTracksLivePresenceForInactiveSplitPane() throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        store.edit("a.md", text: "# A\nBody A\n")
+        store.edit("b.md", text: "# B\nBody B\n")
+        sync.showNote("a.md", editing: false)
+
+        var openPathInvalidated = false
+        withObservationTracking {
+            let markers = ("b.md" == sync.openPath) ? sync.liveMarkers : []
+            let highlights = ("b.md" == sync.openPath) ? sync.liveHighlights : []
+            _ = (markers, highlights)
+        } onChange: {
+            openPathInvalidated = true
+        }
+
+        let screen = WorkspaceDocumentScreen(
+            path: "b.md",
+            autoFocus: false,
+            showsBackButton: false,
+            store: store,
+            sync: sync,
+            onNavigate: { _ in },
+            onNavigateBack: {},
+            onJumpToHierarchy: { _ in },
+            onOpenTagSearch: { _ in },
+            isActivePane: false
+        )
+        let (window, host) = mountInWindow(screen, size: CGSize(width: 600, height: 700))
+        defer { window.isHidden = true }
+
+        let marker = LiveCollaboratorMarker(
+            endpoint: "peer-1",
+            name: "Alice",
+            editing: true,
+            range: 0..<4,
+            showNameUntil: ContinuousClock.now + .seconds(10)
+        )
+        let highlight = AuthoredRange(author: "Alice", range: 0..<4)
+        sync.showNote("b.md", editing: false)
+        sync.setReviewLivePresence(path: "b.md", markers: [marker], highlights: [highlight])
+        pump(host, seconds: 0.25)
+
+        XCTAssertTrue(openPathInvalidated)
+        let overlays = allViews(in: host.view).compactMap { $0 as? CollaboratorMarkerOverlay }
+        let anyOverlayHasMarkers = overlays.contains { overlay in
+            let mirror = Mirror(reflecting: overlay)
+            if let markers = mirror.children.first(where: { $0.label == "markers" })?.value as? [LiveCollaboratorMarker],
+               !markers.isEmpty {
+                return true
+            }
+            return false
+        }
+        XCTAssertTrue(anyOverlayHasMarkers)
+    }
+
+    func testFolderIconImagePathCatalogDraftPublishAndAllLogicalPathsPreserveObservation() throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        store.edit("projects/overview.md", text: "# Projects\n")
+
+        var folderIconInvalidated = false
+        withObservationTracking {
+            _ = store.folderIconImage(forDirectory: "projects")
+        } onChange: {
+            folderIconInvalidated = true
+        }
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2))
+        let pngData = renderer.pngData { ctx in
+            UIColor.red.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+        let tempPNG = root.appendingPathComponent("icon.png")
+        try pngData.write(to: tempPNG)
+        _ = try store.importAsset(fromFileURL: tempPNG, atAssetPath: "projects/icon.png")
+        XCTAssertNotNil(store.folderIconImage(forDirectory: "projects"))
+        XCTAssertTrue(folderIconInvalidated)
+
+        let draft = NewNoteDraft(
+            directory: "projects",
+            explicitPath: "projects/spec.md",
+            fallbackSlug: "spec",
+            initialMarkdown: "# Spec\nHello\n"
+        )
+        _ = try store.createDraft(draft, initialMarkdown: "# Spec\nHello\n")
+        XCTAssertNil(store.pathCatalog.resolveStoragePath(forLogical: "/projects/spec"))
+        var pathCatalogInvalidated = false
+        withObservationTracking {
+            _ = store.pathCatalog.resolveStoragePath(forLogical: "/projects/spec")
+        } onChange: {
+            pathCatalogInvalidated = true
+        }
+        _ = try store.publishDraft(at: "projects/spec.md")
+        XCTAssertEqual(store.pathCatalog.resolveStoragePath(forLogical: "/projects/spec"), "projects/spec.md")
+        XCTAssertTrue(pathCatalogInvalidated)
+
+        _ = store.allLogicalPaths
+        var allPathsInvalidated = false
+        withObservationTracking {
+            _ = store.allLogicalPaths
+        } onChange: {
+            allPathsInvalidated = true
+        }
+        store.edit("projects/added.md", text: "# Added\n")
+        XCTAssertTrue(store.allLogicalPaths.contains("/projects/added"))
+        XCTAssertTrue(allPathsInvalidated)
     }
 }

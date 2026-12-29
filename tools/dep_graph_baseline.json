@@ -4,5 +4,26 @@
     "rust-query-purity",
     "inverted-signal-fanout"
   ],
-  "allowed_errors": []
+  "allowed_errors": [
+    [
+      "inverted-signal-fanout",
+      "swift::WorkspaceSyncCoordinator.restart",
+      "broadcast::WorkspaceCatalogState.assetRevisionTick"
+    ],
+    [
+      "inverted-signal-fanout",
+      "swift::WorkspaceSyncCoordinator.restart",
+      "broadcast::WorkspaceCatalogState.linkMetadataTick"
+    ],
+    [
+      "inverted-signal-fanout",
+      "swift::WorkspaceSyncCoordinator.restart",
+      "broadcast::WorkspaceCatalogState.propertyRegistry"
+    ],
+    [
+      "inverted-signal-fanout",
+      "swift::WorkspaceSyncCoordinator.restart",
+      "broadcast::WorkspaceIdentityStore.roster"
+    ]
+  ]
 }

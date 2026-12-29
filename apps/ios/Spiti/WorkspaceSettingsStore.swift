@@ -35,6 +35,7 @@ final class WorkspaceSettingsStore {
     }
 
     var showHiddenPaths: Bool = false
+    private(set) var settingsCacheRevision: Int = 0
 
     @ObservationIgnored private var cachedHiddenSettingsSignature: LayeredSettingsResolver.HiddenSettingsSignature?
     @ObservationIgnored private var cachedHiddenSettingsGroupKey: String?
@@ -45,9 +46,11 @@ final class WorkspaceSettingsStore {
         cachedResolvedPinnedCommands.removeAll()
         cachedHiddenSettingsSignature = nil
         cachedHiddenSettingsGroupKey = nil
+        settingsCacheRevision &+= 1
     }
 
     func hiddenSettingsSignature(groupKey: String) -> LayeredSettingsResolver.HiddenSettingsSignature {
+        _ = settingsCacheRevision
         if let cachedHiddenSettingsSignature, cachedHiddenSettingsGroupKey == groupKey {
             return cachedHiddenSettingsSignature
         }
@@ -65,6 +68,8 @@ final class WorkspaceSettingsStore {
         in scope: CanonicalLogicalPath,
         topologyRevision: Int
     ) -> [ResolvedPinnedCommand] {
+        _ = settingsCacheRevision
+        _ = pinnedCommandsRevisionTick
         if cachedPinnedCommandsTopology != topologyRevision {
             cachedResolvedPinnedCommands.removeAll()
             cachedPinnedCommandsTopology = topologyRevision

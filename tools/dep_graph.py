@@ -1118,7 +1118,10 @@ def extract_swift(root: pathlib.Path, graph: DepGraph, compute_deferred: bool = 
 
             conformances = {c.strip().split("<")[0].strip() for c in inherits.split(",") if c.strip()}
             is_view = bool(conformances & {"View", "UIViewControllerRepresentable", "UIViewRepresentable"})
-            prefix_slice = clean[max(0, decl["decl_start"] - 120) : decl["decl_start"]]
+            prefix_slice = clean[max(0, decl["decl_start"] - 120) : open_brace]
+            last_sep = max(prefix_slice.rfind("}"), prefix_slice.rfind(";"))
+            if last_sep != -1:
+                prefix_slice = prefix_slice[last_sep + 1 :]
             is_observable_macro = "@Observable" in prefix_slice and bool(re.search(r"@Observable\b", prefix_slice))
             is_observable = ("ObservableObject" in conformances) or is_observable_macro
             is_plugin_feed = bool(plugin_id) and (
@@ -1339,11 +1342,82 @@ def extract_swift(root: pathlib.Path, graph: DepGraph, compute_deferred: bool = 
             for _, store_type in tinfo.observed_stores.items():
                 store_subscribers[store_type].add(tname)
 
-    global_broadcasters: set[str] = {
-        store_type
-        for store_type, views in store_subscribers.items()
-        if types.get(store_type) and types[store_type].is_observable and len(views) >= 5
+    # Map wrapper types (e.g. WorkspaceStore, WorkspaceSyncCoordinator) to their owned
+    # @Observable sub-store fields and forwarded property names so Swift Observation's
+    # transitive per-property tracking is modeled accurately.
+    observable_macro_types: set[str] = {
+        tname
+        for tname, tinfo in types.items()
+        if tinfo.is_observable_macro and "ObservableObject" not in tinfo.conformances
     }
+    wrapper_observable_fields: dict[str, list[tuple[str, str]]] = collections.defaultdict(list)
+    wrapper_forwarded_props: dict[str, dict[str, tuple[str, str]]] = collections.defaultdict(dict)
+    for wname, winfo in types.items():
+        if winfo.is_view:
+            continue
+        for fname, ftype in winfo.field_types.items():
+            if ftype in observable_macro_types:
+                wrapper_observable_fields[wname].append((fname, ftype))
+                sub_info = types[ftype]
+                for prop in sub_info.published_props:
+                    wrapper_forwarded_props[wname].setdefault(prop, (ftype, prop))
+
+    # Count per-property SwiftUI View subscribers for @Observable macro types (both direct
+    # and transitive via wrapper properties like `let store: WorkspaceStore` reading `store.roster`).
+    observable_prop_subscribers: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
+    for sub_type in observable_macro_types:
+        direct_views = store_subscribers.get(sub_type, set())
+        if direct_views:
+            for prop in types[sub_type].published_props:
+                observable_prop_subscribers[(sub_type, prop)] |= direct_views
+
+    view_body_funcs: dict[str, list[SwiftFuncInfo]] = collections.defaultdict(list)
+    for fi in funcs:
+        if fi.is_view_body:
+            view_body_funcs[fi.owner].append(fi)
+
+    for vname, vinfo in types.items():
+        if not vinfo.is_view:
+            continue
+        bodies = view_body_funcs.get(vname, [])
+        if not bodies:
+            continue
+        sync_body = "\n".join(strip_deferred_swift_closures(b.body_clean) for b in bodies)
+        if not sync_body.strip():
+            continue
+        candidate_vars: dict[str, str] = {}
+        candidate_vars.update(vinfo.field_types)
+        candidate_vars.update(vinfo.observed_stores)
+        for var_name, var_type in candidate_vars.items():
+            if var_name not in sync_body:
+                continue
+            if var_type in observable_macro_types:
+                for prop in types[var_type].published_props:
+                    if prop in sync_body and re.search(rf"\b{re.escape(var_name)}\s*\??\.\s*{re.escape(prop)}\b", sync_body):
+                        observable_prop_subscribers[(var_type, prop)].add(vname)
+            elif var_type in wrapper_observable_fields:
+                for sub_field, sub_type in wrapper_observable_fields[var_type]:
+                    for prop in types[sub_type].published_props:
+                        if prop not in sync_body:
+                            continue
+                        if re.search(
+                            rf"\b{re.escape(var_name)}\s*\??\.\s*(?:{re.escape(sub_field)}\s*\??\.\s*)?{re.escape(prop)}\b",
+                            sync_body,
+                        ):
+                            observable_prop_subscribers[(sub_type, prop)].add(vname)
+
+    global_broadcaster_props: dict[str, dict[str, set[str]]] = collections.defaultdict(dict)
+    for store_type, views in store_subscribers.items():
+        st = types.get(store_type)
+        if st and "ObservableObject" in st.conformances and len(views) >= 5:
+            for prop in st.published_props:
+                global_broadcaster_props[store_type][prop] = set(views)
+    for (sub_type, prop), views in observable_prop_subscribers.items():
+        if len(views) >= 5:
+            global_broadcaster_props[sub_type][prop] = set(views)
+            store_subscribers[sub_type] |= views
+
+    global_broadcasters: set[str] = set(global_broadcaster_props.keys())
 
     for tname, tinfo in types.items():
         if tinfo.is_view:
@@ -1397,7 +1471,8 @@ def extract_swift(root: pathlib.Path, graph: DepGraph, compute_deferred: bool = 
 
         if tname in global_broadcasters:
             prop_tag = "@Observable" if tinfo.is_observable_macro and "ObservableObject" not in tinfo.conformances else "@Published"
-            for prop, pline in tinfo.published_props.items():
+            for prop, prop_subs in global_broadcaster_props.get(tname, {}).items():
+                pline = tinfo.published_props.get(prop, tinfo.line)
                 graph.add_node(Node(
                     id=f"broadcast::{tname}.{prop}",
                     label=f"{prop_tag} {tname}.{prop}",
@@ -1410,26 +1485,27 @@ def extract_swift(root: pathlib.Path, graph: DepGraph, compute_deferred: bool = 
                     meta={
                         "store": tname,
                         "property": prop,
+                        "subscriber_count": len(prop_subs),
+                        "subscribers": sorted(prop_subs),
+                    },
+                ))
+            if "ObservableObject" in tinfo.conformances:
+                graph.add_node(Node(
+                    id=f"broadcast::{tname}.objectWillChange",
+                    label=f"{tname}.objectWillChange.send()",
+                    kind="GlobalBroadcaster",
+                    lang="swift",
+                    file=tinfo.file,
+                    line=tinfo.line,
+                    end_line=tinfo.line,
+                    owner=tname,
+                    meta={
+                        "store": tname,
+                        "property": "objectWillChange",
                         "subscriber_count": len(store_subscribers[tname]),
                         "subscribers": sorted(store_subscribers[tname]),
                     },
                 ))
-            graph.add_node(Node(
-                id=f"broadcast::{tname}.objectWillChange",
-                label=f"{tname}.objectWillChange.send()",
-                kind="GlobalBroadcaster",
-                lang="swift",
-                file=tinfo.file,
-                line=tinfo.line,
-                end_line=tinfo.line,
-                owner=tname,
-                meta={
-                    "store": tname,
-                    "property": "objectWillChange",
-                    "subscriber_count": len(store_subscribers[tname]),
-                    "subscribers": sorted(store_subscribers[tname]),
-                },
-            ))
 
         for prop, pline in tinfo.scoped_signals.items():
             graph.add_node(Node(
@@ -1544,10 +1620,11 @@ def extract_swift(root: pathlib.Path, graph: DepGraph, compute_deferred: bool = 
         scan_clean = fi.body_clean
         scan_raw = fi.body_raw
 
-        # 2a. Own-type @Published / @Observable writes, objectWillChange.send(), and ScopedSignal.send()
+        # 2a. Own-type @Published / @Observable writes, wrapper-forwarded writes,
+        # objectWillChange.send(), and ScopedSignal.send()
         if tinfo:
             if fi.owner in global_broadcasters and not fi.is_static:
-                for prop in tinfo.published_props:
+                for prop in global_broadcaster_props.get(fi.owner, ()):
                     if prop not in scan_clean:
                         continue
                     is_shadowed = (prop in fi.params) or bool(_swift_shadow_re(prop).search(scan_clean))
@@ -1564,7 +1641,7 @@ def extract_swift(root: pathlib.Path, graph: DepGraph, compute_deferred: bool = 
                             detail=f"writes {prop}",
                             deferred=False,
                         ))
-                if "objectWillChange" in scan_clean:
+                if "ObservableObject" in tinfo.conformances and "objectWillChange" in scan_clean:
                     owc = re.search(r"\b(?:self\s*\??\.\s*)?objectWillChange\.send\s*\(", scan_clean)
                     if owc:
                         graph.add_edge(Edge(
@@ -1575,6 +1652,26 @@ def extract_swift(root: pathlib.Path, graph: DepGraph, compute_deferred: bool = 
                             line=fi.body_start_line + scan_clean[: owc.start()].count("\n"),
                             detail="objectWillChange.send()",
                             deferred=_in_any_span(owc.start(), deferred_spans),
+                        ))
+            if fi.owner in wrapper_forwarded_props and not fi.is_static:
+                for prop, (sub_type, sub_prop) in wrapper_forwarded_props[fi.owner].items():
+                    if sub_prop not in global_broadcaster_props.get(sub_type, ()):
+                        continue
+                    if prop not in scan_clean:
+                        continue
+                    is_shadowed = (prop in fi.params) or bool(_swift_shadow_re(prop).search(scan_clean))
+                    wline = _find_swift_prop_write_line(
+                        scan_clean, prop, fi.body_start_line, allow_bare=not is_shadowed
+                    )
+                    if wline is not None:
+                        graph.add_edge(Edge(
+                            src=fi.node_id,
+                            dst=f"broadcast::{sub_type}.{sub_prop}",
+                            kind="mutates_broadcast",
+                            file=fi.file,
+                            line=wline,
+                            detail=f"writes {prop} -> {sub_type}.{sub_prop}",
+                            deferred=False,
                         ))
             if tinfo.scoped_signals and ".send" in scan_clean:
                 for prop in tinfo.scoped_signals:
@@ -1592,11 +1689,12 @@ def extract_swift(root: pathlib.Path, graph: DepGraph, compute_deferred: bool = 
                             deferred=_in_any_span(sm.start(), deferred_spans),
                         ))
 
-        # 2a-ext. External writes `<storeVar>.<prop>` or `<storeVar>.objectWillChange.send()`
+        # 2a-ext. External writes `<storeVar>.<prop>`, chained `<wrapperVar>.<subField>.<prop>`,
+        # wrapper-forwarded `<wrapperVar>.<prop>`, or `<storeVar>.objectWillChange.send()`
         for vname, vtype, st in ext_broadcaster_vars:
             if vname not in scan_clean:
                 continue
-            for prop in st.published_props:
+            for prop in global_broadcaster_props.get(vtype, ()):
                 wline = _find_swift_prop_write_line(
                     scan_clean, prop, fi.body_start_line, receiver=vname
                 )
@@ -1610,7 +1708,7 @@ def extract_swift(root: pathlib.Path, graph: DepGraph, compute_deferred: bool = 
                         detail=f"writes {vname}.{prop}",
                         deferred=False,
                     ))
-            if "objectWillChange" in scan_clean:
+            if "ObservableObject" in st.conformances and "objectWillChange" in scan_clean:
                 owc = re.search(rf"\b{re.escape(vname)}\s*\??\.\s*objectWillChange\.send\s*\(", scan_clean)
                 if owc:
                     graph.add_edge(Edge(
@@ -1622,6 +1720,46 @@ def extract_swift(root: pathlib.Path, graph: DepGraph, compute_deferred: bool = 
                         detail=f"{vname}.objectWillChange.send()",
                         deferred=_in_any_span(owc.start(), deferred_spans),
                     ))
+
+        for vname, vtype in var_type_map.items():
+            if vtype not in wrapper_observable_fields or vname not in scan_clean:
+                continue
+            for prop, (sub_type, sub_prop) in wrapper_forwarded_props[vtype].items():
+                if sub_prop not in global_broadcaster_props.get(sub_type, ()) or prop not in scan_clean:
+                    continue
+                wline = _find_swift_prop_write_line(
+                    scan_clean, prop, fi.body_start_line, receiver=vname
+                )
+                if wline is not None:
+                    graph.add_edge(Edge(
+                        src=fi.node_id,
+                        dst=f"broadcast::{sub_type}.{sub_prop}",
+                        kind="mutates_broadcast",
+                        file=fi.file,
+                        line=wline,
+                        detail=f"writes {vname}.{prop} -> {sub_type}.{sub_prop}",
+                        deferred=False,
+                    ))
+            for sub_field, sub_type in wrapper_observable_fields[vtype]:
+                if sub_field not in scan_clean:
+                    continue
+                for sub_prop in global_broadcaster_props.get(sub_type, ()):
+                    if sub_prop not in scan_clean:
+                        continue
+                    m_chain = re.search(
+                        rf"\b{re.escape(vname)}\s*\??\.\s*{re.escape(sub_field)}\s*\??\.\s*{re.escape(sub_prop)}\s*(?:[+\-*/&|^]?=(?!=)|\.\s*(?:append|insert|remove|removeAll|removeLast|removeFirst|sort|reverse|toggle)\s*\()",
+                        scan_clean,
+                    )
+                    if m_chain:
+                        graph.add_edge(Edge(
+                            src=fi.node_id,
+                            dst=f"broadcast::{sub_type}.{sub_prop}",
+                            kind="mutates_broadcast",
+                            file=fi.file,
+                            line=fi.body_start_line + scan_clean[: m_chain.start()].count("\n"),
+                            detail=f"writes {vname}.{sub_field}.{sub_prop}",
+                            deferred=False,
+                        ))
 
         # 2b. Reads of @Published / @Observable props from observed stores inside View bodies
         if fi.is_view_body and tinfo:
@@ -1917,10 +2055,15 @@ UNIFFI_READ_PREFIXES = ("wait_", "list_", "read_", "get_", "notes_for_")
 UNIFFI_MUTATING_CEREMONIES = {
     ("DevicePairingHost", "wait_for_pairing"),
 }
-# Local-folder FFI readers that legitimately perform read-only FS_IO (still gated
-# against STATE_MUTATION, PROCESS_SPAWN, and CRYPTO_DERIVE).
-UNIFFI_LOCAL_FS_READERS = {
-    ("LocalNotes", "list_assets"),
+# Local-folder FFI readers whose specific read-only leaf helpers legitimately perform FS_IO
+# (still gated against STATE_MUTATION, PROCESS_SPAWN, CRYPTO_DERIVE, and unrelated FS_IO callees).
+UNIFFI_LOCAL_FS_READER_SINKS = {
+    ("LocalNotes", "list_assets"): frozenset({
+        "rust::notes-peer::LocalBlobStore::has_blob",
+        "rust::notes-peer::MarkdownRoot::list_direct_attachment_assets",
+        "rust::notes-peer::ignore_rules::load_global_ignore",
+        "rust::notes-peer::ignore_rules::read_gitignore_nofollow",
+    }),
 }
 
 RUST_WRAPPER_TYPES = {
@@ -2532,7 +2675,7 @@ def extract_rust(root: pathlib.Path, graph: DepGraph) -> dict:
                 "module": fi.module,
                 "trait_name": fi.trait_name,
                 "is_rust_read_entry": is_path_provider_read or is_uniffi_read,
-                "allows_readonly_fs_io": (fi.owner, fi.name) in UNIFFI_LOCAL_FS_READERS,
+                "allowed_readonly_fs_sinks": UNIFFI_LOCAL_FS_READER_SINKS.get((fi.owner, fi.name), frozenset()),
                 "entry_kind": entry_kind,
             },
         ))
@@ -2967,9 +3110,9 @@ def check_violations(
             for path, edges in hot_hits + cold_mutation_hits:
                 sink_id = path[-1]
                 sink_kind = sink_id.split("::", 1)[1]
-                if sink_kind == "FS_IO" and node.meta.get("allows_readonly_fs_io"):
-                    continue
                 penultimate = path[-2] if len(path) >= 2 else nid
+                if sink_kind == "FS_IO" and penultimate in node.meta.get("allowed_readonly_fs_sinks", ()):
+                    continue
                 vkey = ("rust-query-purity", nid, penultimate, sink_kind)
                 if vkey in seen_keys:
                     continue
