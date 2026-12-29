@@ -646,6 +646,10 @@ final class SegmentedEditorSession {
     @ObservationIgnored private var pendingPersistScope: PersistenceScope?
     @ObservationIgnored private var isPersistingBody: Bool = false
 
+    var canUsePluginSelectionOffsets: Bool {
+        !isPersistingBody && !hasPendingPersist
+    }
+
     var hasPendingPersist: Bool {
         pendingPersistScope != nil
     }

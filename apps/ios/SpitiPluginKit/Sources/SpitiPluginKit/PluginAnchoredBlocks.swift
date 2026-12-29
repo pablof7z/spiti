@@ -88,11 +88,11 @@ public struct PluginAnchoredBlockInput: Equatable, Hashable, Sendable {
 /// `blockID`s and can never construct or spoof another plugin's `PluginScopedID`.
 public struct PluginAnchoredBlockHost: @unchecked Sendable {
     private let invalidateHandler: @MainActor (String) -> Void
-    private let focusHandler: @MainActor (String, String) -> Void
+    private let focusHandler: @MainActor (String, PluginEditorOrigin, String) -> Bool
 
     public init(
         invalidateHandler: @escaping @MainActor (String) -> Void,
-        focusHandler: @escaping @MainActor (String, String) -> Void
+        focusHandler: @escaping @MainActor (String, PluginEditorOrigin, String) -> Bool
     ) {
         self.invalidateHandler = invalidateHandler
         self.focusHandler = focusHandler
@@ -104,8 +104,8 @@ public struct PluginAnchoredBlockHost: @unchecked Sendable {
     }
 
     @MainActor
-    public func focus(blockID: String, logicalPath: String) {
-        focusHandler(blockID, logicalPath)
+    public func focus(blockID: String, in origin: PluginEditorOrigin, logicalPath: String) -> Bool {
+        focusHandler(blockID, origin, logicalPath)
     }
 }
 

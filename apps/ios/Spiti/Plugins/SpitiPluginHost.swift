@@ -86,8 +86,10 @@ final class SpitiPluginHost: ObservableObject {
 
     struct EditorPaneBinding {
         let sceneID: String
+        var paneID: UUID? = nil
         let logicalPath: String
         let isActivePane: Bool
+        var canUseSourceOffsets: () -> Bool = { true }
         let selectionProvider: () -> PluginEditorSelection?
         let toolbarModeProvider: () -> PluginScopedID?
         let handleCommand: (EditorPaneCommand) -> Bool
@@ -1009,10 +1011,14 @@ final class SpitiPluginHost: ObservableObject {
         )
     }
 
-    func handleEditorDecorationTap(pluginID: String, decorationID: String, logicalPath: String) {
+    func handleEditorDecorationTap(
+        pluginID: String, decorationID: String, logicalPath: String, origin: PluginEditorOrigin
+    ) {
         guard let plugin = uiPlugins.first(where: { $0.pluginID == pluginID }),
               let provider = plugin as? any PluginEditorDecorationProviding else { return }
-        provider.onEditorDecorationTapped(decorationID: decorationID, logicalPath: logicalPath, context: self)
+        provider.onEditorDecorationTapped(
+            decorationID: decorationID, logicalPath: logicalPath, origin: origin, context: self
+        )
     }
 
     func editorSelectionActions(for selection: PluginEditorSelection) -> [PluginEditorSelectionAction] {
@@ -1070,6 +1076,24 @@ final class SpitiPluginHost: ObservableObject {
         return nil
     }
 
+    func editorBinding(in origin: PluginEditorOrigin, logicalPath: String) -> EditorPaneBinding? {
+        guard let binding = editorPanes.first(where: {
+            PluginEditorOrigin(registrationID: $0.key) == origin
+        })?.value, CanonicalLogicalPath(binding.logicalPath) == CanonicalLogicalPath(logicalPath) else {
+            return nil
+        }
+        return binding
+    }
+
+    func editorSelection(sceneID: String, paneID: UUID?) -> PluginEditorSelection? {
+        let bindings = editorPanes.values.filter { binding in
+            guard binding.sceneID == sceneID else { return false }
+            return paneID.map { binding.paneID == $0 } ?? binding.isActivePane
+        }
+        guard bindings.count == 1 else { return nil }
+        return bindings.first?.selectionProvider()
+    }
+
     func editorToolbarMode(for logicalPath: String) -> PluginScopedID? {
         if let active = editorPanes.values.first(where: { $0.isActivePane && $0.logicalPath == logicalPath }) {
             return active.toolbarModeProvider()
@@ -1083,7 +1107,8 @@ final class SpitiPluginHost: ObservableObject {
     func editorToolbarDescriptor(
         for mode: PluginScopedID,
         logicalPath: String,
-        hasSelection: Bool
+        hasSelection: Bool,
+        origin: PluginEditorOrigin
     ) -> PluginEditorToolbarDescriptor? {
         guard let plugin = uiPlugins.first(where: { $0.pluginID == mode.pluginID }),
               let provider = plugin as? any PluginEditorToolbarProviding else { return nil }
@@ -1091,6 +1116,7 @@ final class SpitiPluginHost: ObservableObject {
             for: mode.id,
             logicalPath: logicalPath,
             hasSelection: hasSelection,
+            origin: origin,
             context: self
         )
     }
@@ -1204,7 +1230,6 @@ final class SpitiPluginHost: ObservableObject {
             revision: dataRev
         ))
         editorDecorationsCache.invalidate(for: canonical.rawValue) { self.allocateRevision() }
-        anchoredBlocksCache.invalidate(for: canonical.rawValue) { self.allocateRevision() }
         invalidateEditorToolbar(for: canonical)
     }
 
@@ -1218,7 +1243,7 @@ final class SpitiPluginHost: ObservableObject {
             revision: dataRev
         ))
         editorDecorationsCache.invalidate(for: nil) { self.allocateRevision() }
-        anchoredBlocksCache.invalidate(for: nil) { self.allocateRevision() }
+        invalidateAnchoredBlocks(for: nil)
         invalidateActiveEditorToolbars()
     }
 
@@ -1231,7 +1256,7 @@ final class SpitiPluginHost: ObservableObject {
             noteContentChangeSubject.send(canonical.rawValue)
             if invalidateEditorPresentations {
                 editorDecorationsCache.invalidate(for: canonical.rawValue) { self.allocateRevision() }
-                anchoredBlocksCache.invalidate(for: canonical.rawValue) { self.allocateRevision() }
+                invalidateAnchoredBlocks(for: canonical.rawValue)
                 invalidateEditorToolbar(for: canonical)
             } else {
                 editorDecorationsCache.clearEntry(for: canonical)
@@ -1246,7 +1271,7 @@ final class SpitiPluginHost: ObservableObject {
         noteContentChangeSubject.send(nil)
         if invalidateEditorPresentations {
             editorDecorationsCache.invalidate(for: nil) { self.allocateRevision() }
-            anchoredBlocksCache.invalidate(for: nil) { self.allocateRevision() }
+            invalidateAnchoredBlocks(for: nil)
             invalidateActiveEditorToolbars()
         } else {
             editorDecorationsCache.clearEntries()

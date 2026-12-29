@@ -1795,6 +1795,35 @@ impl CheckpointStore {
         Ok(())
     }
 
+    /// Finds the current admitted claim without looking outside its storage path bucket.
+    pub(crate) fn live_claim_path(&self, document: uuid::Uuid) -> Result<Option<WorkspacePath>> {
+        let room = crate::workspace::note_room(document);
+        let identity: Option<(String, String)> = self
+            .db
+            .prepare_cached("SELECT path, path_lower FROM search_catalog WHERE room = ?1")?
+            .query_row([&room], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let Some((path, bucket)) = identity else {
+            return Ok(None);
+        };
+        let winner: Option<String> = self
+            .db
+            .prepare_cached(
+                "SELECT sc.room FROM search_catalog sc
+                 WHERE sc.path_lower = ?1
+                   AND (sc.is_draft = 0 OR EXISTS (
+                       SELECT 1 FROM room_checkpoint rc WHERE rc.room = sc.room
+                   ))
+                 ORDER BY sc.is_draft, sc.room LIMIT 1",
+            )?
+            .query_row([bucket], |row| row.get(0))
+            .optional()?;
+        if winner.as_ref() != Some(&room) || !self.contains(&room)? {
+            return Ok(None);
+        }
+        Ok(Some(WorkspacePath::parse(&path)?))
+    }
+
     pub fn file_catalog(&mut self) -> Result<FileCatalog> {
         self.ensure_search_index_populated()?;
         FileCatalog::capture(&self.db, self.author)
@@ -1971,6 +2000,81 @@ fn prune_tombstoned_plugin_data_in_tx(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_claim_path_matches_catalog_for_case_collisions_and_empty_checkpoints() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = CheckpointStore::open(&temp.path().join("claims.sqlite")).unwrap();
+        store.ensure_search_index_populated().unwrap();
+        let first = uuid::Uuid::from_u128(1);
+        let second = uuid::Uuid::from_u128(2);
+        let committed = uuid::Uuid::from_u128(3);
+        let first_room = crate::workspace::note_room(first);
+        let second_room = crate::workspace::note_room(second);
+        let committed_room = crate::workspace::note_room(committed);
+        let first_path = WorkspacePath::parse("Notes/Plan.md").unwrap();
+        let second_path = WorkspacePath::parse("notes/PLAN.md").unwrap();
+        let second_cp = store.load(&second_room).unwrap();
+        crate::workspace::write_note_content(&second_cp.document, "Plan").unwrap();
+        store.save(&second_room, &second_cp).unwrap();
+        for (room, path) in [(&first_room, &first_path), (&second_room, &second_path)] {
+            store
+                .db
+                .execute(
+                    "INSERT INTO search_catalog (room, path, path_lower, is_draft)
+                 VALUES (?1, ?2, ?3, 1)",
+                    params![room, path.as_str(), path.comparison_key()],
+                )
+                .unwrap();
+        }
+
+        let assert_draft_winner = |store: &CheckpointStore, expected: uuid::Uuid| {
+            let catalog = FileCatalog::capture(&store.db, store.author).unwrap();
+            for id in [first, second] {
+                let scoped = store.live_claim_path(id).unwrap();
+                assert_eq!(
+                    scoped.as_ref(),
+                    catalog.draft_for(id).map(|draft| &draft.path)
+                );
+                assert_eq!(scoped.is_some(), id == expected);
+            }
+        };
+        assert_draft_winner(&store, second);
+        // An empty checkpoint is eligible, just like a checkpoint that contains text.
+        let empty_snapshot = LoroDoc::new().export(loro::ExportMode::Snapshot).unwrap();
+        store.db.execute(
+            "INSERT INTO room_checkpoint (room, snapshot, pending, applied_version, confirmed_coverage)
+             VALUES (?1, ?2, NULL, ?3, NULL)",
+            params![first_room, empty_snapshot, VersionVector::default().encode()],
+        ).unwrap();
+        assert_draft_winner(&store, first);
+        store
+            .db
+            .execute("DELETE FROM room_checkpoint WHERE room = ?1", [&first_room])
+            .unwrap();
+        assert_draft_winner(&store, second);
+
+        store
+            .db
+            .execute(
+                "INSERT INTO search_catalog (room, path, path_lower, is_draft)
+             VALUES (?1, ?2, ?3, 0)",
+                params![
+                    committed_room,
+                    first_path.as_str(),
+                    first_path.comparison_key()
+                ],
+            )
+            .unwrap();
+        let catalog = FileCatalog::capture(&store.db, store.author).unwrap();
+        assert_eq!(
+            catalog.winning_claim_at(&second_path).unwrap().document,
+            committed
+        );
+        assert!(store.live_claim_path(first).unwrap().is_none());
+        assert!(store.live_claim_path(second).unwrap().is_none());
+        assert!(store.live_claim_path(committed).unwrap().is_none());
+    }
 
     #[test]
     fn bounded_ring_handles_u64_max_wraparound_and_after_seq_ahead_of_next_seq() {

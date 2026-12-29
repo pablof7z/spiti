@@ -11,7 +11,8 @@ use serde_json::Value;
 use spiti_plugin_api::{
     CommandExecutionMode, CommandOutputField, CommandScope, PluginActionDescriptor,
     PluginCapabilities, PluginDescriptor, PluginError, PluginNoteActionContext, PluginNoteEntry,
-    PluginNoteStore, ResolvedTextAnchor, SpitiRustPlugin, TextAnchor,
+    PluginNotePatch, PluginNoteSnapshot, PluginNoteStore, ResolvedTextAnchor, SpitiRustPlugin,
+    TextAnchor,
 };
 use uuid::Uuid;
 
@@ -66,13 +67,13 @@ impl StoredAnnotation {
 const QUESTION_SUFFIX: &str = ":question";
 const QUESTION_KIND: &str = "question";
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct QuestionInput {
     options: Vec<QuestionOptionInput>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct QuestionOptionInput {
     wording: String,
@@ -308,15 +309,19 @@ impl SpitiRustPlugin for PadPlugin {
         action_id: &str,
         payload: &Value,
     ) -> Result<Value, PluginError> {
-        match PadNoteAction::decode(action_id, payload)? {
-            PadNoteAction::List(args) => handle_list(store, args.metadata.0),
-            PadNoteAction::Create(args) => handle_create(ctx, store, args),
-            PadNoteAction::Reply(args) => handle_reply(ctx, store, args),
-            PadNoteAction::Metadata(args) => {
-                update_metadata(store, &args.thread_id.0, args.metadata.0)
-            }
-            PadNoteAction::Delete(args) => handle_delete(store, &args.thread_id.0),
+        let action = PadNoteAction::decode(action_id, payload)?;
+        if let PadNoteAction::List(args) = action {
+            return handle_list(store, args.metadata.0);
         }
+        store.apply_conditional_patch(PAD_PLUGIN_ID, &|snapshot| match &action {
+            PadNoteAction::Create(args) => prepare_create(ctx, snapshot, args),
+            PadNoteAction::Reply(args) => prepare_reply(ctx, snapshot, args),
+            PadNoteAction::Metadata(args) => {
+                prepare_metadata(snapshot, &args.thread_id.0, &args.metadata.0)
+            }
+            PadNoteAction::Delete(args) => Ok(prepare_delete(snapshot, &args.thread_id.0)),
+            PadNoteAction::List(_) => unreachable!("list handled before preparing a patch"),
+        })
     }
 }
 
@@ -452,11 +457,12 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn load_annotation(store: &dyn PluginNoteStore, id: &str) -> Result<PadAnnotation, PluginError> {
-    let raw = store
-        .read_entry(PAD_PLUGIN_ID, id)?
+fn load_annotation(entries: &[PluginNoteEntry], id: &str) -> Result<PadAnnotation, PluginError> {
+    let entry = entries
+        .iter()
+        .find(|entry| entry.key == id)
         .ok_or_else(|| PluginError::NotFound(format!("pad annotation '{id}' not found")))?;
-    StoredAnnotation::decode(&raw)
+    StoredAnnotation::decode(&entry.value_json)
         .map_err(|e| PluginError::ProviderFailure(format!("corrupt pad annotation '{id}': {e}")))
 }
 
@@ -484,7 +490,7 @@ fn read_replies(entries: &[PluginNoteEntry]) -> BTreeMap<&str, Vec<PadMessage>> 
 }
 
 fn resolve_annotations(
-    store: &dyn PluginNoteStore,
+    resolve: impl FnOnce(&[TextAnchor]) -> Result<Vec<ResolvedTextAnchor>, PluginError>,
     mut annotations: Vec<(PadAnnotation, Option<Question>)>,
     mut replies: BTreeMap<&str, Vec<PadMessage>>,
 ) -> Result<Vec<ResolvedAnnotation>, PluginError> {
@@ -492,7 +498,7 @@ fn resolve_annotations(
         .iter()
         .map(|(item, _)| item.anchor.clone())
         .collect();
-    let resolved = store.resolve_text_anchors(&anchors)?;
+    let resolved = resolve(&anchors)?;
     for (annotation, _) in &mut annotations {
         if let Some(mut appended) = replies.remove(annotation.id.as_str()) {
             appended.sort_by(|a, b| a.at_ms.cmp(&b.at_ms).then_with(|| a.id.cmp(&b.id)));
@@ -513,13 +519,17 @@ fn resolve_annotations(
 }
 
 fn annotation_result(
-    store: &dyn PluginNoteStore,
+    snapshot: &dyn PluginNoteSnapshot,
     annotation: PadAnnotation,
     question: Option<Question>,
     replies: BTreeMap<&str, Vec<PadMessage>>,
 ) -> Result<Value, PluginError> {
     let thread_id = annotation.id.clone();
-    let mut resolved = resolve_annotations(store, vec![(annotation, question)], replies)?;
+    let mut resolved = resolve_annotations(
+        |anchors| snapshot.resolve_text_anchors(anchors),
+        vec![(annotation, question)],
+        replies,
+    )?;
     Ok(serde_json::json!({
         "thread_id": thread_id,
         "thread": resolved.pop(),
@@ -553,7 +563,11 @@ fn handle_list(store: &dyn PluginNoteStore, filter: Metadata) -> Result<Value, P
             .cmp(&b.created_at_ms)
             .then_with(|| a.id.cmp(&b.id))
     });
-    let resolved = resolve_annotations(store, items, read_replies(&entries))?;
+    let resolved = resolve_annotations(
+        |anchors| store.resolve_text_anchors(anchors),
+        items,
+        read_replies(&entries),
+    )?;
     Ok(serde_json::json!({ "threads": resolved }))
 }
 
@@ -580,11 +594,11 @@ fn message(ctx: &PluginNoteActionContext, body: &Value) -> Result<PadMessage, Pl
     })
 }
 
-fn handle_create(
+fn prepare_create(
     ctx: &PluginNoteActionContext,
-    store: &dyn PluginNoteStore,
-    args: PadCreateArgs,
-) -> Result<Value, PluginError> {
+    snapshot: &dyn PluginNoteSnapshot,
+    args: &PadCreateArgs,
+) -> Result<(PluginNotePatch, Value), PluginError> {
     let messages: Vec<_> = args
         .body
         .as_ref()
@@ -592,8 +606,8 @@ fn handle_create(
         .transpose()?
         .into_iter()
         .collect();
-    let question = args.question.map(Question::try_from).transpose()?;
-    let mut metadata = args.metadata.0;
+    let question = args.question.clone().map(Question::try_from).transpose()?;
+    let mut metadata = args.metadata.0.clone();
     if question.is_some() {
         if messages.is_empty() {
             return Err(PluginError::InvalidAction(
@@ -613,7 +627,7 @@ fn handle_create(
 
     let start = args.utf16_start.unwrap_or(0);
     let end = args.utf16_end.unwrap_or(start);
-    let anchor = store.create_text_anchor(start, end)?;
+    let anchor = snapshot.create_text_anchor(start, end)?;
     if messages.is_empty() && anchor.exact.is_empty() {
         return Err(PluginError::InvalidAction(
             "select text to create a highlight".into(),
@@ -635,21 +649,26 @@ fn handle_create(
         )?);
     }
     let question = question.or_else(|| normalized_question(&annotation, None));
-    let result = annotation_result(store, annotation, question, BTreeMap::new())?;
-    store.upsert_entries(PAD_PLUGIN_ID, &entries)?;
-    Ok(result)
+    let result = annotation_result(snapshot, annotation, question, BTreeMap::new())?;
+    Ok((
+        PluginNotePatch {
+            upserts: entries,
+            deletes: Vec::new(),
+        },
+        result,
+    ))
 }
 
-fn handle_reply(
+fn prepare_reply(
     ctx: &PluginNoteActionContext,
-    store: &dyn PluginNoteStore,
-    args: PadReplyArgs,
-) -> Result<Value, PluginError> {
+    snapshot: &dyn PluginNoteSnapshot,
+    args: &PadReplyArgs,
+) -> Result<(PluginNotePatch, Value), PluginError> {
     let id = args.thread_id.0.as_str();
-    let annotation = load_annotation(store, id)?;
+    let entries = snapshot.entries();
+    let annotation = load_annotation(entries, id)?;
     let mut reply = message(ctx, &args.body)?;
-    let entries = store.read_entries(PAD_PLUGIN_ID)?;
-    let mut replies = read_replies(&entries);
+    let mut replies = read_replies(entries);
     let appended = replies.entry(id).or_default();
     if let Some(last) = annotation
         .messages
@@ -663,21 +682,26 @@ fn handle_reply(
     }
     let entry = encode_entry(reply_key(id, &reply), &reply)?;
     appended.push(reply);
-    let questions = read_questions(&entries);
+    let questions = read_questions(entries);
     let question = normalized_question(&annotation, questions.get(id));
-    let result = annotation_result(store, annotation, question, replies)?;
-    store.upsert_entries(PAD_PLUGIN_ID, &[entry])?;
-    Ok(result)
+    let result = annotation_result(snapshot, annotation, question, replies)?;
+    Ok((
+        PluginNotePatch {
+            upserts: vec![entry],
+            deletes: Vec::new(),
+        },
+        result,
+    ))
 }
 
-fn update_metadata(
-    store: &dyn PluginNoteStore,
+fn prepare_metadata(
+    snapshot: &dyn PluginNoteSnapshot,
     id: &str,
-    changes: Metadata,
-) -> Result<Value, PluginError> {
-    let mut annotation = load_annotation(store, id)?;
-    let entries = store.read_entries(PAD_PLUGIN_ID)?;
-    let questions = read_questions(&entries);
+    changes: &Metadata,
+) -> Result<(PluginNotePatch, Value), PluginError> {
+    let entries = snapshot.entries();
+    let mut annotation = load_annotation(entries, id)?;
+    let questions = read_questions(entries);
     let typed = questions.get(id);
     if typed.is_some()
         && changes
@@ -690,27 +714,39 @@ fn update_metadata(
     }
     for (key, value) in changes {
         if value.is_null() {
-            annotation.metadata.remove(&key);
+            annotation.metadata.remove(key);
         } else {
-            annotation.metadata.insert(key, value);
+            annotation.metadata.insert(key.clone(), value.clone());
         }
     }
     let entry = encode_entry(annotation.id.clone(), &annotation)?;
     let question = normalized_question(&annotation, typed);
-    let result = annotation_result(store, annotation, question, read_replies(&entries))?;
-    store.upsert_entries(PAD_PLUGIN_ID, &[entry])?;
-    Ok(result)
+    let result = annotation_result(snapshot, annotation, question, read_replies(entries))?;
+    Ok((
+        PluginNotePatch {
+            upserts: vec![entry],
+            deletes: Vec::new(),
+        },
+        result,
+    ))
 }
 
-fn handle_delete(store: &dyn PluginNoteStore, id: &str) -> Result<Value, PluginError> {
+fn prepare_delete(snapshot: &dyn PluginNoteSnapshot, id: &str) -> (PluginNotePatch, Value) {
     let prefix = format!("{id}:");
-    let deleted = store.delete_entry(PAD_PLUGIN_ID, id)?;
-    for entry in store.read_entries(PAD_PLUGIN_ID)? {
-        if entry.key.starts_with(&prefix) {
-            store.delete_entry(PAD_PLUGIN_ID, &entry.key)?;
-        }
-    }
-    Ok(serde_json::json!({ "deleted": deleted }))
+    let entries = snapshot.entries();
+    let deleted = entries.iter().any(|entry| entry.key == id);
+    let deletes = entries
+        .iter()
+        .filter(|entry| entry.key == id || entry.key.starts_with(&prefix))
+        .map(|entry| entry.key.clone())
+        .collect();
+    (
+        PluginNotePatch {
+            upserts: Vec::new(),
+            deletes,
+        },
+        serde_json::json!({ "deleted": deleted }),
+    )
 }
 
 #[cfg(test)]
@@ -731,6 +767,28 @@ mod tests {
             Self {
                 entries: Mutex::new(BTreeMap::new()),
             }
+        }
+    }
+
+    struct MemSnapshot<'a> {
+        store: &'a MemStore,
+        entries: Vec<PluginNoteEntry>,
+    }
+
+    impl PluginNoteSnapshot for MemSnapshot<'_> {
+        fn entries(&self) -> &[PluginNoteEntry] {
+            &self.entries
+        }
+
+        fn create_text_anchor(&self, start: u32, end: u32) -> Result<TextAnchor, PluginError> {
+            self.store.create_text_anchor(start, end)
+        }
+
+        fn resolve_text_anchors(
+            &self,
+            anchors: &[TextAnchor],
+        ) -> Result<Vec<ResolvedTextAnchor>, PluginError> {
+            self.store.resolve_text_anchors(anchors)
         }
     }
 
@@ -766,6 +824,28 @@ mod tests {
             );
             Ok(())
         }
+        fn apply_conditional_patch(
+            &self,
+            plugin_id: &str,
+            prepare: &spiti_plugin_api::PrepareNotePatch<'_>,
+        ) -> Result<Value, PluginError> {
+            let (patch, result) = prepare(&MemSnapshot {
+                store: self,
+                entries: self.read_entries(plugin_id)?,
+            })?;
+            let mut entries = self.entries.lock().unwrap();
+            for key in patch.deletes {
+                entries.remove(&key);
+            }
+            entries.extend(
+                patch
+                    .upserts
+                    .into_iter()
+                    .map(|entry| (entry.key, entry.value_json)),
+            );
+            Ok(result)
+        }
+
         fn delete_entry(&self, _plugin_id: &str, key: &str) -> Result<bool, PluginError> {
             Ok(self.entries.lock().unwrap().remove(key).is_some())
         }
@@ -916,7 +996,8 @@ mod tests {
         assert_eq!(created["thread"]["metadata"]["kind"], "question");
 
         for kind in [None, Some(Value::String("comment".into()))] {
-            let mut older_root = load_annotation(&store, id).unwrap();
+            let mut older_root =
+                load_annotation(&store.read_entries(PAD_PLUGIN_ID).unwrap(), id).unwrap();
             older_root.metadata.remove("kind");
             if let Some(kind) = kind {
                 older_root.metadata.insert("kind".into(), kind);

@@ -418,7 +418,14 @@ impl PathResolver {
 
     /// Maps a storage path to its canonical `LogicalPath`.
     pub fn logical_for_storage(&self, storage: &WorkspacePath) -> LogicalPath {
-        self.info_for_storage(storage).logical_path
+        self.storage_to_info
+            .get(&storage.comparison_key())
+            .map(|info| info.logical_path.clone())
+            .unwrap_or_else(|| Self::canonical_logical_path(storage))
+    }
+
+    pub(crate) fn canonical_logical_path(storage: &WorkspacePath) -> LogicalPath {
+        compute_info(storage).logical_path
     }
 
     /// Returns the companion directory for child notes of `storage`.

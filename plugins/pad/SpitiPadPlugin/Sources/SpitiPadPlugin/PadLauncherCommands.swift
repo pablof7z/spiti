@@ -45,12 +45,12 @@ extension PadUIPlugin {
                             pending.cancel()
                         }
                     }
-                    let accepted = context.editor.presentEditorOverlay(overlay) { [weak self] in
+                    let accepted = context.editor.presentEditorOverlay(overlay, from: selection) { [weak self] in
                         self?.finishCommentInvocation(overlay.invocationID, threadID: nil)
                     }
                     guard accepted else {
                         self.pendingCommentCompletions.removeValue(forKey: overlay.invocationID)
-                        throw PadMissingCommandNoteError()
+                        throw PadMissingCommentSelectionError()
                     }
                     guard let threadID = await pending.value() else {
                         self.pendingCommentCompletions.removeValue(forKey: overlay.invocationID)

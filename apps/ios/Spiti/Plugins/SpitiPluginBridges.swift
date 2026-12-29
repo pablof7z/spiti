@@ -16,6 +16,27 @@ final class SpitiPluginEditorBridge: PluginEditorHost {
         host?.currentEditorSelection
     }
 
+    func markdownComposer(
+        text: Binding<String>,
+        placeholder: String,
+        logicalPath: String,
+        session: PluginMarkdownComposerSession,
+        autoFocus: Bool
+    ) -> AnyView {
+        guard let host, let store = host.hostStore,
+              let path = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) else {
+            return AnyView(EmptyView())
+        }
+        return AnyView(PluginMarkdownComposerView(
+            store: store,
+            storagePath: path,
+            text: text,
+            placeholder: placeholder,
+            session: session,
+            autoFocus: autoFocus
+        ))
+    }
+
     func editorToolbarMode(for logicalPath: String) -> PluginScopedID? {
         host?.editorToolbarMode(for: logicalPath)
     }
@@ -43,20 +64,45 @@ final class SpitiPluginEditorBridge: PluginEditorHost {
         host?.invalidateEditorDecorations(for: logicalPath)
     }
 
+    func selection(in origin: PluginEditorOrigin, logicalPath: String) -> PluginEditorSelection? {
+        host?.editorBinding(in: origin, logicalPath: logicalPath)?.selectionProvider()
+    }
+
     @discardableResult
-    func presentEditorOverlay(_ overlay: PluginEditorOverlay, onDismiss: (@MainActor () -> Void)?) -> Bool {
-        let accepted = host?.dispatchEditorCommand(
-            .presentOverlay(overlay, onDismiss: onDismiss),
-            forLogicalPath: overlay.logicalPath
-        ) == true
-        if !accepted {
+    func presentEditorOverlay(
+        _ overlay: PluginEditorOverlay,
+        from selection: PluginEditorSelection,
+        onDismiss: (@MainActor () -> Void)?
+    ) -> Bool {
+        guard let origin = selection.origin,
+              let binding = host?.editorBinding(in: origin, logicalPath: overlay.logicalPath),
+              binding.selectionProvider() == selection,
+              selection.utf16SourceRange == overlay.anchorRange,
+              binding.canUseSourceOffsets() else {
             onDismiss?()
+            return false
         }
+        let accepted = binding.handleCommand(.presentOverlay(overlay, onDismiss: onDismiss))
+        if !accepted { onDismiss?() }
         return accepted
     }
 
-    func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String) {
-        host?.dispatchEditorCommand(.focusDecoration(key), forLogicalPath: logicalPath)
+    func revealDecoration(
+        _ key: PluginScopedID,
+        range: Range<Int>,
+        in origin: PluginEditorOrigin,
+        logicalPath: String
+    ) -> Bool {
+        guard let binding = host?.editorBinding(in: origin, logicalPath: logicalPath),
+              binding.canUseSourceOffsets() else { return false }
+        guard binding.handleCommand(.scrollToSourceRange(range, pulseHighlight: true)) else { return false }
+        return binding.handleCommand(.focusDecoration(key))
+    }
+
+    func focusEditorDecoration(_ key: PluginScopedID, in origin: PluginEditorOrigin, logicalPath: String) {
+        guard let binding = host?.editorBinding(in: origin, logicalPath: logicalPath),
+              binding.canUseSourceOffsets() else { return }
+        _ = binding.handleCommand(.focusDecoration(key))
     }
 
     func setEditorToolbarMode(_ mode: PluginScopedID?, logicalPath: String) {

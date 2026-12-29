@@ -503,6 +503,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
         let paneNavBox = configuredNavigationBox(for: pane.id)
         macSplitLeafRootContent(pane: pane, isMultiPane: false, isActive: isActive)
             .environment(\.isActiveWorkspacePane, isActive)
+            .environment(\.workspacePaneID, pane.id)
             .environment(\.pluginNavigation, paneNavBox)
             .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
             .environment(\.workspaceOpenResolvedNote) { target, disposition in
@@ -575,6 +576,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                 }
         }
         .environment(\.isActiveWorkspacePane, isActive)
+        .environment(\.workspacePaneID, pane.id)
         .environment(\.pluginNavigation, configuredNavigationBox(for: pane.id))
         .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
         .environment(\.workspaceOpenResolvedNote) { target, disposition in

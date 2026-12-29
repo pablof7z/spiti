@@ -1369,11 +1369,36 @@ impl LocalNotes {
         let note_store =
             LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path.clone())
                 .with_commit_message(commit_message)
-                .with_local_origin(self.origin_id());
+                .with_local_origin(self.origin_id())
+                .with_action_admission(plugin_id, |store| {
+                    let denied = || PluginError::CapabilityDenied("the note is unavailable".into());
+                    let storage = store
+                        .live_claim_path(note_id)
+                        .map_err(|_| denied())?
+                        .ok_or_else(denied)?;
+                    let route = crate::logical_path::PathResolver::canonical_logical_path(&storage);
+                    if route.as_str() != canonical_path {
+                        return Err(denied());
+                    }
+                    match crate::group_mobile::GroupMobile::people(store).map_err(|_| denied())? {
+                        Some(people) => {
+                            let endpoint = self.peer_arc().endpoint_id();
+                            if people.group.id.to_string() != group_id
+                                || !people.is_active_peer(&endpoint)
+                                || !people.peer_scope(&endpoint).matches_logical(&route)
+                            {
+                                return Err(denied());
+                            }
+                        }
+                        None if !group_id.is_empty() => return Err(denied()),
+                        None => {}
+                    }
+                    Ok(())
+                });
         let group_settings = self.plugin_group_settings_internal()?.remove(plugin_id);
         let ctx = PluginNoteActionContext {
-            group_id,
-            logical_path: canonical_path,
+            group_id: group_id.clone(),
+            logical_path: canonical_path.clone(),
             author,
             role,
             group_settings,

@@ -16,8 +16,8 @@ use loro::{
     cursor::{Cursor, PosType, Side},
 };
 use spiti_plugin_api::{
-    PluginError, PluginNoteEntry, PluginNoteStore, ResolvedAnchorStatus, ResolvedTextAnchor,
-    TextAnchor,
+    PluginError, PluginNoteEntry, PluginNotePatch, PluginNoteSnapshot, PluginNoteStore,
+    PrepareNotePatch, ResolvedAnchorStatus, ResolvedTextAnchor, TextAnchor,
 };
 use uuid::Uuid;
 
@@ -147,6 +147,40 @@ fn validate_key(label: &str, value: &str) -> Result<(), PluginError> {
     Ok(())
 }
 
+fn store_failure(error: impl std::fmt::Display) -> PluginError {
+    PluginError::ProviderFailure(error.to_string())
+}
+
+struct NoteActionSnapshot {
+    note: LoroDoc,
+    entries: Vec<PluginNoteEntry>,
+    note_version: Vec<u8>,
+    sidecar_version: Option<Vec<u8>>,
+}
+
+impl PluginNoteSnapshot for NoteActionSnapshot {
+    fn entries(&self) -> &[PluginNoteEntry] {
+        &self.entries
+    }
+
+    fn create_text_anchor(&self, start: u32, end: u32) -> Result<TextAnchor, PluginError> {
+        create_anchor_in_doc(&self.note, start, end)
+    }
+
+    fn resolve_text_anchors(
+        &self,
+        anchors: &[TextAnchor],
+    ) -> Result<Vec<ResolvedTextAnchor>, PluginError> {
+        Ok(anchors
+            .iter()
+            .map(|anchor| resolve_anchor_in_doc(&self.note, anchor))
+            .collect())
+    }
+}
+
+type CheckActionAdmission<'a> =
+    dyn Fn(&mut CheckpointStore) -> Result<(), PluginError> + Send + Sync + 'a;
+
 /// Host implementation of `spiti_plugin_api::PluginNoteStore` backed by
 /// `CheckpointStore`'s sibling `plugin/<note_uuid>` room and `note/<note_uuid>`.
 pub struct LoroPluginNoteStore<'a> {
@@ -156,6 +190,7 @@ pub struct LoroPluginNoteStore<'a> {
     commit_message: Option<String>,
     local_origin: Option<u64>,
     mutated: std::sync::atomic::AtomicBool,
+    admission: Option<(&'a str, Box<CheckActionAdmission<'a>>)>,
 }
 
 impl<'a> LoroPluginNoteStore<'a> {
@@ -167,6 +202,7 @@ impl<'a> LoroPluginNoteStore<'a> {
             commit_message: None,
             local_origin: None,
             mutated: std::sync::atomic::AtomicBool::new(false),
+            admission: None,
         }
     }
 
@@ -180,12 +216,128 @@ impl<'a> LoroPluginNoteStore<'a> {
         self
     }
 
+    pub(crate) fn with_action_admission(
+        mut self,
+        plugin_id: &'a str,
+        check: impl Fn(&mut CheckpointStore) -> Result<(), PluginError> + Send + Sync + 'a,
+    ) -> Self {
+        self.admission = Some((plugin_id, Box::new(check)));
+        self
+    }
+
     pub fn did_mutate(&self) -> bool {
         self.mutated.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn plugin_map(doc: &LoroDoc, plugin_id: &str) -> LoroMap {
         doc.get_map(format!("plugin:{plugin_id}"))
+    }
+
+    fn entries(doc: &LoroDoc, plugin_id: &str) -> Vec<PluginNoteEntry> {
+        let map = Self::plugin_map(doc, plugin_id);
+        let mut entries = Vec::new();
+        map.for_each(|key, val| {
+            if let ValueOrContainer::Value(LoroValue::String(s)) = val {
+                entries.push(PluginNoteEntry {
+                    key: key.to_string(),
+                    value_json: s.to_string(),
+                });
+            }
+        });
+        entries.sort_by(|a, b| a.key.cmp(&b.key));
+        entries
+    }
+
+    fn version(store: &CheckpointStore, room: &str) -> Result<Option<Vec<u8>>, PluginError> {
+        store
+            .applied_version_and_pending(room)
+            .map(|version| version.map(|(applied, _)| applied))
+            .map_err(store_failure)
+    }
+
+    fn validate_patch(plugin_id: &str, patch: &PluginNotePatch) -> Result<(), PluginError> {
+        validate_key("plugin_id", plugin_id)?;
+        let mut keys = BTreeSet::new();
+        for key in patch
+            .upserts
+            .iter()
+            .map(|entry| &entry.key)
+            .chain(&patch.deletes)
+        {
+            validate_key("entry key", key)?;
+            if !keys.insert(key) {
+                return Err(PluginError::InvalidAction(format!(
+                    "duplicate entry key: {key:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn save_patch(
+        &self,
+        guard: &mut CheckpointStore,
+        room: &str,
+        plugin_id: &str,
+        patch: &PluginNotePatch,
+    ) -> Result<(), PluginError> {
+        let checkpoint = guard.load(room).map_err(store_failure)?;
+        let map = Self::plugin_map(&checkpoint.document, plugin_id);
+        let mut changed = false;
+        for entry in &patch.upserts {
+            if matches!(
+                map.get(&entry.key),
+                Some(ValueOrContainer::Value(LoroValue::String(existing)))
+                    if existing.as_ref() == entry.value_json
+            ) {
+                continue;
+            }
+            map.insert(&entry.key, entry.value_json.as_str())
+                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            changed = true;
+        }
+
+        for key in &patch.deletes {
+            if map.get(key).is_some() {
+                map.delete(key).map_err(store_failure)?;
+                changed = true;
+            }
+        }
+        if !changed && patch.upserts.is_empty() {
+            return Ok(());
+        }
+        let catalog_doc = guard.load(PLUGIN_DATA_ROOM).map_err(store_failure)?;
+        let catalog_changed = PluginDataCatalog::mark_active(&catalog_doc.document, self.note_id)
+            .map_err(store_failure)?;
+        if !changed {
+            if catalog_changed {
+                guard
+                    .save(PLUGIN_DATA_ROOM, &catalog_doc)
+                    .map_err(store_failure)?;
+            }
+            return Ok(());
+        }
+
+        if let Some(msg) = &self.commit_message {
+            checkpoint.document.set_next_commit_message(msg);
+        }
+        checkpoint.document.commit();
+
+        if catalog_changed {
+            guard
+                .save_all_with_local_origin(
+                    &[(PLUGIN_DATA_ROOM, &catalog_doc), (room, &checkpoint)],
+                    self.local_origin,
+                )
+                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+        } else {
+            guard
+                .save_with_local_origin(room, &checkpoint, self.local_origin)
+                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+        }
+        self.mutated
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 }
 
@@ -210,18 +362,7 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
         let checkpoint = guard
             .load(&room)
             .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-        let map = Self::plugin_map(&checkpoint.document, plugin_id);
-        let mut entries = Vec::new();
-        map.for_each(|key, val| {
-            if let ValueOrContainer::Value(LoroValue::String(s)) = val {
-                entries.push(PluginNoteEntry {
-                    key: key.to_string(),
-                    value_json: s.to_string(),
-                });
-            }
-        });
-        entries.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(entries)
+        Ok(Self::entries(&checkpoint.document, plugin_id))
     }
 
     fn read_entry(&self, plugin_id: &str, key: &str) -> Result<Option<String>, PluginError> {
@@ -253,80 +394,76 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
         plugin_id: &str,
         entries: &[PluginNoteEntry],
     ) -> Result<(), PluginError> {
-        validate_key("plugin_id", plugin_id)?;
+        let patch = PluginNotePatch {
+            upserts: entries.to_vec(),
+            deletes: Vec::new(),
+        };
+        Self::validate_patch(plugin_id, &patch)?;
         if entries.is_empty() {
             return Ok(());
         }
-        let mut keys = BTreeSet::new();
-        for entry in entries {
-            validate_key("entry key", &entry.key)?;
-            if !keys.insert(&entry.key) {
-                return Err(PluginError::InvalidAction(format!(
-                    "duplicate entry key: {:?}",
-                    entry.key
-                )));
-            }
-        }
         let room = plugin_data_room(self.note_id);
-        let mut guard = self
-            .store
-            .lock()
-            .map_err(|_| PluginError::ProviderFailure("checkpoint store lock poisoned".into()))?;
-        let checkpoint = guard
-            .load(&room)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-        let map = Self::plugin_map(&checkpoint.document, plugin_id);
-        let mut changed = false;
-        for entry in entries {
-            if matches!(
-                map.get(&entry.key),
-                Some(ValueOrContainer::Value(LoroValue::String(existing)))
-                    if existing.as_ref() == entry.value_json
-            ) {
+        let mut guard = self.store.lock().map_err(store_failure)?;
+        self.save_patch(&mut guard, &room, plugin_id, &patch)
+    }
+
+    fn apply_conditional_patch(
+        &self,
+        plugin_id: &str,
+        prepare: &PrepareNotePatch<'_>,
+    ) -> Result<serde_json::Value, PluginError> {
+        let (namespace, admit) = self.admission.as_ref().ok_or_else(|| {
+            PluginError::CapabilityDenied("conditional note writes require admission".into())
+        })?;
+        if *namespace != plugin_id {
+            return Err(PluginError::CapabilityDenied(
+                "foreign plugin namespace".into(),
+            ));
+        }
+        validate_key("plugin_id", plugin_id)?;
+        let room = plugin_data_room(self.note_id);
+        let note_room = crate::workspace::note_room(self.note_id);
+        for _ in 0..8 {
+            let snapshot = {
+                let mut guard = self.store.lock().map_err(store_failure)?;
+                admit(&mut guard)?;
+                let note_version = Self::version(&guard, &note_room)?
+                    .ok_or_else(|| PluginError::NotFound("the note is unavailable".into()))?;
+                let note = guard.load(&note_room).map_err(store_failure)?.document;
+                let sidecar_version = Self::version(&guard, &room)?;
+                let entries = if sidecar_version.is_some() {
+                    let sidecar = guard.load(&room).map_err(store_failure)?;
+                    Self::entries(&sidecar.document, plugin_id)
+                } else {
+                    Vec::new()
+                };
+                NoteActionSnapshot {
+                    note,
+                    entries,
+                    note_version,
+                    sidecar_version,
+                }
+            };
+
+            let prepared = prepare(&snapshot);
+            let mut guard = self.store.lock().map_err(store_failure)?;
+            admit(&mut guard)?;
+            if Self::version(&guard, &note_room)?.as_ref() != Some(&snapshot.note_version)
+                || Self::version(&guard, &room)? != snapshot.sidecar_version
+            {
                 continue;
             }
-            map.insert(&entry.key, entry.value_json.as_str())
-                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-            changed = true;
-        }
 
-        let catalog_doc = guard
-            .load(PLUGIN_DATA_ROOM)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-        let catalog_changed = PluginDataCatalog::mark_active(&catalog_doc.document, self.note_id)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-        if !changed {
-            if catalog_changed {
-                guard
-                    .save(PLUGIN_DATA_ROOM, &catalog_doc)
-                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            let (patch, result) = prepared?;
+            Self::validate_patch(plugin_id, &patch)?;
+            if !patch.upserts.is_empty() || !patch.deletes.is_empty() {
+                self.save_patch(&mut guard, &room, plugin_id, &patch)?;
             }
-            return Ok(());
+            return Ok(result);
         }
-
-        if let Some(msg) = &self.commit_message {
-            checkpoint.document.set_next_commit_message(msg);
-        }
-        checkpoint.document.commit();
-
-        if catalog_changed {
-            guard
-                .save_all_with_local_origin(
-                    &[
-                        (PLUGIN_DATA_ROOM, &catalog_doc),
-                        (room.as_str(), &checkpoint),
-                    ],
-                    self.local_origin,
-                )
-                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-        } else {
-            guard
-                .save_with_local_origin(&room, &checkpoint, self.local_origin)
-                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-        }
-        self.mutated
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        Ok(())
+        Err(PluginError::ProviderFailure(
+            "the note kept changing while saving; retry the action".into(),
+        ))
     }
 
     fn delete_entry(&self, plugin_id: &str, key: &str) -> Result<bool, PluginError> {
@@ -682,6 +819,49 @@ mod tests {
             assert_eq!(resolved.status, ResolvedAnchorStatus::Fallback);
             assert_eq!(resolved.utf16_start, Some(left));
             assert_eq!(resolved.utf16_end, Some(left + exact.len() as u32));
+        }
+    }
+
+    #[test]
+    fn conditional_patch_rechecks_stale_writes_and_rejections() {
+        for originally_rejected in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = Mutex::new(CheckpointStore::open(&tmp.path().join("db.sqlite")).unwrap());
+            let note_id = Uuid::new_v4();
+            let note_room = crate::workspace::note_room(note_id);
+            {
+                let mut guard = store.lock().unwrap();
+                let checkpoint = guard.load(&note_room).unwrap();
+                write_note_content(&checkpoint.document, "😀 A passage").unwrap();
+                guard.save(&note_room, &checkpoint).unwrap();
+            }
+            let note = LoroPluginNoteStore::new(&store, note_id, "/test".into())
+                .with_action_admission("pad", |_| Ok(()));
+            let preparations = std::cell::Cell::new(0);
+            let result = note.apply_conditional_patch("pad", &|snapshot| {
+                preparations.set(preparations.get() + 1);
+                let patch = |value: &str| PluginNotePatch {
+                    upserts: vec![PluginNoteEntry {
+                        key: "t-root:reply".into(),
+                        value_json: value.into(),
+                    }],
+                    deletes: Vec::new(),
+                };
+                if snapshot.entries().is_empty() {
+                    note.upsert_entry("pad", "t-root", r#""concurrent root""#)?;
+                    if originally_rejected {
+                        return Err(PluginError::NotFound("root missing".into()));
+                    }
+                    return Ok((patch(r#""stale""#), serde_json::Value::Null));
+                }
+                Ok((patch(r#""prepared again""#), serde_json::json!("current")))
+            });
+            assert_eq!(result.unwrap(), serde_json::json!("current"));
+            assert_eq!(preparations.get(), 2);
+            assert_eq!(
+                note.read_entry("pad", "t-root:reply").unwrap().as_deref(),
+                Some(r#""prepared again""#)
+            );
         }
     }
 

@@ -23,9 +23,11 @@ public final class PadUIPlugin:
         let logicalPath: String
     }
 
-    private struct CacheEntry {
-        var threads: [PadThreadDTO]
-        var loadedDocumentRevision: Int
+    private final class Projection {
+        var threads: [PadThreadDTO] = []
+        var revision: Int?
+        var attachment: UInt64 = 0
+        var load: Task<[PadThreadDTO], Never>?
     }
 
     private struct AutoHighlightRecord: Equatable {
@@ -33,8 +35,7 @@ public final class PadUIPlugin:
         let range: Range<Int>
     }
 
-    private var threadCache: [CacheKey: CacheEntry] = [:]
-    private var inFlightLoads: [CacheKey: Task<Void, Never>] = [:]
+    private var projections: [CacheKey: Projection] = [:]
     private var lockedHighlightKeys: Set<CacheKey> = []
     private var lastAutoHighlightedByKey: [CacheKey: AutoHighlightRecord] = [:]
     var pendingCommentCompletions: [UUID: @MainActor (String?) -> Void] = [:]
@@ -43,11 +44,16 @@ public final class PadUIPlugin:
 
     public func onHostAttached(context: any PluginHostContext) {
         let contextID = ObjectIdentifier(context)
-        for (key, task) in inFlightLoads where key.contextID == contextID {
-            task.cancel()
+        for (key, projection) in projections.filter({ $0.key.contextID == contextID }) {
+            if projection.load == nil {
+                projections.removeValue(forKey: key)
+            } else {
+                // Keep the slot occupied until the native call returns.
+                projection.attachment &+= 1
+                projection.revision = nil
+                projection.threads = []
+            }
         }
-        inFlightLoads = inFlightLoads.filter { $0.key.contextID != contextID }
-        threadCache = threadCache.filter { $0.key.contextID != contextID }
         lockedHighlightKeys = lockedHighlightKeys.filter { $0.contextID != contextID }
         lastAutoHighlightedByKey = lastAutoHighlightedByKey.filter { $0.key.contextID != contextID }
     }
@@ -56,7 +62,7 @@ public final class PadUIPlugin:
         for logicalPath: String,
         context: any PluginHostContext
     ) -> [PluginEditorDecoration] {
-        let threads = cachedThreadsAndScheduleRefresh(for: logicalPath, context: context)
+        let threads = projection(for: logicalPath, context: context).threads
         var decorations: [PluginEditorDecoration] = []
         decorations.reserveCapacity(threads.count)
         for thread in threads {
@@ -88,10 +94,12 @@ public final class PadUIPlugin:
     public func onEditorDecorationTapped(
         decorationID: String,
         logicalPath: String,
+        origin: PluginEditorOrigin,
         context: any PluginHostContext
     ) {
         context.editor.focusEditorDecoration(
             PluginScopedID(pluginID: pluginID, id: decorationID),
+            in: origin,
             logicalPath: logicalPath
         )
     }
@@ -114,7 +122,8 @@ public final class PadUIPlugin:
                     pluginID: pid,
                     logicalPath: selection.logicalPath,
                     anchorRange: selection.utf16SourceRange
-                )
+                ),
+                from: selection
             )
         }
         guard !selection.isCollapsed else { return [comment] }
@@ -175,7 +184,7 @@ public final class PadUIPlugin:
         if context.editor.editorToolbarMode(for: logicalPath) == annotateToolbarScopedID {
             context.editor.setEditorToolbarMode(nil, logicalPath: logicalPath)
         } else {
-            _ = cachedThreadsAndScheduleRefresh(for: logicalPath, context: context)
+            _ = projection(for: logicalPath, context: context)
             context.editor.setEditorToolbarMode(annotateToolbarScopedID, logicalPath: logicalPath)
         }
     }
@@ -184,11 +193,12 @@ public final class PadUIPlugin:
         for modeID: String,
         logicalPath: String,
         hasSelection: Bool,
+        origin: PluginEditorOrigin,
         context: any PluginHostContext
     ) -> PluginEditorToolbarDescriptor? {
         guard modeID == Self.annotateToolbarModeID else { return nil }
         let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: logicalPath)
-        let threads = cachedThreadsAndScheduleRefresh(for: logicalPath, context: context)
+        let threads = projection(for: logicalPath, context: context).threads
         let isHighlightLocked = lockedHighlightKeys.contains(key)
         let countBadge = threads.isEmpty ? nil : "\(threads.count)"
 
@@ -203,7 +213,7 @@ public final class PadUIPlugin:
                     self.lockedHighlightKeys.remove(key)
                     self.lastAutoHighlightedByKey.removeValue(forKey: key)
                     context.editor.invalidateEditorToolbar()
-                } else if let selection = context.editor.currentSelection,
+                } else if let selection = context.editor.selection(in: origin, logicalPath: logicalPath),
                           selection.logicalPath == logicalPath,
                           !selection.isCollapsed {
                     self.createHighlight(for: selection, context: context)
@@ -220,7 +230,7 @@ public final class PadUIPlugin:
             systemImage: "text.bubble",
             kind: .action { [weak self, weak context] in
                 guard let self, let context else { return }
-                guard let selection = context.editor.currentSelection, selection.logicalPath == logicalPath else {
+                guard let selection = context.editor.selection(in: origin, logicalPath: logicalPath), selection.logicalPath == logicalPath else {
                     context.presentSheet(AnyView(
                         ContentUnavailableView {
                             Label("Select a Passage", systemImage: "text.bubble")
@@ -238,7 +248,8 @@ public final class PadUIPlugin:
                         pluginID: self.pluginID,
                         logicalPath: logicalPath,
                         anchorRange: selection.utf16SourceRange
-                    )
+                    ),
+                    from: selection
                 )
             }
         )
@@ -254,6 +265,7 @@ public final class PadUIPlugin:
                     PadAnnotationsPopoverView(
                         plugin: self,
                         logicalPath: logicalPath,
+                        origin: origin,
                         context: context
                     )
                 )
@@ -281,7 +293,7 @@ public final class PadUIPlugin:
         if lastAutoHighlightedByKey[key] == record {
             return
         }
-        let existingThreads = threadCache[key]?.threads ?? []
+        let existingThreads = projections[key]?.threads ?? []
         let alreadyHighlighted = existingThreads.contains { thread in
             thread.resolvedAnchor.status != "orphaned"
                 && thread.resolvedAnchor.utf16Start.map(Int.init) == selection.utf16SourceRange.lowerBound
@@ -326,7 +338,7 @@ public final class PadUIPlugin:
         context: any PluginHostContext,
         onDismiss: @escaping @MainActor () -> Void
     ) -> AnyView? {
-        let threads = cachedThreadsAndScheduleRefresh(for: logicalPath, context: context)
+        let threads = projection(for: logicalPath, context: context).threads
         let match = threads.first(where: { $0.id == decorationID })
         return AnyView(
             PadAnnotationCardView(
@@ -357,68 +369,41 @@ public final class PadUIPlugin:
         )
     }
 
-    // MARK: - Instance-Scoped Async Thread Cache
-
-    private func cachedThreadsAndScheduleRefresh(
-        for logicalPath: String,
-        context: any PluginHostContext
-    ) -> [PadThreadDTO] {
+    private func projection(for logicalPath: String, context: any PluginHostContext) -> Projection {
         let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: logicalPath)
-        let currentRevision = context.noteData.documentRevision(for: logicalPath)
-        if let entry = threadCache[key], entry.loadedDocumentRevision == currentRevision {
-            return entry.threads
-        }
-        scheduleRefresh(for: logicalPath, context: context)
-        return threadCache[key]?.threads ?? []
-    }
+        let projection = projections[key] ?? Projection()
+        projections[key] = projection
+        let wanted = context.noteData.documentRevision(for: logicalPath)
+        guard projection.revision != wanted, projection.load == nil else { return projection }
 
-    private func scheduleRefresh(for logicalPath: String, context: any PluginHostContext) {
-        let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: logicalPath)
-        guard inFlightLoads[key] == nil else { return }
-        inFlightLoads[key] = Task { @MainActor [weak self, weak context] in
-            defer { self?.inFlightLoads.removeValue(forKey: key) }
-            while !Task.isCancelled {
-                guard let self, let context else { return }
-                let startRevision = context.noteData.documentRevision(for: logicalPath)
-                let fetched = await Self.fetchThreads(logicalPath: logicalPath, context: context)
-                guard !Task.isCancelled else { return }
-                if context.noteData.documentRevision(for: logicalPath) != startRevision {
-                    // Discard stale results from an older revision and immediately load the latest.
-                    continue
-                }
-                let previous = self.threadCache[key]?.threads
-                let changed = (previous != fetched)
-                self.threadCache[key] = CacheEntry(
-                    threads: fetched,
-                    loadedDocumentRevision: startRevision
-                )
+        projection.load = Task { @MainActor [weak context, weak projection] in
+            guard let projection else { return [] }
+            defer { projection.load = nil }
+            while let context {
+                let attachment = projection.attachment
+                let revision = context.noteData.documentRevision(for: logicalPath)
+                let threads = await Self.fetchThreads(logicalPath: logicalPath, context: context)
+                guard attachment == projection.attachment,
+                      revision == context.noteData.documentRevision(for: logicalPath) else { continue }
+                let changed = projection.threads != threads
+                projection.threads = threads
+                projection.revision = revision
                 if changed {
                     context.editor.invalidateDecorations(for: logicalPath)
                 }
-                break
+                return threads
             }
+            return []
         }
+        return projection
     }
 
-    func refreshThreads(
-        for logicalPath: String,
-        context: any PluginHostContext
-    ) async -> [PadThreadDTO] {
-        let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: logicalPath)
-        let startRevision = context.noteData.documentRevision(for: logicalPath)
-        let fetched = await Self.fetchThreads(logicalPath: logicalPath, context: context)
-        let previous = threadCache[key]?.threads
-        threadCache[key] = CacheEntry(
-            threads: fetched,
-            loadedDocumentRevision: startRevision
-        )
-        if previous != fetched {
-            context.editor.invalidateDecorations(for: logicalPath)
+    func reviewThreads(for logicalPath: String, context: any PluginHostContext) async -> [PadThreadDTO] {
+        let projection = projection(for: logicalPath, context: context)
+        if let load = projection.load {
+            return await load.value
         }
-        if context.noteData.documentRevision(for: logicalPath) != startRevision {
-            scheduleRefresh(for: logicalPath, context: context)
-        }
-        return fetched
+        return projection.threads
     }
 
     func createThread(
@@ -443,8 +428,7 @@ public final class PadUIPlugin:
         ) else {
             return nil
         }
-        _ = await refreshThreads(for: logicalPath, context: context)
-        context.editor.invalidateDecorations(for: logicalPath)
+        _ = projection(for: logicalPath, context: context)
         return response
     }
 
@@ -465,8 +449,7 @@ public final class PadUIPlugin:
         )) != nil else {
             return false
         }
-        _ = await refreshThreads(for: logicalPath, context: context)
-        context.editor.invalidateDecorations(for: logicalPath)
+        _ = projection(for: logicalPath, context: context)
         return true
     }
 
@@ -486,8 +469,7 @@ public final class PadUIPlugin:
         )) != nil else {
             return false
         }
-        _ = await refreshThreads(for: logicalPath, context: context)
-        context.editor.invalidateDecorations(for: logicalPath)
+        _ = projection(for: logicalPath, context: context)
         return true
     }
 

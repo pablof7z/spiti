@@ -30,7 +30,7 @@ final class ScopedPluginCache<Value> {
 
     func getOrCompute(
         for logicalPath: String,
-        documentRevision: () -> Int,
+        documentRevision: () -> Int = { 0 },
         blockHostRevision: () -> Int,
         storeID: () -> ObjectIdentifier?,
         compute: () -> Value
