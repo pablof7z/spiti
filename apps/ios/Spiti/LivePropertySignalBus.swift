@@ -515,8 +515,8 @@ extension WorkspaceStore {
         }
     }
 
-    /// Reconciles persisted `.plugin` property diffs, drained foreign plugin deltas, and
-    /// same-peer direct sidecar writes (`pluginDataRevision` advances) during `applyReloadSnapshot`
+    /// Reconciles persisted `.plugin` property diffs and same-peer direct sidecar writes
+    /// (`pluginDataRevision` advances) during `applyReloadSnapshot`
     /// without disturbing unrelated notes or firing on unchanged reloads.
     func reconcilePluginDataAfterReload(
         previousResolvedPropertyRows: [String: [String: PropertyObservation]],
@@ -524,7 +524,6 @@ extension WorkspaceStore {
         previousCatalog: LogicalPathCatalog,
         files: [String: String],
         groupChanged: Bool,
-        pluginDelta: FfiPluginSyncDelta?,
         snapshotPluginDataRevision: UInt64
     ) {
         let pluginDataRevisionAdvanced: Bool
@@ -557,17 +556,12 @@ extension WorkspaceStore {
             livePropertySignalBus.emit(liveDelta)
         }
 
-        if groupChanged || pluginDelta?.fullRefresh == true {
+        if groupChanged {
             pluginHost.emitWildcardNoteDataChange()
             return
         }
 
         var affectedLogicalPaths = Set<String>()
-        if let pluginDelta {
-            for note in pluginDelta.changedNotes {
-                affectedLogicalPaths.insert(note.logicalPath)
-            }
-        }
         for storagePath in changedPluginStoragePaths {
             let logicalPath = files[storagePath] != nil
                 ? pathCatalog.logicalPath(forStorage: storagePath)
