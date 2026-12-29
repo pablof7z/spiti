@@ -446,7 +446,7 @@ final class WorkspaceCommandRouter: ObservableObject {
         #if targetEnvironment(macCatalyst)
         if allowUnmanagedWindow,
            let action = CommandRegistry.builtInsByID[id]?.unmanagedWindowAction,
-           let keySceneID = tracker.currentKeySceneID(),
+           let keySceneID = keySceneIDProvider(),
            sceneRegistry.entry(for: keySceneID) == nil {
             return .unmanagedWindow(action, sceneID: keySceneID)
         }

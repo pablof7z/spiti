@@ -148,12 +148,17 @@ public enum SplitPaneSize: Equatable, Hashable, Codable, Sendable {
         switch self {
         case .fraction(let value):
             let pct = value * 100
-            if abs(pct.rounded() - pct) < 0.01 {
-                return "\(Int(pct.rounded()))%"
+            let rounded = pct.rounded()
+            if rounded >= 1, rounded <= 99, abs(rounded - pct) < 0.01 {
+                return "\(Int(rounded))%"
             }
-            return String(format: "%.4g", value)
+            return String(value)
         case .pixels(let px):
-            return "\(Int(px.rounded()))px"
+            let rounded = px.rounded()
+            if px >= 1, rounded <= 1e15, abs(rounded - px) < 0.01 {
+                return "\(Int(rounded))px"
+            }
+            return "\(px)px"
         }
     }
 }

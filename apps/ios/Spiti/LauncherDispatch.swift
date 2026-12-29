@@ -65,6 +65,8 @@ enum LauncherDispatchRequest: Sendable {
     }
 
     /// Builds a `.command` dispatch request with disposition arguments applied.
+    /// Never overwrites an explicit `disposition` already bound on `target` with `presentation.defaultTarget`
+    /// (only an explicitly pressed `modifierOverride` overrides a bound disposition).
     @MainActor
     static func commandRequest(
         target: CommandTarget,
@@ -73,8 +75,19 @@ enum LauncherDispatchRequest: Sendable {
         modifierOverride: DispositionKind?
     ) -> LauncherDispatchRequest {
         var args: [String: CommandValue] = [:]
+        let hasExplicitDisposition: Bool = {
+            if case .parameterizedCommand(_, let bound) = target,
+               let existing = bound[CommandParameterID.disposition],
+               existing.isBoundValue {
+                return true
+            }
+            return false
+        }()
+        let preferred: Disposition? = hasExplicitDisposition
+            ? modifierOverride?.defaultDisposition
+            : presentation.effectiveDisposition(modifierOverride: modifierOverride)
         if let capabilities,
-           let preferred = presentation.effectiveDisposition(modifierOverride: modifierOverride),
+           let preferred,
            capabilities.supports(preferred.kind) {
             args[CommandParameterID.disposition] = .string(preferred.wireValue)
         }

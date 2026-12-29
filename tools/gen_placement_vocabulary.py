@@ -201,12 +201,17 @@ public enum SplitPaneSize: Equatable, Hashable, Codable, Sendable {{
         switch self {{
         case .fraction(let value):
             let pct = value * 100
-            if abs(pct.rounded() - pct) < 0.01 {{
-                return "\\(Int(pct.rounded()))%"
+            let rounded = pct.rounded()
+            if rounded >= 1, rounded <= 99, abs(rounded - pct) < 0.01 {{
+                return "\\(Int(rounded))%"
             }}
-            return String(format: "%.4g", value)
+            return String(value)
         case .pixels(let px):
-            return "\\(Int(px.rounded()))px"
+            let rounded = px.rounded()
+            if px >= 1, rounded <= 1e15, abs(rounded - px) < 0.01 {{
+                return "\\(Int(rounded))px"
+            }}
+            return "\\(px)px"
         }}
     }}
 }}
@@ -446,20 +451,21 @@ impl SplitPaneSize {{
         match self {{
             Self::Fraction(value) => {{
                 let pct = value * 100.0;
-                if (pct.round() - pct).abs() < 0.01 {{
-                    format!("{{}}%", pct.round() as i64)
+                let rounded = pct.round();
+                if (1.0..=99.0).contains(&rounded) && (rounded - pct).abs() < 0.01 {{
+                    format!("{{}}%", rounded as i64)
                 }} else {{
-                    let mut s = format!("{{:.4}}", value);
-                    while s.ends_with('0') {{
-                        s.pop();
-                    }}
-                    if s.ends_with('.') {{
-                        s.pop();
-                    }}
-                    s
+                    format!("{{}}", value)
                 }}
             }}
-            Self::Pixels(px) => format!("{{}}px", px.round() as i64),
+            Self::Pixels(px) => {{
+                let rounded = px.round();
+                if px >= 1.0 && rounded <= 1e15 && (rounded - px).abs() < 0.01 {{
+                    format!("{{}}px", rounded as i64)
+                }} else {{
+                    format!("{{}}px", px)
+                }}
+            }}
         }}
     }}
 }}
@@ -561,6 +567,7 @@ def render_kotlin_placement(schema: dict) -> str:
 package io.f7z.spiti.domain.views
 
 import kotlin.math.abs
+import kotlin.math.round
 import kotlin.math.roundToInt
 
 object CommandParameterID {{
@@ -619,13 +626,21 @@ sealed interface SplitPaneSize {{
         get() = when (this) {{
             is Fraction -> {{
                 val pct = value * 100.0
-                if (abs(pct.roundToInt() - pct) < 0.01) {{
-                    "${{pct.roundToInt()}}%"
+                val rounded = round(pct)
+                if (rounded in 1.0..99.0 && abs(rounded - pct) < 0.01) {{
+                    "${{rounded.toLong()}}%"
                 }} else {{
-                    "%.4g".format(value)
+                    value.toString()
                 }}
             }}
-            is Pixels -> "${{value.roundToInt()}}px"
+            is Pixels -> {{
+                val rounded = round(value)
+                if (value >= 1.0 && rounded <= 1e15 && abs(rounded - value) < 0.01) {{
+                    "${{rounded.toLong()}}px"
+                }} else {{
+                    "${{value}}px"
+                }}
+            }}
         }}
 
     companion object {{

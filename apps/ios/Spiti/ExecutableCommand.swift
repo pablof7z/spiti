@@ -471,9 +471,9 @@ enum BuiltInExecutableCommands {
                 return "\(host)/\(path)\(query)"
             }
             if let canonical = CanonicalLogicalPath(absoluteReference: raw), let store {
-                if let entry = store.index.entries.first(where: {
-                    store.pathCatalog.canonicalLogicalPath(forStorage: $0.path) == canonical
-                }), !entry.title.isEmpty {
+                if let storagePath = store.pathCatalog.resolveStoragePath(forLogical: canonical.authoredPath),
+                   let entry = store.index.entry(forPath: storagePath),
+                   !entry.title.isEmpty {
                     return entry.title
                 }
             }
@@ -548,7 +548,8 @@ private extension PathActionCommandArgs {
         guard parameterID == PathActionCommandArgs.path else { return nil }
         let canonical = CanonicalLogicalPath(value)
         if let store,
-           let entry = store.index.entries.first(where: { store.pathCatalog.canonicalLogicalPath(forStorage: $0.path) == canonical }),
+           let storagePath = store.pathCatalog.resolveStoragePath(forLogical: canonical.authoredPath),
+           let entry = store.index.entry(forPath: storagePath),
            !entry.title.isEmpty {
             return entry.title
         }
@@ -613,19 +614,18 @@ private extension NewNoteCommandArgs {
         switch parameterID {
         case NewNoteCommandArgs.template:
             let canonical = CanonicalLogicalPath(value)
-            if let match = TemplateChoice.options(from: store.allTemplates).first(where: { $0.logicalPath == canonical }) {
-                return match.label
+            if let storagePath = store.pathCatalog.resolveStoragePath(forLogical: canonical.authoredPath),
+               let entry = store.index.entry(forPath: storagePath),
+               entry.isTemplate,
+               !entry.title.isEmpty {
+                return entry.title
             }
             return canonical.leaf ?? value
         case NewNoteCommandArgs.directory:
             let canonical = CanonicalLogicalPath(value)
             if canonical.isRoot { return "Root" }
-            if let scope = LauncherRanker.scope(
-                for: canonical,
-                entries: store.index.entries,
-                pathCatalog: store.pathCatalog
-            ), !scope.breadcrumbs.isEmpty {
-                return scope.breadcrumbs.map(\.title).joined(separator: " › ")
+            if let title = breadcrumbTitle(for: canonical, in: store) {
+                return title
             }
             return canonical.leaf.map { WorkspacePath.displayName(forDirectory: $0) } ?? value
         default:
@@ -728,10 +728,8 @@ private extension LauncherCommandArgs {
         case LauncherCommandArgs.scope:
             let canonical = CanonicalLogicalPath(value)
             if canonical.isRoot { return "Root" }
-            if let store,
-               let scope = LauncherRanker.scope(for: canonical, entries: store.index.entries, pathCatalog: store.pathCatalog),
-               !scope.breadcrumbs.isEmpty {
-                return scope.breadcrumbs.map(\.title).joined(separator: " › ")
+            if let store, let title = breadcrumbTitle(for: canonical, in: store) {
+                return title
             }
             return canonical.authoredPath
         case LauncherCommandArgs.query:
@@ -740,4 +738,19 @@ private extension LauncherCommandArgs {
             return value
         }
     }
+}
+
+@MainActor
+private func breadcrumbTitle(for canonical: CanonicalLogicalPath, in store: WorkspaceStore) -> String? {
+    guard let canonicalDir = LauncherRanker.canonicalDirectory(for: canonical, pathCatalog: store.pathCatalog) else {
+        return nil
+    }
+    let ancestors = store.pathCatalog.scopeAncestors(forStorageDirectory: canonicalDir)
+    guard !ancestors.isEmpty else { return nil }
+    return ancestors.map { ancestor in
+        let entry = store.pathCatalog.resolveStoragePath(forLogical: ancestor.scope.authoredPath)
+            .flatMap { store.index.entry(forPath: $0) }
+        let rawTitle = entry?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return rawTitle.isEmpty ? WorkspacePath.displayName(forDirectory: ancestor.directory) : rawTitle
+    }.joined(separator: " › ")
 }

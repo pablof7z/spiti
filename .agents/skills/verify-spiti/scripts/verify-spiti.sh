@@ -473,7 +473,7 @@ configure_drive_composite-commands() {
       "-only-testing:SpitiTests/MacHooksSettingsTests"
       "-only-testing:SpitiTests/MacHookFailureBannerTests"
       "-only-testing:SpitiTests/KeymapStoreTests/testKeymapRekeyPathOverridesUpdatesTargetsNestedSubfoldersAndHandlesCollisionsDeterministically"
-      "-only-testing:SpitiTests/LocalDirectoryWorkspaceTests/testWorkspacePoolHandleOpenURICommandRouting"
+      "-only-testing:SpitiTests/LocalDirectoryWorkspaceTests/testWorkspacePoolHandleRunOpenURIRouting"
       "-only-testing:SpitiTests/WorkspaceNavigatorTests/testOpenURIRoutesRegisteredSchemesOnlyWithExplicitHandler"
       "-only-testing:SpitiTests/WorkspaceNavigatorTests/testLauncherModifierDispositionOnlyOverridesAnExplicitChoice"
       "-only-testing:SpitiTests/WorkspaceNavigatorTests/testAbsoluteNoteURLUsesSystemHandlerEvenWithoutAValidSource"

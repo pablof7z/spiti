@@ -875,7 +875,7 @@ struct WorkspaceRootView: View {
         }
     }
 
-    private func handleLauncherDispatch(_ request: LauncherDispatchRequest) async -> LauncherDispatchOutcome {
+    func handleLauncherDispatch(_ request: LauncherDispatchRequest) async -> LauncherDispatchOutcome {
         let dispatcher = makeCommandDispatcher()
         let tokenBefore = launcherSession.presentation.selectionToken
         let outcome: LauncherDispatchOutcome
@@ -888,8 +888,7 @@ struct WorkspaceRootView: View {
             switch result {
             case .executed:
                 if launcherSession.isOpen,
-                   launcherSession.presentation.selectionToken != tokenBefore
-                       || launcherSession.presentation.commandSession != nil {
+                   launcherSession.presentation.selectionToken != tokenBefore {
                     outcome = .prompt(launcherSession.presentation)
                 } else {
                     outcome = .dismissed
@@ -906,8 +905,7 @@ struct WorkspaceRootView: View {
             switch result {
             case .executed:
                 if launcherSession.isOpen,
-                   launcherSession.presentation.selectionToken != tokenBefore
-                       || launcherSession.presentation.commandSession != nil {
+                   launcherSession.presentation.selectionToken != tokenBefore {
                     outcome = .prompt(launcherSession.presentation)
                 } else {
                     outcome = .dismissed

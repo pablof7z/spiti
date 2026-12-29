@@ -36,7 +36,8 @@ struct LauncherView: View {
         guard let session = presentation.commandSession,
               case .parameterValue = session.mode,
               let parameter = session.activeParameter,
-              parameter.kind != .text || parameter.semanticType == .disposition else { return nil }
+              parameter.kind != .text,
+              parameter.semanticType != .disposition else { return nil }
         let scopePath = session.contextLogicalPath.map { CanonicalLogicalPath($0) } ?? presentation.pathScope
         return CommandParameterBindingEngine.CompletionRequest(
             sessionID: presentation.selectionToken,
@@ -57,13 +58,21 @@ struct LauncherView: View {
     private var isLoadingCompletions: Bool { bindingEngine.isLoading(completionRequest) }
     @State private var pinnedTargetsSnapshot: [CommandTarget]
     @State private var historySnapshot: [CommandTarget: LauncherHistoryEntry]
-    @State private var executableCommands: [CommandTarget: LauncherCommand] = [:]
     @State private var cachedGlobalDescriptorsWithViews: [LauncherCommandDescriptor] = []
     @State private var cachedGlobalDescriptorsWithoutViews: [LauncherCommandDescriptor] = []
     @State private var cachedScopedDescriptors: [LauncherCommandDescriptor] = []
     @State private var cachedTargetDescriptors: [CommandTarget: LauncherCommandDescriptor] = [:]
     @State private var cachedActiveEntries: [WorkspaceEntrySummary] = []
     @State private var cachedVisibleParentScopes: Set<CanonicalLogicalPath> = []
+    private struct ComposableCacheKey: Equatable {
+        let selectionToken: UUID
+        let revision: Int
+        let logicalPath: String?
+        let selection: PluginEditorSelection?
+    }
+    @State private var cachedComposableKey: ComposableCacheKey? = nil
+    @State private var cachedComposableCommands: [ExecutableCommandDescriptor] = []
+    @State private var cachedComposableCommandIDs: Set<String> = []
     private struct CommandsVersion: Equatable {
         let revision: Int
         let pipelines: [CommandPipeline]
@@ -242,12 +251,23 @@ struct LauncherView: View {
 
     var body: some View {
         let _ = store.assetRevisionTick
-        let activeItem = selectedItem
+        let activeCommandSession = presentation.commandSession
+        let activeItem = activeCommandSession == nil ? selectedItem : nil
+        let sessionRows: [LauncherOptionRow] = {
+            guard let session = activeCommandSession,
+                  !session.isEditingTextParameter,
+                  !session.isEditingSaveTitle,
+                  !session.isPickingNextPipeCommand else {
+                return []
+            }
+            return currentCommandOptionRows(for: session)
+        }()
+        let sessionCanPipe: Bool = activeCommandSession.map { canPipeNextStep($0) } ?? false
 
         VStack(spacing: 0) {
-            searchHeader
+            searchHeader(sessionCanPipe: sessionCanPipe)
             Divider()
-            resultsContainer(activeItemID: activeItem?.id)
+            resultsContainer(activeItemID: activeItem?.id, sessionRows: sessionRows)
             if let feedback = urlFeedback ?? invalidURLMessage {
                 Text(feedback)
                     .font(.caption)
@@ -257,7 +277,7 @@ struct LauncherView: View {
             }
             if showsFooterBar {
                 Divider()
-                targetFooter(activeItem: activeItem)
+                targetFooter(activeItem: activeItem, sessionRows: sessionRows, sessionCanPipe: sessionCanPipe)
             }
         }
         .background(Color(uiColor: .systemBackground))
@@ -303,9 +323,11 @@ struct LauncherView: View {
         }
         .onAppear {
             isSearchFocused = true
-            refreshTabs(resetSelection: true, recordPerf: false)
             if let session = presentation.commandSession {
+                refreshComposableCommandsCacheIfNeeded(for: session)
                 refreshAllSessionDynamicSchemas(for: session)
+            } else {
+                refreshTabs(resetSelection: true, recordPerf: false)
             }
             if LauncherPerfProbe.shared.isEnabled {
                 LauncherPerfProbe.shared.markLauncherReady(entryCount: store.index.entries.filter(\.isDiscoveryAdmitted).count)
@@ -331,29 +353,47 @@ struct LauncherView: View {
                     }
                 }
             }
-            refreshTabs(resetSelection: true, recordPerf: true)
+            if presentation.commandSession == nil {
+                refreshTabs(resetSelection: true, recordPerf: true)
+            }
         }
-        .onChange(of: presentation.commandSession) { _, _ in
+        .onChange(of: presentation.commandSession) { previous, current in
             urlFeedback = nil
+            if let current {
+                refreshComposableCommandsCacheIfNeeded(for: current)
+            } else if previous != nil {
+                refreshTabs(resetSelection: false)
+            }
         }
         .onChange(of: presentation.selectionToken) { _, _ in
             bindingEngine.reset()
+            cachedComposableKey = nil
             parentSelectionStack.removeAll()
             urlFeedback = nil
             isSearchFocused = true
-            refreshTabs(resetSelection: true)
             if let session = presentation.commandSession {
+                refreshComposableCommandsCacheIfNeeded(for: session)
                 refreshAllSessionDynamicSchemas(for: session)
+            } else {
+                refreshTabs(resetSelection: true)
             }
         }
         .onChange(of: store.showHiddenPaths) { _, _ in
-            refreshTabs(resetSelection: false)
+            if presentation.commandSession == nil {
+                refreshTabs(resetSelection: false)
+            }
         }
         .onChange(of: store.revisionTick) { _, _ in
-            refreshTabs(resetSelection: false)
+            if let session = presentation.commandSession {
+                refreshComposableCommandsCacheIfNeeded(for: session)
+            } else {
+                refreshTabs(resetSelection: false)
+            }
         }
         .onChange(of: composites.all) { _, _ in
-            refreshTabs(resetSelection: false)
+            if presentation.commandSession == nil {
+                refreshTabs(resetSelection: false)
+            }
         }
         .task(id: completionRequest) {
             await bindingEngine.loadCompletions(completionRequest, catalog: store.commandCatalog) { completionRequest }
@@ -429,7 +469,6 @@ struct LauncherView: View {
                     break
                 }
             }
-            executableCommands = commandsByTarget
 
             let nextTargetDescriptors = commandsByTarget.mapValues { $0.descriptor }
             let nextGlobalWithViews = globalWithViews.map(\.descriptor)
@@ -556,7 +595,7 @@ struct LauncherView: View {
         return hasher.finalize()
     }
 
-    private var searchHeader: some View {
+    private func searchHeader(sessionCanPipe: Bool) -> some View {
         let activeCommandSession = presentation.commandSession
         let isImplicitParameterFilter = activeCommandSession?.mode == .parameterList && query.isEmpty
         return LauncherSearchHeaderView(
@@ -599,7 +638,7 @@ struct LauncherView: View {
             onCancel: dismissLauncher
         ) {
             if let session = activeCommandSession {
-                commandSessionPreviewBar(session)
+                commandSessionPreviewBar(session, canPipe: sessionCanPipe)
             } else {
                 if let defaultTarget = presentation.defaultTarget {
                     LauncherDefaultTargetPill(
@@ -654,13 +693,13 @@ struct LauncherView: View {
     // MARK: - Unified Command Session (Options, Prompting, Dynamic Schemas & Piping)
 
     @ViewBuilder
-    private func commandSessionPreviewBar(_ session: LauncherCommandSession) -> some View {
+    private func commandSessionPreviewBar(_ session: LauncherCommandSession, canPipe: Bool) -> some View {
         LauncherCommandPreviewBar(
             session: session,
             commandCatalog: store.commandCatalog,
             liveTargets: liveTargets,
             scrollAnchorTrigger: headerContextScrollTrigger,
-            canPipe: canPipeNextStep(session),
+            canPipe: canPipe,
             showsKeyboardHints: showsKeyboardHints,
             isCompact: horizontalSizeClass == .compact,
             isRefreshing: isRefreshingSession,
@@ -704,9 +743,47 @@ struct LauncherView: View {
         )
     }
 
+    private func composableCacheKey(for session: LauncherCommandSession) -> ComposableCacheKey {
+        ComposableCacheKey(
+            selectionToken: presentation.selectionToken,
+            revision: store.revisionTick,
+            logicalPath: session.snapshot?.logicalPath,
+            selection: session.snapshot?.selection
+        )
+    }
+
+    private func refreshComposableCommandsCacheIfNeeded(for session: LauncherCommandSession) {
+        let key = composableCacheKey(for: session)
+        guard cachedComposableKey != key else { return }
+        let commands = fetchComposableCommands(for: session)
+        cachedComposableCommands = commands
+        cachedComposableCommandIDs = Set(commands.map(\.id))
+        cachedComposableKey = key
+    }
+
+    private func fetchComposableCommands(for session: LauncherCommandSession) -> [ExecutableCommandDescriptor] {
+        store.pluginHost.withCommandContext(path: session.snapshot?.logicalPath, selection: session.snapshot?.selection) {
+            WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
+        }
+    }
+
+    private func composableCommands(for session: LauncherCommandSession) -> [ExecutableCommandDescriptor] {
+        if cachedComposableKey == composableCacheKey(for: session) {
+            return cachedComposableCommands
+        }
+        return fetchComposableCommands(for: session)
+    }
+
+    private func composableCommandIDs(for session: LauncherCommandSession) -> Set<String> {
+        if cachedComposableKey == composableCacheKey(for: session) {
+            return cachedComposableCommandIDs
+        }
+        return Set(fetchComposableCommands(for: session).map(\.id))
+    }
+
     private func canPipeNextStep(_ session: LauncherCommandSession) -> Bool {
         guard !isRefreshingSession else { return false }
-        let eligible = Set(composableCommands(for: session).map(\.id))
+        let eligible = composableCommandIDs(for: session)
         if session.canPipeNextStep(eligibleCommandIDs: eligible) {
             return true
         }
@@ -729,6 +806,7 @@ struct LauncherView: View {
     private func beginPipeSelection() -> Bool {
         guard !isRefreshingSession else { return false }
         let applyPipe: (LauncherCommandSession) -> Bool = { session in
+            refreshComposableCommandsCacheIfNeeded(for: session)
             presentation.commandSession = session
             presentation.query = ""
             selectedPipeCommandID = rankedPipeCommands(for: session).first?.descriptor.id
@@ -736,6 +814,7 @@ struct LauncherView: View {
             return true
         }
         if var session = presentation.commandSession {
+            refreshComposableCommandsCacheIfNeeded(for: session)
             if case .parameterValue(let paramID, _) = session.mode,
                let param = session.activeParameter,
                param.kind == .text,
@@ -747,7 +826,7 @@ struct LauncherView: View {
                 }
                 session.mode = .parameterList
             }
-            let eligible = Set(composableCommands(for: session).map(\.id))
+            let eligible = composableCommandIDs(for: session)
             guard let piped = LauncherCommandSession.startingPipe(from: session, eligibleCommandIDs: eligible) else {
                 return false
             }
@@ -763,12 +842,6 @@ struct LauncherView: View {
             return false
         }
         return applyPipe(session)
-    }
-
-    private func composableCommands(for session: LauncherCommandSession) -> [ExecutableCommandDescriptor] {
-        store.pluginHost.withCommandContext(path: session.snapshot?.logicalPath, selection: session.snapshot?.selection) {
-            WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
-        }
     }
 
     private func saveableCommands(for snapshot: CommandPipelineRunner.SnapshotContext?) -> [ExecutableCommandDescriptor] {
@@ -849,7 +922,10 @@ struct LauncherView: View {
     }
 
     @ViewBuilder
-    private func commandSessionResultsView(_ session: LauncherCommandSession) -> some View {
+    private func commandSessionResultsView(
+        _ session: LauncherCommandSession,
+        rows: [LauncherOptionRow]
+    ) -> some View {
         if session.isPickingNextPipeCommand {
             LauncherPipePickerListView(
                 ranked: rankedPipeCommands(for: session),
@@ -901,7 +977,6 @@ struct LauncherView: View {
                 }
             }
         } else {
-            let rows = currentCommandOptionRows(for: session)
             LauncherCommandOptionsListView(
                 session: session,
                 rows: rows,
@@ -928,9 +1003,12 @@ struct LauncherView: View {
     // MARK: - Results Container
 
     @ViewBuilder
-    private func resultsContainer(activeItemID: LauncherItem.ID?) -> some View {
+    private func resultsContainer(
+        activeItemID: LauncherItem.ID?,
+        sessionRows: [LauncherOptionRow]
+    ) -> some View {
         if let session = presentation.commandSession {
-            commandSessionResultsView(session)
+            commandSessionResultsView(session, rows: sessionRows)
         } else if isCompactSwipePagerActive {
             TabView(selection: tabBinding) {
                 ForEach(LauncherTab.allCases) { pageTab in
@@ -1085,7 +1163,11 @@ struct LauncherView: View {
     }
 
     @ViewBuilder
-    private func targetFooter(activeItem: LauncherItem?) -> some View {
+    private func targetFooter(
+        activeItem: LauncherItem?,
+        sessionRows: [LauncherOptionRow],
+        sessionCanPipe: Bool
+    ) -> some View {
         if let conflict = pendingConflict {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill")
@@ -1120,7 +1202,7 @@ struct LauncherView: View {
             .background(Color(uiColor: .secondarySystemGroupedBackground))
             .accessibilityIdentifier("launcher-conflict-bar")
         } else if let session = presentation.commandSession {
-            commandSessionFooter(session)
+            commandSessionFooter(session, rows: sessionRows, canPipe: sessionCanPipe)
         } else {
             HStack(spacing: 12) {
                 if recordingTarget != nil {
@@ -1179,11 +1261,12 @@ struct LauncherView: View {
     }
 
     @ViewBuilder
-    private func commandSessionFooter(_ session: LauncherCommandSession) -> some View {
+    private func commandSessionFooter(
+        _ session: LauncherCommandSession,
+        rows: [LauncherOptionRow],
+        canPipe: Bool
+    ) -> some View {
         let verb = session.primaryActionTitle
-        let rows = (session.isEditingTextParameter || session.isEditingSaveTitle || session.isPickingNextPipeCommand)
-            ? []
-            : currentCommandOptionRows(for: session)
         let selectedRow = rows.first(where: { $0.id == session.selectedRowID }) ?? rows.first
 
         HStack(spacing: 12) {
@@ -1254,7 +1337,7 @@ struct LauncherView: View {
 
             if horizontalSizeClass != .compact && recordingTarget == nil {
                 HStack(spacing: 10) {
-                    if canPipeNextStep(session) {
+                    if canPipe {
                         keyHint("|", label: "pipe")
                     }
                     if session.savedPipelineID != nil,
@@ -1478,7 +1561,9 @@ struct LauncherView: View {
     }
 
     private func popScopeLevel() {
-        guard !isRefreshingSession else { return }
+        if isRefreshingSession {
+            bindingEngine.reset()
+        }
         let hadScope = activeScope != nil
         let outcome = presentation.popTopContext(
             activeScope: activeScope,
@@ -1559,6 +1644,7 @@ struct LauncherView: View {
                 canSaveAsCommand: true,
                 snapshot: snapshot
             )
+            refreshComposableCommandsCacheIfNeeded(for: session)
             presentation.commandSession = session
             presentation.query = ""
             refreshAllSessionDynamicSchemas(for: session)
@@ -1601,6 +1687,7 @@ struct LauncherView: View {
             canSaveAsCommand: canSaveAsCommand,
             snapshot: snapshot
         )
+        refreshComposableCommandsCacheIfNeeded(for: session)
         presentation.commandSession = session
         presentation.query = ""
         refreshAllSessionDynamicSchemas(for: session)
@@ -1629,10 +1716,11 @@ struct LauncherView: View {
 
     private func syncOpenURICapabilitiesIfNeeded(_ session: inout LauncherCommandSession) {
         guard session.activeStep.commandID == CommandID.openURI else { return }
-        session.activeStep.baseParameters = store.commandCatalog.parameters(
+        let updated = store.commandCatalog.parameters(
             forCommandID: CommandID.openURI,
             boundArguments: session.activeStep.literalArguments
         )
+        session.syncOpenURICapabilities(parameters: updated)
     }
 
     private func applyCommandOptionRow(
@@ -2067,10 +2155,6 @@ struct LauncherView: View {
         WorkspaceNavigator.resolveURL(address, inferring: inferred, pluginHost: store.pluginHost)
     }
 
-    private func lookupExecutableCommand(for descriptor: LauncherCommandDescriptor) -> LauncherCommand? {
-        executableCommands[descriptor.target] ?? resolveCommandForTarget(descriptor.target)
-    }
-
     // MARK: - Icon & Breadcrumb Resolution
 
     private func resolveNoteIcon(
@@ -2094,11 +2178,6 @@ struct LauncherView: View {
             return .system(icon)
         }
         return nil
-    }
-
-    private func resolvedBreadcrumbs(for item: LauncherItem) -> [LauncherResolvedBreadcrumb] {
-        let relative = LauncherRanker.relativeBreadcrumbs(for: item, in: activeScope)
-        return resolvedBreadcrumbs(from: relative)
     }
 
     private func resolvedBreadcrumbs(from breadcrumbs: [QuickOpenBreadcrumb]) -> [LauncherResolvedBreadcrumb] {

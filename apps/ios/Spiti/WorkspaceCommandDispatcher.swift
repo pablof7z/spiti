@@ -105,15 +105,6 @@ struct WorkspaceSceneCommandDispatcher {
         }
     }
 
-    func executeComposedCommand(_ session: LauncherCommandSession) {
-        let steps = session.toPipelineSteps()
-        let validatePipeline = session.savedPipelineID != nil || steps.count > 1
-        let snapshot = session.snapshot ?? environment.capturePipelineContext(.interactive())
-        Task { @MainActor in
-            _ = await environment.executePipelineSteps(steps, snapshot, validatePipeline)
-        }
-    }
-
     func workspaceObjectOutput(forStoragePath storagePath: String, placement: NavigationPlacement) -> CommandValue {
         let resolved = CommandOutputSchemas.noteLogicalPathAndURI(forStoragePath: storagePath, store: store)
         let pane = placement.paneID.flatMap { layoutController.paneHandle(for: $0) }

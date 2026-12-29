@@ -5,6 +5,7 @@
 package io.f7z.spiti.domain.views
 
 import kotlin.math.abs
+import kotlin.math.round
 import kotlin.math.roundToInt
 
 object CommandParameterID {
@@ -88,13 +89,21 @@ sealed interface SplitPaneSize {
         get() = when (this) {
             is Fraction -> {
                 val pct = value * 100.0
-                if (abs(pct.roundToInt() - pct) < 0.01) {
-                    "${pct.roundToInt()}%"
+                val rounded = round(pct)
+                if (rounded in 1.0..99.0 && abs(rounded - pct) < 0.01) {
+                    "${rounded.toLong()}%"
                 } else {
-                    "%.4g".format(value)
+                    value.toString()
                 }
             }
-            is Pixels -> "${value.roundToInt()}px"
+            is Pixels -> {
+                val rounded = round(value)
+                if (value >= 1.0 && rounded <= 1e15 && abs(rounded - value) < 0.01) {
+                    "${rounded.toLong()}px"
+                } else {
+                    "${value}px"
+                }
+            }
         }
 
     companion object {

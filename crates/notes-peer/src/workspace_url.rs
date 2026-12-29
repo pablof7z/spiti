@@ -796,4 +796,36 @@ mod tests {
         );
         assert!(file_uri_to_path("https://example.com/a").is_none());
     }
+
+    #[test]
+    fn split_pane_size_wire_value_round_trips_extreme_valid_sizes() {
+        use crate::placement_vocabulary::{SplitDirection, SplitPaneSize};
+
+        for raw in [
+            "33%", "1%", "99%", "99.999%", "0.001%", "0.4px", "0.999px", "360px", "360.5px",
+            "0.00004", "0.999999", "1e-12",
+        ] {
+            let parsed =
+                SplitPaneSize::parse(raw).unwrap_or_else(|| panic!("failed to parse {raw}"));
+            let wire = parsed.wire_value();
+            assert!(
+                !matches!(wire.as_str(), "0%" | "100%" | "0px" | "0"),
+                "wire_value({raw}) emitted invalid token {wire}"
+            );
+            let reparsed = SplitPaneSize::parse(&wire)
+                .unwrap_or_else(|| panic!("wire_value({raw})={wire} failed to re-parse"));
+            assert_eq!(parsed, reparsed, "round-trip mismatch for {raw} via {wire}");
+
+            let disp = Disposition::Split {
+                direction: SplitDirection::Right,
+                size: Some(parsed),
+            };
+            let disp_wire = disp.wire_value();
+            assert_eq!(
+                Disposition::parse_wire(&disp_wire),
+                Some(disp),
+                "Disposition round-trip failed for {raw} via {disp_wire}"
+            );
+        }
+    }
 }

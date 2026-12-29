@@ -1154,4 +1154,198 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(ranked.first?.displayTitle, "Open")
         XCTAssertEqual(ranked.first?.target, .openURI("/projects/spiti"))
     }
+
+    func testDefaultTargetDoesNotOverwriteExplicitBoundDispositionForOpenExternally() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+
+        let resolvedURL = try XCTUnwrap(WorkspaceNavigator.resolveURL("https://example.com", inferring: nil, pluginHost: store.pluginHost))
+        let urlItems = LauncherRanker.rank(
+            tab: .recent,
+            input: LauncherRanker.resolveInput("https://example.com", resolveURL: { _, _ in resolvedURL }),
+            entries: [],
+            pathCatalog: store.pathCatalog
+        )
+        let openExternallyItem = try XCTUnwrap(urlItems.first(where: { $0.displayTitle == "Open Externally" }))
+        let openPrimaryItem = try XCTUnwrap(urlItems.first(where: { $0.displayTitle != "Open Externally" && $0.displayTitle != "Copy Link" }))
+
+        // ⌘T sets defaultTarget = .newTab on presentation.
+        let presentation = LauncherPresentationState(tab: .recent, query: "https://example.com", defaultTarget: .newTab)
+        let externalActivation = LauncherDispatchRequest.resolveActivation(
+            for: openExternallyItem,
+            presentation: presentation,
+            modifiers: [],
+            modifierMap: NavigationModifierMap.defaults,
+            catalog: store.commandCatalog
+        )
+        let externalRequest = LauncherDispatchRequest.commandRequest(
+            target: try XCTUnwrap(openExternallyItem.target),
+            presentation: presentation,
+            capabilities: externalActivation.capabilities,
+            modifierOverride: externalActivation.modifierOverride
+        )
+        guard case .command(let target, let extraArgs, _) = externalRequest else {
+            return XCTFail("Expected .command request")
+        }
+        let (_, mergedExternalArgs) = target.normalizedForDispatch(merging: extraArgs)
+        XCTAssertEqual(
+            mergedExternalArgs[CommandParameterID.disposition],
+            CommandValue.string(Disposition.externalApp.wireValue),
+            "⌘T defaultTarget must never overwrite Open Externally's explicit disposition='external'"
+        )
+
+        // Meanwhile, the primary URL item without an explicit bound disposition still honors ⌘T defaultTarget = .newTab.
+        let primaryActivation = LauncherDispatchRequest.resolveActivation(
+            for: openPrimaryItem,
+            presentation: presentation,
+            modifiers: [],
+            modifierMap: NavigationModifierMap.defaults,
+            catalog: store.commandCatalog
+        )
+        let primaryRequest = LauncherDispatchRequest.commandRequest(
+            target: try XCTUnwrap(openPrimaryItem.target),
+            presentation: presentation,
+            capabilities: primaryActivation.capabilities,
+            modifierOverride: primaryActivation.modifierOverride
+        )
+        guard case .command(let primaryTarget, let primaryExtraArgs, _) = primaryRequest else {
+            return XCTFail("Expected .command request")
+        }
+        let (_, mergedPrimaryArgs) = primaryTarget.normalizedForDispatch(merging: primaryExtraArgs)
+        #if targetEnvironment(macCatalyst)
+        XCTAssertEqual(mergedPrimaryArgs[CommandParameterID.disposition], CommandValue.string(Disposition.newTab.wireValue))
+        #else
+        XCTAssertNil(mergedPrimaryArgs[CommandParameterID.disposition])
+        #endif
+    }
+
+    func testSyncOpenURICapabilitiesPrunesUnsupportedBoundDisposition() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+
+        // 1. Bound split-right disposition is pruned when URI switches to external-only mailto:.
+        var session = LauncherCommandSession(
+            commandID: CommandID.openURI,
+            title: "Open",
+            systemImage: "arrow.up.forward.app",
+            footerVerb: "open",
+            baseTarget: .command(id: CommandID.openURI),
+            parameters: store.commandCatalog.parameters(forCommandID: CommandID.openURI),
+            boundArguments: [
+                "uri": .string("mailto:alice@example.com"),
+                CommandParameterID.disposition: .string("split-right:33%"),
+            ]
+        )
+        session.syncOpenURICapabilities(
+            parameters: store.commandCatalog.parameters(
+                forCommandID: CommandID.openURI,
+                boundArguments: session.activeStep.literalArguments
+            )
+        )
+        XCTAssertNil(
+            session.boundArguments[CommandParameterID.disposition],
+            "Bound split disposition must be pruned when URI only supports external open"
+        )
+
+        // 2. Bound ephemeral live pane handle is pruned when URI switches to external-only mailto:.
+        session.activeStep.setLiteral(.string(LiveTargetHandle.pane(UUID()).wireValue), for: CommandParameterID.disposition)
+        session.syncOpenURICapabilities(
+            parameters: store.commandCatalog.parameters(
+                forCommandID: CommandID.openURI,
+                boundArguments: session.activeStep.literalArguments
+            )
+        )
+        XCTAssertNil(session.boundArguments[CommandParameterID.disposition])
+
+        // 3. Supported external disposition is preserved for mailto:.
+        session.activeStep.setLiteral(.string(Disposition.externalApp.wireValue), for: CommandParameterID.disposition)
+        session.syncOpenURICapabilities(
+            parameters: store.commandCatalog.parameters(
+                forCommandID: CommandID.openURI,
+                boundArguments: session.activeStep.literalArguments
+            )
+        )
+        XCTAssertEqual(session.boundArguments[CommandParameterID.disposition], .string(Disposition.externalApp.wireValue))
+    }
+
+    func testEscapeCancelsInFlightDynamicSchemaRefreshInsteadOfDeadlocking() async throws {
+        final class SlowDynamicPlugin: SpitiUIPlugin, PluginLauncherCommandProviding {
+            let pluginID = "slowdyn"
+            let displayName = "SlowDynamic"
+            func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
+                [
+                    PluginLauncherCommand(
+                        id: "run",
+                        title: "Slow Run",
+                        systemImage: "bolt",
+                        parameters: [
+                            CommandParameter(id: "action", placeholder: "action", kind: .entity, definesDynamicParameters: true),
+                        ],
+                        perform: { _ in nil }
+                    ),
+                ]
+            }
+
+            func dynamicParameters(
+                for commandID: String,
+                selectorParameterID: String,
+                selectorValue: CommandValue,
+                context: any PluginHostContext
+            ) async -> DynamicParameterGroup {
+                try? await Task.sleep(for: .seconds(5))
+                return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
+            }
+        }
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir, uiPlugins: [SlowDynamicPlugin()])
+        let cmdID = CommandID.plugin(pluginID: "slowdyn", commandID: "run")
+        let session = LauncherCommandSession(
+            commandID: cmdID,
+            title: "Slow Run",
+            systemImage: "bolt",
+            footerVerb: "run",
+            baseTarget: .command(id: cmdID),
+            parameters: store.commandCatalog.parameters(forCommandID: cmdID),
+            boundArguments: ["action": .string("hang")]
+        )
+        var state = LauncherPresentationState(tab: .commands, commandSession: session)
+        let host = UIHostingController(
+            rootView: LauncherView(
+                store: store,
+                pinStore: store.launcherPins,
+                historyStore: store.launcherHistory,
+                activeFolder: nil,
+                presentation: Binding(get: { state }, set: { state = $0 }),
+                globalCommandsProvider: { [] },
+                scopedCommandsProvider: { _ in [] },
+                resolveCommandForTarget: { _ in nil },
+                onDispatch: { _ in .dismissed },
+                onDismiss: {}
+            )
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 500))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func findTextField(in root: UIView) -> QuickOpenTextField.KeyCommandTextField? {
+            if let match = root as? QuickOpenTextField.KeyCommandTextField { return match }
+            for sub in root.subviews {
+                if let found = findTextField(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let field = try XCTUnwrap(findTextField(in: host.view))
+        // Immediately press Esc while the 5-second dynamic schema refresh is still in flight.
+        field.handlers?.cancel()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertNil(state.commandSession, "Esc must cancel in-flight dynamic schema refresh and exit commandSession immediately")
+    }
 }

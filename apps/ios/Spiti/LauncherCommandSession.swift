@@ -238,7 +238,6 @@ struct LauncherCommandSession: Equatable, Sendable {
     var parameters: [CommandParameter] { activeStep.parameters }
     var boundArguments: [String: CommandValue] { activeStep.literalArguments }
     var contextLogicalPath: String? { snapshot?.logicalPath }
-    var isMultiStep: Bool { steps.count > 1 || mode == .pipeCommandPicker }
     var isPickingNextPipeCommand: Bool { mode == .pipeCommandPicker }
     var isEditingSaveTitle: Bool { mode == .saveTitle }
 
@@ -250,10 +249,6 @@ struct LauncherCommandSession: Equatable, Sendable {
     var isEditingTextParameter: Bool {
         guard case .parameterValue = mode, let param = activeParameter else { return false }
         return param.kind == .text && param.semanticType != .disposition
-    }
-
-    var isEditingTextInput: Bool {
-        isEditingTextParameter || isEditingSaveTitle
     }
 
     var unboundRequiredSlots: [(stepIndex: Int, parameter: CommandParameter)] {
@@ -881,6 +876,28 @@ struct LauncherCommandSession: Equatable, Sendable {
         mode = .parameterList
         selectedRowID = parameterRowID(stepIndex: missing[0].stepIndex, parameterID: missing[0].parameter.id)
         return false
+    }
+
+    /// Updates `workspace.open-uri` base parameters after its URI changes and prunes any bound
+    /// literal `disposition` rejected by the updated URI's capabilities.
+    mutating func syncOpenURICapabilities(parameters updatedParameters: [CommandParameter]) {
+        guard activeStep.commandID == CommandID.openURI else { return }
+        activeStep.baseParameters = updatedParameters
+        guard let capabilities = OpenTargetCapabilities(from: updatedParameters),
+              case .literal(let value) = activeStep.arguments[CommandParameterID.disposition] else {
+            return
+        }
+        let isSupported: Bool
+        if let disposition = Disposition(wireValue: value.stringValue) {
+            isSupported = capabilities.supports(disposition.kind)
+        } else if LiveTargetHandle(value.stringValue) != nil {
+            isSupported = capabilities.supports(.currentPane)
+        } else {
+            isSupported = false
+        }
+        if !isSupported {
+            activeStep.setBinding(nil, for: CommandParameterID.disposition)
+        }
     }
 
     // MARK: - Pipeline Conversion

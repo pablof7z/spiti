@@ -1593,6 +1593,278 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(router.sceneID(forWorkspaceGroup: groupB), sceneID)
         #endif
     }
+
+    func testParameterRefreshTimeoutAndCancellationAlwaysClearRefreshingState() async throws {
+        let baseParams: [CommandParameter] = [
+            CommandParameter(id: "action", placeholder: "Action", kind: .entity, definesDynamicParameters: true),
+            CommandParameter(id: "item", placeholder: "Item", kind: .entity),
+        ]
+        let coalescer = ParameterRefreshCoalescer()
+
+        // 1. Timeout on dynamic schema + completion providers always clears isRefreshing / loading sets.
+        let timeoutEngine = CommandParameterBindingEngine(
+            step: CommandBindingStep(commandID: "plugin.hang.run", title: "Hang", baseParameters: baseParams),
+            workspaceID: "ws-timeout",
+            coalescer: coalescer,
+            refreshTimeout: .milliseconds(60),
+            dynamicSchemaProvider: { _, selectorID, _, _ in
+                try? await Task.sleep(for: .seconds(5))
+                return DynamicParameterGroup(parentParameterID: selectorID, parameters: [])
+            },
+            completionProvider: { _, _, _, _, _ in
+                try? await Task.sleep(for: .seconds(5))
+                return []
+            }
+        )
+
+        timeoutEngine.setLiteral(.string("review"), for: "action")
+        timeoutEngine.loadCompletions(for: "item", query: "a")
+        XCTAssertTrue(timeoutEngine.isRefreshing)
+        XCTAssertFalse(timeoutEngine.loadingSelectors.isEmpty)
+        XCTAssertFalse(timeoutEngine.loadingCompletions.isEmpty)
+
+        let timeoutDeadline = Date().addingTimeInterval(1.5)
+        while Date() < timeoutDeadline && (timeoutEngine.isRefreshing || !timeoutEngine.loadingCompletions.isEmpty) {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertFalse(timeoutEngine.isRefreshing, "Timed-out dynamic schema refresh must clear isRefreshing")
+        XCTAssertTrue(timeoutEngine.loadingSelectors.isEmpty)
+        XCTAssertTrue(timeoutEngine.loadingCompletions.isEmpty)
+
+        // 2. Explicit cancellation via coalescer clears loading state; superseding preserves newer work's loading state.
+        let cancelEngine = CommandParameterBindingEngine(
+            step: CommandBindingStep(commandID: "plugin.cancel.run", title: "Cancel", baseParameters: baseParams),
+            workspaceID: "ws-cancel",
+            coalescer: coalescer,
+            refreshTimeout: .seconds(5),
+            dynamicSchemaProvider: { _, selectorID, value, _ in
+                if value.stringValue == "slow" {
+                    try? await Task.sleep(for: .seconds(5))
+                    return DynamicParameterGroup(parentParameterID: selectorID, parameters: [])
+                }
+                try? await Task.sleep(for: .milliseconds(40))
+                return DynamicParameterGroup(
+                    parentParameterID: selectorID,
+                    parameters: [CommandParameter(id: "detail", placeholder: "detail", kind: .text)]
+                )
+            }
+        )
+        cancelEngine.setLiteral(.string("slow"), for: "action")
+        XCTAssertTrue(cancelEngine.isRefreshing)
+        cancelEngine.setLiteral(.string("fast"), for: "action")
+        XCTAssertTrue(cancelEngine.isRefreshing, "Superseding an in-flight refresh must keep isRefreshing true for the newer request")
+
+        let fastDeadline = Date().addingTimeInterval(1.5)
+        while Date() < fastDeadline && cancelEngine.isRefreshing {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertFalse(cancelEngine.isRefreshing)
+        XCTAssertTrue(cancelEngine.parameters.contains(where: { $0.id == "detail" }))
+
+        cancelEngine.setLiteral(.string("slow"), for: "action")
+        XCTAssertTrue(cancelEngine.isRefreshing)
+        coalescer.cancelAll()
+        XCTAssertFalse(cancelEngine.isRefreshing, "Cancelling work in coalescer must immediately clear isRefreshing")
+        XCTAssertTrue(cancelEngine.loadingSelectors.isEmpty)
+    }
+
+    func testSplitPaneSizeWireValueRoundTripsExtremeValidSizes() throws {
+        for raw in [
+            "33%", "1%", "99%", "99.999%", "0.001%", "0.4px", "0.999px", "360px", "360.5px",
+            "0.00004", "0.999999", "1e-12",
+        ] {
+            let parsed = try XCTUnwrap(SplitPaneSize.parse(raw), "Expected \(raw) to parse")
+            let wire = parsed.wireValue
+            XCTAssertFalse(
+                ["0%", "100%", "0px", "0"].contains(wire),
+                "SplitPaneSize(\(raw)).wireValue produced invalid wire token '\(wire)'"
+            )
+            let reparsed = try XCTUnwrap(SplitPaneSize.parse(wire), "Expected wireValue '\(wire)' from '\(raw)' to re-parse")
+            XCTAssertEqual(parsed, reparsed, "Round-trip mismatch for '\(raw)' via '\(wire)'")
+
+            let disposition = Disposition.splitRight(parsed)
+            XCTAssertEqual(Disposition(wireValue: disposition.wireValue), disposition)
+        }
+    }
+
+    func testToSavedPipelineStepStripsEphemeralLiveTargetHandles() {
+        let paneHandle = LiveTargetHandle.pane(UUID()).wireValue
+        let tabHandle = LiveTargetHandle.tab(UUID()).wireValue
+
+        let paneStep = CommandBindingStep(
+            commandID: CommandID.openURI,
+            title: "Open",
+            baseParameters: BuiltInExecutableCommands.openURI.parameters,
+            arguments: [
+                "uri": .literal(.string("https://example.com")),
+                CommandParameterID.disposition: .literal(.string(paneHandle)),
+            ]
+        )
+        let savedPane = paneStep.toSavedPipelineStep()
+        XCTAssertEqual(savedPane.arguments["uri"], .literal(.string("https://example.com")))
+        XCTAssertNil(savedPane.arguments[CommandParameterID.disposition], "Saved pipeline must strip ephemeral pane:<uuid> handles")
+
+        let tabStep = CommandBindingStep(
+            commandID: CommandID.openURI,
+            title: "Open",
+            baseParameters: BuiltInExecutableCommands.openURI.parameters,
+            arguments: [
+                "uri": .literal(.string("https://example.com")),
+                CommandParameterID.disposition: .literal(.string(tabHandle)),
+            ]
+        )
+        XCTAssertNil(tabStep.toSavedPipelineStep().arguments[CommandParameterID.disposition], "Saved pipeline must strip ephemeral tab:<uuid> handles")
+
+        let portableStep = CommandBindingStep(
+            commandID: CommandID.openURI,
+            title: "Open",
+            baseParameters: BuiltInExecutableCommands.openURI.parameters,
+            arguments: [
+                "uri": .literal(.string("https://example.com")),
+                CommandParameterID.disposition: .literal(.string("split-right:33%")),
+            ]
+        )
+        XCTAssertEqual(
+            portableStep.toSavedPipelineStep().arguments[CommandParameterID.disposition],
+            .literal(.string("split-right:33%")),
+            "Portable disposition literals must be preserved when saving"
+        )
+
+        let pipedStep = CommandBindingStep(
+            commandID: CommandID.openURI,
+            title: "Open",
+            baseParameters: BuiltInExecutableCommands.openURI.parameters,
+            arguments: [
+                "uri": .literal(.string("https://example.com")),
+                CommandParameterID.disposition: .output(stepIndex: 0, field: "pane"),
+            ]
+        )
+        XCTAssertEqual(
+            pipedStep.toSavedPipelineStep().arguments[CommandParameterID.disposition],
+            .output(stepIndex: 0, field: "pane"),
+            "Dynamic piped pane output bindings must be preserved when saving"
+        )
+    }
+
+    func testAppRegisteredCommandExecutedFromCommandSessionDismissesOmnibar() async throws {
+        let store = try makeCommandPipelineTestStore()
+        let workspace = WorkspaceRootView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: .workspace(UUID()),
+            switchGroup: { _ in },
+            openSettings: {}
+        )
+        let sceneID = "test-app-cmd-dismiss-\(UUID().uuidString)"
+        workspace.commandBridge.dispatchHandler = { target, input in
+            await workspace.dispatchCommandTargetAsync(target, input: input)
+        }
+        workspace.syncSceneRegistrations(
+            sceneID: sceneID,
+            capabilities: CommandMenuCapabilities(hasActiveWorkspace: true)
+        )
+        defer {
+            WorkspaceCommandRouter.shared.unregister(sceneID: sceneID, token: workspace.commandBridge.commandToken)
+            store.pluginHost.unregisterScene(sceneID: sceneID, token: workspace.commandBridge.pluginToken)
+        }
+
+        let appCommandID = "app.test.dismiss-\(UUID().uuidString.lowercased())"
+        var performCount = 0
+        WorkspaceCommandRouter.shared.registerAppCommand(AppCommandRegistration(
+            id: appCommandID,
+            executionMode: "ui",
+            isAvailable: { true },
+            unavailableReason: { nil },
+            perform: { _, _, _ in
+                performCount += 1
+                return .executed(nil)
+            }
+        ))
+
+        let session = LauncherCommandSession(
+            commandID: appCommandID,
+            title: "Test App Command",
+            systemImage: "command",
+            footerVerb: "run",
+            baseTarget: .command(id: appCommandID),
+            parameters: [CommandParameter(id: "arg", placeholder: "arg", kind: .text, isOptional: true)]
+        )
+        workspace.launcherSession.open(LauncherPresentationState(
+            tab: .commands,
+            commandSession: session
+        ))
+        XCTAssertTrue(workspace.launcherSession.isOpen)
+        XCTAssertNotNil(workspace.launcherSession.presentation.commandSession)
+
+        // Executing via .pipeline (single-step commandSession execution) must return .dismissed, not .prompt.
+        let pipelineOutcome = await workspace.handleLauncherDispatch(.pipeline(
+            steps: session.toPipelineSteps(),
+            snapshot: workspace.capturePipelineContext(.interactive()),
+            validate: false
+        ))
+        XCTAssertEqual(pipelineOutcome, .dismissed, "App command executed from commandSession must dismiss the Omnibar")
+        XCTAssertEqual(performCount, 1)
+
+        // Executing via .command when launcherSession stays open with an old commandSession must also return .dismissed.
+        workspace.launcherSession.open(LauncherPresentationState(
+            tab: .commands,
+            commandSession: session
+        ))
+        let directOutcome = await workspace.handleLauncherDispatch(.command(
+            target: .command(id: appCommandID),
+            arguments: [:],
+            snapshot: workspace.capturePipelineContext(.interactive())
+        ))
+        XCTAssertEqual(directOutcome, .dismissed)
+        XCTAssertEqual(performCount, 2)
+    }
+
+    #if targetEnvironment(macCatalyst)
+    func testCommandRouterDispatchDestinationUsesKeySceneIDProviderForUnmanagedWindows() {
+        final class DummyDispatcher: WorkspaceCommandDispatcher, CommandTargetCatalog {
+            func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
+                .executed(nil)
+            }
+            func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
+                ResolvedCommandTargetInfo(title: "Dummy", subtitle: nil, systemImage: "command", isStale: false)
+            }
+        }
+        let tracker = ActiveSceneTracker()
+        let managedSceneID = "managed-\(UUID().uuidString)"
+        let unmanagedSceneID = "unmanaged-\(UUID().uuidString)"
+        tracker.markActive(sceneID: managedSceneID)
+
+        var currentKeySceneID: String? = unmanagedSceneID
+        let router = WorkspaceCommandRouter(tracker: tracker, keySceneIDProvider: { currentKeySceneID })
+        let dummy = DummyDispatcher()
+        let token = router.register(
+            sceneID: managedSceneID,
+            dispatcher: dummy,
+            capabilities: CommandMenuCapabilities(hasActiveWorkspace: true),
+            catalog: dummy
+        )
+        defer { router.unregister(sceneID: managedSceneID, token: token) }
+
+        // Even though tracker still reports managedSceneID as active, live keySceneIDProvider reports unmanagedSceneID.
+        let dest = router.dispatchDestination(for: .command(id: CommandID.close), allowUnmanagedWindow: true)
+        if case .unmanagedWindow(let action, let sceneID) = dest {
+            XCTAssertEqual(action, .close)
+            XCTAssertEqual(sceneID, unmanagedSceneID)
+        } else {
+            XCTFail("Expected .unmanagedWindow for live key scene \(unmanagedSceneID)")
+        }
+
+        // When keySceneIDProvider points to the registered workspace scene, routes to .workspace.
+        currentKeySceneID = managedSceneID
+        let managedDest = router.dispatchDestination(for: .command(id: CommandID.close), allowUnmanagedWindow: true)
+        if case .workspace = managedDest {
+            // expected
+        } else {
+            XCTFail("Expected .workspace when keySceneIDProvider returns a registered scene")
+        }
+    }
+    #endif
 }
 
 @MainActor

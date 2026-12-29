@@ -403,9 +403,10 @@ struct LauncherCommandOptionsListView: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
+            let activeSelectedID = effectiveSelectedID
             ScrollViewReader { proxy in
                 List(selection: Binding(
-                    get: { effectiveSelectedID },
+                    get: { activeSelectedID },
                     set: { nextID in
                         guard let nextID, let row = rows.first(where: { $0.id == nextID }) else { return }
                         onSelectRow(row)
@@ -489,7 +490,7 @@ struct LauncherCommandOptionsListView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .onChange(of: effectiveSelectedID) { _, next in
+                .onChange(of: activeSelectedID) { _, next in
                     guard let next else { return }
                     proxy.scrollTo(next)
                 }

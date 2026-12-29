@@ -129,6 +129,7 @@ final class ParameterRefreshCoalescer {
         let flag: CancellationFlag
         let task: Task<Void, Never>
         let deadlineTask: Task<Void, Never>
+        let onFinish: (@MainActor () -> Void)?
     }
 
     static let shared = ParameterRefreshCoalescer()
@@ -145,13 +146,16 @@ final class ParameterRefreshCoalescer {
     }
 
     /// Schedules coalesced async work for `key`, cancelling any prior in-flight work for the same key.
+    /// `onFinish` is guaranteed to run at most once on `@MainActor` across normal completion,
+    /// pool-acquire failure, timeout, explicit cancel, supersede, and session retirement.
     func schedule<Result: Sendable>(
         key: WorkKey,
         workspaceID: String,
         pluginID: String,
         timeout: Duration = .seconds(5),
         operation: @escaping @MainActor (CancellationFlag) async -> Result,
-        onResult: @escaping @MainActor (Result) -> Void
+        onResult: @escaping @MainActor (Result) -> Void,
+        onFinish: (@MainActor () -> Void)? = nil
     ) {
         cancel(key: key)
         let ownerToken = UUID()
@@ -171,9 +175,13 @@ final class ParameterRefreshCoalescer {
             }
             guard !flag.isCancelled, !Task.isCancelled else { return }
             let result = await operation(flag)
-            guard !flag.isCancelled, !Task.isCancelled,
-                  self.activeWork[key]?.ownerToken == ownerToken else { return }
-            onResult(result)
+            if !flag.isCancelled, !Task.isCancelled,
+               let entry = self.takeIfCurrent(key: key, ownerToken: ownerToken) {
+                entry.onFinish?()
+                onResult(result)
+            } else {
+                self.finishIfCurrent(key: key, ownerToken: ownerToken)
+            }
         }
 
         let deadlineTask = Task { @MainActor [weak self] in
@@ -192,7 +200,8 @@ final class ParameterRefreshCoalescer {
             ownerToken: ownerToken,
             flag: flag,
             task: task,
-            deadlineTask: deadlineTask
+            deadlineTask: deadlineTask,
+            onFinish: onFinish
         )
     }
 
@@ -201,6 +210,7 @@ final class ParameterRefreshCoalescer {
         existing.flag.cancel()
         existing.deadlineTask.cancel()
         existing.task.cancel()
+        existing.onFinish?()
     }
 
     /// Retires all pending work belonging to an editor session (on dismissal, `reset()`, workspace switch, or teardown).
@@ -226,11 +236,15 @@ final class ParameterRefreshCoalescer {
         }
     }
 
+    private func takeIfCurrent(key: WorkKey, ownerToken: UUID) -> ActiveWork? {
+        guard activeWork[key]?.ownerToken == ownerToken else { return nil }
+        guard let entry = activeWork.removeValue(forKey: key) else { return nil }
+        entry.deadlineTask.cancel()
+        return entry
+    }
+
     private func finishIfCurrent(key: WorkKey, ownerToken: UUID) {
-        guard activeWork[key]?.ownerToken == ownerToken else { return }
-        if let entry = activeWork.removeValue(forKey: key) {
-            entry.deadlineTask.cancel()
-        }
+        takeIfCurrent(key: key, ownerToken: ownerToken)?.onFinish?()
     }
 }
 
@@ -407,13 +421,22 @@ struct CommandBindingStep: Equatable, Identifiable, Sendable {
         CommandPipelineStep(id: id, commandID: commandID, arguments: arguments)
     }
 
-    /// Strips `reuse == .perInvocation` literal bindings by removing the key so they are prompted on run.
+    /// Strips `reuse == .perInvocation` literal bindings and ephemeral session-local
+    /// `LiveTargetHandle` (`pane:<uuid>` / `tab:<uuid>`) literals from saved pipeline steps.
     func toSavedPipelineStep() -> CommandPipelineStep {
         var step = toPipelineStep()
-        for param in parameters where param.reuse == .perInvocation {
-            if case .literal = step.arguments[param.id] {
+        for param in parameters {
+            if param.reuse == .perInvocation, case .literal = step.arguments[param.id] {
+                step.arguments.removeValue(forKey: param.id)
+            } else if param.semanticType == .disposition,
+                      case .literal(let value) = step.arguments[param.id],
+                      LiveTargetHandle(value.stringValue) != nil {
                 step.arguments.removeValue(forKey: param.id)
             }
+        }
+        if case .literal(let value) = step.arguments[CommandParameterID.disposition],
+           LiveTargetHandle(value.stringValue) != nil {
+            step.arguments.removeValue(forKey: CommandParameterID.disposition)
         }
         return step
     }
@@ -464,6 +487,7 @@ final class CommandParameterBindingEngine {
     let workspaceID: String
     private let coalescer: ParameterRefreshCoalescer
     private let registry: ParameterTypeRegistry
+    private let refreshTimeout: Duration
     private let dynamicSchemaProvider: DynamicSchemaProvider?
     private let completionProvider: CompletionProvider?
 
@@ -472,6 +496,8 @@ final class CommandParameterBindingEngine {
     private(set) var completionsByParameterID: [String: [PluginCommandCompletion]] = [:]
     private(set) var loadingSelectors: Set<String> = []
     private(set) var loadingCompletions: Set<String> = []
+    private var loadingSelectorTokens: [String: UUID] = [:]
+    private var loadingCompletionTokens: [String: UUID] = [:]
 
     // Request-scoped completion + save state (used by LauncherView).
     private var completionResult: (request: CompletionRequest, items: [PluginCommandCompletion])?
@@ -479,7 +505,6 @@ final class CommandParameterBindingEngine {
     private var saveCancellationFlag: CancellationFlag?
     private var mutation: UInt64 = 0
     private(set) var isSaving = false
-    var selectedCompletionID: String?
 
     /// Single-step initializer for standalone editors such as `PathPinnedCommandsSettingsView`.
     init(
@@ -488,6 +513,7 @@ final class CommandParameterBindingEngine {
         workspaceID: String = "default",
         coalescer: ParameterRefreshCoalescer = .shared,
         registry: ParameterTypeRegistry = .shared,
+        refreshTimeout: Duration = .seconds(5),
         dynamicSchemaProvider: DynamicSchemaProvider? = nil,
         completionProvider: CompletionProvider? = nil
     ) {
@@ -495,6 +521,7 @@ final class CommandParameterBindingEngine {
         self.workspaceID = workspaceID
         self.coalescer = coalescer
         self.registry = registry
+        self.refreshTimeout = refreshTimeout
         self.dynamicSchemaProvider = dynamicSchemaProvider
         self.completionProvider = completionProvider
         self.step = step
@@ -506,12 +533,14 @@ final class CommandParameterBindingEngine {
         editorSessionID: UUID = UUID(),
         workspaceID: String = "default",
         coalescer: ParameterRefreshCoalescer = .shared,
-        registry: ParameterTypeRegistry = .shared
+        registry: ParameterTypeRegistry = .shared,
+        refreshTimeout: Duration = .seconds(5)
     ) {
         self.editorSessionID = editorSessionID
         self.workspaceID = workspaceID
         self.coalescer = coalescer
         self.registry = registry
+        self.refreshTimeout = refreshTimeout
         self.dynamicSchemaProvider = nil
         self.completionProvider = nil
         self.step = nil
@@ -542,8 +571,10 @@ final class CommandParameterBindingEngine {
                 stepID: current.id,
                 outputKey: .dynamicSchema(selectorParameterID: parameterID)
             )
+            let loadKey = selectorIDKey(stepID: current.id, selectorID: parameterID)
+            loadingSelectorTokens.removeValue(forKey: loadKey)
+            loadingSelectors.remove(loadKey)
             coalescer.cancel(key: key)
-            loadingSelectors.remove(selectorIDKey(stepID: current.id, selectorID: parameterID))
         }
     }
 
@@ -565,6 +596,7 @@ final class CommandParameterBindingEngine {
         }
         if let typeCompletions = registry.completions(for: param, query: query) {
             completionsByParameterID[parameterID] = typeCompletions
+            loadingCompletionTokens.removeValue(forKey: parameterID)
             loadingCompletions.remove(parameterID)
             return
         }
@@ -579,6 +611,8 @@ final class CommandParameterBindingEngine {
                 dependencyValues[depID] = value
             }
         }
+        let token = UUID()
+        loadingCompletionTokens[parameterID] = token
         loadingCompletions.insert(parameterID)
         let key = ParameterRefreshCoalescer.WorkKey(
             editorSessionID: editorSessionID,
@@ -591,27 +625,20 @@ final class CommandParameterBindingEngine {
             key: key,
             workspaceID: workspaceID,
             pluginID: pluginID,
+            timeout: refreshTimeout,
             operation: { flag in
                 await completionProvider(cmdID, param, query, dependencyValues, flag)
             },
             onResult: { [weak self] results in
                 guard let self else { return }
-                self.loadingCompletions.remove(parameterID)
                 self.completionsByParameterID[parameterID] = results
+            },
+            onFinish: { [weak self] in
+                guard let self, self.loadingCompletionTokens[parameterID] == token else { return }
+                self.loadingCompletionTokens.removeValue(forKey: parameterID)
+                self.loadingCompletions.remove(parameterID)
             }
         )
-    }
-
-    func displayTitle(
-        for parameterID: String,
-        value: CommandValue,
-        fallback: ((String, CommandValue) -> String?)? = nil
-    ) -> String {
-        if let param = resolvedSchema.parameter(id: parameterID),
-           let typeTitle = registry.displayTitle(for: param.semanticType, value: value, parameter: param) {
-            return typeTitle
-        }
-        return fallback?(parameterID, value) ?? value.displayText
     }
 
     private func refreshStandaloneDynamicGroup(forSelectorID selectorID: String) {
@@ -625,8 +652,9 @@ final class CommandParameterBindingEngine {
         guard case .literal(let selectorValue) = current.arguments[selectorID],
               selectorValue.isBoundValue,
               let dynamicSchemaProvider else {
-            coalescer.cancel(key: key)
+            loadingSelectorTokens.removeValue(forKey: loadKey)
             loadingSelectors.remove(loadKey)
+            coalescer.cancel(key: key)
             if var updated = step {
                 let pruned = updated.applyDynamicGroup(nil, forSelectorID: selectorID)
                 step = updated
@@ -635,6 +663,8 @@ final class CommandParameterBindingEngine {
             return
         }
 
+        let token = UUID()
+        loadingSelectorTokens[loadKey] = token
         loadingSelectors.insert(loadKey)
         let cmdID = current.commandID
         let pluginID = CommandID.pluginID(for: cmdID)
@@ -642,18 +672,22 @@ final class CommandParameterBindingEngine {
             key: key,
             workspaceID: workspaceID,
             pluginID: pluginID,
+            timeout: refreshTimeout,
             operation: { flag in
                 await dynamicSchemaProvider(cmdID, selectorID, selectorValue, flag)
             },
             onResult: { [weak self] group in
-                guard let self else { return }
-                self.loadingSelectors.remove(loadKey)
-                guard var updated = self.step else { return }
+                guard let self, var updated = self.step else { return }
                 let pruned = updated.applyDynamicGroup(group, forSelectorID: selectorID)
                 self.step = updated
                 for id in pruned {
                     self.completionsByParameterID.removeValue(forKey: id)
                 }
+            },
+            onFinish: { [weak self] in
+                guard let self, self.loadingSelectorTokens[loadKey] == token else { return }
+                self.loadingSelectorTokens.removeValue(forKey: loadKey)
+                self.loadingSelectors.remove(loadKey)
             }
         )
     }
@@ -662,26 +696,29 @@ final class CommandParameterBindingEngine {
 
     func reset() {
         mutation &+= 1
+        loadingSelectorTokens.removeAll()
+        loadingCompletionTokens.removeAll()
+        loadingSelectors.removeAll()
+        loadingCompletions.removeAll()
         coalescer.retire(editorSessionID: editorSessionID)
         saveCancellationFlag?.cancel()
         saveCancellationFlag = nil
         saveTask?.cancel()
         saveTask = nil
         isSaving = false
-        loadingSelectors.removeAll()
-        loadingCompletions.removeAll()
         completionResult = nil
-        selectedCompletionID = nil
     }
 
     func retire() {
+        loadingSelectorTokens.removeAll()
+        loadingCompletionTokens.removeAll()
+        loadingSelectors.removeAll()
+        loadingCompletions.removeAll()
         if let stepID = step?.id {
             coalescer.retire(editorSessionID: editorSessionID, stepID: stepID)
         } else {
             coalescer.retire(editorSessionID: editorSessionID)
         }
-        loadingSelectors.removeAll()
-        loadingCompletions.removeAll()
     }
 
     func completions(for request: CompletionRequest?) -> [PluginCommandCompletion] {
@@ -703,16 +740,13 @@ final class CommandParameterBindingEngine {
         current: () -> CompletionRequest?
     ) async {
         guard let request else {
-            completionResult = nil
-            selectedCompletionID = nil
+            if completionResult != nil {
+                completionResult = nil
+            }
             return
         }
-        let typeCompletions = registry.completions(for: request.parameter, query: request.query)
-        if let typeCompletions {
+        if let typeCompletions = registry.completions(for: request.parameter, query: request.query) {
             completionResult = (request, typeCompletions)
-            if !typeCompletions.contains(where: { $0.id == selectedCompletionID }) {
-                selectedCompletionID = typeCompletions.first?.id
-            }
             return
         }
 
@@ -724,10 +758,6 @@ final class CommandParameterBindingEngine {
         )
         guard !Task.isCancelled, request == current() else { return }
         completionResult = (request, items)
-        let augmented = Self.augmentedCompletions(items, for: request)
-        if !augmented.contains(where: { $0.id == selectedCompletionID }) {
-            selectedCompletionID = augmented.first?.id
-        }
     }
 
     /// Refreshes plugin dynamic parameter groups for bound selectors of `step` via `ParameterRefreshCoalescer`.
@@ -745,6 +775,7 @@ final class CommandParameterBindingEngine {
         let targets = selectorIDs ?? step.pluginDynamicSelectorIDs
         var scheduled: [(selectorID: String, value: CommandValue)] = []
         for selectorID in targets {
+            let loadKey = selectorIDKey(stepID: step.id, selectorID: selectorID)
             let key = ParameterRefreshCoalescer.WorkKey(
                 editorSessionID: editorSessionID,
                 stepID: step.id,
@@ -753,8 +784,9 @@ final class CommandParameterBindingEngine {
             if case .literal(let value) = step.arguments[selectorID], value.isBoundValue {
                 scheduled.append((selectorID, value))
             } else {
+                loadingSelectorTokens.removeValue(forKey: loadKey)
+                loadingSelectors.remove(loadKey)
                 coalescer.cancel(key: key)
-                loadingSelectors.remove(selectorIDKey(stepID: step.id, selectorID: selectorID))
                 onGroup(selectorID, nil)
             }
         }
@@ -772,11 +804,14 @@ final class CommandParameterBindingEngine {
                 stepID: step.id,
                 outputKey: .dynamicSchema(selectorParameterID: item.selectorID)
             )
+            let token = UUID()
+            loadingSelectorTokens[loadKey] = token
             loadingSelectors.insert(loadKey)
             coalescer.schedule(
                 key: key,
                 workspaceID: workspaceID,
                 pluginID: pluginID,
+                timeout: refreshTimeout,
                 operation: { flag in
                     guard !flag.isCancelled else {
                         return DynamicParameterGroup(parentParameterID: item.selectorID, parameters: [])
@@ -789,14 +824,17 @@ final class CommandParameterBindingEngine {
                     )
                 },
                 onResult: { [weak self] group in
-                    guard let self else { return }
-                    self.loadingSelectors.remove(loadKey)
-                    guard isCurrent() else { return }
+                    guard self != nil, isCurrent() else { return }
                     onGroup(item.selectorID, group.parameters.isEmpty ? nil : group)
                     remaining -= 1
                     if remaining == 0 {
                         onAllSettled?()
                     }
+                },
+                onFinish: { [weak self] in
+                    guard let self, self.loadingSelectorTokens[loadKey] == token else { return }
+                    self.loadingSelectorTokens.removeValue(forKey: loadKey)
+                    self.loadingSelectors.remove(loadKey)
                 }
             )
         }

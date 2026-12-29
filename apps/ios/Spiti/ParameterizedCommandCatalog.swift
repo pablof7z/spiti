@@ -169,10 +169,14 @@ final class ParameterizedCommandCatalog {
         boundArguments: [String: CommandValue] = [:],
         liveTargets: LauncherLiveTargetsSnapshot? = nil
     ) -> String {
-        let resolvedParam = parameter ?? command(id: commandID)?.parameters.first { $0.id == parameterID }
-            ?? ParameterTypeRegistry.shared.resolveSchema(
-                base: command(id: commandID)?.parameters ?? []
-            ).parameter(id: parameterID)
+        let resolvedParam: CommandParameter?
+        if let parameter {
+            resolvedParam = parameter
+        } else {
+            let baseParams = command(id: commandID)?.parameters ?? []
+            resolvedParam = baseParams.first { $0.id == parameterID }
+                ?? ParameterTypeRegistry.shared.resolveSchema(base: baseParams).parameter(id: parameterID)
+        }
         if let resolvedParam, resolvedParam.semanticType == .disposition {
             if let typeTitle = ParameterTypeRegistry.shared.displayTitle(
                 for: resolvedParam.semanticType,
@@ -185,9 +189,14 @@ final class ParameterizedCommandCatalog {
                 return liveTargets?.displayLabel(for: handle) ?? handle.staleLabel
             }
         }
-        return BuiltInExecutableCommands.definition(for: commandID)?.display(parameterID, value, store)
-            ?? store?.pluginHost.displayTitle(for: commandID, parameterID: parameterID, value: value)
-            ?? value.displayText
+        if let builtInDisplay = BuiltInExecutableCommands.definition(for: commandID)?.display(parameterID, value, store) {
+            return builtInDisplay
+        }
+        if CommandID.isPluginCommand(commandID),
+           let pluginDisplay = store?.pluginHost.displayTitle(for: commandID, parameterID: parameterID, value: value) {
+            return pluginDisplay
+        }
+        return value.displayText
     }
 
     /// Structured spec-driven preview shared across the Omnibar live command bar,
@@ -204,7 +213,15 @@ final class ParameterizedCommandCatalog {
         liveTargets: LauncherLiveTargetsSnapshot? = nil
     ) -> CommandPreview {
         let normalized = CommandID.normalize(canonicalCommandID)
-        let descriptor = command(id: normalized)
+        let descriptor: ExecutableCommandDescriptor? = {
+            if let builtIn = BuiltInExecutableCommands.descriptor(for: normalized) {
+                return builtIn
+            }
+            if fallbackTitle == nil || explicitParameters == nil {
+                return command(id: normalized)
+            }
+            return nil
+        }()
         let literalArgs = CommandPipelineStep.literalArguments(in: arguments)
         let resolvedParameters = explicitParameters
             ?? parameters(forCommandID: normalized, boundArguments: literalArgs)
@@ -240,46 +257,6 @@ final class ParameterizedCommandCatalog {
                 liveTargets: liveTargets
             )
         }
-    }
-
-    /// Single shared plain-text formatter for parameterized command labels across Saved Commands,
-    /// Pinned Commands, Recents, and keymaps.
-    func formattedParameterizedTitle(
-        pluginHost: SpitiPluginHost,
-        canonicalCommandID: String,
-        fallbackTitle: String,
-        parameterSummary: String?,
-        parameters: [CommandParameter],
-        boundArguments: [String: CommandValue],
-        includePluginPrefix: Bool,
-        liveTargets: LauncherLiveTargetsSnapshot? = nil
-    ) -> String {
-        let pluginPrefix: String? = {
-            guard includePluginPrefix,
-                  CommandID.isPluginCommand(canonicalCommandID),
-                  let hostCmd = pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == canonicalCommandID }) else {
-                return nil
-            }
-            return hostCmd.pluginDisplayName
-        }()
-        return CommandPreviewFormatter.format(
-            fallbackTitle: fallbackTitle,
-            parameterSummary: parameterSummary,
-            parameters: parameters,
-            arguments: boundArguments.mapValues(CommandStepArgument.literal),
-            includeUnboundRequiredPlaceholders: false,
-            pluginPrefix: pluginPrefix,
-            liveTargets: liveTargets
-        ) { param, value in
-            displayArgument(
-                for: canonicalCommandID,
-                parameter: param,
-                parameterID: param.id,
-                value: value,
-                boundArguments: boundArguments,
-                liveTargets: liveTargets
-            )
-        }.plainText
     }
 
     static func commandParameters(id: String, pluginHost: SpitiPluginHost?) -> [CommandParameter] {

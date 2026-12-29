@@ -170,20 +170,21 @@ impl SplitPaneSize {
         match self {
             Self::Fraction(value) => {
                 let pct = value * 100.0;
-                if (pct.round() - pct).abs() < 0.01 {
-                    format!("{}%", pct.round() as i64)
+                let rounded = pct.round();
+                if (1.0..=99.0).contains(&rounded) && (rounded - pct).abs() < 0.01 {
+                    format!("{}%", rounded as i64)
                 } else {
-                    let mut s = format!("{:.4}", value);
-                    while s.ends_with('0') {
-                        s.pop();
-                    }
-                    if s.ends_with('.') {
-                        s.pop();
-                    }
-                    s
+                    format!("{}", value)
                 }
             }
-            Self::Pixels(px) => format!("{}px", px.round() as i64),
+            Self::Pixels(px) => {
+                let rounded = px.round();
+                if px >= 1.0 && rounded <= 1e15 && (rounded - px).abs() < 0.01 {
+                    format!("{}px", rounded as i64)
+                } else {
+                    format!("{}px", px)
+                }
+            }
         }
     }
 }
