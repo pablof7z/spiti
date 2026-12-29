@@ -434,7 +434,7 @@ final class PluginHostTests: XCTestCase {
             role: "human"
         )
 
-        // Initial editorDecorations call schedules async pad/list without blocking @MainActor or bumping dataRevision
+        // Initial editorDecorations call schedules async Pad projection without blocking @MainActor or bumping dataRevision
         let revBeforeList = store.pluginHost.noteData.dataRevision(for: logicalPath)
         var decorations = store.pluginHost.editorDecorations(for: logicalPath)
         for _ in 0..<50 where decorations.isEmpty {
@@ -1647,7 +1647,7 @@ final class PluginHostTests: XCTestCase {
         wideWindow.makeKeyAndVisible()
         defer { wideWindow.isHidden = true }
 
-        // Pump runloop for async pad/list load + glyph rect projection
+        // Pump runloop for async Pad projection load + glyph rect projection
         for _ in 0..<25 {
             wideController.view.layoutIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
@@ -1709,13 +1709,33 @@ final class PluginHostTests: XCTestCase {
             for: logicalPath, pluginID: "pad", actionID: "send-review",
             payload: answer, author: "Reviewer", role: "human"
         )
-        for _ in 0..<25 {
+        func hasSavedDecision() -> Bool {
+            var visited = Set<ObjectIdentifier>()
+            func containsDecision(_ object: NSObject) -> Bool {
+                guard visited.insert(ObjectIdentifier(object)).inserted else { return false }
+                if object.accessibilityLabel == "Saved answer: Start Tuesday" { return true }
+                if object.accessibilityElements?.contains(where: {
+                    ($0 as? NSObject).map(containsDecision) ?? false
+                }) == true { return true }
+                let count = object.accessibilityElementCount()
+                if count != NSNotFound, count > 0 {
+                    for index in 0..<count {
+                        if let child = object.accessibilityElement(at: index) as? NSObject,
+                           containsDecision(child) { return true }
+                    }
+                }
+                return (object as? UIView)?.subviews.contains(where: containsDecision) ?? false
+            }
+            return containsDecision(wideController.view)
+        }
+        for _ in 0..<50 {
             wideController.view.layoutIfNeeded()
-            if store.pluginHost.anchoredBlocks(for: logicalPath).first?.block.contentVersion != initialBlock.block.contentVersion { break }
+            if hasSavedDecision() { break }
             try await Task.sleep(for: .milliseconds(20))
         }
+        XCTAssertTrue(hasSavedDecision(), "Saved decision should render in the existing inline block")
         let savedBlock = try XCTUnwrap(store.pluginHost.anchoredBlocks(for: logicalPath).first)
-        XCTAssertNotEqual(savedBlock.block.contentVersion, initialBlock.block.contentVersion)
+        XCTAssertEqual(savedBlock.block, initialBlock.block)
         XCTAssertEqual(savedBlock.block.utf16SourceRange, initialBlock.block.utf16SourceRange)
         XCTAssertEqual(store.markdown[notePath], markdown)
 
@@ -1877,8 +1897,26 @@ final class PluginHostTests: XCTestCase {
 
         // 3. Bumping documentRevision while rev-1 load is in flight: releasing rev-1 must discard stale results and trigger rev-2.
         ctx.gatedNoteData.currentDocumentRevision = 2
-        let stalePayload = #"{"threads":[{"id":"t-stale","metadata":{},"created_at_ms":1,"resolved_anchor":{"status":"resolved","utf16_start":0,"utf16_end":4,"exact":"Note"},"messages":[{"id":"m1","role":"human","author":"A","body":"stale","at_ms":1}]}]}"#
-        let freshPayload = #"{"threads":[{"id":"t-fresh","metadata":{},"created_at_ms":2,"resolved_anchor":{"status":"resolved","utf16_start":2,"utf16_end":8,"exact":"Fresh"},"messages":[{"id":"m2","role":"human","author":"A","body":"fresh","at_ms":2}]}]}"#
+        func projectionJSON(id: String, start: Int, end: Int, quote: String) throws -> String {
+            let value: [String: Any] = [
+                "binding": ["workspace": "test", "endpoint": "test", "document": "414D4DAB-3962-4F25-8220-8AD3707F78F4"],
+                "incarnation": "EFB9280F-A225-4BD3-AE06-71FA4C151712",
+                "path": "/note-a",
+                "result": [
+                    "threads": [[
+                        "id": id, "created_at_ms": 1,
+                        "anchor": ["start_cursor": [], "end_cursor": [], "exact": quote,
+                                   "prefix": "", "suffix": "", "hint_utf16_start": start],
+                        "messages": [["id": "m1", "role": "human", "author": "A", "body": quote, "at_ms": 1]]
+                    ]],
+                    "placements": [id: ["status": "resolved", "utf16_start": start, "utf16_end": end, "exact": quote]],
+                    "text_revision": [1], "markdown": "Note Fresh"
+                ]
+            ]
+            return String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
+        }
+        let stalePayload = try projectionJSON(id: "t-stale", start: 0, end: 4, quote: "Note")
+        let freshPayload = try projectionJSON(id: "t-fresh", start: 2, end: 8, quote: "Fresh")
 
         plugin.onHostAttached(context: ctx)
         _ = plugin.editorDecorations(for: "/note-a", context: ctx)

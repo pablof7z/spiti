@@ -7,7 +7,7 @@ import SwiftUI
 struct PadAnnotationCardView: View {
     let plugin: PadUIPlugin
     let threadID: String
-    let thread: PadThreadDTO?
+    let state: PadUIPlugin.Route
     let logicalPath: String
     let isFocused: Bool
     let context: any PluginHostContext
@@ -21,7 +21,7 @@ struct PadAnnotationCardView: View {
     var body: some View {
         let compact = width == .compact
         VStack(alignment: .leading, spacing: 8) {
-            if let thread {
+            if let thread = state.threads.first(where: { $0.id == threadID }) {
                 if isFocused {
                     HStack {
                         if compact {
@@ -44,7 +44,7 @@ struct PadAnnotationCardView: View {
                     }
                     Divider()
                     PadReplyComposer(
-                        review: plugin.review(for: logicalPath, context: context),
+                        review: state.review,
                         thread: thread, logicalPath: logicalPath, context: context
                     )
                     if thread.isHighlight {
@@ -237,13 +237,14 @@ struct PadAnnotationsPopoverView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var width
-    @State private var threads: [PadThreadDTO] = []
-    @State private var isLoading: Bool = true
+    @State private var registeredReview: PadReview?
     @State private var expanded: Set<String> = []
     @State private var presenter = UUID()
     @State private var needsSelection = false
 
-    private var review: PadReview { plugin.review(for: logicalPath, context: context) }
+    private var state: PadUIPlugin.Route { plugin.projection(for: logicalPath, context: context) }
+    private var review: PadReview { state.review }
+    private var threads: [PadThreadDTO] { state.threads }
 
     private var stale: [PadReview.Draft] {
         let threadsByID = Dictionary(uniqueKeysWithValues: threads.map { ($0.id, $0) })
@@ -258,7 +259,9 @@ struct PadAnnotationsPopoverView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 let newComments = review.pending.filter(\.isNewComment)
-                if isLoading && threads.isEmpty && newComments.isEmpty {
+                if let error = state.error, threads.isEmpty && newComments.isEmpty && stale.isEmpty {
+                    ContentUnavailableView("Annotations unavailable", systemImage: "exclamationmark.bubble", description: Text(error))
+                } else if state.isLoading && threads.isEmpty && newComments.isEmpty {
                     ProgressView()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if threads.isEmpty && stale.isEmpty && newComments.isEmpty {
@@ -328,18 +331,17 @@ struct PadAnnotationsPopoverView: View {
                     }
                 }
             }
-            .task(id: logicalPath) {
-                await reload()
-            }
-            .onReceive(context.noteData.documentChanges(for: logicalPath)) { _ in
-                Task { @MainActor in
-                    await reload()
-                }
-            }
         }
         .frame(minWidth: 300, idealWidth: 340, minHeight: 260, idealHeight: 380)
-        .onAppear { review.presentAnnotations(presenter, from: origin) }
-        .onDisappear { review.dismissAnnotations(presenter, from: origin) }
+        .onChange(of: ObjectIdentifier(review), initial: true) {
+            registeredReview?.dismissAnnotations(presenter, from: origin)
+            review.presentAnnotations(presenter, from: origin)
+            registeredReview = review
+        }
+        .onDisappear {
+            registeredReview?.dismissAnnotations(presenter, from: origin)
+            registeredReview = nil
+        }
         .accessibilityIdentifier("pad-annotations-popover")
         .alert("Select a passage or place the caret in the note to comment.", isPresented: $needsSelection) {
             Button("OK", role: .cancel) {}
@@ -458,11 +460,7 @@ struct PadAnnotationsPopoverView: View {
         else { needsSelection = true }
     }
 
-    private func reload() async {
-        isLoading = true
-        defer { isLoading = false }
-        threads = await plugin.reviewThreads(for: logicalPath, context: context)
-    }
+
 }
 
 

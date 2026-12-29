@@ -251,6 +251,7 @@ public struct PluginEditorDecoration: Identifiable, Equatable, Sendable {
     public let style: PluginEditorDecorationStyle
     public let accessibilityLabel: String
     public let showsPreview: Bool
+    public let sourceBasis: PluginEditorSourceBasis?
 
     public init(
         id: String,
@@ -258,7 +259,8 @@ public struct PluginEditorDecoration: Identifiable, Equatable, Sendable {
         utf16SourceRange: Range<Int>,
         style: PluginEditorDecorationStyle,
         accessibilityLabel: String,
-        showsPreview: Bool = true
+        showsPreview: Bool = true,
+        sourceBasis: PluginEditorSourceBasis? = nil
     ) {
         self.id = id
         self.pluginID = pluginID
@@ -266,6 +268,7 @@ public struct PluginEditorDecoration: Identifiable, Equatable, Sendable {
         self.style = style
         self.accessibilityLabel = accessibilityLabel
         self.showsPreview = showsPreview
+        self.sourceBasis = sourceBasis
     }
 }
 

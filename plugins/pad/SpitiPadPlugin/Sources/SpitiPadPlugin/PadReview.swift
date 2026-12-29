@@ -6,7 +6,7 @@ struct PadReviewRequest: Encodable, Sendable {
     let entries: [Entry]
     let comments: [NewComment]
 
-    struct NewComment: Encodable, Sendable {
+    struct NewComment: Encodable, Equatable, Sendable {
         let draftID: String
         let body: String
         let capture: PadCapturedComment
@@ -17,7 +17,7 @@ struct PadReviewRequest: Encodable, Sendable {
         }
     }
 
-    struct Entry: Encodable, Sendable {
+    struct Entry: Encodable, Equatable, Sendable {
         let threadID: String
         let body: String
         let answer: PadAnswerDTO?
@@ -43,11 +43,11 @@ struct PadCommentSelection: Encodable, Sendable {
     }
 }
 
-struct PadCapturedComment: Codable, Sendable {
+struct PadCapturedComment: Codable, Equatable, Sendable {
     let documentID: String
     let anchor: Anchor
 
-    struct Anchor: Codable, Sendable {
+    struct Anchor: Codable, Equatable, Sendable {
         let startCursor: [UInt8]
         let endCursor: [UInt8]
         let exact: String
@@ -70,9 +70,7 @@ struct PadCapturedComment: Codable, Sendable {
 }
 
 struct PadReviewResponse: Decodable, Sendable {
-    let threads: [PadThreadDTO]
     let created: [String: String]
-    let path: String
 }
 
 struct PadAnswerDTO: Codable, Hashable, Sendable {
@@ -151,7 +149,14 @@ final class PadReview {
 
     private(set) var drafts: [String: Draft] = [:]
     private(set) var isSending = false
-    private(set) var isUncertain = false
+    private struct Submission {
+        let request: PluginBoundNoteRequest<PadReviewRequest>
+        let entries: [PadReviewRequest.Entry]
+        let comments: [PadReviewRequest.NewComment]
+    }
+
+    private var submission: Submission?
+    var isUncertain: Bool { submission != nil && !isSending }
     var error: String?
     private var annotations: [PluginEditorOrigin: UUID] = [:]
 
@@ -183,6 +188,16 @@ final class PadReview {
         draft.owner = owner
         drafts[thread.id] = draft
         return draft
+    }
+
+    func adoptUnboundDrafts(from source: PadReview, for document: UUID) {
+        guard source !== self else { return }
+        for draft in source.drafts.values where draft.isNewComment {
+            guard let capture = draft.capture,
+                  UUID(uuidString: capture.documentID) == document,
+                  drafts[draft.id] == nil else { continue }
+            drafts[draft.id] = draft
+        }
     }
 
     func beginComment(_ draft: Draft) -> Bool {
@@ -222,10 +237,16 @@ final class PadReview {
     func send(
         threads: [PadThreadDTO],
         logicalPath: String,
+        binding: PluginNoteBinding,
+        incarnation: UUID,
         context: any PluginHostContext,
-        didCommit: @escaping @MainActor ([PadThreadDTO]) -> Void
+        didCommit: @escaping @MainActor (String) -> Void
     ) {
-        guard !isSending, !isUncertain else { return }
+        guard !isSending else { return }
+        if let submission {
+            dispatch(submission, logicalPath: logicalPath, context: context, didCommit: didCommit)
+            return
+        }
         for draft in drafts.values where
             !draft.bodySession.settleIfMounted() || !draft.wordingSession.settleIfMounted()
         {
@@ -262,57 +283,68 @@ final class PadReview {
         let entries = pending.compactMap(\.entry)
         let comments = pending.compactMap(\.newComment)
         guard !entries.isEmpty || !comments.isEmpty else { return }
+        let request = PluginBoundNoteRequest(
+            payload: PadReviewRequest(entries: entries, comments: comments),
+            binding: binding, incarnation: incarnation, attempt: UUID()
+        )
+        let frozen = Submission(request: request, entries: entries, comments: comments)
+        submission = frozen
+        dispatch(frozen, logicalPath: logicalPath, context: context, didCommit: didCommit)
+    }
+
+    private func dispatch(
+        _ frozen: Submission,
+        logicalPath: String,
+        context: any PluginHostContext,
+        didCommit: @escaping @MainActor (String) -> Void
+    ) {
         isSending = true
         error = nil
         Task { @MainActor in
             defer { isSending = false }
             do {
-                let result = try await context.noteData.invokeNoteAction(
+                let response = try await context.noteData.invokeNoteAction(
                     for: logicalPath,
                     pluginID: "pad",
-                    actionID: "send-review",
-                    payload: PadReviewRequest(entries: entries, comments: comments),
+                    actionID: "commit-review",
+                    payload: frozen.request,
                     author: context.editor.currentUserName,
                     role: "human",
-                    returning: PadReviewResponse.self
+                    returning: PluginBoundNoteResult<PadReviewResponse>.self
                 )
-                for item in entries {
-                    drafts.removeValue(forKey: item.threadID)
+                for entry in frozen.entries where drafts[entry.threadID]?.entry == entry {
+                    drafts.removeValue(forKey: entry.threadID)
                 }
-                for comment in comments {
-                    let draft = drafts.removeValue(forKey: comment.draftID)
-                    if let threadID = result.created[comment.draftID] {
+                for comment in frozen.comments {
+                    let draft = drafts[comment.draftID]
+                    if draft?.newComment == comment {
+                        drafts.removeValue(forKey: comment.draftID)
+                    }
+                    if let threadID = response.result.created[comment.draftID] {
                         draft?.waiter?.resolve(.saved(.object([
-                            "path": .string(result.path),
+                            "path": .string(response.path),
                             "annotation": .string(threadID),
                         ])))
                     } else {
                         draft?.waiter?.cancel()
                     }
                 }
-                didCommit(result.threads)
+                submission = nil
+                didCommit(response.path)
             } catch let rejection as PluginNoteActionRejection {
+                submission = nil
                 self.error = rejection.detail
             } catch is PluginNoteTargetUnavailable {
-                isUncertain = true
                 self.error = "The note is unavailable. Your drafts are still here."
-                for comment in comments {
+                for comment in frozen.comments {
                     drafts[comment.draftID]?.waiter?.resolve(.unavailable)
                 }
-            } catch let failure as PluginTransportError {
-                switch failure {
-                case .unavailable, .unsupported:
-                    self.error = "Couldn’t send replies. Open the note and try again."
-                default:
-                    isUncertain = true
-                    self.error = "Send could not be confirmed. Your drafts are still here."
-                }
             } catch {
-                isUncertain = true
                 self.error = "Send could not be confirmed. Your drafts are still here."
             }
         }
     }
+
 }
 
 struct PadEditorReviewAccessory: View {
@@ -393,10 +425,10 @@ struct PadSendAccessory: View {
                 Text("\(review.pending.count) pending")
                     .font(.footnote).foregroundStyle(.primary)
                 if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                Button(review.isSending ? "Sending…" : review.error == nil ? "Send replies" : "Retry Send replies", action: send)
+                Button(review.isSending ? "Sending…" : review.isUncertain ? "Check Send" : review.error == nil ? "Send replies" : "Retry Send replies", action: send)
                     .buttonStyle(.borderedProminent)
                     .tint(SpitiPluginTheme.primaryActionTint)
-                    .disabled(review.isSending || review.isUncertain || !review.hasPending)
+                    .disabled(review.isSending || !review.hasPending)
             }
         }
         .padding(.horizontal, 12)

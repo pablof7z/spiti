@@ -765,12 +765,20 @@ impl SessionBaselineWriter {
 pub struct CheckpointStore {
     db: Connection,
     author: u64,
+    incarnation: uuid::Uuid,
+    pub(crate) running_note_actions: std::collections::HashSet<String>,
     access: watch::Sender<()>,
     changes: Arc<RoomChangeLog>,
     plugin_changes: Arc<BoundedRing<PluginChange>>,
     blobs: crate::blobs::LocalBlobStore,
     #[cfg(test)]
     plugin_registry: Option<Arc<crate::plugins::PluginRegistry>>,
+}
+
+pub(crate) struct NoteActionReceiptWrite<'a> {
+    pub document: uuid::Uuid,
+    pub identity: &'a str,
+    pub envelope: &'a [u8],
 }
 
 pub struct RoomCheckpoint {
@@ -950,6 +958,12 @@ impl CheckpointStore {
                  name TEXT PRIMARY KEY NOT NULL,
                  value BLOB NOT NULL
              ) STRICT;
+             CREATE TABLE IF NOT EXISTS note_action_receipt (
+                 document TEXT NOT NULL,
+                 identity TEXT NOT NULL,
+                 envelope BLOB NOT NULL,
+                 PRIMARY KEY (document, identity)
+             ) STRICT;
              CREATE TABLE IF NOT EXISTS room_checkpoint (
                  room TEXT PRIMARY KEY NOT NULL,
                  snapshot BLOB NOT NULL,
@@ -974,6 +988,11 @@ impl CheckpointStore {
              ) STRICT;",
         )?;
         search_index::create_tables(&db)?;
+        db.execute(
+            "INSERT OR IGNORE INTO peer_setting (name, value)
+             SELECT 'has-group-roster', X'01' FROM room_checkpoint WHERE room = ?1",
+            [PEOPLE_ROOM],
+        )?;
         let bytes: Vec<u8> = db.query_row(
             "SELECT peer_id FROM local_author WHERE singleton = 1",
             [],
@@ -989,6 +1008,8 @@ impl CheckpointStore {
         let store = Self {
             db,
             author,
+            incarnation: uuid::Uuid::new_v4(),
+            running_note_actions: Default::default(),
             access: watch::Sender::new(()),
             changes: Arc::new(RoomChangeLog::default()),
             plugin_changes: Arc::new(BoundedRing::default()),
@@ -1471,6 +1492,32 @@ impl CheckpointStore {
         self.commit_with_source(checkpoints, &[], settings, &[], None, None, true)
     }
 
+    pub(crate) fn incarnation(&self) -> uuid::Uuid {
+        self.incarnation
+    }
+
+    pub(crate) fn note_action_receipt(
+        &self,
+        document: uuid::Uuid,
+        identity: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT envelope FROM note_action_receipt WHERE document = ?1 AND identity = ?2",
+            )?
+            .query_row(params![document.to_string(), identity], |row| row.get(0))
+            .optional()?)
+    }
+
+    pub(crate) fn save_with_note_action_receipt(
+        &mut self,
+        checkpoints: &[(&str, &RoomCheckpoint)],
+        receipt: NoteActionReceiptWrite<'_>,
+    ) -> Result<()> {
+        self.commit_transaction(checkpoints, &[], &[], &[], None, None, true, Some(receipt))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn commit_with_source(
         &mut self,
@@ -1481,6 +1528,30 @@ impl CheckpointStore {
         source: Option<EndpointId>,
         local_origin: Option<u64>,
         broadcast_change: bool,
+    ) -> Result<()> {
+        self.commit_transaction(
+            checkpoints,
+            projections,
+            settings,
+            deleted_rooms,
+            source,
+            local_origin,
+            broadcast_change,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_transaction(
+        &mut self,
+        checkpoints: &[(&str, &RoomCheckpoint)],
+        projections: &[FileProjection],
+        settings: &[(&str, &[u8])],
+        deleted_rooms: &[&str],
+        source: Option<EndpointId>,
+        local_origin: Option<u64>,
+        broadcast_change: bool,
+        receipt: Option<NoteActionReceiptWrite<'_>>,
     ) -> Result<()> {
         #[cfg(test)]
         let custom_registry = self.plugin_registry.clone();
@@ -1498,6 +1569,12 @@ impl CheckpointStore {
                 params![name, value],
             )?;
         }
+        if let Some(receipt) = receipt {
+            transaction.execute(
+                "INSERT INTO note_action_receipt (document, identity, envelope) VALUES (?1, ?2, ?3)",
+                params![receipt.document.to_string(), receipt.identity, receipt.envelope],
+            )?;
+        }
         let mut catalog_written = false;
         for (room, checkpoint) in checkpoints {
             let document = &checkpoint.document;
@@ -1510,6 +1587,12 @@ impl CheckpointStore {
                     applied.includes_vv(coverage),
                     "confirmed coverage exceeds the local checkpoint"
                 );
+            }
+            if *room == PEOPLE_ROOM {
+                transaction.execute(
+                    "INSERT OR IGNORE INTO peer_setting (name, value) VALUES ('has-group-roster', X'01')",
+                    [],
+                )?;
             }
             if *room == CATALOG_ROOM {
                 let prev_applied: Option<Vec<u8>> = transaction
@@ -1989,6 +2072,8 @@ fn prune_tombstoned_plugin_data_in_tx(
         for note_id in dead_ids {
             let note_room = crate::workspace::note_room(note_id);
             del_room.execute([plugin_data_room(note_id)])?;
+            tx.prepare_cached("DELETE FROM note_action_receipt WHERE document = ?1")?
+                .execute([note_id.to_string()])?;
             del_prop.execute([&note_room])?;
             del_indexed.execute([&note_room])?;
         }

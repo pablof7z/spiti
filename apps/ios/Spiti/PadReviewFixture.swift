@@ -97,7 +97,7 @@ enum PadReviewFixture {
         if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_FAIL_FIRST_SEND"] == "1",
            let bridge = store.pluginHost.noteData as? SpitiPluginNoteDataBridge {
             bridge.beforeAction = { [weak bridge] path, pluginID, actionID in
-                guard path == reviewPath, pluginID == padID, actionID == "send-review" else { return }
+                guard path == reviewPath, pluginID == padID, actionID == "commit-review" else { return }
                 bridge?.beforeAction = nil
                 throw PluginNoteActionRejection(detail: "The workspace couldn’t save replies. Try again.")
             }

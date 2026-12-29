@@ -22,7 +22,7 @@ use spiti_plugin_api::{
 use uuid::Uuid;
 
 use crate::{
-    checkpoint::CheckpointStore,
+    checkpoint::{CheckpointStore, NoteActionReceiptWrite},
     workspace::{NOTE_CONTENT_TEXT, read_note_content},
 };
 
@@ -156,6 +156,7 @@ struct NoteActionSnapshot {
     note: LoroDoc,
     entries: Vec<PluginNoteEntry>,
     note_version: Vec<u8>,
+    text_revision: Vec<u8>,
     sidecar_version: Option<Vec<u8>>,
 }
 
@@ -166,6 +167,10 @@ impl PluginNoteSnapshot for NoteActionSnapshot {
 
     fn markdown(&self) -> Option<String> {
         Some(read_note_content(&self.note))
+    }
+
+    fn text_revision(&self) -> Option<&[u8]> {
+        Some(&self.text_revision)
     }
 
     fn entries(&self) -> &[PluginNoteEntry] {
@@ -190,6 +195,33 @@ impl PluginNoteSnapshot for NoteActionSnapshot {
 type CheckActionAdmission<'a> =
     dyn Fn(&mut CheckpointStore) -> Result<(), PluginError> + Send + Sync + 'a;
 
+/// The host compares the parsed JSON payload together with the registered action.
+pub(crate) struct NoteActionAttempt {
+    pub incarnation: Uuid,
+    pub identity: String,
+    pub request: serde_json::Value,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredNoteActionReceipt {
+    request: serde_json::Value,
+    result: serde_json::Value,
+}
+
+/// Owns the execution fence independently of the caller awaiting the response.
+struct RunningNoteAction<'a> {
+    store: &'a Mutex<CheckpointStore>,
+    key: String,
+}
+
+impl Drop for RunningNoteAction<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut store) = self.store.lock() {
+            store.running_note_actions.remove(&self.key);
+        }
+    }
+}
+
 /// Host implementation of `spiti_plugin_api::PluginNoteStore` backed by
 /// `CheckpointStore`'s sibling `plugin/<note_uuid>` room and `note/<note_uuid>`.
 pub struct LoroPluginNoteStore<'a> {
@@ -199,6 +231,7 @@ pub struct LoroPluginNoteStore<'a> {
     commit_message: Option<String>,
     local_origin: Option<u64>,
     mutated: std::sync::atomic::AtomicBool,
+    attempt: Option<NoteActionAttempt>,
     admission: Option<(&'a str, Box<CheckActionAdmission<'a>>)>,
 }
 
@@ -211,6 +244,7 @@ impl<'a> LoroPluginNoteStore<'a> {
             commit_message: None,
             local_origin: None,
             mutated: std::sync::atomic::AtomicBool::new(false),
+            attempt: None,
             admission: None,
         }
     }
@@ -231,6 +265,11 @@ impl<'a> LoroPluginNoteStore<'a> {
         check: impl Fn(&mut CheckpointStore) -> Result<(), PluginError> + Send + Sync + 'a,
     ) -> Self {
         self.admission = Some((plugin_id, Box::new(check)));
+        self
+    }
+
+    pub(crate) fn with_attempt(mut self, attempt: Option<NoteActionAttempt>) -> Self {
+        self.attempt = attempt;
         self
     }
 
@@ -298,6 +337,7 @@ impl<'a> LoroPluginNoteStore<'a> {
         room: &str,
         plugin_id: &str,
         patch: &PluginNotePatch,
+        receipt: Option<NoteActionReceiptWrite<'_>>,
     ) -> Result<(), PluginError> {
         let checkpoint = guard.load(room).map_err(store_failure)?;
         let map = Self::plugin_map(&checkpoint.document, plugin_id);
@@ -341,7 +381,17 @@ impl<'a> LoroPluginNoteStore<'a> {
         }
         checkpoint.document.commit();
 
-        if catalog_changed {
+        if let Some(receipt) = receipt {
+            let checkpoints = [(PLUGIN_DATA_ROOM, &catalog_doc), (room, &checkpoint)];
+            let checkpoints = if catalog_changed {
+                &checkpoints[..]
+            } else {
+                &checkpoints[1..]
+            };
+            guard
+                .save_with_note_action_receipt(checkpoints, receipt)
+                .map_err(store_failure)?;
+        } else if catalog_changed {
             guard
                 .save_all_with_local_origin(
                     &[(PLUGIN_DATA_ROOM, &catalog_doc), (room, &checkpoint)],
@@ -422,7 +472,7 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
         }
         let room = plugin_data_room(self.note_id);
         let mut guard = self.store.lock().map_err(store_failure)?;
-        self.save_patch(&mut guard, &room, plugin_id, &patch)
+        self.save_patch(&mut guard, &room, plugin_id, &patch, None)
     }
 
     fn apply_conditional_patch(
@@ -441,10 +491,43 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
         validate_key("plugin_id", plugin_id)?;
         let room = plugin_data_room(self.note_id);
         let note_room = crate::workspace::note_room(self.note_id);
+        // Acquire the execution slot only after an admitted exact receipt lookup.
+        // Keep it through preparation and all stale-snapshot retries.
+        let mut execution = None;
         for _ in 0..8 {
             let snapshot = {
                 let mut guard = self.store.lock().map_err(store_failure)?;
                 admit(&mut guard)?;
+                if let Some(attempt) = &self.attempt {
+                    if let Some(bytes) = guard
+                        .note_action_receipt(self.note_id, &attempt.identity)
+                        .map_err(store_failure)?
+                    {
+                        let receipt: StoredNoteActionReceipt =
+                            serde_json::from_slice(&bytes).map_err(store_failure)?;
+                        if receipt.request != attempt.request {
+                            return Err(store_failure(
+                                "The original review submission must be used.",
+                            ));
+                        }
+                        return Ok(receipt.result);
+                    }
+                    if execution.is_none() {
+                        if guard.incarnation() != attempt.incarnation {
+                            return Err(store_failure("The original review store is unavailable."));
+                        }
+                        let key = format!("{}/{}", self.note_id, attempt.identity);
+                        if !guard.running_note_actions.insert(key.clone()) {
+                            return Err(store_failure(
+                                "The original review submission is still running.",
+                            ));
+                        }
+                        execution = Some(RunningNoteAction {
+                            store: self.store,
+                            key,
+                        });
+                    }
+                }
                 let note_version = Self::version(&guard, &note_room)?
                     .ok_or_else(|| PluginError::NotFound("the note is unavailable".into()))?;
                 let note = guard.load(&note_room).map_err(store_failure)?.document;
@@ -455,7 +538,10 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
                 } else {
                     Vec::new()
                 };
+                let mut text_revision = guard.incarnation().as_bytes().to_vec();
+                text_revision.extend_from_slice(&note_version);
                 NoteActionSnapshot {
+                    text_revision,
                     note_id: self.note_id,
                     note,
                     entries,
@@ -476,7 +562,27 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
             let (patch, result) = prepared?;
             Self::validate_patch(plugin_id, &patch)?;
             if !patch.upserts.is_empty() || !patch.deletes.is_empty() {
-                self.save_patch(&mut guard, &room, plugin_id, &patch)?;
+                let envelope = self
+                    .attempt
+                    .as_ref()
+                    .map(|attempt| {
+                        serde_json::to_vec(&StoredNoteActionReceipt {
+                            request: attempt.request.clone(),
+                            result: result.clone(),
+                        })
+                    })
+                    .transpose()
+                    .map_err(store_failure)?;
+                let receipt =
+                    self.attempt
+                        .as_ref()
+                        .zip(envelope.as_deref())
+                        .map(|(attempt, envelope)| NoteActionReceiptWrite {
+                            document: self.note_id,
+                            identity: &attempt.identity,
+                            envelope,
+                        });
+                self.save_patch(&mut guard, &room, plugin_id, &patch, receipt)?;
             }
             return Ok(result);
         }
@@ -882,6 +988,96 @@ mod tests {
                 Some(r#""prepared again""#)
             );
         }
+    }
+
+    #[test]
+    fn exact_receipt_settles_after_execution_and_survives_root_deletion() {
+        let root = tempfile::tempdir().unwrap();
+        let db_path = root.path().join("live.sqlite");
+        let store = Mutex::new(CheckpointStore::open(&db_path).unwrap());
+        let note_id = Uuid::new_v4();
+        let room = crate::workspace::note_room(note_id);
+        let incarnation = {
+            let mut store = store.lock().unwrap();
+            let checkpoint = store.load(&room).unwrap();
+            write_note_content(&checkpoint.document, "A passage").unwrap();
+            store.save(&room, &checkpoint).unwrap();
+            store.incarnation()
+        };
+        let open = |request| {
+            LoroPluginNoteStore::new(&store, note_id, "/test".into())
+                .with_action_admission("pad", |_| Ok(()))
+                .with_attempt(Some(NoteActionAttempt {
+                    incarnation,
+                    identity: "attempt".into(),
+                    request,
+                }))
+        };
+        let request = serde_json::json!({"body": "frozen"});
+        let paused = std::sync::Barrier::new(2);
+        let resume = std::sync::Barrier::new(2);
+        let committed = serde_json::json!({"root": "t-receipt"});
+        let must_not_prepare =
+            |_: &dyn PluginNoteSnapshot| panic!("receipt check must not prepare a write");
+        std::thread::scope(|scope| {
+            let working = scope.spawn(|| {
+                open(request.clone()).apply_conditional_patch("pad", &|_| {
+                    paused.wait();
+                    resume.wait();
+                    Ok((
+                        PluginNotePatch {
+                            upserts: vec![PluginNoteEntry {
+                                key: "t-receipt".into(),
+                                value_json: "{}".into(),
+                            }],
+                            deletes: vec![],
+                        },
+                        committed.clone(),
+                    ))
+                })
+            });
+            paused.wait();
+            let concurrent =
+                open(request.clone()).apply_conditional_patch("pad", &must_not_prepare);
+            resume.wait();
+            assert!(matches!(concurrent, Err(PluginError::ProviderFailure(_))));
+            assert_eq!(working.join().unwrap().unwrap(), committed);
+        });
+        let root_store = LoroPluginNoteStore::new(&store, note_id, "/test".into());
+        assert_eq!(root_store.read_entries("pad").unwrap().len(), 1);
+        assert!(root_store.delete_entry("pad", "t-receipt").unwrap());
+        let check = open(request);
+        assert_eq!(
+            check
+                .apply_conditional_patch("pad", &must_not_prepare)
+                .unwrap(),
+            committed
+        );
+        assert!(!check.did_mutate());
+        assert!(
+            open(serde_json::json!({"body": "changed"}))
+                .apply_conditional_patch("pad", &must_not_prepare)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn missing_receipt_in_a_replaced_store_cannot_start_execution() {
+        let root = tempfile::tempdir().unwrap();
+        let db_path = root.path().join("state.sqlite");
+        let incarnation = CheckpointStore::open(&db_path).unwrap().incarnation();
+        let replacement = Mutex::new(CheckpointStore::open(&db_path).unwrap());
+        let note = LoroPluginNoteStore::new(&replacement, Uuid::new_v4(), "/test".into())
+            .with_action_admission("pad", |_| Ok(()))
+            .with_attempt(Some(NoteActionAttempt {
+                incarnation,
+                identity: "pending".into(),
+                request: serde_json::json!({"body": "frozen"}),
+            }));
+        let result =
+            note.apply_conditional_patch("pad", &|_| panic!("a new store cannot retry the write"));
+        assert!(matches!(result, Err(PluginError::ProviderFailure(_))));
+        assert!(!note.did_mutate());
     }
 
     #[test]

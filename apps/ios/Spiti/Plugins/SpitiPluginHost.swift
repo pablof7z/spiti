@@ -90,6 +90,7 @@ final class SpitiPluginHost: ObservableObject {
         let logicalPath: String
         let isActivePane: Bool
         var canUseSourceOffsets: () -> Bool = { true }
+        var canFocusDecoration: (PluginScopedID) -> Bool = { _ in true }
         let selectionProvider: () -> PluginEditorSelection?
         let toolbarModeProvider: () -> PluginScopedID?
         let handleCommand: (EditorPaneCommand) -> Bool

@@ -94,14 +94,14 @@ final class SpitiPluginEditorBridge: PluginEditorHost {
         logicalPath: String
     ) -> Bool {
         guard let binding = host?.editorBinding(in: origin, logicalPath: logicalPath),
-              binding.canUseSourceOffsets() else { return false }
+              binding.canUseSourceOffsets(), binding.canFocusDecoration(key) else { return false }
         guard binding.handleCommand(.scrollToSourceRange(range, pulseHighlight: true)) else { return false }
         return binding.handleCommand(.focusDecoration(key))
     }
 
     func focusEditorDecoration(_ key: PluginScopedID, in origin: PluginEditorOrigin, logicalPath: String) {
         guard let binding = host?.editorBinding(in: origin, logicalPath: logicalPath),
-              binding.canUseSourceOffsets() else { return }
+              binding.canUseSourceOffsets(), binding.canFocusDecoration(key) else { return }
         _ = binding.handleCommand(.focusDecoration(key))
     }
 

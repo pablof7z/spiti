@@ -9,6 +9,7 @@ use spiti_plugin_api::{
     PluginError, PluginNoteActionContext, ProviderAction, ProviderActionResult, StatusTone,
 };
 
+use crate::checkpoint::CheckpointStore;
 use crate::ffi::LocalNotes;
 use crate::logical_path::{LogicalPath, PathResolver};
 use crate::path_scope::PathScope;
@@ -1276,7 +1277,7 @@ impl LocalNotes {
             }
             _ => None,
         };
-        let result = self.invoke_plugin_note_action_internal(
+        let result = self.execute_plugin_note_action(
             &logical_path,
             &plugin_id,
             &action_id,
@@ -1345,6 +1346,71 @@ impl LocalNotes {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct NoteActionBinding {
+    workspace: String,
+    endpoint: String,
+    document: uuid::Uuid,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoundNoteAction {
+    binding: Option<NoteActionBinding>,
+    incarnation: Option<uuid::Uuid>,
+    attempt: Option<uuid::Uuid>,
+    payload: serde_json::Value,
+}
+
+fn unavailable_note() -> PluginError {
+    PluginError::CapabilityDenied("the note is unavailable".into())
+}
+
+fn admit_note_action(
+    store: &mut CheckpointStore,
+    document: uuid::Uuid,
+    endpoint: iroh::EndpointId,
+) -> Result<(NoteActionBinding, String, String), PluginError> {
+    let storage = store
+        .live_claim_path(document)
+        .map_err(|_| unavailable_note())?
+        .ok_or_else(unavailable_note)?;
+    let route = crate::logical_path::PathResolver::canonical_logical_path(&storage);
+    let group =
+        match crate::group_mobile::GroupMobile::people(store).map_err(|_| unavailable_note())? {
+            Some(people) => {
+                if !people.is_active_peer(&endpoint)
+                    || !people.peer_scope(&endpoint).matches_logical(&route)
+                {
+                    return Err(unavailable_note());
+                }
+                people.group.id.to_string()
+            }
+            None if store
+                .setting("has-group-roster")
+                .map_err(|_| unavailable_note())?
+                .is_some() =>
+            {
+                return Err(unavailable_note());
+            }
+            None => String::new(),
+        };
+    let workspace = if group.is_empty() {
+        format!("local:{}", store.author())
+    } else {
+        group.clone()
+    };
+    Ok((
+        NoteActionBinding {
+            workspace,
+            endpoint: endpoint.to_string(),
+            document,
+        },
+        route.as_str().to_owned(),
+        group,
+    ))
+}
+
 impl LocalNotes {
     /// Rust-internal parsed variant of `invoke_plugin_note_action` taking a parsed
     /// `serde_json::Value` payload and returning a parsed `NoteActionExecutionResult`.
@@ -1359,8 +1425,85 @@ impl LocalNotes {
         role: String,
         invocation_context: Option<spiti_plugin_api::CommandInvocationContext>,
     ) -> Result<NoteActionExecutionResult, FfiPluginError> {
-        let (note_id, canonical_path, group_id) =
-            self.resolve_note_for_plugin_action(logical_path, true)?;
+        self.execute_plugin_note_action(
+            logical_path,
+            plugin_id,
+            action_id,
+            payload,
+            author,
+            role,
+            invocation_context,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_plugin_note_action(
+        &self,
+        logical_path: &str,
+        plugin_id: &str,
+        action_id: &str,
+        mut payload: serde_json::Value,
+        author: String,
+        role: String,
+        invocation_context: Option<spiti_plugin_api::CommandInvocationContext>,
+    ) -> Result<NoteActionExecutionResult, FfiPluginError> {
+        let host_request = payload
+            .as_object_mut()
+            .and_then(|object| object.remove("_spiti_note_action"))
+            .map(serde_json::from_value::<BoundNoteAction>)
+            .transpose()
+            .map_err(|error| PluginError::InvalidAction(error.to_string()))?;
+        let endpoint = self.peer_arc().endpoint_id();
+        let (note_id, canonical_path, group_id, binding, incarnation) =
+            if let Some(request) = &host_request {
+                let note_id = if let Some(binding) = &request.binding {
+                    binding.document
+                } else {
+                    self.resolve_note_for_plugin_action(logical_path, true)
+                        .map_err(|_| unavailable_note())?
+                        .0
+                };
+                let mut store = self.store_lock().map_err(|_| unavailable_note())?;
+                let (binding, route, group) = admit_note_action(&mut store, note_id, endpoint)?;
+                if request
+                    .binding
+                    .as_ref()
+                    .is_some_and(|expected| *expected != binding)
+                {
+                    return Err(unavailable_note().into());
+                }
+                (
+                    note_id,
+                    route,
+                    group,
+                    Some(binding),
+                    Some(store.incarnation()),
+                )
+            } else {
+                let (note_id, route, group) =
+                    self.resolve_note_for_plugin_action(logical_path, true)?;
+                (note_id, route, group, None, None)
+            };
+        let follows_document = host_request
+            .as_ref()
+            .is_some_and(|request| request.binding.is_some());
+        let attempt = if let Some(request) = host_request {
+            payload = request.payload;
+            match (request.attempt, request.incarnation, request.binding) {
+                (Some(id), Some(incarnation), Some(binding)) => {
+                    Some(super::note_data::NoteActionAttempt {
+                        incarnation,
+                        identity: serde_json::json!([binding.workspace, binding.endpoint, id])
+                            .to_string(),
+                        request: serde_json::json!([plugin_id, action_id, payload]),
+                    })
+                }
+                (None, None, _) => None,
+                _ => return Err(unavailable_note().into()),
+            }
+        } else {
+            None
+        };
         let commit_message = if role.eq_ignore_ascii_case("agent") && !author.trim().is_empty() {
             Some(crate::history::format_agent_session_message(&author, None))
         } else {
@@ -1370,28 +1513,19 @@ impl LocalNotes {
             LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path.clone())
                 .with_commit_message(commit_message)
                 .with_local_origin(self.origin_id())
+                .with_attempt(attempt)
                 .with_action_admission(plugin_id, |store| {
-                    let denied = || PluginError::CapabilityDenied("the note is unavailable".into());
-                    let storage = store
-                        .live_claim_path(note_id)
-                        .map_err(|_| denied())?
-                        .ok_or_else(denied)?;
-                    let route = crate::logical_path::PathResolver::canonical_logical_path(&storage);
-                    if route.as_str() != canonical_path {
-                        return Err(denied());
-                    }
-                    match crate::group_mobile::GroupMobile::people(store).map_err(|_| denied())? {
-                        Some(people) => {
-                            let endpoint = self.peer_arc().endpoint_id();
-                            if people.group.id.to_string() != group_id
-                                || !people.is_active_peer(&endpoint)
-                                || !people.peer_scope(&endpoint).matches_logical(&route)
-                            {
-                                return Err(denied());
-                            }
-                        }
-                        None if !group_id.is_empty() => return Err(denied()),
-                        None => {}
+                    let current_endpoint = self.peer_arc().endpoint_id();
+                    let (current, route, group) =
+                        admit_note_action(store, note_id, current_endpoint)?;
+                    if group != group_id
+                        || current_endpoint != endpoint
+                        || binding
+                            .as_ref()
+                            .is_some_and(|expected| *expected != current)
+                        || (!follows_document && route != canonical_path)
+                    {
+                        return Err(unavailable_note());
                     }
                     Ok(())
                 });
@@ -1412,6 +1546,13 @@ impl LocalNotes {
             &payload,
         );
         let did_mutate = note_store.did_mutate();
+        let bound = binding.is_some();
+        if did_mutate && bound {
+            // The committed attempt already appended an unsuppressed journal entry.
+            // Wake the workspace before property readback or response serialization.
+            self.notify_local_plugin_data_changed();
+            self.nudge_sync();
+        }
         let response = (|| {
             let payload = action_result?;
             let updated_properties = if did_mutate {
@@ -1442,14 +1583,30 @@ impl LocalNotes {
             } else {
                 Vec::new()
             };
-            note_store.revalidate_action_admission()?;
+            let payload = if let Some(binding) = &binding {
+                let mut store = self.store_lock().map_err(|_| unavailable_note())?;
+                let (current, path, _) =
+                    admit_note_action(&mut store, note_id, self.peer_arc().endpoint_id())?;
+                if current != *binding || (!follows_document && path != canonical_path) {
+                    return Err(unavailable_note().into());
+                }
+                serde_json::json!({
+                    "binding": binding,
+                    "incarnation": incarnation,
+                    "path": path,
+                    "result": payload,
+                })
+            } else {
+                note_store.revalidate_action_admission()?;
+                payload
+            };
             Ok(NoteActionExecutionResult {
                 payload,
                 did_mutate,
                 updated_properties,
             })
         })();
-        if did_mutate {
+        if did_mutate && !bound {
             if response.is_err()
                 && let Ok(store) = self.store_lock()
             {
@@ -2209,6 +2366,140 @@ mod tests {
             }
             Ok(serde_json::json!({"path": ctx.logical_path}))
         }
+    }
+
+    #[cfg(feature = "bundled-plugins")]
+    #[test]
+    fn pad_bound_receipt_replays_and_projection_resolves_only_changed_slots() {
+        use serde_json::{Value, json};
+
+        let (_dir, notes) =
+            test_local_notes_with_plugins(vec![Arc::new(spiti_plugin_pad::PadPlugin)]);
+        notes
+            .save_note("note.md".into(), "First passage; second passage.".into())
+            .unwrap();
+        let invoke = |path: &str, action: &str, payload| {
+            notes.invoke_plugin_note_action_internal(
+                path,
+                "pad",
+                action,
+                payload,
+                "Reviewer".into(),
+                "human".into(),
+                None,
+            )
+        };
+        let create = |body: &str, start, end| {
+            invoke(
+                "/note",
+                "create",
+                json!({
+                    "body": body, "utf16_start": start, "utf16_end": end,
+                }),
+            )
+            .unwrap()
+            .payload["thread_id"]
+                .clone()
+        };
+        let first = create("First", 0, 5);
+        let projection = |basis: Value| {
+            invoke(
+                "/note",
+                "review-projection",
+                json!({"_spiti_note_action": {"payload": basis}}),
+            )
+            .unwrap()
+            .payload
+        };
+        let initial = projection(json!({}));
+        let slot_basis = |snapshot: &Value| {
+            json!({
+                "document": snapshot["binding"]["document"],
+                "text_revision": snapshot["result"]["text_revision"],
+                "anchors": snapshot["result"]["threads"].as_array().unwrap().iter().map(|thread| {
+                    (thread["id"].as_str().unwrap(), thread["anchor"].clone())
+                }).collect::<BTreeMap<_, _>>()
+            })
+        };
+        assert_eq!(
+            initial["result"]["placements"].as_object().unwrap().len(),
+            1
+        );
+        let request = json!({"_spiti_note_action": {
+            "binding": initial["binding"],
+            "incarnation": initial["incarnation"],
+            "attempt": uuid::Uuid::new_v4(),
+            "payload": {"entries": [{"thread_id": first, "body": "One reply"}]}
+        }});
+        let committed = invoke("/note", "commit-review", request.clone()).unwrap();
+        assert!(committed.did_mutate);
+        let replayed = invoke("/missing", "commit-review", request.clone()).unwrap();
+        assert!(!replayed.did_mutate);
+        assert_eq!(committed.payload, replayed.payload);
+        let mut changed_request = request.clone();
+        changed_request["_spiti_note_action"]["payload"]["entries"][0]["body"] =
+            json!("Another reply");
+        assert!(invoke("/note", "commit-review", changed_request).is_err());
+        let reply_only = projection(slot_basis(&initial));
+        assert_eq!(
+            reply_only["result"]["placements"]
+                .as_object()
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            reply_only["result"]["threads"][0]["messages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let second = create("Second", 15, 21);
+        let changed = projection(slot_basis(&reply_only));
+        let placements = changed["result"]["placements"].as_object().unwrap();
+        assert_eq!(placements.len(), 1);
+        assert!(placements.contains_key(second.as_str().unwrap()));
+
+        notes
+            .save_note(
+                "note.md".into(),
+                "Prefix First passage; second passage.".into(),
+            )
+            .unwrap();
+        let edited = projection(slot_basis(&changed));
+        assert_eq!(edited["result"]["placements"].as_object().unwrap().len(), 2);
+
+        let doc = uuid::Uuid::parse_str(initial["binding"]["document"].as_str().unwrap()).unwrap();
+        {
+            let mut store = notes.store_lock().unwrap();
+            let room = crate::workspace::CATALOG_ROOM;
+            let checkpoint = store.load(room).unwrap();
+            let catalog = crate::workspace::Catalog::load(&checkpoint.document).unwrap();
+            catalog
+                .move_path(
+                    &checkpoint.document,
+                    doc,
+                    &WorkspacePath::parse("moved.md").unwrap(),
+                    None,
+                )
+                .unwrap();
+            store.save(room, &checkpoint).unwrap();
+        }
+        notes
+            .save_note(
+                "note.md".into(),
+                "Now belongs to a different document.".into(),
+            )
+            .unwrap();
+        let recovered = invoke("/note", "commit-review", request).unwrap();
+        assert_eq!(recovered.payload["path"], "/moved");
+        assert_eq!(recovered.payload["result"], committed.payload["result"]);
+        assert!(!recovered.did_mutate);
+        let replacement = projection(json!({}));
+        assert_ne!(replacement["binding"], initial["binding"]);
+        assert_eq!(replacement["result"]["threads"], json!([]));
     }
 
     #[test]

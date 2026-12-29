@@ -344,6 +344,32 @@ struct SegmentedNoteEditor: View {
         }
     }
 
+    private func certifiedPlacements<Item>(
+        _ items: [Item],
+        basis: KeyPath<Item, PluginEditorSourceBasis?>
+    ) -> [Item] {
+        let displayed = session.canUsePluginSelectionOffsets ? path.flatMap { store.markdown[$0] } : nil
+        var results: [PluginEditorSourceBasis: Bool] = [:]
+        return items.filter { item in
+            guard let source = item[keyPath: basis] else { return true }
+            if let matches = results[source] { return matches }
+            let matches = displayed.map { markdown in
+                markdown.utf16.elementsEqual(source.markdown.utf16)
+                    && NoteDocument(markdown).body.utf16.elementsEqual(session.persistedBody.utf16)
+            } ?? false
+            results[source] = matches
+            return matches
+        }
+    }
+
+    private func syncPluginPlacements(for logicalPath: String, offset: Int) {
+        let blocks = isDraft ? [] : store.pluginHost.anchoredBlocks(for: logicalPath)
+        session.syncAnchoredBlocks(
+            certifiedPlacements(blocks, basis: \.block.sourceBasis),
+            bodySourceOffsetUTF16: offset
+        )
+    }
+
     private func registerPluginEditorHandlers(logicalNotePath: String, isActivePane: Bool, proxy: ScrollViewProxy) {
         let selectionBox = pluginSelectionBox; let currentSession = session; let modeState = toolbarModeState
         selectionBox.logicalPath = logicalNotePath; selectionBox.bodyOffset = bodySourceOffsetUTF16
@@ -354,6 +380,12 @@ struct SegmentedNoteEditor: View {
                 paneID: workspacePaneID,
                 logicalPath: logicalNotePath, isActivePane: isActivePane,
                 canUseSourceOffsets: { currentSession.canUsePluginSelectionOffsets },
+                canFocusDecoration: { key in
+                    let decorations = store.pluginHost.editorDecorations(for: logicalNotePath)
+                    return certifiedPlacements(decorations, basis: \.sourceBasis).contains {
+                        $0.pluginID == key.pluginID && $0.id == key.id
+                    }
+                },
                 selectionProvider: {
                     guard let source = selectionBox.selectedSource,
                           source.utf16.elementsEqual(currentSession.persistedBody.utf16),
@@ -381,6 +413,10 @@ struct SegmentedNoteEditor: View {
                     case .focusDecoration(let scopedID):
                         selectionBox.overlayDismiss.fireIfNeeded(); annotationFocus = .decoration(scopedID); return true
                     case .focusAnchoredBlock(let scopedID):
+                        let blocks = store.pluginHost.anchoredBlocks(for: logicalNotePath)
+                        guard certifiedPlacements(blocks, basis: \.block.sourceBasis).contains(where: {
+                            $0.id == scopedID
+                        }) else { return false }
                         selectionBox.overlayDismiss.fireIfNeeded()
                         let focused = currentSession.focusAnchoredBlock(scopedID)
                         if focused {
@@ -999,7 +1035,7 @@ struct SegmentedNoteEditor: View {
         }()
         let noteDecorations: [PluginEditorDecoration] = (isDraft || cachedDecorationsPath != logicalNotePath)
             ? []
-            : cachedEditorDecorations
+            : certifiedPlacements(cachedEditorDecorations, basis: \.sourceBasis)
         let activeOverlay: PluginEditorOverlay? = {
             guard !isDraft,
                   let overlay = annotationFocus.activeOverlay,
@@ -1896,10 +1932,7 @@ struct SegmentedNoteEditor: View {
                     observedPluginDecorationsRevision = store.pluginHost.editorDecorationRevision(for: logicalNotePath)
                     cachedEditorDecorations = isDraft ? [] : store.pluginHost.editorDecorations(for: logicalNotePath)
                     cachedDecorationsPath = logicalNotePath
-                    session.syncAnchoredBlocks(
-                        isDraft ? [] : store.pluginHost.anchoredBlocks(for: logicalNotePath),
-                        bodySourceOffsetUTF16: bodySourceOffsetUTF16
-                    )
+                    syncPluginPlacements(for: logicalNotePath, offset: bodySourceOffsetUTF16)
                     observedBlockHostRevision = store.pluginHost.blockHostRevision
                     observedPluginFenceLanguages = store.pluginHost.registeredFenceLanguages
                     registerPluginEditorHandlers(
@@ -1919,10 +1952,7 @@ struct SegmentedNoteEditor: View {
                     observedPluginDecorationsRevision = store.pluginHost.editorDecorationRevision(for: nextLogical)
                     cachedEditorDecorations = isDraft ? [] : store.pluginHost.editorDecorations(for: nextLogical)
                     cachedDecorationsPath = nextLogical
-                    session.syncAnchoredBlocks(
-                        isDraft ? [] : store.pluginHost.anchoredBlocks(for: nextLogical),
-                        bodySourceOffsetUTF16: bodySourceOffsetUTF16
-                    )
+                    syncPluginPlacements(for: nextLogical, offset: bodySourceOffsetUTF16)
                     setPluginToolbarMode(nil, logicalNotePath: oldLogical)
                     registerPluginEditorHandlers(
                         logicalNotePath: nextLogical,
@@ -1930,11 +1960,11 @@ struct SegmentedNoteEditor: View {
                         proxy: proxy
                     )
                 }
+                .onChange(of: session.canUsePluginSelectionOffsets) {
+                    syncPluginPlacements(for: logicalNotePath, offset: bodySourceOffsetUTF16)
+                }
                 .onChange(of: bodySourceOffsetUTF16) { _, nextOffset in
-                    session.syncAnchoredBlocks(
-                        isDraft ? [] : store.pluginHost.anchoredBlocks(for: logicalNotePath),
-                        bodySourceOffsetUTF16: nextOffset
-                    )
+                    syncPluginPlacements(for: logicalNotePath, offset: nextOffset)
                 }
                 .onReceive(store.pluginHost.editorDecorationsCache.invalidatedSubject) { invalidatedPath in
                     guard invalidatedPath == nil || invalidatedPath == CanonicalLogicalPath(logicalNotePath).rawValue else { return }
@@ -1945,10 +1975,7 @@ struct SegmentedNoteEditor: View {
                 }
                 .onReceive(store.pluginHost.anchoredBlocksCache.invalidatedSubject) { invalidatedPath in
                     guard invalidatedPath == nil || invalidatedPath == CanonicalLogicalPath(logicalNotePath).rawValue else { return }
-                    session.syncAnchoredBlocks(
-                        isDraft ? [] : store.pluginHost.anchoredBlocks(for: logicalNotePath),
-                        bodySourceOffsetUTF16: bodySourceOffsetUTF16
-                    )
+                    syncPluginPlacements(for: logicalNotePath, offset: bodySourceOffsetUTF16)
                 }
                 .onReceive(store.pluginHost.blockHostInvalidatedSubject) { _ in
                     if observedBlockHostRevision != store.pluginHost.blockHostRevision { observedBlockHostRevision = store.pluginHost.blockHostRevision }
@@ -2136,6 +2163,8 @@ struct SegmentedNoteEditor: View {
         }
         .onChange(of: bodyText) { _, newValue in
             session.receiveExternalBody(newValue)
+            let logicalPath = path.map { store.pathCatalog.logicalPath(forStorage: $0) } ?? ""
+            syncPluginPlacements(for: logicalPath, offset: bodySourceOffsetUTF16)
             acknowledgeAgentSelection()
         }
         .onChange(of: focusTitleTrigger) { _, newVal in

@@ -437,6 +437,11 @@ pub trait PluginNoteSnapshot {
         None
     }
 
+    /// Opaque version of the persisted text and its CRDT coordinates.
+    fn text_revision(&self) -> Option<&[u8]> {
+        None
+    }
+
     fn entries(&self) -> &[PluginNoteEntry];
 
     fn create_text_anchor(&self, start: u32, end: u32) -> Result<TextAnchor, PluginError>;

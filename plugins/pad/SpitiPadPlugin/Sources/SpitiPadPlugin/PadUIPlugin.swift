@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SpitiPluginKit
 import SwiftUI
@@ -27,12 +28,29 @@ public final class PadUIPlugin:
     }
 
     @MainActor
-    private final class Projection {
+    @Observable
+    final class Route {
         var threads: [PadThreadDTO] = []
-        let review = PadReview()
-        var revision: Int?
-        var attachment: UInt64 = 0
-        var load: Task<[PadThreadDTO], Never>?
+        var review = PadReview()
+        var binding: PluginNoteBinding?
+        var incarnation: UUID?
+        var sourceBasis: PluginEditorSourceBasis?
+        var error: String?
+        var isLoading = true
+
+        @ObservationIgnored var textRevision: [UInt8]?
+        @ObservationIgnored var anchors: [String: PadCapturedComment.Anchor] = [:]
+        @ObservationIgnored var placements: [String: PadResolvedAnchorDTO] = [:]
+        @ObservationIgnored var revision: Int?
+        @ObservationIgnored var failedRevision: Int?
+        @ObservationIgnored var attachment: UInt64 = 0
+        @ObservationIgnored var load: Task<Void, Never>?
+        @ObservationIgnored var changes: AnyCancellable?
+    }
+
+    private struct ReviewKey: Hashable {
+        let contextID: ObjectIdentifier
+        let binding: PluginNoteBinding
     }
 
     private struct AutoHighlightRecord: Equatable {
@@ -41,7 +59,8 @@ public final class PadUIPlugin:
     }
 
     private var anchoredHosts: [ObjectIdentifier: PluginAnchoredBlockHost] = [:]
-    private var projections: [CacheKey: Projection] = [:]
+    private var routes: [CacheKey: Route] = [:]
+    private var reviews: [ReviewKey: PadReview] = [:]
     private var lockedHighlightKeys: Set<CacheKey> = []
     private var lastAutoHighlightedByKey: [CacheKey: AutoHighlightRecord] = [:]
 
@@ -49,10 +68,15 @@ public final class PadUIPlugin:
 
     public func onHostAttached(context: any PluginHostContext) {
         let contextID = ObjectIdentifier(context)
-        for (key, projection) in projections where key.contextID == contextID {
-            projection.attachment &+= 1
-            projection.revision = nil
-            projection.threads = []
+        for (key, route) in routes where key.contextID == contextID {
+            route.attachment &+= 1
+            route.revision = nil
+            route.failedRevision = nil
+            route.threads = []
+            route.sourceBasis = nil
+            route.textRevision = nil
+            route.placements = [:]
+            route.anchors = [:]
         }
         lockedHighlightKeys = lockedHighlightKeys.filter { $0.contextID != contextID }
         lastAutoHighlightedByKey = lastAutoHighlightedByKey.filter { $0.key.contextID != contextID }
@@ -62,7 +86,8 @@ public final class PadUIPlugin:
         for logicalPath: String,
         context: any PluginHostContext
     ) -> [PluginEditorDecoration] {
-        let threads = projection(for: logicalPath, context: context).threads
+        let state = projection(for: logicalPath, context: context)
+        let threads = state.threads
         var decorations: [PluginEditorDecoration] = []
         decorations.reserveCapacity(threads.count)
         for thread in threads where thread.question == nil {
@@ -84,7 +109,8 @@ public final class PadUIPlugin:
                     utf16SourceRange: s..<e,
                     style: style,
                     accessibilityLabel: label,
-                    showsPreview: !thread.isHighlight
+                    showsPreview: !thread.isHighlight,
+                    sourceBasis: state.sourceBasis
                 )
             )
         }
@@ -96,13 +122,15 @@ public final class PadUIPlugin:
     }
 
     public func anchoredBlocks(for logicalPath: String, context: any PluginHostContext) -> [PluginAnchoredBlock] {
-        projection(for: logicalPath, context: context).threads.compactMap { thread in
+        let state = projection(for: logicalPath, context: context)
+        return state.threads.compactMap { thread in
             guard thread.question != nil, let range = thread.placement else { return nil }
             return PluginAnchoredBlock(
                 id: thread.id,
                 utf16SourceRange: range,
-                contentVersion: String(thread.hashValue),
-                acceptsFocus: true
+                contentVersion: thread.id,
+                acceptsFocus: true,
+                sourceBasis: state.sourceBasis
             )
         }
     }
@@ -113,11 +141,8 @@ public final class PadUIPlugin:
         context: any PluginHostContext
     ) -> AnyView? {
         let state = projection(for: input.noteLogicalPath, context: context)
-        guard let thread = state.threads.first(where: { $0.id == input.blockID }) else { return nil }
-        return AnyView(PadQuestionView(
-            thread: thread, review: state.review, logicalPath: input.noteLogicalPath,
-            context: context, allowsEditing: input.allowsEditing, focusActions: actions,
-            focusRequest: input.focusRequest
+        return AnyView(PadInlineQuestion(
+            state: state, input: input, actions: actions, context: context
         ))
     }
 
@@ -144,11 +169,20 @@ public final class PadUIPlugin:
 
     func sendReview(for logicalPath: String, context: any PluginHostContext) {
         let state = projection(for: logicalPath, context: context)
-        let attachment = state.attachment
-        state.review.send(threads: state.threads, logicalPath: logicalPath, context: context) { [weak self] _ in
-            guard let self, state.attachment == attachment else { return }
-            state.revision = nil
-            _ = self.projection(for: logicalPath, context: context)
+        guard let binding = state.binding, let incarnation = state.incarnation else {
+            state.review.error = "The note is unavailable. Open it again to send replies."
+            return
+        }
+        if !state.review.isUncertain,
+           state.revision != context.noteData.documentRevision(for: logicalPath) {
+            state.review.error = "Wait for Annotations to finish updating, then try again."
+            return
+        }
+        state.review.send(
+            threads: state.threads, logicalPath: logicalPath, binding: binding,
+            incarnation: incarnation, context: context
+        ) { [weak self] path in
+            self?.reloadProjection(for: path, context: context)
         }
     }
 
@@ -332,7 +366,7 @@ public final class PadUIPlugin:
         if lastAutoHighlightedByKey[key] == record {
             return
         }
-        let existingThreads = projections[key]?.threads ?? []
+        let existingThreads = routes[key]?.threads ?? []
         let alreadyHighlighted = existingThreads.contains { thread in
             thread.resolvedAnchor.status != "orphaned"
                 && thread.resolvedAnchor.utf16Start.map(Int.init) == selection.utf16SourceRange.lowerBound
@@ -377,13 +411,11 @@ public final class PadUIPlugin:
         context: any PluginHostContext,
         onDismiss: @escaping @MainActor () -> Void
     ) -> AnyView? {
-        let threads = projection(for: logicalPath, context: context).threads
-        let match = threads.first(where: { $0.id == decorationID })
         return AnyView(
             PadAnnotationCardView(
                 plugin: self,
                 threadID: decorationID,
-                thread: match,
+                state: projection(for: logicalPath, context: context),
                 logicalPath: logicalPath,
                 isFocused: isFocused,
                 context: context,
@@ -402,7 +434,8 @@ public final class PadUIPlugin:
             id: "pad.new", pluginID: pluginID, logicalPath: path,
             anchorRange: selection.utf16SourceRange, passagePreview: selection.selectedText
         )
-        let review = review(for: path, context: context)
+        let route = projection(for: path, context: context)
+        let review = route.review
         let draft = PadReview.Draft(id: overlay.invocationID, passage: selection.selectedText, waiter: waiter)
         guard review.beginComment(draft) else { return false }
         guard context.editor.presentEditorOverlay(overlay, from: selection) else {
@@ -419,14 +452,21 @@ public final class PadUIPlugin:
             bodyOffset: selection.bodyOffsetUTF16,
             displayedBody: displayedBody
         )
-        Task { @MainActor [weak context, weak draft] in
+        let binding = route.binding
+        Task { @MainActor [weak context, weak draft, weak route] in
             guard let context else { return }
-            let capture = try? await context.noteData.invokeNoteAction(
-                for: path, pluginID: Self.id, actionID: "capture-comment", payload: request,
-                author: context.editor.currentUserName, role: "human", returning: PadCapturedComment.self
+            let response = try? await context.noteData.invokeNoteAction(
+                for: path, pluginID: Self.id, actionID: "capture-comment",
+                payload: PluginBoundNoteRequest(payload: request, binding: binding),
+                author: context.editor.currentUserName, role: "human",
+                returning: PluginBoundNoteResult<PadCapturedComment>.self
             )
-            draft?.capture = capture
-            draft?.captureFailed = capture == nil
+            guard let response, response.path == path,
+                  route?.binding == nil || route?.binding == response.binding else {
+                draft?.captureFailed = true
+                return
+            }
+            draft?.capture = response.result
         }
         return true
     }
@@ -459,43 +499,129 @@ public final class PadUIPlugin:
         )
     }
 
-    private func projection(for logicalPath: String, context: any PluginHostContext) -> Projection {
-        let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: logicalPath)
-        let projection = projections[key] ?? Projection()
-        projections[key] = projection
-        let wanted = context.noteData.documentRevision(for: logicalPath)
-        guard projection.revision != wanted, projection.load == nil else { return projection }
-
-        let blocksHost = anchoredHosts[ObjectIdentifier(context)]
-        projection.load = Task { @MainActor [weak context, weak projection] in
-            guard let projection else { return [] }
-            defer { projection.load = nil }
-            while let context {
-                let attachment = projection.attachment
-                let revision = context.noteData.documentRevision(for: logicalPath)
-                let threads = await Self.fetchThreads(logicalPath: logicalPath, context: context)
-                guard attachment == projection.attachment,
-                      revision == context.noteData.documentRevision(for: logicalPath) else { continue }
-                let changed = projection.threads != threads
-                projection.threads = threads
-                projection.revision = revision
-                if changed {
-                    context.editor.invalidateDecorations(for: logicalPath)
-                    blocksHost?.invalidate(logicalPath: logicalPath)
+    func projection(for logicalPath: String, context: any PluginHostContext) -> Route {
+        let contextID = ObjectIdentifier(context)
+        let key = CacheKey(contextID: contextID, logicalPath: logicalPath)
+        let route = routes[key] ?? Route()
+        routes[key] = route
+        if route.changes == nil {
+            route.changes = context.noteData.documentChanges(for: logicalPath)
+                .sink { [weak self, weak context, weak route] _ in
+                    guard let self, let context, let route else { return }
+                    self.load(route, for: logicalPath, context: context)
                 }
-                return threads
-            }
-            return []
         }
-        return projection
+        load(route, for: logicalPath, context: context)
+        return route
     }
 
-    func reviewThreads(for logicalPath: String, context: any PluginHostContext) async -> [PadThreadDTO] {
-        let projection = projection(for: logicalPath, context: context)
-        if let load = projection.load {
-            return await load.value
+    private func reloadProjection(for path: String, context: any PluginHostContext) {
+        let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: path)
+        guard let route = routes[key] else { return }
+        route.revision = nil
+        route.failedRevision = nil
+        load(route, for: path, context: context)
+    }
+
+    private func load(_ route: Route, for path: String, context: any PluginHostContext) {
+        let wanted = context.noteData.documentRevision(for: path)
+        guard route.revision != wanted, route.failedRevision != wanted, route.load == nil else { return }
+        let contextID = ObjectIdentifier(context)
+        route.load = Task { @MainActor [weak self, weak context, weak route] in
+            guard let route else { return }
+            defer {
+                route.load = nil
+                route.isLoading = false
+            }
+            while let self, let context {
+                let attachment = route.attachment
+                let revision = context.noteData.documentRevision(for: path)
+                let basis = PadProjectionBasis(
+                    document: route.binding?.document, textRevision: route.textRevision,
+                    anchors: route.anchors
+                )
+                let result: Result<PluginBoundNoteResult<PadProjectionResult>, Error>
+                do {
+                    result = .success(try await context.noteData.invokeNoteAction(
+                        for: path, pluginID: Self.id, actionID: "review-projection",
+                        payload: PluginBoundNoteRequest(payload: basis),
+                        author: context.editor.currentUserName, role: "human",
+                        returning: PluginBoundNoteResult<PadProjectionResult>.self
+                    ))
+                } catch {
+                    result = .failure(error)
+                }
+                guard attachment == route.attachment,
+                      revision == context.noteData.documentRevision(for: path) else { continue }
+                switch result {
+                case let .success(response):
+                    let key = ReviewKey(contextID: contextID, binding: response.binding)
+                    if let review = self.reviews[key] {
+                        review.adoptUnboundDrafts(from: route.review, for: response.binding.document)
+                        route.review = review
+                    } else {
+                        if route.binding != nil, route.binding != response.binding { route.review = PadReview() }
+                        self.reviews[key] = route.review
+                    }
+                    if route.binding != response.binding || route.incarnation != response.incarnation {
+                        route.placements = [:]
+                        route.sourceBasis = nil
+                    }
+                    route.binding = response.binding
+                    route.incarnation = response.incarnation
+                    let oldPlacements = Self.presentationCoordinates(route.threads)
+                    let oldMarkdown = route.sourceBasis
+                    let projected = response.result
+                    route.textRevision = projected.textRevision
+                    if let markdown = projected.markdown { route.sourceBasis = PluginEditorSourceBasis(markdown: markdown) }
+                    var placements: [String: PadResolvedAnchorDTO] = [:]
+                    var anchors: [String: PadCapturedComment.Anchor] = [:]
+                    route.threads = projected.threads.compactMap { thread in
+                        guard let resolved = projected.placements[thread.id] ?? route.placements[thread.id] else {
+                            return nil
+                        }
+                        placements[thread.id] = resolved
+                        anchors[thread.id] = thread.anchor
+                        return thread.resolving(at: resolved)
+                    }
+                    route.anchors = anchors
+                    route.placements = placements
+                    route.revision = revision
+                    route.error = nil
+                    if oldPlacements != Self.presentationCoordinates(route.threads) || oldMarkdown != route.sourceBasis {
+                        self.invalidatePlacement(for: path, context: context)
+                    }
+                case let .failure(error):
+                    if error is PluginNoteTargetUnavailable {
+                        route.threads = []
+                        route.sourceBasis = nil
+                        route.anchors = [:]
+                        route.placements = [:]
+                        route.textRevision = nil
+                        self.invalidatePlacement(for: path, context: context)
+                    }
+                    route.failedRevision = revision
+                    route.error = error.localizedDescription
+                }
+                return
+            }
         }
-        return projection.threads
+    }
+
+    private struct PresentationCoordinates: Equatable {
+        let id: String
+        let range: Range<Int>?
+        let isQuestion: Bool
+        let isHighlight: Bool
+    }
+
+    private static func presentationCoordinates(_ threads: [PadThreadDTO]) -> [PresentationCoordinates] {
+        threads.map { .init(id: $0.id, range: $0.placement, isQuestion: $0.question != nil, isHighlight: $0.isHighlight) }
+    }
+
+    private func invalidatePlacement(for path: String, context: any PluginHostContext) {
+        context.editor.invalidateDecorations(for: path)
+        anchoredHosts[ObjectIdentifier(context)]?.invalidate(logicalPath: path)
     }
 
     func createThread(
@@ -544,23 +670,7 @@ public final class PadUIPlugin:
         return true
     }
 
-    private static func fetchThreads(
-        logicalPath: String,
-        context: any PluginHostContext
-    ) async -> [PadThreadDTO] {
-        guard let decoded = try? await context.noteData.invokeNoteAction(
-            for: logicalPath,
-            pluginID: "pad",
-            actionID: "list",
-            payload: EmptyPluginPayload(),
-            author: context.editor.currentUserName,
-            role: "human",
-            returning: PadListResponseDTO.self
-        ) else {
-            return []
-        }
-        return decoded.threads
-    }
+
 }
 
 // MARK: - Wire Models (matches plugins/pad/rust JSON)
@@ -600,8 +710,61 @@ struct PadDeleteRequest: Encodable, Sendable {
     }
 }
 
-struct PadListResponseDTO: Decodable, Sendable {
-    let threads: [PadThreadDTO]
+private struct PadInlineQuestion: View {
+    let state: PadUIPlugin.Route
+    let input: PluginAnchoredBlockInput
+    let actions: PluginBlockFocusActions
+    let context: any PluginHostContext
+
+    var body: some View {
+        if let thread = state.threads.first(where: { $0.id == input.blockID }) {
+            PadQuestionView(
+                thread: thread, review: state.review, logicalPath: input.noteLogicalPath,
+                context: context, allowsEditing: input.allowsEditing, focusActions: actions,
+                focusRequest: input.focusRequest
+            )
+        }
+    }
+}
+
+private struct PadProjectionBasis: Encodable, Sendable {
+    let document: UUID?
+    let textRevision: [UInt8]?
+    let anchors: [String: PadCapturedComment.Anchor]
+
+    enum CodingKeys: String, CodingKey {
+        case document, anchors
+        case textRevision = "text_revision"
+    }
+}
+
+private struct PadProjectionResult: Decodable, Sendable {
+    let threads: [Thread]
+    let placements: [String: PadResolvedAnchorDTO]
+    let textRevision: [UInt8]?
+    let markdown: String?
+
+    enum CodingKeys: String, CodingKey {
+        case threads, placements, markdown
+        case textRevision = "text_revision"
+    }
+
+    struct Thread: Decodable, Sendable {
+        let id: String
+        let createdAtMs: Int64
+        let anchor: PadCapturedComment.Anchor
+        let messages: [PadMessageDTO]
+        let question: PadQuestionDTO?
+
+        enum CodingKeys: String, CodingKey {
+            case id, anchor, messages, question
+            case createdAtMs = "created_at_ms"
+        }
+
+        func resolving(at anchor: PadResolvedAnchorDTO) -> PadThreadDTO {
+            .init(id: id, createdAtMs: createdAtMs, resolvedAnchor: anchor, messages: messages, question: question)
+        }
+    }
 }
 
 struct PadMessageDTO: Identifiable, Codable, Hashable, Sendable {

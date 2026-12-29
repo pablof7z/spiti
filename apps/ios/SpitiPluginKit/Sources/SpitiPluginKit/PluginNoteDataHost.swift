@@ -32,6 +32,51 @@ public struct PluginNoteTargetUnavailable: LocalizedError, Sendable {
     public init() {}
 }
 
+/// Host-issued identity of an admitted note. Its logical route can change.
+public struct PluginNoteBinding: Codable, Hashable, Sendable {
+    private let workspace: String
+    private let endpoint: String
+    public let document: UUID
+}
+
+/// A request checked against the note's current admission. A submission carries
+/// the identity and store incarnation of the exact attempt being sent or checked.
+public struct PluginBoundNoteRequest<Payload: Encodable & Sendable>: Encodable, Sendable {
+    private struct Request: Encodable, Sendable {
+        let binding: PluginNoteBinding?
+        let incarnation: UUID?
+        let attempt: UUID?
+        let payload: Payload
+    }
+
+    private let request: Request
+
+    public init(
+        payload: Payload,
+        binding: PluginNoteBinding? = nil,
+        incarnation: UUID? = nil,
+        attempt: UUID? = nil
+    ) {
+        request = Request(binding: binding, incarnation: incarnation, attempt: attempt, payload: payload)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(request, forKey: .request)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case request = "_spiti_note_action"
+    }
+}
+
+public struct PluginBoundNoteResult<Result: Decodable & Sendable>: Decodable, Sendable {
+    public let binding: PluginNoteBinding
+    public let incarnation: UUID
+    public let path: String
+    public let result: Result
+}
+
 /// Focused sub-protocol for per-note plugin actions and scoped per-path revision observation.
 @MainActor
 public protocol PluginNoteDataHost: AnyObject {

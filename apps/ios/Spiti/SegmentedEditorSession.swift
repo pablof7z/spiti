@@ -643,8 +643,8 @@ final class SegmentedEditorSession {
     /// Set to `0` in tests that want synchronous persistence.
     @ObservationIgnored var persistDebounceNanoseconds: UInt64 = 350_000_000
     @ObservationIgnored private var pendingPersistTask: Task<Void, Never>?
-    @ObservationIgnored private var pendingPersistScope: PersistenceScope?
-    @ObservationIgnored private var isPersistingBody: Bool = false
+    private var pendingPersistScope: PersistenceScope?
+    private var isPersistingBody: Bool = false
 
     var canUsePluginSelectionOffsets: Bool {
         !isPersistingBody && !hasPendingPersist

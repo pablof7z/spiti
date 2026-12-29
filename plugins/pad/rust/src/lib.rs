@@ -362,7 +362,9 @@ impl SpitiRustPlugin for PadPlugin {
             PadNoteAction::Create(args) => prepare_create(ctx, snapshot, args),
             PadNoteAction::CaptureComment(args) => capture_comment(snapshot, args),
             PadNoteAction::Reply(args) => prepare_reply(ctx, snapshot, args),
-            PadNoteAction::SendReview(args) => prepare_review(ctx, snapshot, args),
+            PadNoteAction::SendReview(args) => prepare_review(ctx, snapshot, args, true),
+            PadNoteAction::CommitReview(args) => prepare_review(ctx, snapshot, args, false),
+            PadNoteAction::ReviewProjection(args) => prepare_review_projection(snapshot, args),
             PadNoteAction::Metadata(args) => {
                 prepare_metadata(snapshot, &args.thread_id.0, &args.metadata.0)
             }
@@ -424,6 +426,15 @@ fn deserialize_question_input<'de, D: Deserializer<'de>>(
 struct PadListArgs {
     #[serde(default)]
     metadata: PadMetadataInput,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PadProjectionBasis {
+    document: Option<Uuid>,
+    text_revision: Option<Vec<u8>>,
+    #[serde(default)]
+    anchors: BTreeMap<String, TextAnchor>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -506,6 +517,8 @@ enum PadNoteAction {
     Create(PadCreateArgs),
     Reply(PadReplyArgs),
     SendReview(PadReviewArgs),
+    CommitReview(PadReviewArgs),
+    ReviewProjection(PadProjectionBasis),
     CaptureComment(PadCommentSelection),
     Metadata(PadMetadataArgs),
     Delete(PadDeleteArgs),
@@ -530,6 +543,12 @@ impl PadNoteAction {
                 .map_err(|e| PluginError::InvalidAction(e.to_string())),
             "capture-comment" => PadCommentSelection::deserialize(payload)
                 .map(Self::CaptureComment)
+                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+            "review-projection" => PadProjectionBasis::deserialize(payload)
+                .map(Self::ReviewProjection)
+                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+            "commit-review" => PadReviewArgs::deserialize(payload)
+                .map(Self::CommitReview)
                 .map_err(|e| PluginError::InvalidAction(e.to_string())),
             "send-review" => PadReviewArgs::deserialize(payload)
                 .map(Self::SendReview)
@@ -633,9 +652,11 @@ fn annotation_result(
     }))
 }
 
-fn handle_list(store: &dyn PluginNoteStore, filter: Metadata) -> Result<Value, PluginError> {
-    let entries = store.read_entries(PAD_PLUGIN_ID)?;
-    let questions = read_questions(&entries);
+fn project_annotations(
+    entries: &[PluginNoteEntry],
+    filter: &Metadata,
+) -> Vec<(PadAnnotation, Option<Question>)> {
+    let questions = read_questions(entries);
     let mut items: Vec<_> = entries
         .iter()
         .filter(|entry| !entry.key.contains(':'))
@@ -660,12 +681,73 @@ fn handle_list(store: &dyn PluginNoteStore, filter: Metadata) -> Result<Value, P
             .cmp(&b.created_at_ms)
             .then_with(|| a.id.cmp(&b.id))
     });
+    items
+}
+
+fn handle_list(store: &dyn PluginNoteStore, filter: Metadata) -> Result<Value, PluginError> {
+    let entries = store.read_entries(PAD_PLUGIN_ID)?;
     let resolved = resolve_annotations(
         |anchors| store.resolve_text_anchors(anchors),
-        items,
+        project_annotations(&entries, &filter),
         read_replies(&entries),
     )?;
     Ok(serde_json::json!({ "threads": resolved }))
+}
+
+/// Project current conversations and resolve only the slots absent from the caller's
+/// accepted placement basis. The basis never supplies coordinates to native code.
+fn prepare_review_projection(
+    snapshot: &dyn PluginNoteSnapshot,
+    basis: &PadProjectionBasis,
+) -> Result<(PluginNotePatch, Value), PluginError> {
+    let entries = snapshot.entries();
+    let mut items = project_annotations(entries, &Metadata::new());
+    let mut replies = read_replies(entries);
+    let revision = snapshot.text_revision();
+    let same_text = revision.is_some()
+        && revision == basis.text_revision.as_deref()
+        && basis.document.map(|id| id.to_string()) == snapshot.document_id();
+    let mut changed = Vec::new();
+    let mut anchors = Vec::new();
+    for (item, _) in &mut items {
+        if let Some(mut appended) = replies.remove(item.id.as_str()) {
+            appended.sort_by(|a, b| a.at_ms.cmp(&b.at_ms).then_with(|| a.id.cmp(&b.id)));
+            item.messages.extend(appended);
+        }
+        if !same_text || basis.anchors.get(&item.id) != Some(&item.anchor) {
+            changed.push(item.id.clone());
+            anchors.push(item.anchor.clone());
+        }
+    }
+    let placements = if anchors.is_empty() {
+        BTreeMap::new()
+    } else {
+        changed
+            .into_iter()
+            .zip(snapshot.resolve_text_anchors(&anchors)?)
+            .collect()
+    };
+    let threads: Vec<_> = items
+        .into_iter()
+        .map(|(annotation, question)| {
+            serde_json::json!({
+                "id": annotation.id,
+                "created_at_ms": annotation.created_at_ms,
+                "messages": annotation.messages,
+                "anchor": annotation.anchor,
+                "question": question,
+            })
+        })
+        .collect();
+    Ok((
+        PluginNotePatch::default(),
+        serde_json::json!({
+            "threads": threads,
+            "placements": placements,
+            "text_revision": revision,
+            "markdown": if same_text { None } else { snapshot.markdown() },
+        }),
+    ))
 }
 
 fn message(ctx: &PluginNoteActionContext, body: &Value) -> Result<PadMessage, PluginError> {
@@ -790,6 +872,7 @@ fn prepare_review(
     ctx: &PluginNoteActionContext,
     snapshot: &dyn PluginNoteSnapshot,
     args: &PadReviewArgs,
+    include_resolved_threads: bool,
 ) -> Result<(PluginNotePatch, Value), PluginError> {
     if args.entries.is_empty() && args.comments.is_empty() {
         return Err(PluginError::InvalidAction(
@@ -837,19 +920,22 @@ fn prepare_review(
         }
         append_reply(&annotation, appended, reply, &mut upserts)?;
     }
-    let ids: std::collections::BTreeSet<_> = args
-        .entries
-        .iter()
-        .map(|item| item.thread_id.0.as_str())
-        .collect();
-    let mut annotations = ids
-        .into_iter()
-        .map(|id| {
-            let annotation = load_annotation(entries, id)?;
-            let question = normalized_question(&annotation, questions.get(id));
-            Ok((annotation, question))
-        })
-        .collect::<Result<Vec<_>, PluginError>>()?;
+    let mut annotations = if include_resolved_threads {
+        let ids: std::collections::BTreeSet<_> = args
+            .entries
+            .iter()
+            .map(|item| item.thread_id.0.as_str())
+            .collect();
+        ids.into_iter()
+            .map(|id| {
+                let annotation = load_annotation(entries, id)?;
+                let question = normalized_question(&annotation, questions.get(id));
+                Ok((annotation, question))
+            })
+            .collect::<Result<Vec<_>, PluginError>>()?
+    } else {
+        Vec::new()
+    };
     let mut created = BTreeMap::new();
     for draft in &args.comments {
         if snapshot.document_id().as_deref() != Some(draft.capture.document_id.as_str()) {
@@ -873,7 +959,16 @@ fn prepare_review(
             ));
         }
         upserts.push(encode_entry(annotation.id.clone(), &annotation)?);
-        annotations.push((annotation, None));
+        if include_resolved_threads {
+            annotations.push((annotation, None));
+        }
+    }
+    let patch = PluginNotePatch {
+        upserts,
+        deletes: Vec::new(),
+    };
+    if !include_resolved_threads {
+        return Ok((patch, serde_json::json!({ "created": created })));
     }
     let threads = resolve_annotations(
         |anchors| snapshot.resolve_text_anchors(anchors),
@@ -881,10 +976,7 @@ fn prepare_review(
         replies,
     )?;
     Ok((
-        PluginNotePatch {
-            upserts,
-            deletes: Vec::new(),
-        },
+        patch,
         serde_json::json!({ "threads": threads, "created": created, "path": ctx.logical_path }),
     ))
 }
