@@ -2,21 +2,43 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import QuartzCore
 
-/// Out-of-process macOS UI driver for paired Mac Catalyst + CLI concurrency verification.
-/// - Reuses the same safety guarantees as `tools/perf/driver/TypingEventDriver.swift`:
-///   `.privateState` event source, `syntheticMagicTag`, `postToPid(pid)`, and `.listenOnly`
-///   `HumanInputWatcher` so synthetic input never leaks to other apps and yields immediately
-///   on human keyboard/mouse input.
+/// Unified out-of-process macOS UI driver for Spiti+ visible verification and macrobenchmarks.
+/// - Uses `.privateState` event source, `syntheticMagicTag`, and `.listenOnly` `HumanInputWatcher`
+///   so synthetic input never inherits physical modifiers and yields immediately on human input.
+/// - Uses non-blocking WindowServer Z-order (`CGWindowListCopyWindowInfo`) for frontmost checks
+///   (never synchronous `AXUIElementCopyAttributeValue(..., kAXFrontmostAttribute)` IPC).
 let syntheticMagicTag: Int64 = 0x5350495449 // "SPITI"
 
 struct PreflightResult: Encodable {
     let ax_trusted: Bool
+    let can_post_events: Bool
+    let can_monitor_input: Bool
     let screen_locked: Bool
     let display_asleep: Bool
     let load_avg_1m: Double
     let hid_idle_s: Double
     let ready: Bool
+}
+
+struct DriveResult: Encodable {
+    let chars_sent: Int
+    let hover_events_sent: Int
+    let cadence_ms: Double
+    let duration_s: Double
+    let aborted_reason: String?
+}
+
+struct OmnibarEventLog: Encodable {
+    let seq: Int
+    let phase: String
+    let kind: String
+    let expected_query_len: Int
+    let is_command_mode: Bool
+    let measured: Bool
+    let scheduled_t: Double
+    let posted_t: Double
 }
 
 struct WindowInfoResult: Encodable {
@@ -134,15 +156,19 @@ func runRequestPermissions() -> Int32 {
 
 func runPreflight() -> Int32 {
     let axTrusted = AXIsProcessTrusted()
+    let canPostEvents = CGPreflightPostEventAccess()
+    let canMonitorInput = CGPreflightListenEventAccess()
     let session = CGSessionCopyCurrentDictionary() as? [String: Any]
     let screenLocked = (session?["CGSSessionScreenIsLocked"] as? Int ?? 0) == 1
     let displayAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
     let load1m = currentLoadAvg1m()
     let idleS = currentHIDIdleSeconds()
-    let ready = axTrusted && !screenLocked && !displayAsleep
+    let ready = axTrusted && canPostEvents && canMonitorInput && !screenLocked && !displayAsleep
 
     printJSON(PreflightResult(
         ax_trusted: axTrusted,
+        can_post_events: canPostEvents,
+        can_monitor_input: canMonitorInput,
         screen_locked: screenLocked,
         display_asleep: displayAsleep,
         load_avg_1m: (load1m * 100).rounded() / 100,
@@ -157,6 +183,10 @@ struct KeyStroke {
     let keycode: CGKeyCode
     let shift: Bool
 }
+
+let keycodeKeyA: CGKeyCode = 0
+let keycodeKeyP: CGKeyCode = 35
+let keycodeBackspace: CGKeyCode = 51
 
 let asciiKeyMap: [Character: KeyStroke] = {
     var m: [Character: KeyStroke] = [
@@ -207,6 +237,7 @@ let asciiKeyMap: [Character: KeyStroke] = {
         "n": KeyStroke(keycode: 45, shift: false),
         "m": KeyStroke(keycode: 46, shift: false),
         ".": KeyStroke(keycode: 47, shift: false),
+        ">": KeyStroke(keycode: 47, shift: true),
         " ": KeyStroke(keycode: 49, shift: false),
         ":": KeyStroke(keycode: 41, shift: true),
         "_": KeyStroke(keycode: 27, shift: true),
@@ -221,6 +252,10 @@ let asciiKeyMap: [Character: KeyStroke] = {
     }
     return m
 }()
+
+func isSpitiTarget(pid: pid_t) -> Bool {
+    NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "app.pfer.spiti"
+}
 
 func mainWindowInfo(for pid: pid_t, foremost: Bool = false) -> (id: UInt32, rect: CGRect)? {
     guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
@@ -257,6 +292,8 @@ func setFrontmost(pid: pid_t) {
 }
 
 func isFrontmost(pid: pid_t) -> Bool {
+    // Query WindowServer directly (non-blocking, front-to-back Z-order, no RunLoop cache
+    // and no synchronous AX IPC into the target app's main thread).
     if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
         for win in list {
             guard let layer = win[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
@@ -327,6 +364,15 @@ func axChildren(_ elem: AXUIElement) -> [AXUIElement] {
     return (val as? [AXUIElement]) ?? []
 }
 
+func axWindows(_ app: AXUIElement) -> [AXUIElement] {
+    var val: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &val) == .success,
+          let windows = val as? [AXUIElement], !windows.isEmpty else {
+        return [app]
+    }
+    return windows
+}
+
 struct DiscoveredTextArea {
     let element: AXUIElement
     let value: String
@@ -339,7 +385,7 @@ func discoverEditorElements(for pid: pid_t) -> (areas: [DiscoveredTextArea], ale
     let appElem = AXUIElementCreateApplication(pid)
     var areas: [DiscoveredTextArea] = []
     var alerts: [String] = []
-    var queue: [AXUIElement] = [appElem]
+    var queue: [AXUIElement] = axWindows(appElem)
     var visited = 0
     let maxNodes = 4000
 
@@ -354,7 +400,6 @@ func discoverEditorElements(for pid: pid_t) -> (areas: [DiscoveredTextArea], ale
             let range = axRange(elem, kAXSelectedTextRangeAttribute)
             areas.append(DiscoveredTextArea(element: elem, value: val, frame: frame, focused: focused, selectedRange: range))
         } else if role == "AXSheet" || role == "AXDialog" {
-            // Collect static text inside alerts/sheets so test catches conflict alerts!
             var subq = axChildren(elem)
             while !subq.isEmpty {
                 let s = subq.removeFirst()
@@ -371,7 +416,6 @@ func discoverEditorElements(for pid: pid_t) -> (areas: [DiscoveredTextArea], ale
 }
 
 func choosePrimaryTextArea(_ areas: [DiscoveredTextArea]) -> DiscoveredTextArea? {
-    // Prefer the largest visible text area (prose editor, not a tiny title field).
     if let focused = areas.first(where: { $0.focused && ($0.frame?.height ?? 0) >= 24 }) {
         return focused
     }
@@ -411,16 +455,19 @@ func readEditorState(pid: pid_t) -> (AXEditorState, DiscoveredTextArea?) {
     return (state, primary)
 }
 
-func postKey(pid: pid_t, source: CGEventSource?, keycode: CGKeyCode, flags: CGEventFlags) {
-    if let down = CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: true),
-       let up = CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: false) {
-        down.flags = flags
-        up.flags = flags
-        down.setIntegerValueField(.eventSourceUserData, value: syntheticMagicTag)
-        up.setIntegerValueField(.eventSourceUserData, value: syntheticMagicTag)
-        down.postToPid(pid)
-        up.postToPid(pid)
+@discardableResult
+func postKey(pid: pid_t, source: CGEventSource?, keycode: CGKeyCode, flags: CGEventFlags = []) -> Bool {
+    guard let down = CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: true),
+          let up = CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: false) else {
+        return false
     }
+    down.flags = flags
+    up.flags = flags
+    down.setIntegerValueField(.eventSourceUserData, value: syntheticMagicTag)
+    up.setIntegerValueField(.eventSourceUserData, value: syntheticMagicTag)
+    down.postToPid(pid)
+    up.postToPid(pid)
+    return true
 }
 
 func postClick(pid: pid_t, source: CGEventSource?, point: CGPoint) {
@@ -440,6 +487,7 @@ func postClick(pid: pid_t, source: CGEventSource?, point: CGPoint) {
     }
 }
 
+/// Passive `.listenOnly` CGEventTap that detects untagged physical human input.
 final class HumanInputWatcher {
     private let lock = NSLock()
     private var interruptedReason: String?
@@ -529,6 +577,276 @@ final class HumanInputWatcher {
     }
 }
 
+// MARK: - Open-loop typing & omnibar benchmark modes
+
+func openLauncher(pid: pid_t) -> Int32 {
+    guard AXIsProcessTrusted() else { return 2 }
+    guard isSpitiTarget(pid: pid) else { return 3 }
+    setFrontmost(pid: pid)
+    let deadline = Date().addingTimeInterval(3.0)
+    while Date() < deadline {
+        if mainWindowInfo(for: pid) != nil && isFrontmost(pid: pid) { break }
+        Thread.sleep(forTimeInterval: 0.05)
+        setFrontmost(pid: pid)
+    }
+    guard mainWindowInfo(for: pid) != nil else { return 4 }
+    let source = CGEventSource(stateID: .privateState)
+    postKey(pid: pid, source: source, keycode: keycodeKeyP, flags: .maskCommand)
+    return 0
+}
+
+func runTypingDrive(pid: pid_t, chars: Int, cadenceMs: Double, hoverStride: Int, warmupChars: Int) -> Int32 {
+    guard AXIsProcessTrusted() else {
+        printJSON(DriveResult(chars_sent: 0, hover_events_sent: 0, cadence_ms: cadenceMs, duration_s: 0, aborted_reason: "ax_not_trusted"))
+        return 2
+    }
+    guard isSpitiTarget(pid: pid) else {
+        printJSON(DriveResult(chars_sent: 0, hover_events_sent: 0, cadence_ms: cadenceMs, duration_s: 0, aborted_reason: "spiti_target_not_found"))
+        return 3
+    }
+    guard ensureFrontmost(pid: pid, timeout: 3.0) else {
+        printJSON(DriveResult(chars_sent: 0, hover_events_sent: 0, cadence_ms: cadenceMs, duration_s: 0, aborted_reason: "failed_to_focus_target"))
+        return 4
+    }
+
+    let humanWatcher = HumanInputWatcher()
+    humanWatcher.start()
+    defer { humanWatcher.stop() }
+
+    let source = CGEventSource(stateID: .privateState)
+    let corpus = Array("the quick brown fox jumps over the lazy dog while editing household notes smoothly ")
+    let totalKeys = warmupChars + chars
+    let cadenceSec = cadenceMs / 1000.0
+    let winRect = mainWindowInfo(for: pid)?.rect
+
+    var sent = 0
+    var hovers = 0
+    var aborted: String? = nil
+
+    let startWall = CFAbsoluteTimeGetCurrent()
+    for i in 0..<totalKeys {
+        let scheduled = startWall + Double(i) * cadenceSec
+        let now = CFAbsoluteTimeGetCurrent()
+        if scheduled > now {
+            Thread.sleep(forTimeInterval: scheduled - now)
+        }
+        if let humanWhy = humanWatcher.reason {
+            aborted = humanWhy
+            break
+        }
+        if !isFrontmost(pid: pid) {
+            aborted = "focus_lost_at_key_\(i)"
+            break
+        }
+
+        let ch = corpus[i % corpus.count]
+        guard let stroke = asciiKeyMap[ch] else { continue }
+        let flags: CGEventFlags = stroke.shift ? .maskShift : []
+        if postKey(pid: pid, source: source, keycode: stroke.keycode, flags: flags) {
+            sent += 1
+        }
+
+        if hoverStride > 0, (i % hoverStride) == 0, let rect = winRect {
+            let phase = Double((i / hoverStride) % 10) / 10.0
+            let pt = CGPoint(
+                x: rect.minX + rect.width * (0.45 + 0.3 * phase),
+                y: rect.minY + rect.height * (0.35 + 0.3 * (1.0 - phase))
+            )
+            if let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left) {
+                move.setIntegerValueField(.eventSourceUserData, value: syntheticMagicTag)
+                move.postToPid(pid)
+                hovers += 1
+            }
+        }
+    }
+    let duration = CFAbsoluteTimeGetCurrent() - startWall
+
+    printJSON(DriveResult(
+        chars_sent: sent,
+        hover_events_sent: hovers,
+        cadence_ms: cadenceMs,
+        duration_s: (duration * 1000).rounded() / 1000,
+        aborted_reason: aborted
+    ))
+    return aborted == nil ? 0 : 5
+}
+
+func runOmnibarDrive(pid: pid_t, cadenceMs: Double, eventsOutPath: String?) -> Int32 {
+    guard AXIsProcessTrusted() else {
+        printJSON(DriveResult(chars_sent: 0, hover_events_sent: 0, cadence_ms: cadenceMs, duration_s: 0, aborted_reason: "ax_not_trusted"))
+        return 2
+    }
+    guard isSpitiTarget(pid: pid) else {
+        printJSON(DriveResult(chars_sent: 0, hover_events_sent: 0, cadence_ms: cadenceMs, duration_s: 0, aborted_reason: "spiti_target_not_found"))
+        return 3
+    }
+    guard ensureFrontmost(pid: pid, timeout: 3.0) else {
+        printJSON(DriveResult(chars_sent: 0, hover_events_sent: 0, cadence_ms: cadenceMs, duration_s: 0, aborted_reason: "failed_to_focus_target"))
+        return 4
+    }
+
+    let humanWatcher = HumanInputWatcher()
+    humanWatcher.start()
+    defer { humanWatcher.stop() }
+
+    let source = CGEventSource(stateID: .privateState)
+    let cadenceSec = cadenceMs / 1000.0
+
+    enum StepKind {
+        case clear
+        case typeChar(Character, phase: String, measured: Bool)
+        case backspace(phase: String, measured: Bool)
+        case pause(Double)
+    }
+
+    var plan: [StepKind] = []
+    func appendWord(_ word: String, phase: String, measured: Bool) {
+        for ch in word { plan.append(.typeChar(ch, phase: phase, measured: measured)) }
+    }
+
+    appendWord("sp", phase: "warmup", measured: false)
+    plan.append(.pause(0.15))
+    plan.append(.clear)
+    plan.append(.pause(0.18))
+
+    for word in ["p", "sp", "a", "pr", "s", "wo", "m", "co", "n", "re"] {
+        appendWord(word, phase: "short_prefix", measured: true)
+        plan.append(.pause(0.14))
+        plan.append(.clear)
+        plan.append(.pause(0.14))
+    }
+    for word in ["project", "spiti", "search", "perform", "notes"] {
+        appendWord(word, phase: "refinement", measured: true)
+        plan.append(.pause(0.14))
+        plan.append(.clear)
+        plan.append(.pause(0.14))
+    }
+    for word in ["project", "perform", "archite"] {
+        appendWord(word, phase: "refinement", measured: true)
+        plan.append(.pause(0.14))
+        for _ in 0..<(word.count - 1) {
+            plan.append(.backspace(phase: "backspace_broaden", measured: true))
+        }
+        plan.append(.pause(0.14))
+        plan.append(.clear)
+        plan.append(.pause(0.14))
+    }
+    for word in [">cop", ">set", ">new", ">spl"] {
+        appendWord(word, phase: "command_mode", measured: true)
+        plan.append(.pause(0.14))
+        plan.append(.clear)
+        plan.append(.pause(0.14))
+    }
+
+    var eventLogs: [OmnibarEventLog] = []
+    var seq = 0
+    var sentQueryMutations = 0
+    var currentQueryLen = 0
+    var currentIsCommand = false
+    var aborted: String? = nil
+
+    let startWall = CACurrentMediaTime()
+    var nextScheduled = startWall
+
+    for step in plan {
+        if let humanWhy = humanWatcher.reason {
+            aborted = humanWhy
+            break
+        }
+        if !isFrontmost(pid: pid) {
+            aborted = "focus_lost_at_seq_\(seq)"
+            break
+        }
+
+        switch step {
+        case .pause(let secs):
+            nextScheduled = max(nextScheduled, CACurrentMediaTime()) + secs
+            let wait = nextScheduled - CACurrentMediaTime()
+            if wait > 0 { Thread.sleep(forTimeInterval: wait) }
+
+        case .clear:
+            let now = CACurrentMediaTime()
+            if nextScheduled > now { Thread.sleep(forTimeInterval: nextScheduled - now) }
+            if currentQueryLen > 0 {
+                postKey(pid: pid, source: source, keycode: keycodeKeyA, flags: .maskCommand)
+                Thread.sleep(forTimeInterval: 0.025)
+                let sched = CACurrentMediaTime()
+                if postKey(pid: pid, source: source, keycode: keycodeBackspace) {
+                    let posted = CACurrentMediaTime()
+                    seq += 1
+                    currentQueryLen = 0
+                    currentIsCommand = false
+                    sentQueryMutations += 1
+                    eventLogs.append(OmnibarEventLog(
+                        seq: seq, phase: "clear", kind: "clear",
+                        expected_query_len: 0, is_command_mode: false,
+                        measured: false, scheduled_t: sched, posted_t: posted
+                    ))
+                }
+            }
+            nextScheduled = CACurrentMediaTime() + cadenceSec
+
+        case .typeChar(let ch, let phase, let measured):
+            let now = CACurrentMediaTime()
+            if nextScheduled > now { Thread.sleep(forTimeInterval: nextScheduled - now) }
+            let sched = nextScheduled
+            guard let stroke = asciiKeyMap[ch] else { continue }
+            let flags: CGEventFlags = stroke.shift ? .maskShift : []
+            if postKey(pid: pid, source: source, keycode: stroke.keycode, flags: flags) {
+                let posted = CACurrentMediaTime()
+                seq += 1
+                if currentQueryLen == 0 && ch == ">" { currentIsCommand = true }
+                currentQueryLen += 1
+                sentQueryMutations += 1
+                eventLogs.append(OmnibarEventLog(
+                    seq: seq, phase: phase, kind: "char",
+                    expected_query_len: currentQueryLen, is_command_mode: currentIsCommand,
+                    measured: measured, scheduled_t: sched, posted_t: posted
+                ))
+            }
+            nextScheduled += cadenceSec
+
+        case .backspace(let phase, let measured):
+            let now = CACurrentMediaTime()
+            if nextScheduled > now { Thread.sleep(forTimeInterval: nextScheduled - now) }
+            let sched = nextScheduled
+            if postKey(pid: pid, source: source, keycode: keycodeBackspace) {
+                let posted = CACurrentMediaTime()
+                seq += 1
+                currentQueryLen = max(0, currentQueryLen - 1)
+                if currentQueryLen == 0 { currentIsCommand = false }
+                sentQueryMutations += 1
+                eventLogs.append(OmnibarEventLog(
+                    seq: seq, phase: phase, kind: "backspace",
+                    expected_query_len: currentQueryLen, is_command_mode: currentIsCommand,
+                    measured: measured, scheduled_t: sched, posted_t: posted
+                ))
+            }
+            nextScheduled += cadenceSec
+        }
+    }
+
+    let duration = CACurrentMediaTime() - startWall
+    if let eventsOutPath, !eventsOutPath.isEmpty {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted]
+        if let data = try? encoder.encode(eventLogs) {
+            try? data.write(to: URL(fileURLWithPath: eventsOutPath), options: .atomic)
+        }
+    }
+
+    printJSON(DriveResult(
+        chars_sent: sentQueryMutations,
+        hover_events_sent: 0,
+        cadence_ms: cadenceMs,
+        duration_s: (duration * 1000).rounded() / 1000,
+        aborted_reason: aborted
+    ))
+    return aborted == nil ? 0 : 5
+}
+
+// MARK: - Concurrent editor & workflow modes
+
 func runFocusEditor(pid: pid_t, caretMode: String) -> Int32 {
     guard ensureFrontmost(pid: pid) else {
         fputs("failed_to_focus_app\n", stderr)
@@ -551,7 +869,6 @@ func runFocusEditor(pid: pid_t, caretMode: String) -> Int32 {
         Thread.sleep(forTimeInterval: 0.15)
     }
 
-    // Position caret using AXSelectedTextRange first, with keyboard fallback.
     let (currentState, currentArea) = readEditorState(pid: pid)
     let valueNS = currentState.value as NSString
     let targetOffset: Int = {
@@ -575,17 +892,16 @@ func runFocusEditor(pid: pid_t, caretMode: String) -> Int32 {
         }
     }
 
-    // Verify; if AXSelectedTextRange didn't stick, use real keyboard navigation.
     let (checkState, _) = readEditorState(pid: pid)
     if checkState.selected_location != targetOffset {
         if caretMode == "end" {
-            postKey(pid: pid, source: source, keycode: 125, flags: .maskCommand) // Cmd+Down
+            postKey(pid: pid, source: source, keycode: 125, flags: .maskCommand)
         } else if caretMode == "start" {
-            postKey(pid: pid, source: source, keycode: 126, flags: .maskCommand) // Cmd+Up
+            postKey(pid: pid, source: source, keycode: 126, flags: .maskCommand)
         } else if caretMode == "line1-end" {
-            postKey(pid: pid, source: source, keycode: 126, flags: .maskCommand) // Cmd+Up
+            postKey(pid: pid, source: source, keycode: 126, flags: .maskCommand)
             Thread.sleep(forTimeInterval: 0.05)
-            postKey(pid: pid, source: source, keycode: 124, flags: .maskCommand) // Cmd+Right
+            postKey(pid: pid, source: source, keycode: 124, flags: .maskCommand)
         }
         Thread.sleep(forTimeInterval: 0.1)
     }
@@ -706,7 +1022,7 @@ func runSelectAllDelete(pid: pid_t, logPath: String?) -> Int32 {
     let source = CGEventSource(stateID: .privateState)
     let cmdAUTC = nowUTC()
     let cmdAMono = nowMonoMs()
-    postKey(pid: pid, source: source, keycode: 0, flags: .maskCommand) // Cmd+A
+    postKey(pid: pid, source: source, keycode: keycodeKeyA, flags: .maskCommand)
     appendJSONL(KeyEventLog(ts_utc: cmdAUTC, mono_ms: cmdAMono, event: "cmd_a", detail: "Cmd+A", selected_location: nil, selected_length: nil), to: logHandle)
     var selected = readEditorState(pid: pid).0
     let selectionDeadline = Date().addingTimeInterval(0.35)
@@ -722,7 +1038,7 @@ func runSelectAllDelete(pid: pid_t, logPath: String?) -> Int32 {
 
     let delUTC = nowUTC()
     let delMono = nowMonoMs()
-    postKey(pid: pid, source: source, keycode: 51, flags: []) // Backspace/Delete
+    postKey(pid: pid, source: source, keycode: keycodeBackspace)
     appendJSONL(KeyEventLog(ts_utc: delUTC, mono_ms: delMono, event: "delete", detail: "Backspace", selected_location: nil, selected_length: nil), to: logHandle)
     var postState = readEditorState(pid: pid).0
     let deletionDeadline = Date().addingTimeInterval(0.10)
@@ -761,7 +1077,6 @@ func runScreenshot(pid: pid_t, outPath: String, foremost: Bool = false) -> Int32
     }
 }
 
-
 private struct SidebarCheck: Encodable {
     let name: String
     let observed: String
@@ -778,15 +1093,6 @@ private struct PinnedSidebarResult: Encodable {
 private struct SidebarFailure: Error, CustomStringConvertible {
     let description: String
     init(_ description: String) { self.description = description }
-}
-
-private func axWindows(_ app: AXUIElement) -> [AXUIElement] {
-    var val: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &val) == .success,
-          let windows = val as? [AXUIElement], !windows.isEmpty else {
-        return [app]
-    }
-    return windows
 }
 
 private func firstAXElement(
@@ -976,9 +1282,18 @@ func main() -> Int32 {
     if args.contains("--preflight") {
         return runPreflight()
     }
+    if args.contains("--hid-idle") {
+        print(currentHIDIdleSeconds())
+        fflush(stdout)
+        return 0
+    }
     if let idx = args.firstIndex(of: "--activate"), idx + 1 < args.count, let pid = pid_t(args[idx + 1]) {
+        guard isSpitiTarget(pid: pid) else { return 3 }
         setFrontmost(pid: pid)
         return 0
+    }
+    if let idx = args.firstIndex(of: "--open-launcher"), idx + 1 < args.count, let pid = pid_t(args[idx + 1]) {
+        return openLauncher(pid: pid)
     }
     if let idx = args.firstIndex(of: "--window-id"), idx + 1 < args.count, let pid = pid_t(args[idx + 1]) {
         if let win = mainWindowInfo(for: pid) {
@@ -998,14 +1313,20 @@ func main() -> Int32 {
     var mode = ""
     var caret = "end"
     var text = ""
-    var cadenceMs = 110.0
+    var chars = 120
+    var warmupChars = 10
+    var cadenceMs = 65.0
+    var hoverStride = 0
     var minIdleSeconds = 120.0
     var logPath: String? = nil
     var outPath: String? = nil
+    var eventsOutPath: String? = nil
 
     var i = 1
     while i < args.count {
         switch args[i] {
+        case "--drive-typing": mode = "drive-typing"
+        case "--drive-omnibar": mode = "drive-omnibar"
         case "--focus-editor": mode = "focus-editor"
         case "--type-stream": mode = "type-stream"
         case "--select-all-delete": mode = "select-all-delete"
@@ -1014,10 +1335,14 @@ func main() -> Int32 {
         case "--pid": i += 1; if i < args.count { pid = pid_t(args[i]) ?? 0 }
         case "--caret": i += 1; if i < args.count { caret = args[i] }
         case "--text": i += 1; if i < args.count { text = args[i] }
-        case "--cadence-ms": i += 1; if i < args.count { cadenceMs = Double(args[i]) ?? 110.0 }
+        case "--chars": i += 1; if i < args.count { chars = Int(args[i]) ?? 120 }
+        case "--warmup": i += 1; if i < args.count { warmupChars = Int(args[i]) ?? 10 }
+        case "--cadence-ms": i += 1; if i < args.count { cadenceMs = Double(args[i]) ?? 65.0 }
+        case "--hover-stride": i += 1; if i < args.count { hoverStride = Int(args[i]) ?? 0 }
         case "--min-idle": i += 1; if i < args.count { minIdleSeconds = Double(args[i]) ?? 120.0 }
         case "--log": i += 1; if i < args.count { logPath = args[i] }
         case "--out": i += 1; if i < args.count { outPath = args[i] }
+        case "--events-out": i += 1; if i < args.count { eventsOutPath = args[i] }
         default: break
         }
         i += 1
@@ -1028,6 +1353,10 @@ func main() -> Int32 {
         return 1
     }
     switch mode {
+    case "drive-typing":
+        return runTypingDrive(pid: pid, chars: chars, cadenceMs: cadenceMs, hoverStride: hoverStride, warmupChars: warmupChars)
+    case "drive-omnibar":
+        return runOmnibarDrive(pid: pid, cadenceMs: cadenceMs, eventsOutPath: eventsOutPath)
     case "focus-editor":
         return runFocusEditor(pid: pid, caretMode: caret)
     case "type-stream":

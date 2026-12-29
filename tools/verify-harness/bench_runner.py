@@ -1,19 +1,4 @@
-#!/usr/bin/env python3
-"""
-Portable out-of-process Mac Catalyst Typing Macrobenchmark for Spiti+.
-
-- Prefers running on M1-laptop.local (`--host auto`) when M1 is reachable,
-  unlocked, awake, and Accessibility-trusted.
-- Otherwise falls back to local execution protected by an external,
-  non-activating floating countdown/ETA HUD with Snooze & Cancel buttons
-  (compiled standalone from tools/perf/hud/BenchCountdownHUD.swift — zero
-  UI or control code inside Spiti+.app).
-- Launches the real Mac Catalyst Spiti+.app in isolated storage with a large
-  synthetic workspace (`typing-perf-large`), injects open-loop CGEvent
-  keystrokes + optional hover sweeps, records real keystroke-to-presented-frame
-  INP + CADisplayLink Hitch Time Ratio + concurrent `sample` stacks, and
-  enforces `chars_observed == chars_sent`.
-"""
+"""Typing and Omnibar macrobenchmark runner for the unified Spiti+ Mac harness."""
 
 from __future__ import annotations
 
@@ -21,11 +6,8 @@ import argparse
 import datetime
 import hashlib
 import json
-import math
 import os
-import plistlib
 import re
-import select
 import shutil
 import signal
 import statistics
@@ -37,218 +19,20 @@ import time
 import uuid
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-HUD_SRC = REPO_ROOT / "tools" / "perf" / "hud" / "BenchCountdownHUD.swift"
-DRIVER_SRC = REPO_ROOT / "tools" / "perf" / "driver" / "TypingEventDriver.swift"
-DRIVER_APP = Path.home() / "Applications" / "Spiti Typing Driver.app"
-BIN_CACHE = Path("/tmp/spiti-typing-bench-bin")
-DEFAULT_DD = Path("/tmp/spiti-typing-bench-dd")
-DEFAULT_OUT_ROOT = Path("/tmp/spiti-typing-bench-evidence")
-
-
-def compile_helper(src: Path, out_bin: Path, extra_frameworks=()):
-    BIN_CACHE.mkdir(parents=True, exist_ok=True)
-    if out_bin.exists() and out_bin.stat().st_mtime >= src.stat().st_mtime:
-        return out_bin
-    cmd = ["xcrun", "swiftc", "-O", str(src), "-o", str(out_bin)]
-    for fw in extra_frameworks:
-        cmd.extend(["-framework", fw])
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        raise RuntimeError(f"Failed to compile {src.name}:\n{res.stderr}")
-    return out_bin
-
-
-def install_driver(identity: str) -> None:
-    DRIVER_APP.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".spiti-typing-driver-", dir=DRIVER_APP.parent) as stage:
-        app = Path(stage) / DRIVER_APP.name
-        contents = app / "Contents"
-        executable = contents / "MacOS" / "TypingEventDriver"
-        executable.parent.mkdir(parents=True)
-        with (contents / "Info.plist").open("wb") as file:
-            plistlib.dump({
-                "CFBundleName": "Spiti Typing Driver",
-                "CFBundleIdentifier": "app.pfer.spiti.typing-driver",
-                "CFBundleExecutable": executable.name,
-                "CFBundlePackageType": "APPL",
-                "CFBundleVersion": "1",
-                "LSBackgroundOnly": True,
-            }, file)
-        subprocess.run(["xcrun", "swiftc", "-O", str(DRIVER_SRC), "-o", str(executable)], check=True)
-        subprocess.run(["/usr/bin/codesign", "--force", "--sign", identity, str(app)], check=True)
-        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(app)], check=True)
-        previous = Path(stage) / "previous.app"
-        if DRIVER_APP.exists():
-            DRIVER_APP.rename(previous)
-        try:
-            app.rename(DRIVER_APP)
-        except OSError:
-            if previous.exists():
-                previous.rename(DRIVER_APP)
-            raise
-    print(f"[bench] Installed {DRIVER_APP}")
-    print("[bench] Enable Spiti Typing Driver in System Settings → Privacy & Security → Accessibility and Input Monitoring.")
-
-
-def run_driver(*args: str) -> subprocess.CompletedProcess:
-    if not DRIVER_APP.is_dir():
-        return subprocess.CompletedProcess(args, 2, "", f"Missing {DRIVER_APP}. Run --install-driver SIGNING_IDENTITY on this Mac.")
-    with tempfile.TemporaryDirectory(prefix="spiti-typing-driver-") as directory:
-        stdout, stderr, status = (Path(directory) / name for name in ("stdout", "stderr", "status"))
-        stdout.touch()
-        stderr.touch()
-        launch = subprocess.run([
-            "/usr/bin/open", "-g", "-j", "-n", "-W", "-a", str(DRIVER_APP),
-            "--stdout", str(stdout), "--stderr", str(stderr),
-            "--env", f"SPITI_TYPING_DRIVER_STATUS={status}", "--args", *args,
-        ], capture_output=True, text=True)
-        # A short-lived driver can finish before open -W registers its wait.
-        if status.exists():
-            return subprocess.CompletedProcess(args, int(status.read_text()), stdout.read_text(), stderr.read_text())
-        if launch.returncode != 0:
-            return launch
-        return subprocess.CompletedProcess(args, 1, stdout.read_text(), stderr.read_text() or "Typing driver exited without reporting a status.")
-
-
-def local_preflight() -> dict:
-    res = run_driver("--preflight")
-    try:
-        return json.loads(res.stdout.strip())
-    except Exception:
-        return {"ready": False, "error": res.stderr.strip() or res.stdout.strip()}
-
-
-def probe_m1() -> tuple[bool, str]:
-    """Check if M1-laptop.local is reachable, unlocked, awake, and AX-trusted."""
-    remote_check = "cd ~/Work/household && tools/perf/spiti-typing-bench --host local --preflight"
-    try:
-        res = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "m1", remote_check],
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-    except Exception as e:
-        return False, f"ssh probe failed: {e}"
-    out = res.stdout.strip()
-    if res.returncode == 0:
-        return True, out
-    return False, out or res.stderr.strip() or f"ssh exit {res.returncode}"
-
-
-class FloatingHUD:
-    """Manages the external non-activating floating countdown/ETA HUD child process."""
-
-    def __init__(self, hud_bin: Path):
-        self.hud_bin = hud_bin
-        self.proc: subprocess.Popen | None = None
-        self.action: dict | None = None
-        self.paused: bool = False
-        self._reader_thread: threading.Thread | None = None
-
-    def start(self):
-        self.proc = subprocess.Popen(
-            [str(self.hud_bin)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            bufsize=1,
-        )
-        self._reader_thread = threading.Thread(target=self._read_actions, daemon=True)
-        self._reader_thread.start()
-
-    def _read_actions(self):
-        assert self.proc and self.proc.stdout
-        for line in self.proc.stdout:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                parsed = json.loads(line)
-                act = parsed.get("action")
-                if act == "pause":
-                    self.paused = True
-                elif act == "resume":
-                    self.paused = False
-                else:
-                    self.action = parsed
-            except Exception:
-                pass
-
-    def send(self, payload: dict):
-        if self.proc and self.proc.poll() is None and self.proc.stdin:
-            try:
-                self.proc.stdin.write(json.dumps(payload) + "\n")
-                self.proc.stdin.flush()
-            except BrokenPipeError:
-                pass
-
-    def close(self):
-        if self.proc and self.proc.poll() is None:
-            self.send({"phase": "done"})
-            try:
-                if self.proc.stdin:
-                    self.proc.stdin.close()
-                self.proc.wait(timeout=2)
-            except Exception:
-                self.proc.kill()
-
-
-def build_mac_catalyst_app(
-    derived_data: Path | None,
-    export_app_path: Path | None = None,
-    build_config: str = "Debug-O",
-    editor_probe: bool = False,
-) -> Path:
-    is_release = (build_config == "Release")
-    xcode_config = "Release" if is_release else "Debug"
-    products_dir = "Release-maccatalyst" if is_release else "Debug-maccatalyst"
-    extra_flags = [] if is_release else ["SWIFT_OPTIMIZATION_LEVEL=-O"]
-    if is_release and editor_probe:
-        extra_flags.append("SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SPITI_EDITOR_PERF")
-
-    if derived_data is not None:
-        cmd = [
-            "xcodebuild",
-            "build",
-            "-project", str(REPO_ROOT / "apps/ios/Spiti.xcodeproj"),
-            "-scheme", "Spiti",
-            "-configuration", xcode_config,
-            "-destination", "platform=macOS,variant=Mac Catalyst",
-            "-derivedDataPath", str(derived_data),
-            *extra_flags,
-            "CODE_SIGNING_ALLOWED=NO",
-        ]
-        print(f"[bench] Building Mac Catalyst Spiti.app ({build_config}, explicit DD={derived_data})...", flush=True)
-        expected_app = derived_data / f"Build/Products/{products_dir}/Spiti.app"
-    else:
-        assert export_app_path is not None
-        cmd = [
-            str(REPO_ROOT / "tools/xcode-verify"),
-            "--export-product", f"{products_dir}/Spiti.app={export_app_path}",
-            "build",
-            "-project", str(REPO_ROOT / "apps/ios/Spiti.xcodeproj"),
-            "-scheme", "Spiti",
-            "-configuration", xcode_config,
-            "-destination", "platform=macOS,variant=Mac Catalyst",
-            *extra_flags,
-            "CODE_SIGNING_ALLOWED=NO",
-        ]
-        print(f"[bench] Building Mac Catalyst Spiti.app ({build_config}, warm queue via tools/xcode-verify)...", flush=True)
-        expected_app = export_app_path
-    res = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
-    if res.returncode != 0:
-        err_lines = [
-            line for line in res.stdout.splitlines() + res.stderr.splitlines()
-            if "error:" in line.lower() or "undefined symbol" in line.lower() or "ld:" in line.lower()
-        ][-30:]
-        tail = "\n".join(err_lines + ["--- tail ---"] + res.stdout.splitlines()[-25:] + res.stderr.splitlines()[-15:])
-        raise RuntimeError(f"xcodebuild failed (exit {res.returncode}):\n{tail}")
-    if not expected_app.exists():
-        raise RuntimeError(f"Built app not found at {expected_app}")
-    return expected_app
+from mac_harness_core import (
+    EVIDENCE_ROOT,
+    FloatingHUD,
+    HUDDismissed,
+    build_mac_catalyst_app,
+    compile_driver,
+    compile_hud,
+    git_rev,
+    probe_m1,
+    run_driver_raw,
+    stop_process,
+    verify_mac_ready,
+    wait_for_hud_countdown,
+)
 
 
 def _sha256_file(path: Path) -> str:
@@ -349,7 +133,6 @@ def join_omnibar_events(driver_events: list[dict], app_events: list[dict]) -> di
         posted_t = drv["posted_t"]
         exp_len = drv["expected_query_len"]
         exp_cmd = drv["is_command_mode"]
-        # Advance app_idx to find the first app refresh at or after posted_t matching expected query state.
         found_idx = None
         for j in range(app_idx, min(len(app_events), app_idx + 6)):
             ev = app_events[j]
@@ -444,7 +227,6 @@ def analyze_sample(sample_path: Path) -> dict:
     active = max(0, total - idle)
     pct = lambda v: round((v * 100.0 / active), 1) if active else 0.0
 
-    # Also count FolderWatcher and tokio SyncHub samples across all threads
     folder_watcher_samples = 0
     sync_recompute_samples = 0
     for line in lines:
@@ -479,12 +261,7 @@ def analyze_sample(sample_path: Path) -> dict:
     }
 
 
-def git_rev() -> str:
-    res = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True)
-    return res.stdout.strip() if res.returncode == 0 else "unknown"
-
-
-def compare_reports(before_path: Path, after_path: Path):
+def compare_reports(before_path: Path, after_path: Path) -> None:
     b = json.loads(before_path.read_text())
     a = json.loads(after_path.read_text())
 
@@ -557,46 +334,7 @@ def compare_reports(before_path: Path, after_path: Path):
         print(f"| {label} | {bv} | {av} | {delta} |")
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Out-of-process Spiti+ Mac Catalyst typing & omnibar macrobenchmark")
-    parser.add_argument("--mode", choices=["editor", "omnibar"], default="editor", help="Benchmark surface: editor prose typing or omnibar (LauncherView)")
-    parser.add_argument("--config", choices=["auto", "Release", "Debug-O"], default="auto", help="App build config (auto: Release for a snapshot, Debug-O for synthetic)")
-    parser.add_argument("--snapshot-dir", type=Path, default=None, help="Read-only source Spiti storage directory to snapshot into /tmp (local host only)")
-    parser.add_argument("--host", choices=["auto", "m1", "local"], default="auto")
-    parser.add_argument("--countdown", type=int, default=8, help="Pre-run local countdown seconds (0 to skip)")
-    parser.add_argument("--no-hud", action="store_true", help="Disable floating HUD (e.g. non-interactive remote host)")
-    parser.add_argument("--chars", type=int, default=120, help="Measured keystrokes to send (editor mode)")
-    parser.add_argument("--warmup", type=int, default=10, help="Warmup keystrokes before measurement (editor mode)")
-    parser.add_argument("--cadence-ms", type=float, default=65.0, help="Open-loop ms between keystrokes (~15 chars/s)")
-    parser.add_argument("--hover-stride", type=int, default=5, help="Send a pointer hover move every N keys (0=off, editor mode)")
-    parser.add_argument("--notes", type=int, default=200, help="Number of seeded notes in synthetic workspace")
-    parser.add_argument(
-        "--scenario",
-        choices=["typing-perf-linklist", "typing-perf-large"],
-        default="typing-perf-linklist",
-        help="Synthetic review scenario for editor mode (default: typing-perf-linklist with sibling link-list + live presence/agent stress)",
-    )
-    parser.add_argument("--no-live-presence", action="store_true", help="Disable synthetic live presence heartbeats and agent marker during editor bench")
-    parser.add_argument("--app", type=Path, default=None, help="Prebuilt Mac Catalyst Spiti.app path")
-    parser.add_argument("--derived-data", type=Path, default=None, help="Explicit DerivedData path (omit to reuse tools/xcode-verify warm queue without allocating duplicate DerivedData)")
-    parser.add_argument("--out", type=Path, default=None, help="Evidence output directory")
-    parser.add_argument("--label", type=str, default="run", help="Run label (e.g. before, after)")
-    parser.add_argument("--compare", nargs=2, metavar=("BEFORE_JSON", "AFTER_JSON"), help="Compare two report.json files")
-    parser.add_argument("--install-driver", metavar="SIGNING_IDENTITY", help="Install the local driver app with this codesigning identity")
-    parser.add_argument("--preflight", action="store_true", help="Check the local driver permissions and display without sending input")
-    args = parser.parse_args()
-
-    if args.install_driver:
-        install_driver(args.install_driver)
-        return 0
-    if args.preflight:
-        pre = local_preflight()
-        print(json.dumps(pre))
-        return 0 if pre.get("ready") else 2
-    if args.compare:
-        compare_reports(Path(args.compare[0]), Path(args.compare[1]))
-        return 0
-
+def run_benchmark(args: argparse.Namespace, mode: str) -> int:
     if args.snapshot_dir is not None:
         if args.host == "m1":
             print("[bench] ERROR: --snapshot-dir cannot be dispatched to M1; real workspace data must stay local.", file=sys.stderr)
@@ -610,17 +348,16 @@ def main() -> int:
         print("[bench] ERROR: synthetic workspaces rely on DEBUG SpitiReviewFixtures; pass --snapshot-dir for true Release or --config Debug-O for synthetic.", file=sys.stderr)
         return 2
 
-    # 1. Host routing (prefer M1 when auto and ready, never for --snapshot-dir)
     m1_note = None
     if args.host in ("auto", "m1"):
         m1_ok, m1_reason = probe_m1()
         if m1_ok:
             print(f"[bench] M1-laptop.local is ready ({m1_reason}); dispatching to M1...", flush=True)
+            subcmd = "omnibar" if mode == "omnibar" else "typing"
             remote_cmd = (
-                f"cd ~/Work/household && tools/perf/spiti-typing-bench "
-                f"--mode {args.mode} --config {build_config} "
-                f"--host local --no-hud --countdown 0 --chars {args.chars} "
-                f"--warmup {args.warmup} --cadence-ms {args.cadence_ms} "
+                f"cd ~/Work/household && tools/verify-harness/spiti-mac-harness {subcmd} "
+                f"--config {build_config} --host local --no-hud --countdown 0 "
+                f"--chars {args.chars} --warmup {args.warmup} --cadence-ms {args.cadence_ms} "
                 f"--hover-stride {args.hover_stride} --notes {args.notes} "
                 f"--scenario {args.scenario} "
                 f"{'--no-live-presence ' if args.no_live_presence else ''}"
@@ -632,16 +369,17 @@ def main() -> int:
         if args.host == "m1":
             print(f"[bench] ERROR: M1 requested explicitly but not ready: {m1_reason}", file=sys.stderr)
             return 2
-        print(f"[bench] M1-laptop.local unavailable for GUI typing ({m1_reason}); falling back to local Mac with floating HUD.", flush=True)
+        print(f"[bench] M1-laptop.local unavailable for GUI bench ({m1_reason}); falling back to local Mac with floating HUD.", flush=True)
 
-    # 2. Check the installed driver before compiling the HUD or app.
-    pre = local_preflight()
-    if not pre.get("ready"):
-        print(f"[bench] ERROR: Local host preflight failed: {json.dumps(pre)}", file=sys.stderr)
+    driver_bin = compile_driver()
+    try:
+        pre = verify_mac_ready(driver_bin, min_idle_s=0.0, enforce_idle=False)
+    except RuntimeError as error:
+        print(f"[bench] ERROR: {error}", file=sys.stderr)
         return 2
-    hud_bin = None if args.no_hud else compile_helper(HUD_SRC, BIN_CACHE / "BenchCountdownHUD", ("AppKit", "ApplicationServices", "CoreGraphics"))
 
-    # 4. Build app BEFORE countdown so user isn't interrupted during compilation
+    hud_bin = None if args.no_hud else compile_hud()
+
     owned_derived_data: Path | None = None
     if args.app:
         app_path = args.app
@@ -649,13 +387,13 @@ def main() -> int:
         try:
             if args.derived_data is not None:
                 app_path = build_mac_catalyst_app(
-                    args.derived_data, build_config=build_config, editor_probe=args.mode == "editor"
+                    args.derived_data, build_config=build_config, editor_probe=(mode == "editor")
                 )
             else:
                 owned_derived_data = Path(tempfile.mkdtemp(prefix="spiti-typing-bench-app.", dir="/tmp"))
                 app_path = build_mac_catalyst_app(
                     None, owned_derived_data / "Spiti.app",
-                    build_config=build_config, editor_probe=args.mode == "editor"
+                    build_config=build_config, editor_probe=(mode == "editor")
                 )
         except BaseException:
             if owned_derived_data is not None:
@@ -668,14 +406,14 @@ def main() -> int:
         raise RuntimeError(f"App executable missing: {app_exec}")
 
     ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    out_dir = args.out if args.out else (DEFAULT_OUT_ROOT / f"{ts}-{args.label}")
+    out_dir = args.out if args.out else (EVIDENCE_ROOT / f"{ts}-{mode}-{args.label}")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     review_id = str(uuid.uuid4())
-    metrics_path = out_dir / ("omnibar-metrics.json" if args.mode == "omnibar" else "typing-metrics.json")
+    metrics_path = out_dir / ("omnibar-metrics.json" if mode == "omnibar" else "typing-metrics.json")
     driver_events_path = out_dir / "driver-events.json"
     sample_path = out_dir / "sample.txt"
-    est_run_secs = 22 if args.mode == "omnibar" else int((args.chars + args.warmup) * (args.cadence_ms / 1000.0)) + 8
+    est_run_secs = 22 if mode == "omnibar" else int((args.chars + args.warmup) * (args.cadence_ms / 1000.0)) + 8
 
     snapshot_dir: Path | None = None
     snapshot_meta: dict | None = None
@@ -683,78 +421,35 @@ def main() -> int:
         print(f"[bench] Taking consistent read-only SQLite snapshot from {args.snapshot_dir}...", flush=True)
         snapshot_dir, snapshot_meta = create_isolated_snapshot(args.snapshot_dir)
 
-    # 5. Pre-run floating countdown HUD (idle-gated + F1/Ctrl+Opt+P pause/resume + snooze)
-    hud_title = f"Spiti+ {'Omnibar' if args.mode == 'omnibar' else 'Typing'} Benchmark ({args.label})"
+    hud_title = f"Spiti+ {'Omnibar' if mode == 'omnibar' else 'Typing'} Benchmark ({args.label})"
     hud = FloatingHUD(hud_bin) if hud_bin else None
-    if hud:
-        hud.start()
-        rem = args.countdown
-        while rem > 0:
-            if hud.action:
-                break
-            if hud.paused:
-                hud.send({
-                    "phase": "paused",
-                    "title": hud_title,
-                    "detail": "Paused — press F1 or ⌃⌥P to resume",
-                })
-                time.sleep(0.25)
-                continue
-            # Check HID idle time: if user is actively typing/moving mouse, hold countdown.
-            idle_r = run_driver("--hid-idle")
-            try:
-                idle_s = float(idle_r.stdout.strip())
-            except Exception:
-                idle_s = 10.0
-            if idle_s < 2.0:
-                rem = args.countdown
-                hud.send({
-                    "phase": "idle_wait",
-                    "title": hud_title,
-                    "detail": "Waiting for you to pause typing/mouse…",
-                    "progress": 0,
-                })
-                time.sleep(0.5)
-                continue
-            hud.send({
-                "phase": "countdown",
-                "title": hud_title,
-                "remaining": rem,
-                "eta": est_run_secs,
-                "progress": (args.countdown - rem) / max(1, args.countdown),
-            })
-            time.sleep(1.0)
-            rem -= 1
-        if hud.action:
-            act = hud.action.get("action")
-            hud.close()
+    if hud is not None:
+        try:
+            wait_for_hud_countdown(driver_bin, hud, hud_title, args.countdown, est_run_secs)
+        except HUDDismissed as dismissed:
             if snapshot_dir is not None:
                 shutil.rmtree(snapshot_dir, ignore_errors=True)
             if owned_derived_data is not None:
                 shutil.rmtree(owned_derived_data, ignore_errors=True)
-            if act == "snooze":
-                secs = hud.action.get("seconds", 300)
-                print(f"[bench] Snoozed by user for {secs}s. Exiting with code 75.", flush=True)
-                return 75
-            print("[bench] Cancelled by user. Exiting with code 76.", flush=True)
-            return 76
+            print(f"[bench] {dismissed} Exiting with code {dismissed.exit_code}.", flush=True)
+            return dismissed.exit_code
 
-    # 6. Launch isolated Spiti.app
     env = os.environ.copy()
+    env["DYLD_FRAMEWORK_PATH"] = str(app_path.resolve() / "Contents" / "Frameworks")
     if snapshot_dir is not None:
         env["SPITI_BENCHMARK_ISOLATED"] = "1"
         env["SPITI_BENCHMARK_STORAGE_DIR"] = str(snapshot_dir)
         env["SPITI_BENCHMARK_SUITE_ID"] = review_id
-        if args.mode == "editor":
+        if mode == "editor":
             env.setdefault("SPITI_BENCHMARK_OPEN_PATH", "home.md")
     else:
         env["SPITI_UI_REVIEW_ID"] = review_id
         env["SPITI_UI_REVIEW_SCENARIO"] = args.scenario
         env["SPITI_PERF_SEED_NOTES"] = str(args.notes)
-        if args.mode == "editor" and not args.no_live_presence:
+        if mode == "editor" and not args.no_live_presence:
             env["SPITI_PERF_LIVE_PRESENCE"] = "1"
 
-    if args.mode == "omnibar":
+    if mode == "omnibar":
         env["SPITI_OMNIBAR_PERF_METRICS_OUT"] = str(metrics_path)
     else:
         env["SPITI_PERF_METRICS_OUT"] = str(metrics_path)
@@ -771,7 +466,7 @@ def main() -> int:
 
     app_log = open(out_dir / "app.log", "w")
     app_proc = subprocess.Popen([str(app_exec)], env=env, stdout=app_log, stderr=subprocess.STDOUT)
-    cpu_samples = []
+    cpu_samples: list[float] = []
     stop_cpu_poll = threading.Event()
 
     def poll_cpu():
@@ -782,30 +477,28 @@ def main() -> int:
                     cpu_samples.append(float(r.stdout.strip()))
                 except ValueError:
                     pass
-            time.sleep(0.5)
+            time.sleep(0.5)  # timer-allow: CPU sample interval during benchmark burst
 
     try:
-        # Wait until the app signals readiness
         ready_deadline = time.time() + 45.0
         last_activate = 0.0
         last_open_launcher = 0.0
-        if args.mode == "omnibar":
-            # Allow workspace to boot before pressing Cmd+P
-            time.sleep(2.5)
+        if mode == "omnibar":
+            time.sleep(2.5)  # timer-allow: allow workspace boot before pressing Cmd+P
         while time.time() < ready_deadline:
             if app_proc.poll() is not None:
                 raise RuntimeError(f"Spiti.app exited prematurely with code {app_proc.returncode}")
             if hud and hud.action:
                 raise KeyboardInterrupt("Aborted by user via HUD")
-            if args.mode == "omnibar":
+            if mode == "omnibar":
                 if time.time() - last_open_launcher >= 4.0:
-                    run_driver("--activate", str(app_proc.pid))
-                    time.sleep(0.2)
-                    run_driver("--open-launcher", str(app_proc.pid))
+                    run_driver_raw(driver_bin, ["--activate", str(app_proc.pid)])
+                    time.sleep(0.2)  # timer-allow: activation settle before Cmd+P
+                    run_driver_raw(driver_bin, ["--open-launcher", str(app_proc.pid)])
                     last_open_launcher = time.time()
             else:
                 if time.time() - last_activate >= 1.0:
-                    run_driver("--activate", str(app_proc.pid))
+                    run_driver_raw(driver_bin, ["--activate", str(app_proc.pid)])
                     last_activate = time.time()
             if metrics_path.exists():
                 try:
@@ -814,17 +507,16 @@ def main() -> int:
                         break
                 except Exception:
                     pass
-            time.sleep(0.25)
+            time.sleep(0.25)  # timer-allow: readiness file poll
         else:
             raise RuntimeError(f"Timed out waiting for Spiti.app readiness ({metrics_path.name} ready=true)")
 
-        time.sleep(0.5)  # Let initial render settle
+        time.sleep(0.5)  # timer-allow: initial render settle
 
-        # Start CPU poller and concurrent `sample`
         cpu_thread = threading.Thread(target=poll_cpu, daemon=True)
         cpu_thread.start()
 
-        burst_secs = 20 if args.mode == "omnibar" else max(5, int((args.chars + args.warmup) * (args.cadence_ms / 1000.0)) + 1)
+        burst_secs = 20 if mode == "omnibar" else max(5, int((args.chars + args.warmup) * (args.cadence_ms / 1000.0)) + 1)
         sample_proc = subprocess.Popen(
             ["sample", str(app_proc.pid), str(burst_secs), "1", "-f", str(sample_path)],
             stdout=subprocess.DEVNULL,
@@ -835,28 +527,28 @@ def main() -> int:
             hud.send({
                 "phase": "running",
                 "title": hud_title,
-                "detail": "Running omnibar 4-phase query bursts…" if args.mode == "omnibar" else f"Typing {args.chars} chars (+{args.warmup} warmup)…",
+                "detail": "Running omnibar 4-phase query bursts…" if mode == "omnibar" else f"Typing {args.chars} chars (+{args.warmup} warmup)…",
                 "eta": burst_secs + 2,
                 "progress": 0.35,
             })
 
-        # Run open-loop CGEvent driver
-        if args.mode == "omnibar":
+        if mode == "omnibar":
             drv_cmd = [
+                "--drive-omnibar",
                 "--pid", str(app_proc.pid),
-                "--mode", "omnibar",
                 "--cadence-ms", str(args.cadence_ms),
                 "--events-out", str(driver_events_path),
             ]
         else:
             drv_cmd = [
+                "--drive-typing",
                 "--pid", str(app_proc.pid),
                 "--chars", str(args.chars),
                 "--warmup", str(args.warmup),
                 "--cadence-ms", str(args.cadence_ms),
                 "--hover-stride", str(args.hover_stride),
             ]
-        drv_res = run_driver(*drv_cmd)
+        drv_res = run_driver_raw(driver_bin, drv_cmd)
         try:
             driver_data = json.loads(drv_res.stdout.strip().splitlines()[-1])
         except Exception:
@@ -871,8 +563,7 @@ def main() -> int:
                 "progress": 0.9,
             })
 
-        # Allow trailing queued events and frames to drain cleanly, flushing via SIGUSR1
-        if args.mode == "omnibar":
+        if mode == "omnibar":
             expected_total = driver_data.get("chars_sent", 0)
             drain_deadline = time.time() + 12.0
             last_applied = -1
@@ -882,7 +573,7 @@ def main() -> int:
                     os.kill(app_proc.pid, signal.SIGUSR1)
                 except ProcessLookupError:
                     break
-                time.sleep(0.5)
+                time.sleep(0.5)  # timer-allow: omnibar metrics drain poll
                 if metrics_path.exists():
                     try:
                         m = json.loads(metrics_path.read_text())
@@ -900,12 +591,12 @@ def main() -> int:
                     except Exception:
                         pass
         else:
-            time.sleep(0.6)
+            time.sleep(0.6)  # timer-allow: trailing keystrokes drain before SIGUSR1 flush
             try:
                 os.kill(app_proc.pid, signal.SIGUSR1)
             except ProcessLookupError:
                 pass
-            time.sleep(0.4)
+            time.sleep(0.4)  # timer-allow: wait for SIGUSR1 metrics write
 
         sample_proc.wait(timeout=25)
         stop_cpu_poll.set()
@@ -916,16 +607,10 @@ def main() -> int:
         return 76
     finally:
         stop_cpu_poll.set()
-        if app_proc.poll() is None:
-            app_proc.terminate()
-            try:
-                app_proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                app_proc.kill()
+        stop_process(app_proc)
         app_log.close()
         if hud:
             hud.close()
-        # Clean up isolated temporary storage directory and snapshot
         isolated_dir = Path(tempfile.gettempdir()) / "SpitiUIReview" / review_id
         shutil.rmtree(isolated_dir, ignore_errors=True)
         if snapshot_dir is not None:
@@ -942,7 +627,7 @@ def main() -> int:
         snapshot_source_unchanged = verify_snapshot_source_unchanged(snapshot_meta["before_hashes"])
 
     omnibar_joined = None
-    if args.mode == "omnibar":
+    if mode == "omnibar":
         driver_events = json.loads(driver_events_path.read_text()) if driver_events_path.exists() else []
         app_events = app_metrics.get("events", [])
         omnibar_joined = join_omnibar_events(driver_events, app_events)
@@ -965,7 +650,7 @@ def main() -> int:
     report = {
         "timestamp": ts,
         "label": args.label,
-        "git_rev": git_rev(),
+        "git_rev": git_rev(short=True),
         "host": os.uname().nodename,
         "os_version": os_ver,
         "m1_fallback_reason": m1_note,
@@ -977,7 +662,7 @@ def main() -> int:
             "snapshot_source_unchanged": snapshot_source_unchanged,
         },
         "config": {
-            "mode": args.mode,
+            "mode": mode,
             "build_config": build_config,
             "corpus_type": "real-snapshot" if args.snapshot_dir is not None else "synthetic",
             "chars": args.chars,
@@ -998,10 +683,9 @@ def main() -> int:
         "integrity_ok": integrity_ok,
         "evidence_dir": str(out_dir),
     }
-    report_path = out_dir / "report.json"
-    report_path.write_text(json.dumps(report, indent=2))
+    (out_dir / "report.json").write_text(json.dumps(report, indent=2))
 
-    if args.mode == "omnibar" and omnibar_joined is not None:
+    if mode == "omnibar" and omnibar_joined is not None:
         ov = omnibar_joined["overall"]
         print("\n=== Spiti+ E2E Omnibar Macrobenchmark Report ===")
         print(f"Evidence:     {out_dir}")
@@ -1028,7 +712,3 @@ def main() -> int:
         print(f"Background:   FolderWatcher={sample_summary.get('folder_watcher_scan_samples')} samples  SyncRecompute={sample_summary.get('sync_recompute_samples')} samples")
         print(f"CPU %:        mean={report['cpu']['mean_pct']}%  peak={report['cpu']['peak_pct']}%")
     return 0 if integrity_ok else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

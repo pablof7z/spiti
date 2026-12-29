@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""
+Unified Mac Catalyst GUI Verification & Macrobenchmark Harness for Spiti+.
+
+Single signed driver (`~/Applications/Spiti UI Driver.app`), single floating
+countdown/Snooze HUD (`BenchCountdownHUD.swift`), and one CLI covering:
+  - `typing`            Open-loop prose typing macrobenchmark (INP, hitches, sample)
+  - `omnibar`           Open-loop 4-phase Omnibar macrobenchmark (INP, hitches, sample)
+  - `pinned-sidebar`    Visible pinned-sidebar, hoist, link, back, and Settings click-through
+  - `concurrent-editor` Paired Mac Catalyst + disposable CLI daemon concurrent-edit scenarios
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from bench_runner import compare_reports, run_benchmark
+from mac_harness_core import REPO_ROOT, compile_driver, install_driver, run_driver
+from workflow_runner import run_concurrent_editor_workflow, run_pinned_sidebar_workflow
+
+
+def _add_common_bench_args(sub: argparse.ArgumentParser) -> None:
+    sub.add_argument("--config", choices=["auto", "Release", "Debug-O"], default="auto")
+    sub.add_argument("--snapshot-dir", type=Path, default=None, help="Read-only source Spiti storage directory to snapshot into /tmp (local host only)")
+    sub.add_argument("--host", choices=["auto", "m1", "local"], default="auto")
+    sub.add_argument("--countdown", type=int, default=8, help="Pre-run local countdown seconds (0 to skip)")
+    sub.add_argument("--no-hud", action="store_true", help="Disable floating countdown/Snooze HUD")
+    sub.add_argument("--chars", type=int, default=120)
+    sub.add_argument("--warmup", type=int, default=10)
+    sub.add_argument("--cadence-ms", type=float, default=65.0)
+    sub.add_argument("--hover-stride", type=int, default=5)
+    sub.add_argument("--notes", type=int, default=200)
+    sub.add_argument("--scenario", choices=["typing-perf-linklist", "typing-perf-large"], default="typing-perf-linklist")
+    sub.add_argument("--no-live-presence", action="store_true")
+    sub.add_argument("--app", type=Path, default=None)
+    sub.add_argument("--derived-data", type=Path, default=None)
+    sub.add_argument("--out", type=Path, default=None)
+    sub.add_argument("--label", type=str, default="run")
+
+
+def _add_common_workflow_args(sub: argparse.ArgumentParser) -> None:
+    sub.add_argument("--app", type=Path, default=None, help="Prebuilt Mac Catalyst Spiti.app path")
+    sub.add_argument("--app-revision", help="Source revision for a prebuilt --app")
+    sub.add_argument("--label", type=str, default="run")
+    sub.add_argument("--out", type=Path, default=None)
+    sub.add_argument("--min-idle", type=float, default=float(os.environ.get("SPITI_MIN_IDLE_SECONDS", "120")),
+                     help="Minimum HID idle seconds required when --no-hud is set (default 120)")
+    sub.add_argument("--countdown", type=int, default=5, help="Countdown HUD seconds before launching Spiti (default 5)")
+    sub.add_argument("--no-hud", action="store_true", help="Disable floating countdown/Snooze HUD")
+    sub.add_argument("--keep-runtime", action="store_true")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Unified Spiti+ Mac GUI verification & macrobenchmark harness")
+    parser.add_argument("--install-driver", metavar="SIGNING_IDENTITY", help="Install ~/Applications/Spiti UI Driver.app with this codesigning identity")
+    parser.add_argument("--preflight", action="store_true", help="Check Mac Accessibility, Input Monitoring, and display state without sending input")
+    parser.add_argument("--compare", nargs=2, metavar=("BEFORE_JSON", "AFTER_JSON"), help="Compare two benchmark report.json files")
+
+    subparsers = parser.add_subparsers(dest="command")
+
+    p_typing = subparsers.add_parser("typing", help="Run open-loop editor typing macrobenchmark")
+    _add_common_bench_args(p_typing)
+
+    p_omnibar = subparsers.add_parser("omnibar", help="Run open-loop 4-phase Omnibar macrobenchmark")
+    _add_common_bench_args(p_omnibar)
+
+    p_pinned = subparsers.add_parser("pinned-sidebar", help="Drive the pinned-sidebar UI workflow")
+    _add_common_workflow_args(p_pinned)
+
+    p_conc = subparsers.add_parser("concurrent-editor", help="Drive paired Mac Catalyst + CLI concurrent-editor scenarios")
+    _add_common_workflow_args(p_conc)
+    p_conc.add_argument("--spiti-bin", type=str, default=shutil.which("spiti") or "spiti")
+    p_conc.add_argument("--fixture-bin", type=Path, default=REPO_ROOT / "bazel-bin/tools/verify-harness/concurrent_editor_fixture")
+    p_conc.add_argument("--burst-interval", type=float, default=2.0)
+    p_conc.add_argument("--scenarios", default="disjoint-paragraphs,same-paragraph,clear-during-burst")
+
+    args = parser.parse_args()
+
+    if args.install_driver:
+        install_driver(args.install_driver)
+        return 0
+    if args.preflight:
+        driver_bin = compile_driver()
+        code, preflight = run_driver(driver_bin, ["--preflight"])
+        print(json.dumps(preflight) if isinstance(preflight, dict) else preflight)
+        return code
+    if args.compare:
+        compare_reports(Path(args.compare[0]), Path(args.compare[1]))
+        return 0
+
+    if args.command == "typing":
+        return run_benchmark(args, mode="editor")
+    if args.command == "omnibar":
+        return run_benchmark(args, mode="omnibar")
+    if args.command == "pinned-sidebar":
+        return run_pinned_sidebar_workflow(args)
+    if args.command == "concurrent-editor":
+        return run_concurrent_editor_workflow(args)
+
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

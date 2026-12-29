@@ -7,7 +7,7 @@ Fast-burst prose typing lets a household member write smoothly in long Markdown 
 - `prose-fast-path-parity` keeps plain-ASCII fast-path keystrokes byte-for-byte identical in text, links, hashtags, and attributes to a full Markdown restyle.
 - `prose-burst-latency` sustains fast-burst typing on an 8,400+ character rich note (and huge single-renderer notes) well inside the frame budget (`<5 ms` commit P50, `<16.7 ms` 60fps / `<8.4 ms` 120Hz; unit probe asserts `<0.5 ms` median per keystroke), including plain newline fast-path inserts/deletes.
 - `prose-writing-tools-short-circuit` short-circuits `target(forAction: #selector(UIResponder.showWritingTools(_:)))` on `MarkdownInputTextView` and `MacPlainTitleInputView` when `writingToolsBehavior == .none`, eliminating UIKitCore's O(depth²) responder-chain walk on Mac Catalyst keystrokes.
-- `prose-e2e-mac-macrobenchmark` drives the full Mac Catalyst `Spiti+.app` shell (`tools/perf/spiti-typing-bench`) with open-loop `CGEvent` keystrokes on a 200+ note workspace (`typing-perf-large`), measuring real keystroke-to-presented-frame **INP**, `CADisplayLink` **Hitch Time Ratio**, and concurrent `sample` stacks while preferring M1 (`--host auto`) or using an external floating countdown/ETA/Snooze/F1/human-yielding HUD locally.
+- `prose-e2e-mac-macrobenchmark` drives the full Mac Catalyst `Spiti+.app` shell (`tools/verify-harness/spiti-mac-harness typing`) with open-loop `CGEvent` keystrokes on a 200+ note workspace (`typing-perf-large`), measuring real keystroke-to-presented-frame **INP**, `CADisplayLink` **Hitch Time Ratio**, and concurrent `sample` stacks while preferring M1 (`--host auto`) or using an external floating countdown/ETA/Snooze/F1/human-yielding HUD locally.
 - `prose-syntax-transition` hands off cleanly from the plain-ASCII fast path to full styling when a Markdown syntax character (`*`, `[`, `#`, `` ` ``, etc.) is typed.
 - `prose-undo-redo` preserves native undo/redo groups across fast-path and full-style edits.
 - `prose-persist-coalescing` coalesces rapid prose edits into debounced saves and flushes pending edits before leaving Edit mode.
@@ -38,8 +38,8 @@ Preconditions:
 On an idle Mac with Accessibility access for the input driver, build the CLI and the loopback fixture for the same revision as the Debug Catalyst app.
 
 ```sh
-tools/bazelw build //apps/backend:spiti //tools/verify:concurrent_editor_fixture
-tools/verify-harness/spiti-concurrent-editor-harness --spiti-bin "$PWD/bazel-bin/apps/backend/spiti"
+tools/bazelw build //apps/backend:spiti //tools/verify-harness:concurrent_editor_fixture
+tools/verify-harness/spiti-mac-harness concurrent-editor --spiti-bin "$PWD/bazel-bin/apps/backend/spiti"
 ```
 
 The harness opens a synthetic group through a disposable app and CLI daemon. It records before, during, and after screenshots, the on-screen selection and text, timestamped CLI receipts and readbacks, and both peers' final Markdown. Check the same-paragraph and separate-paragraph typing bursts, then confirm that select-all and Delete remove the visible body and preserve an insertion made after the selection. The heading is a separate editor field.

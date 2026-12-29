@@ -37,7 +37,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 
 ## Features
 
-- [Prose typing](./prose-typing.md) covers fast-burst plain-ASCII prose and newline typing on Mac Catalyst and iPhone Simulator, native fast-path styling parity, persist coalescing, `NSFontManager` safety, Mac Catalyst `showWritingTools(_:)` short-circuiting, and the out-of-process `tools/perf/spiti-typing-bench` E2E typing macrobenchmark.
+- [Prose typing](./prose-typing.md) covers fast-burst plain-ASCII prose and newline typing on Mac Catalyst and iPhone Simulator, native fast-path styling parity, persist coalescing, `NSFontManager` safety, Mac Catalyst `showWritingTools(_:)` short-circuiting, and the out-of-process `tools/verify-harness/spiti-mac-harness typing` E2E typing macrobenchmark.
 - [Code-block typing](./code-block-typing.md) covers Spec 043 fenced code-block live syntax highlighting, typing inside 60-line blocks, `CodeSyntaxHighlighter` cache hits, and read-only code cards.
 - [Tree and view switching](./tree-and-view-switching.md) covers sidebar tree note switching (`.top`, `.pinned`, `.notes`), always-live note opening, and file-backed Views (`Todos`, `Calendar`, `Contacts`, `Kanban`) including large-workspace snapshot isolation.
 - [Inline Notes and Todo Views](./inlined-views.md) covers `` ```spiti-view `` fenced blocks embedding live, bounded Notes and Todo Views (`.nested`, `.grouped`, `.list`) inside regular notes, live checkbox toggling, **Full View** navigation, and card `•••` → `Edit View…` (`InlineViewBlockEditorSheet`).

@@ -1421,17 +1421,17 @@ def check_no_unconditional_note_sort_section(root: pathlib.Path) -> list[str]:
 
 
 def check_no_ax_frontmost_ipc_in_perf_drivers(root: pathlib.Path) -> list[str]:
-    """Rule 38: forbid synchronous AXUIElementCopyAttributeValue(..., kAXFrontmostAttribute) IPC in perf drivers."""
+    """Rule 38: forbid synchronous AXUIElementCopyAttributeValue(..., kAXFrontmostAttribute) IPC in Mac UI drivers."""
     ax_frontmost_read_re = re.compile(r"\bAXUIElementCopyAttributeValue\b.*\bkAXFrontmostAttribute\b")
     guidance = (
         "Do not query `kAXFrontmostAttribute` via synchronous `AXUIElementCopyAttributeValue` IPC in "
-        "`tools/perf/driver/` (blocks the driver on the target app's main thread and causes coordinated omission). "
+        "`tools/verify-harness/` (blocks the driver on the target app's main thread and causes coordinated omission). "
         "Use non-blocking WindowServer Z-order via `CGWindowListCopyWindowInfo` instead."
     )
     today = datetime.date.today()
     errors: list[str] = []
 
-    driver_dir = root / "tools" / "perf" / "driver"
+    driver_dir = root / "tools" / "verify-harness"
     if not driver_dir.is_dir():
         return errors
     for path in sorted(driver_dir.rglob("*.swift")):

@@ -35,15 +35,15 @@ Preconditions: `.agents/skills/verify-spiti/scripts/verify-spiti.sh doctor` exit
 - **Layer 2 — Real-app Mac Catalyst omnibar macrobenchmark (open-loop `CGEvent` + `OSSignposter` + `CADisplayLink`):**
   - Synthetic corpus (`Debug-O`, auto-routes to M1 when available or runs locally with HUD):
     ```sh
-    tools/perf/spiti-typing-bench --mode omnibar --notes 1000 --host auto --label omnibar-synthetic
+    tools/verify-harness/spiti-mac-harness omnibar --notes 1000 --host auto --label omnibar-synthetic
     ```
   - Real workspace snapshot (**true `Release`**, local host only, read-only SQLite `.backup` into `/tmp`, verified source-unchanged):
     ```sh
-    tools/perf/spiti-typing-bench --mode omnibar --config Release --snapshot-dir "$HOME/Library/Containers/app.pfer.spiti/Data/Library/Application Support/Spiti" --label omnibar-real
+    tools/verify-harness/spiti-mac-harness omnibar --config Release --snapshot-dir "$HOME/Library/Containers/app.pfer.spiti/Data/Library/Application Support/Spiti" --label omnibar-real
     ```
   - Compare two runs (enforces matching mode and reports overall + per-phase INP P95 deltas):
     ```sh
-    tools/perf/spiti-typing-bench --compare <before/report.json> <after/report.json>
+    tools/verify-harness/spiti-mac-harness --compare <before/report.json> <after/report.json>
     ```
 - Clean up scratch derived data: `.agents/skills/verify-spiti/scripts/verify-spiti.sh cleanup`.
 
