@@ -249,6 +249,7 @@ struct PadAnnotationsPopoverView: View {
     let context: any PluginHostContext
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var width
     @State private var threads: [PadThreadDTO] = []
     @State private var isLoading: Bool = true
     @State private var expanded: Set<String> = []
@@ -318,6 +319,7 @@ struct PadAnnotationsPopoverView: View {
             }
             .navigationTitle("Annotations")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -353,21 +355,20 @@ struct PadAnnotationsPopoverView: View {
     @ViewBuilder
     private func sheetThreadRow(_ thread: PadThreadDTO) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            threadHeader(thread)
-            if thread.question != nil {
-                PadQuestionView(
-                    thread: thread, review: review, logicalPath: logicalPath,
-                    context: context, allowsEditing: true
-                )
-                if thread.placement != nil {
-                    Button("Reveal question") {
-                        if plugin.revealQuestion(thread, at: logicalPath, origin: origin, context: context) {
-                            dismiss()
-                        }
-                    }
-                    .buttonStyle(.borderless)
+            if width == .compact, thread.question != nil, thread.savedAnswer == nil {
+                if thread.placement == nil { threadHeader(thread) }
+                let draft = review.drafts[thread.id]
+                PadCompactQuestionDisclosure(
+                    prompt: thread.messages.first?.body ?? "",
+                    decision: draft?.entry?.answer?.wording
+                ) {
+                    questionEditor(thread, showsPrompt: false)
                 }
+            } else if thread.question != nil {
+                threadHeader(thread)
+                questionEditor(thread)
             } else {
+                threadHeader(thread)
                 let isExpanded = expanded.contains(thread.id)
                 Button {
                     if isExpanded { expanded.remove(thread.id) } else { expanded.insert(thread.id) }
@@ -395,6 +396,22 @@ struct PadAnnotationsPopoverView: View {
                         .buttonStyle(.borderless)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func questionEditor(_ thread: PadThreadDTO, showsPrompt: Bool = true) -> some View {
+        PadQuestionView(
+            thread: thread, review: review, logicalPath: logicalPath,
+            context: context, allowsEditing: true, showsPrompt: showsPrompt
+        )
+        if thread.placement != nil {
+            Button("Reveal question") {
+                if plugin.revealQuestion(thread, at: logicalPath, origin: origin, context: context) {
+                    dismiss()
+                }
+            }
+            .buttonStyle(.borderless)
         }
     }
 
@@ -460,5 +477,38 @@ struct PadAnnotationsPopoverView: View {
         isLoading = true
         defer { isLoading = false }
         threads = await plugin.reviewThreads(for: logicalPath, context: context)
+    }
+}
+
+
+private struct PadCompactQuestionDisclosure<Editor: View>: View {
+    let prompt: String
+    let decision: String?
+    let editor: () -> Editor
+    @State private var isExpanded: Bool
+
+    init(prompt: String, decision: String?, @ViewBuilder editor: @escaping () -> Editor) {
+        self.prompt = prompt
+        self.decision = decision
+        self.editor = editor
+        _isExpanded = State(initialValue: decision == nil)
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $isExpanded, content: editor) {
+            VStack(alignment: .leading, spacing: 4) {
+                PadMessageBody(text: prompt)
+                    .font(.headline)
+                if !isExpanded, let decision {
+                    Label {
+                        PadMessageBody(text: decision)
+                    } icon: {
+                        Image(systemName: "largecircle.fill.circle")
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+        }
+        .accessibilityIdentifier("pad-staged-question")
     }
 }

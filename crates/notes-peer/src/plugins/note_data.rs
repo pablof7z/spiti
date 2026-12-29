@@ -229,6 +229,15 @@ impl<'a> LoroPluginNoteStore<'a> {
         self.mutated.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    pub(crate) fn revalidate_action_admission(&self) -> Result<(), PluginError> {
+        let (_, admit) = self
+            .admission
+            .as_ref()
+            .ok_or_else(|| PluginError::CapabilityDenied("the note is unavailable".into()))?;
+        let mut store = self.store.lock().map_err(store_failure)?;
+        admit(&mut store)
+    }
+
     fn plugin_map(doc: &LoroDoc, plugin_id: &str) -> LoroMap {
         doc.get_map(format!("plugin:{plugin_id}"))
     }
