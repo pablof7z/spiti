@@ -365,18 +365,27 @@ struct PadAnnotationsPopoverView: View {
                     .buttonStyle(.borderless)
                 }
             } else {
-                DisclosureGroup(isExpanded: Binding(
-                    get: { expanded.contains(thread.id) },
-                    set: { open in
-                        if open { expanded.insert(thread.id) } else { expanded.remove(thread.id) }
+                let isExpanded = expanded.contains(thread.id)
+                Button {
+                    if isExpanded { expanded.remove(thread.id) } else { expanded.insert(thread.id) }
+                } label: {
+                    HStack {
+                        Text(thread.messages.first?.body ?? "Highlight").lineLimit(3)
+                        Spacer()
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .accessibilityHidden(true)
                     }
-                )) {
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+                if isExpanded {
                     ForEach(thread.messages.dropFirst()) { message in
                         PadMessageBody(text: message.body).font(.callout)
                     }
                     PadReplyComposer(review: review, thread: thread, logicalPath: logicalPath, context: context)
-                } label: {
-                    Text(thread.messages.first?.body ?? "Highlight").lineLimit(3)
                 }
                 if thread.placement != nil {
                     Button("Reveal passage") { jumpAndFocus(thread) }

@@ -179,6 +179,7 @@ final class SpitiPluginHost: ObservableObject {
     func shutdown() {
         guard !isShutDown else { return }
         isShutDown = true
+        noteDataBridge.stopObserving()
         noteIndexCancellable?.cancel()
         noteIndexCancellable = nil
         if let observer = localConfigObserver {
@@ -276,6 +277,7 @@ final class SpitiPluginHost: ObservableObject {
         editorDecorationsCache.clearEntries()
         anchoredBlocksCache.clearEntries()
         let peer = store.notes
+        noteDataBridge.observe(peer)
         let peerID = ObjectIdentifier(peer)
         if lastSyncedPeerID != peerID {
             applyHostSnapshot(
@@ -408,6 +410,7 @@ final class SpitiPluginHost: ObservableObject {
         let peerID = ObjectIdentifier(peer)
         let peerChanged = (lastSyncedPeerID != peerID)
         let needsAttach = (store != nil && lastAttachedPeerID != peerID)
+        if store?.notes === peer { noteDataBridge.observe(peer) }
         lastSyncedPeerID = peerID
         transportState.replaceGroupSettings(snapshot.groupSettingsByPlugin)
         if compiledDescriptors != snapshot.compiledDescriptors {

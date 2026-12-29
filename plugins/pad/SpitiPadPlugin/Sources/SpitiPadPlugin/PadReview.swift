@@ -180,19 +180,35 @@ struct PadEditorReviewAccessory: View {
     let context: any PluginHostContext
 
     @State private var showsAnnotations = false
+    @Environment(\.horizontalSizeClass) private var width
 
     var body: some View {
         let review = plugin.review(for: logicalPath, context: context)
-        Group {
-            if !review.showsAnnotations(from: origin), review.hasPending || review.error != nil {
+        if width == .compact {
+            accessory(review)
+                .sheet(isPresented: $showsAnnotations) { annotations }
+        } else {
+            accessory(review)
+                .popover(isPresented: $showsAnnotations) { annotations }
+        }
+    }
+
+    private func accessory(_ review: PadReview) -> some View {
+        let covered = showsAnnotations || review.showsAnnotations(from: origin)
+        return VStack(spacing: 0) {
+            if showsAnnotations || review.hasPending || review.error != nil {
                 PadSendAccessory(review: review, annotations: { showsAnnotations = true }) {
                     plugin.sendReview(for: logicalPath, context: context)
                 }
+                .opacity(covered ? 0 : 1)
+                .accessibilityHidden(covered)
+                .allowsHitTesting(!covered)
             }
         }
-        .popover(isPresented: $showsAnnotations) {
-            PadAnnotationsPopoverView(plugin: plugin, logicalPath: logicalPath, origin: origin, context: context)
-        }
+    }
+
+    private var annotations: some View {
+        PadAnnotationsPopoverView(plugin: plugin, logicalPath: logicalPath, origin: origin, context: context)
     }
 }
 

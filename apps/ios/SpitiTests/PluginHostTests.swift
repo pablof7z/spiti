@@ -1522,6 +1522,20 @@ final class PluginHostTests: XCTestCase {
             role: "human"
         )
 
+        let question: CommandValue = .object([
+            "body": .string("When should we start the rollout?"),
+            "question": .object(["options": .array([
+                .object(["wording": .string("Start Tuesday")]),
+                .object(["wording": .string("Start Wednesday")]),
+            ])]),
+            "utf16_start": .int(Int64(range1.location)),
+            "utf16_end": .int(Int64(NSMaxRange(range1))),
+        ])
+        try await store.pluginHost.noteData.invokeNoteAction(
+            for: logicalPath, pluginID: "pad", actionID: "create",
+            payload: question, author: "Reviewer", role: "agent"
+        )
+
         func makeEditor() -> some View {
             SegmentedNoteEditor(
                 store: store,
@@ -1627,10 +1641,35 @@ final class PluginHostTests: XCTestCase {
 
         wideWindow.overrideUserInterfaceStyle = .light
         try await Task.sleep(for: .milliseconds(100))
-        capture(wideWindow, named: "Pad margin light")
+        capture(wideWindow, named: "Pad open question and margin light")
         wideWindow.overrideUserInterfaceStyle = .dark
         try await Task.sleep(for: .milliseconds(100))
-        capture(wideWindow, named: "Pad margin dark")
+        capture(wideWindow, named: "Pad open question and margin dark")
+
+        let initialBlock = try XCTUnwrap(store.pluginHost.anchoredBlocks(for: logicalPath).first)
+        let answer: CommandValue = .object(["entries": .array([.object([
+            "thread_id": .string(initialBlock.block.id),
+            "body": .string("Start Tuesday\n\n- **Checklist** is ready."),
+            "answer": .object(["wording": .string("Start Tuesday")]),
+        ])])])
+        try await store.pluginHost.noteData.invokeNoteAction(
+            for: logicalPath, pluginID: "pad", actionID: "send-review",
+            payload: answer, author: "Reviewer", role: "human"
+        )
+        for _ in 0..<25 {
+            wideController.view.layoutIfNeeded()
+            if store.pluginHost.anchoredBlocks(for: logicalPath).first?.block.contentVersion != initialBlock.block.contentVersion { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let savedBlock = try XCTUnwrap(store.pluginHost.anchoredBlocks(for: logicalPath).first)
+        XCTAssertNotEqual(savedBlock.block.contentVersion, initialBlock.block.contentVersion)
+        XCTAssertEqual(savedBlock.block.utf16SourceRange, initialBlock.block.utf16SourceRange)
+        XCTAssertEqual(store.markdown[notePath], markdown)
+
+        capture(wideWindow, named: "Pad saved decision dark")
+        wideWindow.overrideUserInterfaceStyle = .light
+        try await Task.sleep(for: .milliseconds(100))
+        capture(wideWindow, named: "Pad saved decision light")
 
         // 2. Narrow viewport (700x800 on iPad) -> anchored popover
         wideWindow.rootViewController = nil

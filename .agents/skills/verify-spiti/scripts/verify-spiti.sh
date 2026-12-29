@@ -428,10 +428,16 @@ configure_drive_pad-annotations() {
 }
 
 configure_drive_pad-review-ui() {
-  scheme="SpitiUIReview"
-  only_testing=(
-    "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testPadMixedReviewShowsInlineQuestionAndSavedDecision"
-  )
+  if [[ "$platform" == "mac" ]]; then
+    only_testing=(
+      "-only-testing:SpitiTests/PluginHostTests/testPadAnchoredMarginRailAndPopoverMountInEditor"
+    )
+  else
+    scheme="SpitiUIReview"
+    only_testing=(
+      "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testPadMixedReviewShowsInlineQuestionAndSavedDecision"
+    )
+  fi
 }
 
 configure_drive_split-panes() {
@@ -681,11 +687,7 @@ cmd_drive() {
       ;;
     mac)
       destination="platform=macOS,variant=Mac Catalyst"
-      if [[ "$feature" == "pad-review-ui" ]]; then
-        extra_build_args+=("CODE_SIGNING_ALLOWED=YES" "CODE_SIGN_IDENTITY=-" "CODE_SIGN_ENTITLEMENTS=" "-parallel-testing-enabled" "NO")
-      else
-        extra_build_args+=("CODE_SIGNING_ALLOWED=NO")
-      fi
+      extra_build_args+=("CODE_SIGNING_ALLOWED=NO")
       ;;
     *)
       echo "Invalid --platform: $platform (expected ios or mac)" >&2

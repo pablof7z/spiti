@@ -649,19 +649,6 @@ final class WorkspaceSyncCoordinator {
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 }
             }
-            let initialSnapshot = await Task.detached(priority: .utility) { notes.syncSnapshot() }.value
-            guard !Task.isCancelled else { return }
-            var lastPluginDataRevision = initialSnapshot.pluginDataRevision
-            let initialPluginDelta = await Task.detached(priority: .utility) {
-                try? notes.drainPluginDataChanges()
-            }.value
-            guard !Task.isCancelled else { return }
-            if let initialPluginDelta, Self.hasPluginSyncChanges(initialPluginDelta) {
-                self?.store.applyPluginSyncDelta(
-                    initialPluginDelta,
-                    pluginDataRevision: initialSnapshot.pluginDataRevision
-                )
-            }
             #if DEBUG && targetEnvironment(simulator)
             let reviewPoll = self?.localFixture == true ? Task { await IdleRenderReview.pollSync(with: notes) } : nil
             defer { reviewPoll?.cancel() }
@@ -688,29 +675,12 @@ final class WorkspaceSyncCoordinator {
                         lastCoverageRevision = snapshot.coverageRevision
                         await self.store.refreshPendingPathsAsync()
                     }
-                    if snapshot.pluginDataRevision != lastPluginDataRevision {
-                        lastPluginDataRevision = snapshot.pluginDataRevision
-                        let pluginDelta = await Task.detached(priority: .utility) {
-                            try? notes.drainPluginDataChanges()
-                        }.value
-                        guard !Task.isCancelled else { break }
-                        if let pluginDelta, Self.hasPluginSyncChanges(pluginDelta) {
-                            self.store.applyPluginSyncDelta(
-                                pluginDelta,
-                                pluginDataRevision: snapshot.pluginDataRevision
-                            )
-                        }
-                    }
                     if self.applySyncSnapshot(snapshot) {
                         break
                     }
                 }
             } catch {}
         }
-    }
-
-    private static func hasPluginSyncChanges(_ delta: FfiPluginSyncDelta) -> Bool {
-        delta.fullRefresh || !delta.changedNotes.isEmpty || !delta.updatedProperties.isEmpty
     }
 
     private func handleApprovalRequired() {

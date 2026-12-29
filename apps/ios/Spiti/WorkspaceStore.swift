@@ -1291,7 +1291,6 @@ final class WorkspaceStore {
         let folderIcons: [String: String]
         let syncSnapshot: PeerSyncSnapshot
         let pluginHostSnapshot: PluginHostSnapshot
-        let pluginDelta: FfiPluginSyncDelta?
     }
 
     private nonisolated static func fetchReloadSnapshot(notes: LocalNotes, viewed: (path: String, markdown: String)?) throws -> ReloadSnapshot {
@@ -1339,7 +1338,6 @@ final class WorkspaceStore {
         let folderIcons = (try? notes.folderIconAssets()) ?? [:]
         let syncSnapshot = notes.syncSnapshot()
         let pluginHostSnapshot = PluginHostSnapshot.fetch(from: notes)
-        let pluginDelta = try? notes.drainPluginDataChanges()
         let changes: [PeerNoteChange]
         if let viewed, let current = workspace.notes.first(where: { $0.path == viewed.path }),
            current.markdown != viewed.markdown {
@@ -1364,8 +1362,7 @@ final class WorkspaceStore {
             peerAssets: peerAssets,
             folderIcons: folderIcons,
             syncSnapshot: syncSnapshot,
-            pluginHostSnapshot: pluginHostSnapshot,
-            pluginDelta: pluginDelta
+            pluginHostSnapshot: pluginHostSnapshot
         )
     }
 
@@ -1555,7 +1552,6 @@ final class WorkspaceStore {
             previousCatalog: previousCatalog,
             files: files,
             groupChanged: previousGroupID != groupID,
-            pluginDelta: snapshot.pluginDelta,
             snapshotPluginDataRevision: snapshot.syncSnapshot.pluginDataRevision
         )
         if hiddenSettingsChanged || propertyRegistryChanged || resolvedPropertiesChanged || archiveScopeChanged {
