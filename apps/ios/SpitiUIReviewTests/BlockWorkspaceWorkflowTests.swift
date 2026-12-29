@@ -105,26 +105,30 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let annotations = app.buttons["Annotations"].firstMatch
         XCTAssertTrue(annotations.waitForExistence(timeout: 5), app.debugDescription)
         annotations.tap()
-        let discussion = app.buttons["Please include the handoff details."].firstMatch
+        let sheet = app.otherElements["pad-annotations-popover"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5), app.debugDescription)
+        let discussion = sheet.buttons["Please include the handoff details."].firstMatch
         XCTAssertTrue(discussion.waitForExistence(timeout: 5), app.debugDescription)
         discussion.tap()
 
-        let reply = app.textViews["Reply…"].firstMatch
+        let reply = sheet.textViews["Reply…"].firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 5), app.debugDescription)
         reply.tap()
         reply.typeText("I will include the checklist.")
-        XCTAssertTrue(app.staticTexts["2 pending"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(sheet.staticTexts["2 pending"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
         capture("Pad staged mixed review", in: app)
-        app.buttons["Send replies"].firstMatch.tap()
-        let retry = app.buttons["Retry Send replies"].firstMatch
+        let send = sheet.buttons["Send replies"].firstMatch
+        XCTAssertTrue(send.isHittable, app.debugDescription)
+        send.tap()
+        let retry = sheet.buttons["Retry Send replies"].firstMatch
         XCTAssertTrue(retry.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.staticTexts["2 pending"].firstMatch.exists)
+        XCTAssertTrue(sheet.staticTexts["2 pending"].firstMatch.exists)
         capture("Pad failed send with both drafts retained", in: app)
         retry.tap()
-        let decision = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Saved answer: Keep Tuesday")).firstMatch
-        XCTAssertTrue(decision.waitForExistence(timeout: 10), app.debugDescription)
-        app.buttons["Done"].firstMatch.tap()
-        XCTAssertTrue(decision.waitForExistence(timeout: 10), app.debugDescription)
+        let decisionLabel = NSPredicate(format: "label CONTAINS %@", "Saved answer: Keep Tuesday")
+        XCTAssertTrue(sheet.descendants(matching: .any).matching(decisionLabel).firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        sheet.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(decisionLabel).firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         capture("Pad collapsed saved decision", in: app)
     }
 
