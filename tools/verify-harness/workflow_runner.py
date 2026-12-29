@@ -36,11 +36,10 @@ from mac_harness_core import (
 
 
 def resolve_nstempdir() -> Path:
-    out = subprocess.check_output(
-        ["swift", "-e", "import Foundation; print(URL.temporaryDirectory.path)"],
-        text=True,
-    ).strip()
-    return Path(out)
+    res = subprocess.run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True)
+    if res.returncode == 0 and res.stdout.strip():
+        return Path(res.stdout.strip())
+    return Path(tempfile.gettempdir())
 
 
 def send_mac_app_command(sock_path: Path, payload: dict, timeout: float = 5.0) -> dict:
@@ -421,9 +420,7 @@ def run_concurrent_editor_workflow(args: argparse.Namespace) -> int:
         print(f"[harness] ERROR: {error}", file=sys.stderr)
         return 2
 
-    app_review_dir = resolve_nstempdir() / "SpitiUIReview" / review.review_id
-    app_review_dir.mkdir(parents=True)
-
+    app_review_dir: Path | None = None
     daemon_proc = None
     app_proc = None
     hud = None
@@ -431,6 +428,9 @@ def run_concurrent_editor_workflow(args: argparse.Namespace) -> int:
     app_log = open(review.out_dir / "app.log", "w")
 
     try:
+        app_review_dir = resolve_nstempdir() / "SpitiUIReview" / review.review_id
+        app_review_dir.mkdir(parents=True)
+
         daemon_state = review.runtime_dir / "daemon-state"
         daemon_state.mkdir(parents=True, exist_ok=True)
         daemon_sock = review.runtime_dir / "daemon.sock"
@@ -491,10 +491,11 @@ def run_concurrent_editor_workflow(args: argparse.Namespace) -> int:
             raise RuntimeError("Timed out waiting for disposable daemon socket")
         print(f"[harness] Disposable daemon ready (group_slug={group_slug})", flush=True)
 
+        lsof_bin = "/usr/sbin/lsof" if Path("/usr/sbin/lsof").is_file() else (shutil.which("lsof") or "lsof")
         loopback_address = None
         deadline = time.monotonic() + 15.0
         while time.monotonic() < deadline:
-            sockets = subprocess.run(["lsof", "-a", "-nP", "-iUDP", "-p", str(daemon_proc.pid), "-Fn"], capture_output=True, text=True, timeout=3.0)
+            sockets = subprocess.run([lsof_bin, "-a", "-nP", "-iUDP", "-p", str(daemon_proc.pid), "-Fn"], capture_output=True, text=True, timeout=3.0)
             addresses = {line[1:] for line in sockets.stdout.splitlines() if line.startswith("n127.0.0.1:")}
             if len(addresses) == 1:
                 loopback_address = addresses.pop()
@@ -505,16 +506,33 @@ def run_concurrent_editor_workflow(args: argparse.Namespace) -> int:
         routed_invite = subprocess.run([fixture_bin, "route", loopback_address], input=invite_token + "\n", capture_output=True, text=True, timeout=5.0)
         if routed_invite.returncode != 0:
             raise RuntimeError(f"Failed to route fixture invite: {routed_invite.stderr}")
+        invite_token = routed_invite.stdout.strip()
 
-        enroll = subprocess.run(
-            [fixture_bin, "enroll", str(app_review_dir)],
-            input=routed_invite.stdout,
-            capture_output=True,
-            text=True,
-            timeout=15.0,
-        )
-        if enroll.returncode != 0:
-            raise RuntimeError(f"App peer enrollment failed: {enroll.stderr}")
+        print("[harness] Enrolling Mac Editor peer into disposable group...", flush=True)
+        enroll_env = os.environ.copy()
+        enroll_env["SPITI_ALLOW_LOOPBACK"] = "1"
+        enroll_env["SPITI_STATE_DIR"] = str(enroll_state)
+        enroll_env["SPITI_DAEMON_CONFIG"] = str(enroll_cfg)
+        enroll_env["SPITI_PEER_SOCKET"] = str(review.runtime_dir / "unused-enroll.sock")
+        r = run_spiti(args.spiti_bin, [
+            "group", "join", "-",
+            "--state-dir", str(enroll_state),
+            "--config", str(enroll_cfg),
+            "--socket", str(review.runtime_dir / "unused-enroll.sock"),
+        ], enroll_env, stdin_text=invite_token + "\n", timeout=30.0)
+        if r.returncode != 0:
+            raise RuntimeError(f"group join failed: {r.stdout}\n{r.stderr}")
+        enrolled_dir = enroll_state / "groups" / group_id
+        if not (enrolled_dir / "workspace.sqlite").exists():
+            cand = list((enroll_state / "groups").glob("*/workspace.sqlite"))
+            if not cand:
+                raise RuntimeError(f"Enrolled workspace.sqlite not found under {enroll_state}")
+            enrolled_dir = cand[0].parent
+        for fname in ("workspace.sqlite", "workspace.sqlite-wal", "workspace.sqlite-shm"):
+            src = enrolled_dir / fname
+            if src.exists():
+                shutil.copy2(src, app_review_dir / fname)
+        print(f"[harness] Copied enrolled workspace.sqlite to {app_review_dir}", flush=True)
 
         seed_notes = {
             "/disjoint-paragraphs": (
@@ -660,7 +678,11 @@ def run_concurrent_editor_workflow(args: argparse.Namespace) -> int:
             final_sel_loc = final_ax.get("selected_location", -1) if isinstance(final_ax, dict) else -1
             p2_idx = final_ax_val.find("Paragraph two baseline:")
             caret_in_p2 = p2_idx >= 0 and final_sel_loc >= p2_idx and final_ax.get("focused", False)
-            typing_complete = type_holder.get("exit") == 0 and type_holder["result"].get("chars_sent") == len(typing_payload)
+            typing_complete = (
+                type_holder.get("exit") == 0
+                and isinstance(type_holder.get("result"), dict)
+                and type_holder["result"].get("chars_sent") == len(typing_payload)
+            )
             exact_tail = all(typing_payload.strip() in text for text in (final_cli, final_app, final_ax_val))
 
             passed = (
@@ -743,7 +765,11 @@ def run_concurrent_editor_workflow(args: argparse.Namespace) -> int:
             final_selection = final_ax.get("selected_location", -1) if isinstance(final_ax, dict) else -1
             first_paragraph_end = ax_value.find("\n")
             caret_in_first = 0 <= final_selection <= first_paragraph_end and final_ax.get("focused", False)
-            typing_complete = type_holder.get("exit") == 0 and type_holder["result"].get("chars_sent") == len(typing_payload)
+            typing_complete = (
+                type_holder.get("exit") == 0
+                and isinstance(type_holder.get("result"), dict)
+                and type_holder["result"].get("chars_sent") == len(typing_payload)
+            )
             alerts = final_ax.get("alert_texts", []) if isinstance(final_ax, dict) else []
             overlaps = compute_overlaps(cli_receipts, key_log)
             transient_loss = missing_receipted_insertions(cli_receipts)
@@ -888,4 +914,5 @@ def run_concurrent_editor_workflow(args: argparse.Namespace) -> int:
         if not args.keep_runtime:
             if runtime_dir is not None:
                 shutil.rmtree(runtime_dir, ignore_errors=True)
-            shutil.rmtree(app_review_dir, ignore_errors=True)
+            if app_review_dir is not None:
+                shutil.rmtree(app_review_dir, ignore_errors=True)

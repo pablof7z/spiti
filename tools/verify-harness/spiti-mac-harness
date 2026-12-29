@@ -87,10 +87,14 @@ def main() -> int:
         install_driver(args.install_driver)
         return 0
     if args.preflight:
-        driver_bin = compile_driver()
+        try:
+            driver_bin = compile_driver()
+        except RuntimeError as error:
+            print(json.dumps({"ready": False, "error": str(error)}))
+            return 2
         code, preflight = run_driver(driver_bin, ["--preflight"])
         print(json.dumps(preflight) if isinstance(preflight, dict) else preflight)
-        return code
+        return 0 if (code == 0 and isinstance(preflight, dict) and preflight.get("ready") is True) else 2
     if args.compare:
         compare_reports(Path(args.compare[0]), Path(args.compare[1]))
         return 0

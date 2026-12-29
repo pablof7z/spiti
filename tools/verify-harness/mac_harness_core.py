@@ -17,6 +17,7 @@ HARNESS_DIR = Path(__file__).resolve().parent
 DRIVER_SRC = HARNESS_DIR / "SpitiUIDriver.swift"
 HUD_SRC = HARNESS_DIR / "BenchCountdownHUD.swift"
 DRIVER_APP = Path.home() / "Applications" / "Spiti UI Driver.app"
+BUNDLED_HUD_BIN = DRIVER_APP / "Contents" / "MacOS" / "BenchCountdownHUD"
 BIN_CACHE = Path("/tmp/spiti-ui-driver-bin")
 HUD_BIN_CACHE = BIN_CACHE / "BenchCountdownHUD"
 EVIDENCE_ROOT = Path("/tmp/spiti-mac-evidence")
@@ -60,6 +61,14 @@ def install_driver(identity: str) -> None:
             "-framework", "CoreGraphics",
             "-framework", "QuartzCore",
         ], check=True)
+        if HUD_SRC.is_file():
+            hud_exec = contents / "MacOS" / "BenchCountdownHUD"
+            subprocess.run([
+                "xcrun", "swiftc", "-O", str(HUD_SRC), "-o", str(hud_exec),
+                "-framework", "AppKit",
+                "-framework", "ApplicationServices",
+                "-framework", "CoreGraphics",
+            ], check=True)
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", identity, str(app)], check=True)
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(app)], check=True)
         previous = Path(stage) / "previous.app"
@@ -78,26 +87,16 @@ def install_driver(identity: str) -> None:
 def compile_driver() -> Path:
     if DRIVER_APP.is_dir():
         return DRIVER_APP
-    BIN_CACHE.mkdir(parents=True, exist_ok=True)
-    out_bin = BIN_CACHE / "SpitiUIDriver"
-    if out_bin.exists() and out_bin.stat().st_mtime >= DRIVER_SRC.stat().st_mtime:
-        return out_bin
-    cmd = [
-        "xcrun", "swiftc", "-O", str(DRIVER_SRC), "-o", str(out_bin),
-        "-framework", "AppKit",
-        "-framework", "ApplicationServices",
-        "-framework", "CoreGraphics",
-        "-framework", "QuartzCore",
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        raise RuntimeError(f"Failed to compile driver:\n{res.stderr}")
-    return out_bin
+    raise RuntimeError(
+        f"Missing {DRIVER_APP}. Run `tools/verify-harness/spiti-mac-harness --install-driver SIGNING_IDENTITY` on this Mac."
+    )
 
 
-def compile_hud() -> Path | None:
+def compile_hud() -> Path:
+    if BUNDLED_HUD_BIN.is_file():
+        return BUNDLED_HUD_BIN
     if not HUD_SRC.is_file():
-        return None
+        raise RuntimeError(f"Missing countdown HUD source: {HUD_SRC}")
     if HUD_BIN_CACHE.is_file() and HUD_BIN_CACHE.stat().st_mtime >= HUD_SRC.stat().st_mtime:
         return HUD_BIN_CACHE
     HUD_BIN_CACHE.parent.mkdir(parents=True, exist_ok=True)
@@ -109,8 +108,9 @@ def compile_hud() -> Path | None:
     ]
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
-        print(f"[harness] Warning: could not compile countdown HUD:\n{res.stderr}", file=sys.stderr)
-        return None
+        raise RuntimeError(
+            f"Failed to compile countdown HUD (reinstall driver via --install-driver to bundle it):\n{res.stderr}"
+        )
     return HUD_BIN_CACHE
 
 
@@ -127,24 +127,35 @@ def run_driver_raw(driver_bin: Path, args: list[str], timeout: float = 120.0) ->
             ], capture_output=True, text=True, timeout=timeout)
             out = stdout.read_text(encoding="utf-8", errors="replace")
             err = stderr.read_text(encoding="utf-8", errors="replace")
-            code = launch.returncode
             if status.is_file():
                 raw = status.read_text(encoding="utf-8", errors="replace").strip()
                 if raw:
                     try:
-                        code = int(raw)
+                        return subprocess.CompletedProcess(args, int(raw), out, err)
                     except ValueError:
                         pass
-            return subprocess.CompletedProcess(args, code, out, err or launch.stderr)
+            if launch.returncode != 0:
+                return subprocess.CompletedProcess(args, launch.returncode, out, err or launch.stderr)
+            return subprocess.CompletedProcess(
+                args, 1, out, err or launch.stderr or "UI driver exited without reporting a status."
+            )
     return subprocess.run([str(driver_bin)] + args, capture_output=True, text=True, timeout=timeout)
 
 
 def run_driver(driver_bin: Path, args: list[str], timeout: float = 120.0) -> tuple[int, dict | str]:
     res = run_driver_raw(driver_bin, args, timeout=timeout)
     out = res.stdout.strip()
+    if not out:
+        return res.returncode, {} if res.returncode == 0 else (res.stderr.strip() or {})
     try:
-        return res.returncode, json.loads(out) if out else {}
+        return res.returncode, json.loads(out)
     except Exception:
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        if lines:
+            try:
+                return res.returncode, json.loads(lines[-1])
+            except Exception:
+                pass
         return res.returncode, out or res.stderr.strip()
 
 
@@ -270,10 +281,13 @@ def wait_for_hud_countdown(
             time.sleep(0.25)  # timer-allow: HUD countdown tick while user paused
             continue
         idle_res = run_driver_raw(driver_bin, ["--hid-idle"])
-        try:
-            idle_s = float(idle_res.stdout.strip())
-        except Exception:
-            idle_s = 10.0
+        if idle_res.returncode != 0:
+            idle_s = 0.0
+        else:
+            try:
+                idle_s = float(idle_res.stdout.strip().splitlines()[-1])
+            except Exception:
+                idle_s = 0.0
         if idle_s < 2.0:
             rem = max(1, countdown_s)
             hud.send({

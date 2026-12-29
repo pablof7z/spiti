@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import statistics
@@ -69,26 +70,29 @@ def create_isolated_snapshot(source_dir: Path) -> tuple[Path, dict]:
             raise RuntimeError(f"sqlite3 .backup failed for {src_db}: {res.stderr.strip()}")
         sqlite_count += 1
 
-    root_db = source_dir / "workspace.sqlite"
-    if root_db.is_file():
-        backup_sqlite(root_db, snap_dir / "workspace.sqlite")
+    try:
+        root_db = source_dir / "workspace.sqlite"
+        if root_db.is_file():
+            backup_sqlite(root_db, snap_dir / "workspace.sqlite")
 
-    ws_root = source_dir / "workspaces"
-    if ws_root.is_dir():
-        for child in sorted(ws_root.iterdir()):
-            if not child.is_dir():
-                continue
-            dst_ws = snap_dir / "workspaces" / child.name
-            dst_ws.mkdir(parents=True, exist_ok=True)
-            for sub in child.iterdir():
-                if sub.is_file() and sub.suffix == ".sqlite":
-                    backup_sqlite(sub, dst_ws / sub.name)
-                elif sub.is_file() and sub.suffix in (".json", ".txt") and not sub.name.endswith(("-wal", "-shm")):
-                    shutil.copy2(sub, dst_ws / sub.name)
+        ws_root = source_dir / "workspaces"
+        if ws_root.is_dir():
+            for child in sorted(ws_root.iterdir()):
+                if not child.is_dir():
+                    continue
+                dst_ws = snap_dir / "workspaces" / child.name
+                dst_ws.mkdir(parents=True, exist_ok=True)
+                for sub in child.iterdir():
+                    if sub.is_file() and sub.suffix == ".sqlite":
+                        backup_sqlite(sub, dst_ws / sub.name)
+                    elif sub.is_file() and sub.suffix in (".json", ".txt") and not sub.name.endswith(("-wal", "-shm")):
+                        shutil.copy2(sub, dst_ws / sub.name)
 
-    if sqlite_count == 0:
+        if sqlite_count == 0:
+            raise RuntimeError(f"No workspace.sqlite files found under {source_dir}")
+    except BaseException:
         shutil.rmtree(snap_dir, ignore_errors=True)
-        raise RuntimeError(f"No workspace.sqlite files found under {source_dir}")
+        raise
 
     return snap_dir, {"sqlite_count": sqlite_count, "before_hashes": before_hashes}
 
@@ -273,11 +277,20 @@ def compare_reports(before_path: Path, after_path: Path) -> None:
             cur = cur[k]
         return cur
 
-    b_mode = g(b, "config", "mode", default="editor")
-    a_mode = g(a, "config", "mode", default="editor")
+    b_mode = g(b, "config", "mode")
+    a_mode = g(a, "config", "mode")
+    if b_mode not in ("editor", "omnibar") or a_mode not in ("editor", "omnibar"):
+        print(f"[compare] ERROR: both inputs must be typing/omnibar benchmark reports (got {b_mode!r} vs {a_mode!r})", file=sys.stderr)
+        sys.exit(2)
     if b_mode != a_mode:
         print(f"[compare] ERROR: mismatched modes ({b_mode} vs {a_mode})", file=sys.stderr)
         sys.exit(2)
+    if b.get("integrity_ok") is False or a.get("integrity_ok") is False:
+        print(
+            f"[compare] WARNING: comparing report(s) with integrity_ok=False "
+            f"(before={b.get('integrity_ok')}, after={a.get('integrity_ok')})",
+            file=sys.stderr,
+        )
     b_cadence = g(b, "config", "cadence_ms")
     a_cadence = g(a, "config", "cadence_ms")
     if b_cadence != a_cadence:
@@ -361,7 +374,7 @@ def run_benchmark(args: argparse.Namespace, mode: str) -> int:
                 f"--hover-stride {args.hover_stride} --notes {args.notes} "
                 f"--scenario {args.scenario} "
                 f"{'--no-live-presence ' if args.no_live_presence else ''}"
-                f"--label {args.label}"
+                f"--label {shlex.quote(args.label)}"
             )
             res = subprocess.run(["ssh", "-o", "BatchMode=yes", "m1", remote_cmd])
             return res.returncode
@@ -371,14 +384,13 @@ def run_benchmark(args: argparse.Namespace, mode: str) -> int:
             return 2
         print(f"[bench] M1-laptop.local unavailable for GUI bench ({m1_reason}); falling back to local Mac with floating HUD.", flush=True)
 
-    driver_bin = compile_driver()
     try:
+        driver_bin = compile_driver()
         pre = verify_mac_ready(driver_bin, min_idle_s=0.0, enforce_idle=False)
+        hud_bin = None if args.no_hud else compile_hud()
     except RuntimeError as error:
         print(f"[bench] ERROR: {error}", file=sys.stderr)
         return 2
-
-    hud_bin = None if args.no_hud else compile_hud()
 
     owned_derived_data: Path | None = None
     if args.app:
@@ -419,7 +431,12 @@ def run_benchmark(args: argparse.Namespace, mode: str) -> int:
     snapshot_meta: dict | None = None
     if args.snapshot_dir is not None:
         print(f"[bench] Taking consistent read-only SQLite snapshot from {args.snapshot_dir}...", flush=True)
-        snapshot_dir, snapshot_meta = create_isolated_snapshot(args.snapshot_dir)
+        try:
+            snapshot_dir, snapshot_meta = create_isolated_snapshot(args.snapshot_dir)
+        except BaseException:
+            if owned_derived_data is not None:
+                shutil.rmtree(owned_derived_data, ignore_errors=True)
+            raise
 
     hud_title = f"Spiti+ {'Omnibar' if mode == 'omnibar' else 'Typing'} Benchmark ({args.label})"
     hud = FloatingHUD(hud_bin) if hud_bin else None

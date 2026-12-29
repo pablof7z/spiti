@@ -44,7 +44,7 @@ tools/verify-harness/spiti-mac-harness concurrent-editor --spiti-bin "$PWD/bazel
 
 The harness opens a synthetic group through a disposable app and CLI daemon. It records before, during, and after screenshots, the on-screen selection and text, timestamped CLI receipts and readbacks, and both peers' final Markdown. Check the same-paragraph and separate-paragraph typing bursts, then confirm that select-all and Delete remove the visible body and preserve an insertion made after the selection. The heading is a separate editor field.
 
-To use a prebuilt Debug Catalyst app, pass `--app` and `--app-revision`. To use a prebuilt fixture, pass `--fixture-bin`. Evidence is written under `/tmp/spiti-concurrent-evidence` unless `--out` is set.
+To use a prebuilt Debug Catalyst app, pass `--app` and `--app-revision`. To use a prebuilt fixture, pass `--fixture-bin`. Evidence is written under `/tmp/spiti-mac-evidence` unless `--out` is set.
 
 ## Gotchas
 

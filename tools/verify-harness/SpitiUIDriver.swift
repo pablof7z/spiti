@@ -848,6 +848,14 @@ func runOmnibarDrive(pid: pid_t, cadenceMs: Double, eventsOutPath: String?) -> I
 // MARK: - Concurrent editor & workflow modes
 
 func runFocusEditor(pid: pid_t, caretMode: String) -> Int32 {
+    guard AXIsProcessTrusted() else {
+        fputs("ax_not_trusted\n", stderr)
+        return 2
+    }
+    guard isSpitiTarget(pid: pid) else {
+        fputs("spiti_target_not_found\n", stderr)
+        return 3
+    }
     guard ensureFrontmost(pid: pid) else {
         fputs("failed_to_focus_app\n", stderr)
         return 4
@@ -915,6 +923,10 @@ func runTypeStream(pid: pid_t, text: String, cadenceMs: Double, logPath: String?
     guard AXIsProcessTrusted() else {
         fputs("ax_not_trusted\n", stderr)
         return 2
+    }
+    guard isSpitiTarget(pid: pid) else {
+        fputs("spiti_target_not_found\n", stderr)
+        return 3
     }
     guard ensureFrontmost(pid: pid) else {
         fputs("failed_to_focus_target\n", stderr)
@@ -1001,6 +1013,10 @@ func runSelectAllDelete(pid: pid_t, logPath: String?) -> Int32 {
     guard AXIsProcessTrusted() else {
         fputs("ax_not_trusted\n", stderr)
         return 2
+    }
+    guard isSpitiTarget(pid: pid) else {
+        fputs("spiti_target_not_found\n", stderr)
+        return 3
     }
     guard ensureFrontmost(pid: pid) else {
         fputs("failed_to_focus_target\n", stderr)
@@ -1211,6 +1227,12 @@ private func runPinnedSidebar(pid: pid_t, outputDirectory: String, minIdleSecond
     }
 
     do {
+        guard AXIsProcessTrusted() else {
+            throw SidebarFailure("ax_not_trusted")
+        }
+        guard isSpitiTarget(pid: pid) else {
+            throw SidebarFailure("spiti_target_not_found")
+        }
         guard watcher.waitUntilReady() else {
             throw SidebarFailure("Could not monitor physical input. Check macOS Input Monitoring permission.")
         }
@@ -1276,39 +1298,6 @@ private func runPinnedSidebar(pid: pid_t, outputDirectory: String, minIdleSecond
 
 func main() -> Int32 {
     let args = CommandLine.arguments
-    if args.contains("--request-permissions") {
-        return runRequestPermissions()
-    }
-    if args.contains("--preflight") {
-        return runPreflight()
-    }
-    if args.contains("--hid-idle") {
-        print(currentHIDIdleSeconds())
-        fflush(stdout)
-        return 0
-    }
-    if let idx = args.firstIndex(of: "--activate"), idx + 1 < args.count, let pid = pid_t(args[idx + 1]) {
-        guard isSpitiTarget(pid: pid) else { return 3 }
-        setFrontmost(pid: pid)
-        return 0
-    }
-    if let idx = args.firstIndex(of: "--open-launcher"), idx + 1 < args.count, let pid = pid_t(args[idx + 1]) {
-        return openLauncher(pid: pid)
-    }
-    if let idx = args.firstIndex(of: "--window-id"), idx + 1 < args.count, let pid = pid_t(args[idx + 1]) {
-        if let win = mainWindowInfo(for: pid) {
-            printJSON(WindowInfoResult(found: true, window_id: win.id, x: win.rect.minX, y: win.rect.minY, width: win.rect.width, height: win.rect.height))
-            return 0
-        }
-        printJSON(WindowInfoResult(found: false, window_id: 0, x: 0, y: 0, width: 0, height: 0))
-        return 7
-    }
-    if let idx = args.firstIndex(of: "--ax-state"), idx + 1 < args.count, let pid = pid_t(args[idx + 1]) {
-        let (state, _) = readEditorState(pid: pid)
-        printJSON(state)
-        return state.found ? 0 : 6
-    }
-
     var pid: pid_t = 0
     var mode = ""
     var caret = "end"
@@ -1325,6 +1314,13 @@ func main() -> Int32 {
     var i = 1
     while i < args.count {
         switch args[i] {
+        case "--request-permissions": mode = "request-permissions"
+        case "--preflight": mode = "preflight"
+        case "--hid-idle": mode = "hid-idle"
+        case "--activate": mode = "activate"; i += 1; if i < args.count { pid = pid_t(args[i]) ?? 0 }
+        case "--open-launcher": mode = "open-launcher"; i += 1; if i < args.count { pid = pid_t(args[i]) ?? 0 }
+        case "--window-id": mode = "window-id"; i += 1; if i < args.count { pid = pid_t(args[i]) ?? 0 }
+        case "--ax-state": mode = "ax-state"; i += 1; if i < args.count { pid = pid_t(args[i]) ?? 0 }
         case "--drive-typing": mode = "drive-typing"
         case "--drive-omnibar": mode = "drive-omnibar"
         case "--focus-editor": mode = "focus-editor"
@@ -1348,11 +1344,41 @@ func main() -> Int32 {
         i += 1
     }
 
+    switch mode {
+    case "request-permissions":
+        return runRequestPermissions()
+    case "preflight":
+        return runPreflight()
+    case "hid-idle":
+        print(currentHIDIdleSeconds())
+        fflush(stdout)
+        return 0
+    default:
+        break
+    }
+
     guard pid > 0 else {
         fputs("Missing --pid\n", stderr)
         return 1
     }
     switch mode {
+    case "activate":
+        guard isSpitiTarget(pid: pid) else { return 3 }
+        setFrontmost(pid: pid)
+        return 0
+    case "open-launcher":
+        return openLauncher(pid: pid)
+    case "window-id":
+        if let win = mainWindowInfo(for: pid) {
+            printJSON(WindowInfoResult(found: true, window_id: win.id, x: win.rect.minX, y: win.rect.minY, width: win.rect.width, height: win.rect.height))
+            return 0
+        }
+        printJSON(WindowInfoResult(found: false, window_id: 0, x: 0, y: 0, width: 0, height: 0))
+        return 7
+    case "ax-state":
+        let (state, _) = readEditorState(pid: pid)
+        printJSON(state)
+        return state.found ? 0 : 6
     case "drive-typing":
         return runTypingDrive(pid: pid, chars: chars, cadenceMs: cadenceMs, hoverStride: hoverStride, warmupChars: warmupChars)
     case "drive-omnibar":
@@ -1377,6 +1403,11 @@ func main() -> Int32 {
 
 let exitCode = main()
 if let statusPath = ProcessInfo.processInfo.environment["SPITI_UI_DRIVER_STATUS"] {
-    try? "\(exitCode)\n".write(toFile: statusPath, atomically: true, encoding: .utf8)
+    do {
+        try "\(exitCode)\n".write(toFile: statusPath, atomically: true, encoding: .utf8)
+    } catch {
+        fputs("Could not write driver exit status: \(error)\n", stderr)
+        exit(1)
+    }
 }
 exit(exitCode)
