@@ -183,7 +183,8 @@ public final class PadUIPlugin:
                     id: "pad.new",
                     pluginID: pid,
                     logicalPath: selection.logicalPath,
-                    anchorRange: selection.utf16SourceRange
+                    anchorRange: selection.utf16SourceRange,
+                    passagePreview: selection.selectedText
                 ),
                 from: selection
             )
@@ -309,7 +310,8 @@ public final class PadUIPlugin:
                         id: "pad.new",
                         pluginID: self.pluginID,
                         logicalPath: logicalPath,
-                        anchorRange: selection.utf16SourceRange
+                        anchorRange: selection.utf16SourceRange,
+                        passagePreview: selection.selectedText
                     ),
                     from: selection
                 )

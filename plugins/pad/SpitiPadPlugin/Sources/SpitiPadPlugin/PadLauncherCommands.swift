@@ -35,7 +35,10 @@ extension PadUIPlugin {
                     guard let selection = invocation.selection, selection.logicalPath == targetPath else {
                         throw PadMissingCommentSelectionError()
                     }
-                    let overlay = PluginEditorOverlay(id: "pad.new", pluginID: pid, logicalPath: targetPath, anchorRange: selection.utf16SourceRange)
+                    let overlay = PluginEditorOverlay(
+                        id: "pad.new", pluginID: pid, logicalPath: targetPath,
+                        anchorRange: selection.utf16SourceRange, passagePreview: selection.selectedText
+                    )
                     let pending = SingleShotAction<String>()
                     self.pendingCommentCompletions[overlay.invocationID] = { [weak self] threadID in
                         self?.pendingCommentCompletions.removeValue(forKey: overlay.invocationID)

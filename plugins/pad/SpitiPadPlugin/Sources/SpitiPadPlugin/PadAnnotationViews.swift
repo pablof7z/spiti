@@ -146,6 +146,7 @@ struct PadNewCommentCardView: View {
     @State private var commentComposer = PluginMarkdownComposerSession()
     @State private var isInputUnsettled = false
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.horizontalSizeClass) private var width
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -163,6 +164,10 @@ struct PadNewCommentCardView: View {
                 .font(.caption)
                 .buttonStyle(.borderless)
                 .disabled(isSubmitting)
+            }
+
+            if width == .compact, let preview = overlay.passagePreview, !preview.isEmpty {
+                Text(preview).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
 
             context.editor.markdownComposer(
@@ -200,15 +205,13 @@ struct PadNewCommentCardView: View {
             }
         }
         .padding(12)
-        .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color(uiColor: .opaqueSeparator), lineWidth: 1 / displayScale)
+        .background {
+            if width != .compact {
+                let shape = RoundedRectangle(cornerRadius: 10)
+                shape.fill(Color(uiColor: .secondarySystemGroupedBackground))
+                    .overlay { shape.strokeBorder(Color(uiColor: .separator), lineWidth: 1 / displayScale) }
+            }
         }
-        .shadow(color: .black.opacity(0.1), radius: 8, y: 3)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("pad-new-comment-card")
     }
@@ -445,7 +448,8 @@ struct PadAnnotationsPopoverView: View {
                 id: "pad.new",
                 pluginID: plugin.pluginID,
                 logicalPath: logicalPath,
-                anchorRange: selection.utf16SourceRange
+                anchorRange: selection.utf16SourceRange,
+                passagePreview: selection.selectedText
             ),
             from: selection
         )

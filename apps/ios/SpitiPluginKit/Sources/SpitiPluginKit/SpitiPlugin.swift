@@ -439,6 +439,7 @@ public struct PluginEditorOverlay: Identifiable, Equatable, Sendable {
     public let logicalPath: String
     public let anchorRange: Range<Int>
     public let invocationID: UUID
+    public let passagePreview: String?
 
     public var scopedID: PluginScopedID {
         PluginScopedID(pluginID: pluginID, id: id)
@@ -449,13 +450,15 @@ public struct PluginEditorOverlay: Identifiable, Equatable, Sendable {
         pluginID: String,
         logicalPath: String,
         anchorRange: Range<Int>,
-        invocationID: UUID = UUID()
+        invocationID: UUID = UUID(),
+        passagePreview: String? = nil
     ) {
         self.id = id
         self.pluginID = pluginID
         self.logicalPath = logicalPath
         self.anchorRange = anchorRange
         self.invocationID = invocationID
+        self.passagePreview = passagePreview
     }
 }
 
