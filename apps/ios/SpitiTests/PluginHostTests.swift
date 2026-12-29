@@ -1623,7 +1623,7 @@ final class PluginHostTests: XCTestCase {
             "Narrow editor must present an anchored popover when focusing a decoration"
         )
 
-        capture(narrowWindow, named: "Pad highlight and properties")
+        capture(narrowWindow, named: "Pad narrow highlight")
     }
 
     func testPadEditorDecorationsStayNonBlockingWhileLoadInFlightAndDiscardStaleResults() async throws {

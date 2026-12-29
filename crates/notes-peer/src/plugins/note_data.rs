@@ -7,6 +7,7 @@
 //! remain structurally isolated from plugin writes, while property-changing writes
 //! feed unified `note.updated` change detection alongside `note/<note_uuid>`.
 
+use std::collections::BTreeSet;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
@@ -247,14 +248,25 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
         })
     }
 
-    fn upsert_entry(
+    fn upsert_entries(
         &self,
         plugin_id: &str,
-        key: &str,
-        value_json: &str,
+        entries: &[PluginNoteEntry],
     ) -> Result<(), PluginError> {
         validate_key("plugin_id", plugin_id)?;
-        validate_key("entry key", key)?;
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut keys = BTreeSet::new();
+        for entry in entries {
+            validate_key("entry key", &entry.key)?;
+            if !keys.insert(&entry.key) {
+                return Err(PluginError::InvalidAction(format!(
+                    "duplicate entry key: {:?}",
+                    entry.key
+                )));
+            }
+        }
         let room = plugin_data_room(self.note_id);
         let mut guard = self
             .store
@@ -264,35 +276,38 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
             .load(&room)
             .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
         let map = Self::plugin_map(&checkpoint.document, plugin_id);
-        if matches!(
-            map.get(key),
-            Some(ValueOrContainer::Value(LoroValue::String(existing)))
-                if existing.as_ref() == value_json
-        ) {
-            let catalog_doc = guard
-                .load(PLUGIN_DATA_ROOM)
-                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-            if !PluginDataCatalog::contains(&catalog_doc.document, self.note_id) {
-                PluginDataCatalog::mark_active(&catalog_doc.document, self.note_id)
-                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-                guard
-                    .save(PLUGIN_DATA_ROOM, &catalog_doc)
-                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+        let mut changed = false;
+        for entry in entries {
+            if matches!(
+                map.get(&entry.key),
+                Some(ValueOrContainer::Value(LoroValue::String(existing)))
+                    if existing.as_ref() == entry.value_json
+            ) {
+                continue;
             }
-            return Ok(());
+            map.insert(&entry.key, entry.value_json.as_str())
+                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            changed = true;
         }
-        map.insert(key, value_json)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-        if let Some(msg) = &self.commit_message {
-            checkpoint.document.set_next_commit_message(msg);
-        }
-        checkpoint.document.commit();
 
         let catalog_doc = guard
             .load(PLUGIN_DATA_ROOM)
             .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
         let catalog_changed = PluginDataCatalog::mark_active(&catalog_doc.document, self.note_id)
             .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+        if !changed {
+            if catalog_changed {
+                guard
+                    .save(PLUGIN_DATA_ROOM, &catalog_doc)
+                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            }
+            return Ok(());
+        }
+
+        if let Some(msg) = &self.commit_message {
+            checkpoint.document.set_next_commit_message(msg);
+        }
+        checkpoint.document.commit();
 
         if catalog_changed {
             guard
@@ -435,79 +450,30 @@ pub fn create_anchor_in_doc(
 pub fn resolve_anchor_in_doc(doc: &LoroDoc, anchor: &TextAnchor) -> ResolvedTextAnchor {
     let text = doc.get_text(NOTE_CONTENT_TEXT);
     let content = read_note_content(doc);
-    let is_point = anchor.exact.is_empty();
-
     let resolved_start = decode_cursor_utf16(doc, &text, &anchor.start_cursor);
     let resolved_end = decode_cursor_utf16(doc, &text, &anchor.end_cursor);
-
-    if is_point {
-        if let Some(pos) = resolved_start.or(resolved_end) {
-            return ResolvedTextAnchor {
-                status: ResolvedAnchorStatus::Resolved,
-                utf16_start: Some(pos),
-                utf16_end: Some(pos),
-                exact: String::new(),
-            };
-        }
-        // Fallback for point anchor using prefix/suffix context
-        if let Some(pos) = find_point_by_context(
-            &content,
-            &anchor.prefix,
-            &anchor.suffix,
-            anchor.hint_utf16_start,
-        ) {
-            return ResolvedTextAnchor {
-                status: ResolvedAnchorStatus::Fallback,
-                utf16_start: Some(pos),
-                utf16_end: Some(pos),
-                exact: String::new(),
-            };
-        }
-        return ResolvedTextAnchor {
-            status: ResolvedAnchorStatus::Orphaned,
-            utf16_start: None,
-            utf16_end: None,
-            exact: String::new(),
-        };
-    }
-
-    // Range anchor: accept Loro cursor resolution if non-collapsed and text overlaps meaningfully
-    if let (Some(s), Some(e)) = (resolved_start, resolved_end)
-        && s < e
-    {
-        let s_byte = utf16_to_byte_offset(&content, s as usize);
-        let e_byte = utf16_to_byte_offset(&content, e as usize);
-        let live_slice = &content[s_byte..e_byte];
-        if !live_slice.trim().is_empty() {
-            return ResolvedTextAnchor {
-                status: ResolvedAnchorStatus::Resolved,
-                utf16_start: Some(s),
-                utf16_end: Some(e),
-                exact: anchor.exact.clone(),
-            };
-        }
-    }
-
-    // Fallback: deterministic TextQuoteSelector disambiguated by prefix/suffix + hint_utf16_start
-    if let Some((s, e)) = find_quote_in_content(
-        &content,
-        &anchor.exact,
-        &anchor.prefix,
-        &anchor.suffix,
-        anchor.hint_utf16_start,
-    ) {
-        return ResolvedTextAnchor {
-            status: ResolvedAnchorStatus::Fallback,
-            utf16_start: Some(s),
-            utf16_end: Some(e),
-            exact: anchor.exact.clone(),
-        };
-    }
-
+    let cursor_range = if anchor.exact.is_empty() {
+        resolved_start.or(resolved_end).map(|pos| (pos, pos))
+    } else {
+        resolved_start.zip(resolved_end).filter(|&(start, end)| {
+            start < end
+                && !content[utf16_to_byte_offset(&content, start as usize)
+                    ..utf16_to_byte_offset(&content, end as usize)]
+                    .trim()
+                    .is_empty()
+        })
+    };
+    let (status, range) = if let Some(range) = cursor_range {
+        (ResolvedAnchorStatus::Resolved, Some(range))
+    } else if let Some(range) = find_fallback(&content, anchor) {
+        (ResolvedAnchorStatus::Fallback, Some(range))
+    } else {
+        (ResolvedAnchorStatus::Orphaned, None)
+    };
     ResolvedTextAnchor {
-        status: ResolvedAnchorStatus::Orphaned,
-        utf16_start: None,
-        utf16_end: None,
+        status,
+        utf16_start: range.map(|(start, _)| start),
+        utf16_end: range.map(|(_, end)| end),
         exact: anchor.exact.clone(),
     }
 }
@@ -553,13 +519,6 @@ fn utf16_to_byte_offset(s: &str, target_utf16: usize) -> usize {
     s.len()
 }
 
-fn byte_to_utf16_offset(s: &str, target_byte: usize) -> u32 {
-    s[..target_byte.min(s.len())]
-        .chars()
-        .map(char::len_utf16)
-        .sum::<usize>() as u32
-}
-
 fn take_last_chars(s: &str, max_chars: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
     let start = chars.len().saturating_sub(max_chars);
@@ -570,90 +529,51 @@ fn take_first_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
-fn find_quote_in_content(
-    content: &str,
-    exact: &str,
-    prefix: &str,
-    suffix: &str,
-    hint_utf16_start: u32,
-) -> Option<(u32, u32)> {
-    if exact.is_empty() {
+fn find_fallback(content: &str, anchor: &TextAnchor) -> Option<(u32, u32)> {
+    let point = anchor.exact.is_empty();
+    if point && anchor.prefix.is_empty() && anchor.suffix.is_empty() {
         return None;
     }
-    let mut best: Option<(usize, u32, u32, u32)> = None; // (score, distance, start_u16, end_u16)
-    let mut search_from = 0usize;
-    while let Some(rel_idx) = content[search_from..].find(exact) {
-        let start_byte = search_from + rel_idx;
-        let end_byte = start_byte + exact.len();
-        let before = take_last_chars(&content[..start_byte], CONTEXT_CHARS);
-        let after = take_first_chars(&content[end_byte..], CONTEXT_CHARS);
-        let prefix_score = common_suffix_len(&before, prefix);
-        let suffix_score = common_prefix_len(&after, suffix);
-        let score = prefix_score + suffix_score;
-        let start_u16 = byte_to_utf16_offset(content, start_byte);
-        let end_u16 = byte_to_utf16_offset(content, end_byte);
-        let distance = start_u16.abs_diff(hint_utf16_start);
 
-        let is_better = match best {
-            None => true,
-            Some((best_score, best_dist, _, _)) => {
-                score > best_score || (score == best_score && distance < best_dist)
-            }
+    let quote_len = anchor.exact.encode_utf16().count() as u32;
+    let mut offset = 0u32;
+    let mut best = None;
+    let mut tied = false;
+    for (byte, width) in content
+        .char_indices()
+        .map(|(byte, ch)| (byte, ch.len_utf16() as u32))
+        .chain(std::iter::once((content.len(), 0)))
+    {
+        let start = offset;
+        offset += width;
+        let before = &content[..byte];
+        let tail = &content[byte..];
+        let Some(after) = tail.strip_prefix(&anchor.exact) else {
+            continue;
         };
-        if is_better {
-            best = Some((score, distance, start_u16, end_u16));
+        if point
+            && (anchor.prefix.is_empty() || !before.ends_with(&anchor.prefix))
+            && (anchor.suffix.is_empty() || !after.starts_with(&anchor.suffix))
+        {
+            continue;
         }
-
-        // Advance by one char to find overlapping matches safely
-        if let Some(ch) = content[start_byte..].chars().next() {
-            search_from = start_byte + ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    best.map(|(_, _, s, e)| (s, e))
-}
-
-fn find_point_by_context(
-    content: &str,
-    prefix: &str,
-    suffix: &str,
-    hint_utf16_start: u32,
-) -> Option<u32> {
-    if !prefix.is_empty() && !suffix.is_empty() {
-        let joined = format!("{prefix}{suffix}");
-        let mut best: Option<(u32, u32)> = None;
-        let mut search_from = 0usize;
-        while let Some(rel) = content[search_from..].find(&joined) {
-            let start_byte = search_from + rel;
-            let point_u16 = byte_to_utf16_offset(content, start_byte + prefix.len());
-            let dist = point_u16.abs_diff(hint_utf16_start);
-            if best.is_none_or(|(_, best_dist)| dist < best_dist) {
-                best = Some((point_u16, dist));
-            }
-            if let Some(ch) = content[start_byte..].chars().next() {
-                search_from = start_byte + ch.len_utf8();
-            } else {
-                break;
+        let score =
+            common_suffix_len(before, &anchor.prefix) + common_prefix_len(after, &anchor.suffix);
+        let rank = (
+            score,
+            std::cmp::Reverse(start.abs_diff(anchor.hint_utf16_start)),
+        );
+        match best {
+            Some((best_rank, _)) if rank < best_rank => {}
+            Some((best_rank, _)) if rank == best_rank => tied = true,
+            _ => {
+                best = Some((rank, start));
+                tied = false;
             }
         }
-        if let Some((pos, _)) = best {
-            return Some(pos);
-        }
     }
-    if !prefix.is_empty()
-        && let Some((_, end_u16)) =
-            find_quote_in_content(content, prefix, "", suffix, hint_utf16_start)
-    {
-        return Some(end_u16);
-    }
-    if !suffix.is_empty()
-        && let Some((start_u16, _)) =
-            find_quote_in_content(content, suffix, prefix, "", hint_utf16_start)
-    {
-        return Some(start_u16);
-    }
-    None
+    best.filter(|_| !tied)
+        .map(|(_, start)| (start, start + quote_len))
 }
 
 fn common_suffix_len(a: &str, b: &str) -> usize {
@@ -736,6 +656,129 @@ mod tests {
         assert_eq!(orphaned.status, ResolvedAnchorStatus::Orphaned);
         assert_eq!(orphaned.utf16_start, None);
         assert_eq!(orphaned.exact, "target");
+    }
+
+    #[test]
+    fn text_and_point_fallback_require_a_unique_winner() {
+        let document = LoroDoc::new();
+        write_note_content(&document, "😀 x target yx target y").unwrap();
+        for (exact, suffix, midpoint, left) in [("target", " y", 10, 5), ("", "target y", 10, 5)] {
+            let mut anchor = TextAnchor {
+                start_cursor: Vec::new(),
+                end_cursor: Vec::new(),
+                exact: exact.into(),
+                prefix: "x ".into(),
+                suffix: suffix.into(),
+                hint_utf16_start: midpoint,
+            };
+            let ambiguous = resolve_anchor_in_doc(&document, &anchor);
+            assert_eq!(ambiguous.status, ResolvedAnchorStatus::Orphaned);
+            assert_eq!(ambiguous.utf16_start, None);
+            assert_eq!(ambiguous.utf16_end, None);
+            assert_eq!(ambiguous.exact, exact);
+
+            anchor.hint_utf16_start = left + 1;
+            let resolved = resolve_anchor_in_doc(&document, &anchor);
+            assert_eq!(resolved.status, ResolvedAnchorStatus::Fallback);
+            assert_eq!(resolved.utf16_start, Some(left));
+            assert_eq!(resolved.utf16_end, Some(left + exact.len() as u32));
+        }
+    }
+
+    #[test]
+    fn sidecar_upserts_validate_every_key_before_persisting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Mutex::new(CheckpointStore::open(&tmp.path().join("db.sqlite")).unwrap());
+        let note_id = Uuid::new_v4();
+        let note = LoroPluginNoteStore::new(&store, note_id, "/test".into());
+        let root = PluginNoteEntry {
+            key: "t-root".into(),
+            value_json: "{}".into(),
+        };
+        let details = PluginNoteEntry {
+            key: "t-root:question".into(),
+            value_json: r#"{"options":[]}"#.into(),
+        };
+        let invalid = PluginNoteEntry {
+            key: "invalid/key".into(),
+            value_json: "{}".into(),
+        };
+
+        assert!(
+            note.upsert_entries("pad", &[root.clone(), invalid])
+                .is_err()
+        );
+        assert!(
+            note.upsert_entries("pad", &[root.clone(), root.clone()])
+                .is_err()
+        );
+        assert!(
+            !store
+                .lock()
+                .unwrap()
+                .contains(&plugin_data_room(note_id))
+                .unwrap()
+        );
+        assert!(!note.did_mutate());
+
+        note.upsert_entries("pad", &[root.clone(), details.clone()])
+            .unwrap();
+        assert_eq!(note.read_entries("pad").unwrap(), vec![root, details]);
+        assert!(note.did_mutate());
+    }
+
+    #[test]
+    fn sidecar_upserts_roll_back_catalog_activation_on_checkpoint_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("db.sqlite");
+        let store = Mutex::new(CheckpointStore::open(&db_path).unwrap());
+        let faults = rusqlite::Connection::open(&db_path).unwrap();
+        faults
+            .execute_batch(
+                "CREATE TRIGGER reject_plugin_checkpoint BEFORE INSERT ON room_checkpoint
+             WHEN NEW.room LIKE 'plugin/%'
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected checkpoint failure');
+             END;",
+            )
+            .unwrap();
+
+        let note_id = Uuid::new_v4();
+        let note = LoroPluginNoteStore::new(&store, note_id, "/test".into());
+        let entries = [
+            PluginNoteEntry {
+                key: "t-root".into(),
+                value_json: "{}".into(),
+            },
+            PluginNoteEntry {
+                key: "t-root:question".into(),
+                value_json: r#"{"options":[]}"#.into(),
+            },
+        ];
+        let before = store.lock().unwrap().plugin_change_log().current_seq();
+        assert!(
+            note.upsert_entries("pad", &entries)
+                .unwrap_err()
+                .to_string()
+                .contains("injected checkpoint failure")
+        );
+        assert!(!note.did_mutate());
+        assert!(note.read_entries("pad").unwrap().is_empty());
+        {
+            let store = store.lock().unwrap();
+            let catalog = store.load(PLUGIN_DATA_ROOM).unwrap();
+            assert!(!PluginDataCatalog::contains(&catalog.document, note_id));
+            assert_eq!(store.plugin_change_log().current_seq(), before);
+        }
+        faults
+            .execute_batch("DROP TRIGGER reject_plugin_checkpoint;")
+            .unwrap();
+        note.upsert_entries("pad", &entries).unwrap();
+        assert_eq!(note.read_entries("pad").unwrap(), entries);
+        assert_eq!(
+            store.lock().unwrap().plugin_change_log().current_seq(),
+            before + 1
+        );
     }
 
     #[test]

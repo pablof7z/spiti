@@ -134,42 +134,6 @@ struct EditorMarginRailView: View {
         }
 
         ZStack(alignment: .topLeading) {
-            if !items.isEmpty {
-                Canvas { context, size in
-                    for item in items {
-                        let cardY = positions[item.key] ?? item.anchorY
-                        let isFocused = (focusedKey == item.key)
-                        let isDisplaced = abs(cardY - item.anchorY) > 6
-                        guard isFocused || isDisplaced else { continue }
-
-                        let start = CGPoint(x: 4, y: item.anchorY + 10)
-                        let end = CGPoint(x: size.width, y: cardY + 18)
-                        var path = Path()
-                        path.move(to: start)
-                        if abs(start.y - end.y) <= 1 {
-                            path.addLine(to: end)
-                        } else {
-                            let midX = (start.x + end.x) / 2
-                            path.addCurve(
-                                to: end,
-                                control1: CGPoint(x: midX, y: start.y),
-                                control2: CGPoint(x: midX, y: end.y)
-                            )
-                        }
-                        let strokeColor: Color = isFocused
-                            ? Color.orange.opacity(0.65)
-                            : Color(uiColor: .separator).opacity(0.65)
-                        context.stroke(path, with: .color(strokeColor), lineWidth: isFocused ? 1.5 : 1)
-
-                        let dotRect = CGRect(x: start.x - 2.5, y: start.y - 2.5, width: 5, height: 5)
-                        context.fill(Path(ellipseIn: dotRect), with: .color(strokeColor))
-                    }
-                }
-                .frame(width: EditorMarginLayout.defaultRailSpacing, height: max(1, totalHeight))
-                .offset(x: -EditorMarginLayout.defaultRailSpacing)
-                .allowsHitTesting(false)
-            }
-
             ForEach(items, id: \.key) { item in
                 let isFocused = (focusedKey == item.key)
                 let cardY = positions[item.key] ?? item.anchorY

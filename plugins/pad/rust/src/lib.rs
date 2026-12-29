@@ -63,11 +63,87 @@ impl StoredAnnotation {
     }
 }
 
+const QUESTION_SUFFIX: &str = ":question";
+const QUESTION_KIND: &str = "question";
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuestionInput {
+    options: Vec<QuestionOptionInput>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuestionOptionInput {
+    wording: String,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+struct Question {
+    options: Vec<QuestionOption>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct QuestionOption {
+    id: String,
+    wording: String,
+}
+
+impl TryFrom<QuestionInput> for Question {
+    type Error = PluginError;
+
+    fn try_from(input: QuestionInput) -> Result<Self, PluginError> {
+        let options = input
+            .options
+            .into_iter()
+            .map(|option| {
+                if option.wording.trim().is_empty() {
+                    return Err(PluginError::InvalidAction(
+                        "question option wording must be nonempty".into(),
+                    ));
+                }
+                Ok(QuestionOption {
+                    id: format!("o-{}", Uuid::new_v4().simple()),
+                    wording: option.wording,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { options })
+    }
+}
+
+/// Use the scalar kind when a question has no child record. An unreadable
+/// child record cannot supply options or a typed classification.
+fn normalized_question(
+    annotation: &PadAnnotation,
+    typed: Option<&Option<Question>>,
+) -> Option<Question> {
+    match typed {
+        Some(question) => question.clone(),
+        None if annotation.metadata.get("kind").and_then(Value::as_str) == Some(QUESTION_KIND) => {
+            Some(Question::default())
+        }
+        None => None,
+    }
+}
+
+fn read_questions(entries: &[PluginNoteEntry]) -> BTreeMap<&str, Option<Question>> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let id = entry.key.strip_suffix(QUESTION_SUFFIX)?;
+            Some((id, serde_json::from_str(&entry.value_json).ok()))
+        })
+        .collect()
+}
+
 #[derive(Serialize)]
 struct ResolvedAnnotation {
     #[serde(flatten)]
     annotation: PadAnnotation,
     resolved_anchor: ResolvedTextAnchor,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    question: Option<Question>,
 }
 
 #[derive(Debug, Default)]
@@ -125,7 +201,26 @@ impl SpitiRustPlugin for PadPlugin {
                     "required": ["path"],
                     "properties": {
                         "path": { "type": "string", "description": "Logical note path" },
-                        "body": { "type": "string", "description": "Optional first comment" },
+                        "body": { "type": "string", "description": "First comment or required question prompt" },
+                        "question": {
+                            "type": "object",
+                            "description": "Create a question with ordered suggestions",
+                            "required": ["options"],
+                            "additionalProperties": false,
+                            "properties": {
+                                "options": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "required": ["wording"],
+                                        "additionalProperties": false,
+                                        "properties": {
+                                            "wording": { "type": "string", "minLength": 1 }
+                                        }
+                                    }
+                                }
+                            }
+                        },
                         "metadata": { "type": "object", "description": "Optional annotation properties" },
                         "utf16_start": { "type": "integer", "minimum": 0 },
                         "utf16_end": { "type": "integer", "minimum": 0 }
@@ -267,6 +362,12 @@ fn deserialize_present_body<'de, D: Deserializer<'de>>(
     Value::deserialize(deserializer).map(Some)
 }
 
+fn deserialize_question_input<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<QuestionInput>, D::Error> {
+    QuestionInput::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct PadListArgs {
     #[serde(default)]
@@ -277,6 +378,8 @@ struct PadListArgs {
 struct PadCreateArgs {
     #[serde(default, deserialize_with = "deserialize_present_body")]
     body: Option<Value>,
+    #[serde(default, deserialize_with = "deserialize_question_input")]
+    question: Option<QuestionInput>,
     #[serde(default)]
     utf16_start: Option<u32>,
     #[serde(default)]
@@ -357,13 +460,10 @@ fn load_annotation(store: &dyn PluginNoteStore, id: &str) -> Result<PadAnnotatio
         .map_err(|e| PluginError::ProviderFailure(format!("corrupt pad annotation '{id}': {e}")))
 }
 
-fn save_annotation(
-    store: &dyn PluginNoteStore,
-    annotation: &PadAnnotation,
-) -> Result<(), PluginError> {
-    let json = serde_json::to_string(annotation)
-        .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-    store.upsert_entry(PAD_PLUGIN_ID, &annotation.id, &json)
+fn encode_entry(key: String, value: &impl Serialize) -> Result<PluginNoteEntry, PluginError> {
+    let value_json =
+        serde_json::to_string(value).map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+    Ok(PluginNoteEntry { key, value_json })
 }
 
 fn reply_key(id: &str, message: &PadMessage) -> String {
@@ -385,12 +485,15 @@ fn read_replies(entries: &[PluginNoteEntry]) -> BTreeMap<&str, Vec<PadMessage>> 
 
 fn resolve_annotations(
     store: &dyn PluginNoteStore,
-    mut annotations: Vec<PadAnnotation>,
+    mut annotations: Vec<(PadAnnotation, Option<Question>)>,
     mut replies: BTreeMap<&str, Vec<PadMessage>>,
 ) -> Result<Vec<ResolvedAnnotation>, PluginError> {
-    let anchors: Vec<TextAnchor> = annotations.iter().map(|item| item.anchor.clone()).collect();
+    let anchors: Vec<TextAnchor> = annotations
+        .iter()
+        .map(|(item, _)| item.anchor.clone())
+        .collect();
     let resolved = store.resolve_text_anchors(&anchors)?;
-    for annotation in &mut annotations {
+    for (annotation, _) in &mut annotations {
         if let Some(mut appended) = replies.remove(annotation.id.as_str()) {
             appended.sort_by(|a, b| a.at_ms.cmp(&b.at_ms).then_with(|| a.id.cmp(&b.id)));
             annotation.messages.extend(appended);
@@ -399,20 +502,24 @@ fn resolve_annotations(
     Ok(annotations
         .into_iter()
         .zip(resolved)
-        .map(|(annotation, resolved_anchor)| ResolvedAnnotation {
-            annotation,
-            resolved_anchor,
-        })
+        .map(
+            |((annotation, question), resolved_anchor)| ResolvedAnnotation {
+                annotation,
+                resolved_anchor,
+                question,
+            },
+        )
         .collect())
 }
 
 fn annotation_result(
     store: &dyn PluginNoteStore,
     annotation: PadAnnotation,
+    question: Option<Question>,
+    replies: BTreeMap<&str, Vec<PadMessage>>,
 ) -> Result<Value, PluginError> {
     let thread_id = annotation.id.clone();
-    let entries = store.read_entries(PAD_PLUGIN_ID)?;
-    let mut resolved = resolve_annotations(store, vec![annotation], read_replies(&entries))?;
+    let mut resolved = resolve_annotations(store, vec![(annotation, question)], replies)?;
     Ok(serde_json::json!({
         "thread_id": thread_id,
         "thread": resolved.pop(),
@@ -421,17 +528,27 @@ fn annotation_result(
 
 fn handle_list(store: &dyn PluginNoteStore, filter: Metadata) -> Result<Value, PluginError> {
     let entries = store.read_entries(PAD_PLUGIN_ID)?;
+    let questions = read_questions(&entries);
     let mut items: Vec<_> = entries
         .iter()
         .filter(|entry| !entry.key.contains(':'))
         .filter_map(|entry| StoredAnnotation::decode(&entry.value_json).ok())
-        .filter(|item| {
-            filter
-                .iter()
-                .all(|(key, value)| item.metadata.get(key).unwrap_or(&Value::Null) == value)
+        .filter_map(|item| {
+            let typed = questions.get(item.id.as_str());
+            let question = normalized_question(&item, typed);
+            let matches = filter.iter().all(|(key, value)| {
+                if key == "kind" && question.is_some() {
+                    return value.as_str() == Some(QUESTION_KIND);
+                }
+                if key == "kind" && typed.is_some() {
+                    return value.is_null();
+                }
+                item.metadata.get(key).unwrap_or(&Value::Null) == value
+            });
+            matches.then_some((item, question))
         })
         .collect();
-    items.sort_by(|a, b| {
+    items.sort_by(|(a, _), (b, _)| {
         a.created_at_ms
             .cmp(&b.created_at_ms)
             .then_with(|| a.id.cmp(&b.id))
@@ -475,6 +592,25 @@ fn handle_create(
         .transpose()?
         .into_iter()
         .collect();
+    let question = args.question.map(Question::try_from).transpose()?;
+    let mut metadata = args.metadata.0;
+    if question.is_some() {
+        if messages.is_empty() {
+            return Err(PluginError::InvalidAction(
+                "a question requires a nonempty prompt".into(),
+            ));
+        }
+        if metadata
+            .get("kind")
+            .is_some_and(|kind| kind.as_str() != Some(QUESTION_KIND))
+        {
+            return Err(PluginError::InvalidAction(
+                "question conflicts with metadata kind".into(),
+            ));
+        }
+        metadata.insert("kind".into(), Value::String(QUESTION_KIND.into()));
+    }
+
     let start = args.utf16_start.unwrap_or(0);
     let end = args.utf16_end.unwrap_or(start);
     let anchor = store.create_text_anchor(start, end)?;
@@ -483,7 +619,6 @@ fn handle_create(
             "select text to create a highlight".into(),
         ));
     }
-    let mut metadata = args.metadata.0;
     metadata.retain(|_, value| !value.is_null());
     let annotation = PadAnnotation {
         id: format!("t-{}", Uuid::new_v4().simple()),
@@ -492,8 +627,17 @@ fn handle_create(
         created_at_ms: now_ms(),
         messages,
     };
-    save_annotation(store, &annotation)?;
-    annotation_result(store, annotation)
+    let mut entries = vec![encode_entry(annotation.id.clone(), &annotation)?];
+    if let Some(question) = question.as_ref() {
+        entries.push(encode_entry(
+            format!("{}{QUESTION_SUFFIX}", annotation.id),
+            question,
+        )?);
+    }
+    let question = question.or_else(|| normalized_question(&annotation, None));
+    let result = annotation_result(store, annotation, question, BTreeMap::new())?;
+    store.upsert_entries(PAD_PLUGIN_ID, &entries)?;
+    Ok(result)
 }
 
 fn handle_reply(
@@ -517,16 +661,13 @@ fn handle_reply(
         // A reply follows the messages its author saw, even within the same millisecond.
         reply.at_ms = reply.at_ms.max(last.saturating_add(1));
     }
-    let json =
-        serde_json::to_string(&reply).map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-    store.upsert_entry(PAD_PLUGIN_ID, &reply_key(id, &reply), &json)?;
+    let entry = encode_entry(reply_key(id, &reply), &reply)?;
     appended.push(reply);
-    let thread_id = annotation.id.clone();
-    let mut resolved = resolve_annotations(store, vec![annotation], replies)?;
-    Ok(serde_json::json!({
-        "thread_id": thread_id,
-        "thread": resolved.pop(),
-    }))
+    let questions = read_questions(&entries);
+    let question = normalized_question(&annotation, questions.get(id));
+    let result = annotation_result(store, annotation, question, replies)?;
+    store.upsert_entries(PAD_PLUGIN_ID, &[entry])?;
+    Ok(result)
 }
 
 fn update_metadata(
@@ -535,6 +676,18 @@ fn update_metadata(
     changes: Metadata,
 ) -> Result<Value, PluginError> {
     let mut annotation = load_annotation(store, id)?;
+    let entries = store.read_entries(PAD_PLUGIN_ID)?;
+    let questions = read_questions(&entries);
+    let typed = questions.get(id);
+    if typed.is_some()
+        && changes
+            .get("kind")
+            .is_some_and(|kind| kind.as_str() != Some(QUESTION_KIND))
+    {
+        return Err(PluginError::InvalidAction(
+            "cannot change the kind of a typed question".into(),
+        ));
+    }
     for (key, value) in changes {
         if value.is_null() {
             annotation.metadata.remove(&key);
@@ -542,8 +695,11 @@ fn update_metadata(
             annotation.metadata.insert(key, value);
         }
     }
-    save_annotation(store, &annotation)?;
-    annotation_result(store, annotation)
+    let entry = encode_entry(annotation.id.clone(), &annotation)?;
+    let question = normalized_question(&annotation, typed);
+    let result = annotation_result(store, annotation, question, read_replies(&entries))?;
+    store.upsert_entries(PAD_PLUGIN_ID, &[entry])?;
+    Ok(result)
 }
 
 fn handle_delete(store: &dyn PluginNoteStore, id: &str) -> Result<Value, PluginError> {
@@ -597,16 +753,17 @@ mod tests {
         fn read_entry(&self, _plugin_id: &str, key: &str) -> Result<Option<String>, PluginError> {
             Ok(self.entries.lock().unwrap().get(key).cloned())
         }
-        fn upsert_entry(
+        fn upsert_entries(
             &self,
             _plugin_id: &str,
-            key: &str,
-            value_json: &str,
+            entries: &[PluginNoteEntry],
         ) -> Result<(), PluginError> {
-            self.entries
-                .lock()
-                .unwrap()
-                .insert(key.to_string(), value_json.to_string());
+            self.entries.lock().unwrap().extend(
+                entries
+                    .iter()
+                    .cloned()
+                    .map(|entry| (entry.key, entry.value_json)),
+            );
             Ok(())
         }
         fn delete_entry(&self, _plugin_id: &str, key: &str) -> Result<bool, PluginError> {
@@ -725,6 +882,122 @@ mod tests {
             invoke(&human, "delete", serde_json::json!({"thread_id": id}))["deleted"],
             true
         );
+        assert!(store.read_entries(PAD_PLUGIN_ID).unwrap().is_empty());
+    }
+
+    #[test]
+    fn typed_questions_preserve_option_identity_across_scalar_kind_edits() {
+        let plugin = PadPlugin::new();
+        let store = MemStore::new();
+        let ctx = PluginNoteActionContext {
+            group_id: "g1".into(),
+            logical_path: "/projects/spec".into(),
+            author: "Agent".into(),
+            role: "agent".into(),
+            group_settings: None,
+            invocation_context: None,
+        };
+        let invoke =
+            |action, payload: Value| plugin.invoke_note_action(&ctx, &store, action, &payload);
+        let created = invoke(
+            "create",
+            serde_json::json!({
+                "body": "Which approach?",
+                "question": { "options": [{ "wording": "Keep it" }, { "wording": "Replace it" }] },
+                "utf16_end": 8
+            }),
+        )
+        .unwrap();
+        let id = created["thread_id"].as_str().unwrap();
+        let options = created["thread"]["question"]["options"].as_array().unwrap();
+        assert_eq!(options[0]["wording"], "Keep it");
+        assert_eq!(options[1]["wording"], "Replace it");
+        assert_ne!(options[0]["id"], options[1]["id"]);
+        assert_eq!(created["thread"]["metadata"]["kind"], "question");
+
+        for kind in [None, Some(Value::String("comment".into()))] {
+            let mut older_root = load_annotation(&store, id).unwrap();
+            older_root.metadata.remove("kind");
+            if let Some(kind) = kind {
+                older_root.metadata.insert("kind".into(), kind);
+            }
+            store
+                .upsert_entry(
+                    PAD_PLUGIN_ID,
+                    id,
+                    &serde_json::to_string(&older_root).unwrap(),
+                )
+                .unwrap();
+            let listed = invoke(
+                "list",
+                serde_json::json!({ "metadata": { "kind": "question" } }),
+            )
+            .unwrap();
+            assert_eq!(
+                listed["threads"][0]["question"]["options"],
+                created["thread"]["question"]["options"]
+            );
+            let comments = invoke(
+                "list",
+                serde_json::json!({ "metadata": { "kind": "comment" } }),
+            )
+            .unwrap();
+            assert_eq!(comments["threads"], serde_json::json!([]));
+        }
+        assert!(
+            invoke(
+                "metadata",
+                serde_json::json!({
+                    "thread_id": id, "metadata": { "kind": null }
+                })
+            )
+            .is_err()
+        );
+        assert_eq!(
+            invoke("delete", serde_json::json!({ "thread_id": id })).unwrap()["deleted"],
+            true
+        );
+        assert!(store.read_entries(PAD_PLUGIN_ID).unwrap().is_empty());
+
+        let metadata_question = invoke(
+            "create",
+            serde_json::json!({
+                "body": "Metadata-only prompt", "metadata": { "kind": "question" },
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            metadata_question["thread"]["question"]["options"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn invalid_typed_question_inputs_leave_no_entries() {
+        let plugin = PadPlugin::new();
+        let store = MemStore::new();
+        let ctx = PluginNoteActionContext {
+            group_id: "g1".into(),
+            logical_path: "/projects/spec".into(),
+            author: "Agent".into(),
+            role: "agent".into(),
+            group_settings: None,
+            invocation_context: None,
+        };
+        for input in [
+            serde_json::json!({"body":" ", "question":{"options":[]}}),
+            serde_json::json!({"body":"Prompt", "question":null}),
+            serde_json::json!({"body":"Prompt", "question":{"options":[{"wording":" "}]}}),
+            serde_json::json!({"body":"Prompt", "question":{"options":[{"label":"A"}]}}),
+            serde_json::json!({"body":"Prompt", "question":{"options":[{"wording":"A","id":"fake"}]}}),
+            serde_json::json!({"body":"Prompt", "metadata":{"kind":"comment"}, "question":{"options":[]}}),
+        ] {
+            assert!(
+                plugin
+                    .invoke_note_action(&ctx, &store, "create", &input)
+                    .is_err()
+            );
+        }
         assert!(store.read_entries(PAD_PLUGIN_ID).unwrap().is_empty());
     }
 
