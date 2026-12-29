@@ -110,6 +110,9 @@ pub struct FfiPluginNoteActionResult {
     pub payload_json: String,
     pub did_mutate: bool,
     pub updated_properties: Vec<FfiPluginNoteProperty>,
+    pub journaled: bool,
+    pub delivery: Option<super::note_observation::FfiNoteObservationWatermark>,
+    pub can_replay_delivery: bool,
 }
 
 /// Rust-internal parsed result of `LocalNotes::invoke_plugin_note_action_internal`.
@@ -118,6 +121,9 @@ pub struct NoteActionExecutionResult {
     pub payload: serde_json::Value,
     pub did_mutate: bool,
     pub updated_properties: Vec<FfiPluginNoteProperty>,
+    pub journaled: bool,
+    pub delivery: Option<super::note_observation::FfiNoteObservationWatermark>,
+    pub can_replay_delivery: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -1088,11 +1094,8 @@ impl LocalNotes {
         Ok(out)
     }
 
-    /// Drains foreign plugin sidecar changes since the last drain on this `LocalNotes` handle.
-    ///
-    /// Own-origin commits (stamped via `LoroPluginNoteStore::with_local_origin`) are skipped
-    /// in O(1) without touching SQLite or `file_catalog()`. Foreign or un-suppressed changes
-    /// are resolved in a single `file_catalog()` pass and filtered through `own_scope`.
+    /// Consuming cursor for clients that apply the index delta directly.
+    /// The Apple workspace owns its cursor via `read_note_observations`.
     pub fn drain_plugin_data_changes(&self) -> Result<FfiPluginSyncDelta, FfiPluginError> {
         let mut last_seq =
             self.last_drained_plugin_seq()
@@ -1100,154 +1103,30 @@ impl LocalNotes {
                 .map_err(|_| FfiPluginError::ProviderFailure {
                     detail: "plugin change sequence lock poisoned".to_string(),
                 })?;
-        let own_origin = Some(self.origin_id());
-        match self.plugin_changes().since(*last_seq) {
+        let (next_seq, documents, full) = match self.plugin_changes().since(*last_seq) {
             crate::checkpoint::RingDelta::Entries { next_seq, entries } => {
-                let mut seen_ids = std::collections::HashSet::new();
-                let mut foreign_note_ids = Vec::new();
-                for entry in entries {
-                    if entry.local_origin == own_origin {
-                        continue;
-                    }
-                    if seen_ids.insert(entry.note_id) {
-                        foreign_note_ids.push(entry.note_id);
-                    }
-                }
-                if foreign_note_ids.is_empty() {
-                    *last_seq = next_seq;
-                    return Ok(FfiPluginSyncDelta {
-                        full_refresh: false,
-                        changed_notes: Vec::new(),
-                        updated_properties: Vec::new(),
-                    });
-                }
-
-                let mut store = self
-                    .store_lock()
-                    .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
-                let own_scope =
-                    self.own_scope_locked(&store)
-                        .map_err(|e| FfiPluginError::ProviderFailure {
-                            detail: e.to_string(),
-                        })?;
-                let file_catalog =
-                    store
-                        .file_catalog()
-                        .map_err(|e| FfiPluginError::ProviderFailure {
-                            detail: e.to_string(),
-                        })?;
-                let resolver = file_catalog.resolver();
-                let mut changed_notes = Vec::with_capacity(foreign_note_ids.len());
-                let mut rooms = Vec::with_capacity(foreign_note_ids.len());
-                for note_id in foreign_note_ids {
-                    let storage_path = file_catalog
-                        .winning_claim_for(note_id)
-                        .filter(|entry| entry.document == note_id)
-                        .map(|entry| &entry.path)
-                        .or_else(|| file_catalog.draft_for(note_id).map(|draft| &draft.path));
-                    let Some(storage_path) = storage_path else {
-                        continue;
-                    };
-                    if !own_scope.matches_workspace_path(storage_path, resolver) {
-                        continue;
-                    }
-                    let logical_path = resolver
-                        .logical_for_storage(storage_path)
-                        .as_str()
-                        .to_string();
-                    changed_notes.push(FfiPluginSyncNote {
-                        logical_path,
-                        storage_path: storage_path.as_str().to_string(),
-                    });
-                    rooms.push(crate::workspace::note_room(note_id));
-                }
-
-                let updated_properties = if rooms.is_empty() {
-                    Vec::new()
-                } else {
-                    let room_refs: Vec<&str> = rooms.iter().map(String::as_str).collect();
-                    let indexed = store
-                        .read_indexed_plugin_properties_for_rooms(&room_refs, false)
-                        .map_err(|e| FfiPluginError::ProviderFailure {
-                            detail: e.to_string(),
-                        })?;
-                    let registry = self.plugin_registry();
-                    indexed
-                        .into_iter()
-                        .filter_map(|prop| {
-                            let desc = registry.property_descriptor(&prop.plugin_id, &prop.key)?;
-                            Some(FfiPluginNoteProperty {
-                                storage_path: prop.storage_path,
-                                plugin_id: prop.plugin_id,
-                                key: prop.key,
-                                label: desc.label.to_string(),
-                                value: prop.value,
-                                property_type: desc.kind.into(),
-                            })
-                        })
-                        .collect()
-                };
-
-                *last_seq = next_seq;
-                Ok(FfiPluginSyncDelta {
-                    full_refresh: false,
-                    changed_notes,
-                    updated_properties,
-                })
+                let origin = Some(self.origin_id());
+                let mut seen = std::collections::HashSet::new();
+                let documents = entries
+                    .into_iter()
+                    .filter(|entry| entry.local_origin != origin && seen.insert(entry.note_id))
+                    .map(|entry| entry.note_id.to_string())
+                    .collect();
+                (next_seq, documents, false)
             }
-            crate::checkpoint::RingDelta::Overflow { next_seq } => {
-                let mut store = self
-                    .store_lock()
-                    .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
-                let own_scope =
-                    self.own_scope_locked(&store)
-                        .map_err(|e| FfiPluginError::ProviderFailure {
-                            detail: e.to_string(),
-                        })?;
-                let file_catalog =
-                    store
-                        .file_catalog()
-                        .map_err(|e| FfiPluginError::ProviderFailure {
-                            detail: e.to_string(),
-                        })?;
-                let indexed = store
-                    .read_all_indexed_plugin_properties(true)
-                    .map_err(|e| FfiPluginError::ProviderFailure {
-                        detail: e.to_string(),
-                    })?;
-                let registry = self.plugin_registry();
-                let mut updated_properties = Vec::with_capacity(indexed.len());
-                for prop in indexed {
-                    if !own_scope.is_unrestricted() {
-                        let Ok(wp) = WorkspacePath::parse(&prop.storage_path) else {
-                            continue;
-                        };
-                        if !own_scope.matches_workspace_path(&wp, file_catalog.resolver()) {
-                            continue;
-                        }
-                    }
-                    let Some(desc) = registry.property_descriptor(&prop.plugin_id, &prop.key)
-                    else {
-                        continue;
-                    };
-                    updated_properties.push(FfiPluginNoteProperty {
-                        storage_path: prop.storage_path,
-                        plugin_id: prop.plugin_id,
-                        key: prop.key,
-                        label: desc.label.to_string(),
-                        value: prop.value,
-                        property_type: desc.kind.into(),
-                    });
-                }
-
-                *last_seq = next_seq;
-                Ok(FfiPluginSyncDelta {
-                    full_refresh: true,
-                    changed_notes: Vec::new(),
-                    updated_properties,
-                })
+            crate::checkpoint::RingDelta::Overflow { next_seq } => (next_seq, Vec::new(), true),
+        };
+        let delta = if documents.is_empty() && !full {
+            FfiPluginSyncDelta {
+                full_refresh: false,
+                changed_notes: Vec::new(),
+                updated_properties: Vec::new(),
             }
-        }
+        } else {
+            self.read_note_observation_properties(documents, full)?
+        };
+        *last_seq = next_seq;
+        Ok(delta)
     }
 
     pub fn invoke_plugin_note_action(
@@ -1295,6 +1174,9 @@ impl LocalNotes {
             payload_json,
             did_mutate: result.did_mutate,
             updated_properties: result.updated_properties,
+            journaled: result.journaled,
+            delivery: result.delivery,
+            can_replay_delivery: result.can_replay_delivery,
         })
     }
 }
@@ -1357,6 +1239,8 @@ struct NoteActionBinding {
 #[serde(deny_unknown_fields)]
 struct BoundNoteAction {
     binding: Option<NoteActionBinding>,
+    #[serde(rename = "expectedDocument")]
+    expected_document: Option<uuid::Uuid>,
     incarnation: Option<uuid::Uuid>,
     attempt: Option<uuid::Uuid>,
     payload: serde_json::Value,
@@ -1366,49 +1250,95 @@ fn unavailable_note() -> PluginError {
     PluginError::CapabilityDenied("the note is unavailable".into())
 }
 
-fn admit_note_action(
-    store: &mut CheckpointStore,
-    document: uuid::Uuid,
+pub(super) struct NoteActionPrincipal {
     endpoint: iroh::EndpointId,
-) -> Result<(NoteActionBinding, String, String), PluginError> {
-    let storage = store
-        .live_claim_path(document)
-        .map_err(|_| unavailable_note())?
-        .ok_or_else(unavailable_note)?;
-    let route = crate::logical_path::PathResolver::canonical_logical_path(&storage);
-    let group =
-        match crate::group_mobile::GroupMobile::people(store).map_err(|_| unavailable_note())? {
-            Some(people) => {
-                if !people.is_active_peer(&endpoint)
-                    || !people.peer_scope(&endpoint).matches_logical(&route)
-                {
-                    return Err(unavailable_note());
-                }
-                people.group.id.to_string()
+    group: String,
+    workspace: String,
+    scope: PathScope,
+}
+
+impl NoteActionPrincipal {
+    pub(super) fn read(
+        store: &CheckpointStore,
+        endpoint: iroh::EndpointId,
+    ) -> Result<Self, PluginError> {
+        let (group, workspace, scope) = match crate::group_mobile::GroupMobile::people(store)
+            .map_err(|_| unavailable_note())?
+        {
+            Some(people) if people.is_active_peer(&endpoint) => {
+                let group = people.group.id.to_string();
+                (group.clone(), group, people.peer_scope(&endpoint).clone())
             }
             None if store
                 .setting("has-group-roster")
                 .map_err(|_| unavailable_note())?
-                .is_some() =>
+                .is_none() =>
             {
-                return Err(unavailable_note());
+                (
+                    String::new(),
+                    format!("local:{}", store.author()),
+                    PathScope::default(),
+                )
             }
-            None => String::new(),
+            _ => return Err(unavailable_note()),
         };
-    let workspace = if group.is_empty() {
-        format!("local:{}", store.author())
-    } else {
-        group.clone()
-    };
-    Ok((
-        NoteActionBinding {
+        Ok(Self {
+            endpoint,
+            group,
             workspace,
-            endpoint: endpoint.to_string(),
-            document,
-        },
-        route.as_str().to_owned(),
-        group,
-    ))
+            scope,
+        })
+    }
+
+    pub(super) fn admitted_path(
+        &self,
+        store: &CheckpointStore,
+        document: uuid::Uuid,
+    ) -> Option<WorkspacePath> {
+        let path = store.live_claim_path(document).ok().flatten()?;
+        self.scope
+            .matches_logical(&PathResolver::canonical_logical_path(&path))
+            .then_some(path)
+    }
+
+    fn admit(
+        &self,
+        store: &CheckpointStore,
+        document: uuid::Uuid,
+    ) -> Result<(NoteActionBinding, String, String), PluginError> {
+        let storage = self
+            .admitted_path(store, document)
+            .ok_or_else(unavailable_note)?;
+        Ok((
+            NoteActionBinding {
+                workspace: self.workspace.clone(),
+                endpoint: self.endpoint.to_string(),
+                document,
+            },
+            PathResolver::canonical_logical_path(&storage)
+                .as_str()
+                .to_owned(),
+            self.group.clone(),
+        ))
+    }
+}
+
+pub(super) fn document_at_path(store: &CheckpointStore, path: &str) -> Option<uuid::Uuid> {
+    let path = LogicalPath::parse(path)
+        .ok()?
+        .storage_path_for_create()
+        .ok()?;
+    crate::workspace::parse_note_room_uuid(
+        &store.claim_winner(&path.comparison_key()).ok().flatten()?,
+    )
+}
+
+fn admit_note_action(
+    store: &CheckpointStore,
+    document: uuid::Uuid,
+    endpoint: iroh::EndpointId,
+) -> Result<(NoteActionBinding, String, String), PluginError> {
+    NoteActionPrincipal::read(store, endpoint)?.admit(store, document)
 }
 
 impl LocalNotes {
@@ -1454,39 +1384,39 @@ impl LocalNotes {
             .transpose()
             .map_err(|error| PluginError::InvalidAction(error.to_string()))?;
         let endpoint = self.peer_arc().endpoint_id();
-        let (note_id, canonical_path, group_id, binding, incarnation) =
-            if let Some(request) = &host_request {
-                let note_id = if let Some(binding) = &request.binding {
-                    binding.document
-                } else {
-                    self.resolve_note_for_plugin_action(logical_path, true)
-                        .map_err(|_| unavailable_note())?
-                        .0
-                };
-                let mut store = self.store_lock().map_err(|_| unavailable_note())?;
-                let (binding, route, group) = admit_note_action(&mut store, note_id, endpoint)?;
-                if request
-                    .binding
-                    .as_ref()
-                    .is_some_and(|expected| *expected != binding)
-                {
-                    return Err(unavailable_note().into());
-                }
-                (
-                    note_id,
-                    route,
-                    group,
-                    Some(binding),
-                    Some(store.incarnation()),
-                )
-            } else {
-                let (note_id, route, group) =
-                    self.resolve_note_for_plugin_action(logical_path, true)?;
-                (note_id, route, group, None, None)
-            };
+        let journaled =
+            host_request.is_some() || self.plugin_registry().uses_note_action_journal(plugin_id);
+        let (note_id, canonical_path, group_id, binding, incarnation) = if journaled {
+            let store = self.store_lock().map_err(|_| unavailable_note())?;
+            let supplied = host_request
+                .as_ref()
+                .and_then(|request| request.binding.as_ref());
+            let note_id = supplied
+                .map(|binding| binding.document)
+                .or_else(|| document_at_path(&store, logical_path))
+                .ok_or_else(unavailable_note)?;
+            let (binding, route, group) = admit_note_action(&store, note_id, endpoint)?;
+            let expected_document = host_request
+                .as_ref()
+                .and_then(|request| request.expected_document);
+            if supplied.is_some_and(|expected| *expected != binding)
+                || expected_document.is_some_and(|expected| expected != note_id)
+            {
+                return Err(unavailable_note().into());
+            }
+            let binding = host_request.is_some().then_some(binding);
+            (note_id, route, group, binding, Some(store.incarnation()))
+        } else {
+            let (note_id, route, group) =
+                self.resolve_note_for_plugin_action(logical_path, true)?;
+            (note_id, route, group, None, None)
+        };
         let follows_document = host_request
             .as_ref()
             .is_some_and(|request| request.binding.is_some());
+        let can_replay_delivery = host_request
+            .as_ref()
+            .is_some_and(|request| request.attempt.is_some());
         let attempt = if let Some(request) = host_request {
             payload = request.payload;
             match (request.attempt, request.incarnation, request.binding) {
@@ -1513,6 +1443,7 @@ impl LocalNotes {
             LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path.clone())
                 .with_commit_message(commit_message)
                 .with_local_origin(self.origin_id())
+                .with_journal_publication(journaled)
                 .with_attempt(attempt)
                 .with_action_admission(plugin_id, |store| {
                     let current_endpoint = self.peer_arc().endpoint_id();
@@ -1546,8 +1477,7 @@ impl LocalNotes {
             &payload,
         );
         let did_mutate = note_store.did_mutate();
-        let bound = binding.is_some();
-        if did_mutate && bound {
+        if did_mutate && journaled {
             // The committed attempt already appended an unsuppressed journal entry.
             // Wake the workspace before property readback or response serialization.
             self.notify_local_plugin_data_changed();
@@ -1555,7 +1485,7 @@ impl LocalNotes {
         }
         let response = (|| {
             let payload = action_result?;
-            let updated_properties = if did_mutate {
+            let updated_properties = if did_mutate && !journaled {
                 let note_room = crate::workspace::note_room(note_id);
                 let mut store = self
                     .store_lock()
@@ -1583,6 +1513,7 @@ impl LocalNotes {
             } else {
                 Vec::new()
             };
+            let mut delivery = None;
             let payload = if let Some(binding) = &binding {
                 let mut store = self.store_lock().map_err(|_| unavailable_note())?;
                 let (current, path, _) =
@@ -1590,6 +1521,7 @@ impl LocalNotes {
                 if current != *binding || (!follows_document && path != canonical_path) {
                     return Err(unavailable_note().into());
                 }
+                delivery = Some(self.note_observation_watermark());
                 serde_json::json!({
                     "binding": binding,
                     "incarnation": incarnation,
@@ -1604,9 +1536,12 @@ impl LocalNotes {
                 payload,
                 did_mutate,
                 updated_properties,
+                journaled,
+                delivery,
+                can_replay_delivery,
             })
         })();
-        if did_mutate && !bound {
+        if did_mutate && !journaled {
             if response.is_err()
                 && let Ok(store) = self.store_lock()
             {

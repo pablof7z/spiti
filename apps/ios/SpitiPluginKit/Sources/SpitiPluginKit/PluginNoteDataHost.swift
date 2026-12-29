@@ -44,6 +44,7 @@ public struct PluginNoteBinding: Codable, Hashable, Sendable {
 public struct PluginBoundNoteRequest<Payload: Encodable & Sendable>: Encodable, Sendable {
     private struct Request: Encodable, Sendable {
         let binding: PluginNoteBinding?
+        let expectedDocument: UUID?
         let incarnation: UUID?
         let attempt: UUID?
         let payload: Payload
@@ -54,10 +55,14 @@ public struct PluginBoundNoteRequest<Payload: Encodable & Sendable>: Encodable, 
     public init(
         payload: Payload,
         binding: PluginNoteBinding? = nil,
+        expectedDocument: UUID? = nil,
         incarnation: UUID? = nil,
         attempt: UUID? = nil
     ) {
-        request = Request(binding: binding, incarnation: incarnation, attempt: attempt, payload: payload)
+        request = Request(
+            binding: binding, expectedDocument: expectedDocument,
+            incarnation: incarnation, attempt: attempt, payload: payload
+        )
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -77,9 +82,71 @@ public struct PluginBoundNoteResult<Result: Decodable & Sendable>: Decodable, Se
     public let result: Result
 }
 
+/// A bound result was superseded before delivery. Read-only projections can load again.
+public struct PluginNoteResultSuperseded: Error, Sendable {
+    public init() {}
+}
+
+public struct PluginNoteReviewRevision: Equatable, Sendable {
+    public let document: UUID
+    public let generation: UInt64
+
+    public init(document: UUID, generation: UInt64) {
+        self.document = document
+        self.generation = generation
+    }
+}
+
+@MainActor
+public final class PluginNoteReviewObservation {
+    public enum Status: Equatable, Sendable {
+        case loading
+        case unavailable
+        case admitted(PluginNoteReviewRevision)
+    }
+
+    private let state = CurrentValueSubject<Status, Never>(.loading)
+    private let validate: @MainActor () -> Bool
+    private let refresh: @MainActor () async -> Void
+    private let retire: @MainActor () -> Void
+
+    public init(
+        validate: @escaping @MainActor () -> Bool = { true },
+        refresh: @escaping @MainActor () async -> Void = {},
+        retire: @escaping @MainActor () -> Void = {}
+    ) {
+        self.validate = validate
+        self.refresh = refresh
+        self.retire = retire
+    }
+
+    public var status: Status { state.value }
+
+    public var revision: PluginNoteReviewRevision? {
+        guard case .admitted(let revision) = state.value else { return nil }
+        return revision
+    }
+
+    public var isCurrent: Bool { validate() }
+
+    public func settle() async { await refresh() }
+
+    public func end() { retire() }
+
+    public var changes: AnyPublisher<Status, Never> { state.eraseToAnyPublisher() }
+
+    @_spi(SpitiHostTransport)
+    public func publish(_ status: Status) {
+        guard status != state.value else { return }
+        state.send(status)
+    }
+
+}
+
 /// Focused sub-protocol for per-note plugin actions and scoped per-path revision observation.
 @MainActor
 public protocol PluginNoteDataHost: AnyObject {
+    func observeReview(for logicalPath: String) -> PluginNoteReviewObservation
     func dataRevision(for logicalPath: String) -> Int
     func documentRevision(for logicalPath: String) -> Int
     func changes(for logicalPath: String, pluginID: String?) -> AnyPublisher<PluginNoteDataChange, Never>
@@ -97,6 +164,10 @@ public protocol PluginNoteDataHost: AnyObject {
 }
 
 public extension PluginNoteDataHost {
+    func observeReview(for logicalPath: String) -> PluginNoteReviewObservation {
+        PluginNoteReviewObservation()
+    }
+
     func changes(for logicalPath: String) -> AnyPublisher<PluginNoteDataChange, Never> {
         changes(for: logicalPath, pluginID: nil)
     }

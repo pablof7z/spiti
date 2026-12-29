@@ -501,7 +501,13 @@ public final class PluginMarkdownComposerSession {
         }
     }
 
-    @ObservationIgnored private var registration: (id: UUID, settle: () -> Bool)?
+    private struct Registration {
+        let id: UUID
+        let settle: () -> Bool
+        let capture: () -> Recovery?
+    }
+
+    @ObservationIgnored private var registration: Registration?
     public private(set) var recovery: Recovery?
     public private(set) var restoredSelection: NSRange?
 
@@ -515,15 +521,36 @@ public final class PluginMarkdownComposerSession {
         recovery == nil && (registration?.settle() ?? true)
     }
 
-    public func attach(id: UUID, settle: @escaping () -> Bool) {
+    public func attach(
+        id: UUID,
+        capture: @escaping () -> Recovery? = { nil },
+        settle: @escaping () -> Bool
+    ) {
         if registration?.id == id { return }
-        registration = (id, settle)
+        retire()
+        registration = Registration(id: id, settle: settle, capture: capture)
     }
 
-    public func detach(id: UUID, recovery provisional: Recovery? = nil) {
-        guard registration?.id == id else { return }
-        recovery = recovery ?? provisional
-        registration = nil
+    public func isCurrent(id: UUID) -> Bool {
+        registration?.id == id
+    }
+
+    public func detach(id: UUID) {
+        guard isCurrent(id: id) else { return }
+        retire()
+    }
+
+    /// Retire the native field before the draft can grant editing to another presentation.
+    public func retire() {
+        guard let registration else { return }
+        if recovery == nil {
+            if let provisional = registration.capture() {
+                recovery = provisional
+            } else {
+                _ = registration.settle()
+            }
+        }
+        self.registration = nil
     }
 
     public func resolveRecovery(accept: Bool) -> String? {

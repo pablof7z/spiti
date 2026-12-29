@@ -41,11 +41,13 @@ public final class PadUIPlugin:
         @ObservationIgnored var textRevision: [UInt8]?
         @ObservationIgnored var anchors: [String: PadCapturedComment.Anchor] = [:]
         @ObservationIgnored var placements: [String: PadResolvedAnchorDTO] = [:]
-        @ObservationIgnored var revision: Int?
-        @ObservationIgnored var failedRevision: Int?
+        @ObservationIgnored var revision: PluginNoteReviewRevision?
+        @ObservationIgnored var failedRevision: PluginNoteReviewRevision?
         @ObservationIgnored var attachment: UInt64 = 0
         @ObservationIgnored var load: Task<Void, Never>?
         @ObservationIgnored var changes: AnyCancellable?
+        @ObservationIgnored var observation: PluginNoteReviewObservation?
+        @ObservationIgnored var mounts = 0
     }
 
     private struct ReviewKey: Hashable {
@@ -61,6 +63,7 @@ public final class PadUIPlugin:
     private var anchoredHosts: [ObjectIdentifier: PluginAnchoredBlockHost] = [:]
     private var routes: [CacheKey: Route] = [:]
     private var reviews: [ReviewKey: PadReview] = [:]
+    private var projectionFlights: [ObjectIdentifier: [UUID: Task<Void, Never>]] = [:]
     private var lockedHighlightKeys: Set<CacheKey> = []
     private var lastAutoHighlightedByKey: [CacheKey: AutoHighlightRecord] = [:]
 
@@ -70,13 +73,7 @@ public final class PadUIPlugin:
         let contextID = ObjectIdentifier(context)
         for (key, route) in routes where key.contextID == contextID {
             route.attachment &+= 1
-            route.revision = nil
-            route.failedRevision = nil
-            route.threads = []
-            route.sourceBasis = nil
-            route.textRevision = nil
-            route.placements = [:]
-            route.anchors = [:]
+            clearProjection(route)
         }
         lockedHighlightKeys = lockedHighlightKeys.filter { $0.contextID != contextID }
         lastAutoHighlightedByKey = lastAutoHighlightedByKey.filter { $0.key.contextID != contextID }
@@ -173,17 +170,21 @@ public final class PadUIPlugin:
             state.review.error = "The note is unavailable. Open it again to send replies."
             return
         }
-        if !state.review.isUncertain,
-           state.revision != context.noteData.documentRevision(for: logicalPath) {
-            state.review.error = "Wait for Annotations to finish updating, then try again."
-            return
+        if !state.review.isUncertain {
+            guard state.observation?.status != .unavailable else {
+                state.review.error = "The note is unavailable. Your drafts are still here."
+                return
+            }
+            guard let revision = state.observation?.revision, revision == state.revision,
+                  revision.document == binding.document, state.observation?.isCurrent == true else {
+                state.review.error = "Wait for Annotations to finish updating, then try again."
+                return
+            }
         }
         state.review.send(
             threads: state.threads, logicalPath: logicalPath, binding: binding,
             incarnation: incarnation, context: context
-        ) { [weak self] path in
-            self?.reloadProjection(for: path, context: context)
-        }
+        )
     }
 
     public func onEditorDecorationTapped(
@@ -435,6 +436,7 @@ public final class PadUIPlugin:
             anchorRange: selection.utf16SourceRange, passagePreview: selection.selectedText
         )
         let route = projection(for: path, context: context)
+        guard route.observation?.status != .unavailable else { return false }
         let review = route.review
         let draft = PadReview.Draft(id: overlay.invocationID, passage: selection.selectedText, waiter: waiter)
         guard review.beginComment(draft) else { return false }
@@ -453,11 +455,17 @@ public final class PadUIPlugin:
             displayedBody: displayedBody
         )
         let binding = route.binding
+        let observation = route.observation
         Task { @MainActor [weak context, weak draft, weak route] in
-            guard let context else { return }
+            guard let context, let observation else { return }
+            if !observation.isCurrent || observation.revision == nil { await observation.settle() }
+            guard let document = observation.revision?.document else {
+                draft?.captureFailed = true
+                return
+            }
             let response = try? await context.noteData.invokeNoteAction(
                 for: path, pluginID: Self.id, actionID: "capture-comment",
-                payload: PluginBoundNoteRequest(payload: request, binding: binding),
+                payload: PluginBoundNoteRequest(payload: request, binding: binding, expectedDocument: document),
                 author: context.editor.currentUserName, role: "human",
                 returning: PluginBoundNoteResult<PadCapturedComment>.self
             )
@@ -504,38 +512,80 @@ public final class PadUIPlugin:
         let key = CacheKey(contextID: contextID, logicalPath: logicalPath)
         let route = routes[key] ?? Route()
         routes[key] = route
-        if route.changes == nil {
-            route.changes = context.noteData.documentChanges(for: logicalPath)
-                .sink { [weak self, weak context, weak route] _ in
-                    guard let self, let context, let route else { return }
+        if route.observation == nil {
+            let observation = context.noteData.observeReview(for: logicalPath)
+            route.observation = observation
+            route.changes = observation.changes.sink { [weak self, weak context, weak route] status in
+                guard let self, let context, let route else { return }
+                switch status {
+                case .loading, .unavailable:
+                    self.clearProjection(route)
+                    route.isLoading = status == .loading
+                    route.error = status == .unavailable ? "The note is unavailable." : nil
+                    self.invalidatePlacement(for: logicalPath, context: context)
+                case .admitted(let revision):
+                    if let binding = route.binding, binding.document != revision.document {
+                        self.clearProjection(route)
+                        route.review = PadReview()
+                        route.binding = nil
+                        route.incarnation = nil
+                        self.invalidatePlacement(for: logicalPath, context: context)
+                    }
                     self.load(route, for: logicalPath, context: context)
                 }
+            }
         }
         load(route, for: logicalPath, context: context)
         return route
     }
 
-    private func reloadProjection(for path: String, context: any PluginHostContext) {
+    func mountReview(for path: String, context: any PluginHostContext) {
+        projection(for: path, context: context).mounts += 1
+    }
+
+    func unmountReview(for path: String, context: any PluginHostContext) {
         let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: path)
-        guard let route = routes[key] else { return }
+        guard let route = routes[key], route.mounts > 0 else { return }
+        route.mounts -= 1
+        guard route.mounts == 0 else { return }
+        route.attachment &+= 1
+        route.changes = nil
+        route.observation?.end()
+        route.observation = nil
+        clearProjection(route)
+    }
+
+    private func clearProjection(_ route: Route) {
         route.revision = nil
         route.failedRevision = nil
-        load(route, for: path, context: context)
+        route.threads = []
+        route.sourceBasis = nil
+        route.textRevision = nil
+        route.placements = [:]
+        route.anchors = [:]
     }
 
     private func load(_ route: Route, for path: String, context: any PluginHostContext) {
-        let wanted = context.noteData.documentRevision(for: path)
-        guard route.revision != wanted, route.failedRevision != wanted, route.load == nil else { return }
+        guard let observation = route.observation, let wanted = observation.revision,
+              route.revision != wanted, route.failedRevision != wanted, route.load == nil else { return }
         let contextID = ObjectIdentifier(context)
+        route.isLoading = true
         route.load = Task { @MainActor [weak self, weak context, weak route] in
             guard let route else { return }
             defer {
                 route.load = nil
                 route.isLoading = false
             }
-            while let self, let context {
+            while let self, let context, let observation = route.observation,
+                  let revision = observation.revision, route.revision != revision,
+                  route.failedRevision != revision {
+                if let existing = self.projectionFlights[contextID]?[revision.document] {
+                    await existing.value
+                    continue
+                }
                 let attachment = route.attachment
-                let revision = context.noteData.documentRevision(for: path)
+                self.projectionFlights[contextID, default: [:]][revision.document] = route.load
+                defer { self.projectionFlights[contextID]?[revision.document] = nil }
                 let basis = PadProjectionBasis(
                     document: route.binding?.document, textRevision: route.textRevision,
                     anchors: route.anchors
@@ -544,17 +594,35 @@ public final class PadUIPlugin:
                 do {
                     result = .success(try await context.noteData.invokeNoteAction(
                         for: path, pluginID: Self.id, actionID: "review-projection",
-                        payload: PluginBoundNoteRequest(payload: basis),
+                        payload: PluginBoundNoteRequest(
+                            payload: basis, binding: route.binding, expectedDocument: revision.document
+                        ),
                         author: context.editor.currentUserName, role: "human",
                         returning: PluginBoundNoteResult<PadProjectionResult>.self
                     ))
                 } catch {
                     result = .failure(error)
                 }
-                guard attachment == route.attachment,
-                      revision == context.noteData.documentRevision(for: path) else { continue }
+                if !observation.isCurrent {
+                    await observation.settle()
+                }
+                guard attachment == route.attachment, route.observation === observation,
+                      revision == observation.revision else { continue }
+                if case .failure(let error) = result, error is PluginNoteResultSuperseded {
+                    continue
+                }
+                guard observation.isCurrent else {
+                    self.clearProjection(route)
+                    self.invalidatePlacement(for: path, context: context)
+                    return
+                }
                 switch result {
                 case let .success(response):
+                    guard response.binding.document == revision.document else {
+                        self.clearProjection(route)
+                        self.invalidatePlacement(for: path, context: context)
+                        return
+                    }
                     let key = ReviewKey(contextID: contextID, binding: response.binding)
                     if let review = self.reviews[key] {
                         review.adoptUnboundDrafts(from: route.review, for: response.binding.document)
@@ -593,11 +661,7 @@ public final class PadUIPlugin:
                     }
                 case let .failure(error):
                     if error is PluginNoteTargetUnavailable {
-                        route.threads = []
-                        route.sourceBasis = nil
-                        route.anchors = [:]
-                        route.placements = [:]
-                        route.textRevision = nil
+                        self.clearProjection(route)
                         self.invalidatePlacement(for: path, context: context)
                     }
                     route.failedRevision = revision

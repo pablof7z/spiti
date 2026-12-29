@@ -12,6 +12,7 @@ pub mod ffi;
 pub mod generated_registry;
 pub mod guard;
 pub mod note_data;
+pub(crate) mod note_observation;
 pub mod router;
 
 use std::collections::{HashMap, HashSet};
@@ -101,6 +102,15 @@ impl PluginRegistry {
             owned_properties,
             property_owner_by_key,
         }
+    }
+
+    pub fn uses_note_action_journal(&self, plugin_id: &str) -> bool {
+        self.by_id.get(plugin_id).is_some_and(|plugin| {
+            call_plugin_infallible(plugin_id, "uses_note_action_journal", || {
+                plugin.uses_note_action_journal()
+            })
+            .unwrap_or(false)
+        })
     }
 
     /// Returns all `(plugin_id, descriptor)` pairs for properties owned by compiled plugins.

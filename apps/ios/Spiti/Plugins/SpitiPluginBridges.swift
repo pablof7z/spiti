@@ -95,7 +95,7 @@ final class SpitiPluginEditorBridge: PluginEditorHost {
     ) -> Bool {
         guard let binding = host?.editorBinding(in: origin, logicalPath: logicalPath),
               binding.canUseSourceOffsets(), binding.canFocusDecoration(key) else { return false }
-        guard binding.handleCommand(.scrollToSourceRange(range, pulseHighlight: true)) else { return false }
+        guard binding.handleCommand(.scrollToSourceRange(range, pulseHighlight: false)) else { return false }
         return binding.handleCommand(.focusDecoration(key))
     }
 

@@ -45,6 +45,7 @@ impl<T> Default for RingBuffer<T> {
 pub struct BoundedRing<T> {
     capacity: usize,
     state: Mutex<RingBuffer<T>>,
+    notify: watch::Sender<u64>,
 }
 
 impl<T> Default for BoundedRing<T> {
@@ -58,6 +59,7 @@ impl<T> BoundedRing<T> {
         Self {
             capacity: capacity.max(1),
             state: Mutex::default(),
+            notify: watch::Sender::new(0),
         }
     }
 
@@ -75,7 +77,12 @@ impl<T> BoundedRing<T> {
             state.entries.pop_front();
         }
         state.entries.push_back((seq, item));
+        self.notify.send_replace(seq);
         Some(seq)
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.notify.subscribe()
     }
 
     pub fn since(&self, after_seq: u64) -> RingDelta<T>
@@ -135,18 +142,9 @@ pub enum RoomDelta {
     FullSync { next_seq: u64 },
 }
 
+#[derive(Default)]
 pub struct RoomChangeLog {
     ring: BoundedRing<RoomChange>,
-    notify: watch::Sender<u64>,
-}
-
-impl Default for RoomChangeLog {
-    fn default() -> Self {
-        Self {
-            ring: BoundedRing::default(),
-            notify: watch::Sender::new(0),
-        }
-    }
 }
 
 impl RoomChangeLog {
@@ -155,15 +153,12 @@ impl RoomChangeLog {
     }
 
     pub fn subscribe(&self) -> watch::Receiver<u64> {
-        self.notify.subscribe()
+        self.ring.subscribe()
     }
 
     pub(crate) fn record(&self, rooms: Vec<String>, source: Option<EndpointId>) {
-        if rooms.is_empty() {
-            return;
-        }
-        if let Some(next_seq) = self.ring.record(RoomChange { rooms, source }) {
-            self.notify.send_replace(next_seq);
+        if !rooms.is_empty() {
+            self.ring.record(RoomChange { rooms, source });
         }
     }
 
@@ -768,6 +763,8 @@ pub struct CheckpointStore {
     incarnation: uuid::Uuid,
     pub(crate) running_note_actions: std::collections::HashSet<String>,
     access: watch::Sender<()>,
+    review_access: watch::Sender<u64>,
+    review_changes: Arc<RoomChangeLog>,
     changes: Arc<RoomChangeLog>,
     plugin_changes: Arc<BoundedRing<PluginChange>>,
     blobs: crate::blobs::LocalBlobStore,
@@ -1011,6 +1008,8 @@ impl CheckpointStore {
             incarnation: uuid::Uuid::new_v4(),
             running_note_actions: Default::default(),
             access: watch::Sender::new(()),
+            review_access: watch::Sender::new(0),
+            review_changes: Arc::new(RoomChangeLog::default()),
             changes: Arc::new(RoomChangeLog::default()),
             plugin_changes: Arc::new(BoundedRing::default()),
             blobs,
@@ -1103,8 +1102,16 @@ impl CheckpointStore {
         self.access.subscribe()
     }
 
+    pub(crate) fn review_access_changes(&self) -> watch::Receiver<u64> {
+        self.review_access.subscribe()
+    }
+
     pub fn change_log(&self) -> Arc<RoomChangeLog> {
         self.changes.clone()
+    }
+
+    pub(crate) fn review_change_log(&self) -> Arc<RoomChangeLog> {
+        self.review_changes.clone()
     }
 
     pub fn plugin_change_log(&self) -> Arc<BoundedRing<PluginChange>> {
@@ -1576,6 +1583,10 @@ impl CheckpointStore {
             )?;
         }
         let mut catalog_written = false;
+        let mut review_rooms = Vec::new();
+        let mut presence_changes = Vec::new();
+        let mut changed_sidecars = BTreeSet::new();
+        let mut admission_changed = settings.iter().any(|(name, _)| *name == "has-group-roster");
         for (room, checkpoint) in checkpoints {
             let document = &checkpoint.document;
             let snapshot = document.export(ExportMode::Snapshot)?;
@@ -1594,13 +1605,27 @@ impl CheckpointStore {
                     [],
                 )?;
             }
-            if *room == CATALOG_ROOM {
-                let prev_applied: Option<Vec<u8>> = transaction
+            let sidecar = crate::plugins::note_data::parse_plugin_data_room(room);
+            if matches!(*room, PEOPLE_ROOM | CATALOG_ROOM)
+                || room.starts_with("note/")
+                || sidecar.is_some()
+            {
+                let previous = transaction
                     .prepare_cached("SELECT applied_version FROM room_checkpoint WHERE room = ?1")?
-                    .query_row([CATALOG_ROOM], |row| row.get(0))
+                    .query_row([room], |row| row.get::<_, Vec<u8>>(0))
                     .optional()?;
-                if prev_applied.as_deref() != Some(applied_bytes.as_slice()) {
-                    catalog_written = true;
+                if previous.as_deref() != Some(applied_bytes.as_slice()) {
+                    if room.starts_with("note/") {
+                        review_rooms.push((*room).to_owned());
+                        if previous.is_none() {
+                            presence_changes.push(*room);
+                        }
+                    } else if let Some(note_id) = sidecar {
+                        changed_sidecars.insert(note_id);
+                    } else {
+                        catalog_written |= *room == CATALOG_ROOM;
+                        admission_changed = true;
+                    }
                 }
             }
             transaction.execute(
@@ -1621,10 +1646,21 @@ impl CheckpointStore {
             )?;
         }
         for room in deleted_rooms {
-            transaction
+            let removed = transaction
                 .prepare_cached("DELETE FROM room_checkpoint WHERE room = ?1")?
                 .execute([room])?;
+            if removed != 0 {
+                if room.starts_with("note/") {
+                    review_rooms.push((*room).to_owned());
+                    presence_changes.push(room);
+                } else if matches!(*room, PEOPLE_ROOM | CATALOG_ROOM) {
+                    admission_changed = true;
+                }
+            }
             if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(room) {
+                if removed != 0 {
+                    changed_sidecars.insert(note_id);
+                }
                 let note_room = crate::workspace::note_room(note_id);
                 transaction
                     .prepare_cached(
@@ -1753,6 +1789,15 @@ impl CheckpointStore {
                 ],
             )?;
         }
+        for room in presence_changes {
+            let bucket = transaction
+                .prepare_cached("SELECT path_lower FROM search_catalog WHERE room = ?1")?
+                .query_row([room], |row| row.get::<_, String>(0))
+                .optional()?;
+            if let Some(bucket) = bucket {
+                review_rooms.push(format!("claim/{bucket}"));
+            }
+        }
         transaction.commit()?;
         if broadcast_change && (!checkpoints.is_empty() || plugin_data_catalog_pruned) {
             let mut recorded: Vec<String> = checkpoints
@@ -1768,23 +1813,11 @@ impl CheckpointStore {
             }
             self.changes.record(recorded, source);
         }
-        if broadcast_change {
-            for (room, _) in checkpoints {
-                if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(room) {
-                    self.plugin_changes.record(PluginChange {
-                        note_id,
-                        local_origin,
-                    });
-                }
-            }
-            for room in deleted_rooms {
-                if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(room) {
-                    self.plugin_changes.record(PluginChange {
-                        note_id,
-                        local_origin,
-                    });
-                }
-            }
+        for note_id in changed_sidecars {
+            self.plugin_changes.record(PluginChange {
+                note_id,
+                local_origin,
+            });
         }
         if checkpoints
             .iter()
@@ -1792,6 +1825,11 @@ impl CheckpointStore {
         {
             self.access.send_replace(());
         }
+        if admission_changed {
+            self.review_access
+                .send_modify(|generation| *generation = generation.wrapping_add(1));
+        }
+        self.review_changes.record(review_rooms, source);
         Ok(())
     }
 
@@ -1889,22 +1927,33 @@ impl CheckpointStore {
         let Some((path, bucket)) = identity else {
             return Ok(None);
         };
-        let winner: Option<String> = self
-            .db
-            .prepare_cached(
-                "SELECT sc.room FROM search_catalog sc
-                 WHERE sc.path_lower = ?1
-                   AND (sc.is_draft = 0 OR EXISTS (
-                       SELECT 1 FROM room_checkpoint rc WHERE rc.room = sc.room
-                   ))
-                 ORDER BY sc.is_draft, sc.room LIMIT 1",
-            )?
-            .query_row([bucket], |row| row.get(0))
-            .optional()?;
-        if winner.as_ref() != Some(&room) || !self.contains(&room)? {
+        if self.claim_winner(&bucket)?.as_ref() != Some(&room) || !self.contains(&room)? {
             return Ok(None);
         }
         Ok(Some(WorkspacePath::parse(&path)?))
+    }
+
+    pub(crate) fn claim_winner(&self, bucket: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT sc.room FROM search_catalog sc
+             WHERE sc.path_lower = ?1
+               AND (sc.is_draft = 0 OR EXISTS (
+                   SELECT 1 FROM room_checkpoint rc WHERE rc.room = sc.room
+               ))
+             ORDER BY sc.is_draft, sc.room LIMIT 1",
+            )?
+            .query_row([bucket], |row| row.get(0))
+            .optional()?)
+    }
+
+    pub(crate) fn applied_version_header(&self, room: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT applied_version FROM room_checkpoint WHERE room = ?1")?
+            .query_row([room], |row| row.get(0))
+            .optional()?)
     }
 
     pub fn file_catalog(&mut self) -> Result<FileCatalog> {

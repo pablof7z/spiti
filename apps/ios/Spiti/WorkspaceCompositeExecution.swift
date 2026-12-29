@@ -5,17 +5,19 @@ import SwiftUI
 extension WorkspaceRootView {
     func capturePipelineContext(_ input: CommandInvocationInput) -> CommandPipelineRunner.SnapshotContext {
         let useEditor = input.allowsAmbientEditorContext
-        let path = input.logicalPath ?? (useEditor ? store.pluginHost.selectedLogicalPath : nil)
         #if targetEnvironment(macCatalyst)
         let sourcePane = input.sourcePaneID ?? layoutController.activePaneID
         #else
         let sourcePane = input.sourcePaneID
         #endif
         let sceneID = commandBridge.registeredSceneID ?? ActiveSceneTracker.registrationID(for: windowSceneID)
+        let selection = useEditor ? store.pluginHost.editorSelection(sceneID: sceneID, paneID: sourcePane) : nil
+        let scenePath = useEditor ? store.pluginHost.withActiveScene(sceneID) { store.pluginHost.selectedLogicalPath } : nil
+        let path = input.logicalPath ?? selection?.logicalPath ?? scenePath
         return CommandPipelineRunner.SnapshotContext(
             mode: input.mode,
             logicalPath: path,
-            selection: useEditor ? store.pluginHost.editorSelection(sceneID: sceneID, paneID: sourcePane) : nil,
+            selection: selection,
             invocationContext: input.invocationContext,
             sourcePaneID: sourcePane,
             creationDirectory: commandCreationDirectory(for: path, useActiveDirectory: useEditor)
@@ -30,7 +32,7 @@ extension WorkspaceRootView {
         validatePipeline: Bool = true
     ) async -> CommandDispatchResult {
         let execution = CommandPipelineExecution(
-            snapshot: snapshot, workspaceToken: commandBridge.commandToken,
+            snapshot: snapshot, workspaceSession: ObjectIdentifier(store.pluginHost),
             workspaceGroupID: store.groupID, isMultiStep: steps.count > 1
         )
         let sceneID = commandBridge.registeredSceneID ?? ActiveSceneTracker.registrationID(for: windowSceneID)
@@ -110,11 +112,7 @@ extension WorkspaceRootView {
                     arguments: arguments,
                     invocationContext: snap.invocationContext
                 )
-                #if targetEnvironment(macCatalyst)
-                stepInput.sourcePaneID = index == 0 ? snap.sourcePaneID : layoutController.activePaneID
-                #else
-                stepInput.sourcePaneID = snap.sourcePaneID
-                #endif
+                if index == 0 { stepInput.sourcePaneID = snap.sourcePaneID }
                 stepInput.pipelineExecution = execution
                 stepInput.pipelineStepIndex = index
                 stepInput.resolvedDynamicParameters = schemas[steps[index].id]
@@ -126,7 +124,7 @@ extension WorkspaceRootView {
             },
             rollback: execution.rollback
         )
-        if snapshot.mode == .interactive {
+        if snapshot.mode == .interactive, commandBridge.registeredSceneID == sceneID {
             switch result {
             case .failed(let reason), .unavailable(let reason):
                 showCommandPaletteToast(reason)

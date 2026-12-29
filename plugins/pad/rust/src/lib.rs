@@ -167,6 +167,10 @@ impl PadPlugin {
 }
 
 impl SpitiRustPlugin for PadPlugin {
+    fn uses_note_action_journal(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> PluginDescriptor {
         PluginDescriptor {
             id: PAD_PLUGIN_ID,

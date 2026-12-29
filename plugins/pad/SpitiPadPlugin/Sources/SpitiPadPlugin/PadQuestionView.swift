@@ -61,6 +61,7 @@ struct PadQuestionView: View {
                     Button("Write an answer") {
                         guard let draft = review.acquire(thread, isAnswer: true, owner: presentation) else { return }
                         guard draft.wordingSession.settleIfMounted() else { return }
+                        draft.wordingSession.retire()
                         draft.optionID = nil
                         editedOption = nil
                         showWrittenAnswer = true
@@ -159,6 +160,9 @@ struct PadQuestionView: View {
     private func choose(_ option: PadQuestionDTO.Option, editing: Bool) {
         guard let draft = review.acquire(thread, isAnswer: true, owner: presentation),
               draft.wordingSession.settleIfMounted() else { return }
+        if draft.optionID != option.id || !editing {
+            draft.wordingSession.retire()
+        }
         if draft.optionID != option.id {
             draft.optionID = option.id
             draft.wording = option.wording

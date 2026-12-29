@@ -2,7 +2,7 @@ import Combine
 import NotesPeer
 import SpitiMosaicoPlugin
 import SpitiPadPlugin
-import SpitiPluginKit
+@_spi(SpitiHostTransport) import SpitiPluginKit
 import SwiftUI
 import UIKit
 import XCTest
@@ -434,7 +434,9 @@ final class PluginHostTests: XCTestCase {
             role: "human"
         )
 
-        // Initial editorDecorations call schedules async Pad projection without blocking @MainActor or bumping dataRevision
+        // Let the committed create publish before measuring the read-only projection.
+        let observation = store.pluginHost.noteData.observeReview(for: logicalPath)
+        await observation.settle()
         let revBeforeList = store.pluginHost.noteData.dataRevision(for: logicalPath)
         var decorations = store.pluginHost.editorDecorations(for: logicalPath)
         for _ in 0..<50 where decorations.isEmpty {
@@ -1785,11 +1787,17 @@ final class PluginHostTests: XCTestCase {
         @MainActor
         final class GatedPadNoteDataHost: PluginNoteDataHost {
             var currentDataRevision: Int = 1
-            var currentDocumentRevision: Int = 1
+            let observation = PluginNoteReviewObservation()
+            func update(_ revision: UInt64) {
+                guard let document = UUID(uuidString: "414D4DAB-3962-4F25-8220-8AD3707F78F4") else { return }
+                observation.publish(.admitted(.init(document: document, generation: revision)))
+            }
+
+            func observeReview(for logicalPath: String) -> PluginNoteReviewObservation { observation }
+            func documentRevision(for logicalPath: String) -> Int { Int(observation.revision?.generation ?? 0) }
             private var pendingContinuations: [(String, CheckedContinuation<String, Error>)] = []
 
             func dataRevision(for logicalPath: String) -> Int { currentDataRevision }
-            func documentRevision(for logicalPath: String) -> Int { currentDocumentRevision }
             func changes(for logicalPath: String, pluginID: String?) -> AnyPublisher<PluginNoteDataChange, Never> {
                 Empty(completeImmediately: false).eraseToAnyPublisher()
             }
@@ -1871,6 +1879,7 @@ final class PluginHostTests: XCTestCase {
 
         let plugin = PadUIPlugin()
         let ctx = ControlledPadContext()
+        ctx.gatedNoteData.update(1)
 
         // 1. Cold cache returns immediately (< 10ms) with [] while async load is held open.
         let t0 = ContinuousClock.now
@@ -1896,7 +1905,7 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(ctx.gatedNoteData.pendingCount, 1, "Pad load is still suspended while typing/saving finished")
 
         // 3. Bumping documentRevision while rev-1 load is in flight: releasing rev-1 must discard stale results and trigger rev-2.
-        ctx.gatedNoteData.currentDocumentRevision = 2
+        ctx.gatedNoteData.update(2)
         func projectionJSON(id: String, start: Int, end: Int, quote: String) throws -> String {
             let value: [String: Any] = [
                 "binding": ["workspace": "test", "endpoint": "test", "document": "414D4DAB-3962-4F25-8220-8AD3707F78F4"],
@@ -3120,8 +3129,7 @@ final class PluginHostTests: XCTestCase {
             "scout-agy"
         )
 
-        // 3. Direct peer pad/create sidecar write (no .plugin property change, no markdown change) + reload
-        //    must advance revisions, evict cachedEditorDecorations, and refresh PadUIPlugin decorations.
+        // A direct sidecar write refreshes an open Pad projection without a folder reload.
         let alphaDataRev1 = store.pluginHost.noteData.dataRevision(for: "/alpha")
         let alphaDocRev1 = store.pluginHost.noteData.documentRevision(for: "/alpha")
         let alphaDecoRev1 = store.pluginHost.editorDecorationRevision(for: "/alpha")
@@ -3137,20 +3145,50 @@ final class PluginHostTests: XCTestCase {
             invocationContextJson: nil
         )
         XCTAssertTrue(padRes.didMutate)
-        try store.reload()
-
-        XCTAssertGreaterThan(store.pluginHost.noteData.dataRevision(for: "/alpha"), alphaDataRev1)
-        XCTAssertGreaterThan(store.pluginHost.noteData.documentRevision(for: "/alpha"), alphaDocRev1)
-        XCTAssertGreaterThan(store.pluginHost.editorDecorationRevision(for: "/alpha"), alphaDecoRev1)
 
         var decorations = store.pluginHost.editorDecorations(for: "/alpha")
         for _ in 0..<50 where decorations.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
             decorations = store.pluginHost.editorDecorations(for: "/alpha")
         }
-        XCTAssertEqual(decorations.count, 1, "PadUIPlugin must refresh decorations after direct peer pad/create + store.reload()")
-        XCTAssertEqual(decorations[0].pluginID, "pad")
-        XCTAssertEqual(decorations[0].utf16SourceRange, range.location..<NSMaxRange(range))
+        XCTAssertGreaterThan(store.pluginHost.noteData.dataRevision(for: "/alpha"), alphaDataRev1)
+        XCTAssertGreaterThan(store.pluginHost.noteData.documentRevision(for: "/alpha"), alphaDocRev1)
+        XCTAssertGreaterThan(store.pluginHost.editorDecorationRevision(for: "/alpha"), alphaDecoRev1)
+        XCTAssertEqual(store.pluginHost.noteData.dataRevision(for: "/beta"), betaDataRev0)
+        XCTAssertEqual(decorations.count, 1)
+        let decoration = try XCTUnwrap(decorations.first)
+        XCTAssertEqual(decoration.pluginID, "pad")
+        XCTAssertEqual(decoration.utf16SourceRange, range.location..<NSMaxRange(range))
+    }
+
+    func testReviewRemountAtRecycledPathAdmitsOnlyTheReplacement() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-review-observation-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = try WorkspaceStore(rootDirectory: directory)
+        try store.notes.saveNote(path: "review.md", markdown: "# Original")
+        try store.reload()
+        let noteData = store.pluginHost.noteData
+        let oldMount = noteData.observeReview(for: "/review")
+        await oldMount.settle()
+        let original = try XCTUnwrap(oldMount.revision?.document)
+        _ = try store.notes.moveNoteTree(
+            sourceNotePath: "review.md", sourceDir: nil, isDirectory: false, destDir: "archive"
+        )
+        try store.notes.saveNote(path: "review.md", markdown: "# Replacement")
+        XCTAssertFalse(oldMount.isCurrent)
+        await oldMount.settle()
+        XCTAssertEqual(oldMount.status, .unavailable)
+        oldMount.end()
+
+        let replacement = noteData.observeReview(for: "/review")
+        let renamed = noteData.observeReview(for: "/archive/review")
+        await replacement.settle()
+        XCTAssertNotEqual(try XCTUnwrap(replacement.revision?.document), original)
+        XCTAssertEqual(renamed.revision?.document, original)
+        XCTAssertFalse(oldMount.isCurrent)
     }
 
     func testNotesPeerRevisionStreamCancellationAbortsAndReleasesLocalNotes() async throws {

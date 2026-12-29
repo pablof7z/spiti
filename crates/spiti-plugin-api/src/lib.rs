@@ -654,6 +654,11 @@ pub trait SpitiRustPlugin: Send + Sync {
         Vec::new()
     }
 
+    /// Publishes committed actions through the workspace sidecar journal.
+    fn uses_note_action_journal(&self) -> bool {
+        false
+    }
+
     /// Declares the note-scoped actions this plugin supports for live command discovery.
     fn note_action_descriptors(&self) -> Vec<PluginActionDescriptor> {
         Vec::new()

@@ -245,7 +245,7 @@ class SpitiPluginHost(
                     throw mapPluginTransportError(error)
                 }
             }
-            if (result.didMutate && adapter?.activePeer === peer) {
+            if (result.didMutate && !result.journaled && adapter?.activePeer === peer) {
                 adapter?.applyPersistedPluginPropertyDelta(peer, logicalPath, result.updatedProperties)
                 notifyScopedNoteDataMutation(logicalPath, pluginId)
             }

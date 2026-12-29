@@ -640,7 +640,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private let composerRegistrationID = UUID()
 
         func bindPluginComposer(_ session: PluginMarkdownComposerSession?) {
-            session?.attach(id: composerRegistrationID) { [weak self] in
+            session?.attach(id: composerRegistrationID, capture: { [weak self] in
+                self?.provisionalComposerInput()
+            }) { [weak self] in
                 guard let self, let textView, !textView.isComposing else { return false }
                 finishNativeEdit()
                 return !textView.isComposing
@@ -783,19 +785,15 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         private func provisionalComposerInput() -> PluginMarkdownComposerSession.Recovery? {
             guard let textView, textView.isComposing else { return nil }
-            let display = textView.text ?? ""
-            let change = SourceDifference(from: projection.displayText, to: display)
-            let range = change.range.length == 0
-                ? projection.sourceRange(forDisplayRange: change.range)
-                : projection.balancedSourceRange(forDisplayRange: change.range)
-            let source = (projection.source as NSString).replacingCharacters(in: range, with: change.replacement)
-            let provisional = MarkdownEditingProjection(source: source)
-            return .init(source: source, selection: provisional.sourceRange(forDisplayRange: textView.selectedRange))
+            let provisional = projection.provisionalEdit(
+                display: textView.text ?? "", selection: textView.selectedRange
+            )
+            return .init(source: provisional.source, selection: provisional.selection)
         }
 
         func teardown() {
             if let composer = parent.composerSession {
-                composer.detach(id: composerRegistrationID, recovery: provisionalComposerInput())
+                composer.detach(id: composerRegistrationID)
             }
             #if targetEnvironment(macCatalyst)
             if isHoveringInteractiveLink {
@@ -1631,7 +1629,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
             }
             show(updated, selection: edit.selection, styled: prepared)
             isApplyingInternalEdit = true
-            parent.markdown = updated
+            if parent.composerSession?.isCurrent(id: composerRegistrationID) != false {
+                parent.markdown = updated
+            }
             isApplyingInternalEdit = false
             if textView?.isFirstResponder == true {
                 parent.onSelectionChanged?(edit.selection)
@@ -3062,7 +3062,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
             invalidateIntrinsicContentSizeIfHeightChanged(in: tv)
 
             isApplyingInternalEdit = true
-            parent.markdown = fastEdit.updatedSource
+            if parent.composerSession?.isCurrent(id: composerRegistrationID) != false {
+                parent.markdown = fastEdit.updatedSource
+            }
             isApplyingInternalEdit = false
             if tv.isFirstResponder {
                 parent.onSelectionChanged?(NSRange(location: newCaret, length: 0))

@@ -89,6 +89,28 @@ final class MarkdownNativeEditorTests: XCTestCase {
         }
     }
 
+    func testMarkedComposerRetirementRecoversTextBeforeNewMount() throws {
+        let session = PluginMarkdownComposerSession()
+        let original = "- [Plan](plan.md) "
+        try withEditor(markdown: original, composerSession: session) { editor, document in
+            editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
+            editor.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0))
+            session.retire()
+
+            XCTAssertEqual(document.markdown, original)
+            XCTAssertFalse(session.settleIfMounted())
+            let recovery = try XCTUnwrap(session.recovery)
+            XCTAssertEqual(recovery.source, original + "に")
+            XCTAssertEqual(recovery.selection.location, recovery.source.utf16.count)
+
+            editor.unmarkText()
+            XCTAssertEqual(document.markdown, original)
+            XCTAssertEqual(session.resolveRecovery(accept: true), original + "に")
+            XCTAssertEqual(session.restoredSelection, recovery.selection)
+            XCTAssertTrue(session.settleIfMounted())
+        }
+    }
+
     func testNativeReturnSplitsBoldHeadingWithoutExposingMarkers() throws {
         try withEditor(markdown: "## **word**") { editor, document in
             editor.selectedRange = NSRange(location: 2, length: 0)

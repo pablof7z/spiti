@@ -96,7 +96,7 @@ final class SpitiPluginHost: ObservableObject {
         let handleCommand: (EditorPaneCommand) -> Bool
     }
 
-    private let uiPlugins: [any SpitiUIPlugin]
+    let uiPlugins: [any SpitiUIPlugin]
     private let sidebarAccessoriesEnabled: Bool
     private weak var store: WorkspaceStore?
     private let sceneRegistry = SceneRegistry<ScenePluginRouter>()
@@ -333,6 +333,10 @@ final class SpitiPluginHost: ObservableObject {
         contexts[ObjectIdentifier(self)] = CommandContext(logicalPath: path, selection: selection)
         return contexts
     }
+
+    var hasCommandEditorContext: Bool { commandContext != nil }
+    var commandEditorSelection: PluginEditorSelection? { commandContext?.selection }
+    var commandEditorSceneID: String? { commandSceneBinding?.id }
 
     private var commandContext: CommandContext? {
         Self.commandContexts[ObjectIdentifier(self)]
@@ -1064,150 +1068,6 @@ final class SpitiPluginHost: ObservableObject {
         )
     }
 
-    var currentEditorSelection: PluginEditorSelection? {
-        if let commandContext { return commandContext.selection }
-        return liveEditorSelection
-    }
-
-    var liveEditorSelection: PluginEditorSelection? {
-        if let activePath = activeSceneRouter?.selectedLogicalPath(),
-           let binding = editorPanes.values.first(where: { $0.isActivePane && $0.logicalPath == activePath }) {
-            return binding.selectionProvider()
-        }
-        if let active = editorPanes.values.first(where: { $0.isActivePane }) {
-            return active.selectionProvider()
-        }
-        return nil
-    }
-
-    func editorBinding(in origin: PluginEditorOrigin, logicalPath: String) -> EditorPaneBinding? {
-        guard let binding = editorPanes.first(where: {
-            PluginEditorOrigin(registrationID: $0.key) == origin
-        })?.value, CanonicalLogicalPath(binding.logicalPath) == CanonicalLogicalPath(logicalPath) else {
-            return nil
-        }
-        return binding
-    }
-
-    func editorSelection(sceneID: String, paneID: UUID?) -> PluginEditorSelection? {
-        let bindings = editorPanes.values.filter { binding in
-            guard binding.sceneID == sceneID else { return false }
-            return paneID.map { binding.paneID == $0 } ?? binding.isActivePane
-        }
-        guard bindings.count == 1 else { return nil }
-        return bindings.first?.selectionProvider()
-    }
-
-    func editorToolbarMode(for logicalPath: String) -> PluginScopedID? {
-        if let active = editorPanes.values.first(where: { $0.isActivePane && $0.logicalPath == logicalPath }) {
-            return active.toolbarModeProvider()
-        }
-        if let fallback = editorPanes.values.first(where: { $0.logicalPath == logicalPath }) {
-            return fallback.toolbarModeProvider()
-        }
-        return nil
-    }
-
-    func editorToolbarDescriptor(
-        for mode: PluginScopedID,
-        logicalPath: String,
-        hasSelection: Bool,
-        origin: PluginEditorOrigin
-    ) -> PluginEditorToolbarDescriptor? {
-        guard let plugin = uiPlugins.first(where: { $0.pluginID == mode.pluginID }),
-              let provider = plugin as? any PluginEditorToolbarProviding else { return nil }
-        return provider.editorToolbar(
-            for: mode.id,
-            logicalPath: logicalPath,
-            hasSelection: hasSelection,
-            origin: origin,
-            context: self
-        )
-    }
-
-    func notifyEditorSelectionSettled(
-        _ selection: PluginEditorSelection,
-        mode: PluginScopedID
-    ) {
-        guard let plugin = uiPlugins.first(where: { $0.pluginID == mode.pluginID }),
-              let provider = plugin as? any PluginEditorToolbarProviding else { return }
-        provider.onEditorSelectionSettled(selection, modeID: mode.id, context: self)
-    }
-
-    func notifyEditorToolbarModeDismissed(
-        _ mode: PluginScopedID,
-        logicalPath: String
-    ) {
-        guard let plugin = uiPlugins.first(where: { $0.pluginID == mode.pluginID }),
-              let provider = plugin as? any PluginEditorToolbarProviding else { return }
-        provider.onEditorToolbarModeDismissed(
-            modeID: mode.id,
-            logicalPath: logicalPath,
-            context: self
-        )
-    }
-
-    func invalidateActiveEditorToolbars() {
-        for binding in editorPanes.values where binding.toolbarModeProvider() != nil {
-            _ = binding.handleCommand(.invalidateToolbar)
-        }
-    }
-
-    func invalidateEditorToolbar(for canonicalPath: CanonicalLogicalPath) {
-        for binding in editorPanes.values
-        where binding.toolbarModeProvider() != nil
-            && CanonicalLogicalPath(binding.logicalPath) == canonicalPath {
-            _ = binding.handleCommand(.invalidateToolbar)
-        }
-    }
-
-    private func dismissInvalidEditorToolbarModes(clearAll: Bool) {
-        guard clearAll else { return }
-        for binding in editorPanes.values {
-            guard binding.toolbarModeProvider() != nil else { continue }
-            _ = binding.handleCommand(.setToolbarMode(nil))
-        }
-    }
-
-    func registerEditorPane(id: UUID, binding: EditorPaneBinding) {
-        editorPanes[id] = binding
-        editorPaneWaiter.notify()
-    }
-
-    func unregisterEditorPane(id: UUID) {
-        editorPanes.removeValue(forKey: id)
-        editorPaneWaiter.notify()
-    }
-
-    func waitForMountedEditor(
-        logicalPath: String?,
-        sceneID: String?,
-        timeout: Duration = .milliseconds(1500)
-    ) async -> Bool {
-        await editorPaneWaiter.waitUntil(timeout: timeout) { [weak self] in
-            guard let self else { return false }
-            let targetScene = sceneID ?? self.commandSceneBinding?.id
-            return self.editorPanes.values.contains { pane in
-                if let targetScene, pane.sceneID != targetScene { return false }
-                if let logicalPath, !logicalPath.isEmpty { return pane.logicalPath == logicalPath }
-                return pane.isActivePane && !pane.logicalPath.isEmpty
-            }
-        }
-    }
-
-    @discardableResult
-    func dispatchEditorCommand(_ command: EditorPaneCommand, forLogicalPath logicalPath: String) -> Bool {
-        let sceneFilter = commandSceneBinding?.id
-        let candidates = sceneFilter.map { id in editorPanes.values.filter { $0.sceneID == id } } ?? Array(editorPanes.values)
-        if let active = candidates.first(where: { $0.isActivePane && $0.logicalPath == logicalPath }) {
-            return active.handleCommand(command)
-        }
-        if let fallback = candidates.first(where: { $0.logicalPath == logicalPath }) {
-            return fallback.handleCommand(command)
-        }
-        return false
-    }
-
     func bumpBlockHostRevision() {
         blockHostRevision &+= 1
         blockHostInvalidatedSubject.send()
@@ -1226,6 +1086,13 @@ final class SpitiPluginHost: ObservableObject {
 
     func notifyScopedNoteDataMutation(logicalPath: String, pluginID: String?) {
         let canonical = CanonicalLogicalPath(logicalPath)
+        recordScopedNoteDataChange(logicalPath: canonical.rawValue, pluginID: pluginID)
+        editorDecorationsCache.invalidate(for: canonical.rawValue) { self.allocateRevision() }
+        invalidateEditorToolbar(for: canonical)
+    }
+
+    func recordScopedNoteDataChange(logicalPath: String, pluginID: String?) {
+        let canonical = CanonicalLogicalPath(logicalPath)
         let dataRev = allocateRevision()
         noteDataRevisionsByLogicalPath[canonical] = dataRev
         noteDataChangeSubject.send(PluginNoteDataChange(
@@ -1233,8 +1100,6 @@ final class SpitiPluginHost: ObservableObject {
             pluginID: pluginID,
             revision: dataRev
         ))
-        editorDecorationsCache.invalidate(for: canonical.rawValue) { self.allocateRevision() }
-        invalidateEditorToolbar(for: canonical)
     }
 
     func emitWildcardNoteDataChange(pluginID: String? = nil) {

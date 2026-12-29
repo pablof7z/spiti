@@ -207,7 +207,6 @@ struct WorkspaceRootView: View {
             commandBridge.catalogHandler = { target in
                 makeCommandDispatcher().catalog.resolveCatalogInfo(for: target)
             }
-            commandBridge.commandPluginHost = store.pluginHost
             let sceneOpenPath: (String, Disposition?) -> Void = { logicalPath, disposition in
                 openPluginLogicalPath(logicalPath, disposition: disposition)
             }

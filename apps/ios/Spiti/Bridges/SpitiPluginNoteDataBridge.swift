@@ -12,7 +12,27 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataRawTransport {
     private var subscription: Task<Void, Never>?
     private var drain: Task<Void, Never>?
     private var drainRequested = false
-    private var appliedRevision: UInt64?
+    private var cursor: FfiNoteObservationWatermark?
+    private var dirtyDocuments: Set<String> = []
+    private var fullIndex = false
+    private var indexRead: Task<Void, Never>?
+    private var indexRequested = false
+    private var generation: UInt64 = 0
+
+    private final class Observation {
+        let id: UUID
+        weak var subscription: PluginNoteReviewObservation?
+        var initialized = false
+        var document: String?
+        var revision: FfiAdmittedNoteRevision?
+
+        init(id: UUID, subscription: PluginNoteReviewObservation) {
+            self.id = id
+            self.subscription = subscription
+        }
+    }
+
+    private var observations: [String: Observation] = [:]
     #if DEBUG
     var beforeAction: ((String, String, String) throws -> Void)?
     #endif
@@ -24,6 +44,7 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataRawTransport {
     deinit {
         subscription?.cancel()
         drain?.cancel()
+        indexRead?.cancel()
     }
 
     func observe(_ peer: LocalNotes) {
@@ -35,7 +56,7 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataRawTransport {
         observedPeer = peer
         subscription = Task { @MainActor [weak self] in
             let changes = notesPeerRevisionStream { observer in
-                await peer.subscribeSyncChanges(observer: observer)
+                await peer.subscribeNoteObservations(observer: observer)
             }
             do {
                 for try await _ in changes {
@@ -53,8 +74,42 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataRawTransport {
         subscription?.cancel()
         subscription = nil
         observedPeer = nil
-        appliedRevision = nil
+        cursor = nil
+        dirtyDocuments.removeAll()
+        fullIndex = false
         drainRequested = false
+        indexRequested = false
+        for observation in Array(observations.values) {
+            observation.initialized = false
+            observation.document = nil
+            observation.revision = nil
+            observation.subscription?.publish(.loading)
+        }
+    }
+
+    func observeReview(for logicalPath: String) -> PluginNoteReviewObservation {
+        let path = CanonicalLogicalPath(logicalPath).rawValue
+        if let observation = observations[path]?.subscription { return observation }
+        let id = UUID()
+        let subscription = PluginNoteReviewObservation(
+            validate: { [weak self] in
+                guard let self, self.observations[path]?.id == id,
+                      let peer = self.observedPeer else { return false }
+                return self.cursor == peer.noteObservationWatermark()
+            },
+            refresh: { [weak self] in
+                guard let self, self.observations[path]?.id == id else { return }
+                self.requestJournalRead()
+                await self.drain?.value
+            },
+            retire: { [weak self] in
+                guard let self, self.observations[path]?.id == id else { return }
+                self.observations.removeValue(forKey: path)
+            }
+        )
+        observations[path] = Observation(id: id, subscription: subscription)
+        requestJournalRead()
+        return subscription
     }
 
     private func requestJournalRead() {
@@ -63,22 +118,85 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataRawTransport {
         drain = Task { @MainActor [weak self] in
             while let self, self.drainRequested, let peer = self.observedPeer {
                 self.drainRequested = false
-                let applied = self.appliedRevision
-                let read = try? await BlockingFFIRunner.call {
-                    let revision = peer.syncSnapshot().pluginDataRevision
-                    guard revision != applied else { return (revision, nil as FfiPluginSyncDelta?) }
-                    return (revision, try peer.drainPluginDataChanges())
+                self.observations = self.observations.filter { $0.value.subscription != nil }
+                let observations = self.observations
+                let targets = observations.map { path, observation in
+                    FfiObservedNote(
+                        path: path,
+                        document: observation.document,
+                        bootstrap: !observation.initialized
+                    )
                 }
-                guard self.observedPeer === peer, let store = self.host?.hostStore,
-                      store.notes === peer, let (revision, delta) = read else { continue }
-                if let delta {
-                    self.appliedRevision = revision
-                    if delta.fullRefresh || !delta.changedNotes.isEmpty || !delta.updatedProperties.isEmpty {
-                        store.applyPluginSyncDelta(delta, pluginDataRevision: revision)
+                let cursor = self.cursor
+                let delta = try? await BlockingFFIRunner.call {
+                    try peer.readNoteObservations(since: cursor, observed: targets)
+                }
+                guard self.observedPeer === peer, self.host?.hostStore?.notes === peer,
+                      let delta else { continue }
+                if delta.watermark != peer.noteObservationWatermark() {
+                    self.drainRequested = true
+                    continue
+                }
+                self.dirtyDocuments.formUnion(delta.dirtyDocuments)
+                self.fullIndex = self.fullIndex || delta.fullIndex
+                self.cursor = delta.watermark
+                for update in delta.updates {
+                    guard let observation = observations[update.path],
+                          self.observations[update.path] === observation else { continue }
+                    if let document = update.revision?.document {
+                        observation.document = document
                     }
+                    let revisionForPath = update.revision.flatMap {
+                        CanonicalLogicalPath($0.path) == CanonicalLogicalPath(update.path) ? $0 : nil
+                    }
+                    let changed = !observation.initialized || observation.revision != revisionForPath
+                    observation.initialized = true
+                    guard changed else { continue }
+                    observation.revision = revisionForPath
+                    self.generation &+= 1
+                    let revision = revisionForPath.flatMap { UUID(uuidString: $0.document) }
+                    observation.subscription?.publish(revision.map {
+                        .admitted(PluginNoteReviewRevision(document: $0, generation: self.generation))
+                    } ?? .unavailable)
                 }
+                for path in delta.changedPaths {
+                    self.host?.recordScopedNoteDataChange(logicalPath: path, pluginID: nil)
+                }
+                self.requestPropertyRead()
             }
             self?.drain = nil
+        }
+    }
+
+    private func requestPropertyRead() {
+        indexRequested = true
+        guard indexRead == nil else { return }
+        indexRead = Task { @MainActor [weak self] in
+            while let self, self.indexRequested, let peer = self.observedPeer {
+                self.indexRequested = false
+                let documents = self.dirtyDocuments
+                let full = self.fullIndex
+                guard full || !documents.isEmpty else { continue }
+                let read = try? await BlockingFFIRunner.call(qos: .utility) {
+                    let before = peer.noteObservationWatermark()
+                    let delta = try peer.readNoteObservationProperties(documents: Array(documents), fullRefresh: full)
+                    return (before, delta)
+                }
+                guard self.observedPeer === peer, let store = self.host?.hostStore, store.notes === peer,
+                      let (watermark, delta) = read else { continue }
+                guard watermark == self.cursor, watermark == peer.noteObservationWatermark() else {
+                    self.requestJournalRead()
+                    continue
+                }
+                self.dirtyDocuments.subtract(documents)
+                self.fullIndex = false
+                store.applyPersistedPluginPropertyDelta(
+                    storagePaths: Set(delta.changedNotes.map(\.storagePath)),
+                    updatedProperties: delta.updatedProperties,
+                    fullRefresh: delta.fullRefresh
+                )
+            }
+            self?.indexRead = nil
         }
     }
 
@@ -142,46 +260,65 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataRawTransport {
         guard let host, let peer = host.hostStore?.notes else {
             throw PluginTransportError.unavailable("Open a group before running plugin note actions.")
         }
-        let (result, pluginDataRev, decoded) = try await BlockingFFIRunner.call { () throws -> (FfiPluginNoteActionResult, UInt64?, Result<T, Error>) in
-            let (payloadJSON, contextJSON) = try encode()
-            let res: FfiPluginNoteActionResult
-            do {
-                res = try peer.invokePluginNoteAction(
-                    logicalPath: logicalPath,
-                    pluginId: pluginID,
-                    actionId: actionID,
-                    payloadJson: payloadJSON,
-                    author: author,
-                    role: role,
-                    invocationContextJson: contextJSON
-                )
-            } catch FfiPluginError.InvalidAction(let detail) {
-                throw PluginNoteActionRejection(detail: detail)
-            } catch FfiPluginError.CapabilityDenied {
-                throw PluginNoteTargetUnavailable()
-            } catch {
-                throw PluginTransportErrorTranslator.translate(error)
+        let observationPath = CanonicalLogicalPath(logicalPath).rawValue
+        while true {
+            let observation = observations[observationPath]
+            let admittedRevision = observation?.revision
+            let (result, decoded) = try await BlockingFFIRunner.call { () throws -> (FfiPluginNoteActionResult, Result<T, Error>) in
+                let payloadJSON: String
+                let contextJSON: String?
+                do {
+                    (payloadJSON, contextJSON) = try encode()
+                } catch {
+                    throw PluginNoteActionRejection(detail: error.localizedDescription)
+                }
+                let res: FfiPluginNoteActionResult
+                do {
+                    res = try peer.invokePluginNoteAction(
+                        logicalPath: logicalPath,
+                        pluginId: pluginID,
+                        actionId: actionID,
+                        payloadJson: payloadJSON,
+                        author: author,
+                        role: role,
+                        invocationContextJson: contextJSON
+                    )
+                } catch FfiPluginError.InvalidAction(let detail) {
+                    throw PluginNoteActionRejection(detail: detail)
+                } catch FfiPluginError.CapabilityDenied {
+                    throw PluginNoteTargetUnavailable()
+                } catch {
+                    throw PluginTransportErrorTranslator.translate(error)
+                }
+                let decoded = Result { try decode(res.payloadJson) }
+                return (res, decoded)
             }
-            let rev = res.didMutate ? peer.syncSnapshot().pluginDataRevision : nil
-            let decoded = Result { try decode(res.payloadJson) }
-            return (res, rev, decoded)
+            guard host.hostStore?.notes === peer else { throw PluginNoteTargetUnavailable() }
+            if let delivery = result.delivery, delivery != peer.noteObservationWatermark() {
+                requestJournalRead()
+                await drain?.value
+                if result.canReplayDelivery { continue }
+                guard observedPeer === peer, cursor == peer.noteObservationWatermark(),
+                      let observation, let admittedRevision,
+                      observations[observationPath] === observation,
+                      observation.revision == admittedRevision else {
+                    throw PluginNoteResultSuperseded()
+                }
+            }
+            if result.didMutate, !result.journaled, let store = host.hostStore, store.notes === peer {
+                var targetStoragePaths = Set(result.updatedProperties.map(\.storagePath))
+                if let resolved = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) {
+                    targetStoragePaths.insert(resolved)
+                }
+                if !targetStoragePaths.isEmpty {
+                    store.applyPersistedPluginPropertyDelta(
+                        storagePaths: targetStoragePaths,
+                        updatedProperties: result.updatedProperties
+                    )
+                }
+                host.notifyScopedNoteDataMutation(logicalPath: logicalPath, pluginID: pluginID)
+            }
+            return try decoded.get()
         }
-        if result.didMutate, let store = host.hostStore, store.notes === peer {
-            if let pluginDataRev {
-                store.recordObservedPluginDataRevision(pluginDataRev)
-            }
-            var targetStoragePaths = Set(result.updatedProperties.map(\.storagePath))
-            if let resolved = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) {
-                targetStoragePaths.insert(resolved)
-            }
-            if !targetStoragePaths.isEmpty {
-                store.applyPersistedPluginPropertyDelta(
-                    storagePaths: targetStoragePaths,
-                    updatedProperties: result.updatedProperties
-                )
-            }
-            host.notifyScopedNoteDataMutation(logicalPath: logicalPath, pluginID: pluginID)
-        }
-        return try decoded.get()
     }
 }

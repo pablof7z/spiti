@@ -154,6 +154,7 @@
 		5D09DE8293F4BA5FAAC0F68C /* WorkspaceSceneActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA5057C47AA8B5B3FD058DF5 /* WorkspaceSceneActions.swift */; };
 		5D0D8247EE3FDA5E475347DB /* SegmentedEditorNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD1524253B06ADD24C69084F /* SegmentedEditorNavigation.swift */; };
 		5DCD8375DB3FF61DC11542D5 /* WorkspaceIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9F453ECD391C84EC80881D8 /* WorkspaceIndex.swift */; };
+		5E20EF774747249A0DCF4272 /* SpitiPluginHost+EditorRouting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 083B561E062B5C6098478FC4 /* SpitiPluginHost+EditorRouting.swift */; };
 		5EA2FCE26F65BC7B3729F83A /* SpitiPadPlugin in Frameworks */ = {isa = PBXBuildFile; productRef = 8F14748B65457CB7E85542B6 /* SpitiPadPlugin */; };
 		5EC4258D7591AD225E83E020 /* ViewModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 340866F5E2A2EA127920BDF2 /* ViewModels.swift */; };
 		5FD539A9CED4879EC119AAB1 /* NoteDocumentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E69D20F2138994A9B2CEC1E6 /* NoteDocumentTests.swift */; };
@@ -267,6 +268,7 @@
 		AA8919B3B636E88F92B620D7 /* MacAppLifecycleHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E1D4613DAC66B025C48BEC8 /* MacAppLifecycleHost.swift */; };
 		AA9F8DEBC46D58EB9EE10BDB /* ScrollingKeyboardToolbar.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC1A0D54C53BF1113087881D /* ScrollingKeyboardToolbar.swift */; };
 		AC87403AE2DEE6F32E952773 /* EditorSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0C05C714A08182DF3363B6D /* EditorSettingsView.swift */; };
+		AC96CBC6E39E0691BECE7AF0 /* SegmentedNoteEditor+PluginMount.swift in Sources */ = {isa = PBXBuildFile; fileRef = 064977D6E16A29DA39D29107 /* SegmentedNoteEditor+PluginMount.swift */; };
 		AD0DFEFFDDEDA739B5D89E5A /* MultiDeviceIdentityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F637B57BE5F021E564D161C1 /* MultiDeviceIdentityTests.swift */; };
 		AD36E5B6E451445C5ADA9881 /* SegmentedNoteEditor+AnchoredBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D07902982532148D0185A3F /* SegmentedNoteEditor+AnchoredBlocks.swift */; };
 		AE47B5F680055E4FBF06ADDE /* LauncherView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1320F5AE8821BC537A70939 /* LauncherView.swift */; };
@@ -459,11 +461,13 @@
 		02DA3FF0D701EC584D6D19F0 /* NotePropertiesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotePropertiesView.swift; sourceTree = "<group>"; };
 		0306C6018E12BA4F3CDF98BE /* NoteChangesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteChangesView.swift; sourceTree = "<group>"; };
 		037EF904C27B38BB4416AC23 /* InlineViewBlockEditorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InlineViewBlockEditorSheet.swift; sourceTree = "<group>"; };
+		064977D6E16A29DA39D29107 /* SegmentedNoteEditor+PluginMount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SegmentedNoteEditor+PluginMount.swift"; sourceTree = "<group>"; };
 		066C99BECACD9376B8D1888E /* MacUnsandboxedMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacUnsandboxedMigration.swift; sourceTree = "<group>"; };
 		0716B201CBB0788904A1268C /* SegmentedLinkListSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentedLinkListSection.swift; sourceTree = "<group>"; };
 		0728F5F579CBFDCD8B55F5D1 /* MarkdownBlocks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownBlocks.swift; sourceTree = "<group>"; };
 		076B6B6EA6025F9C7B0E7054 /* SpitiPluginBridges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiPluginBridges.swift; sourceTree = "<group>"; };
 		07F8F23905429F67AB76E4F2 /* NoteMarkdownTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteMarkdownTests.swift; sourceTree = "<group>"; };
+		083B561E062B5C6098478FC4 /* SpitiPluginHost+EditorRouting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SpitiPluginHost+EditorRouting.swift"; sourceTree = "<group>"; };
 		0899D8081C593940573C9A41 /* WorkspaceNavigatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceNavigatorTests.swift; sourceTree = "<group>"; };
 		09672A02BBA2911298EEDDD4 /* SettingsIconBadge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsIconBadge.swift; sourceTree = "<group>"; };
 		0A28E9D8137253100C0C3711 /* WorkspaceSplitSidebarColumn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSplitSidebarColumn.swift; sourceTree = "<group>"; };
@@ -1042,6 +1046,7 @@
 				B56E8828472D6150C6D839B0 /* SegmentedMermaidSection.swift */,
 				BCE0B057ACF86999A44E5412 /* SegmentedNoteEditor.swift */,
 				9D07902982532148D0185A3F /* SegmentedNoteEditor+AnchoredBlocks.swift */,
+				064977D6E16A29DA39D29107 /* SegmentedNoteEditor+PluginMount.swift */,
 				EA1FF2DD1ED3C3FAE40C75EE /* SegmentedPillLayoutManager.swift */,
 				29B657227E82683071B217FF /* SegmentedProseSlicing.swift */,
 				6058F3DB1E1A48718A8D2B5D /* SegmentedProseTextView.swift */,
@@ -1294,6 +1299,7 @@
 				076B6B6EA6025F9C7B0E7054 /* SpitiPluginBridges.swift */,
 				721BD7949B3D6CF89008EB87 /* SpitiPluginHost.swift */,
 				408C09663F959A0FD39904CB /* SpitiPluginHost+AnchoredBlocks.swift */,
+				083B561E062B5C6098478FC4 /* SpitiPluginHost+EditorRouting.swift */,
 				E0896AAA3F447C466D6BD236 /* SpitiPluginWindowToolbar.swift */,
 				2685B0EC400D438C35A3B63F /* UnavailablePluginView.swift */,
 				A69AB57AFEDA53155C280DFA /* WorkspacePluginContentView.swift */,
@@ -1900,6 +1906,7 @@
 				44743E627716C41532AAE226 /* SegmentedLinkListSection.swift in Sources */,
 				0EF018C0AF2DF55C50808673 /* SegmentedMermaidSection.swift in Sources */,
 				AD36E5B6E451445C5ADA9881 /* SegmentedNoteEditor+AnchoredBlocks.swift in Sources */,
+				AC96CBC6E39E0691BECE7AF0 /* SegmentedNoteEditor+PluginMount.swift in Sources */,
 				4040849B50CC6C314C6CB9F5 /* SegmentedNoteEditor.swift in Sources */,
 				579DFAE2F79249C0C8C37E6F /* SegmentedPillLayoutManager.swift in Sources */,
 				466F6387C1952372FD34869C /* SegmentedProseSlicing.swift in Sources */,
@@ -1918,6 +1925,7 @@
 				BA374F97990E800B9717D2D8 /* SpitiDeepLink.swift in Sources */,
 				72C157493A1D1C68642C1D43 /* SpitiPluginBridges.swift in Sources */,
 				9DB589C8E8491F7FF80C6B5B /* SpitiPluginHost+AnchoredBlocks.swift in Sources */,
+				5E20EF774747249A0DCF4272 /* SpitiPluginHost+EditorRouting.swift in Sources */,
 				44A6E250F5F35B2582E49986 /* SpitiPluginHost.swift in Sources */,
 				CB1AD06E9C447C351185320E /* SpitiPluginHostTransport.swift in Sources */,
 				6FBA5B3A751990B50D3B9296 /* SpitiPluginNoteDataBridge.swift in Sources */,

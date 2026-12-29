@@ -236,6 +236,32 @@ struct MarkdownEditingProjection {
         )
     }
 
+    func provisionalEdit(display: String, selection: NSRange) -> (source: String, selection: NSRange) {
+        let change = SourceDifference(from: displayText, to: display)
+        let range = change.range.length == 0
+            ? sourceRange(forDisplayRange: change.range)
+            : balancedSourceRange(forDisplayRange: change.range)
+        let updatedSource = (source as NSString).replacingCharacters(in: range, with: change.replacement)
+        let insertedLength = change.replacement.utf16.count
+        let insertedEnd = change.range.location + insertedLength
+
+        func sourceOffset(for displayOffset: Int) -> Int {
+            if displayOffset < change.range.location {
+                return sourceRange(forDisplayRange: NSRange(location: displayOffset, length: 0)).location
+            }
+            if displayOffset <= insertedEnd {
+                return range.location + displayOffset - change.range.location
+            }
+            let previousOffset = displayOffset - insertedLength + change.range.length
+            let previous = sourceRange(forDisplayRange: NSRange(location: previousOffset, length: 0))
+            return previous.location + insertedLength - range.length
+        }
+
+        let start = sourceOffset(for: selection.location)
+        let end = sourceOffset(for: NSMaxRange(selection))
+        return (updatedSource, NSRange(location: start, length: max(0, end - start)))
+    }
+
     func sourceRange(forDisplayRange range: NSRange) -> NSRange {
         let range = Self.clamp(range, to: displayLength)
         let lower = sourceOffset(at: range.location, boundary: range.length == 0 ? .caret : .start)

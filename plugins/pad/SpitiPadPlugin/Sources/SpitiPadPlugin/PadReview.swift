@@ -225,6 +225,8 @@ final class PadReview {
 
     func release(_ id: String, owner: UUID) {
         guard let draft = drafts[id], draft.owner == owner else { return }
+        draft.bodySession.retire()
+        draft.wordingSession.retire()
         draft.owner = nil
     }
 
@@ -239,12 +241,11 @@ final class PadReview {
         logicalPath: String,
         binding: PluginNoteBinding,
         incarnation: UUID,
-        context: any PluginHostContext,
-        didCommit: @escaping @MainActor (String) -> Void
+        context: any PluginHostContext
     ) {
         guard !isSending else { return }
         if let submission {
-            dispatch(submission, logicalPath: logicalPath, context: context, didCommit: didCommit)
+            dispatch(submission, logicalPath: logicalPath, context: context)
             return
         }
         for draft in drafts.values where
@@ -289,14 +290,13 @@ final class PadReview {
         )
         let frozen = Submission(request: request, entries: entries, comments: comments)
         submission = frozen
-        dispatch(frozen, logicalPath: logicalPath, context: context, didCommit: didCommit)
+        dispatch(frozen, logicalPath: logicalPath, context: context)
     }
 
     private func dispatch(
         _ frozen: Submission,
         logicalPath: String,
-        context: any PluginHostContext,
-        didCommit: @escaping @MainActor (String) -> Void
+        context: any PluginHostContext
     ) {
         isSending = true
         error = nil
@@ -330,7 +330,6 @@ final class PadReview {
                     }
                 }
                 submission = nil
-                didCommit(response.path)
             } catch let rejection as PluginNoteActionRejection {
                 submission = nil
                 self.error = rejection.detail
@@ -358,12 +357,20 @@ struct PadEditorReviewAccessory: View {
 
     var body: some View {
         let review = plugin.review(for: logicalPath, context: context)
-        if width == .compact {
-            accessory(review)
-                .sheet(isPresented: $showsAnnotations) { annotations }
-        } else {
-            accessory(review)
-                .popover(isPresented: $showsAnnotations) { annotations }
+        Group {
+            if width == .compact {
+                accessory(review)
+                    .sheet(isPresented: $showsAnnotations) { annotations }
+            } else {
+                accessory(review)
+                    .popover(isPresented: $showsAnnotations) { annotations }
+            }
+        }
+        .onAppear { plugin.mountReview(for: logicalPath, context: context) }
+        .onDisappear { plugin.unmountReview(for: logicalPath, context: context) }
+        .onChange(of: logicalPath) { previous, current in
+            plugin.unmountReview(for: previous, context: context)
+            plugin.mountReview(for: current, context: context)
         }
     }
 

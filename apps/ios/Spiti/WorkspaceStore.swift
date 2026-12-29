@@ -477,7 +477,6 @@ final class WorkspaceStore {
     private var parsedViewCache: [String: WorkspaceView?] = [:]
     private var resolvedViewCache: [String: ViewResolution] = [:]
     var resolvedPropertyRows: [String: [String: PropertyObservation]] = [:]
-    var lastObservedPluginDataRevision: UInt64?
     private var unavailableCheckpointPropertyKeys: Set<String> = []
     var unavailablePropertyKeys: Set<String> {
         unavailableCheckpointPropertyKeys.subtracting(
@@ -1551,8 +1550,7 @@ final class WorkspaceStore {
             incomingPropertyRows: propertyRows,
             previousCatalog: previousCatalog,
             files: files,
-            groupChanged: previousGroupID != groupID,
-            snapshotPluginDataRevision: snapshot.syncSnapshot.pluginDataRevision
+            groupChanged: previousGroupID != groupID
         )
         if hiddenSettingsChanged || propertyRegistryChanged || resolvedPropertiesChanged || archiveScopeChanged {
             sidebarRevisionTick += 1

@@ -254,6 +254,13 @@ impl<'a> LoroPluginNoteStore<'a> {
         self
     }
 
+    pub fn with_journal_publication(mut self, enabled: bool) -> Self {
+        if enabled {
+            self.local_origin = None;
+        }
+        self
+    }
+
     pub fn with_local_origin(mut self, origin_id: u64) -> Self {
         self.local_origin = Some(origin_id);
         self
@@ -306,10 +313,7 @@ impl<'a> LoroPluginNoteStore<'a> {
     }
 
     fn version(store: &CheckpointStore, room: &str) -> Result<Option<Vec<u8>>, PluginError> {
-        store
-            .applied_version_and_pending(room)
-            .map(|version| version.map(|(applied, _)| applied))
-            .map_err(store_failure)
+        store.applied_version_header(room).map_err(store_failure)
     }
 
     fn validate_patch(plugin_id: &str, patch: &PluginNotePatch) -> Result<(), PluginError> {
@@ -582,7 +586,10 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
                             identity: &attempt.identity,
                             envelope,
                         });
-                self.save_patch(&mut guard, &room, plugin_id, &patch, receipt)?;
+                self.save_patch(&mut guard, &room, plugin_id, &patch, receipt)
+                    .map_err(|error| {
+                        PluginError::InvalidAction(format!("Could not save the review: {error}"))
+                    })?;
             }
             return Ok(result);
         }
