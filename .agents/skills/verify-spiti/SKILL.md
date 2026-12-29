@@ -72,6 +72,7 @@ Mapped `<feature>` names (see [`features/README.md`](./features/README.md)):
 - `pad-annotations` — silent highlights, comments on the same anchor, and the margin or compact popover.
 - `split-panes` — Mac Catalyst recursive split panes & tabs, detached windows, sibling `UINavigationBar` structural identity, native `SplitDividerUIView` pan/pointer handles, and scoped `todosRevisionTick` / `linkMetadataTick` isolation.
 - `command-palette` — `⌘P` Command Palette (`FloatingPaletteOverlay` with `Esc` dismissal on Mac/iPad; `.sheet` on compact iPhone), contextual commands, fuzzy matching, MRU recency, and clipboard path/link formatting.
+- `omnibar-e2e` — black-box `SpitiUIReview` (`XCUIApplication`) Omnibar workflows on Mac Catalyst or iOS Simulator with screenshot captures.
 - `composite-commands` exercises creating, finding, and running saved commands and saving a new pipe from Omnibar on iPhone. The Mac drive checks the native hierarchy, typed argument binding, pane rollback, Pinned Commands, and hooks.
 - `archive-items` — Spec 058 active-only discovery, exact archived opens, inherited archive state, and restore actions.
 - `hidden-paths` — per-path `Settings → Advanced → Hide Path`, recursive exclusion with pinned-view preservation, and `Show Hidden Paths` toggles (`⇧⌘.`, Quick Open, Command Palette, Search, Group Settings).
@@ -114,6 +115,7 @@ Proof standards:
 - Exercise the real UIKit/SwiftUI view hierarchy (`UITextView`, `WorkspaceSplitTreeView`, `WorkspaceTabStripView`, `SegmentedNoteEditor`, `WorkspaceSidebarOutlineView`) rather than calling internal setters alone.
 - Record the action, the resulting observable state (rendered text/attributes, view hierarchy, persisted Markdown), and any `PERF_BENCHMARK_*` metrics.
 - For UI review runs, export screenshots from `.xcresult` via `xcrun xcresulttool export attachments --path <xcresult> --output-path /tmp/verify-spiti-evidence/<run>/attachments` and inspect them in light and dark appearance.
+- For automated AI visual assertions on `.xcresult` attachments or standalone screenshots/videos, run `python3 tools/visual_assert.py --spec <assertions.json> --xcresult <tests-*.xcresult>` (or `python3 tools/visual_assert.py <image.png> -a "..."`; supports `--before`/`--after` comparisons, auto-detects `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENROUTER_API_KEY`, and falls back to `codex exec`).
 - For Mac Catalyst XCTest visual snapshots, write PNGs inside `FileManager.default.temporaryDirectory` (the app sandbox container) and print the resolved path; writes to workspace paths or `~/.gemini/` fail with `EPERM`.
 - When visually verifying inline editor blocks or expanded viewers, render them inside a realistic note-column width (~580–640pt) and their real presentation container (`.fullScreenCover` / `.sheet`), not only as an unconstrained standalone canvas.
 - Use only synthetic data or isolated read-only SQLite snapshots in captured evidence.
