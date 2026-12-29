@@ -427,6 +427,16 @@ pub struct PluginNotePatch {
 
 /// Read-only note state used to prepare a conditional mutation.
 pub trait PluginNoteSnapshot {
+    /// Identity of the admitted document, independent of its route.
+    fn document_id(&self) -> Option<String> {
+        None
+    }
+
+    /// The persisted Markdown used by this snapshot's UTF-16 offsets.
+    fn markdown(&self) -> Option<String> {
+        None
+    }
+
     fn entries(&self) -> &[PluginNoteEntry];
 
     fn create_text_anchor(&self, start: u32, end: u32) -> Result<TextAnchor, PluginError>;

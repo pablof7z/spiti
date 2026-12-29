@@ -135,75 +135,20 @@ struct PadReplyComposer: View {
 // MARK: - Anchored Floating New-Comment Composer
 
 struct PadNewCommentCardView: View {
-    let plugin: PadUIPlugin
-    let overlay: PluginEditorOverlay
+    let review: PadReview
+    let draft: PadReview.Draft
+    let logicalPath: String
     let context: any PluginHostContext
     let onDismiss: @MainActor () -> Void
 
-    @State private var commentText: String = ""
-    @State private var isSubmitting: Bool = false
-    @State private var postFailed = false
-    @State private var commentComposer = PluginMarkdownComposerSession()
-    @State private var isInputUnsettled = false
     @Environment(\.displayScale) private var displayScale
     @Environment(\.horizontalSizeClass) private var width
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label(
-                    overlay.anchorRange.isEmpty ? "Comment at cursor" : "Comment on selection",
-                    systemImage: "text.bubble"
-                )
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                Spacer()
-                Button("Cancel") {
-                    onDismiss()
-                }
-                .font(.caption)
-                .buttonStyle(.borderless)
-                .disabled(isSubmitting)
-            }
-
-            if width == .compact, let preview = overlay.passagePreview, !preview.isEmpty {
-                Text(preview).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-            }
-
-            context.editor.markdownComposer(
-                text: $commentText,
-                placeholder: "Write a comment…",
-                logicalPath: overlay.logicalPath,
-                session: commentComposer,
-                autoFocus: true
-            )
-            .accessibilityIdentifier("pad-new-comment-field")
-            if isInputUnsettled {
-                Text("Finish editing the comment, then try again.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            if postFailed {
-                Text("Couldn’t save the comment. Try again.")
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-
-            HStack {
-                Spacer()
-                Button("Post") {
-                    saveAnchoredComment()
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(SpitiPluginTheme.primaryActionTint)
-                .controlSize(.small)
-                .disabled(
-                    isSubmitting
-                        || commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                )
-                .accessibilityIdentifier("pad-new-comment-post")
-            }
-        }
+        PadNewCommentDraftView(
+            review: review, draft: draft, logicalPath: logicalPath,
+            context: context, onClose: onDismiss
+        )
         .padding(12)
         .background {
             if width != .compact {
@@ -215,28 +160,70 @@ struct PadNewCommentCardView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("pad-new-comment-card")
     }
+}
 
-    private func saveAnchoredComment() {
-        isInputUnsettled = !commentComposer.settle()
-        guard !isInputUnsettled else { return }
-        let trimmed = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isSubmitting else { return }
-        isSubmitting = true
-        Task { @MainActor in
-            defer { isSubmitting = false }
-            if let created = await plugin.createThread(
-                body: trimmed,
-                range: overlay.anchorRange,
-                logicalPath: overlay.logicalPath,
-                context: context
-            ) {
-                plugin.finishCommentInvocation(overlay.invocationID, threadID: created.threadID)
-                commentText = ""
-                onDismiss()
+private struct PadNewCommentDraftView: View {
+    let review: PadReview
+    let draft: PadReview.Draft
+    let logicalPath: String
+    let context: any PluginHostContext
+    var onClose: (@MainActor () -> Void)?
+
+    @State private var presentation = UUID()
+    @State private var needsSettlement = false
+
+    var body: some View {
+        let isEditing = draft.owner == presentation
+        VStack(alignment: .leading, spacing: 8) {
+            Label(draft.title, systemImage: "text.bubble")
+                .font(.subheadline.weight(.semibold))
+            if isEditing {
+                PadReviewField(
+                    text: Binding(
+                        get: { draft.body },
+                        set: { body in
+                            guard draft.owner == presentation, !review.isSending, !review.isUncertain else { return }
+                            draft.body = body
+                        }
+                    ),
+                    placeholder: "Write a comment…",
+                    logicalPath: logicalPath,
+                    session: draft.bodySession,
+                    context: context,
+                    autoFocus: true
+                )
+                .accessibilityIdentifier("pad-new-comment-field")
+                if draft.captureFailed {
+                    Text("The note changed. Select the passage again before commenting.").font(.footnote)
+                } else if needsSettlement {
+                    Text("Finish editing the comment, then try again.").font(.footnote)
+                }
+                Button("Done") {
+                    if review.stageComment(draft, owner: presentation) { onClose?() }
+                    else { needsSettlement = true }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(SpitiPluginTheme.primaryActionTint)
+                .disabled(draft.capture == nil || draft.trimmedBody.isEmpty)
+                .accessibilityIdentifier("pad-new-comment-done")
             } else {
-                postFailed = true
+                if !draft.trimmedBody.isEmpty { PadMessageBody(text: draft.body) }
+                Button("Edit draft") { review.editComment(draft, owner: presentation) }
+                    .buttonStyle(.borderless)
+                    .disabled(draft.owner != nil || review.isSending || review.isUncertain)
             }
+            Button(onClose == nil ? "Discard draft" : "Cancel", role: .destructive) {
+                review.release(draft.id, owner: presentation)
+                review.discard(draft.id)
+                onClose?()
+            }
+            .buttonStyle(.borderless)
+            .disabled((draft.owner != nil && !isEditing) || review.isSending || review.isUncertain)
         }
+        .onAppear {
+            if onClose != nil { review.editComment(draft, owner: presentation) }
+        }
+        .onDisappear { review.release(draft.id, owner: presentation) }
     }
 }
 
@@ -261,6 +248,7 @@ struct PadAnnotationsPopoverView: View {
     private var stale: [PadReview.Draft] {
         let threadsByID = Dictionary(uniqueKeysWithValues: threads.map { ($0.id, $0) })
         return review.pending.filter { draft in
+            guard !draft.isNewComment else { return false }
             guard let thread = threadsByID[draft.id] else { return true }
             return draft.isAnswer && thread.savedAnswer != nil
         }
@@ -269,10 +257,11 @@ struct PadAnnotationsPopoverView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if isLoading && threads.isEmpty {
+                let newComments = review.pending.filter(\.isNewComment)
+                if isLoading && threads.isEmpty && newComments.isEmpty {
                     ProgressView()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if threads.isEmpty && stale.isEmpty {
+                } else if threads.isEmpty && stale.isEmpty && newComments.isEmpty {
                     ContentUnavailableView {
                         Label("No Annotations", systemImage: "highlighter")
                     } description: {
@@ -286,6 +275,11 @@ struct PadAnnotationsPopoverView: View {
                     }
                 } else {
                     List {
+                        ForEach(newComments, id: \.id) { draft in
+                            PadNewCommentDraftView(
+                                review: review, draft: draft, logicalPath: logicalPath, context: context
+                            )
+                        }
                         ForEach(stale, id: \.id) { draft in
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(draft.title).font(.headline)
@@ -460,17 +454,8 @@ struct PadAnnotationsPopoverView: View {
             needsSelection = true
             return
         }
-        let presented = context.editor.presentEditorOverlay(
-            PluginEditorOverlay(
-                id: "pad.new",
-                pluginID: plugin.pluginID,
-                logicalPath: logicalPath,
-                anchorRange: selection.utf16SourceRange,
-                passagePreview: selection.selectedText
-            ),
-            from: selection
-        )
-        if presented { dismiss() } else { needsSelection = true }
+        if plugin.presentComment(from: selection, context: context) { dismiss() }
+        else { needsSelection = true }
     }
 
     private func reload() async {

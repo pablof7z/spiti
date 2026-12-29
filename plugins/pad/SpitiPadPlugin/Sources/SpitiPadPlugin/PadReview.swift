@@ -4,6 +4,18 @@ import SwiftUI
 
 struct PadReviewRequest: Encodable, Sendable {
     let entries: [Entry]
+    let comments: [NewComment]
+
+    struct NewComment: Encodable, Sendable {
+        let draftID: String
+        let body: String
+        let capture: PadCapturedComment
+
+        enum CodingKeys: String, CodingKey {
+            case draftID = "draft_id"
+            case body, capture
+        }
+    }
 
     struct Entry: Encodable, Sendable {
         let threadID: String
@@ -15,6 +27,52 @@ struct PadReviewRequest: Encodable, Sendable {
             case body, answer
         }
     }
+}
+
+struct PadCommentSelection: Encodable, Sendable {
+    let utf16Start: Int
+    let utf16End: Int
+    let bodyOffset: Int
+    let displayedBody: String
+
+    enum CodingKeys: String, CodingKey {
+        case utf16Start = "utf16_start"
+        case utf16End = "utf16_end"
+        case bodyOffset = "body_offset"
+        case displayedBody = "displayed_body"
+    }
+}
+
+struct PadCapturedComment: Codable, Sendable {
+    let documentID: String
+    let anchor: Anchor
+
+    struct Anchor: Codable, Sendable {
+        let startCursor: [UInt8]
+        let endCursor: [UInt8]
+        let exact: String
+        let prefix: String
+        let suffix: String
+        let hintUTF16Start: UInt32
+
+        enum CodingKeys: String, CodingKey {
+            case startCursor = "start_cursor"
+            case endCursor = "end_cursor"
+            case exact, prefix, suffix
+            case hintUTF16Start = "hint_utf16_start"
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case documentID = "document_id"
+        case anchor
+    }
+}
+
+struct PadReviewResponse: Decodable, Sendable {
+    let threads: [PadThreadDTO]
+    let created: [String: String]
+    let path: String
 }
 
 struct PadAnswerDTO: Codable, Hashable, Sendable {
@@ -40,6 +98,11 @@ final class PadReview {
         var wording = ""
         var optionID: String?
         var owner: UUID?
+        let isNewComment: Bool
+        let waiter: SingleShotAction<CommandValue>?
+        var capture: PadCapturedComment?
+        var captureFailed = false
+        var staged = false
         let bodySession = PluginMarkdownComposerSession()
         let wordingSession = PluginMarkdownComposerSession()
 
@@ -47,12 +110,30 @@ final class PadReview {
             id = thread.id
             title = thread.messages.first?.body ?? "Highlight"
             self.isAnswer = isAnswer
+            isNewComment = false
+            waiter = nil
+        }
+
+        init(id: UUID, passage: String, waiter: SingleShotAction<CommandValue>?) {
+            self.id = id.uuidString
+            title = passage.isEmpty ? "New comment" : passage
+            isAnswer = false
+            isNewComment = true
+            self.waiter = waiter
+        }
+
+        var trimmedBody: String { body.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+        var newComment: PadReviewRequest.NewComment? {
+            guard isNewComment, staged, let capture, !trimmedBody.isEmpty else { return nil }
+            return .init(draftID: id, body: trimmedBody, capture: capture)
         }
 
         var hasRecovery: Bool { bodySession.recovery != nil || wordingSession.recovery != nil }
 
         var entry: PadReviewRequest.Entry? {
-            let markdown = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !isNewComment else { return nil }
+            let markdown = trimmedBody
             guard isAnswer else {
                 return markdown.isEmpty ? nil : .init(threadID: id, body: markdown, answer: nil)
             }
@@ -82,7 +163,8 @@ final class PadReview {
     }
 
     var pending: [Draft] {
-        drafts.values.filter { $0.entry != nil || $0.optionID != nil || $0.hasRecovery }.sorted { $0.id < $1.id }
+        drafts.values.filter { $0.isNewComment || $0.entry != nil || $0.optionID != nil || $0.hasRecovery }
+            .sorted { $0.id < $1.id }
     }
 
     var hasPending: Bool {
@@ -98,6 +180,29 @@ final class PadReview {
         return draft
     }
 
+    func beginComment(_ draft: Draft) -> Bool {
+        guard !isSending, !isUncertain else { return false }
+        drafts[draft.id] = draft
+        return true
+    }
+
+    func editComment(_ draft: Draft, owner: UUID) {
+        guard !isSending, !isUncertain, drafts[draft.id] === draft, draft.owner == nil else { return }
+        draft.owner = owner
+        draft.staged = false
+    }
+
+    func stageComment(_ draft: Draft, owner: UUID) -> Bool {
+        guard !isSending, !isUncertain, draft.owner == owner,
+              draft.bodySession.settleIfMounted(), draft.capture != nil, !draft.trimmedBody.isEmpty else {
+            return false
+        }
+        draft.staged = true
+        release(draft.id, owner: owner)
+        error = nil
+        return true
+    }
+
     func release(_ id: String, owner: UUID) {
         guard let draft = drafts[id], draft.owner == owner else { return }
         draft.owner = nil
@@ -105,7 +210,7 @@ final class PadReview {
 
     func discard(_ id: String) {
         guard !isSending, !isUncertain, drafts[id]?.owner == nil else { return }
-        drafts.removeValue(forKey: id)
+        drafts.removeValue(forKey: id)?.waiter?.cancel()
         error = nil
     }
 
@@ -126,6 +231,13 @@ final class PadReview {
         }
         let byID = Dictionary(uniqueKeysWithValues: threads.map { ($0.id, $0) })
         for draft in pending {
+            if draft.isNewComment {
+                guard draft.newComment != nil else {
+                    error = "Finish or discard the new comment in Annotations before sending."
+                    return
+                }
+                continue
+            }
             guard let thread = byID[draft.id], !draft.isAnswer || thread.savedAnswer == nil else {
                 error = "A conversation changed. Open Annotations to review or discard its draft."
                 return
@@ -136,7 +248,8 @@ final class PadReview {
             }
         }
         let entries = pending.compactMap(\.entry)
-        guard !entries.isEmpty else { return }
+        let comments = pending.compactMap(\.newComment)
+        guard !entries.isEmpty || !comments.isEmpty else { return }
         isSending = true
         error = nil
         Task { @MainActor in
@@ -146,13 +259,24 @@ final class PadReview {
                     for: logicalPath,
                     pluginID: "pad",
                     actionID: "send-review",
-                    payload: PadReviewRequest(entries: entries),
+                    payload: PadReviewRequest(entries: entries, comments: comments),
                     author: context.editor.currentUserName,
                     role: "human",
-                    returning: PadListResponseDTO.self
+                    returning: PadReviewResponse.self
                 )
                 for item in entries {
                     drafts.removeValue(forKey: item.threadID)
+                }
+                for comment in comments {
+                    let draft = drafts.removeValue(forKey: comment.draftID)
+                    if let threadID = result.created[comment.draftID] {
+                        draft?.waiter?.resolve(.object([
+                            "path": .string(result.path),
+                            "annotation": .string(threadID),
+                        ]))
+                    } else {
+                        draft?.waiter?.cancel()
+                    }
                 }
                 didCommit(result.threads)
             } catch let rejection as PluginNoteActionRejection {
@@ -249,7 +373,7 @@ struct PadSendAccessory: View {
                     Button("Annotations", systemImage: "list.bullet", action: annotations)
                 }
                 Text("\(review.pending.count) pending")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.footnote).foregroundStyle(.primary)
                 if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 Button(review.isSending ? "Sending…" : review.error == nil ? "Send replies" : "Retry Send replies", action: send)
                     .buttonStyle(.borderedProminent)

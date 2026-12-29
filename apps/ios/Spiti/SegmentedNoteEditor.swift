@@ -192,7 +192,9 @@ struct SegmentedNoteEditor: View {
             logicalPath: logicalNotePath,
             utf16SourceRange: fullStart..<(fullStart + len),
             selectedText: selectedText,
-            origin: pluginSelectionBox.origin
+            origin: pluginSelectionBox.origin,
+            displayedBody: session.persistedBody,
+            bodyOffsetUTF16: bodySourceOffsetUTF16
         )
         if toolbarModeState.activeMode != nil {
             let hasSel = (len > 0)
@@ -229,7 +231,9 @@ struct SegmentedNoteEditor: View {
             logicalPath: logicalNotePath,
             utf16SourceRange: fullStart..<(fullStart + len),
             selectedText: selectedText,
-            origin: pluginSelectionBox.origin
+            origin: pluginSelectionBox.origin,
+            displayedBody: session.persistedBody,
+            bodyOffsetUTF16: bodySourceOffsetUTF16
         )
         pluginSelectionBox.selectedSource = session.persistedBody
         pluginSelectionBox.selectedBodyOffset = bodySourceOffsetUTF16
@@ -250,7 +254,9 @@ struct SegmentedNoteEditor: View {
             logicalPath: logicalNotePath,
             utf16SourceRange: fullStart..<(fullStart + blockRange.length),
             selectedText: selectedText,
-            origin: pluginSelectionBox.origin
+            origin: pluginSelectionBox.origin,
+            displayedBody: session.persistedBody,
+            bodyOffsetUTF16: bodySourceOffsetUTF16
         )
         pluginSelectionBox.selectedSource = session.persistedBody
         pluginSelectionBox.selectedBodyOffset = bodySourceOffsetUTF16

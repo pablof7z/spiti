@@ -152,6 +152,7 @@ fn store_failure(error: impl std::fmt::Display) -> PluginError {
 }
 
 struct NoteActionSnapshot {
+    note_id: Uuid,
     note: LoroDoc,
     entries: Vec<PluginNoteEntry>,
     note_version: Vec<u8>,
@@ -159,6 +160,14 @@ struct NoteActionSnapshot {
 }
 
 impl PluginNoteSnapshot for NoteActionSnapshot {
+    fn document_id(&self) -> Option<String> {
+        Some(self.note_id.to_string())
+    }
+
+    fn markdown(&self) -> Option<String> {
+        Some(read_note_content(&self.note))
+    }
+
     fn entries(&self) -> &[PluginNoteEntry] {
         &self.entries
     }
@@ -447,6 +456,7 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
                     Vec::new()
                 };
                 NoteActionSnapshot {
+                    note_id: self.note_id,
                     note,
                     entries,
                     note_version,

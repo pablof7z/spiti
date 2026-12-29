@@ -54,7 +54,7 @@ struct PadQuestionView: View {
                             .font(.caption).foregroundStyle(.secondary)
                         #else
                         Text("Touch and hold an option to edit it.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(.primary)
                         #endif
                     }
                     Button("Write an answer") {

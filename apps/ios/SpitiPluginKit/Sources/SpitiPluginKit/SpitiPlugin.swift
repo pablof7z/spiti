@@ -284,6 +284,8 @@ public struct PluginEditorSelection: Equatable, Sendable {
     public let utf16SourceRange: Range<Int>
     public let selectedText: String
     public let origin: PluginEditorOrigin?
+    public let displayedBody: String?
+    public let bodyOffsetUTF16: Int
 
     public var isCollapsed: Bool { utf16SourceRange.isEmpty }
 
@@ -291,12 +293,16 @@ public struct PluginEditorSelection: Equatable, Sendable {
         logicalPath: String,
         utf16SourceRange: Range<Int>,
         selectedText: String,
-        origin: PluginEditorOrigin? = nil
+        origin: PluginEditorOrigin? = nil,
+        displayedBody: String? = nil,
+        bodyOffsetUTF16: Int = 0
     ) {
         self.logicalPath = logicalPath
         self.utf16SourceRange = utf16SourceRange
         self.selectedText = selectedText
         self.origin = origin
+        self.displayedBody = displayedBody
+        self.bodyOffsetUTF16 = bodyOffsetUTF16
     }
 }
 

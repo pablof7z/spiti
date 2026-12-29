@@ -3,7 +3,6 @@ import SpitiPluginKit
 
 extension PadUIPlugin {
     public func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
-        let pid = pluginID
         return [
             PluginLauncherCommand(
                 id: "comment",
@@ -35,34 +34,12 @@ extension PadUIPlugin {
                     guard let selection = invocation.selection, selection.logicalPath == targetPath else {
                         throw PadMissingCommentSelectionError()
                     }
-                    let overlay = PluginEditorOverlay(
-                        id: "pad.new", pluginID: pid, logicalPath: targetPath,
-                        anchorRange: selection.utf16SourceRange, passagePreview: selection.selectedText
-                    )
-                    let pending = SingleShotAction<String>()
-                    self.pendingCommentCompletions[overlay.invocationID] = { [weak self] threadID in
-                        self?.pendingCommentCompletions.removeValue(forKey: overlay.invocationID)
-                        if let threadID, !threadID.isEmpty {
-                            pending.resolve(threadID)
-                        } else {
-                            pending.cancel()
-                        }
-                    }
-                    let accepted = context.editor.presentEditorOverlay(overlay, from: selection) { [weak self] in
-                        self?.finishCommentInvocation(overlay.invocationID, threadID: nil)
-                    }
-                    guard accepted else {
-                        self.pendingCommentCompletions.removeValue(forKey: overlay.invocationID)
+                    let waiter = SingleShotAction<CommandValue>()
+                    guard self.presentComment(from: selection, context: context, waiter: waiter) else {
                         throw PadMissingCommentSelectionError()
                     }
-                    guard let threadID = await pending.value() else {
-                        self.pendingCommentCompletions.removeValue(forKey: overlay.invocationID)
-                        throw PadCommentCancelledError()
-                    }
-                    return .object([
-                        "path": .string(targetPath),
-                        "annotation": .string(threadID),
-                    ])
+                    guard let output = await waiter.value() else { throw PadCommentCancelledError() }
+                    return output
                 }
             ),
             PluginLauncherCommand(
@@ -82,10 +59,6 @@ extension PadUIPlugin {
         ]
     }
 
-    func finishCommentInvocation(_ invocationID: UUID, threadID: String?) {
-        let handler = pendingCommentCompletions.removeValue(forKey: invocationID)
-        handler?(threadID)
-    }
 }
 
 private struct PadMissingCommandNoteError: LocalizedError {

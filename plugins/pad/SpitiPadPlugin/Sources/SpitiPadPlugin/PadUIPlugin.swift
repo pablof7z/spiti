@@ -44,7 +44,6 @@ public final class PadUIPlugin:
     private var projections: [CacheKey: Projection] = [:]
     private var lockedHighlightKeys: Set<CacheKey> = []
     private var lastAutoHighlightedByKey: [CacheKey: AutoHighlightRecord] = [:]
-    var pendingCommentCompletions: [UUID: @MainActor (String?) -> Void] = [:]
 
     public init() {}
 
@@ -171,23 +170,15 @@ public final class PadUIPlugin:
         context: any PluginHostContext
     ) -> [PluginEditorSelectionAction] {
         let title = selection.isCollapsed ? "Comment Here" : "Comment on Selection"
-        let pid = pluginID
         let comment = PluginEditorSelectionAction(
             id: "pad.comment-selection",
             title: title,
             systemImage: "text.bubble"
-        ) { [weak context] in
-            guard let context else { return }
-            context.editor.presentEditorOverlay(
-                PluginEditorOverlay(
-                    id: "pad.new",
-                    pluginID: pid,
-                    logicalPath: selection.logicalPath,
-                    anchorRange: selection.utf16SourceRange,
-                    passagePreview: selection.selectedText
-                ),
-                from: selection
-            )
+        ) { [weak self, weak context] in
+            guard let self, let context else { return }
+            if !self.presentComment(from: selection, context: context) {
+                self.promptToSelectPassage(context: context)
+            }
         }
         guard !selection.isCollapsed else { return [comment] }
         let highlight = PluginEditorSelectionAction(
@@ -293,28 +284,12 @@ public final class PadUIPlugin:
             systemImage: "text.bubble",
             kind: .action { [weak self, weak context] in
                 guard let self, let context else { return }
-                guard let selection = context.editor.selection(in: origin, logicalPath: logicalPath), selection.logicalPath == logicalPath else {
-                    context.presentSheet(AnyView(
-                        ContentUnavailableView {
-                            Label("Select a Passage", systemImage: "text.bubble")
-                        } description: {
-                            Text("Select text or place the caret in this note, then choose Comment Here again.")
-                        } actions: {
-                            Button("Done") { context.dismissSheet() }
-                        }
-                    ))
+                guard let selection = context.editor.selection(in: origin, logicalPath: logicalPath),
+                      selection.logicalPath == logicalPath,
+                      self.presentComment(from: selection, context: context) else {
+                    self.promptToSelectPassage(context: context)
                     return
                 }
-                context.editor.presentEditorOverlay(
-                    PluginEditorOverlay(
-                        id: "pad.new",
-                        pluginID: self.pluginID,
-                        logicalPath: logicalPath,
-                        anchorRange: selection.utf16SourceRange,
-                        passagePreview: selection.selectedText
-                    ),
-                    from: selection
-                )
             }
         )
 
@@ -417,18 +392,69 @@ public final class PadUIPlugin:
         )
     }
 
+    func presentComment(
+        from selection: PluginEditorSelection,
+        context: any PluginHostContext,
+        waiter: SingleShotAction<CommandValue>? = nil
+    ) -> Bool {
+        let path = selection.logicalPath
+        let overlay = PluginEditorOverlay(
+            id: "pad.new", pluginID: pluginID, logicalPath: path,
+            anchorRange: selection.utf16SourceRange, passagePreview: selection.selectedText
+        )
+        let review = review(for: path, context: context)
+        let draft = PadReview.Draft(id: overlay.invocationID, passage: selection.selectedText, waiter: waiter)
+        guard review.beginComment(draft) else { return false }
+        guard context.editor.presentEditorOverlay(overlay, from: selection) else {
+            review.discard(draft.id)
+            return false
+        }
+        guard let displayedBody = selection.displayedBody else {
+            draft.captureFailed = true
+            return true
+        }
+        let request = PadCommentSelection(
+            utf16Start: selection.utf16SourceRange.lowerBound,
+            utf16End: selection.utf16SourceRange.upperBound,
+            bodyOffset: selection.bodyOffsetUTF16,
+            displayedBody: displayedBody
+        )
+        Task { @MainActor [weak context, weak draft] in
+            guard let context else { return }
+            let capture = try? await context.noteData.invokeNoteAction(
+                for: path, pluginID: Self.id, actionID: "capture-comment", payload: request,
+                author: context.editor.currentUserName, role: "human", returning: PadCapturedComment.self
+            )
+            draft?.capture = capture
+            draft?.captureFailed = capture == nil
+        }
+        return true
+    }
+
+    private func promptToSelectPassage(context: any PluginHostContext) {
+        context.presentSheet(AnyView(
+            ContentUnavailableView {
+                Label("Select a Passage", systemImage: "text.bubble")
+            } description: {
+                Text("Select text or place the caret in this note, then choose Comment Here again.")
+            } actions: {
+                Button("Done") { context.dismissSheet() }
+            }
+        ))
+    }
+
     public func editorOverlayView(
         for overlay: PluginEditorOverlay,
         context: any PluginHostContext,
         onDismiss: @escaping @MainActor () -> Void
     ) -> AnyView? {
         guard overlay.id == "pad.new" else { return nil }
+        let review = review(for: overlay.logicalPath, context: context)
+        guard let draft = review.drafts[overlay.invocationID.uuidString] else { return nil }
         return AnyView(
             PadNewCommentCardView(
-                plugin: self,
-                overlay: overlay,
-                context: context,
-                onDismiss: onDismiss
+                review: review, draft: draft, logicalPath: overlay.logicalPath,
+                context: context, onDismiss: onDismiss
             )
         )
     }

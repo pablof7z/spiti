@@ -360,6 +360,7 @@ impl SpitiRustPlugin for PadPlugin {
         }
         store.apply_conditional_patch(PAD_PLUGIN_ID, &|snapshot| match &action {
             PadNoteAction::Create(args) => prepare_create(ctx, snapshot, args),
+            PadNoteAction::CaptureComment(args) => capture_comment(snapshot, args),
             PadNoteAction::Reply(args) => prepare_reply(ctx, snapshot, args),
             PadNoteAction::SendReview(args) => prepare_review(ctx, snapshot, args),
             PadNoteAction::Metadata(args) => {
@@ -452,6 +453,32 @@ struct PadReviewArgs {
     #[serde(rename = "path", default)]
     _path: Option<String>,
     entries: Vec<PadReviewEntry>,
+    #[serde(default)]
+    comments: Vec<PadRootDraft>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PadCommentSelection {
+    utf16_start: u32,
+    utf16_end: u32,
+    body_offset: u32,
+    displayed_body: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PadCapturedComment {
+    document_id: String,
+    anchor: TextAnchor,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PadRootDraft {
+    draft_id: String,
+    body: String,
+    capture: PadCapturedComment,
 }
 
 #[derive(Debug, Deserialize)]
@@ -479,6 +506,7 @@ enum PadNoteAction {
     Create(PadCreateArgs),
     Reply(PadReplyArgs),
     SendReview(PadReviewArgs),
+    CaptureComment(PadCommentSelection),
     Metadata(PadMetadataArgs),
     Delete(PadDeleteArgs),
 }
@@ -499,6 +527,9 @@ impl PadNoteAction {
                 .map_err(|e| PluginError::InvalidAction(e.to_string())),
             "reply" => PadReplyArgs::deserialize(payload)
                 .map(Self::Reply)
+                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+            "capture-comment" => PadCommentSelection::deserialize(payload)
+                .map(Self::CaptureComment)
                 .map_err(|e| PluginError::InvalidAction(e.to_string())),
             "send-review" => PadReviewArgs::deserialize(payload)
                 .map(Self::SendReview)
@@ -726,12 +757,41 @@ fn prepare_create(
     ))
 }
 
+fn capture_comment(
+    snapshot: &dyn PluginNoteSnapshot,
+    selection: &PadCommentSelection,
+) -> Result<(PluginNotePatch, Value), PluginError> {
+    let reselect = || {
+        PluginError::InvalidAction(
+            "The note changed. Select the passage again before commenting.".into(),
+        )
+    };
+    let markdown = snapshot.markdown().ok_or_else(reselect)?;
+    let body_offset = selection.body_offset as usize;
+    if selection.utf16_start < selection.body_offset
+        || body_offset > markdown.encode_utf16().count()
+        || !markdown
+            .encode_utf16()
+            .skip(body_offset)
+            .eq(selection.displayed_body.encode_utf16())
+    {
+        return Err(reselect());
+    }
+    let capture = PadCapturedComment {
+        document_id: snapshot.document_id().ok_or_else(reselect)?,
+        anchor: snapshot.create_text_anchor(selection.utf16_start, selection.utf16_end)?,
+    };
+    let value =
+        serde_json::to_value(capture).map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+    Ok((PluginNotePatch::default(), value))
+}
+
 fn prepare_review(
     ctx: &PluginNoteActionContext,
     snapshot: &dyn PluginNoteSnapshot,
     args: &PadReviewArgs,
 ) -> Result<(PluginNotePatch, Value), PluginError> {
-    if args.entries.is_empty() {
+    if args.entries.is_empty() && args.comments.is_empty() {
         return Err(PluginError::InvalidAction(
             "the review has no replies".into(),
         ));
@@ -782,7 +842,7 @@ fn prepare_review(
         .iter()
         .map(|item| item.thread_id.0.as_str())
         .collect();
-    let annotations = ids
+    let mut annotations = ids
         .into_iter()
         .map(|id| {
             let annotation = load_annotation(entries, id)?;
@@ -790,6 +850,31 @@ fn prepare_review(
             Ok((annotation, question))
         })
         .collect::<Result<Vec<_>, PluginError>>()?;
+    let mut created = BTreeMap::new();
+    for draft in &args.comments {
+        if snapshot.document_id().as_deref() != Some(draft.capture.document_id.as_str()) {
+            return Err(PluginError::InvalidAction(
+                "A comment draft belongs to a different note.".into(),
+            ));
+        }
+        let annotation = PadAnnotation {
+            id: format!("t-{}", Uuid::new_v4().simple()),
+            anchor: draft.capture.anchor.clone(),
+            metadata: Metadata::new(),
+            created_at_ms: now_ms(),
+            messages: vec![message(ctx, &Value::String(draft.body.clone()))?],
+        };
+        if created
+            .insert(draft.draft_id.as_str(), annotation.id.clone())
+            .is_some()
+        {
+            return Err(PluginError::InvalidAction(
+                "Duplicate pending comment.".into(),
+            ));
+        }
+        upserts.push(encode_entry(annotation.id.clone(), &annotation)?);
+        annotations.push((annotation, None));
+    }
     let threads = resolve_annotations(
         |anchors| snapshot.resolve_text_anchors(anchors),
         annotations,
@@ -800,7 +885,7 @@ fn prepare_review(
             upserts,
             deletes: Vec::new(),
         },
-        serde_json::json!({ "threads": threads }),
+        serde_json::json!({ "threads": threads, "created": created, "path": ctx.logical_path }),
     ))
 }
 
@@ -918,12 +1003,14 @@ mod tests {
 
     struct MemStore {
         entries: Mutex<BTreeMap<String, String>>,
+        document_id: Uuid,
     }
 
     impl MemStore {
         fn new() -> Self {
             Self {
                 entries: Mutex::new(BTreeMap::new()),
+                document_id: Uuid::new_v4(),
             }
         }
     }
@@ -934,6 +1021,14 @@ mod tests {
     }
 
     impl PluginNoteSnapshot for MemSnapshot<'_> {
+        fn document_id(&self) -> Option<String> {
+            Some(self.store.document_id.to_string())
+        }
+
+        fn markdown(&self) -> Option<String> {
+            Some("# Note\n\n😀 selected".into())
+        }
+
         fn entries(&self) -> &[PluginNoteEntry] {
             &self.entries
         }
@@ -1208,6 +1303,64 @@ mod tests {
         assert_eq!(
             metadata_question["thread"]["question"]["options"],
             serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn captured_comment_is_read_only_and_commits_with_an_existing_reply() {
+        let plugin = PadPlugin::new();
+        let store = MemStore::new();
+        let replacement = MemStore::new();
+        let ctx = PluginNoteActionContext {
+            group_id: "g1".into(),
+            logical_path: "/projects/spec".into(),
+            author: "Reviewer".into(),
+            role: "human".into(),
+            group_settings: None,
+            invocation_context: None,
+        };
+        let invoke =
+            |action, payload: Value| plugin.invoke_note_action(&ctx, &store, action, &payload);
+        let mut selection = serde_json::json!({
+            "utf16_start": 11,
+            "utf16_end": 19,
+            "body_offset": 8,
+            "displayed_body": "😀 selected"
+        });
+        let capture = invoke("capture-comment", selection.clone()).unwrap();
+        assert_eq!(capture["anchor"]["hint_utf16_start"], 11);
+        assert!(store.read_entries(PAD_PLUGIN_ID).unwrap().is_empty());
+        selection["displayed_body"] = serde_json::json!("😀 changed!");
+        assert!(invoke("capture-comment", selection).is_err());
+
+        let thread = invoke("create", serde_json::json!({ "body": "Existing thread" })).unwrap();
+        let mut request = serde_json::json!({
+            "entries": [{ "thread_id": thread["thread_id"], "body": "A reply" }],
+            "comments": [{ "draft_id": "draft", "body": "A **new** comment", "capture": capture }]
+        });
+        let original = store.read_entries(PAD_PLUGIN_ID).unwrap();
+        request["entries"][0]["thread_id"] = serde_json::json!("t-missing");
+        assert!(invoke("send-review", request.clone()).is_err());
+        assert_eq!(store.read_entries(PAD_PLUGIN_ID).unwrap(), original);
+        let mut root_only = request.clone();
+        root_only["entries"] = serde_json::json!([]);
+        assert!(
+            plugin
+                .invoke_note_action(&ctx, &replacement, "send-review", &root_only)
+                .is_err()
+        );
+        assert!(replacement.read_entries(PAD_PLUGIN_ID).unwrap().is_empty());
+
+        request["entries"][0]["thread_id"] = thread["thread_id"].clone();
+        let result = invoke("send-review", request).unwrap();
+        let root_id = &result["created"]["draft"];
+        let threads = result["threads"].as_array().unwrap();
+        let root = threads.iter().find(|item| item["id"] == *root_id).unwrap();
+        assert_eq!(root["messages"][0]["body"], "A **new** comment");
+        assert_eq!(root["resolved_anchor"]["utf16_start"], 11);
+        assert_eq!(
+            store.read_entries(PAD_PLUGIN_ID).unwrap().len(),
+            original.len() + 2
         );
     }
 
