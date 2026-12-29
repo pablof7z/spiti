@@ -801,7 +801,10 @@ final class CommandPipelineTests: XCTestCase {
             return XCTFail("Expected New Note to start piping")
         }
         XCTAssertTrue(session.isPickingNextPipeCommand)
-        XCTAssertEqual(session.drillOut(), .stayedInSession(restoredSelection: LauncherCommandSession.executeRowID))
+        XCTAssertEqual(
+            session.drillOut(),
+            .stayedInSession(restoredSelection: session.defaultParameterListSelection())
+        )
         XCTAssertFalse(session.isPickingNextPipeCommand)
         XCTAssertEqual(session.steps.count, 1)
 
@@ -813,7 +816,8 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(session.steps[1].arguments[CommandParameterID.disposition], .output(stepIndex: 0, field: "pane"))
 
         session.mode = .parameterList
-        XCTAssertEqual(session.drillOut(), .stayedInSession(restoredSelection: LauncherCommandSession.executeRowID))
+        let expectedStep0Row = LauncherCommandSession.parameterRowID(stepCount: 1, stepIndex: 0, parameterID: NewNoteCommandArgs.template)
+        XCTAssertEqual(session.drillOut(), .stayedInSession(restoredSelection: expectedStep0Row))
         XCTAssertEqual(session.steps.count, 1, "Stepping back at step 1 parameterList removes trailing ad-hoc piped step")
         XCTAssertEqual(session.activeStepIndex, 0)
     }
@@ -1168,7 +1172,10 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(bindings[OpenURIArguments.Parameter.uri.rawValue], CommandStepArgument.output(stepIndex: 0, field: "uri"))
 
         // Unwinding from pipe step picker returns cleanly to Step 0
-        XCTAssertEqual(session.drillOut(), .stayedInSession(restoredSelection: LauncherCommandSession.executeRowID))
+        XCTAssertEqual(
+            session.drillOut(),
+            .stayedInSession(restoredSelection: session.defaultParameterListSelection())
+        )
         XCTAssertEqual(session.steps.count, 1)
         XCTAssertEqual(session.activeStepIndex, 0)
         XCTAssertFalse(session.isPickingNextPipeCommand)

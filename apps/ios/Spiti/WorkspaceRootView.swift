@@ -816,10 +816,10 @@ struct WorkspaceRootView: View {
 
     private struct LauncherPresentationHost<Content: View>: View {
         @Bindable var session: LauncherSessionController
-        let content: (Binding<LauncherPresentationState>) -> Content
+        let content: (Binding<LauncherPresentationState>, Bool) -> Content
 
         var body: some View {
-            content($session.presentation)
+            content($session.presentation, session.isOpen)
         }
     }
 
@@ -838,7 +838,12 @@ struct WorkspaceRootView: View {
 
     @ViewBuilder
     private func launcherContent() -> some View {
-        LauncherPresentationHost(session: launcherSession) { presentationBinding in
+        #if targetEnvironment(macCatalyst)
+        let liveTargets = LauncherLiveTargetsSnapshot.capture(from: layoutController, store: store)
+        #else
+        let liveTargets = LauncherLiveTargetsSnapshot.empty
+        #endif
+        LauncherPresentationHost(session: launcherSession) { presentationBinding, isOpen in
             LauncherView(
                 store: store,
                 pinStore: store.launcherPins,
@@ -846,6 +851,8 @@ struct WorkspaceRootView: View {
                 activeFolder: activeQuickOpenFolder,
                 layoutScope: activeLayoutScope,
                 layoutName: activeLayoutDefinition.name,
+                liveTargets: liveTargets,
+                isPresented: isOpen,
                 presentation: presentationBinding,
                 globalCommandsProvider: {
                     makeCommandDispatcher().catalog.buildGlobalLauncherCommands()

@@ -51,11 +51,12 @@ struct WorkspaceCommandCatalog {
     func makePinnedCommand(_ resolved: ResolvedPinnedCommand, contextNotePath: String?) -> LauncherCommand {
         let title = store.commandCatalog.displayTitle(for: resolved.pin)
         let icon = store.commandCatalog.displayIcon(for: resolved.pin)
+        let subtitle = resolved.pin.label != nil ? resolved.pin.placementSummary : nil
         return LauncherCommand(
             descriptor: LauncherCommandDescriptor(
                 target: resolved.target,
                 title: title,
-                subtitle: resolved.pin.placementSummary,
+                subtitle: subtitle,
                 category: .pinned,
                 systemImage: icon,
                 keywords: ["pinned", title],
@@ -111,6 +112,19 @@ struct WorkspaceCommandCatalog {
                     footerVerb: footerVerb
                 )
             ))
+        }
+
+        // 0. Open appears first in Path Actions so Right Arrow on Open edits its Target.
+        if !isActiveNote {
+            add(
+                CommandID.openURI,
+                target: .openURI(canonicalScope.authoredPath),
+                title: "Open",
+                category: .navigation,
+                systemImage: "arrow.up.forward.app",
+                keywords: ["open", "show", "view", "tab", "split", "window", target.title],
+                footerVerb: "open"
+            )
         }
 
         // 1. Pinned commands for this path
@@ -547,15 +561,9 @@ struct WorkspaceCommandCatalog {
                 canonicalCommandID: step.commandID,
                 boundArguments: step.literalArguments
             )
-            let resolvedBase = base.isEmpty
+            subtitle = base.isEmpty
                 ? (CommandRegistry.builtInsByID[step.commandID]?.title ?? step.commandID)
                 : base
-            if let disposition = store.commandCatalog.command(id: step.commandID)?.parameters.resolveDisposition(from: step.literalArguments),
-               disposition != .currentPane {
-                subtitle = "\(resolvedBase) · \(disposition.shortLabel())"
-            } else {
-                subtitle = resolvedBase
-            }
             systemImage = store.commandCatalog.command(id: step.commandID)?.systemImage ?? "command"
         } else {
             subtitle = "Saved command (\(pipeline.steps.count) steps)"

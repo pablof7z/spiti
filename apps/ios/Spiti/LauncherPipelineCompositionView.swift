@@ -2,159 +2,6 @@ import SpitiPluginKit
 import SwiftUI
 import UIKit
 
-/// Lightweight Row 1 composition header rendered inside `LauncherContextHeaderBar`.
-struct LauncherPipelineHeaderView: View {
-    let session: LauncherCommandSession
-    let commandCatalog: ParameterizedCommandCatalog
-    let canPipe: Bool
-    let onFocusSlot: (_ stepIndex: Int, _ parameterID: String) -> Void
-    let onBindOutput: (_ stepIndex: Int, _ parameterID: String, _ binding: CommandStepArgument) -> Void
-    let onBeginPipe: () -> Void
-
-    var body: some View {
-        HStack(spacing: 6) {
-            if let logicalPath = session.contextLogicalPath, !logicalPath.isEmpty {
-                let displayName = CanonicalLogicalPath(logicalPath).leaf ?? logicalPath
-                Label(displayName.isEmpty ? logicalPath : displayName, systemImage: "doc.text")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .accessibilityIdentifier("launcher-composition-context-badge")
-            }
-
-            ForEach(Array(session.steps.enumerated()), id: \.element.id) { stepIndex, step in
-                if stepIndex > 0 {
-                    Text("|")
-                        .font(.system(size: 13, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
-                }
-
-                stepPills(stepIndex: stepIndex, step: step)
-            }
-
-            if session.isPickingNextPipeCommand {
-                Text("|")
-                    .font(.system(size: 13, weight: .bold, design: .monospaced))
-                    .foregroundStyle(Color.spitiAccent)
-                    .accessibilityLabel("Piping to next command")
-                    .accessibilityIdentifier("launcher-composition-pipe-active")
-            } else if canPipe {
-                Button(action: onBeginPipe) {
-                    Text("+ |")
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(Color(uiColor: .secondarySystemFill))
-                        )
-                }
-                .buttonStyle(.plain)
-                .help("Pipe output to next command (|)")
-                .accessibilityLabel("Pipe to next command")
-                .accessibilityIdentifier("launcher-composition-pipe-button")
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("launcher-composition-header")
-    }
-
-    @ViewBuilder
-    private func stepPills(stepIndex: Int, step: CommandBindingStep) -> some View {
-        let isActiveStep = (stepIndex == session.activeStepIndex) && !session.isPickingNextPipeCommand
-        let activeParamID: String? = {
-            guard isActiveStep, case .parameterValue(let id, _) = session.mode else { return nil }
-            return id
-        }()
-        Text(step.title)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(isActiveStep ? .primary : .secondary)
-
-        ForEach(step.parameters) { param in
-            let isActive = activeParamID == param.id
-            if param.kind == .text && isActive {
-                EmptyView()
-            } else if let binding = step.arguments[param.id] {
-                let label: String = {
-                    switch binding {
-                    case .literal(let v):
-                        return commandCatalog.displayArgument(
-                            for: step.commandID,
-                            parameter: param,
-                            parameterID: param.id,
-                            value: v,
-                            boundArguments: step.literalArguments
-                        )
-                    case .output(let srcIdx, let field):
-                        return PipelineUpstreamField.bindingLabel(
-                            stepIndex: srcIdx, fieldID: field, in: session.upstreamFields(before: stepIndex)
-                        )
-                    }
-                }()
-                Button {
-                    onFocusSlot(stepIndex, param.id)
-                } label: {
-                    Text(label)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.primary)
-                }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.roundedRectangle)
-                .controlSize(.small)
-                .accessibilityIdentifier("launcher-composition-pill-\(param.id)")
-            } else if isActive {
-                Text(param.placeholder)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.spitiAccent)
-                    .accessibilityIdentifier("launcher-composition-pill-active-\(param.id)")
-            } else if !param.isOptional {
-                Text(param.placeholder)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
-                            .foregroundStyle(Color(uiColor: .separator))
-                    )
-            }
-        }
-        let upstream = session.upstreamFields(before: stepIndex)
-        let outputs = { (parameter: CommandParameter) in
-            upstream.filter { $0.field.semanticType == parameter.semanticType }
-        }
-        let menuSlots = step.parameters.filter { parameter in
-            !outputs(parameter).isEmpty || (parameter.isOptional && step.arguments[parameter.id] == nil
-                && activeParamID != parameter.id)
-        }
-        if !menuSlots.isEmpty {
-            Menu {
-                ForEach(menuSlots) { parameter in
-                    let fields = outputs(parameter)
-                    if fields.isEmpty {
-                        Button(parameter.placeholder) { onFocusSlot(stepIndex, parameter.id) }
-                    } else {
-                        Menu(parameter.placeholder) {
-                            Button("Enter Value") { onFocusSlot(stepIndex, parameter.id) }
-                            PipelineOutputBindingActions(fields: fields) { binding in
-                                onBindOutput(stepIndex, parameter.id, binding)
-                            }
-                        }
-                    }
-                }
-            } label: {
-                Label("Arguments", systemImage: "slider.horizontal.3")
-                    .labelStyle(.iconOnly)
-            }
-            .accessibilityIdentifier("launcher-composition-options-\(stepIndex)")
-        }
-    }
-}
-
 /// Ranked downstream command picker shown after pressing `|` in Omnibar composition.
 struct LauncherPipePickerListView: View {
     let ranked: [(descriptor: ExecutableCommandDescriptor, autoMatchCount: Int)]
@@ -229,13 +76,15 @@ struct PipelineOutputBindingActions: View {
 }
 
 /// Full-area borderless wrapping UITextView used for `.text` slots in composable omnibar commands.
-/// Plain Return (and ⌘Return) submits immediately; Tab commits without executing (ready for `|`);
-/// Shift+Return inserts a newline; Backspace when empty pops back; Esc dismisses.
+/// Plain Return applies (or runs if prompted); ⌘Return commits and runs immediately;
+/// Tab commits without executing (ready for `|`); Shift+Return inserts a newline;
+/// Backspace/Left Arrow when empty pops back; Esc steps back.
 struct CompositionPromptTextView: UIViewRepresentable {
     @Binding var text: String
     let placeholder: String
     let focusToken: Int
-    let onSubmit: (NavigationModifiers?) -> Void
+    let onSubmit: () -> Void
+    let onCommandSubmit: () -> Void
     let onCommitWithoutExecuting: () -> Void
     let onBackspaceWhenEmpty: () -> Void
     let onCancel: () -> Void
@@ -297,7 +146,8 @@ struct CompositionPromptTextView: UIViewRepresentable {
             if parent.text != next { parent.text = next }
         }
 
-        func submit(_ modifiers: NavigationModifiers? = nil) { parent.onSubmit(modifiers) }
+        func submit() { parent.onSubmit() }
+        func commandSubmit() { parent.onCommandSubmit() }
         func commitWithoutExecuting() { parent.onCommitWithoutExecuting() }
         func backspaceWhenEmpty() { parent.onBackspaceWhenEmpty() }
         func cancel() { parent.onCancel() }
@@ -343,9 +193,9 @@ struct CompositionPromptTextView: UIViewRepresentable {
                 guard let key = press.key else { continue }
                 if key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter {
                     let mods = key.modifierFlags
-                    if mods.contains(.command) { handlers?.submit(NavigationModifiers(uiKeyModifierFlags: mods)); return }
+                    if mods.contains(.command) { handlers?.commandSubmit(); return }
                     if mods.contains(.shift) || mods.contains(.alternate) { super.pressesBegan(presses, with: event); return }
-                    handlers?.submit(nil)
+                    handlers?.submit()
                     return
                 }
                 if key.keyCode == .keyboardEscape { handlers?.cancel(); return }
@@ -365,9 +215,7 @@ struct CompositionPromptTextView: UIViewRepresentable {
         override var keyCommands: [UIKeyCommand]? {
             var commands: [UIKeyCommand] = [
                 UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleCancel)),
-                UIKeyCommand(input: "\r", modifierFlags: [.command], action: #selector(handleModifierSubmit(_:))),
-                UIKeyCommand(input: "\r", modifierFlags: [.command, .alternate], action: #selector(handleModifierSubmit(_:))),
-                UIKeyCommand(input: "\r", modifierFlags: [.command, .shift], action: #selector(handleModifierSubmit(_:))),
+                UIKeyCommand(input: "\r", modifierFlags: [.command], action: #selector(handleCommandSubmit)),
             ]
             let scopedBindings = MainActor.assumeIsolated { KeymapStore.shared.activeLauncherScopedBindings() }
             for (commandID, binding) in scopedBindings {
@@ -383,8 +231,8 @@ struct CompositionPromptTextView: UIViewRepresentable {
             return commands
         }
 
-        @objc private func handleModifierSubmit(_ command: UIKeyCommand) {
-            handlers?.submit(NavigationModifiers(uiKeyModifierFlags: command.modifierFlags))
+        @objc private func handleCommandSubmit() {
+            handlers?.commandSubmit()
         }
         @objc private func handleCancel() { handlers?.cancel() }
         @objc private func handleLauncherScopedCommand(_ command: UIKeyCommand) {

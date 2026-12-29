@@ -78,9 +78,12 @@ struct LauncherContextHeaderBar<Content: View>: View {
     }
 }
 
-/// Unified 2-tier Omnibar search header: Row 1 shared context strip above Row 2 full-width native input.
+/// Unified 2-tier Omnibar search header: Row 1 shared context strip (or live command preview bar)
+/// above Row 2 full-width native input.
 struct LauncherSearchHeaderView<Row1Content: View>: View {
     let hasActiveHeaderContext: Bool
+    let isCommandSessionHeader: Bool
+    let isImplicitFilterHidden: Bool
     let showsBackButton: Bool
     let scrollAnchorTrigger: Int
     let selectedTab: LauncherTab
@@ -101,28 +104,34 @@ struct LauncherSearchHeaderView<Row1Content: View>: View {
     let onBackspaceWhenEmpty: () -> Void
     var onPipe: (() -> Bool)? = nil
     let onSubmit: () -> Void
+    var onCommandSubmit: (() -> Void)? = nil
     let onShiftSubmit: () -> Void
     let onDispositionSubmit: (DispositionKind) -> Void
     let onLauncherCommand: (String) -> Void
     let onClearQuery: () -> Void
     let onTapBack: () -> Void
     let onClearContext: () -> Void
+    var onEscape: (() -> Void)? = nil
     let onCancel: () -> Void
     @ViewBuilder let row1Content: () -> Row1Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: isImplicitFilterHidden ? 0 : 6) {
             if hasActiveHeaderContext {
-                LauncherContextHeaderBar(
-                    showsBackButton: showsBackButton,
-                    scrollAnchorTrigger: scrollAnchorTrigger,
-                    onTapBack: onTapBack,
-                    onClear: onClearContext,
-                    content: row1Content
-                )
+                if isCommandSessionHeader {
+                    row1Content()
+                } else {
+                    LauncherContextHeaderBar(
+                        showsBackButton: showsBackButton,
+                        scrollAnchorTrigger: scrollAnchorTrigger,
+                        onTapBack: onTapBack,
+                        onClear: onClearContext,
+                        content: row1Content
+                    )
+                }
             }
 
-            if !isEditingCompositionText || isCompact {
+            if !isEditingCompositionText || (isCompact && !isImplicitFilterHidden) {
                 HStack(spacing: 8) {
                     if !hasActiveHeaderContext {
                         Menu {
@@ -165,12 +174,20 @@ struct LauncherSearchHeaderView<Row1Content: View>: View {
                     if isEditingCompositionText {
                         Spacer(minLength: 0)
                     } else {
+                        if isCommandSessionHeader && !isImplicitFilterHidden && !query.isEmpty {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
                         QuickOpenTextField(
                             text: $query,
                             placeholder: placeholder,
                             isFocused: $isSearchFocused,
                             querySelection: querySelection,
                             selectionToken: selectionToken,
+                            isCommandSessionActive: isCommandSessionHeader,
+                            isCollapsed: isImplicitFilterHidden,
                             accessibilityIdentifier: "launcher-input",
                             accessibilityLabel: "Search notes, commands, or actions",
                             onMoveUp: onMoveUp,
@@ -182,11 +199,12 @@ struct LauncherSearchHeaderView<Row1Content: View>: View {
                             onBackspaceWhenEmpty: onBackspaceWhenEmpty,
                             onPipe: onPipe,
                             onSubmit: onSubmit,
+                            onCommandSubmit: onCommandSubmit,
                             onShiftSubmit: onShiftSubmit,
                             onDispositionSubmit: onDispositionSubmit,
                             onLauncherCommand: onLauncherCommand,
                             onSelectTab: onSelectTab,
-                            onCancel: onCancel
+                            onCancel: onEscape ?? onCancel
                         )
                         .frame(minWidth: 140, maxWidth: .infinity)
                         .layoutPriority(1)
@@ -202,16 +220,19 @@ struct LauncherSearchHeaderView<Row1Content: View>: View {
                         .accessibilityLabel("Clear search")
                     }
 
-                    if isCompact {
+                    if isCompact && !isImplicitFilterHidden {
                         Button("Cancel", action: onCancel)
                             .font(.body)
+                            .accessibilityIdentifier("launcher-compact-cancel")
                     }
                 }
+                .opacity(isImplicitFilterHidden ? 0.01 : 1)
+                .allowsHitTesting(!isImplicitFilterHidden)
             }
         }
         .padding(.horizontal, 16)
         .padding(.top, hasActiveHeaderContext ? 9 : 12)
-        .padding(.bottom, 12)
+        .padding(.bottom, isImplicitFilterHidden ? 9 : 12)
         .fixedSize(horizontal: false, vertical: true)
     }
 }

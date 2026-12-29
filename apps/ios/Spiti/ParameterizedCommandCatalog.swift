@@ -166,26 +166,84 @@ final class ParameterizedCommandCatalog {
         parameter: CommandParameter? = nil,
         parameterID: String,
         value: CommandValue,
-        boundArguments: [String: CommandValue] = [:]
+        boundArguments: [String: CommandValue] = [:],
+        liveTargets: LauncherLiveTargetsSnapshot? = nil
     ) -> String {
         let resolvedParam = parameter ?? command(id: commandID)?.parameters.first { $0.id == parameterID }
             ?? ParameterTypeRegistry.shared.resolveSchema(
                 base: command(id: commandID)?.parameters ?? []
             ).parameter(id: parameterID)
-        if let resolvedParam,
-           let typeTitle = ParameterTypeRegistry.shared.displayTitle(
-               for: resolvedParam.semanticType,
-               value: value,
-               parameter: resolvedParam
-           ) {
-            return typeTitle
+        if let resolvedParam, resolvedParam.semanticType == .disposition {
+            if let typeTitle = ParameterTypeRegistry.shared.displayTitle(
+                for: resolvedParam.semanticType,
+                value: value,
+                parameter: resolvedParam
+            ) {
+                return typeTitle
+            }
+            if let handle = LiveTargetHandle(value.stringValue) {
+                return liveTargets?.displayLabel(for: handle) ?? handle.staleLabel
+            }
         }
         return BuiltInExecutableCommands.definition(for: commandID)?.display(parameterID, value, store)
             ?? store?.pluginHost.displayTitle(for: commandID, parameterID: parameterID, value: value)
             ?? value.displayText
     }
 
-    /// Single shared formatter for parameterized command labels across Launcher pills, pins, recents, and keymaps.
+    /// Structured spec-driven preview shared across the Omnibar live command bar,
+    /// Saved Commands, Pinned Commands, and Recents.
+    func commandPreview(
+        canonicalCommandID: String,
+        fallbackTitle: String? = nil,
+        parameterSummary: String? = nil,
+        parameters explicitParameters: [CommandParameter]? = nil,
+        arguments: [String: CommandStepArgument],
+        upstreamFields: [PipelineUpstreamField] = [],
+        includeUnboundRequiredPlaceholders: Bool = false,
+        includePluginPrefix: Bool = true,
+        liveTargets: LauncherLiveTargetsSnapshot? = nil
+    ) -> CommandPreview {
+        let normalized = CommandID.normalize(canonicalCommandID)
+        let descriptor = command(id: normalized)
+        let literalArgs = CommandPipelineStep.literalArguments(in: arguments)
+        let resolvedParameters = explicitParameters
+            ?? parameters(forCommandID: normalized, boundArguments: literalArgs)
+        let resolvedTitle = fallbackTitle
+            ?? descriptor?.title
+            ?? CommandRegistry.builtInsByID[normalized]?.title
+            ?? canonicalCommandID
+        let resolvedSummary = parameterSummary ?? descriptor?.parameterSummary
+        let pluginPrefix: String? = {
+            guard includePluginPrefix,
+                  CommandID.isPluginCommand(normalized),
+                  let hostCmd = store?.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == normalized }) else {
+                return nil
+            }
+            return hostCmd.pluginDisplayName
+        }()
+        return CommandPreviewFormatter.format(
+            fallbackTitle: resolvedTitle,
+            parameterSummary: resolvedSummary,
+            parameters: resolvedParameters,
+            arguments: arguments,
+            upstreamFields: upstreamFields,
+            includeUnboundRequiredPlaceholders: includeUnboundRequiredPlaceholders,
+            pluginPrefix: pluginPrefix,
+            liveTargets: liveTargets
+        ) { param, value in
+            displayArgument(
+                for: normalized,
+                parameter: param,
+                parameterID: param.id,
+                value: value,
+                boundArguments: literalArgs,
+                liveTargets: liveTargets
+            )
+        }
+    }
+
+    /// Single shared plain-text formatter for parameterized command labels across Saved Commands,
+    /// Pinned Commands, Recents, and keymaps.
     func formattedParameterizedTitle(
         pluginHost: SpitiPluginHost,
         canonicalCommandID: String,
@@ -193,45 +251,35 @@ final class ParameterizedCommandCatalog {
         parameterSummary: String?,
         parameters: [CommandParameter],
         boundArguments: [String: CommandValue],
-        includePluginPrefix: Bool
+        includePluginPrefix: Bool,
+        liveTargets: LauncherLiveTargetsSnapshot? = nil
     ) -> String {
-        guard let summary = parameterSummary, !summary.isEmpty else { return fallbackTitle }
-        var rendered = summary
-        for param in parameters {
-            let token = "{\(param.id)}"
-            if let value = boundArguments[param.id], value.isBoundValue {
-                let label = displayArgument(
-                    for: canonicalCommandID,
-                    parameter: param,
-                    parameterID: param.id,
-                    value: value,
-                    boundArguments: boundArguments
-                )
-                rendered = rendered.replacingOccurrences(of: token, with: label)
+        let pluginPrefix: String? = {
+            guard includePluginPrefix,
+                  CommandID.isPluginCommand(canonicalCommandID),
+                  let hostCmd = pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == canonicalCommandID }) else {
+                return nil
             }
-        }
-        if parameters.contains(where: { rendered.contains("{\($0.id)}") }) {
-            let firstValue = parameters.compactMap { parameter -> String? in
-                guard parameter.semanticType != .disposition,
-                      let value = boundArguments[parameter.id],
-                      value.isBoundValue else { return nil }
-                return displayArgument(
-                    for: canonicalCommandID,
-                    parameter: parameter,
-                    parameterID: parameter.id,
-                    value: value,
-                    boundArguments: boundArguments
-                )
-            }.first
-            rendered = firstValue.map { "\(fallbackTitle): \($0)" } ?? fallbackTitle
-        }
-        if includePluginPrefix,
-           CommandID.isPluginCommand(canonicalCommandID),
-           let hostCmd = pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == canonicalCommandID }) {
-            let prefix = "\(hostCmd.pluginDisplayName): "
-            return rendered.hasPrefix(prefix) ? rendered : "\(prefix)\(rendered)"
-        }
-        return rendered
+            return hostCmd.pluginDisplayName
+        }()
+        return CommandPreviewFormatter.format(
+            fallbackTitle: fallbackTitle,
+            parameterSummary: parameterSummary,
+            parameters: parameters,
+            arguments: boundArguments.mapValues(CommandStepArgument.literal),
+            includeUnboundRequiredPlaceholders: false,
+            pluginPrefix: pluginPrefix,
+            liveTargets: liveTargets
+        ) { param, value in
+            displayArgument(
+                for: canonicalCommandID,
+                parameter: param,
+                parameterID: param.id,
+                value: value,
+                boundArguments: boundArguments,
+                liveTargets: liveTargets
+            )
+        }.plainText
     }
 
     static func commandParameters(id: String, pluginHost: SpitiPluginHost?) -> [CommandParameter] {
@@ -508,24 +556,20 @@ final class ParameterizedCommandCatalog {
     func formattedTitle(
         canonicalCommandID: String,
         boundArguments: [String: CommandValue],
-        includePluginPrefix: Bool = true
+        includePluginPrefix: Bool = true,
+        liveTargets: LauncherLiveTargetsSnapshot? = nil
     ) -> String {
         let normalized = CommandID.normalize(canonicalCommandID)
-        if let format = BuiltInExecutableCommands.definition(for: normalized)?.formatTitle {
-            return format(boundArguments, store)
-        }
-        guard let host = store?.pluginHost, let descriptor = command(id: normalized) else {
+        guard command(id: normalized) != nil || CommandRegistry.builtInsByID[normalized] != nil else {
             return canonicalCommandID
         }
-        return formattedParameterizedTitle(
-            pluginHost: host,
+        return commandPreview(
             canonicalCommandID: normalized,
-            fallbackTitle: descriptor.title,
-            parameterSummary: descriptor.parameterSummary,
-            parameters: descriptor.parameters,
-            boundArguments: boundArguments,
-            includePluginPrefix: includePluginPrefix
-        )
+            arguments: boundArguments.mapValues(CommandStepArgument.literal),
+            includeUnboundRequiredPlaceholders: false,
+            includePluginPrefix: includePluginPrefix,
+            liveTargets: liveTargets
+        ).plainText
     }
 
     func displayTitle(for pin: PathPinnedCommand) -> String {

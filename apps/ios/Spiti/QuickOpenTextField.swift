@@ -10,6 +10,8 @@ struct QuickOpenTextField: UIViewRepresentable {
     @Binding var isFocused: Bool
     var querySelection: LauncherQuerySelection = .end
     var selectionToken: UUID = UUID()
+    var isCommandSessionActive: Bool = false
+    var isCollapsed: Bool = false
     var accessibilityIdentifier: String = "launcher-input"
     var accessibilityLabel: String = "Search notes, commands, or actions"
     let onMoveUp: () -> Void
@@ -21,6 +23,7 @@ struct QuickOpenTextField: UIViewRepresentable {
     var onBackspaceWhenEmpty: (() -> Void)? = nil
     var onPipe: (() -> Bool)? = nil
     let onSubmit: () -> Void
+    var onCommandSubmit: (() -> Void)? = nil
     var onShiftSubmit: (() -> Void)? = nil
     var onDispositionSubmit: ((DispositionKind) -> Void)? = nil
     var onLauncherCommand: ((String) -> Void)? = nil
@@ -61,9 +64,9 @@ struct QuickOpenTextField: UIViewRepresentable {
             uiView.text = text
         }
 
-        if isFocused, uiView.window != nil, !uiView.isFirstResponder {
+        if isFocused, uiView.window != nil, !uiView.isInDismissingViewController, !uiView.isFirstResponder {
             DispatchQueue.main.async {
-                guard self.isFocused, uiView.window != nil else { return }
+                guard self.isFocused, uiView.window != nil, !uiView.isInDismissingViewController else { return }
                 if !uiView.isFirstResponder {
                     uiView.becomeFirstResponder()
                 }
@@ -96,6 +99,9 @@ struct QuickOpenTextField: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: KeyCommandTextField, context: Context) -> CGSize? {
         let width = proposal.width ?? uiView.intrinsicContentSize.width
+        if isCollapsed {
+            return CGSize(width: max(width, 1), height: 1)
+        }
         let intrinsicHeight = uiView.sizeThatFits(CGSize(width: max(width, 1), height: .greatestFiniteMagnitude)).height
         let height = max(30, ceil(intrinsicHeight))
         return CGSize(width: width, height: height)
@@ -139,6 +145,7 @@ struct QuickOpenTextField: UIViewRepresentable {
         func moveRightAtEnd() { parent.onMoveRightAtEnd?() }
         func moveLeftAtStart() { parent.onMoveLeftAtStart?() }
         func backspaceWhenEmpty() { parent.onBackspaceWhenEmpty?() }
+        func commandSubmit() { parent.onCommandSubmit?() }
         func shiftSubmit() { parent.onShiftSubmit?() }
         func dispositionSubmit(_ disposition: DispositionKind) { parent.onDispositionSubmit?(disposition) }
         func launcherCommand(_ commandID: String) { parent.onLauncherCommand?(commandID) }
@@ -148,6 +155,17 @@ struct QuickOpenTextField: UIViewRepresentable {
 
     final class KeyCommandTextField: UITextField {
         weak var handlers: Coordinator?
+
+        var isInDismissingViewController: Bool {
+            var responder: UIResponder? = next
+            while let current = responder {
+                if let vc = current as? UIViewController, vc.isBeingDismissed {
+                    return true
+                }
+                responder = current.next
+            }
+            return false
+        }
 
         private var caretBounds: (length: Int, start: Int, end: Int) {
             let length = offset(from: beginningOfDocument, to: endOfDocument)
@@ -174,6 +192,17 @@ struct QuickOpenTextField: UIViewRepresentable {
                    return key.modifierFlags.subtracting(.shift).isEmpty
                }) {
                 handlers?.cancel()
+                return
+            }
+            if markedTextRange == nil,
+               handlers?.parent.isCommandSessionActive == true,
+               handlers?.parent.onCommandSubmit != nil,
+               presses.contains(where: { press in
+                   guard let key = press.key,
+                         key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter else { return false }
+                   return key.modifierFlags.contains(.command)
+               }) {
+                handlers?.commandSubmit()
                 return
             }
             if markedTextRange == nil {
@@ -220,7 +249,7 @@ struct QuickOpenTextField: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            guard window != nil, let handlers, handlers.parent.isFocused else { return }
+            guard window != nil, !isInDismissingViewController, let handlers, handlers.parent.isFocused else { return }
             let applyPendingSelection: () -> Void = { [weak self] in
                 guard let self, let handlers = self.handlers else { return }
                 if handlers.lastAppliedSelectionToken != handlers.parent.selectionToken {
@@ -232,7 +261,10 @@ struct QuickOpenTextField: UIViewRepresentable {
                 applyPendingSelection()
             } else {
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.window != nil, self.handlers?.parent.isFocused == true else { return }
+                    guard let self,
+                          self.window != nil,
+                          !self.isInDismissingViewController,
+                          self.handlers?.parent.isFocused == true else { return }
                     if !self.isFirstResponder {
                         self.becomeFirstResponder()
                     }
@@ -257,6 +289,14 @@ struct QuickOpenTextField: UIViewRepresentable {
             }
             if handlers?.parent.onShiftTab != nil {
                 commands.append(shiftTab)
+            }
+            let inCommandSession = handlers?.parent.isCommandSessionActive == true
+            if inCommandSession, handlers?.parent.onCommandSubmit != nil {
+                commands.append(UIKeyCommand(
+                    input: "\r",
+                    modifierFlags: [.command],
+                    action: #selector(handleCommandSubmit)
+                ))
             }
 
             // Single declarative table for launcher-reserved navigation keys
@@ -316,6 +356,7 @@ struct QuickOpenTextField: UIViewRepresentable {
                         ))
                     }
                 case .dispositionSubmit(let action):
+                    guard !inCommandSession else { continue }
                     commands.append(UIKeyCommand(
                         title: "",
                         action: #selector(handleDispositionReturn(_:)),
@@ -351,6 +392,7 @@ struct QuickOpenTextField: UIViewRepresentable {
         @objc private func handleMoveDown() { handlers?.moveDown() }
         @objc private func handleTab() { handlers?.tabComplete() }
         @objc private func handleShiftTab() { handlers?.shiftTab() }
+        @objc private func handleCommandSubmit() { handlers?.commandSubmit() }
         @objc private func handleShiftReturn() { handlers?.shiftSubmit() }
         @objc private func handleSelectTab1() { handlers?.selectTab(.pinned) }
         @objc private func handleSelectTab2() { handlers?.selectTab(.recent) }

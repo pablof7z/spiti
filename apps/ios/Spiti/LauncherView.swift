@@ -9,6 +9,8 @@ struct LauncherView: View {
     let activeFolder: String?
     let layoutScope: WorkspaceLayoutScope
     let layoutName: String
+    let liveTargets: LauncherLiveTargetsSnapshot
+    let isPresented: Bool
     @Binding var presentation: LauncherPresentationState
     let globalCommandsProvider: () -> [LauncherCommand]
     let scopedCommandsProvider: (CanonicalLogicalPath) -> [LauncherCommand]
@@ -32,6 +34,7 @@ struct LauncherView: View {
 
     private var completionRequest: CommandParameterBindingEngine.CompletionRequest? {
         guard let session = presentation.commandSession,
+              case .parameterValue = session.mode,
               let parameter = session.activeParameter,
               parameter.kind != .text || parameter.semanticType == .disposition else { return nil }
         let scopePath = session.contextLogicalPath.map { CanonicalLogicalPath($0) } ?? presentation.pathScope
@@ -104,6 +107,8 @@ struct LauncherView: View {
         activeFolder: String?,
         layoutScope: WorkspaceLayoutScope = .fullVault,
         layoutName: String = "Default",
+        liveTargets: LauncherLiveTargetsSnapshot = .empty,
+        isPresented: Bool = true,
         presentation: Binding<LauncherPresentationState>,
         globalCommandsProvider: @escaping () -> [LauncherCommand],
         scopedCommandsProvider: @escaping (CanonicalLogicalPath) -> [LauncherCommand],
@@ -117,6 +122,8 @@ struct LauncherView: View {
         self.activeFolder = activeFolder
         self.layoutScope = layoutScope
         self.layoutName = layoutName
+        self.liveTargets = liveTargets
+        self.isPresented = isPresented
         self._presentation = presentation
         self.globalCommandsProvider = globalCommandsProvider
         self.scopedCommandsProvider = scopedCommandsProvider
@@ -196,11 +203,15 @@ struct LauncherView: View {
         if let session = presentation.commandSession {
             switch session.mode {
             case .parameterList:
-                return "Filter options or press ↩ to \(session.footerVerb)…"
+                return ""
             case .pipeCommandPicker:
                 return "Choose next command…"
             case .saveTitle:
-                return session.resolvedTitle(catalog: store.commandCatalog)
+                return session.resolvedTitle(catalog: store.commandCatalog, liveTargets: liveTargets)
+            case .dispositionSplitSize(_, let direction, _):
+                return direction.splitAxis == .vertical
+                    ? "Choose width (e.g. 25%, 360px)…"
+                    : "Choose height (e.g. 25%, 360px)…"
             case .parameterValue(let id, _):
                 if let param = session.activeStep.resolvedSchema.parameter(id: id) {
                     if param.semanticType == .disposition {
@@ -212,7 +223,7 @@ struct LauncherView: View {
                     case .text: return "Type \(param.placeholder)…"
                     }
                 }
-                return "Filter options…"
+                return "Choose option…"
             }
         }
         if let scope = activeScope {
@@ -301,8 +312,14 @@ struct LauncherView: View {
             }
         }
         .onDisappear {
+            isSearchFocused = false
             bindingEngine.reset()
             stopRecording(restoreFocus: false)
+        }
+        .onChange(of: isPresented) { _, open in
+            if !open {
+                isSearchFocused = false
+            }
         }
         .onChange(of: filterKey) { previous, current in
             if previous.query != current.query {
@@ -540,9 +557,13 @@ struct LauncherView: View {
     }
 
     private var searchHeader: some View {
-        LauncherSearchHeaderView(
+        let activeCommandSession = presentation.commandSession
+        let isImplicitParameterFilter = activeCommandSession?.mode == .parameterList && query.isEmpty
+        return LauncherSearchHeaderView(
             hasActiveHeaderContext: presentation.hasActiveHeaderContext,
-            showsBackButton: presentation.commandSession != nil,
+            isCommandSessionHeader: activeCommandSession != nil,
+            isImplicitFilterHidden: isImplicitParameterFilter,
+            showsBackButton: activeCommandSession != nil,
             scrollAnchorTrigger: headerContextScrollTrigger,
             selectedTab: selectedTab,
             query: queryBinding,
@@ -562,6 +583,7 @@ struct LauncherView: View {
             onBackspaceWhenEmpty: { popScopeLevel() },
             onPipe: { beginPipeSelection() },
             onSubmit: { submitSelectedItem() },
+            onCommandSubmit: { submitCommandSessionWithCommandReturn() },
             onShiftSubmit: { submitTypedCreateIfPossible() },
             onDispositionSubmit: { disposition in
                 let mods = keymap.navigationModifiers.modifiers(for: disposition) ?? []
@@ -573,20 +595,11 @@ struct LauncherView: View {
             onClearQuery: { presentation.query = "" },
             onTapBack: { popScopeLevel() },
             onClearContext: { clearAllHeaderContext() },
+            onEscape: { handleEscape() },
             onCancel: dismissLauncher
         ) {
-            if let session = presentation.commandSession {
-                if session.isMultiStep {
-                    commandSessionPipelineHeader(session)
-                } else {
-                    LauncherCommandOptionsHeaderView(
-                        session: session,
-                        displayTitle: session.resolvedTitle(catalog: store.commandCatalog),
-                        canPipe: canPipeNextStep(session),
-                        onTapBack: { popScopeLevel() },
-                        onBeginPipe: { _ = beginPipeSelection() }
-                    )
-                }
+            if let session = activeCommandSession {
+                commandSessionPreviewBar(session)
             } else {
                 if let defaultTarget = presentation.defaultTarget {
                     LauncherDefaultTargetPill(
@@ -641,11 +654,17 @@ struct LauncherView: View {
     // MARK: - Unified Command Session (Options, Prompting, Dynamic Schemas & Piping)
 
     @ViewBuilder
-    private func commandSessionPipelineHeader(_ session: LauncherCommandSession) -> some View {
-        LauncherPipelineHeaderView(
+    private func commandSessionPreviewBar(_ session: LauncherCommandSession) -> some View {
+        LauncherCommandPreviewBar(
             session: session,
             commandCatalog: store.commandCatalog,
+            liveTargets: liveTargets,
+            scrollAnchorTrigger: headerContextScrollTrigger,
             canPipe: canPipeNextStep(session),
+            showsKeyboardHints: showsKeyboardHints,
+            isCompact: horizontalSizeClass == .compact,
+            isRefreshing: isRefreshingSession,
+            onTapBack: { popScopeLevel() },
             onFocusSlot: { stepIndex, paramID in
                 guard !isRefreshingSession else { return }
                 var updated = session
@@ -666,7 +685,7 @@ struct LauncherView: View {
                 updated.activeStepIndex = stepIndex
                 let effect = updated.activeStep.setBinding(binding, for: parameterID)
                 updated.mode = .parameterList
-                updated.selectedRowID = LauncherCommandSession.executeRowID
+                updated.selectedRowID = updated.parameterRowID(stepIndex: stepIndex, parameterID: parameterID)
                 presentation.commandSession = updated
                 presentation.query = ""
                 if let selectorID = effect.refreshSelectorID {
@@ -679,7 +698,9 @@ struct LauncherView: View {
                 }
                 isSearchFocused = true
             },
-            onBeginPipe: { _ = beginPipeSelection() }
+            onBeginPipe: { _ = beginPipeSelection() },
+            onRun: { runCommandSessionFromPrimaryAction() },
+            onCancel: dismissLauncher
         )
     }
 
@@ -841,16 +862,19 @@ struct LauncherView: View {
                 text: queryBinding,
                 placeholder: activeParam.placeholder,
                 focusToken: session.activeStepIndex,
-                onSubmit: { modifiers in
-                    commitCommandSessionTextParameter(allowExecute: true, explicitModifiers: modifiers)
+                onSubmit: {
+                    commitCommandSessionTextParameter(allowExecute: true, forceExecute: false)
+                },
+                onCommandSubmit: {
+                    commitCommandSessionTextParameter(allowExecute: true, forceExecute: true)
                 },
                 onCommitWithoutExecuting: {
-                    commitCommandSessionTextParameter(allowExecute: false, explicitModifiers: nil)
+                    commitCommandSessionTextParameter(allowExecute: false, forceExecute: false)
                 },
                 onBackspaceWhenEmpty: {
                     popScopeLevel()
                 },
-                onCancel: dismissLauncher,
+                onCancel: handleEscape,
                 onLauncherCommand: { commandID in
                     handleLauncherScopedCommand(commandID)
                 }
@@ -859,7 +883,7 @@ struct LauncherView: View {
             #if !targetEnvironment(macCatalyst)
             .safeAreaInset(edge: .bottom, alignment: .leading) {
                 Button("Continue") {
-                    commitCommandSessionTextParameter(allowExecute: true, explicitModifiers: nil)
+                    commitCommandSessionTextParameter(allowExecute: true, forceExecute: false)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Color.spitiAccent)
@@ -882,10 +906,14 @@ struct LauncherView: View {
                 session: session,
                 rows: rows,
                 selectedRowID: session.selectedRowID ?? rows.first?.id,
-                isLoadingCompletions: isLoadingCompletions
-            ) { row in
-                applyCommandOptionRow(row, allowExecute: true)
-            }
+                isLoadingCompletions: isLoadingCompletions,
+                onSelectRow: { row in
+                    applyCommandOptionRow(row, activation: .select)
+                },
+                onDrillInRow: { row in
+                    applyCommandOptionRow(row, activation: .drillIn)
+                }
+            )
         }
     }
 
@@ -1091,6 +1119,8 @@ struct LauncherView: View {
             .padding(.vertical, 8)
             .background(Color(uiColor: .secondarySystemGroupedBackground))
             .accessibilityIdentifier("launcher-conflict-bar")
+        } else if let session = presentation.commandSession {
+            commandSessionFooter(session)
         } else {
             HStack(spacing: 12) {
                 if recordingTarget != nil {
@@ -1099,15 +1129,6 @@ struct LauncherView: View {
                         .foregroundStyle(recordingHint == nil ? Color.primary : Color.orange)
                         .fontWeight(.medium)
                         .accessibilityIdentifier("launcher-footer-recording")
-                } else if isEditingCommandText {
-                    #if targetEnvironment(macCatalyst)
-                    HStack(spacing: 12) {
-                        keyHint("↩", label: "Continue")
-                        keyHint("⇧↩", label: "New line")
-                    }
-                    .font(.caption)
-                    .accessibilityIdentifier("launcher-footer-composition-text")
-                    #endif
                 } else if let activeItem,
                           let suffix = WorkspaceNavigationPolicy.feedforwardSuffix(
                               for: activeItem.openTargetCapabilities(catalog: store.commandCatalog),
@@ -1128,8 +1149,6 @@ struct LauncherView: View {
 
                 Spacer(minLength: 8)
 
-                let canPinOrHotkey = presentation.commandSession == nil
-                    || presentation.commandSession?.savedPipelineID != nil
                 if horizontalSizeClass != .compact && recordingTarget == nil {
                     HStack(spacing: 10) {
                         if let activeItem,
@@ -1141,10 +1160,10 @@ struct LauncherView: View {
                            ) {
                             keyHint("Tab", label: tabHint)
                         }
-                        if canPinOrHotkey, let pinHint = keymap.displayString(forCommandID: CommandID.launcherTogglePin) {
+                        if let pinHint = keymap.displayString(forCommandID: CommandID.launcherTogglePin) {
                             keyHint(pinHint, label: "pin")
                         }
-                        if canPinOrHotkey, let recordHint = keymap.displayString(forCommandID: CommandID.launcherRecordHotkey) {
+                        if let recordHint = keymap.displayString(forCommandID: CommandID.launcherRecordHotkey) {
                             keyHint(recordHint, label: "hotkey")
                         }
                     }
@@ -1157,6 +1176,104 @@ struct LauncherView: View {
             .padding(.vertical, 10)
             .background(Color(uiColor: .secondarySystemGroupedBackground))
         }
+    }
+
+    @ViewBuilder
+    private func commandSessionFooter(_ session: LauncherCommandSession) -> some View {
+        let verb = session.primaryActionTitle
+        let rows = (session.isEditingTextParameter || session.isEditingSaveTitle || session.isPickingNextPipeCommand)
+            ? []
+            : currentCommandOptionRows(for: session)
+        let selectedRow = rows.first(where: { $0.id == session.selectedRowID }) ?? rows.first
+
+        HStack(spacing: 12) {
+            if recordingTarget != nil {
+                Text(recordingHint ?? "Press a shortcut · ⌫ clear · Esc cancel")
+                    .font(.caption)
+                    .foregroundStyle(recordingHint == nil ? Color.primary : Color.orange)
+                    .fontWeight(.medium)
+                    .accessibilityIdentifier("launcher-footer-recording")
+            } else {
+                HStack(spacing: 12) {
+                    switch session.mode {
+                    case .parameterList:
+                        if let selectedRow {
+                            keyHint("↩", label: selectedRow.kind == .saveAsCommand ? "Save" : "Edit")
+                        } else {
+                            keyHint("↩", label: verb)
+                        }
+                        keyHint("⌘↩", label: verb)
+                        keyHint("Esc", label: "Back")
+
+                    case .parameterValue(_, let executeWhenReady):
+                        if session.isEditingTextParameter {
+                            keyHint("↩", label: executeWhenReady ? verb : "Apply")
+                            if !executeWhenReady {
+                                keyHint("⌘↩", label: verb)
+                            }
+                            keyHint("⇧↩", label: "New line")
+                            keyHint("Esc", label: "Back")
+                        } else {
+                            keyHint("↩", label: executeWhenReady ? verb : "Select")
+                            if selectedRow?.hasChildren == true {
+                                keyHint("→", label: "Size")
+                            }
+                            if !executeWhenReady {
+                                keyHint("⌘↩", label: verb)
+                            }
+                            keyHint("Esc", label: "Back")
+                        }
+
+                    case .dispositionSplitSize(_, _, let executeWhenReady):
+                        keyHint("↩", label: executeWhenReady ? verb : "Select")
+                        if !executeWhenReady {
+                            keyHint("⌘↩", label: verb)
+                        }
+                        keyHint("Esc", label: "Back")
+
+                    case .saveTitle:
+                        keyHint("↩", label: "Save")
+                        keyHint("Esc", label: "Back")
+
+                    case .pipeCommandPicker:
+                        keyHint("↩", label: "Add step")
+                        keyHint("Esc", label: "Back")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(
+                    session.isEditingTextParameter
+                        ? "launcher-footer-composition-text"
+                        : "launcher-footer-command-session"
+                )
+            }
+
+            Spacer(minLength: 8)
+
+            if horizontalSizeClass != .compact && recordingTarget == nil {
+                HStack(spacing: 10) {
+                    if canPipeNextStep(session) {
+                        keyHint("|", label: "pipe")
+                    }
+                    if session.savedPipelineID != nil,
+                       let pinHint = keymap.displayString(forCommandID: CommandID.launcherTogglePin) {
+                        keyHint(pinHint, label: "pin")
+                    }
+                    if session.savedPipelineID != nil,
+                       let recordHint = keymap.displayString(forCommandID: CommandID.launcherRecordHotkey) {
+                        keyHint(recordHint, label: "hotkey")
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
     }
 
     private func keyHint(_ key: String, label: String) -> some View {
@@ -1240,7 +1357,7 @@ struct LauncherView: View {
     private func handleLauncherScopedCommand(_ commandID: String) {
         if let session = presentation.commandSession {
             guard let target = session.reusableTarget else { return }
-            let label = session.resolvedTitle(catalog: store.commandCatalog)
+            let label = session.resolvedTitle(catalog: store.commandCatalog, liveTargets: liveTargets)
             switch commandID {
             case CommandID.launcherTogglePin:
                 pinStore.togglePin(target)
@@ -1268,13 +1385,21 @@ struct LauncherView: View {
         }
     }
 
+    private func handleEscape() {
+        if presentation.commandSession != nil {
+            popScopeLevel()
+        } else {
+            dismissLauncher()
+        }
+    }
+
     private func dismissLauncher() {
         isSearchFocused = false
         onDismiss()
     }
 
     private func selectTab(_ tab: LauncherTab) {
-        guard presentation.commandSession == nil else { return }
+        guard isPresented, presentation.commandSession == nil else { return }
         let current = activeScope
         let hasDescendants = current.map { cachedVisibleParentScopes.contains($0.logicalPath) } ?? false
         let resolved = LauncherScope.resolvedState(
@@ -1315,7 +1440,7 @@ struct LauncherView: View {
 
     private func completeSelectedItem(mode: LauncherDrillMode = .tab) {
         if presentation.commandSession != nil {
-            drillInSelectedCommandOption(allowExecute: false)
+            activateSelectedCommandOption(via: .drillIn)
             return
         }
         guard let item = selectedItem else { return }
@@ -1355,7 +1480,6 @@ struct LauncherView: View {
     private func popScopeLevel() {
         guard !isRefreshingSession else { return }
         let hadScope = activeScope != nil
-        let hadQuery = !query.isEmpty
         let outcome = presentation.popTopContext(
             activeScope: activeScope,
             hasVisibleDescendants: activeScope.map { cachedVisibleParentScopes.contains($0.logicalPath) } ?? false
@@ -1367,9 +1491,7 @@ struct LauncherView: View {
             bindingEngine.reset()
             isSearchFocused = true
             if let parentItemID {
-                if hadQuery {
-                    pendingRestoredSelectionID = parentItemID
-                }
+                pendingRestoredSelectionID = parentItemID
                 selectedItemID = parentItemID
             }
         case .poppedScope:
@@ -1391,7 +1513,8 @@ struct LauncherView: View {
         session.rows(
             query: query,
             catalog: store.commandCatalog,
-            completions: sessionCompletions
+            completions: sessionCompletions,
+            liveTargets: liveTargets
         )
     }
 
@@ -1484,7 +1607,7 @@ struct LauncherView: View {
         return true
     }
 
-    private func drillInSelectedCommandOption(allowExecute: Bool) {
+    private func activateSelectedCommandOption(via activation: LauncherCommandSession.RowActivation) {
         guard let session = presentation.commandSession else { return }
         if session.isPickingNextPipeCommand {
             let ranked = rankedPipeCommands(for: session)
@@ -1495,13 +1618,29 @@ struct LauncherView: View {
         }
         let rows = currentCommandOptionRows(for: session)
         let targetRow = rows.first(where: { $0.id == session.selectedRowID }) ?? rows.first
-        guard let targetRow else { return }
-        applyCommandOptionRow(targetRow, allowExecute: allowExecute)
+        guard let targetRow else {
+            if activation == .select && session.mode == .parameterList && session.isFullyBound {
+                executeCommandSession(session, explicitModifiers: nil)
+            }
+            return
+        }
+        applyCommandOptionRow(targetRow, activation: activation)
     }
 
-    private func applyCommandOptionRow(_ row: LauncherOptionRow, allowExecute: Bool) {
+    private func syncOpenURICapabilitiesIfNeeded(_ session: inout LauncherCommandSession) {
+        guard session.activeStep.commandID == CommandID.openURI else { return }
+        session.activeStep.baseParameters = store.commandCatalog.parameters(
+            forCommandID: CommandID.openURI,
+            boundArguments: session.activeStep.literalArguments
+        )
+    }
+
+    private func applyCommandOptionRow(
+        _ row: LauncherOptionRow,
+        activation: LauncherCommandSession.RowActivation
+    ) {
         guard !isRefreshingSession, var session = presentation.commandSession else { return }
-        switch session.drillIn(row: row, allowExecute: allowExecute) {
+        switch session.activate(row: row, via: activation) {
         case .drilled:
             presentation.commandSession = session
             if session.isEditingTextParameter, let param = session.activeParameter {
@@ -1512,6 +1651,7 @@ struct LauncherView: View {
                 isSearchFocused = true
             }
         case .updatedValue(let refreshSelectorID):
+            syncOpenURICapabilitiesIfNeeded(&session)
             presentation.commandSession = session
             presentation.query = ""
             isSearchFocused = true
@@ -1524,6 +1664,7 @@ struct LauncherView: View {
                 )
             }
         case .execute(let refreshSelectorID):
+            syncOpenURICapabilitiesIfNeeded(&session)
             presentation.commandSession = session
             presentation.query = ""
             if let refreshSelectorID {
@@ -1545,11 +1686,12 @@ struct LauncherView: View {
 
     private func commitCommandSessionTextParameter(
         allowExecute: Bool,
-        explicitModifiers: NavigationModifiers?
+        forceExecute: Bool
     ) {
         guard !isRefreshingSession, var session = presentation.commandSession else { return }
-        switch session.commitTextParameter(value: query, allowExecute: allowExecute) {
+        switch session.commitTextParameter(value: query, allowExecute: allowExecute, forceExecute: forceExecute) {
         case .execute(let refreshSelectorID):
+            syncOpenURICapabilitiesIfNeeded(&session)
             presentation.commandSession = session
             presentation.query = ""
             if let refreshSelectorID {
@@ -1557,17 +1699,18 @@ struct LauncherView: View {
                     step: session.activeStep,
                     snapshot: session.snapshot,
                     selectorIDs: [refreshSelectorID],
-                    executeWhenReady: true,
-                    explicitModifiers: explicitModifiers
+                    executeWhenReady: true
                 )
             } else {
-                executeCommandSession(session, explicitModifiers: explicitModifiers)
+                executeCommandSession(session, explicitModifiers: nil)
             }
         case .drilled:
+            syncOpenURICapabilitiesIfNeeded(&session)
             presentation.commandSession = session
             presentation.query = ""
             isSearchFocused = !session.isEditingTextParameter
         case .updatedValue(let refreshSelectorID):
+            syncOpenURICapabilitiesIfNeeded(&session)
             presentation.commandSession = session
             presentation.query = ""
             isSearchFocused = true
@@ -1582,6 +1725,67 @@ struct LauncherView: View {
         case .savePipeline(let title):
             saveCommandSessionAsPipeline(session, title: title)
         case .noop:
+            break
+        }
+    }
+
+    private func runCommandSessionFromPrimaryAction() {
+        guard !isRefreshingSession, let session = presentation.commandSession else { return }
+        if session.isEditingTextParameter {
+            commitCommandSessionTextParameter(allowExecute: true, forceExecute: true)
+            return
+        }
+        executeCommandSession(session, explicitModifiers: nil)
+    }
+
+    private func submitCommandSessionWithCommandReturn() {
+        guard !isRefreshingSession, let session = presentation.commandSession else { return }
+        if session.isPickingNextPipeCommand {
+            let ranked = rankedPipeCommands(for: session)
+            if let chosen = ranked.first(where: { $0.descriptor.id == selectedPipeCommandID }) ?? ranked.first {
+                selectPipeCommand(chosen.descriptor)
+            }
+            return
+        }
+        if session.isEditingSaveTitle {
+            var updated = session
+            let fallback = updated.resolvedTitle(catalog: store.commandCatalog, liveTargets: liveTargets)
+            if case .savePipeline(let title) = updated.commitSaveTitle(value: query, fallbackTitle: fallback) {
+                saveCommandSessionAsPipeline(updated, title: title)
+            }
+            return
+        }
+        if session.isEditingTextParameter {
+            commitCommandSessionTextParameter(allowExecute: true, forceExecute: true)
+            return
+        }
+        switch session.mode {
+        case .parameterValue, .dispositionSplitSize:
+            let rows = currentCommandOptionRows(for: session)
+            if let targetRow = rows.first(where: { $0.id == session.selectedRowID }) ?? rows.first {
+                var updated = session
+                let outcome = updated.applyAndExecute(row: targetRow)
+                if outcome.shouldExecute {
+                    syncOpenURICapabilitiesIfNeeded(&updated)
+                    presentation.commandSession = updated
+                    presentation.query = ""
+                    if let selectorID = outcome.refreshSelectorID {
+                        refreshSessionDynamicSchemas(
+                            step: updated.activeStep,
+                            snapshot: updated.snapshot,
+                            selectorIDs: [selectorID],
+                            executeWhenReady: true
+                        )
+                    } else {
+                        executeCommandSession(updated, explicitModifiers: nil)
+                    }
+                    return
+                }
+            }
+            executeCommandSession(session, explicitModifiers: nil)
+        case .parameterList:
+            executeCommandSession(session, explicitModifiers: nil)
+        case .pipeCommandPicker, .saveTitle:
             break
         }
     }
@@ -1638,7 +1842,9 @@ struct LauncherView: View {
 
         var steps = readySession.toPipelineSteps()
         if steps.count == 1 {
-            if let capabilities = OpenTargetCapabilities(from: readySession.parameters),
+            if let explicitModifiers,
+               !explicitModifiers.isEmpty,
+               let capabilities = OpenTargetCapabilities(from: readySession.parameters),
                let modifierOverride = WorkspaceNavigationPolicy.modifierDisposition(
                    for: capabilities,
                    surface: .launcher,
@@ -1698,44 +1904,21 @@ struct LauncherView: View {
             }
             if session.isEditingSaveTitle {
                 var updated = session
-                let fallback = updated.resolvedTitle(catalog: store.commandCatalog)
+                let fallback = updated.resolvedTitle(catalog: store.commandCatalog, liveTargets: liveTargets)
                 if case .savePipeline(let title) = updated.commitSaveTitle(value: query, fallbackTitle: fallback) {
                     saveCommandSessionAsPipeline(updated, title: title)
                 }
                 return
             }
             if session.isEditingTextParameter {
-                commitCommandSessionTextParameter(allowExecute: true, explicitModifiers: explicitModifiers)
+                commitCommandSessionTextParameter(allowExecute: true, forceExecute: false)
                 return
             }
             if explicitModifiers != nil {
-                if case .parameterValue = session.mode {
-                    let rows = currentCommandOptionRows(for: session)
-                    if let targetRow = rows.first(where: { $0.id == session.selectedRowID }) ?? rows.first {
-                        var updated = session
-                        let outcome = updated.applyAndExecute(row: targetRow)
-                        if outcome.shouldExecute {
-                            presentation.commandSession = updated
-                            presentation.query = ""
-                            if let selectorID = outcome.refreshSelectorID {
-                                refreshSessionDynamicSchemas(
-                                    step: updated.activeStep,
-                                    snapshot: updated.snapshot,
-                                    selectorIDs: [selectorID],
-                                    executeWhenReady: true,
-                                    explicitModifiers: explicitModifiers
-                                )
-                            } else {
-                                executeCommandSession(updated, explicitModifiers: explicitModifiers)
-                            }
-                            return
-                        }
-                    }
-                }
-                executeCommandSession(session, explicitModifiers: explicitModifiers)
+                submitCommandSessionWithCommandReturn()
                 return
             }
-            drillInSelectedCommandOption(allowExecute: true)
+            activateSelectedCommandOption(via: .select)
             return
         }
         refreshRankingIfInputChanged()
@@ -1749,9 +1932,9 @@ struct LauncherView: View {
     private func submitTypedCreateIfPossible() {
         if let session = presentation.commandSession {
             if session.isEditingTextParameter {
-                commitCommandSessionTextParameter(allowExecute: true, explicitModifiers: nil)
+                commitCommandSessionTextParameter(allowExecute: true, forceExecute: false)
             } else {
-                drillInSelectedCommandOption(allowExecute: true)
+                activateSelectedCommandOption(via: .select)
             }
             return
         }

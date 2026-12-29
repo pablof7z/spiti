@@ -1054,14 +1054,14 @@ enum LauncherRanker {
         // Leading `>` forces command-only mode anywhere (scoped or root).
         if input.mode == .command {
             let activeCommands = activeScope == nil ? globalCommands : scopedCommands
-            return rankCommandsOnly(query: query, commands: activeCommands, context: context)
+            return rankCommandsOnly(query: query, commands: activeCommands, activeScope: activeScope, context: context)
         }
 
         // Inside a path scope (drilled in via Tab or Right Arrow):
         // `tab == .commands` represents scoped actions; any other tab represents subtree browsing.
         if let activeScope {
             if tab == .commands {
-                return rankCommandsOnly(query: query, commands: scopedCommands, context: context)
+                return rankCommandsOnly(query: query, commands: scopedCommands, activeScope: activeScope, context: context)
             }
             return rankScoped(query: query, scope: activeScope, context: context)
         }
@@ -1289,22 +1289,26 @@ enum LauncherRanker {
     private static func rankCommandsOnly(
         query: String,
         commands: [LauncherCommandDescriptor],
+        activeScope: CanonicalLogicalPath? = nil,
         context: RankContext
     ) -> [LauncherItem] {
         guard !commands.isEmpty else { return [] }
 
         if query.isEmpty {
+            var leadingOpenItems: [LauncherCommandDescriptor] = []
             var recentItems: [(date: Date, cmd: LauncherCommandDescriptor)] = []
             var restItems: [LauncherCommandDescriptor] = []
             for cmd in commands {
-                if let hist = context.history[cmd.target] {
+                if let activeScope, cmd.target.openLogicalPath == activeScope {
+                    leadingOpenItems.append(cmd)
+                } else if let hist = context.history[cmd.target] {
                     recentItems.append((hist.lastUsedAt, cmd))
                 } else {
                     restItems.append(cmd)
                 }
             }
             recentItems.sort { $0.date > $1.date }
-            let ordered = recentItems.map(\.cmd) + restItems
+            let ordered = leadingOpenItems + recentItems.map(\.cmd) + restItems
             return ordered.prefix(context.limit).map { cmd in
                 LauncherItem(
                     kind: .command(descriptor: cmd),
@@ -1426,7 +1430,7 @@ enum LauncherRanker {
                 ))
             }
 
-            for cmd in context.scopedCommands {
+            for cmd in context.scopedCommands where cmd.target.openLogicalPath != scope {
                 guard results.count < context.limit else { break }
                 results.append(LauncherItem(
                     kind: .command(descriptor: cmd),

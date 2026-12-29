@@ -59,21 +59,17 @@ final class CommandPipelineNativeUITests: XCTestCase {
         )
         session.appendPipedCommand(command)
         withMountedViews(VStack {
-            LauncherContextHeaderBar(
-                showsBackButton: true,
-                scrollAnchorTrigger: 0,
+            LauncherCommandPreviewBar(
+                session: session,
+                commandCatalog: store.commandCatalog,
+                canPipe: true,
                 onTapBack: {},
-                onClear: {}
-            ) {
-                LauncherPipelineHeaderView(
-                    session: session,
-                    commandCatalog: store.commandCatalog,
-                    canPipe: true,
-                    onFocusSlot: { _, _ in },
-                    onBindOutput: { _, _, _ in },
-                    onBeginPipe: {}
-                )
-            }
+                onFocusSlot: { _, _ in },
+                onBindOutput: { _, _, _ in },
+                onBeginPipe: {},
+                onRun: {},
+                onCancel: {}
+            )
             PipeSelectionExample(command: command)
         }) { views in
             XCTAssertTrue(views.contains { $0 is UICollectionView })

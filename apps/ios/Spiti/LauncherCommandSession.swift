@@ -21,10 +21,10 @@ enum LauncherCaretBoundary {
 /// A single row rendered in the Omnibar command parameter surface.
 struct LauncherOptionRow: Identifiable, Equatable, Hashable, Sendable {
     enum Kind: Equatable, Hashable, Sendable {
-        case execute
         case parameterOption(stepIndex: Int, parameter: CommandParameter)
         case saveAsCommand
         case parameterCompletion(parameterID: String, value: String)
+        case splitSizeChoice(parameterID: String, direction: SplitDirection, size: SplitPaneSize?)
         case clearParameter(parameterID: String)
     }
 
@@ -40,27 +40,37 @@ struct LauncherOptionRow: Identifiable, Equatable, Hashable, Sendable {
 
 /// Unified Omnibar command-binding state machine covering single-command options (`→`),
 /// saved command editing (`→` on `.pipeline(id:)`), missing-required-parameter prompting,
-/// and ad-hoc `|` piping over `[CommandBindingStep]`.
+/// inline split-size drill-down inside `Target`, and ad-hoc `|` piping over `[CommandBindingStep]`.
 struct LauncherCommandSession: Equatable, Sendable {
     enum Mode: Equatable, Hashable, Sendable {
-        /// Viewing the command's parameter list (`Run`, parameter rows, `Save as Command…`).
+        /// Viewing the command's parameter list (parameter rows and `Save as Command…`).
         case parameterList
         /// Editing or picking a value for one parameter on `activeStepIndex`.
         /// When `executeWhenReady` is true, committing a value executes immediately once all
         /// required parameters are satisfied; pressing Left Arrow unwinds to `.parameterList`.
         case parameterValue(parameterID: String, executeWhenReady: Bool)
+        /// Drilling inline into width/height presets or custom size for a split variant inside `Target`.
+        case dispositionSplitSize(parameterID: String, direction: SplitDirection, executeWhenReady: Bool)
         /// Choosing the next downstream command after pressing `|`.
         case pipeCommandPicker
         /// Naming the command to save via `Save as Command…`.
         case saveTitle
 
-        var breadcrumbTitle: String? {
+        var activeParameterID: String? {
             switch self {
-            case .parameterList, .pipeCommandPicker: return nil
-            case .parameterValue(let id, _): return id.capitalized
-            case .saveTitle: return "Save as Command"
+            case .parameterValue(let id, _), .dispositionSplitSize(let id, _, _):
+                return id
+            case .parameterList, .pipeCommandPicker, .saveTitle:
+                return nil
             }
         }
+    }
+
+    enum RowActivation: Equatable, Sendable {
+        /// Return key or clicking the row body: selects/commits picker choices or opens parameter rows.
+        case select
+        /// Right Arrow, Tab, or clicking a trailing chevron: drills deeper into drillable rows (including split variants).
+        case drillIn
     }
 
     enum DrillInOutcome: Equatable, Sendable {
@@ -76,7 +86,6 @@ struct LauncherCommandSession: Equatable, Sendable {
         case exitedSession(parentItemID: LauncherItem.ID?)
     }
 
-    static let executeRowID = "option.execute"
     static let saveAsCommandRowID = "option.save-as-command"
 
     var steps: [CommandBindingStep]
@@ -106,11 +115,6 @@ struct LauncherCommandSession: Equatable, Sendable {
         let clamped = min(max(0, activeStepIndex), max(0, steps.count - 1))
         self.activeStepIndex = clamped
         self.mode = mode
-        if let selectedRowID {
-            self.selectedRowID = selectedRowID
-        } else {
-            self.selectedRowID = mode == .parameterList ? Self.executeRowID : nil
-        }
         if let baseTarget {
             self.baseTarget = baseTarget
         } else if let savedPipelineID {
@@ -125,6 +129,17 @@ struct LauncherCommandSession: Equatable, Sendable {
         self.savedPipelineTitle = savedPipelineTitle
         self.canSaveAsCommand = canSaveAsCommand
         self.snapshot = snapshot
+        if let selectedRowID {
+            self.selectedRowID = selectedRowID
+        } else if mode == .parameterList {
+            self.selectedRowID = Self.initialParameterListSelection(
+                steps: steps,
+                activeStepIndex: clamped,
+                canSaveAsCommand: canSaveAsCommand
+            )
+        } else {
+            self.selectedRowID = nil
+        }
     }
 
     /// Single-step convenience initializer.
@@ -213,6 +228,11 @@ struct LauncherCommandSession: Equatable, Sendable {
     var title: String { savedPipelineTitle ?? activeStep.title }
     var systemImage: String { activeStep.systemImage }
     var footerVerb: String { activeStep.footerVerb }
+    var primaryActionTitle: String {
+        let trimmed = footerVerb.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Run" }
+        return trimmed.prefix(1).uppercased() + trimmed.dropFirst()
+    }
     var baseParameters: [CommandParameter] { activeStep.baseParameters }
     var resolvedSchema: ResolvedParameterSchema { activeStep.resolvedSchema }
     var parameters: [CommandParameter] { activeStep.parameters }
@@ -223,12 +243,12 @@ struct LauncherCommandSession: Equatable, Sendable {
     var isEditingSaveTitle: Bool { mode == .saveTitle }
 
     var activeParameter: CommandParameter? {
-        guard case .parameterValue(let id, _) = mode else { return nil }
+        guard let id = mode.activeParameterID else { return nil }
         return activeStep.resolvedSchema.parameter(id: id)
     }
 
     var isEditingTextParameter: Bool {
-        guard let param = activeParameter else { return false }
+        guard case .parameterValue = mode, let param = activeParameter else { return false }
         return param.kind == .text && param.semanticType != .disposition
     }
 
@@ -259,8 +279,45 @@ struct LauncherCommandSession: Equatable, Sendable {
         !parameters.isEmpty
     }
 
+    static func parameterRowID(stepCount: Int, stepIndex: Int, parameterID: String) -> String {
+        stepCount == 1 ? "option.param.\(parameterID)" : "option.param.\(stepIndex).\(parameterID)"
+    }
+
+    static func choiceRowID(parameterID: String, value: String) -> String {
+        "param.choice.\(parameterID).\(value)"
+    }
+
     func parameterRowID(stepIndex: Int, parameterID: String) -> String {
-        steps.count == 1 ? "option.param.\(parameterID)" : "option.param.\(stepIndex).\(parameterID)"
+        Self.parameterRowID(stepCount: steps.count, stepIndex: stepIndex, parameterID: parameterID)
+    }
+
+    private static func initialParameterListSelection(
+        steps: [CommandBindingStep],
+        activeStepIndex: Int,
+        canSaveAsCommand: Bool
+    ) -> String? {
+        for (index, step) in steps.enumerated() {
+            if let missing = step.unboundRequiredParameters.first {
+                return parameterRowID(stepCount: steps.count, stepIndex: index, parameterID: missing.id)
+            }
+        }
+        if steps.indices.contains(activeStepIndex), let firstParam = steps[activeStepIndex].parameters.first {
+            return parameterRowID(stepCount: steps.count, stepIndex: activeStepIndex, parameterID: firstParam.id)
+        }
+        for (index, step) in steps.enumerated() {
+            if let firstParam = step.parameters.first {
+                return parameterRowID(stepCount: steps.count, stepIndex: index, parameterID: firstParam.id)
+            }
+        }
+        return canSaveAsCommand ? saveAsCommandRowID : nil
+    }
+
+    func defaultParameterListSelection() -> String? {
+        Self.initialParameterListSelection(
+            steps: steps,
+            activeStepIndex: activeStepIndex,
+            canSaveAsCommand: canSaveAsCommand
+        )
     }
 
     /// All upstream output fields emitted by steps strictly before `stepIndex`.
@@ -271,19 +328,51 @@ struct LauncherCommandSession: Equatable, Sendable {
     }
 
     @MainActor
-    func resolvedTitle(catalog: ParameterizedCommandCatalog) -> String {
+    func stepPreview(
+        at stepIndex: Int,
+        catalog: ParameterizedCommandCatalog,
+        liveTargets: LauncherLiveTargetsSnapshot? = nil,
+        includeUnboundRequiredPlaceholders: Bool = true
+    ) -> CommandPreview {
+        let step = steps[stepIndex]
+        return catalog.commandPreview(
+            canonicalCommandID: step.commandID,
+            fallbackTitle: step.title,
+            parameterSummary: step.parameterSummary,
+            parameters: step.parameters,
+            arguments: step.arguments,
+            upstreamFields: steps.count > 1 ? upstreamFields(before: stepIndex) : [],
+            includeUnboundRequiredPlaceholders: includeUnboundRequiredPlaceholders,
+            includePluginPrefix: false,
+            liveTargets: liveTargets
+        )
+    }
+
+    @MainActor
+    func resolvedTitle(
+        catalog: ParameterizedCommandCatalog,
+        liveTargets: LauncherLiveTargetsSnapshot? = nil
+    ) -> String {
         if let savedPipelineTitle, !savedPipelineTitle.isEmpty {
             return savedPipelineTitle
         }
         if steps.count > 1 {
-            return steps.map(\.title).joined(separator: " | ")
+            return steps.indices.map { index in
+                stepPreview(
+                    at: index,
+                    catalog: catalog,
+                    liveTargets: liveTargets,
+                    includeUnboundRequiredPlaceholders: false
+                ).plainText
+            }.joined(separator: " | ")
         }
         guard !activeStep.baseParameters.isEmpty else { return activeStep.title }
-        let formatted = catalog.formattedTitle(
-            canonicalCommandID: activeStep.commandID,
-            boundArguments: activeStep.literalArguments,
-            includePluginPrefix: false
-        )
+        let formatted = stepPreview(
+            at: activeStepIndex,
+            catalog: catalog,
+            liveTargets: liveTargets,
+            includeUnboundRequiredPlaceholders: false
+        ).plainText
         return formatted.isEmpty ? activeStep.title : formatted
     }
 
@@ -366,7 +455,7 @@ struct LauncherCommandSession: Equatable, Sendable {
         } else {
             mode = .parameterList
             selectedRowID = missing.first.map { parameterRowID(stepIndex: activeStepIndex, parameterID: $0.id) }
-                ?? Self.executeRowID
+                ?? defaultParameterListSelection()
         }
     }
 
@@ -376,27 +465,13 @@ struct LauncherCommandSession: Equatable, Sendable {
     func rows(
         query: String,
         catalog: ParameterizedCommandCatalog,
-        completions: [PluginCommandCompletion]
+        completions: [PluginCommandCompletion],
+        liveTargets: LauncherLiveTargetsSnapshot = .empty
     ) -> [LauncherOptionRow] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let liveTitle = resolvedTitle(catalog: catalog)
         switch mode {
         case .parameterList:
             var list: [LauncherOptionRow] = []
-            let summaryParts = configuredSummaryParts(catalog: catalog)
-            let execSubtitle = summaryParts.isEmpty ? "Run with current defaults" : summaryParts.joined(separator: " · ")
-            if q.isEmpty || liveTitle.lowercased().contains(q) || footerVerb.lowercased().contains(q) || "run".contains(q) {
-                list.append(LauncherOptionRow(
-                    id: Self.executeRowID,
-                    title: liveTitle,
-                    subtitle: execSubtitle,
-                    systemImage: systemImage,
-                    valueBadge: "↩",
-                    hasChildren: false,
-                    isSelectedValue: false,
-                    kind: .execute
-                ))
-            }
 
             let stepIndices = steps.count == 1 ? [activeStepIndex] : Array(steps.indices)
             for stepIdx in stepIndices {
@@ -416,7 +491,8 @@ struct LauncherCommandSession: Equatable, Sendable {
                                 parameter: param,
                                 parameterID: param.id,
                                 value: value,
-                                boundArguments: step.literalArguments
+                                boundArguments: step.literalArguments,
+                                liveTargets: liveTargets
                             )
                             subtitle = param.isOptional ? "Optional" : "Required"
                         case .output(let srcIdx, let field):
@@ -432,7 +508,8 @@ struct LauncherCommandSession: Equatable, Sendable {
                             parameter: param,
                             parameterID: param.id,
                             value: defaultVal,
-                            boundArguments: step.literalArguments
+                            boundArguments: step.literalArguments,
+                            liveTargets: liveTargets
                         )
                         subtitle = "Default"
                     } else {
@@ -483,9 +560,15 @@ struct LauncherCommandSession: Equatable, Sendable {
                 return []
             }
             var list: [LauncherOptionRow] = []
-            let effectiveCompletions: [PluginCommandCompletion]
+            var effectiveCompletions: [PluginCommandCompletion]
             if let typeCompletions = ParameterTypeRegistry.shared.completions(for: param, query: query) {
                 effectiveCompletions = typeCompletions
+                if isDisposition,
+                   activeStep.commandID == CommandID.openURI,
+                   !liveTargets.isEmpty,
+                   OpenTargetCapabilities(from: [param])?.supports(.currentPane) == true {
+                    effectiveCompletions.append(contentsOf: liveTargets.completions(query: query))
+                }
             } else {
                 effectiveCompletions = completions
             }
@@ -508,27 +591,72 @@ struct LauncherCommandSession: Equatable, Sendable {
             }
 
             let currentRaw = activeStep.literalArguments[paramID]?.stringValue ?? param.defaultValue?.stringValue
+            let currentDisposition = isDisposition ? Disposition(wireValue: currentRaw) : nil
             for item in effectiveCompletions {
+                let splitDirection: SplitDirection? = isDisposition
+                    ? DispositionKind(wireValue: item.id)?.splitDirection
+                    : nil
+                let matchesCurrentSplit = splitDirection != nil && currentDisposition?.splitDirection == splitDirection
+                let isSelected = matchesCurrentSplit || currentRaw == item.id
+                let badge: String? = {
+                    if matchesCurrentSplit, let size = currentDisposition?.splitSize {
+                        return size.shortLabel
+                    }
+                    return item.badge
+                }()
                 list.append(LauncherOptionRow(
-                    id: "param.choice.\(paramID).\(item.id)",
+                    id: Self.choiceRowID(parameterID: paramID, value: item.id),
                     title: item.title,
                     subtitle: item.subtitle,
                     systemImage: item.systemImage ?? parameterIcon(for: param),
+                    valueBadge: badge,
+                    hasChildren: splitDirection != nil,
+                    isSelectedValue: isSelected,
+                    kind: .parameterCompletion(parameterID: paramID, value: item.id)
+                ))
+            }
+            return list
+
+        case .dispositionSplitSize(let paramID, let direction, _):
+            let currentDisposition = Disposition(wireValue: activeStep.literalArguments[paramID]?.stringValue)
+            let isSameDirection = currentDisposition?.splitDirection == direction
+            let currentSize = isSameDirection ? currentDisposition?.splitSize : nil
+            let axisNoun = direction.splitAxis == .vertical ? "width" : "height"
+            var list: [LauncherOptionRow] = []
+
+            if q.isEmpty || "default".contains(q) {
+                list.append(LauncherOptionRow(
+                    id: "param.splitsize.\(paramID).\(direction.rawValue).default",
+                    title: "Default",
+                    subtitle: "Default \(axisNoun)",
+                    systemImage: direction.dispositionKind.defaultSystemImage,
                     valueBadge: nil,
                     hasChildren: false,
-                    isSelectedValue: currentRaw == item.id,
-                    kind: .parameterCompletion(parameterID: paramID, value: item.id)
+                    isSelectedValue: isSameDirection && currentSize == nil,
+                    kind: .splitSizeChoice(parameterID: paramID, direction: direction, size: nil)
+                ))
+            }
+
+            let sizeItems = ParameterTypeRegistry.shared.splitSizeCompletions(query: query)
+            for item in sizeItems {
+                guard let parsed = SplitPaneSize.parse(item.id) else { continue }
+                list.append(LauncherOptionRow(
+                    id: "param.splitsize.\(paramID).\(direction.rawValue).\(item.id)",
+                    title: item.title,
+                    subtitle: item.subtitle,
+                    systemImage: direction.dispositionKind.defaultSystemImage,
+                    valueBadge: nil,
+                    hasChildren: false,
+                    isSelectedValue: currentSize == parsed,
+                    kind: .splitSizeChoice(parameterID: paramID, direction: direction, size: parsed)
                 ))
             }
             return list
         }
     }
 
-    mutating func drillIn(row: LauncherOptionRow, allowExecute: Bool) -> DrillInOutcome {
+    mutating func activate(row: LauncherOptionRow, via activation: RowActivation) -> DrillInOutcome {
         switch row.kind {
-        case .execute:
-            return allowExecute ? .execute(refreshSelectorID: nil) : .noop
-
         case .parameterOption(let stepIndex, let param):
             activeStepIndex = stepIndex
             mode = .parameterValue(parameterID: param.id, executeWhenReady: false)
@@ -547,8 +675,35 @@ struct LauncherCommandSession: Equatable, Sendable {
             } else {
                 shouldAutoExec = false
             }
+            if activation == .drillIn,
+               activeStep.resolvedSchema.parameter(id: parameterID)?.semanticType == .disposition,
+               let direction = DispositionKind(wireValue: value)?.splitDirection {
+                mode = .dispositionSplitSize(
+                    parameterID: parameterID,
+                    direction: direction,
+                    executeWhenReady: shouldAutoExec
+                )
+                selectedRowID = nil
+                return .drilled
+            }
             let effect = activeStep.setLiteral(.string(value), for: parameterID)
             return finishParameterMutation(
+                parameterID: parameterID,
+                refreshSelectorID: effect.refreshSelectorID,
+                executeWhenReady: shouldAutoExec
+            )
+
+        case .splitSizeChoice(let parameterID, let direction, let size):
+            let shouldAutoExec: Bool
+            if case .dispositionSplitSize(_, _, let exec) = mode {
+                shouldAutoExec = exec
+            } else {
+                shouldAutoExec = false
+            }
+            let disposition = Disposition.split(direction, size)
+            let effect = activeStep.setLiteral(.string(disposition.wireValue), for: parameterID)
+            return finishParameterMutation(
+                parameterID: parameterID,
                 refreshSelectorID: effect.refreshSelectorID,
                 executeWhenReady: shouldAutoExec
             )
@@ -556,28 +711,32 @@ struct LauncherCommandSession: Equatable, Sendable {
         case .clearParameter(let parameterID):
             let effect = activeStep.setBinding(nil, for: parameterID)
             mode = .parameterList
-            selectedRowID = Self.executeRowID
+            selectedRowID = parameterRowID(stepIndex: activeStepIndex, parameterID: parameterID)
             return .updatedValue(refreshSelectorID: effect.refreshSelectorID)
         }
     }
 
-    /// Applies the highlighted picker row and immediately requests execution.
+    /// Applies the highlighted picker row and immediately requests execution (used by `⌘↩`).
     mutating func applyAndExecute(row: LauncherOptionRow) -> (shouldExecute: Bool, refreshSelectorID: String?) {
         switch row.kind {
         case .parameterCompletion(let parameterID, let value):
             let effect = activeStep.setLiteral(.string(value), for: parameterID)
             mode = .parameterList
-            selectedRowID = Self.executeRowID
+            selectedRowID = parameterRowID(stepIndex: activeStepIndex, parameterID: parameterID)
+            return (true, effect.refreshSelectorID)
+        case .splitSizeChoice(let parameterID, let direction, let size):
+            let disposition = Disposition.split(direction, size)
+            let effect = activeStep.setLiteral(.string(disposition.wireValue), for: parameterID)
+            mode = .parameterList
+            selectedRowID = parameterRowID(stepIndex: activeStepIndex, parameterID: parameterID)
             return (true, effect.refreshSelectorID)
         case .clearParameter(let parameterID):
             let effect = activeStep.setBinding(nil, for: parameterID)
             mode = .parameterList
-            selectedRowID = Self.executeRowID
+            selectedRowID = parameterRowID(stepIndex: activeStepIndex, parameterID: parameterID)
             return (true, effect.refreshSelectorID)
-        case .execute:
-            return (true, nil)
         case .parameterOption, .saveAsCommand:
-            return (false, nil)
+            return (true, nil)
         }
     }
 
@@ -589,23 +748,30 @@ struct LauncherCommandSession: Equatable, Sendable {
         return .savePipeline(title: resolved)
     }
 
-    mutating func commitTextParameter(value: String, allowExecute: Bool = true) -> DrillInOutcome {
+    mutating func commitTextParameter(
+        value: String,
+        allowExecute: Bool = true,
+        forceExecute: Bool = false
+    ) -> DrillInOutcome {
         guard case .parameterValue(let parameterID, let executeWhenReady) = mode else { return .noop }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             let isOptional = activeParameter?.isOptional ?? true
             if isOptional {
                 let effect = activeStep.setBinding(nil, for: parameterID)
-                mode = .parameterList
-                selectedRowID = Self.executeRowID
-                return .updatedValue(refreshSelectorID: effect.refreshSelectorID)
+                return finishParameterMutation(
+                    parameterID: parameterID,
+                    refreshSelectorID: effect.refreshSelectorID,
+                    executeWhenReady: forceExecute
+                )
             }
             return .noop
         }
         let effect = activeStep.setLiteral(.string(trimmed), for: parameterID)
         return finishParameterMutation(
+            parameterID: parameterID,
             refreshSelectorID: effect.refreshSelectorID,
-            executeWhenReady: allowExecute && executeWhenReady
+            executeWhenReady: forceExecute || (allowExecute && executeWhenReady)
         )
     }
 
@@ -613,12 +779,17 @@ struct LauncherCommandSession: Equatable, Sendable {
     /// When `refreshSelectorID != nil`, returns `.execute(refreshSelectorID:)` or `.updatedValue(refreshSelectorID:)`
     /// so the caller refreshes dynamic schemas before deciding final execution.
     private mutating func finishParameterMutation(
+        parameterID: String,
         refreshSelectorID: String?,
         executeWhenReady: Bool
     ) -> DrillInOutcome {
+        let nextSelection = unboundRequiredSlots.first.map {
+            parameterRowID(stepIndex: $0.stepIndex, parameterID: $0.parameter.id)
+        } ?? parameterRowID(stepIndex: activeStepIndex, parameterID: parameterID)
+
         if let refreshSelectorID {
             mode = .parameterList
-            selectedRowID = Self.executeRowID
+            selectedRowID = nextSelection
             return executeWhenReady
                 ? .execute(refreshSelectorID: refreshSelectorID)
                 : .updatedValue(refreshSelectorID: refreshSelectorID)
@@ -627,7 +798,7 @@ struct LauncherCommandSession: Equatable, Sendable {
             let missing = unboundRequiredSlots
             if missing.isEmpty {
                 mode = .parameterList
-                selectedRowID = Self.executeRowID
+                selectedRowID = nextSelection
                 return .execute(refreshSelectorID: nil)
             }
             if missing.count == 1 {
@@ -642,15 +813,20 @@ struct LauncherCommandSession: Equatable, Sendable {
             return .updatedValue(refreshSelectorID: nil)
         }
         mode = .parameterList
-        selectedRowID = Self.executeRowID
+        selectedRowID = nextSelection
         return .updatedValue(refreshSelectorID: nil)
     }
 
-    /// Unwinds one level on Left Arrow / `⇧Tab` / Backspace-when-empty / Back button.
-    /// Pressing Left Arrow from any `.parameterValue` prompt ALWAYS returns to `.parameterList`
-    /// so optional parameters can also be edited before running.
+    /// Unwinds one level on Left Arrow / `⇧Tab` / Backspace-when-empty / Esc / Back button,
+    /// restoring the exact parent row selection at every tier.
     mutating func drillOut() -> DrillOutOutcome {
         switch mode {
+        case .dispositionSplitSize(let parameterID, let direction, let executeWhenReady):
+            let restored = Self.choiceRowID(parameterID: parameterID, value: direction.dispositionKind.wireValue)
+            mode = .parameterValue(parameterID: parameterID, executeWhenReady: executeWhenReady)
+            selectedRowID = restored
+            return .stayedInSession(restoredSelection: restored)
+
         case .parameterValue(let parameterID, _):
             let rowID = parameterRowID(stepIndex: activeStepIndex, parameterID: parameterID)
             mode = .parameterList
@@ -664,27 +840,30 @@ struct LauncherCommandSession: Equatable, Sendable {
 
         case .pipeCommandPicker:
             mode = .parameterList
-            selectedRowID = Self.executeRowID
-            return .stayedInSession(restoredSelection: Self.executeRowID)
+            let restored = defaultParameterListSelection()
+            selectedRowID = restored
+            return .stayedInSession(restoredSelection: restored)
 
         case .parameterList:
             if savedPipelineID == nil && steps.count > 1 && activeStepIndex == steps.count - 1 {
                 steps.removeLast()
                 activeStepIndex = steps.count - 1
-                selectedRowID = Self.executeRowID
-                return .stayedInSession(restoredSelection: Self.executeRowID)
+                let restored = defaultParameterListSelection()
+                selectedRowID = restored
+                return .stayedInSession(restoredSelection: restored)
             }
             if activeStepIndex > 0 {
                 activeStepIndex -= 1
-                selectedRowID = Self.executeRowID
-                return .stayedInSession(restoredSelection: Self.executeRowID)
+                let restored = defaultParameterListSelection()
+                selectedRowID = restored
+                return .stayedInSession(restoredSelection: restored)
             }
             return .exitedSession(parentItemID: parentLauncherItemID)
         }
     }
 
     /// Attempts to run from `.parameterList`:
-    /// - 0 missing required -> ready to execute (`nil`)
+    /// - 0 missing required -> ready to execute (`true`)
     /// - 1 missing required -> jumps straight into `.parameterValue(..., executeWhenReady: true)`
     /// - >1 missing required -> stays in `.parameterList` and selects the first missing parameter
     mutating func prepareForExecution() -> Bool {
@@ -718,24 +897,6 @@ struct LauncherCommandSession: Equatable, Sendable {
     }
 
     // MARK: - Formatting Helpers
-
-    @MainActor
-    private func configuredSummaryParts(catalog: ParameterizedCommandCatalog) -> [String] {
-        var parts: [String] = []
-        for param in activeStep.parameters {
-            if let value = activeStep.literalArguments[param.id], value.isBoundValue {
-                let display = catalog.displayArgument(
-                    for: activeStep.commandID,
-                    parameter: param,
-                    parameterID: param.id,
-                    value: value,
-                    boundArguments: activeStep.literalArguments
-                )
-                parts.append("\(param.placeholder.capitalized): \(display)")
-            }
-        }
-        return parts
-    }
 
     private func parameterIcon(for param: CommandParameter) -> String {
         if param.semanticType == .disposition {

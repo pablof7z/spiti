@@ -1,70 +1,349 @@
 import SpitiPluginKit
 import SwiftUI
 
-/// Lightweight Row 1 breadcrumb slot rendered inside `LauncherContextHeaderBar` while configuring command options.
-struct LauncherCommandOptionsHeaderView: View {
+/// Unified live spec-driven command preview bar with clickable primary Run/Open affordance.
+/// Replaces the folder breadcrumb bar for both single-step options and multi-step `|` pipelines.
+struct LauncherCommandPreviewBar: View {
     let session: LauncherCommandSession
-    let displayTitle: String
+    let commandCatalog: ParameterizedCommandCatalog
+    let liveTargets: LauncherLiveTargetsSnapshot
+    let scrollAnchorTrigger: Int
     let canPipe: Bool
+    let showsKeyboardHints: Bool
+    let isCompact: Bool
+    let isRefreshing: Bool
     let onTapBack: () -> Void
+    let onFocusSlot: (_ stepIndex: Int, _ parameterID: String) -> Void
+    let onBindOutput: (_ stepIndex: Int, _ parameterID: String, _ binding: CommandStepArgument) -> Void
     let onBeginPipe: () -> Void
+    let onRun: () -> Void
+    let onCancel: () -> Void
+
+    private let tailAnchorID = "launcher-command-preview-tail"
 
     init(
         session: LauncherCommandSession,
-        displayTitle: String,
+        commandCatalog: ParameterizedCommandCatalog,
+        liveTargets: LauncherLiveTargetsSnapshot = .empty,
+        scrollAnchorTrigger: Int = 0,
         canPipe: Bool = false,
+        showsKeyboardHints: Bool = DevicePlatform.supportsHotkeysUI,
+        isCompact: Bool = false,
+        isRefreshing: Bool = false,
         onTapBack: @escaping () -> Void,
-        onBeginPipe: @escaping () -> Void = {}
+        onFocusSlot: @escaping (_ stepIndex: Int, _ parameterID: String) -> Void = { _, _ in },
+        onBindOutput: @escaping (_ stepIndex: Int, _ parameterID: String, _ binding: CommandStepArgument) -> Void = { _, _, _ in },
+        onBeginPipe: @escaping () -> Void = {},
+        onRun: @escaping () -> Void = {},
+        onCancel: @escaping () -> Void = {}
     ) {
         self.session = session
-        self.displayTitle = displayTitle
+        self.commandCatalog = commandCatalog
+        self.liveTargets = liveTargets
+        self.scrollAnchorTrigger = scrollAnchorTrigger
         self.canPipe = canPipe
+        self.showsKeyboardHints = showsKeyboardHints
+        self.isCompact = isCompact
+        self.isRefreshing = isRefreshing
         self.onTapBack = onTapBack
+        self.onFocusSlot = onFocusSlot
+        self.onBindOutput = onBindOutput
         self.onBeginPipe = onBeginPipe
+        self.onRun = onRun
+        self.onCancel = onCancel
     }
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 8) {
             Button(action: onTapBack) {
-                Label(displayTitle, systemImage: session.systemImage)
+                Image(systemName: "chevron.backward")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier("launcher-options-root-pill")
+            .help("Go back (← or Esc)")
+            .accessibilityLabel("Go back")
+            .accessibilityIdentifier("launcher-context-back")
 
-            if let label = session.mode.breadcrumbTitle {
-                Image(systemName: "chevron.forward")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
-                Text(label)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            } else if canPipe {
-                Button(action: onBeginPipe) {
-                    Text("+ |")
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(Color(uiColor: .secondarySystemFill))
-                        )
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        if session.steps.count == 1 {
+                            Image(systemName: session.systemImage)
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                        } else if let logicalPath = session.contextLogicalPath, !logicalPath.isEmpty {
+                            let displayName = CanonicalLogicalPath(logicalPath).leaf ?? logicalPath
+                            Label(displayName.isEmpty ? logicalPath : displayName, systemImage: "doc.text")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .accessibilityIdentifier("launcher-composition-context-badge")
+                        }
+
+                        ForEach(Array(session.steps.enumerated()), id: \.element.id) { stepIndex, step in
+                            if stepIndex > 0 {
+                                Text("|")
+                                    .font(.system(size: 13, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                                    .padding(.horizontal, 2)
+                                    .accessibilityHidden(true)
+                            }
+                            stepPreviewView(stepIndex: stepIndex, step: step)
+                        }
+
+                        if session.isPickingNextPipeCommand {
+                            Text("|")
+                                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                                .foregroundStyle(Color.spitiAccent)
+                                .accessibilityLabel("Piping to next command")
+                                .accessibilityIdentifier("launcher-composition-pipe-active")
+                        } else if canPipe {
+                            Button(action: onBeginPipe) {
+                                Text("+ |")
+                                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(Color(uiColor: .secondarySystemFill))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .help("Pipe output to next command (|)")
+                            .accessibilityLabel("Pipe to next command")
+                            .accessibilityIdentifier("launcher-composition-pipe-button")
+                        }
+
+                        Color.clear
+                            .frame(width: 1, height: 1)
+                            .id(tailAnchorID)
+                    }
+                    .padding(.vertical, 2)
                 }
-                .buttonStyle(.plain)
-                .help("Pipe output to next command (|)")
-                .accessibilityLabel("Pipe to next command")
-                .accessibilityIdentifier("launcher-composition-pipe-button")
+                .onAppear {
+                    proxy.scrollTo(tailAnchorID, anchor: .trailing)
+                }
+                .onChange(of: scrollAnchorTrigger) { _, _ in
+                    proxy.scrollTo(tailAnchorID, anchor: .trailing)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("launcher-command-preview")
+
+            if !session.isPickingNextPipeCommand && !session.isEditingSaveTitle {
+                runButton
+            }
+
+            if isCompact && session.mode == .parameterList {
+                Button("Cancel", action: onCancel)
+                    .font(.subheadline)
+                    .fixedSize()
+                    .accessibilityIdentifier("launcher-compact-cancel")
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("launcher-options-header")
+        .accessibilityIdentifier("launcher-command-preview-bar")
+    }
+
+    @ViewBuilder
+    private var runButton: some View {
+        let label = HStack(spacing: 4) {
+            Text(session.primaryActionTitle)
+                .font(.system(size: 12.5, weight: .semibold))
+            if showsKeyboardHints {
+                Text("↩")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .opacity(0.85)
+            }
+        }
+        if session.isFullyBound {
+            Button(action: onRun) { label }
+                .buttonStyle(.borderedProminent)
+                .tint(Color.spitiAccent)
+                .controlSize(.small)
+                .disabled(isRefreshing)
+                .fixedSize()
+                .help("\(session.primaryActionTitle) (⌘↩)")
+                .accessibilityLabel(session.primaryActionTitle)
+                .accessibilityIdentifier("launcher-command-run-button")
+        } else {
+            Button(action: onRun) { label }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isRefreshing)
+                .fixedSize()
+                .help("Fill required options to \(session.footerVerb) (⌘↩)")
+                .accessibilityLabel(session.primaryActionTitle)
+                .accessibilityIdentifier("launcher-command-run-button")
+        }
+    }
+
+    @ViewBuilder
+    private func stepPreviewView(stepIndex: Int, step: CommandBindingStep) -> some View {
+        let isActiveStep = (stepIndex == session.activeStepIndex) && !session.isPickingNextPipeCommand
+        let activeParamID = isActiveStep ? session.mode.activeParameterID : nil
+        let preview = session.stepPreview(
+            at: stepIndex,
+            catalog: commandCatalog,
+            liveTargets: liveTargets,
+            includeUnboundRequiredPlaceholders: true
+        )
+
+        HStack(spacing: 4) {
+            ForEach(Array(preview.segments.enumerated()), id: \.offset) { _, segment in
+                switch segment {
+                case .literal(let text):
+                    Text(text)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(isActiveStep ? .primary : .secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                case .unboundRequired(let parameterID, let placeholder):
+                    let isActive = activeParamID == parameterID
+                    Button {
+                        onFocusSlot(stepIndex, parameterID)
+                    } label: {
+                        Text(placeholder)
+                            .font(.system(size: 13.5, weight: isActive ? .semibold : .medium))
+                            .foregroundStyle(isActive ? Color.spitiAccent : Color.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(isActive ? Color.spitiAccent.opacity(0.12) : Color.clear)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(
+                                        isActive ? Color.spitiAccent : Color(uiColor: .separator),
+                                        style: StrokeStyle(lineWidth: 1, dash: isActive ? [] : [3, 2])
+                                    )
+                            )
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("launcher-preview-placeholder-\(parameterID)")
+
+                case .boundValue(let parameterID, let text, let isOutput):
+                    let isActive = activeParamID == parameterID
+                    Button {
+                        onFocusSlot(stepIndex, parameterID)
+                    } label: {
+                        Text(text)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(isActive ? Color.spitiAccent : .primary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(
+                                        isActive
+                                            ? Color.spitiAccent.opacity(0.14)
+                                            : (isOutput ? Color.spitiAccent.opacity(0.08) : Color(uiColor: .secondarySystemFill))
+                                    )
+                            )
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("launcher-preview-value-\(parameterID)")
+                }
+            }
+
+            ForEach(preview.chips) { chip in
+                let isActive = activeParamID == chip.parameterID
+                Button {
+                    onFocusSlot(stepIndex, chip.parameterID)
+                } label: {
+                    HStack(spacing: 3) {
+                        if let icon = chip.systemImage {
+                            Image(systemName: icon)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(isActive ? Color.spitiAccent : .secondary)
+                        }
+                        Text(chip.text)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(isActive ? Color.spitiAccent : .secondary)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(isActive ? Color.spitiAccent.opacity(0.14) : Color(uiColor: .secondarySystemFill))
+                    )
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("launcher-preview-chip-\(chip.id)")
+            }
+
+            if isActiveStep, case .dispositionSplitSize(let paramID, let direction, _) = session.mode {
+                let boundDisp = Disposition(wireValue: step.literalArguments[paramID]?.stringValue)
+                if boundDisp?.splitDirection != direction {
+                    HStack(spacing: 3) {
+                        Image(systemName: direction.dispositionKind.defaultSystemImage)
+                            .font(.system(size: 10.5, weight: .medium))
+                        Text(direction.dispositionKind.shortLabel())
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("› \(direction.splitAxis == .vertical ? "Width" : "Height")")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .opacity(0.8)
+                    }
+                    .foregroundStyle(Color.spitiAccent)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color.spitiAccent.opacity(0.14))
+                    )
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityIdentifier("launcher-preview-split-size-chip")
+                }
+            }
+
+            if session.steps.count > 1 {
+                let upstream = session.upstreamFields(before: stepIndex)
+                let outputs = { (parameter: CommandParameter) in
+                    upstream.filter { $0.field.semanticType == parameter.semanticType }
+                }
+                let menuSlots = step.parameters.filter { parameter in
+                    !outputs(parameter).isEmpty || (parameter.isOptional && step.arguments[parameter.id] == nil
+                        && activeParamID != parameter.id)
+                }
+                if !menuSlots.isEmpty {
+                    Menu {
+                        ForEach(menuSlots) { parameter in
+                            let fields = outputs(parameter)
+                            if fields.isEmpty {
+                                Button(parameter.placeholder) { onFocusSlot(stepIndex, parameter.id) }
+                            } else {
+                                Menu(parameter.placeholder) {
+                                    Button("Enter Value") { onFocusSlot(stepIndex, parameter.id) }
+                                    PipelineOutputBindingActions(fields: fields) { binding in
+                                        onBindOutput(stepIndex, parameter.id, binding)
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("Arguments", systemImage: "slider.horizontal.3")
+                            .labelStyle(.iconOnly)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityIdentifier("launcher-composition-options-\(stepIndex)")
+                }
+            }
+        }
     }
 }
 
@@ -75,6 +354,7 @@ struct LauncherCommandOptionsListView: View {
     let selectedRowID: String?
     let isLoadingCompletions: Bool
     let onSelectRow: (LauncherOptionRow) -> Void
+    var onDrillInRow: ((LauncherOptionRow) -> Void)? = nil
 
     private var effectiveSelectedID: String? {
         if let selectedRowID, rows.contains(where: { $0.id == selectedRowID }) {
@@ -86,7 +366,7 @@ struct LauncherCommandOptionsListView: View {
     var body: some View {
         if session.isEditingSaveTitle {
             VStack(alignment: .leading, spacing: 6) {
-                Label("Name this saved command and press ↩ to save, or ⇧Tab to go back.", systemImage: "star.circle")
+                Label("Name this saved command and press ↩ to save, or Esc to go back.", systemImage: "star.circle")
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 16)
@@ -96,7 +376,7 @@ struct LauncherCommandOptionsListView: View {
             .accessibilityIdentifier("launcher-options-save-title-prompt")
         } else if session.isEditingTextParameter, let param = session.activeParameter {
             VStack(alignment: .leading, spacing: 6) {
-                Label("Type \(param.placeholder) and press ↩ to apply, or ⇧Tab to go back.", systemImage: "text.cursor")
+                Label("Type \(param.placeholder) and press ↩ to apply, or Esc to go back.", systemImage: "text.cursor")
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 16)
@@ -132,51 +412,76 @@ struct LauncherCommandOptionsListView: View {
                     }
                 )) {
                     ForEach(rows) { row in
-                        Button {
-                            onSelectRow(row)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: row.systemImage)
-                                    .font(.system(size: 14, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 22)
+                        HStack(spacing: 8) {
+                            Button {
+                                onSelectRow(row)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: row.systemImage)
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 22)
 
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(row.title)
-                                        .font(.system(size: 14, weight: row.kind == .execute ? .semibold : .medium))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    if let subtitle = row.subtitle, !subtitle.isEmpty {
-                                        Text(subtitle)
-                                            .font(.system(size: 11.5))
-                                            .foregroundStyle(.secondary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(row.title)
+                                            .font(.system(size: 14, weight: .medium))
+                                            .foregroundStyle(.primary)
                                             .lineLimit(1)
+                                        if let subtitle = row.subtitle, !subtitle.isEmpty {
+                                            Text(subtitle)
+                                                .font(.system(size: 11.5))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+
+                                    Spacer(minLength: 8)
+
+                                    if row.isSelectedValue {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(Color.spitiAccent)
+                                    }
+
+                                    if let badge = row.valueBadge, !badge.isEmpty {
+                                        Text(badge)
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                    .fill(Color(uiColor: .secondarySystemFill))
+                                            )
                                     }
                                 }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
 
-                                Spacer(minLength: 8)
-
-                                if row.isSelectedValue {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(Color.spitiAccent)
-                                }
-
-                                if let badge = row.valueBadge, !badge.isEmpty {
-                                    Text(badge)
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                .fill(Color(uiColor: .secondarySystemFill))
-                                        )
+                            if row.hasChildren {
+                                if case .parameterCompletion = row.kind, let onDrillInRow {
+                                    Button {
+                                        onDrillInRow(row)
+                                    } label: {
+                                        Image(systemName: "chevron.forward")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(.tertiary)
+                                            .frame(width: 24, height: 24)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Choose split size (→)")
+                                    .accessibilityLabel("Choose split size")
+                                    .accessibilityIdentifier("launcher-option-drill-\(row.id)")
+                                } else {
+                                    Image(systemName: "chevron.forward")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                        .accessibilityHidden(true)
                                 }
                             }
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
                         .tag(row.id)
                         .accessibilityIdentifier("launcher-option-row-\(row.id)")
                         .id(row.id)

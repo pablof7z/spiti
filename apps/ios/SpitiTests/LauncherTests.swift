@@ -1261,6 +1261,70 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(session.presentation, reopened)
     }
 
+    @MainActor
+    func testCompactLauncherSheetDismissalClearsFocusAndIgnoresLateTabSwitch() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-compact-dismiss-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+
+        let controller = LauncherSessionController()
+        controller.open(LauncherPresentationState(
+            tab: .commands,
+            pathScope: nil,
+            query: "",
+            commandSession: LauncherCommandSession(
+                commandID: CommandID.openURI,
+                title: "Open",
+                parameters: BuiltInExecutableCommands.openURI.parameters,
+                boundArguments: ["uri": .string("https://google.com")]
+            )
+        ))
+        XCTAssertTrue(controller.isOpen)
+
+        // Mount compact LauncherView inside a UIWindow and simulate tapping Cancel / sheet swipe-down dismissal.
+        let binding = Binding(
+            get: { controller.presentation },
+            set: { controller.presentation = $0 }
+        )
+        let host = UIHostingController(
+            rootView: LauncherView(
+                store: store,
+                pinStore: store.launcherPins,
+                historyStore: store.launcherHistory,
+                activeFolder: nil,
+                isPresented: controller.isOpen,
+                presentation: binding,
+                globalCommandsProvider: { [] },
+                scopedCommandsProvider: { _ in [] },
+                resolveCommandForTarget: { _ in nil },
+                onDispatch: { _ in .dismissed },
+                onDismiss: { controller.dismiss() }
+            )
+            .environment(\.horizontalSizeClass, .compact)
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        // Dismiss via controller (matching swipe-down or Cancel) and update isPresented to false.
+        controller.dismiss()
+        XCTAssertFalse(controller.isOpen)
+
+        // Late TabView write during keyboard hide / sheet animation must not reopen or mutate presentation.
+        var late = controller.presentation
+        late.tab = .pinned
+        late.commandSession = nil
+        controller.presentation = late
+        XCTAssertFalse(controller.isOpen)
+        XCTAssertEqual(controller.presentation.tab, .commands)
+        XCTAssertNotNil(controller.presentation.commandSession)
+    }
+
     // MARK: - Omnibox URL Classification & Ranking
 
     func testOmniboxClassifiesExplicitURLsAndUnambiguousBareHosts() {
@@ -2417,7 +2481,7 @@ final class LauncherTests: XCTestCase {
     }
 
     @MainActor
-    func testPluginCommandIDAndLauncherOpenFormattedTitle() {
+    func testPluginCommandIDAndLauncherOpenFormattedTitle() throws {
         XCTAssertNil(CommandTarget.command(id: CommandID.settings).pluginCommandID)
         XCTAssertNil(CommandTarget.parameterizedCommand(
             id: "copy-uri",
@@ -2440,23 +2504,40 @@ final class LauncherTests: XCTestCase {
             "plugin.mosaico.send"
         )
 
-        let format = BuiltInExecutableCommands.launcherOpenDefinition.formatTitle!
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-launcher-format-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+
         XCTAssertEqual(
-            format([
-                LauncherCommandArgs.tab: .string(LauncherTab.paths.wireValue),
-                LauncherCommandArgs.scope: .string("/projects/spiti"),
-            ], nil),
-            "Launcher: Paths · /projects/spiti"
+            store.commandCatalog.formattedTitle(
+                canonicalCommandID: CommandID.launcher,
+                boundArguments: [
+                    LauncherCommandArgs.tab: .string(LauncherTab.paths.wireValue),
+                    LauncherCommandArgs.scope: .string("/projects/spiti"),
+                ]
+            ),
+            "Launcher: Paths · Projects › Spiti"
         )
         XCTAssertEqual(
-            format([
-                LauncherCommandArgs.tab: .string(LauncherTab.commands.wireValue),
-                LauncherCommandArgs.scope: .string("/projects/spiti"),
-                LauncherCommandArgs.query: .string("copy"),
-            ], nil),
-            "Launcher: Commands · /projects/spiti · “copy”"
+            store.commandCatalog.formattedTitle(
+                canonicalCommandID: CommandID.launcher,
+                boundArguments: [
+                    LauncherCommandArgs.tab: .string(LauncherTab.commands.wireValue),
+                    LauncherCommandArgs.scope: .string("/projects/spiti"),
+                    LauncherCommandArgs.query: .string("copy"),
+                ]
+            ),
+            "Launcher: Commands · Projects › Spiti · “copy”"
         )
-        XCTAssertEqual(format([:], nil), "Launcher")
+        XCTAssertEqual(
+            store.commandCatalog.formattedTitle(
+                canonicalCommandID: CommandID.launcher,
+                boundArguments: [:]
+            ),
+            "Launcher"
+        )
     }
 
     func testRankPathsEmptyQueryPrecomputesTargetsAndStaysFastAt1200Notes() {

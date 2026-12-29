@@ -249,7 +249,7 @@ struct CommandBindingStep: Equatable, Identifiable, Sendable {
     let systemImage: String
     let footerVerb: String
     let parameterSummary: String?
-    let baseParameters: [CommandParameter]
+    var baseParameters: [CommandParameter]
     /// Layer-2 plugin dynamic parameter groups keyed by selector parameter ID.
     var pluginDynamicGroupsBySelector: [String: DynamicParameterGroup]
     let outputFields: [PluginCommandOutputField]

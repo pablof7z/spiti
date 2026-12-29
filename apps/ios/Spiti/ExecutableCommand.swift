@@ -152,7 +152,6 @@ enum BuiltInExecutableCommands {
         let showsCreationLocation: Bool
         let complete: @MainActor @Sendable (String, String, WorkspaceStore?) -> [PluginCommandCompletion]
         let display: @MainActor @Sendable (String, CommandValue, WorkspaceStore?) -> String?
-        var formatTitle: (@MainActor @Sendable ([String: CommandValue], WorkspaceStore?) -> String)? = nil
         let dispatch: @MainActor @Sendable (WorkspaceSceneCommandDispatcher, CommandInvocationInput, Bool) async -> CommandDispatchResult
     }
 
@@ -167,7 +166,7 @@ enum BuiltInExecutableCommands {
         launcherFooterVerb: "open",
         showsCreationLocation: false,
         complete: { _, _, _ in [] },
-        display: { parameter, value, _ in displayOpenURIArgument(parameterID: parameter, value: value) },
+        display: { parameter, value, store in displayOpenURIArgument(parameterID: parameter, value: value, store: store) },
         dispatch: { dispatcher, input, canPrompt in
             await dispatcher.dispatchOpenURICommand(input, canPrompt: canPrompt)
         }
@@ -178,7 +177,7 @@ enum BuiltInExecutableCommands {
         title: "New Note",
         subtitle: "Create a blank note or use a template",
         systemImage: "square.and.pencil",
-        parameterSummary: "New {template} in {directory}",
+        parameterSummary: "New {template|Note} in {directory}",
         launcherCategory: .note,
         launcherKeywords: ["create", "draft", "document", "add"],
         launcherFooterVerb: "create",
@@ -189,9 +188,6 @@ enum BuiltInExecutableCommands {
         display: { parameter, value, store in
             guard let path = value.stringValue else { return nil }
             return NewNoteCommandArgs.displayTitle(parameterID: parameter, value: path, store: store) ?? path
-        },
-        formatTitle: { arguments, store in
-            NewNoteCommandArgs.formattedTitle(boundArguments: arguments, store: store)
         },
         dispatch: { dispatcher, input, _ in dispatcher.dispatchNewNoteCommand(input) }
     )
@@ -213,9 +209,6 @@ enum BuiltInExecutableCommands {
             guard let path = value.stringValue else { return nil }
             return NewNoteCommandArgs.displayTitle(parameterID: parameter, value: path, store: store) ?? path
         },
-        formatTitle: { arguments, store in
-            NewNoteCommandArgs.formattedScopedCreationTitle(base: "New Template", boundArguments: arguments, store: store)
-        },
         dispatch: { dispatcher, input, _ in dispatcher.dispatchNewTemplateCommand(input) }
     )
 
@@ -236,9 +229,6 @@ enum BuiltInExecutableCommands {
             guard let path = value.stringValue else { return nil }
             return NewNoteCommandArgs.displayTitle(parameterID: parameter, value: path, store: store) ?? path
         },
-        formatTitle: { arguments, store in
-            NewNoteCommandArgs.formattedScopedCreationTitle(base: "New Contact", boundArguments: arguments, store: store)
-        },
         dispatch: { dispatcher, input, _ in await dispatcher.dispatchNewContactCommand(input) }
     )
 
@@ -258,9 +248,6 @@ enum BuiltInExecutableCommands {
         display: { parameter, value, store in
             guard let path = value.stringValue else { return nil }
             return NewNoteCommandArgs.displayTitle(parameterID: parameter, value: path, store: store) ?? path
-        },
-        formatTitle: { arguments, store in
-            NewNoteCommandArgs.formattedScopedCreationTitle(base: "New View", boundArguments: arguments, store: store)
         },
         dispatch: { dispatcher, input, _ in await dispatcher.dispatchNewViewCommand(input) }
     )
@@ -304,13 +291,6 @@ enum BuiltInExecutableCommands {
             guard let raw = value.stringValue else { return nil }
             return SwitchGroupCommandArgs.displayTitle(parameterID: parameter, value: raw)
         },
-        formatTitle: { arguments, _ in
-            if let groupID = arguments[SwitchGroupCommandArgs.group]?.nonEmptyTrimmedString,
-               let label = SwitchGroupCommandArgs.displayTitle(parameterID: SwitchGroupCommandArgs.group, value: groupID) {
-                return "Switch Group: \(label)"
-            }
-            return "Switch Group"
-        },
         dispatch: { dispatcher, input, canPrompt in
             await dispatcher.dispatchSwitchGroupCommand(input, canPrompt: canPrompt)
         }
@@ -349,9 +329,6 @@ enum BuiltInExecutableCommands {
         display: { parameter, value, store in
             guard let raw = value.stringValue else { return nil }
             return LauncherCommandArgs.displayTitle(parameterID: parameter, value: raw, store: store)
-        },
-        formatTitle: { arguments, store in
-            LauncherCommandArgs.formattedTitle(boundArguments: arguments, store: store)
         },
         dispatch: { dispatcher, input, _ in
             dispatcher.dispatchLauncherOpenCommand(input)
@@ -471,11 +448,38 @@ enum BuiltInExecutableCommands {
         return builtIn.executableDescriptor()
     }
 
-    private static func displayOpenURIArgument(parameterID: String, value: CommandValue) -> String? {
-        guard parameterID == CommandParameterID.disposition, let raw = value.stringValue else {
+    @MainActor
+    private static func displayOpenURIArgument(
+        parameterID: String,
+        value: CommandValue,
+        store: WorkspaceStore?
+    ) -> String? {
+        guard let raw = value.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return nil
         }
-        return LiveTargetHandle(raw)?.staleLabel
+        if parameterID == CommandParameterID.disposition {
+            return LiveTargetHandle(raw)?.staleLabel
+        }
+        if parameterID == OpenURIArguments.Parameter.uri.rawValue {
+            if let url = WorkspacePath.webURL(from: raw) {
+                let host = WorkspacePath.displayHost(for: url)
+                let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let query = url.query.map { "?\($0)" } ?? ""
+                if path.isEmpty && query.isEmpty {
+                    return host
+                }
+                return "\(host)/\(path)\(query)"
+            }
+            if let canonical = CanonicalLogicalPath(absoluteReference: raw), let store {
+                if let entry = store.index.entries.first(where: {
+                    store.pathCatalog.canonicalLogicalPath(forStorage: $0.path) == canonical
+                }), !entry.title.isEmpty {
+                    return entry.title
+                }
+            }
+            return raw
+        }
+        return nil
     }
 }
 
@@ -628,37 +632,6 @@ private extension NewNoteCommandArgs {
             return value
         }
     }
-
-    static func formattedTitle(boundArguments: [String: CommandValue], store: WorkspaceStore?) -> String {
-        let templateVal = boundArguments[NewNoteCommandArgs.template]?.nonEmptyTrimmedString
-        let dirVal = boundArguments[NewNoteCommandArgs.directory]?.nonEmptyTrimmedString
-
-        let base: String
-        if let templateVal, !templateVal.isEmpty {
-            let label = displayTitle(parameterID: template, value: templateVal, store: store) ?? templateVal
-            base = "New \(label)"
-        } else {
-            base = "New Note"
-        }
-
-        if let dirVal, !dirVal.isEmpty {
-            let dirLabel = displayTitle(parameterID: directory, value: dirVal, store: store) ?? dirVal
-            return "\(base) in \(dirLabel)"
-        }
-        return base
-    }
-
-    static func formattedScopedCreationTitle(
-        base: String,
-        boundArguments: [String: CommandValue],
-        store: WorkspaceStore?
-    ) -> String {
-        if let dirVal = boundArguments[directory]?.nonEmptyTrimmedString, !dirVal.isEmpty {
-            let dirLabel = displayTitle(parameterID: directory, value: dirVal, store: store) ?? dirVal
-            return "\(base) in \(dirLabel)"
-        }
-        return base
-    }
 }
 
 @MainActor
@@ -761,23 +734,10 @@ private extension LauncherCommandArgs {
                 return scope.breadcrumbs.map(\.title).joined(separator: " › ")
             }
             return canonical.authoredPath
+        case LauncherCommandArgs.query:
+            return "“\(value)”"
         default:
             return value
         }
-    }
-
-    static func formattedTitle(boundArguments: [String: CommandValue], store: WorkspaceStore?) -> String {
-        var parts: [String] = []
-        if let rawTab = boundArguments[LauncherCommandArgs.tab]?.nonEmptyTrimmedString {
-            parts.append(LauncherTab(wireValue: rawTab)?.title ?? rawTab)
-        }
-        if let rawScope = boundArguments[LauncherCommandArgs.scope]?.nonEmptyTrimmedString {
-            let scopeLabel = displayTitle(parameterID: LauncherCommandArgs.scope, value: rawScope, store: store) ?? rawScope
-            parts.append(scopeLabel)
-        }
-        if let rawQuery = boundArguments[LauncherCommandArgs.query]?.nonEmptyTrimmedString {
-            parts.append("“\(rawQuery)”")
-        }
-        return parts.isEmpty ? "Launcher" : "Launcher: \(parts.joined(separator: " · "))"
     }
 }
