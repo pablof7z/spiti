@@ -103,6 +103,30 @@ struct SegmentedNoteEditor: View {
     @State private var initialLoadTracker = InitialLoadTracker()
     @State private var pluginSelectionBox = PluginSelectionBox()
     @State private var toolbarModeState = EditorToolbarModeState()
+    @State private var liveSortRevision: UInt64 = 0
+
+    private var liveSortDependency: ViewLiveDependency {
+        guard appliesFolderOrdering else { return .none }
+        var keys = Set<String>()
+        var dependsOnPresence = false
+        for clause in folderSort.clauses {
+            switch clause.key {
+            case .property(let key):
+                let normalized = PropertySchema.normalizeKey(key)
+                if !normalized.isEmpty { keys.insert(normalized) }
+            case .lastPresence:
+                dependsOnPresence = true
+            default:
+                break
+            }
+        }
+        guard !keys.isEmpty || dependsOnPresence else { return .none }
+        return ViewLiveDependency(
+            referencedPropertyKeys: keys,
+            dependsOnPresenceInfo: dependsOnPresence,
+            pathScopePrefixes: nil
+        )
+    }
     @State private var lastInsertToken: Int = 0
     @State private var lastFocusTitleTrigger: Int = 0
     @State private var imageDropInsertionIndex: Int?
@@ -1094,6 +1118,7 @@ struct SegmentedNoteEditor: View {
                                 EmptyView()
 
                             case .linkList(let blockID, let items):
+                                let _ = liveSortRevision
                                 let projection = session.linkListProjection(for: blockID)
                                 let selectedRowIDs = session.selectedLinkListRowIDs(for: blockID)
                                 SegmentedLinkListSection(
@@ -2016,6 +2041,9 @@ struct SegmentedNoteEditor: View {
             if !newValue {
                 session.dismissEditing()
             }
+        }
+        .onReceive(store.livePropertySignalBus.publisher(for: liveSortDependency)) { _ in
+            liveSortRevision &+= 1
         }
         .onChange(of: isActiveWorkspacePane) { _, active in
             if active {

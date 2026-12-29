@@ -2006,6 +2006,18 @@ final class WorkspaceStore {
         return linkMetadata.linkedNote(target, from: sourcePath)
     }
 
+    /// Resolves a link target to its entry summary regardless of discovery admission (including archived notes).
+    func resolvedLinkSummary(_ target: String?, from sourcePath: String) -> WorkspaceEntrySummary? {
+        guard let target else { return nil }
+        if sourcePath.isEmpty, let direct = linkMetadata.entry(forPath: target) {
+            return direct
+        }
+        guard let resolvedPath = pathCatalog.resolveNoteLink(target, from: sourcePath) else {
+            return nil
+        }
+        return linkMetadata.entry(forPath: resolvedPath)
+    }
+
     var linkMetadataContacts: [WorkspaceEntrySummary] {
         linkMetadata.contacts
     }

@@ -274,7 +274,7 @@ final class LoroDraftsInterrogateTests: XCTestCase {
         titleTV.delegate?.textViewDidChange?(titleTV)
         pump(host)
 
-        titleTV.text = "# Launch Plan"
+        titleTV.text = "Launch Plan"
         titleTV.delegate?.textViewDidChange?(titleTV)
         pump(host)
 

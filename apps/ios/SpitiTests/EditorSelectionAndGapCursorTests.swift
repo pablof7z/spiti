@@ -106,8 +106,6 @@ final class EditorSelectionAndGapCursorTests: XCTestCase {
 
     func testWhitespaceAndEmptyMaterializationAtGapCursorStayUnpersistedAndUuidAnchorDoesNotDriftOnPrune() {
         let body = """
-        # Spiti+
-
         ```spiti-view
         {"title":"Top","viewAs":"notes"}
         ```
@@ -127,19 +125,19 @@ final class EditorSelectionAndGapCursorTests: XCTestCase {
             return true
         }
         session.loadFromBody(body, preserveBlockIDs: false)
-        let topID = session.parsed.blocks[1].id
-        let bottomID = session.parsed.blocks[2].id
+        let topID = session.parsed.blocks[0].id
+        let bottomID = session.parsed.blocks[1].id
 
         // Materialize unpersisted whitespace at gap before topID.
         session.selectGapCursor(.before(blockID: topID))
         XCTAssertTrue(session.handleResponderInsertText(" "))
         XCTAssertEqual(editCount, 0, "Whitespace-only materialization must not persist or desync persistedDocument")
-        XCTAssertEqual(session.parsed.blocks.count, 4)
+        XCTAssertEqual(session.parsed.blocks.count, 3)
 
         // Now tap the gap between topID and bottomID: synchronous prune removes the empty prose,
         // and UUID-anchored GapAnchor(.before(blockID: bottomID)) still lands cleanly between Top and Bottom.
         session.selectGapCursor(.before(blockID: bottomID))
-        XCTAssertEqual(session.parsed.blocks.count, 3)
+        XCTAssertEqual(session.parsed.blocks.count, 2)
         XCTAssertEqual(session.selection, .gapCursor(.before(blockID: bottomID)))
 
         XCTAssertTrue(session.handleResponderInsertText("Between"))

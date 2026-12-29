@@ -2065,22 +2065,16 @@ final class FolderSortRegressionTests: XCTestCase {
         let stale = now.addingTimeInterval(-12 * 3600)
         let recent = now.addingTimeInterval(-300)
 
-        for i in 1...6 {
-            store.edit("f\(i).md", text: "# Folder \(i)\n")
-            store.setReviewModifiedAt(stale, for: "f\(i).md")
+        var linkLines: [String] = []
+        for i in 1...52 {
+            let padded = String(format: "%02d", i)
+            store.edit("f\(padded).md", text: "# Folder \(padded)\n")
+            store.setReviewModifiedAt(stale, for: "f\(padded).md")
+            linkLines.append("- [[f\(padded)|Folder \(padded)]]")
         }
-        store.edit("f1/task.md", text: "# Active Task\n")
-        store.setReviewModifiedAt(recent, for: "f1/task.md")
-        store.edit("home.md", text: """
-        # Home
-
-        - [[f1|Folder 1]]
-        - [[f2|Folder 2]]
-        - [[f3|Folder 3]]
-        - [[f4|Folder 4]]
-        - [[f5|Folder 5]]
-        - [[f6|Folder 6]]
-        """)
+        store.edit("f30/task.md", text: "# Active Task\n")
+        store.setReviewModifiedAt(recent, for: "f30/task.md")
+        store.edit("home.md", text: "# Home\n\n" + linkLines.joined(separator: "\n") + "\n")
         store.toggleShowHiddenPaths()
         store.toggleShowHiddenPaths()
 
@@ -2101,7 +2095,7 @@ final class FolderSortRegressionTests: XCTestCase {
 
         let cv = try XCTUnwrap(collectSubviews(of: SelfSizingLinkListCollectionView.self, in: host.view).first)
         let itemCount = cv.numberOfSections > 0 ? cv.numberOfItems(inSection: 0) : 0
-        XCTAssertEqual(itemCount, 1)
+        XCTAssertEqual(itemCount, 6)
     }
 
     #endif

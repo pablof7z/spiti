@@ -4910,6 +4910,7 @@ final class SegmentedEditorTests: XCTestCase {
                 usesWikilink: false
             ))
         }
+        store.beginViewing(token: UUID(), path: "work/item-52.md")
 
         let options = LinkListDisplayOptions(
             folderSort: .defaultFolder,

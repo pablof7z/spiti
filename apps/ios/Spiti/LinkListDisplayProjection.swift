@@ -133,7 +133,7 @@ enum LinkListDisplayProjection {
 
         let visible: [SegmentedLinkListItem] = items.filter { item in
             guard let store,
-                  let resolved = store.linkedNoteSummary(item.target, from: parentPath) else {
+                  let resolved = store.resolvedLinkSummary(item.target, from: parentPath) else {
                 return true
             }
             return resolved.isDiscoveryAdmitted

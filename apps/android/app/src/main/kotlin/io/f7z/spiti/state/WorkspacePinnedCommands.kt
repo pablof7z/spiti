@@ -9,7 +9,7 @@ private fun ResolvedPinnedCommand.canLaunchInWorkspace(): Boolean {
         // Android does not yet parse `type: template` notes; preserve template pins without failing.
         return pin.arguments["template"].isNullOrBlank()
     }
-    return !cmd.isNullOrBlank() || !pin.path.isNullOrBlank()
+    return !cmd.isNullOrBlank()
 }
 
 internal fun List<ResolvedPinnedCommand>.launchableInWorkspace(): List<ResolvedPinnedCommand> =

@@ -140,7 +140,6 @@ fun WorkspaceShellScreen(
         if (current.activeGroupId == state.activeGroupId) {
             val pin = resolved.pin
             val cmdId = pin.commandId?.takeIf { it.isNotBlank() }
-            val pinPath = pin.path?.takeIf { it.isNotBlank() }
             if (cmdId != null) {
                 if (cmdId == WorkspaceCommandID.NEW_NOTE) {
                     if (current.canMutateGroupSettings) {
@@ -156,8 +155,6 @@ fun WorkspaceShellScreen(
                         runCatching { perform(null) }
                     }
                 }
-            } else if (pinPath != null) {
-                store.openLogicalPath(pinPath) {}
             }
         }
     }
@@ -1004,7 +1001,7 @@ private fun ShellMainContent(
                     LayeredSettingsResolver.target(
                         activeNotePath,
                         noteTitle,
-                        isDirectory = state.index.pathCatalog.hasChildren(activeNotePath),
+                        isDirectory = WorkspacePath.Catalog(state.notesMap.keys).hasChildren(activeNotePath),
                     )
                 )
             },

@@ -1369,9 +1369,9 @@ class WorkspaceStore(
             identity = _uiState.value.deviceIdentity,
         )
 
-        val previousState = _uiState.value
-        val groupChanged = previousState.activeGroupId != snapshotData.groupId
-        val previousNotesMap = previousState.notesMap
+        val latestState = _uiState.value
+        val groupChanged = latestState.activeGroupId != snapshotData.groupId
+        val previousNotesMap = latestState.notesMap
         val previousResolver = if (!groupChanged && previousNotesMap != notesMap) {
             LogicalPathResolver(
                 existingStoragePaths = previousNotesMap.keys.sorted(),
