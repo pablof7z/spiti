@@ -164,13 +164,6 @@ enum CommandRegistry {
                     semanticType: .uri,
                     isOptional: false
                 ),
-                CommandParameter(
-                    id: OpenURIArguments.Parameter.target.rawValue,
-                    placeholder: "pane target",
-                    kind: .text,
-                    semanticType: .pane,
-                    isOptional: true
-                ),
                 .disposition(capabilities: paneDispositionCapabilities),
             ],
             host: .dynamicShortcutsMenu,
@@ -508,6 +501,7 @@ enum CommandRegistry {
                     semanticType: .layout,
                     isOptional: false
                 ),
+                .disposition(capabilities: .windowOnly),
             ],
             host: .dynamicShortcutsMenu,
             outputFields: CommandOutputSchemas.layout

@@ -3,13 +3,12 @@ import Foundation
 /// Authoritative ownership provenance for a parameter in a resolved schema.
 public enum ParameterProvenance: Equatable, Hashable, Sendable {
     case base
-    case typeDynamic(parentID: String)
     case pluginDynamic(parentID: String)
 
     public var parentID: String? {
         switch self {
         case .base: return nil
-        case .typeDynamic(let id), .pluginDynamic(let id): return id
+        case .pluginDynamic(let id): return id
         }
     }
 }
@@ -27,7 +26,7 @@ public struct ResolvedCommandParameter: Identifiable, Equatable, Hashable, Senda
     }
 }
 
-/// Resolved 2-layer parameter schema preserving winning provenance per parameter ID.
+/// Resolved schema combining base parameters and Layer-2 plugin dynamic parameters.
 public struct ResolvedParameterSchema: Equatable, Hashable, Sendable {
     public let entries: [ResolvedCommandParameter]
     private let entryByID: [String: ResolvedCommandParameter]
@@ -54,78 +53,32 @@ public struct ResolvedParameterSchema: Equatable, Hashable, Sendable {
     }
 }
 
-/// Pure, store-independent provider for a `CommandSemanticType` (such as `.disposition` or `.splitSize`).
-public protocol ParameterTypeProvider: Sendable {
-    var semanticType: CommandSemanticType { get }
-    func completions(for parameter: CommandParameter, query: String) -> [PluginCommandCompletion]
-    func dynamicParameters(for parameter: CommandParameter, boundValue: CommandValue?) -> [CommandParameter]
-    func displayTitle(for value: CommandValue, parameter: CommandParameter?) -> String?
-}
-
-/// Pure, `Sendable` registry owning type-level completions, Layer-1 dynamic expansion,
-/// 2-layer schema resolution with collision precedence, and provenance-driven binding pruning.
+/// Pure, `Sendable` helper owning base + Layer-2 plugin dynamic schema merge/pruning
+/// and `Disposition` completion/formatting helpers.
 public struct ParameterTypeRegistry: Sendable {
-    public static let shared = ParameterTypeRegistry(providers: [
-        DispositionParameterTypeProvider(),
-        SplitSizeParameterTypeProvider(),
-    ])
+    public static let shared = ParameterTypeRegistry()
 
-    private let providersByType: [CommandSemanticType: any ParameterTypeProvider]
+    public init() {}
 
-    public init(providers: [any ParameterTypeProvider]) {
-        var map: [CommandSemanticType: any ParameterTypeProvider] = [:]
-        for provider in providers {
-            map[provider.semanticType] = provider
-        }
-        self.providersByType = map
-    }
-
-    public func provider(for semanticType: CommandSemanticType) -> (any ParameterTypeProvider)? {
-        providersByType[semanticType]
-    }
-
-    public func completions(for parameter: CommandParameter, query: String) -> [PluginCommandCompletion]? {
-        providersByType[parameter.semanticType]?.completions(for: parameter, query: query)
-    }
-
-    public func displayTitle(for semanticType: CommandSemanticType, value: CommandValue, parameter: CommandParameter? = nil) -> String? {
-        providersByType[semanticType]?.displayTitle(for: value, parameter: parameter)
-    }
-
-    /// Resolves base parameters, Layer-1 type-generated dynamic parameters (inserted immediately after their parent),
-    /// and Layer-2 plugin-generated dynamic parameters (appended), deduplicating by `id` with strict precedence
-    /// (`.base` > `.typeDynamic` > `.pluginDynamic`) so colliding losers never acquire ownership of an existing ID.
+    /// Resolves base parameters and Layer-2 plugin-generated dynamic parameters, deduplicating
+    /// by `id` with strict precedence (`.base` > `.pluginDynamic`) so colliding losers never
+    /// acquire ownership of an existing ID.
     public func resolveSchema(
         base: [CommandParameter],
-        boundArguments: [String: CommandValue],
         pluginDynamic: [DynamicParameterGroup] = []
     ) -> ResolvedParameterSchema {
         var claimedIDs: Set<String> = []
-        var baseClaimedIDs: Set<String> = Set(base.map(\.id))
         var resolved: [ResolvedCommandParameter] = []
 
-        // Pass 1: base parameters + Layer-1 type-dynamic children immediately after each base parent.
         for param in base {
             if claimedIDs.insert(param.id).inserted {
                 resolved.append(ResolvedCommandParameter(parameter: param, provenance: .base))
             }
-            if let provider = providersByType[param.semanticType] {
-                let effectiveValue = boundArguments[param.id] ?? param.defaultValue
-                for child in provider.dynamicParameters(for: param, boundValue: effectiveValue) {
-                    guard !baseClaimedIDs.contains(child.id), claimedIDs.insert(child.id).inserted else {
-                        continue
-                    }
-                    resolved.append(
-                        ResolvedCommandParameter(parameter: child, provenance: .typeDynamic(parentID: param.id))
-                    )
-                }
-            }
         }
 
-        // Pass 2: Layer-2 plugin-dynamic parameters (cannot overwrite base or Layer-1 IDs).
         for group in pluginDynamic {
             for param in group.parameters {
-                guard !baseClaimedIDs.contains(param.id), claimedIDs.insert(param.id).inserted else {
+                guard claimedIDs.insert(param.id).inserted else {
                     continue
                 }
                 resolved.append(
@@ -183,65 +136,54 @@ public struct ParameterTypeRegistry: Sendable {
         }
         return updated
     }
-}
 
-private struct DispositionParameterTypeProvider: ParameterTypeProvider {
-    let semanticType: CommandSemanticType = .disposition
-
-    func completions(for parameter: CommandParameter, query: String) -> [PluginCommandCompletion] {
-        let allowed: [OpenDisposition] = (parameter.allowedValues ?? [])
-            .compactMap { OpenDisposition(wireValue: $0.stringValue) }
-        let candidates = allowed.isEmpty ? OpenDisposition.wireDispositions : allowed
-        let defaultDisposition = OpenDisposition(wireValue: parameter.defaultValue?.stringValue)
+    /// Synchronous completions for `.disposition` parameters (returns `nil` for other semantic types).
+    public func completions(for parameter: CommandParameter, query: String) -> [PluginCommandCompletion]? {
+        guard parameter.semanticType == .disposition else { return nil }
+        let allowed: [DispositionKind] = (parameter.allowedValues ?? [])
+            .compactMap { DispositionKind(wireValue: $0.stringValue) }
+        let candidates = allowed.isEmpty ? DispositionKind.wireKinds : allowed
+        let defaultKind = Disposition(wireValue: parameter.defaultValue?.stringValue)?.kind
+        let supportsExternal = candidates.contains(.externalApp)
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-        return candidates.compactMap { disposition in
-            let title = disposition.defaultShortLabel(supportsExternal: candidates.contains(.externalApp))
-            if !needle.isEmpty,
-               !title.lowercased().contains(needle),
-               !disposition.wireValue.lowercased().contains(needle) {
-                return nil
-            }
-            return PluginCommandCompletion(
-                id: disposition.wireValue,
-                title: title,
-                subtitle: nil,
-                systemImage: disposition.defaultSystemImage,
-                badge: disposition == defaultDisposition ? "Default" : nil
+        var results: [PluginCommandCompletion] = []
+        if !needle.isEmpty,
+           let parsed = Disposition(wireValue: needle),
+           case .split(_, .some) = parsed,
+           candidates.contains(parsed.kind) {
+            results.append(
+                PluginCommandCompletion(
+                    id: parsed.wireValue,
+                    title: parsed.defaultShortLabel(supportsExternal: supportsExternal),
+                    subtitle: parsed.wireValue,
+                    systemImage: parsed.defaultSystemImage
+                )
             )
         }
-    }
 
-    func dynamicParameters(for parameter: CommandParameter, boundValue: CommandValue?) -> [CommandParameter] {
-        guard let disposition = OpenDisposition(wireValue: boundValue?.stringValue),
-              disposition.isSplit else {
-            return []
+        for kind in candidates {
+            let title = kind.defaultShortLabel(supportsExternal: supportsExternal)
+            if !needle.isEmpty,
+               !title.lowercased().contains(needle),
+               !kind.wireValue.lowercased().contains(needle) {
+                continue
+            }
+            results.append(
+                PluginCommandCompletion(
+                    id: kind.wireValue,
+                    title: title,
+                    subtitle: nil,
+                    systemImage: kind.defaultSystemImage,
+                    badge: kind == defaultKind ? "Default" : nil
+                )
+            )
         }
-        let placeholder = disposition.isVerticalSplit ? "Width" : "Height"
-        return [
-            CommandParameter(
-                id: CommandParameterID.splitSize,
-                placeholder: placeholder,
-                kind: .entity,
-                semanticType: .splitSize,
-                isOptional: true
-            ),
-        ]
+        return results
     }
 
-    func displayTitle(for value: CommandValue, parameter: CommandParameter?) -> String? {
-        guard let disposition = OpenDisposition(wireValue: value.stringValue) else {
-            return nil
-        }
-        let allowed = (parameter?.allowedValues ?? []).compactMap { OpenDisposition(wireValue: $0.stringValue) }
-        return disposition.defaultShortLabel(supportsExternal: allowed.contains(.externalApp))
-    }
-}
-
-private struct SplitSizeParameterTypeProvider: ParameterTypeProvider {
-    let semanticType: CommandSemanticType = .splitSize
-
-    func completions(for parameter: CommandParameter, query: String) -> [PluginCommandCompletion] {
+    /// Synchronous split-size preset completions (with optional custom size parsing from `query`).
+    public func splitSizeCompletions(query: String) -> [PluginCommandCompletion] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var results: [PluginCommandCompletion] = []
         var seenWire: Set<String> = []
@@ -281,11 +223,17 @@ private struct SplitSizeParameterTypeProvider: ParameterTypeProvider {
         return results
     }
 
-    func dynamicParameters(for parameter: CommandParameter, boundValue: CommandValue?) -> [CommandParameter] {
-        []
-    }
-
-    func displayTitle(for value: CommandValue, parameter: CommandParameter?) -> String? {
-        SplitPaneSize.parse(value.stringValue)?.shortLabel
+    /// Synchronous display title formatter for `.disposition` values.
+    public func displayTitle(
+        for semanticType: CommandSemanticType,
+        value: CommandValue,
+        parameter: CommandParameter? = nil
+    ) -> String? {
+        guard semanticType == .disposition,
+              let disposition = Disposition(wireValue: value.stringValue) else {
+            return nil
+        }
+        let allowed = (parameter?.allowedValues ?? []).compactMap { DispositionKind(wireValue: $0.stringValue) }
+        return disposition.defaultShortLabel(supportsExternal: allowed.contains(.externalApp))
     }
 }

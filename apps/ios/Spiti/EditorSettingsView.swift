@@ -151,7 +151,7 @@ struct EditorSettingsView: View {
             }
 
             Section("Navigation Modifiers") {
-                ForEach(OpenDisposition.configurableModifierDispositions) { disposition in
+                ForEach(DispositionKind.configurableModifierDispositions) { disposition in
                     navigationModifierRow(for: disposition)
                 }
                 if keymap.hasCustomizedNavigationModifiers {
@@ -178,7 +178,7 @@ struct EditorSettingsView: View {
 
     #if targetEnvironment(macCatalyst)
     @ViewBuilder
-    private func navigationModifierRow(for disposition: OpenDisposition) -> some View {
+    private func navigationModifierRow(for disposition: DispositionKind) -> some View {
         let current = keymap.navigationModifiers.modifiers(for: disposition)
         let choices: [NavigationModifiers?] = {
             if let current, !Self.navigationModifierChordChoices.contains(current) {

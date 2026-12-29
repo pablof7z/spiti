@@ -568,9 +568,9 @@ struct WorkspaceCommandCatalog {
             let resolvedBase = base.isEmpty
                 ? (CommandRegistry.builtInsByID[step.commandID]?.title ?? step.commandID)
                 : base
-            if let placement = store.commandCatalog.command(id: step.commandID)?.parameters.resolvePlacement(from: step.literalArguments),
-               placement.disposition != .currentPane || placement.splitSize != nil {
-                subtitle = "\(resolvedBase) · \(placement.shortLabel())"
+            if let disposition = store.commandCatalog.command(id: step.commandID)?.parameters.resolveDisposition(from: step.literalArguments),
+               disposition != .currentPane {
+                subtitle = "\(resolvedBase) · \(disposition.shortLabel())"
             } else {
                 subtitle = resolvedBase
             }

@@ -5,10 +5,12 @@
 package io.f7z.spiti.domain.views
 
 object KanbanOpenTargets {
-    val defaultDisposition: OpenDisposition = OpenDisposition.CURRENT_PANE
-    val allowed: List<OpenDisposition> = listOf(OpenDisposition.CURRENT_PANE, OpenDisposition.SPLIT_RIGHT, OpenDisposition.SPLIT_DOWN, OpenDisposition.NEW_TAB, OpenDisposition.BACKGROUND_TAB, OpenDisposition.NEW_WINDOW)
-    val allowedSet: Set<OpenDisposition> = allowed.toSet()
+    val defaultDisposition: DispositionKind = DispositionKind.CURRENT_PANE
+    val allowed: List<DispositionKind> = listOf(DispositionKind.CURRENT_PANE, DispositionKind.SPLIT_RIGHT, DispositionKind.SPLIT_DOWN, DispositionKind.NEW_TAB, DispositionKind.BACKGROUND_TAB, DispositionKind.NEW_WINDOW)
+    val allowedSet: Set<DispositionKind> = allowed.toSet()
 
-    fun parseAllowed(raw: String?): OpenDisposition? =
-        OpenDisposition.parseWire(raw)?.takeIf { it in allowedSet }
+    fun isAllowed(kind: DispositionKind): Boolean = kind in allowedSet
+
+    fun parseAllowed(raw: String?): DispositionKind? =
+        DispositionKind.parseWire(raw)?.takeIf { it in allowedSet }
 }

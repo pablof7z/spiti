@@ -35,13 +35,13 @@ private final class MockMosaicoNavigationHost: PluginNavigationHost {
     unowned let owner: MockMosaicoHostContext
     init(owner: MockMosaicoHostContext) { self.owner = owner }
 
-    func openPath(_ logicalPath: String, placement: PanePlacement?) {
+    func openPath(_ logicalPath: String, disposition: Disposition?) {
         owner.openedPaths.append(logicalPath)
-        owner.openedPlacements.append(placement)
+        owner.openedDispositions.append(disposition)
     }
     func openURL(_ url: URL) {}
     @discardableResult
-    func openPluginTarget(_ target: PluginNavigationTarget, placement: PanePlacement?, revealIfOpen: Bool) -> String? { nil }
+    func openPluginTarget(_ target: PluginNavigationTarget, disposition: Disposition?, revealIfOpen: Bool) -> String? { nil }
 }
 
 @MainActor
@@ -64,7 +64,7 @@ private final class MockMosaicoHostContext: PluginHostContext {
     var existingPaths: Set<String> = ["/projects/spiti", "/projects/spiti/mosaico"]
     var selectedLogicalPath: String? = "/projects/spiti"
     var openedPaths: [String] = []
-    var openedPlacements: [PanePlacement?] = []
+    var openedDispositions: [Disposition?] = []
     var invokedActions: [(String, String, String)] = []
     var saveMountHandler: ((String, String, PluginMountBinding?, String?, String) throws -> PluginMountBinding)?
     var canonicalMountPaths: [String: String] = [:]

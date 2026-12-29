@@ -18,19 +18,14 @@ data class PathPinnedCommand(
     val icon: String? = null,
     val order: Int = 0,
 ) {
-    val disposition: OpenDisposition?
-        get() = arguments[CommandParameterID.DISPOSITION]?.let(OpenDisposition::fromWireValue)
-
-    val splitSize: SplitPaneSize?
-        get() = arguments[CommandParameterID.SPLIT_SIZE]?.let(SplitPaneSize::parse)
+    val disposition: Disposition?
+        get() = arguments[CommandParameterID.DISPOSITION]?.let(Disposition::parseWire)
 
     val isValid: Boolean
         get() {
             if (commandId.isBlank()) return false
             val rawDisp = arguments[CommandParameterID.DISPOSITION]
-            if (rawDisp != null && OpenDisposition.fromWireValue(rawDisp) == null) return false
-            val rawSize = arguments[CommandParameterID.SPLIT_SIZE]
-            if (rawSize != null && SplitPaneSize.parse(rawSize) == null) return false
+            if (rawDisp != null && Disposition.parseWire(rawDisp) == null) return false
             return true
         }
 

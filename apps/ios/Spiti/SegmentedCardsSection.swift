@@ -12,7 +12,7 @@ struct SegmentedCardsSection: View {
     let accentColor: Color
     let allowsEditing: Bool
 
-    let onOpenLink: (String, OpenDisposition?) -> Void
+    let onOpenLink: (String, Disposition?) -> Void
     let onUpdateRawCode: (String) -> Void
     var onDelete: (() -> Void)? = nil
 

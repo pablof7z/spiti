@@ -29,7 +29,7 @@ struct KanbanCardView: View {
     let moveTargets: [KanbanColumn]
     let assigneeLabel: String?
     let hoverTarget: NavigationHoverTarget
-    let onOpen: (OpenDisposition) -> Void
+    let onOpen: (Disposition) -> Void
     let onMove: (KanbanColumn) -> Void
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenInNewWindow) private var openInNewWindow
@@ -75,7 +75,7 @@ struct KanbanCardView: View {
         .padding(.vertical, 4)
         .contextMenu {
             Button {
-                onOpen(WorkspaceNavigationPolicy.resolve(capabilities: hoverTarget.capabilities, surface: hoverTarget.surface).disposition)
+                onOpen(WorkspaceNavigationPolicy.resolve(capabilities: hoverTarget.capabilities, surface: hoverTarget.surface))
             } label: {
                 Label("Open Note", systemImage: "doc.text")
             }
@@ -142,7 +142,7 @@ struct KanbanChildRowView: View {
     let parentPath: String
     let isCompactIndented: Bool
     let hoverTarget: NavigationHoverTarget
-    let onOpen: (OpenDisposition) -> Void
+    let onOpen: (Disposition) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if targetEnvironment(macCatalyst)
@@ -179,7 +179,7 @@ struct KanbanChildRowView: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button {
-                onOpen(WorkspaceNavigationPolicy.resolve(capabilities: hoverTarget.capabilities, surface: hoverTarget.surface).disposition)
+                onOpen(WorkspaceNavigationPolicy.resolve(capabilities: hoverTarget.capabilities, surface: hoverTarget.surface))
             } label: {
                 Label("Open Note", systemImage: "doc.text")
             }

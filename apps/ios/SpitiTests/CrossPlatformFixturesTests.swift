@@ -189,15 +189,13 @@ final class CrossPlatformFixturesTests: XCTestCase {
                 let folderPath = try XCTUnwrap(item["folderPath"] as? String)
                 let relativePath = item["relativePath"] as? String
                 let createIfMissing = item["createIfMissing"] as? Bool ?? false
-                let disp = (item["disposition"] as? String).flatMap(OpenDisposition.init(wireValue:))
-                let size = SplitPaneSize.parse(item["splitSize"] as? String)
-                let placement = disp.map { PanePlacement(disposition: $0, splitSize: size) }
+                let disp = (item["disposition"] as? String).flatMap(Disposition.init(wireValue:))
                 let expected = try XCTUnwrap(item["expectedUrl"] as? String)
                 let built = SpitiFolderDeepLink(
                     folderPath: folderPath,
                     relativePath: relativePath,
                     createIfMissing: createIfMissing,
-                    placement: placement
+                    disposition: disp
                 )
                 let formatted = try XCTUnwrap(built.url)
                 XCTAssertEqual(formatted.absoluteString, expected)

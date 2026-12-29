@@ -543,7 +543,6 @@ fn shared_uri_conformance_fixture_matches_workspace_url_codec() {
                 path: case["path"].as_str().unwrap().to_owned(),
                 item_id: case["itemId"].as_str().map(str::to_owned),
                 disposition: None,
-                split_size: None,
             };
             let expected = case["expectedUrl"].as_str().unwrap();
             let formatted = format_spiti_url(FfiSpitiUrl::Note { link: link.clone() }).unwrap();
@@ -570,7 +569,6 @@ fn shared_uri_conformance_fixture_matches_workspace_url_codec() {
                 relative_path: case["relativePath"].as_str().map(str::to_owned),
                 create_if_missing: case["createIfMissing"].as_bool().unwrap(),
                 disposition: case["disposition"].as_str().map(str::to_owned),
-                split_size: case["splitSize"].as_str().map(str::to_owned),
             };
             let expected = case["expectedUrl"].as_str().unwrap();
             let formatted = format_spiti_url(FfiSpitiUrl::Folder { link: link.clone() }).unwrap();

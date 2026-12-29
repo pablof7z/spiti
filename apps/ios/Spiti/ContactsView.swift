@@ -355,16 +355,16 @@ struct ContactDetailView: View {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private func openWeb(_ url: URL, disposition: OpenDisposition? = nil) {
+    private func openWeb(_ url: URL, disposition: Disposition? = nil) {
         #if targetEnvironment(macCatalyst)
         let webLinkHandler = openWebLink
         #else
-        let webLinkHandler: ((URL, PanePlacement) -> Void)? = nil
+        let webLinkHandler: ((URL, Disposition) -> Void)? = nil
         #endif
         WorkspaceNavigator.openExternalURL(
             url,
             surface: .view,
-            placement: disposition.map { PanePlacement(disposition: $0) },
+            disposition: disposition,
             openURL: openURL,
             openWebLink: webLinkHandler
         )

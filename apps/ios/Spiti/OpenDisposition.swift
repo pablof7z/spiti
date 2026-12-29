@@ -1,7 +1,7 @@
 import Foundation
 import SpitiPluginKit
 
-/// Shared pure presentation metadata for an `OpenDisposition`.
+/// Shared pure presentation metadata for a `DispositionKind` / `Disposition`.
 /// Single source of truth for hover previews, Launcher/switcher feedforward, and context menus.
 struct OpenDispositionPresentation: Equatable, Hashable, Sendable {
     let actionTitle: String
@@ -9,32 +9,9 @@ struct OpenDispositionPresentation: Equatable, Hashable, Sendable {
     let systemImage: String
 }
 
-extension OpenDisposition {
-    var splitDirection: SplitDirection? {
-        switch self {
-        case .splitRight: return .right
-        case .splitLeft: return .left
-        case .splitDown: return .down
-        case .splitUp: return .up
-        default: return nil
-        }
-    }
-
-    init(splitDirection: SplitDirection) {
-        switch splitDirection {
-        case .right: self = .splitRight
-        case .left: self = .splitLeft
-        case .down: self = .splitDown
-        case .up: self = .splitUp
-        }
-    }
-
-    func shortLabel(capabilities: OpenTargetCapabilities? = nil, splitSize: SplitPaneSize? = nil) -> String {
-        let base = defaultShortLabel(supportsExternal: capabilities?.supports(.externalApp) == true)
-        if isSplit, let splitSize {
-            return "\(base) · \(splitSize.shortLabel)"
-        }
-        return base
+extension DispositionKind {
+    func shortLabel(capabilities: OpenTargetCapabilities? = nil) -> String {
+        defaultShortLabel(supportsExternal: capabilities?.supports(.externalApp) == true)
     }
 
     func presentation(
@@ -55,29 +32,29 @@ extension OpenDisposition {
                 systemImage: defaultSystemImage
             )
         }
-        let targetName = self == .externalApp ? "Browser" : defaultShortLabel()
+        let targetLabel = self == .externalApp ? "Browser" : defaultShortLabel()
         return OpenDispositionPresentation(
-            actionTitle: "Open in \(targetName)",
-            feedforwardSuffix: "in \(targetName)",
+            actionTitle: "Open in \(targetLabel)",
+            feedforwardSuffix: "in \(targetLabel)",
             systemImage: defaultSystemImage
         )
     }
 }
 
-extension PanePlacement {
-    var splitDirection: SplitDirection? {
-        disposition.splitDirection
+extension Disposition {
+    init(splitDirection: SplitDirection, size: SplitPaneSize? = nil) {
+        self = .split(splitDirection, size)
     }
 
     func shortLabel(capabilities: OpenTargetCapabilities? = nil) -> String {
-        disposition.shortLabel(capabilities: capabilities, splitSize: splitSize)
+        defaultShortLabel(supportsExternal: capabilities?.supports(.externalApp) == true)
     }
 
     func presentation(
         surface: NavigationSurface,
         capabilities: OpenTargetCapabilities? = nil
     ) -> OpenDispositionPresentation {
-        disposition.presentation(surface: surface, capabilities: capabilities)
+        kind.presentation(surface: surface, capabilities: capabilities)
     }
 }
 

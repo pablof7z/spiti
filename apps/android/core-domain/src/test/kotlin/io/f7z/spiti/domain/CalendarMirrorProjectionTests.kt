@@ -4,8 +4,7 @@ import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import io.f7z.spiti.domain.invites.ParsedSpitiLink
 import io.f7z.spiti.domain.invites.SpitiDeepLinkCodec
 import io.f7z.spiti.domain.invites.SpitiWorkspaceAddress
-import io.f7z.spiti.domain.views.OpenDisposition
-import io.f7z.spiti.domain.views.SplitPaneSize
+import io.f7z.spiti.domain.views.Disposition
 import io.f7z.spiti.domain.views.toCalendarMirrorEvent
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import org.junit.After
@@ -82,8 +81,7 @@ class CalendarMirrorProjectionTests {
             workspaceAddress: SpitiWorkspaceAddress,
             path: String,
             itemId: String?,
-            disposition: OpenDisposition?,
-            splitSize: SplitPaneSize?,
+            disposition: Disposition?,
         ): String {
             val host = formatWorkspaceAddressWireHost(workspaceAddress)
             val norm = if (path.startsWith("/")) path else "/$path"

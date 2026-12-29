@@ -63,7 +63,7 @@ struct KanbanBoardView<FilterBar: View>: View {
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
     var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
-    var openTarget: OpenDisposition = .currentPane
+    var openTarget: DispositionKind = .currentPane
     var supportsSplitOpen: Bool = false
     var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
@@ -213,7 +213,7 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
     var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
-    var openTarget: OpenDisposition = .currentPane
+    var openTarget: DispositionKind = .currentPane
     var supportsSplitOpen: Bool = false
     var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
@@ -344,7 +344,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
     var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
-    var openTarget: OpenDisposition = .currentPane
+    var openTarget: DispositionKind = .currentPane
     var supportsSplitOpen: Bool = false
     var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
@@ -806,7 +806,7 @@ private struct KanbanColumnCardsContent: View {
     let bucket: KanbanColumnBucket
     let explicitColumns: [KanbanColumn]
     let isCompact: Bool
-    var openTarget: OpenDisposition = .currentPane
+    var openTarget: DispositionKind = .currentPane
     let supportsSplitOpen: Bool
     let pathCatalog: LogicalPathCatalog
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
@@ -819,7 +819,7 @@ private struct KanbanColumnCardsContent: View {
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
     #endif
 
-    private func openCardNote(_ path: String, disposition: OpenDisposition) {
+    private func openCardNote(_ path: String, disposition: Disposition) {
         #if targetEnvironment(macCatalyst)
         WorkspaceNavigator.openKanbanCardNote(
             path: path,

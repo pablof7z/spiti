@@ -434,35 +434,47 @@ pub(crate) enum Command {
     Completions(CompletionsArgs),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
-#[value(rename_all = "kebab-case")]
-pub(crate) enum OpenSplitDirection {
-    Right,
-    Left,
-    Down,
-    Up,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OpenSplitSpec {
+    pub(crate) direction: notes_peer::placement_vocabulary::SplitDirection,
+    pub(crate) size: Option<notes_peer::placement_vocabulary::SplitPaneSize>,
 }
 
-impl OpenSplitDirection {
-    pub(crate) fn disposition(self) -> notes_peer::placement_vocabulary::OpenDisposition {
-        use notes_peer::placement_vocabulary::OpenDisposition;
-        match self {
-            Self::Right => OpenDisposition::SplitRight,
-            Self::Left => OpenDisposition::SplitLeft,
-            Self::Down => OpenDisposition::SplitDown,
-            Self::Up => OpenDisposition::SplitUp,
+impl OpenSplitSpec {
+    pub(crate) fn disposition(self) -> notes_peer::placement_vocabulary::Disposition {
+        notes_peer::placement_vocabulary::Disposition::Split {
+            direction: self.direction,
+            size: self.size,
         }
     }
 }
 
-fn parse_split_size_arg(raw: &str) -> Result<String, String> {
-    notes_peer::placement_vocabulary::SplitPaneSize::parse(raw)
-        .map(|size| size.wire_value())
-        .ok_or_else(|| {
+fn parse_open_split_arg(raw: &str) -> Result<OpenSplitSpec, String> {
+    use notes_peer::placement_vocabulary::{SplitDirection, SplitPaneSize};
+
+    let trimmed = raw.trim();
+    if let Some((dir_raw, size_raw)) = trimmed.split_once(':') {
+        let direction = SplitDirection::parse_wire(dir_raw).ok_or_else(|| {
+            format!("invalid split direction '{dir_raw}': expected right, left, down, or up")
+        })?;
+        let size = SplitPaneSize::parse(size_raw).ok_or_else(|| {
             format!(
-                "invalid split size '{raw}': expected a percentage (e.g. 33%), fraction (e.g. 0.4), or pixel width (e.g. 420px)"
+                "invalid split size '{size_raw}': expected a percentage (e.g. 33%), fraction (e.g. 0.4), or pixel width (e.g. 420px)"
             )
+        })?;
+        Ok(OpenSplitSpec {
+            direction,
+            size: Some(size),
         })
+    } else {
+        let direction = SplitDirection::parse_wire(trimmed).ok_or_else(|| {
+            format!("invalid split direction '{trimmed}': expected right, left, down, or up (optionally :<size>, e.g. right:33%)")
+        })?;
+        Ok(OpenSplitSpec {
+            direction,
+            size: None,
+        })
+    }
 }
 
 #[derive(Debug, Args)]
@@ -488,20 +500,16 @@ pub(crate) struct OpenArgs {
     #[arg(long)]
     pub(crate) background_tab: bool,
 
-    /// Open in a split pane (defaults to `right`; pass `--split=down|up|left|right` for direction)
+    /// Open in a split pane (defaults to `right`; pass `--split=down|up|left|right[:SIZE]`, e.g. `--split=right:33%`)
     #[arg(
         long,
-        value_name = "DIR",
-        value_enum,
+        value_name = "DIR[:SIZE]",
+        value_parser = parse_open_split_arg,
         num_args = 0..=1,
         require_equals = true,
         default_missing_value = "right"
     )]
-    pub(crate) split: Option<OpenSplitDirection>,
-
-    /// Explicit split pane size (e.g. `33%`, `0.4`, `420px`); valid with `--split`
-    #[arg(long, value_name = "SIZE", value_parser = parse_split_size_arg)]
-    pub(crate) split_size: Option<String>,
+    pub(crate) split: Option<OpenSplitSpec>,
 
     /// Open without bringing Spiti+ to the foreground
     #[arg(long)]
@@ -1698,7 +1706,13 @@ mod tests {
         match split_default {
             ParseOutcome::Run(cli) => match cli.command {
                 Some(Command::Open(args)) => {
-                    assert_eq!(args.split, Some(OpenSplitDirection::Right));
+                    assert_eq!(
+                        args.split,
+                        Some(OpenSplitSpec {
+                            direction: notes_peer::placement_vocabulary::SplitDirection::Right,
+                            size: None,
+                        })
+                    );
                 }
                 other => panic!("unexpected command: {other:?}"),
             },
@@ -1710,18 +1724,33 @@ mod tests {
             ParseOutcome::Run(cli) => match cli.command {
                 Some(Command::Open(args)) => {
                     assert_eq!(args.path, "/a");
-                    assert_eq!(args.split, Some(OpenSplitDirection::Right));
+                    assert_eq!(
+                        args.split,
+                        Some(OpenSplitSpec {
+                            direction: notes_peer::placement_vocabulary::SplitDirection::Right,
+                            size: None,
+                        })
+                    );
                 }
                 other => panic!("unexpected command: {other:?}"),
             },
             _ => panic!("expected Run"),
         }
 
-        let split_down = parse_cli_from(["spiti", "open", "/a", "--split=down", "--background"]);
+        let split_down =
+            parse_cli_from(["spiti", "open", "/a", "--split=down:33%", "--background"]);
         match split_down {
             ParseOutcome::Run(cli) => match cli.command {
                 Some(Command::Open(args)) => {
-                    assert_eq!(args.split, Some(OpenSplitDirection::Down));
+                    assert_eq!(
+                        args.split,
+                        Some(OpenSplitSpec {
+                            direction: notes_peer::placement_vocabulary::SplitDirection::Down,
+                            size: Some(notes_peer::placement_vocabulary::SplitPaneSize::Fraction(
+                                0.33
+                            )),
+                        })
+                    );
                     assert!(args.background);
                 }
                 other => panic!("unexpected command: {other:?}"),

@@ -368,15 +368,15 @@ class FileBackedViewTests {
         """.trimIndent()
 
         val parsed = checkNotNull(ViewDocument.parse("work/board.md", originalMarkdown))
-        assertEquals(io.f7z.spiti.domain.views.OpenDisposition.SPLIT_RIGHT, parsed.kanbanConfig?.openTarget)
+        assertEquals(io.f7z.spiti.domain.views.DispositionKind.SPLIT_RIGHT, parsed.kanbanConfig?.openTarget)
 
         val folded = parsed.copy(kanbanConfig = parsed.kanbanConfig?.withColumnFolded("todo", true))
         val serialized = ViewDocument.serialize(folded, existingMarkdown = originalMarkdown)
         val reparsed = checkNotNull(ViewDocument.parse("work/board.md", serialized))
         assertEquals(true, reparsed.kanbanConfig?.columns?.first()?.startsFolded)
-        assertEquals(io.f7z.spiti.domain.views.OpenDisposition.SPLIT_RIGHT, reparsed.kanbanConfig?.openTarget)
+        assertEquals(io.f7z.spiti.domain.views.DispositionKind.SPLIT_RIGHT, reparsed.kanbanConfig?.openTarget)
 
-        val disallowedMarkdown = originalMarkdown.replace("\"split-right\"", "\"background-tab\"")
+        val disallowedMarkdown = originalMarkdown.replace("\"split-right\"", "\"external\"")
         assertNull(ViewDocument.parseForExecution("work/board.md", disallowedMarkdown))
         val invalidMarkdown = originalMarkdown.replace("\"split-right\"", "\"background_tab\"")
         assertNull(ViewDocument.parseForExecution("work/board.md", invalidMarkdown))

@@ -584,42 +584,42 @@ public struct PluginNavigationTarget: Equatable, Hashable, Sendable {
 /// - Non-view hooks (launcher commands, background callbacks) call `context.navigation`.
 @MainActor
 public protocol PluginNavigationHost: AnyObject {
-    /// Passing `placement: nil` inherits `@TaskLocal activeCommandPlacement` or honors live Mac modifier keys.
-    func openPath(_ logicalPath: String, placement: PanePlacement?)
+    /// Passing `disposition: nil` inherits `@TaskLocal ActiveCommandDisposition.current` or honors live Mac modifier keys.
+    func openPath(_ logicalPath: String, disposition: Disposition?)
     /// Routes through `WorkspaceNavigator.openExternalURL` (plugin URL -> Mac modifier web-pane -> system openURL).
     func openURL(_ url: URL)
     @discardableResult
     func openPluginTarget(
         _ target: PluginNavigationTarget,
-        placement: PanePlacement?,
+        disposition: Disposition?,
         revealIfOpen: Bool
     ) -> String?
 }
 
 public extension PluginNavigationHost {
     func openPath(_ logicalPath: String) {
-        openPath(logicalPath, placement: nil)
+        openPath(logicalPath, disposition: nil)
     }
 
     @discardableResult
     func openPluginTarget(
         _ target: PluginNavigationTarget,
-        placement: PanePlacement? = nil,
+        disposition: Disposition? = nil,
         revealIfOpen: Bool = false
     ) -> String? {
-        openPluginTarget(target, placement: placement, revealIfOpen: revealIfOpen)
+        openPluginTarget(target, disposition: disposition, revealIfOpen: revealIfOpen)
     }
 }
 
 @MainActor
 public final class NoopPluginNavigationHost: PluginNavigationHost {
     nonisolated public init() {}
-    public func openPath(_ logicalPath: String, placement: PanePlacement?) {}
+    public func openPath(_ logicalPath: String, disposition: Disposition?) {}
     public func openURL(_ url: URL) {}
     @discardableResult
     public func openPluginTarget(
         _ target: PluginNavigationTarget,
-        placement: PanePlacement?,
+        disposition: Disposition?,
         revealIfOpen: Bool
     ) -> String? { nil }
 }

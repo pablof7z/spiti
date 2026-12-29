@@ -43,7 +43,7 @@ struct WorkspaceStandaloneWebBrowserView: View {
                 switch disposition {
                 case .externalApp:
                     openURL(targetURL)
-                case .currentPane, .newTab, .backgroundTab, .splitRight, .splitLeft, .splitDown, .splitUp, .newWindow:
+                case .currentPane, .newTab, .backgroundTab, .split, .newWindow:
                     onOpenNewWebURL(targetURL)
                 }
             },

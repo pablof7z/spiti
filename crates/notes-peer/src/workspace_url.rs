@@ -4,9 +4,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use crate::placement_vocabulary::{
-    DISPOSITION_PARAM_ID, OpenDisposition, SPLIT_SIZE_PARAM_ID, SplitPaneSize,
-};
+use crate::placement_vocabulary::{DISPOSITION_PARAM_ID, Disposition};
 use crate::property_schema::MEMBER_REFERENCE_SCHEME;
 
 pub const LOCAL_WORKSPACE_HOST: &str = "local";
@@ -40,7 +38,6 @@ pub struct FfiSpitiNoteDeepLink {
     pub path: String,
     pub item_id: Option<String>,
     pub disposition: Option<String>,
-    pub split_size: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -49,7 +46,6 @@ pub struct FfiSpitiFolderDeepLink {
     pub relative_path: Option<String>,
     pub create_if_missing: bool,
     pub disposition: Option<String>,
-    pub split_size: Option<String>,
 }
 
 /// Dual-transport capability URL (`https://notes.f7z.io/{invite,pair}#...` or `spiti://{invite,pair}#...`).
@@ -161,31 +157,19 @@ fn normalize_deep_link_path(raw: &str) -> Option<String> {
     Some(format!("/{inner}"))
 }
 
-fn parse_placement_query_params(url: &url::Url) -> Option<(Option<String>, Option<String>)> {
-    let mut disposition: Option<OpenDisposition> = None;
-    let mut split_size: Option<SplitPaneSize> = None;
+fn parse_disposition_query_param(url: &url::Url) -> Option<Option<String>> {
+    let mut disposition: Option<Disposition> = None;
 
     for (key, value) in url.query_pairs() {
         if key == DISPOSITION_PARAM_ID {
             let trimmed = value.trim();
             if !trimmed.is_empty() {
-                disposition = Some(OpenDisposition::parse_wire(trimmed)?);
-            }
-        } else if key == SPLIT_SIZE_PARAM_ID {
-            let trimmed = value.trim();
-            if !trimmed.is_empty() {
-                split_size = Some(SplitPaneSize::parse(trimmed)?);
+                disposition = Some(Disposition::parse_wire(trimmed)?);
             }
         }
     }
 
-    let wire_disposition = disposition.map(|d| d.wire_value().to_owned());
-    let wire_split_size = match (disposition, split_size) {
-        (Some(d), Some(s)) if d.is_split() => Some(s.wire_value()),
-        (None, Some(s)) => Some(s.wire_value()),
-        _ => None,
-    };
-    Some((wire_disposition, wire_split_size))
+    Some(disposition.map(Disposition::wire_value))
 }
 
 fn parse_spiti_note_url_inner(trimmed: &str, url: &url::Url) -> Option<FfiSpitiNoteDeepLink> {
@@ -206,7 +190,7 @@ fn parse_spiti_note_url_inner(trimmed: &str, url: &url::Url) -> Option<FfiSpitiN
     let workspace_address = parse_workspace_address_wire_host(host)?;
     let decoded_path = percent_decode_path(url.path())?;
     let path = normalize_deep_link_path(&decoded_path)?;
-    let (disposition, split_size) = parse_placement_query_params(url)?;
+    let disposition = parse_disposition_query_param(url)?;
     let item_id = url
         .query_pairs()
         .find(|(k, _)| k == "item")
@@ -218,7 +202,6 @@ fn parse_spiti_note_url_inner(trimmed: &str, url: &url::Url) -> Option<FfiSpitiN
         path,
         item_id,
         disposition,
-        split_size,
     })
 }
 
@@ -237,14 +220,13 @@ fn parse_spiti_folder_url_inner(url: &url::Url) -> Option<FfiSpitiFolderDeepLink
         .query_pairs()
         .find(|(k, _)| k == "create")
         .is_some_and(|(_, v)| v == "1");
-    let (disposition, split_size) = parse_placement_query_params(url)?;
+    let disposition = parse_disposition_query_param(url)?;
 
     Some(FfiSpitiFolderDeepLink {
         folder_path,
         relative_path,
         create_if_missing,
         disposition,
-        split_size,
     })
 }
 
@@ -375,11 +357,7 @@ fn format_spiti_note_url_inner(link: &FfiSpitiNoteDeepLink) -> Option<String> {
     };
     let path = normalize_deep_link_path(&link.path)?;
     let parsed_disposition = match link.disposition.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(OpenDisposition::parse_wire(raw)?),
-        _ => None,
-    };
-    let parsed_split_size = match link.split_size.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(SplitPaneSize::parse(raw)?),
+        Some(raw) if !raw.trim().is_empty() => Some(Disposition::parse_wire(raw)?),
         _ => None,
     };
 
@@ -403,12 +381,7 @@ fn format_spiti_note_url_inner(link: &FfiSpitiNoteDeepLink) -> Option<String> {
             query.append_pair("item", item_id);
         }
         if let Some(d) = parsed_disposition {
-            query.append_pair(DISPOSITION_PARAM_ID, d.wire_value());
-            if d.is_split()
-                && let Some(size) = parsed_split_size
-            {
-                query.append_pair(SPLIT_SIZE_PARAM_ID, &size.wire_value());
-            }
+            query.append_pair(DISPOSITION_PARAM_ID, &d.wire_value());
         }
     }
     if url.query().is_some_and(str::is_empty) {
@@ -423,11 +396,7 @@ fn format_spiti_folder_url_inner(link: &FfiSpitiFolderDeepLink) -> Option<String
         return None;
     }
     let parsed_disposition = match link.disposition.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(OpenDisposition::parse_wire(raw)?),
-        _ => None,
-    };
-    let parsed_split_size = match link.split_size.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(SplitPaneSize::parse(raw)?),
+        Some(raw) if !raw.trim().is_empty() => Some(Disposition::parse_wire(raw)?),
         _ => None,
     };
 
@@ -448,12 +417,7 @@ fn format_spiti_folder_url_inner(link: &FfiSpitiFolderDeepLink) -> Option<String
             query.append_pair("create", "1");
         }
         if let Some(d) = parsed_disposition {
-            query.append_pair(DISPOSITION_PARAM_ID, d.wire_value());
-            if d.is_split()
-                && let Some(size) = parsed_split_size
-            {
-                query.append_pair(SPLIT_SIZE_PARAM_ID, &size.wire_value());
-            }
+            query.append_pair(DISPOSITION_PARAM_ID, &d.wire_value());
         }
     }
     Some(url.to_string())
@@ -571,27 +535,16 @@ pub fn file_uri_to_path(target: &str) -> Option<PathBuf> {
     url::Url::parse(target).ok()?.to_file_path().ok()
 }
 
-/// Applies or replaces `disposition` (and optional `split-size`) query parameters on `spiti://`
-/// note and folder URIs. Leaves capability links and non-Spiti URIs unchanged, and rejects
-/// malformed `spiti://` URIs.
-pub fn apply_spiti_uri_placement(
-    uri: &str,
-    disposition: OpenDisposition,
-    split_size: Option<SplitPaneSize>,
-) -> Result<String, String> {
-    let wire_disposition = Some(disposition.wire_value().to_owned());
-    let wire_split_size = if disposition.is_split() {
-        split_size.map(|s| s.wire_value())
-    } else {
-        None
-    };
+/// Applies or replaces the `disposition` query parameter on `spiti://` note and folder URIs.
+/// Leaves capability links and non-Spiti URIs unchanged, and rejects malformed `spiti://` URIs.
+pub fn apply_spiti_uri_placement(uri: &str, disposition: Disposition) -> Result<String, String> {
+    let wire_disposition = Some(disposition.wire_value());
 
     match parse_spiti_url(uri.to_owned()) {
         FfiSpitiUrlParseResult::Valid {
             url: FfiSpitiUrl::Note { mut link },
         } => {
             link.disposition = wire_disposition;
-            link.split_size = wire_split_size;
             format_spiti_url(FfiSpitiUrl::Note { link })
                 .ok_or_else(|| "could not format spiti:// note URL".to_owned())
         }
@@ -599,7 +552,6 @@ pub fn apply_spiti_uri_placement(
             url: FfiSpitiUrl::Folder { mut link },
         } => {
             link.disposition = wire_disposition;
-            link.split_size = wire_split_size;
             format_spiti_url(FfiSpitiUrl::Folder { link })
                 .ok_or_else(|| "could not format spiti:// folder URL".to_owned())
         }
@@ -699,14 +651,13 @@ mod tests {
             workspace_address: FfiWorkspaceAddress::Opaque { host: host.clone() },
             path: "/projects/spiti/architecture".to_owned(),
             item_id: Some("item-42".to_owned()),
-            disposition: Some("split-right".to_owned()),
-            split_size: Some("33%".to_owned()),
+            disposition: Some("split-right:33%".to_owned()),
         };
         let encoded = format_spiti_url(FfiSpitiUrl::Note { link: link.clone() }).unwrap();
         assert_eq!(
             encoded,
             format!(
-                "spiti://{host}/projects/spiti/architecture?item=item-42&disposition=split-right&split-size=33%25"
+                "spiti://{host}/projects/spiti/architecture?item=item-42&disposition=split-right%3A33%25"
             )
         );
         assert_eq!(
@@ -718,7 +669,7 @@ mod tests {
     }
 
     #[test]
-    fn canonical_note_url_rejects_legacy_note_query_and_display_name_hosts() {
+    fn canonical_note_url_rejects_invalid_hosts_and_non_split_sizes() {
         assert_eq!(
             parse_spiti_url(
                 "spiti://note?group=11111111-2222-3333-4444-555555555555&path=/inbox/a".to_owned()
@@ -734,6 +685,14 @@ mod tests {
             FfiSpitiUrlParseResult::InvalidSpiti
         );
         assert_eq!(
+            parse_spiti_url("spiti://local/inbox/a?disposition=new-tab:33%25".to_owned()),
+            FfiSpitiUrlParseResult::InvalidSpiti
+        );
+        assert_eq!(
+            parse_spiti_url("spiti://local/inbox/a?disposition=split-right:".to_owned()),
+            FfiSpitiUrlParseResult::InvalidSpiti
+        );
+        assert_eq!(
             parse_spiti_url("https://example.com/inbox/a".to_owned()),
             FfiSpitiUrlParseResult::NotSpiti
         );
@@ -745,15 +704,13 @@ mod tests {
             folder_path: "/Users/pablo/Work/alpha".to_owned(),
             relative_path: Some("inbox/note".to_owned()),
             create_if_missing: false,
-            disposition: Some("split-down".to_owned()),
-            split_size: Some("240px".to_owned()),
+            disposition: Some("split-down:240px".to_owned()),
         };
         let link_b = FfiSpitiFolderDeepLink {
             folder_path: "/Users/pablo/Work/beta".to_owned(),
             relative_path: Some("inbox/note".to_owned()),
             create_if_missing: false,
-            disposition: Some("split-down".to_owned()),
-            split_size: Some("240px".to_owned()),
+            disposition: Some("split-down:240px".to_owned()),
         };
         let url_a = format_spiti_url(FfiSpitiUrl::Folder {
             link: link_a.clone(),
@@ -820,18 +777,13 @@ mod tests {
 
     #[test]
     fn apply_spiti_uri_placement_rejects_invalid_spiti_uris() {
-        assert!(
-            apply_spiti_uri_placement("spiti://personal/foo", OpenDisposition::NewTab, None)
-                .is_err()
-        );
+        assert!(apply_spiti_uri_placement("spiti://personal/foo", Disposition::NewTab).is_err());
         assert_eq!(
-            apply_spiti_uri_placement("spiti://invite#peer.abc123", OpenDisposition::NewTab, None)
-                .unwrap(),
+            apply_spiti_uri_placement("spiti://invite#peer.abc123", Disposition::NewTab).unwrap(),
             "spiti://invite#peer.abc123"
         );
         assert_eq!(
-            apply_spiti_uri_placement("https://example.com/docs", OpenDisposition::NewTab, None)
-                .unwrap(),
+            apply_spiti_uri_placement("https://example.com/docs", Disposition::NewTab).unwrap(),
             "https://example.com/docs"
         );
     }

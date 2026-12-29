@@ -7,11 +7,42 @@ import Foundation
 /// Canonical wire parameter IDs for pane placement across Spiti+.
 public enum CommandParameterID {
     public static let disposition = "disposition"
-    public static let splitSize = "split-size"
 }
 
-/// Canonical kebab-case disposition for opening any navigation target across Spiti+.
-public enum OpenDisposition: String, CaseIterable, Equatable, Hashable, Codable, Identifiable, Sendable {
+public enum SplitAxis: String, Codable, Equatable, Hashable, Sendable {
+    /// Side-by-side panes separated by a vertical divider.
+    case vertical
+    /// Stacked top-and-bottom panes separated by a horizontal divider.
+    case horizontal
+}
+
+public enum SplitDirection: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
+    case right
+    case left
+    case down
+    case up
+
+    public var splitAxis: SplitAxis {
+        switch self {
+        case .right: return .vertical
+        case .left: return .vertical
+        case .down: return .horizontal
+        case .up: return .horizontal
+        }
+    }
+
+    public var dispositionKind: DispositionKind {
+        switch self {
+        case .right: return .splitRight
+        case .left: return .splitLeft
+        case .down: return .splitDown
+        case .up: return .splitUp
+        }
+    }
+}
+
+/// Finite kebab-case disposition kind for capabilities, modifier maps, and pickers.
+public enum DispositionKind: String, CaseIterable, Equatable, Hashable, Codable, Identifiable, Sendable {
     case currentPane = "current"
     case newTab = "new-tab"
     case backgroundTab = "background-tab"
@@ -27,30 +58,33 @@ public enum OpenDisposition: String, CaseIterable, Equatable, Hashable, Codable,
     /// Canonical wire string (identical to `rawValue`).
     public var wireValue: String { rawValue }
 
-    /// Dispositions accepted on wire/CLI/URL surfaces.
-    public static let wireDispositions: [OpenDisposition] = [.currentPane, .newTab, .backgroundTab, .splitRight, .splitLeft, .splitDown, .splitUp, .newWindow]
+    /// Disposition kinds accepted on wire/CLI/URL surfaces.
+    public static let wireKinds: [DispositionKind] = [.currentPane, .newTab, .backgroundTab, .splitRight, .splitLeft, .splitDown, .splitUp, .newWindow]
 
     /// Canonical display order for target pickers.
-    public static let pickerOrder: [OpenDisposition] = allCases
+    public static let pickerOrder: [DispositionKind] = allCases
 
-    public var isSplit: Bool {
+    public var splitDirection: SplitDirection? {
         switch self {
-        case .splitRight, .splitLeft, .splitDown, .splitUp: return true
-        default: return false
+        case .splitRight: return .right
+        case .splitLeft: return .left
+        case .splitDown: return .down
+        case .splitUp: return .up
+        default: return nil
         }
     }
 
-    public var isVerticalSplit: Bool {
+    public var defaultDisposition: Disposition {
         switch self {
-        case .splitRight, .splitLeft: return true
-        default: return false
-        }
-    }
-
-    public var isHorizontalSplit: Bool {
-        switch self {
-        case .splitDown, .splitUp: return true
-        default: return false
+        case .currentPane: return .currentPane
+        case .newTab: return .newTab
+        case .backgroundTab: return .backgroundTab
+        case .splitRight: return .split(.right, nil)
+        case .splitLeft: return .split(.left, nil)
+        case .splitDown: return .split(.down, nil)
+        case .splitUp: return .split(.up, nil)
+        case .newWindow: return .newWindow
+        case .externalApp: return .externalApp
         }
     }
 
@@ -58,7 +92,7 @@ public enum OpenDisposition: String, CaseIterable, Equatable, Hashable, Codable,
     public init?(wireValue raw: String?) {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty,
-              let parsed = OpenDisposition(rawValue: trimmed) else {
+              let parsed = DispositionKind(rawValue: trimmed) else {
             return nil
         }
         self = parsed
@@ -121,5 +155,98 @@ public enum SplitPaneSize: Equatable, Hashable, Codable, Sendable {
         case .pixels(let px):
             return "\(Int(px.rounded()))px"
         }
+    }
+}
+
+/// Tagged-union open disposition where only split variants carry an optional `SplitPaneSize`.
+/// Serializes as a single wire token (`current`, `new-tab`, `split-right`, `split-right:33%`, `split-right:360px`).
+public enum Disposition: Equatable, Hashable, Sendable {
+    case currentPane
+    case newTab
+    case backgroundTab
+    case newWindow
+    case externalApp
+    case split(SplitDirection, SplitPaneSize? = nil)
+
+    public static let splitRight: Disposition = .split(.right, nil)
+    public static let splitLeft: Disposition = .split(.left, nil)
+    public static let splitDown: Disposition = .split(.down, nil)
+    public static let splitUp: Disposition = .split(.up, nil)
+
+    public static func splitRight(_ size: SplitPaneSize?) -> Disposition { .split(.right, size) }
+    public static func splitLeft(_ size: SplitPaneSize?) -> Disposition { .split(.left, size) }
+    public static func splitDown(_ size: SplitPaneSize?) -> Disposition { .split(.down, size) }
+    public static func splitUp(_ size: SplitPaneSize?) -> Disposition { .split(.up, size) }
+
+    public var kind: DispositionKind {
+        switch self {
+        case .currentPane: return .currentPane
+        case .newTab: return .newTab
+        case .backgroundTab: return .backgroundTab
+        case .newWindow: return .newWindow
+        case .externalApp: return .externalApp
+        case .split(let direction, _): return direction.dispositionKind
+        }
+    }
+
+    public var splitDirection: SplitDirection? {
+        if case .split(let direction, _) = self { return direction }
+        return nil
+    }
+
+    public var splitSize: SplitPaneSize? {
+        if case .split(_, let size) = self { return size }
+        return nil
+    }
+
+    public var wireValue: String {
+        switch self {
+        case .split(_, let size?):
+            return "\(kind.wireValue):\(size.wireValue)"
+        default:
+            return kind.wireValue
+        }
+    }
+
+    /// Strict single-token wire parser (`current`, `split-right`, `split-right:33%`, `split-right:360px`).
+    public init?(wireValue raw: String?) {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        if let colon = trimmed.firstIndex(of: ":") {
+            let kindToken = String(trimmed[..<colon])
+            let sizeToken = String(trimmed[trimmed.index(after: colon)...])
+            guard let kind = DispositionKind(wireValue: kindToken),
+                  let direction = kind.splitDirection,
+                  let size = SplitPaneSize.parse(sizeToken) else {
+                return nil
+            }
+            self = .split(direction, size)
+            return
+        }
+        guard let kind = DispositionKind(wireValue: trimmed) else {
+            return nil
+        }
+        self = kind.defaultDisposition
+    }
+}
+
+extension Disposition: Codable {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let parsed = Disposition(wireValue: raw) else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid canonical Disposition '\(raw)'"
+            )
+        }
+        self = parsed
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(wireValue)
     }
 }

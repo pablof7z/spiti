@@ -25,7 +25,7 @@ struct WorkspaceSplitSidebarColumn: View {
     let onAddRootToLayout: ((String, WorkspaceLayoutID) -> Void)?
     let onOpenFolderInNewLayout: ((String) -> Void)?
     let onExpandAncestors: (WorkspaceSidebarSelection?, [WorkspaceSidebarNode]) -> Void
-    let onOpenWithDisposition: ((WorkspaceSidebarSelection, OpenDisposition) -> Void)?
+    let onOpenWithDisposition: ((WorkspaceSidebarSelection, Disposition) -> Void)?
 
     @State private var pendingDeletePaths: [String] = []
     @State private var appearanceTarget: SettingsPathTarget?

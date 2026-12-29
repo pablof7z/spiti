@@ -17,8 +17,7 @@ extension WorkspaceLayoutController {
             detailNavPath: pane.detailNavPath,
             history: pane.history,
             historyIndex: pane.historyIndex,
-            pendingAutoFocusPath: pane.pendingAutoFocusPath,
-            targetName: pane.targetName
+            pendingAutoFocusPath: pane.pendingAutoFocusPath
         )
     }
 
@@ -46,8 +45,7 @@ extension WorkspaceLayoutController {
                 detailNavPath: pane.detailNavPath,
                 history: pane.history,
                 historyIndex: pane.historyIndex,
-                pendingAutoFocusPath: pane.pendingAutoFocusPath,
-                targetName: pane.targetName
+                pendingAutoFocusPath: pane.pendingAutoFocusPath
             )
         }
         return WorkspaceTab(id: resolvedTabID, root: resolvedRoot, activePaneID: resolvedActivePaneID)

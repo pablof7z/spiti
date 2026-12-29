@@ -18,7 +18,7 @@ struct SegmentedLinkListSection: View {
     var selectedRowIDs: Set<UUID> = []
     var onToggleExpanded: (() -> Void)? = nil
 
-    let onOpenLink: (String, OpenDisposition?) -> Void
+    let onOpenLink: (String, Disposition?) -> Void
     let onAddItem: (SegmentedLinkListItem) -> Void
     let onCreateNoteForTitle: (String) -> String?
     let onUpdateItem: (SegmentedLinkListItem) -> Void
@@ -95,12 +95,8 @@ struct SegmentedLinkListSection: View {
         controller.onFocusChange = onFocusChange
         controller.onRequestScrollTo = onRequestScrollTo
         #if targetEnvironment(macCatalyst)
-        controller.openLinkInSplit = openLinkInSplit.map { handler in
-            { target, disposition in handler(target, PanePlacement(disposition: disposition)) }
-        }
-        controller.openWebLink = openWebLink.map { handler in
-            { url, disposition in handler(url, PanePlacement(disposition: disposition)) }
-        }
+        controller.openLinkInSplit = openLinkInSplit
+        controller.openWebLink = openWebLink
         #endif
     }
 
@@ -464,7 +460,7 @@ final class SegmentedLinkListController {
     @ObservationIgnored var selectedRowIDs: Set<UUID> = []
     @ObservationIgnored var hasAnyIcon: Bool = false
     @ObservationIgnored var blockID: UUID = UUID()
-    @ObservationIgnored var onOpenLink: (String, OpenDisposition?) -> Void = { _, _ in }
+    @ObservationIgnored var onOpenLink: (String, Disposition?) -> Void = { _, _ in }
     @ObservationIgnored var onAddItem: (SegmentedLinkListItem) -> Void = { _ in }
     @ObservationIgnored var onCreateNoteForTitle: (String) -> String? = { _ in nil }
     @ObservationIgnored var onUpdateItem: (SegmentedLinkListItem) -> Void = { _ in }
@@ -483,8 +479,8 @@ final class SegmentedLinkListController {
     @ObservationIgnored var onRequestScrollTo: (AnyHashable) -> Void = { _ in }
     @ObservationIgnored var onLayoutInvalidationNeeded: (() -> Void)?
     #if targetEnvironment(macCatalyst)
-    @ObservationIgnored var openLinkInSplit: ((String, OpenDisposition) -> Void)?
-    @ObservationIgnored var openWebLink: ((URL, OpenDisposition) -> Void)?
+    @ObservationIgnored var openLinkInSplit: ((String, Disposition) -> Void)?
+    @ObservationIgnored var openWebLink: ((URL, Disposition) -> Void)?
     #endif
 
     @ObservationIgnored private var focusTransitionGeneration: Int = 0
@@ -1344,7 +1340,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                 controller.beginInlineEdit(for: item, currentTitle: title, tapPoint: nil)
             } else {
                 #if targetEnvironment(macCatalyst)
-                let disposition: OpenDisposition? = {
+                let disposition: Disposition? = {
                     guard let store = controller.store else { return nil }
                     let excluded: Set<NavigationModifiers> = allowsEditing ? [[.shift], [.command]] : []
                     let capabilities = WorkspaceNavigator
@@ -1356,7 +1352,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                         trackedModifiers: navModifiers,
                         excludedModifiers: excluded,
                         hoverPreview: hoverPreview
-                    ).disposition
+                    )
                 }()
                 controller.onOpenLink(item.target, disposition)
                 #else
@@ -1475,7 +1471,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                               forLinkTarget: item.target, from: self.controller.parentPath, store: store, surface: .note
                           ),
                           capabilities.supported.contains(.splitRight) || capabilities.supported.contains(.newTab) {
-                    let dispositions: [OpenDisposition] = [.splitRight, .splitDown, .newTab, .newWindow].filter { capabilities.supported.contains($0) }
+                    let dispositions: [DispositionKind] = [.splitRight, .splitDown, .newTab, .newWindow].filter { capabilities.supported.contains($0) }
                     openActions.append(contentsOf: WorkspaceNavigator.openDispositionContextActions(
                         dispositions: dispositions, surface: .note, capabilities: capabilities
                     ) { openLinkInSplit(item.target, $0) })

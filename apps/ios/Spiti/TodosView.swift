@@ -673,15 +673,15 @@ struct TodosView: View {
         let target = todoHoverTarget(for: row)
         #if targetEnvironment(macCatalyst)
         if let openResolvedNote {
-            let placement = WorkspaceNavigationPolicy.resolveCurrentMacClick(
+            let disposition = WorkspaceNavigationPolicy.resolveCurrentMacClick(
                 capabilities: target.capabilities,
                 surface: target.surface,
                 excludedModifiers: target.excludedModifiers,
                 hoverPreview: hoverPreview
             )
-            if placement.disposition != .currentPane {
+            if disposition != .currentPane {
                 let targetPath = row.linkedNote?.path ?? row.item.pagePath
-                openResolvedNote(WorkspaceResolvedNoteTarget(path: targetPath), placement)
+                openResolvedNote(WorkspaceResolvedNoteTarget(path: targetPath), disposition)
                 return
             }
         }
@@ -699,7 +699,7 @@ struct TodosView: View {
         #if targetEnvironment(macCatalyst)
         let webLinkHandler = openWebLink
         #else
-        let webLinkHandler: ((URL, PanePlacement) -> Void)? = nil
+        let webLinkHandler: ((URL, Disposition) -> Void)? = nil
         #endif
         WorkspaceNavigator.openWorkspaceLink(
             target,
@@ -709,10 +709,10 @@ struct TodosView: View {
             pluginNavigation: pluginNavigation,
             openURL: openURL,
             openWebLink: webLinkHandler,
-            onOpenNote: { resolved, placement in
+            onOpenNote: { resolved, disposition in
                 #if targetEnvironment(macCatalyst)
-                if placement.disposition != .currentPane, let openResolvedNote {
-                    openResolvedNote(WorkspaceResolvedNoteTarget(path: resolved), placement)
+                if disposition != .currentPane, let openResolvedNote {
+                    openResolvedNote(WorkspaceResolvedNoteTarget(path: resolved), disposition)
                     return
                 }
                 #endif

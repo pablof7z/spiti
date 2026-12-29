@@ -1642,26 +1642,26 @@ struct WorkspaceDocumentScreen: View {
         onNavigate(.file(path: proposed, autoFocus: true, pendingSubNote: draft))
     }
 
-    private func handleOpenLinkedTarget(_ target: String, disposition: OpenDisposition? = nil) {
+    private func handleOpenLinkedTarget(_ target: String, disposition: Disposition? = nil) {
         #if targetEnvironment(macCatalyst)
         let webHandler = openWebLink
         #else
-        let webHandler: ((URL, PanePlacement) -> Void)? = nil
+        let webHandler: ((URL, Disposition) -> Void)? = nil
         #endif
         WorkspaceNavigator.openWorkspaceLink(
             target,
             from: effectivePath,
             store: store,
             surface: .note,
-            placement: disposition.map { PanePlacement(disposition: $0) },
+            disposition: disposition,
             pluginNavigation: pluginNavigation,
             openURL: openURL,
             openWebLink: webHandler,
-            onOpenNote: { resolved, resolvedPlacement in
+            onOpenNote: { resolved, resolvedDisposition in
                 activeEditorTarget?.resolveCreatePage(resolved)
                 #if targetEnvironment(macCatalyst)
-                if resolvedPlacement.disposition != .currentPane, let openResolvedNote {
-                    openResolvedNote(WorkspaceResolvedNoteTarget(path: resolved), resolvedPlacement)
+                if resolvedDisposition != .currentPane, let openResolvedNote {
+                    openResolvedNote(WorkspaceResolvedNoteTarget(path: resolved), resolvedDisposition)
                     return
                 }
                 #endif

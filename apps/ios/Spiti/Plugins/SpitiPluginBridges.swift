@@ -298,10 +298,10 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
     }
 }
 
-/// Task-local command placement propagated transparently into plugin navigation calls
-/// when a plugin passes `placement: nil` (e.g. `TerminalUIPlugin`).
-enum ActiveCommandPlacement {
-    @TaskLocal static var current: PanePlacement?
+/// Task-local command disposition propagated transparently into plugin navigation calls
+/// when a plugin passes `disposition: nil` (e.g. `TerminalUIPlugin`).
+enum ActiveCommandDisposition {
+    @TaskLocal static var current: Disposition?
 }
 
 @MainActor
@@ -312,8 +312,8 @@ final class SpitiPluginSceneNavigationBridge: PluginNavigationHost {
         self.host = host
     }
 
-    func openPath(_ logicalPath: String, placement: PanePlacement?) {
-        host?.activeSceneRouter?.openPath(logicalPath, placement ?? ActiveCommandPlacement.current)
+    func openPath(_ logicalPath: String, disposition: Disposition?) {
+        host?.activeSceneRouter?.openPath(logicalPath, disposition ?? ActiveCommandDisposition.current)
     }
 
     func openURL(_ url: URL) {
@@ -323,12 +323,12 @@ final class SpitiPluginSceneNavigationBridge: PluginNavigationHost {
     @discardableResult
     func openPluginTarget(
         _ target: PluginNavigationTarget,
-        placement: PanePlacement?,
+        disposition: Disposition?,
         revealIfOpen: Bool
     ) -> String? {
         host?.activeSceneRouter?.openPluginTarget(
             target,
-            placement ?? ActiveCommandPlacement.current,
+            disposition ?? ActiveCommandDisposition.current,
             revealIfOpen
         )
     }

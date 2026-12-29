@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""One-off offline migration script converting legacy snake_case placement tokens
-in `.settings.json` (`pinned_commands`) and Kanban Views (`openTarget`) to
-canonical kebab-case `OpenDisposition` tokens from `schema/placement_vocabulary.json`.
+"""One-off offline migration script converting older placement tokens and separate
+split-size entries in `.settings.json` (`pinned_commands`) and Kanban Views (`openTarget`)
+to canonical single-token `Disposition` values from `schema/placement_vocabulary.json`.
 
 Usage:
     python3 tools/migrate_placement_tokens.py <directory-or-file> [--dry-run]
@@ -15,7 +15,7 @@ import re
 import sys
 from pathlib import Path
 
-LEGACY_DISPOSITION_MAP: dict[str, str] = {
+PRIOR_DISPOSITION_MAP: dict[str, str] = {
     "current_pane": "current",
     "split_right": "split-right",
     "split_below": "split-down",
@@ -23,6 +23,8 @@ LEGACY_DISPOSITION_MAP: dict[str, str] = {
     "background_tab": "background-tab",
     "new_window": "new-window",
 }
+
+SPLIT_KINDS: set[str] = {"split-right", "split-left", "split-down", "split-up"}
 
 
 def migrate_settings_json(path: Path, dry_run: bool) -> bool:
@@ -39,34 +41,44 @@ def migrate_settings_json(path: Path, dry_run: bool) -> bool:
         return False
 
     changed = False
-    for pin_id, pin in list(pins.items()):
+    for _, pin in list(pins.items()):
         if not isinstance(pin, dict):
             continue
-        # Migrate legacy top-level `path` to uniform `command_id: "workspace.open-uri"` + `arguments.uri`
         if "path" in pin and "command_id" not in pin:
-            legacy_path = pin.pop("path")
+            prior_path = pin.pop("path")
             pin["command_id"] = "workspace.open-uri"
             args = pin.setdefault("arguments", {})
             if isinstance(args, dict):
-                args["uri"] = legacy_path
+                args["uri"] = prior_path
             changed = True
 
-        # Migrate legacy top-level `disposition` into `arguments.disposition` with canonical kebab-case token
         if "disposition" in pin:
-            legacy_disp = pin.pop("disposition")
-            if isinstance(legacy_disp, str) and legacy_disp.strip():
-                canonical = LEGACY_DISPOSITION_MAP.get(legacy_disp.strip(), legacy_disp.strip())
+            prior_disp = pin.pop("disposition")
+            if isinstance(prior_disp, str) and prior_disp.strip():
+                canonical = PRIOR_DISPOSITION_MAP.get(prior_disp.strip(), prior_disp.strip())
                 args = pin.setdefault("arguments", {})
                 if isinstance(args, dict):
                     args["disposition"] = canonical
             changed = True
 
-        # Migrate any snake_case token inside `arguments.disposition`
         args = pin.get("arguments")
-        if isinstance(args, dict) and isinstance(args.get("disposition"), str):
-            val = args["disposition"].strip()
-            if val in LEGACY_DISPOSITION_MAP:
-                args["disposition"] = LEGACY_DISPOSITION_MAP[val]
+        if isinstance(args, dict):
+            if isinstance(args.get("disposition"), str):
+                val = args["disposition"].strip()
+                if val in PRIOR_DISPOSITION_MAP:
+                    args["disposition"] = PRIOR_DISPOSITION_MAP[val]
+                    changed = True
+
+            if "split-size" in args:
+                raw_size = args.pop("split-size")
+                disp_val = args.get("disposition")
+                if (
+                    isinstance(raw_size, str)
+                    and raw_size.strip()
+                    and isinstance(disp_val, str)
+                    and disp_val.strip() in SPLIT_KINDS
+                ):
+                    args["disposition"] = f"{disp_val.strip()}:{raw_size.strip()}"
                 changed = True
 
     if changed and not dry_run:
@@ -75,7 +87,7 @@ def migrate_settings_json(path: Path, dry_run: bool) -> bool:
 
 
 OPEN_TARGET_RE = re.compile(
-    r'("openTarget"\s*:\s*")(' + "|".join(re.escape(k) for k in LEGACY_DISPOSITION_MAP) + r')(")'
+    r'("openTarget"\s*:\s*")(' + "|".join(re.escape(k) for k in PRIOR_DISPOSITION_MAP) + r')(")'
 )
 
 
@@ -86,7 +98,7 @@ def migrate_markdown_views(path: Path, dry_run: bool) -> bool:
         return False
 
     def _replace(match: re.Match[str]) -> str:
-        return f"{match.group(1)}{LEGACY_DISPOSITION_MAP[match.group(2)]}{match.group(3)}"
+        return f"{match.group(1)}{PRIOR_DISPOSITION_MAP[match.group(2)]}{match.group(3)}"
 
     updated, count = OPEN_TARGET_RE.subn(_replace, raw_text)
     if count > 0:

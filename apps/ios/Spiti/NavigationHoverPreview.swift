@@ -46,20 +46,20 @@ extension EnvironmentValues {
 /// modifier-to-disposition resolution from the same `NavigationHoverTarget`.
 struct NavigationTargetButton<Label: View>: View {
     let target: NavigationHoverTarget
-    let action: (OpenDisposition) -> Void
+    let action: (Disposition) -> Void
     @ViewBuilder let label: () -> Label
 
     @Environment(\.navigationHoverPreview) private var hoverPreview
 
     var body: some View {
         Button {
-            let placement = WorkspaceNavigationPolicy.resolveCurrentMacClick(
+            let disposition = WorkspaceNavigationPolicy.resolveCurrentMacClick(
                 capabilities: target.capabilities,
                 surface: target.surface,
                 excludedModifiers: target.excludedModifiers,
                 hoverPreview: hoverPreview
             )
-            action(placement.disposition)
+            action(disposition)
         } label: {
             label()
         }
@@ -238,19 +238,19 @@ struct NavigationHoverPreviewPill: View {
     }
 }
 
-/// Shared SwiftUI context-menu buttons derived from `OpenDisposition.presentation(surface:capabilities:)`.
+/// Shared SwiftUI context-menu buttons derived from `DispositionKind.presentation(surface:capabilities:)`.
 struct OpenDispositionContextMenuButtons: View {
-    let dispositions: [OpenDisposition]
+    let dispositions: [DispositionKind]
     var surface: NavigationSurface = .note
     var capabilities: OpenTargetCapabilities = .allPaneTargets()
-    let onSelect: (OpenDisposition) -> Void
+    let onSelect: (Disposition) -> Void
 
     var body: some View {
         ForEach(dispositions.indices, id: \.self) { index in
-            let disposition = dispositions[index]
-            let presentation = disposition.presentation(surface: surface, capabilities: capabilities)
+            let kind = dispositions[index]
+            let presentation = kind.presentation(surface: surface, capabilities: capabilities)
             Button(presentation.actionTitle, systemImage: presentation.systemImage) {
-                onSelect(disposition)
+                onSelect(kind.defaultDisposition)
             }
         }
     }

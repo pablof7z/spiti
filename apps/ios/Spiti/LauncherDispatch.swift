@@ -14,18 +14,15 @@ enum LauncherDispatchRequest: Sendable {
         validate: Bool
     )
 
-    /// Builds a canonical `workspace.open-uri` dispatch request with optional placement arguments.
+    /// Builds a canonical `workspace.open-uri` dispatch request with an optional `Disposition`.
     static func openURI(
         _ uri: String,
-        placement: PanePlacement?,
+        disposition: Disposition?,
         snapshot: CommandPipelineRunner.SnapshotContext?
     ) -> LauncherDispatchRequest {
         var args: [String: CommandValue] = [OpenURIArguments.Parameter.uri.rawValue: .string(uri)]
-        if let placement {
-            args[CommandParameterID.disposition] = .string(placement.disposition.wireValue)
-            if let splitSize = placement.splitSize {
-                args[CommandParameterID.splitSize] = .string(splitSize.wireValue)
-            }
+        if let disposition {
+            args[CommandParameterID.disposition] = .string(disposition.wireValue)
         }
         return .command(
             target: .command(id: CommandID.openURI),
@@ -34,7 +31,7 @@ enum LauncherDispatchRequest: Sendable {
         )
     }
 
-    /// Resolves effective placement and command override context for an activated launcher item.
+    /// Resolves effective disposition and command override context for an activated launcher item.
     @MainActor
     static func resolveActivation(
         for item: LauncherItem,
@@ -42,7 +39,7 @@ enum LauncherDispatchRequest: Sendable {
         modifiers: NavigationModifiers,
         modifierMap: NavigationModifierMap,
         catalog: ParameterizedCommandCatalog
-    ) -> (placement: PanePlacement?, capabilities: OpenTargetCapabilities?, modifierOverride: OpenDisposition?) {
+    ) -> (disposition: Disposition?, capabilities: OpenTargetCapabilities?, modifierOverride: DispositionKind?) {
         guard let itemCapabilities = item.openTargetCapabilities(catalog: catalog) else {
             return (nil, nil, nil)
         }
@@ -52,29 +49,29 @@ enum LauncherDispatchRequest: Sendable {
             modifiers: modifiers,
             modifierMap: modifierMap
         )
-        let placement: PanePlacement
-        if let preferred = presentation.effectivePlacement(modifierOverride: modifierOverride),
-           itemCapabilities.supports(preferred.disposition) {
-            placement = preferred
+        let disposition: Disposition
+        if let preferred = presentation.effectiveDisposition(modifierOverride: modifierOverride),
+           itemCapabilities.supports(preferred.kind) {
+            disposition = preferred
         } else {
-            placement = WorkspaceNavigationPolicy.resolve(
+            disposition = WorkspaceNavigationPolicy.resolve(
                 capabilities: itemCapabilities,
                 surface: .launcher,
                 modifiers: modifiers,
                 modifierMap: modifierMap
             )
         }
-        return (placement, itemCapabilities, modifierOverride)
+        return (disposition, itemCapabilities, modifierOverride)
     }
 
-    /// Builds a `.command` dispatch request with typed-title and placement arguments applied.
+    /// Builds a `.command` dispatch request with typed-title and disposition arguments applied.
     @MainActor
     static func commandRequest(
         target: CommandTarget,
         typedTitle: String?,
         presentation: LauncherPresentationState,
         capabilities: OpenTargetCapabilities?,
-        modifierOverride: OpenDisposition?,
+        modifierOverride: DispositionKind?,
         catalog: ParameterizedCommandCatalog
     ) -> LauncherDispatchRequest {
         var args: [String: CommandValue] = [:]
@@ -84,12 +81,9 @@ enum LauncherDispatchRequest: Sendable {
             args[textParamID] = .string(typedTitle)
         }
         if let capabilities,
-           let preferred = presentation.effectivePlacement(modifierOverride: modifierOverride),
-           capabilities.supports(preferred.disposition) {
-            args[CommandParameterID.disposition] = .string(preferred.disposition.wireValue)
-            if let splitSize = preferred.splitSize {
-                args[CommandParameterID.splitSize] = .string(splitSize.wireValue)
-            }
+           let preferred = presentation.effectiveDisposition(modifierOverride: modifierOverride),
+           capabilities.supports(preferred.kind) {
+            args[CommandParameterID.disposition] = .string(preferred.wireValue)
         }
         return .command(target: target, arguments: args, snapshot: presentation.invocationSnapshot)
     }

@@ -18,7 +18,6 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
     var resolvedSchema: ResolvedParameterSchema {
         ParameterTypeRegistry.shared.resolveSchema(
             base: baseParameters,
-            boundArguments: literalArgumentValues,
             pluginDynamic: pluginDynamicGroups
         )
     }
@@ -103,7 +102,6 @@ struct LauncherCompositionStep: Equatable, Identifiable, Sendable {
     mutating func updateDynamicGroups(_ groups: [DynamicParameterGroup]) {
         let resolvedNext = ParameterTypeRegistry.shared.resolveSchema(
             base: baseParameters,
-            boundArguments: literalArgumentValues,
             pluginDynamic: groups
         )
         let known = Set(resolvedNext.parameters.map(\.id))

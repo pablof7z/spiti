@@ -49,7 +49,7 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
     }
 
     var inputSchema: [String: CommandValue] {
-        let resolved = ParameterTypeRegistry.shared.resolveSchema(base: parameters, boundArguments: [:])
+        let resolved = ParameterTypeRegistry.shared.resolveSchema(base: parameters)
         var schema: [String: CommandValue] = [:]
         for param in resolved.parameters {
             schema[param.id] = .string(param.semanticType.rawValue)
@@ -79,13 +79,19 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
     ) -> [String: CommandStepArgument] {
         var bindings: [String: CommandStepArgument] = [:]
         for param in parameters where param.semanticType.isTypedForPipeAutoBinding {
-            let guaranteed = upstreamFields.last(where: {
-                $0.field.semanticType == param.semanticType && $0.field.mayBeMissing != true
-            })
-            let fallback = upstreamFields.last(where: {
-                $0.field.semanticType == param.semanticType
-            })
-            if let match = guaranteed ?? fallback {
+            let acceptedTypes: [CommandSemanticType]
+            if id == CommandID.openURI && param.semanticType == .disposition {
+                acceptedTypes = [.disposition, .pane, .tab]
+            } else {
+                acceptedTypes = [param.semanticType]
+            }
+            let match = acceptedTypes.lazy.compactMap { type -> PipelineUpstreamField? in
+                let guaranteed = upstreamFields.last(where: {
+                    $0.field.semanticType == type && $0.field.mayBeMissing != true
+                })
+                return guaranteed ?? upstreamFields.last(where: { $0.field.semanticType == type })
+            }.first
+            if let match {
                 bindings[param.id] = .output(stepIndex: match.stepIndex, field: match.field.id)
             }
         }
@@ -437,11 +443,10 @@ enum BuiltInExecutableCommands {
     }
 
     private static func displayOpenURIArgument(parameterID: String, value: CommandValue) -> String? {
-        guard let raw = value.stringValue else { return nil }
-        switch OpenURIArguments.Parameter(rawValue: parameterID) {
-        case .target: return PaneCommandTarget(raw)?.name ?? "Pane"
-        case .uri, nil: return nil
+        guard parameterID == CommandParameterID.disposition, let raw = value.stringValue else {
+            return nil
         }
+        return LiveTargetHandle(raw)?.staleLabel
     }
 }
 

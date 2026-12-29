@@ -251,20 +251,24 @@ struct PathPinnedCommandEditorSheet: View {
             if !editor.parameters.isEmpty {
                 Section("Arguments") {
                     ForEach(editor.parameters) { param in
-                        let options = editor.completionsByParameterID[param.id] ?? []
-                        if !options.isEmpty {
-                            Picker(param.placeholder.capitalized, selection: argumentBinding(for: param)) {
-                                Text(param.defaultValue != nil ? "Default" : "None").tag("")
-                                ForEach(options) { option in
-                                    Text(option.title).tag(option.id)
-                                }
-                            }
-                            .accessibilityIdentifier("pin-param-\(param.id)")
+                        if param.semanticType == .disposition {
+                            dispositionParameterControls(for: param)
                         } else {
-                            TextField(param.placeholder.capitalized, text: argumentBinding(for: param))
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
+                            let options = editor.completionsByParameterID[param.id] ?? []
+                            if !options.isEmpty {
+                                Picker(param.placeholder.capitalized, selection: argumentBinding(for: param)) {
+                                    Text(param.defaultValue != nil ? "Default" : "None").tag("")
+                                    ForEach(options) { option in
+                                        Text(option.title).tag(option.id)
+                                    }
+                                }
                                 .accessibilityIdentifier("pin-param-\(param.id)")
+                            } else {
+                                TextField(param.placeholder.capitalized, text: argumentBinding(for: param))
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .accessibilityIdentifier("pin-param-\(param.id)")
+                            }
                         }
                     }
                 }
@@ -319,9 +323,92 @@ struct PathPinnedCommandEditorSheet: View {
         }
     }
 
+    @ViewBuilder
+    private func dispositionParameterControls(for param: CommandParameter) -> some View {
+        let options = editor.completionsByParameterID[param.id] ?? []
+        let currentDisposition = Disposition(wireValue: editor.literalArguments[param.id]?.stringValue)
+        Picker(param.placeholder.capitalized, selection: dispositionKindBinding(for: param)) {
+            Text(param.defaultValue != nil ? "Default" : "None").tag("")
+            ForEach(options) { option in
+                Text(option.title).tag(option.id)
+            }
+        }
+        .accessibilityIdentifier("pin-param-\(param.id)")
+
+        if case .split(let direction, let currentSize) = currentDisposition {
+            let presetWires = Set(SplitPaneSize.presets.map(\.size.wireValue))
+            Picker(direction.splitAxis.splitSizeTitle, selection: splitSizeBinding(for: param, direction: direction)) {
+                Text("Default").tag("")
+                if let currentSize, !presetWires.contains(currentSize.wireValue) {
+                    Text("Custom (\(currentSize.shortLabel))").tag(currentSize.wireValue)
+                }
+                ForEach(SplitPaneSize.presets, id: \.size.wireValue) { preset in
+                    Text(preset.label).tag(preset.size.wireValue)
+                }
+            }
+            .accessibilityIdentifier("pin-param-\(param.id)-split-size")
+
+            TextField(
+                "Custom \(direction.splitAxis == .vertical ? "width" : "height") (e.g. 33%, 360px)",
+                text: customSplitSizeBinding(for: param, direction: direction)
+            )
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .accessibilityIdentifier("pin-param-\(param.id)-split-size-custom")
+        }
+    }
+
+    private func dispositionKindBinding(for param: CommandParameter) -> Binding<String> {
+        Binding(
+            get: {
+                Disposition(wireValue: editor.literalArguments[param.id]?.stringValue)?.kind.wireValue ?? ""
+            },
+            set: { newKindWire in
+                let trimmed = newKindWire.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, let kind = DispositionKind(wireValue: trimmed) else {
+                    editor.setLiteral(nil, for: param.id)
+                    return
+                }
+                let existingSize = Disposition(wireValue: editor.literalArguments[param.id]?.stringValue)?.splitSize
+                let nextDisposition: Disposition = kind.splitDirection.map { .split($0, existingSize) }
+                    ?? kind.defaultDisposition
+                editor.setLiteral(.string(nextDisposition.wireValue), for: param.id)
+            }
+        )
+    }
+
+    private func splitSizeBinding(for param: CommandParameter, direction: SplitDirection) -> Binding<String> {
+        Binding(
+            get: {
+                Disposition(wireValue: editor.literalArguments[param.id]?.stringValue)?.splitSize?.wireValue ?? ""
+            },
+            set: { newSizeWire in
+                let size = SplitPaneSize.parse(newSizeWire)
+                let nextDisposition = Disposition.split(direction, size)
+                editor.setLiteral(.string(nextDisposition.wireValue), for: param.id)
+            }
+        )
+    }
+
+    private func customSplitSizeBinding(for param: CommandParameter, direction: SplitDirection) -> Binding<String> {
+        Binding(
+            get: {
+                Disposition(wireValue: editor.literalArguments[param.id]?.stringValue)?.splitSize?.wireValue ?? ""
+            },
+            set: { raw in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    editor.setLiteral(.string(Disposition.split(direction, nil).wireValue), for: param.id)
+                } else if let parsed = SplitPaneSize.parse(trimmed) {
+                    editor.setLiteral(.string(Disposition.split(direction, parsed).wireValue), for: param.id)
+                }
+            }
+        )
+    }
+
     private func primeEditor(_ targetEditor: StepParameterEditor) {
         targetEditor.refreshAllPluginDynamicSchemas()
-        for param in targetEditor.parameters where param.kind != .text || ParameterTypeRegistry.shared.provider(for: param.semanticType) != nil {
+        for param in targetEditor.parameters where param.kind != .text || param.semanticType == .disposition {
             targetEditor.loadCompletions(for: param.id, query: "")
         }
     }
@@ -332,12 +419,8 @@ struct PathPinnedCommandEditorSheet: View {
             set: { newValue in
                 let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 editor.setLiteral(trimmed.isEmpty ? nil : .string(trimmed), for: param.id)
-                // Load completions for any newly revealed type-owned or dependent parameter.
-                for p in editor.parameters {
-                    if ParameterTypeRegistry.shared.provider(for: p.semanticType) != nil
-                        || p.completionDependencyIDs.contains(param.id) {
-                        editor.loadCompletions(for: p.id, query: "")
-                    }
+                for p in editor.parameters where p.completionDependencyIDs.contains(param.id) {
+                    editor.loadCompletions(for: p.id, query: "")
                 }
             }
         )

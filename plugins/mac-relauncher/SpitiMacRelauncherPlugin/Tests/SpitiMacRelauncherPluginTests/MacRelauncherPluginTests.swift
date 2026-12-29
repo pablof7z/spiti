@@ -9,14 +9,14 @@ private final class MockLifecycleHost: PluginAppLifecycleHost {
     var isLiveAppSession: Bool = true
     var isHeadlessBackground: Bool = false
     var exitCount: Int = 0
-    var openedNotes: [(group: String, path: String, placement: PanePlacement?)] = []
+    var openedNotes: [(group: String, path: String, disposition: Disposition?)] = []
 
     func requestGracefulExit() {
         exitCount += 1
     }
 
-    func openNote(inGroup groupIdentifier: String, logicalPath: String, placement: PanePlacement?) {
-        openedNotes.append((groupIdentifier, logicalPath, placement))
+    func openNote(inGroup groupIdentifier: String, logicalPath: String, disposition: Disposition?) {
+        openedNotes.append((groupIdentifier, logicalPath, disposition))
     }
 }
 
@@ -68,7 +68,7 @@ final class MacRelauncherPluginTests: XCTestCase {
         XCTAssertEqual(lifecycle.openedNotes.count, 1)
         XCTAssertEqual(lifecycle.openedNotes.first?.group, "personal")
         XCTAssertEqual(lifecycle.openedNotes.first?.path, "/projects/spiti/changelog/2026-12/28-plugin-refactor")
-        XCTAssertEqual(lifecycle.openedNotes.first?.placement, PanePlacement(disposition: .newTab))
+        XCTAssertEqual(lifecycle.openedNotes.first?.disposition, .newTab)
     }
 
     func testConsumeAppliedChangesSkipsWhenHeadless() async {

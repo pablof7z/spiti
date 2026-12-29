@@ -238,8 +238,8 @@ final class ParameterRefreshCoalescer {
 /// and `PathPinnedCommandsSettingsView`.
 ///
 /// Guarantees:
-/// - Type-owned parameters (`.disposition`, `.splitSize`) resolve and mutate synchronously
-///   via `ParameterTypeRegistry` with zero plugin provider calls.
+/// - Built-in `.disposition` parameters resolve and mutate synchronously via `ParameterTypeRegistry`
+///   with zero plugin provider calls.
 /// - Plugin dynamic parameters refresh only when a plugin selector changes, routed through
 ///   `ParameterRefreshCoalescer` with provenance-scoped pruning so sibling parameters are preserved.
 /// - Completions project strictly to `parameter.completionDependencyIDs`.
@@ -305,7 +305,6 @@ final class StepParameterEditor {
         self.completionProvider = completionProvider
         self.resolvedSchema = registry.resolveSchema(
             base: baseParameters,
-            boundArguments: CommandPipelineStep.literalArguments(in: initialBindings),
             pluginDynamic: []
         )
     }
@@ -326,15 +325,8 @@ final class StepParameterEditor {
         let previousSchema = resolvedSchema
         let previousValue = bindings[parameterID]
 
-        var tentativeLiterals = literalArguments
-        if let newValue, let literal = Self.extractLiteral(newValue) {
-            tentativeLiterals[parameterID] = literal
-        } else {
-            tentativeLiterals.removeValue(forKey: parameterID)
-        }
         let nextSchema = registry.resolveSchema(
             base: baseParameters,
-            boundArguments: tentativeLiterals,
             pluginDynamic: orderedPluginDynamicGroups()
         )
         let nextBindings = registry.mutateBinding(
@@ -347,13 +339,13 @@ final class StepParameterEditor {
         bindings = nextBindings
         rebuildResolvedSchema()
 
-        // If the edited parameter is a plugin dynamic selector (and NOT type-owned),
+        // If the edited parameter is a plugin dynamic selector,
         // refresh only that selector's DynamicParameterGroup via the coalescer.
         let baseParamByID = Dictionary(baseParameters.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         if previousValue != newValue,
            let baseParam = baseParamByID[parameterID],
            baseParam.definesDynamicParameters == true,
-           registry.provider(for: baseParam.semanticType) == nil {
+           baseParam.semanticType != .disposition {
             refreshDynamicGroup(forSelectorID: parameterID)
         }
 
@@ -373,7 +365,7 @@ final class StepParameterEditor {
 
     /// Refreshes all bound plugin-dynamic selectors (for initial open of an already-bound command).
     func refreshAllPluginDynamicSchemas() {
-        for param in baseParameters where param.definesDynamicParameters == true && registry.provider(for: param.semanticType) == nil {
+        for param in baseParameters where param.definesDynamicParameters == true && param.semanticType != .disposition {
             refreshDynamicGroup(forSelectorID: param.id)
         }
     }
@@ -488,7 +480,6 @@ final class StepParameterEditor {
     private func rebuildResolvedSchema() {
         resolvedSchema = registry.resolveSchema(
             base: baseParameters,
-            boundArguments: literalArguments,
             pluginDynamic: orderedPluginDynamicGroups()
         )
     }
@@ -499,7 +490,6 @@ final class StepParameterEditor {
     ) {
         let nextSchema = registry.resolveSchema(
             base: baseParameters,
-            boundArguments: literalArguments,
             pluginDynamic: orderedPluginDynamicGroups()
         )
         let pruned = registry.prunedParameterIDs(
@@ -513,7 +503,6 @@ final class StepParameterEditor {
         }
         resolvedSchema = registry.resolveSchema(
             base: baseParameters,
-            boundArguments: literalArguments,
             pluginDynamic: orderedPluginDynamicGroups()
         )
     }

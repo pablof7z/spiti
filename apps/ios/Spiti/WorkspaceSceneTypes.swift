@@ -6,7 +6,7 @@ struct CreationDirectoryTarget: Identifiable {
     let id = UUID()
     let directory: String
     var initialTitle: String = ""
-    var disposition: OpenDisposition? = nil
+    var disposition: Disposition? = nil
     var sourcePaneID: UUID? = nil
     var onComplete: (@MainActor (CreatedNoteResult?) -> Void)? = nil
 }
@@ -14,7 +14,7 @@ struct CreationDirectoryTarget: Identifiable {
 struct PendingTemplateLaunch: Identifiable {
     let id = UUID()
     let request: TemplateLaunchRequest
-    let disposition: OpenDisposition
+    let disposition: Disposition
     let sourcePaneID: UUID?
 }
 
@@ -31,14 +31,14 @@ struct WorkspaceCreationSheetsModifier: ViewModifier {
     @Binding var newContactTarget: CreationDirectoryTarget?
     @Binding var pendingContactPickerDirectory: String?
     @Binding var pendingContactPickerCompletion: (@MainActor (CreatedNoteResult?) -> Void)?
-    @Binding var pendingContactPickerDisposition: OpenDisposition?
+    @Binding var pendingContactPickerDisposition: Disposition?
     @Binding var pendingContactPickerSourcePaneID: UUID?
     @Binding var showingWorkspaceContactPicker: Bool
     @Binding var newViewTarget: CreationDirectoryTarget?
     @Binding var newViewErrorMessage: String?
     @Binding var pendingTemplateLaunch: PendingTemplateLaunch?
     let onFinishTemplateLaunch: (PendingTemplateLaunch, [String: String]) -> Void
-    let onOpenEntry: (String, OpenDisposition?, UUID?) -> NavigationPlacement
+    let onOpenEntry: (String, Disposition?, UUID?) -> NavigationPlacement
     @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
     @State private var lastContactTarget: CreationDirectoryTarget? = nil
     @State private var lastViewTarget: CreationDirectoryTarget? = nil

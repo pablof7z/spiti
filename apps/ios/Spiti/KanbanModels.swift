@@ -289,12 +289,12 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
 
     var columns: [KanbanColumn]
     var childNotes: KanbanChildNotesMode
-    var openTarget: OpenDisposition
+    var openTarget: DispositionKind
 
     init(
         columns: [KanbanColumn],
         childNotes: KanbanChildNotesMode = .separate,
-        openTarget: OpenDisposition = KanbanOpenTargets.defaultDisposition
+        openTarget: DispositionKind = KanbanOpenTargets.defaultDisposition
     ) {
         self.columns = columns
         self.childNotes = childNotes
@@ -315,7 +315,7 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
         columns = try c.decode([KanbanColumn].self, forKey: .columns)
         childNotes = try c.decodeIfPresent(KanbanChildNotesMode.self, forKey: .childNotes) ?? .separate
         if let rawTarget = try c.decodeIfPresent(String.self, forKey: .openTarget) {
-            guard let parsed = OpenDisposition(wireValue: rawTarget),
+            guard let parsed = DispositionKind(wireValue: rawTarget),
                   Self.openTargetCapabilities.supports(parsed) else {
                 let allowed = KanbanOpenTargets.allowed.map(\.wireValue).joined(separator: ", ")
                 throw ViewQueryError.invalid("Unsupported Kanban openTarget '\(rawTarget)'. Use one of: \(allowed).")

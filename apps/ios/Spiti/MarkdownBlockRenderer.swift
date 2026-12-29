@@ -8,7 +8,7 @@ struct MarkdownBlockRenderContext {
     let accentColor: Color
     let resolveLinkPresentation: (String) -> PluginLinkPresentation?
     var resolveHoverTarget: ((String, String) -> NavigationHoverTarget)? = nil
-    let onOpenLink: (String, OpenDisposition?) -> Void
+    let onOpenLink: (String, Disposition?) -> Void
 }
 
 /// Registry mapping fenced code block language tags to declarative rendered payloads.
@@ -720,17 +720,17 @@ struct MarkdownCardsGridView: View {
                                 surface: .note,
                                 capabilities: .webLink(surface: .note)
                             ) { disposition in
-                                openLinkInSplit(webURL.absoluteString, PanePlacement(disposition: disposition))
+                                openLinkInSplit(webURL.absoluteString, disposition)
                             }
                         } else if let hoverCapabilities = hoverTarget?.capabilities,
                                   hoverCapabilities.supported.contains(.splitRight) || hoverCapabilities.supported.contains(.newTab) {
-                            let dispositions: [OpenDisposition] = [.splitRight, .splitDown, .newTab, .newWindow].filter { hoverCapabilities.supported.contains($0) }
+                            let dispositions: [DispositionKind] = [.splitRight, .splitDown, .newTab, .newWindow].filter { hoverCapabilities.supported.contains($0) }
                             OpenDispositionContextMenuButtons(
                                 dispositions: dispositions,
                                 surface: .note,
                                 capabilities: hoverCapabilities
                             ) { disposition in
-                                openLinkInSplit(resolved.target, PanePlacement(disposition: disposition))
+                                openLinkInSplit(resolved.target, disposition)
                             }
                         } else if !resolved.isExternal {
                             OpenDispositionContextMenuButtons(
@@ -738,7 +738,7 @@ struct MarkdownCardsGridView: View {
                                 surface: .note,
                                 capabilities: .allPaneTargets()
                             ) { disposition in
-                                openLinkInSplit(resolved.target, PanePlacement(disposition: disposition))
+                                openLinkInSplit(resolved.target, disposition)
                             }
                         }
                     }

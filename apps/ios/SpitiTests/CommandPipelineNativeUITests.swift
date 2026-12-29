@@ -243,18 +243,18 @@ final class CommandPipelineNativeUITests: XCTestCase {
         XCTAssertNil(renderIndicator())
         let target = try XCTUnwrap(controller.openOrReuseTargetPane(
             selection: .pendingURI(title: "Waiting for command"),
-            explicitTargetName: nil,
-            placement: PanePlacement(disposition: .splitRight),
-            rootContainerWidth: 900,
+            target: .disposition(.splitRight),
             availableSize: window.bounds.size
         ))
         let indicator = try XCTUnwrap(renderIndicator())
         XCTAssertTrue(indicator.isAnimating)
 
         let selection = WorkspaceSidebarSelection.note(path: "destination.md")
+        let liveHandle = try XCTUnwrap(LiveTargetHandle(target))
         let resolved = controller.openOrReuseTargetPane(
-            selection: selection, explicitTargetName: target, placement: PanePlacement(disposition: .currentPane),
-            rootContainerWidth: 900
+            selection: selection,
+            target: .liveHandle(liveHandle),
+            availableSize: window.bounds.size
         )
         XCTAssertEqual(resolved, target)
         XCTAssertEqual(controller.activePane.selection, selection)
@@ -347,10 +347,10 @@ final class CommandPipelineNativeUITests: XCTestCase {
         store.edit("projects/spiti/README.md", text: "# Spiti+\n")
         try store.reload()
 
-        // 1. LauncherView + QuickOpenTextField + native bordered capsule override pill ("New Tab")
+        // 1. LauncherView + QuickOpenTextField + native bordered capsule defaultTarget pill ("New Tab")
         let launcherState = LauncherPresentationState(
             spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: ""),
-            defaultParameterOverrides: [.disposition: .string(OpenDisposition.newTab.wireValue)]
+            defaultTarget: .newTab
         )
         withMountedViews(makeLauncher(store: store, presentation: launcherState)) { views in
             XCTAssertTrue(views.contains { $0 is UICollectionView || $0 is UITableView },
@@ -358,25 +358,19 @@ final class CommandPipelineNativeUITests: XCTestCase {
             XCTAssertTrue(views.contains { $0 is UITextField },
                           "QuickOpenTextField must mount a native UITextField")
         }
-        let emptyPillsHost = UIHostingController(rootView: LauncherDefaultParameterOverridePills(
-            overrides: [:],
-            onClear: { _ in }
+        let populatedPillHost = UIHostingController(rootView: LauncherDefaultTargetPill(
+            target: .newTab,
+            onClear: {}
         ))
-        let populatedPillsHost = UIHostingController(rootView: LauncherDefaultParameterOverridePills(
-            overrides: [.disposition: .string(OpenDisposition.newTab.wireValue)],
-            onClear: { _ in }
-        ))
-        let emptySize = emptyPillsHost.sizeThatFits(in: CGSize(width: 400, height: 100))
-        let populatedSize = populatedPillsHost.sizeThatFits(in: CGSize(width: 400, height: 100))
-        XCTAssertEqual(emptySize.width, 0, accuracy: 0.5, "Empty override pills must occupy zero width")
+        let populatedSize = populatedPillHost.sizeThatFits(in: CGSize(width: 400, height: 100))
         XCTAssertGreaterThan(populatedSize.width, 40, "Populated native bordered capsule pill must measure non-zero width")
         XCTAssertGreaterThan(populatedSize.height, 12, "Populated native bordered capsule pill must measure non-zero height")
         XCTAssertEqual(
-            ParameterTypeRegistry.shared.displayTitle(for: .disposition, value: .string(OpenDisposition.newTab.wireValue)),
+            ParameterTypeRegistry.shared.displayTitle(for: .disposition, value: .string(Disposition.newTab.wireValue)),
             "New Tab"
         )
 
-        // 2. LauncherCommandOptionsListView 3-tier generic options (Target -> Split Right reveals Width -> New Tab prunes Width)
+        // 2. LauncherCommandOptionsListView generic options (Target encodes split size inline, e.g. split-right:33%)
         var optionsSession = LauncherCommandOptionsSession(
             commandID: CommandID.newNote,
             title: "New Note",
@@ -386,43 +380,28 @@ final class CommandPipelineNativeUITests: XCTestCase {
             parameters: BuiltInExecutableCommands.newNote.parameters,
             boundArguments: [:]
         )
-        let beforeSplit = optionsSession.resolvedSchema
-        var tentativeSplit = optionsSession.boundArguments
-        tentativeSplit[CommandParameterID.disposition] = .string(OpenDisposition.splitRight.wireValue)
-        let afterSplit = ParameterTypeRegistry.shared.resolveSchema(
-            base: optionsSession.baseParameters,
-            boundArguments: tentativeSplit,
-            pluginDynamic: optionsSession.pluginDynamicGroups
+        let schema = optionsSession.resolvedSchema
+        optionsSession.boundArguments = ParameterTypeRegistry.shared.mutateBinding(
+            bindings: optionsSession.boundArguments,
+            set: .string(Disposition.splitRight(.fraction(0.33)).wireValue),
+            for: CommandParameterID.disposition,
+            previousSchema: schema,
+            nextSchema: schema
+        )
+        XCTAssertEqual(
+            optionsSession.boundArguments[CommandParameterID.disposition],
+            .string("split-right:33%")
         )
         optionsSession.boundArguments = ParameterTypeRegistry.shared.mutateBinding(
             bindings: optionsSession.boundArguments,
-            set: .string(OpenDisposition.splitRight.wireValue),
+            set: .string(Disposition.newTab.wireValue),
             for: CommandParameterID.disposition,
-            previousSchema: beforeSplit,
-            nextSchema: afterSplit
+            previousSchema: schema,
+            nextSchema: schema
         )
-        XCTAssertTrue(
-            optionsSession.resolvedSchema.parameters.contains(where: { $0.id == CommandParameterID.splitSize }),
-            "Selecting Split Right must reveal dynamic split-size parameter"
-        )
-        let beforeTab = optionsSession.resolvedSchema
-        var tentativeTab = optionsSession.boundArguments
-        tentativeTab[CommandParameterID.disposition] = .string(OpenDisposition.newTab.wireValue)
-        let afterTab = ParameterTypeRegistry.shared.resolveSchema(
-            base: optionsSession.baseParameters,
-            boundArguments: tentativeTab,
-            pluginDynamic: optionsSession.pluginDynamicGroups
-        )
-        optionsSession.boundArguments = ParameterTypeRegistry.shared.mutateBinding(
-            bindings: optionsSession.boundArguments,
-            set: .string(OpenDisposition.newTab.wireValue),
-            for: CommandParameterID.disposition,
-            previousSchema: beforeTab,
-            nextSchema: afterTab
-        )
-        XCTAssertFalse(
-            optionsSession.resolvedSchema.parameters.contains(where: { $0.id == CommandParameterID.splitSize }),
-            "Switching Target to New Tab must prune split-size parameter"
+        XCTAssertEqual(
+            optionsSession.boundArguments[CommandParameterID.disposition],
+            .string("new-tab")
         )
         let optionRows = optionsSession.rows(query: "", catalog: store.commandCatalog, completions: [])
         withMountedViews(LauncherCommandOptionsListView(
@@ -468,8 +447,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
             commandID: CommandID.openURI,
             arguments: [
                 "uri": "/projects/spiti",
-                CommandParameterID.disposition: OpenDisposition.splitRight.wireValue,
-                CommandParameterID.splitSize: "33%",
+                CommandParameterID.disposition: Disposition.splitRight(.fraction(0.33)).wireValue,
             ],
             label: "Open Split",
             icon: nil,
@@ -488,7 +466,6 @@ final class CommandPipelineNativeUITests: XCTestCase {
         }
         let encoded = try JSONEncoder().encode(pin)
         let decoded = try JSONDecoder().decode(PathPinnedCommand.self, from: encoded)
-        XCTAssertEqual(decoded.arguments[CommandParameterID.disposition], "split-right")
-        XCTAssertEqual(decoded.arguments[CommandParameterID.splitSize], "33%")
+        XCTAssertEqual(decoded.arguments[CommandParameterID.disposition], "split-right:33%")
     }
 }

@@ -85,7 +85,7 @@ enum KanbanColumnBlockResolution: Equatable {
         boardLogicalPath: String,
         bucket: KanbanColumnBucket,
         explicitColumns: [KanbanColumn],
-        openTarget: OpenDisposition
+        openTarget: DispositionKind
     )
     case boardNotFound(path: String)
     case unresolvedBase(boardPath: String, missingBasePath: String)
@@ -226,7 +226,7 @@ struct SegmentedKanbanColumnSection: View {
         }
     }
 
-    private func openCardNote(_ path: String, disposition: OpenDisposition) {
+    private func openCardNote(_ path: String, disposition: Disposition) {
         #if targetEnvironment(macCatalyst)
         WorkspaceNavigator.openKanbanCardNote(
             path: path,
@@ -426,7 +426,7 @@ struct SegmentedKanbanColumnSection: View {
         view: WorkspaceView,
         bucket: KanbanColumnBucket,
         explicitColumns: [KanbanColumn],
-        openTarget: OpenDisposition
+        openTarget: DispositionKind
     ) -> some View {
         if bucket.cards.isEmpty {
             Text("No cards in \(bucket.title)")

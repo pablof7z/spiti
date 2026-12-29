@@ -1,7 +1,6 @@
 package io.f7z.spiti.domain.invites
 
-import io.f7z.spiti.domain.views.OpenDisposition
-import io.f7z.spiti.domain.views.SplitPaneSize
+import io.f7z.spiti.domain.views.Disposition
 
 sealed class SpitiWorkspaceAddress {
     data object DefaultLocal : SpitiWorkspaceAddress()
@@ -21,8 +20,7 @@ interface SpitiDeepLinkCodec {
         workspaceAddress: SpitiWorkspaceAddress,
         path: String,
         itemId: String? = null,
-        disposition: OpenDisposition? = null,
-        splitSize: SplitPaneSize? = null,
+        disposition: Disposition? = null,
     ): String?
     fun formatInviteHttpsUrl(token: String): String?
     fun formatInviteAppUrl(token: String): String?
@@ -38,8 +36,7 @@ sealed class ParsedSpitiLink {
         val workspaceAddress: SpitiWorkspaceAddress,
         val path: String,
         val itemId: String? = null,
-        val disposition: OpenDisposition = OpenDisposition.CURRENT_PANE,
-        val splitSize: SplitPaneSize? = null,
+        val disposition: Disposition = Disposition.CurrentPane,
         val canonicalUrl: String,
     ) : ParsedSpitiLink()
 }
@@ -64,11 +61,10 @@ object NotesInviteLinkParser {
         groupId: String?,
         logicalPath: String,
         itemId: String? = null,
-        disposition: OpenDisposition? = null,
-        splitSize: SplitPaneSize? = null,
+        disposition: Disposition? = null,
     ): String? {
         val address = deepLinkCodec.workspaceAddressForGroupId(groupId)
-        return deepLinkCodec.formatNoteUrl(address, logicalPath, itemId, disposition, splitSize)
+        return deepLinkCodec.formatNoteUrl(address, logicalPath, itemId, disposition)
     }
 
     fun parse(rawUrl: String): ParsedSpitiLink? =
@@ -107,8 +103,7 @@ private object UninitializedDeepLinkCodec : SpitiDeepLinkCodec {
         workspaceAddress: SpitiWorkspaceAddress,
         path: String,
         itemId: String?,
-        disposition: OpenDisposition?,
-        splitSize: SplitPaneSize?,
+        disposition: Disposition?,
     ): String? = unconfigured()
     override fun formatInviteHttpsUrl(token: String): String? = unconfigured()
     override fun formatInviteAppUrl(token: String): String? = unconfigured()

@@ -12,10 +12,10 @@ final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTarg
     var registeredSceneID: String?
     var commandToken: UUID = UUID()
     var pluginToken: UUID = UUID()
-    var onOpenPluginPath: ((String, PanePlacement?) -> Void)?
+    var onOpenPluginPath: ((String, Disposition?) -> Void)?
     var onOpenPluginURL: ((URL) -> Void)?
-    var onOpenPluginTarget: ((PluginNavigationTarget, PanePlacement?, Bool) -> String?)?
-    var onOpenResolvedURI: ((String, PanePlacement, Bool) async -> CommandDispatchResult)?
+    var onOpenPluginTarget: ((PluginNavigationTarget, Disposition?, Bool) -> String?)?
+    var onOpenResolvedURI: ((String, Disposition, Bool) async -> CommandDispatchResult)?
     var onOpenResolvedFolder: ((SpitiFolderDeepLink, Bool) async -> CommandDispatchResult)?
     var onUpdatePluginPane: ((UUID, String?, String?) -> Void)?
     var onOwnsPane: ((UUID) -> Bool)?
@@ -62,19 +62,16 @@ final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTarg
 
     func openResolvedURI(
         _ uri: String,
-        placement: PanePlacement,
+        disposition: Disposition,
         dismissNavigationOverlays: Bool
     ) async -> CommandDispatchResult {
         if let onOpenResolvedURI {
-            return await onOpenResolvedURI(uri, placement, dismissNavigationOverlays)
+            return await onOpenResolvedURI(uri, disposition, dismissNavigationOverlays)
         }
-        var args: [String: CommandValue] = [
+        let args: [String: CommandValue] = [
             "uri": .string(uri),
-            CommandParameterID.disposition: .string(placement.disposition.rawValue),
+            CommandParameterID.disposition: .string(disposition.wireValue),
         ]
-        if let splitSize = placement.splitSize {
-            args[CommandParameterID.splitSize] = .string(splitSize.wireValue)
-        }
         var input = CommandInvocationInput.programmatic(arguments: args)
         input.dismissNavigationOverlays = dismissNavigationOverlays
         return await dispatch(.command(id: CommandID.openURI), input: input)
@@ -92,7 +89,7 @@ final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTarg
         }
         return await openResolvedURI(
             file,
-            placement: deepLink.placement ?? PanePlacement(disposition: .currentPane),
+            disposition: deepLink.disposition ?? .currentPane,
             dismissNavigationOverlays: dismissNavigationOverlays
         )
     }

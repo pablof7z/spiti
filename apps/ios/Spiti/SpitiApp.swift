@@ -483,7 +483,7 @@ struct SpitiApp: App {
         switch await pool.openLocalFolderWindow(
             folderURL: url,
             relativePath: nil,
-            placement: PanePlacement(disposition: .currentPane),
+            disposition: .currentPane,
             activate: true,
             createIfMissing: false
         ) {
@@ -500,10 +500,10 @@ struct SpitiApp: App {
     #endif
 
     var body: some Scene {
-        WindowGroup(id: "workspace", for: WorkspaceLocation.self) { $requestedLocation in
+        WindowGroup(id: "workspace", for: WorkspaceWindowRequest.self) { $requestedWindow in
             WorkspaceWindowHost(
                 pool: pool,
-                requestedLocation: requestedLocation,
+                requestedWindow: requestedWindow,
                 openSettingsWindow: openSettingsWindow,
                 closeSettingsWindow: closeSettingsWindow
             )
@@ -514,7 +514,9 @@ struct SpitiApp: App {
                 SpitiAppCommandRegistration.register(
                     opener: AppWindowOpener(
                         openNewWindow: { _ in openWindow(id: "workspace") },
-                        openWorkspaceWindow: { location in openWindow(id: "workspace", value: location) },
+                        openWorkspaceWindow: { location in
+                            openWindow(id: "workspace", value: WorkspaceWindowRequest(location: location))
+                        },
                         openFolderPicker: { await presentMacOpenFolderPicker() }
                     ),
                     canOpenSettings: { canOpenSettings },
@@ -643,7 +645,7 @@ private struct WorkspaceWindowHost: View {
     private static let logger = Logger(subsystem: "app.pfer.spiti", category: "SpitiApp")
 
     @ObservedObject var pool: WorkspacePool
-    let requestedLocation: WorkspaceLocation?
+    let requestedWindow: WorkspaceWindowRequest?
     let openSettingsWindow: () -> Void
     let closeSettingsWindow: () -> Void
 
@@ -684,7 +686,11 @@ private struct WorkspaceWindowHost: View {
     }
 
     private func openGroupInNewWindow(_ entry: JoinedGroupEntry) {
-        openWindow(id: "workspace", value: entry.location)
+        openWindow(id: "workspace", value: WorkspaceWindowRequest(location: entry.location))
+    }
+
+    private func openLayoutInNewWindow(_ layoutID: WorkspaceLayoutID) {
+        openWindow(id: "workspace", value: WorkspaceWindowRequest(location: activeLocation, initialLayoutID: layoutID))
     }
 
     private var supportsMultiWindow: Bool {
@@ -879,7 +885,7 @@ private struct WorkspaceWindowHost: View {
     private func handleIncomingURL(_ url: URL) {
         Task {
             let result = await pool.openExternalURI(
-                WorkspaceURIAddress(url.absoluteString), placement: nil, activate: true, receivingWindowID: windowID
+                WorkspaceURIAddress(url.absoluteString), disposition: nil, activate: true, receivingWindowID: windowID
             )
             switch result {
             case .executed: break
@@ -952,11 +958,11 @@ private struct WorkspaceWindowHost: View {
         #endif
     }
 
-    private var sceneOwnedURIOpener: ((WorkspaceOwnedURI, PanePlacement?, Bool) async -> CommandDispatchResult)? {
+    private var sceneOwnedURIOpener: ((WorkspaceOwnedURI, Disposition?, Bool) async -> CommandDispatchResult)? {
         #if targetEnvironment(macCatalyst)
-        return { [weak pool, windowID] route, placement, activate in
+        return { [weak pool, windowID] route, disposition, activate in
             guard let pool else { return .unavailable(reason: "Workspace pool unavailable.") }
-            return await pool.openOwnedURI(route, placement: placement, activate: activate, receivingWindowID: windowID)
+            return await pool.openOwnedURI(route, disposition: disposition, activate: activate, receivingWindowID: windowID)
         }
         #else
         return nil
@@ -978,25 +984,14 @@ private struct WorkspaceWindowHost: View {
                 joinedGroups: pool.groupRegistry.sortedGroups,
                 activeGroupLocation: activeLocation,
                 windowSceneID: windowSceneID,
-                onActiveLayoutChanged: { layoutID in
-                    pool.setWindowActiveLayout(layoutID, for: windowID)
-                },
-                tryFocusOtherWindowOwningLayout: { layoutID in
-                    guard let ownerID = pool.windowOwning(
-                        layoutID: layoutID,
-                        in: activeLocation,
-                        excluding: windowID
-                    ) else {
-                        return false
-                    }
-                    return pool.focusWindow(ownerID)
-                },
+                initialLayoutID: requestedWindow?.initialLayoutID,
                 changeFolder: { url in
                     let updated = try pool.changeFolderSync(url, for: activeLocation)
                     applySession(updated)
                 },
                 switchGroup: switchGroup(to:),
                 openGroupInNewWindow: supportsMultiWindow ? openGroupInNewWindow(_:) : nil,
+                openLayoutInNewWindow: supportsMultiWindow ? openLayoutInNewWindow(_:) : nil,
                 join: { invite in
                     let joined = try await pool.join(invite, from: sync, in: windowID)
                     applySession(joined)
@@ -1088,7 +1083,7 @@ private struct WorkspaceWindowHost: View {
                             _ = await pool.openLocalFolderWindow(
                                 folderURL: url,
                                 relativePath: nil,
-                                placement: PanePlacement(disposition: .currentPane),
+                                disposition: .currentPane,
                                 activate: true,
                                 createIfMissing: false
                             )
@@ -1123,7 +1118,7 @@ private struct WorkspaceWindowHost: View {
     private func openInitialWorkspace() async {
         do {
             pool.reloadRegistryFromDisk()
-            var location = try requestedLocation ?? pool.selectedLocation()
+            var location = try requestedWindow?.location ?? pool.selectedLocation()
             activeLocation = location
             let folder = try pool.resolveFolder(for: location)
             #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
@@ -1298,6 +1293,7 @@ private struct DetachedWorkspaceWindowHost: View {
     let openSettingsWindow: () -> Void
 
     @Environment(\.scenePhase) private var phase
+    @Environment(\.openWindow) private var openWindow
     @State private var windowID = UUID()
     @State private var windowSceneID: String?
     @State private var hostedScene: UIWindowScene?
@@ -1385,6 +1381,9 @@ private struct DetachedWorkspaceWindowHost: View {
                     switchGroup: { _ in },
                     openSettings: openSettingsWindow,
                     openGroupInNewWindow: nil,
+                    openLayoutInNewWindow: { layoutID in
+                        openWindow(id: "workspace", value: WorkspaceWindowRequest(location: session.location, initialLayoutID: layoutID))
+                    },
                     windowSceneID: windowSceneID,
                     pendingDeepLink: $pendingDeepLink,
                     onOpenOwnedURI: nil,
@@ -1443,7 +1442,7 @@ private struct DetachedWorkspaceWindowHost: View {
             Task {
                 _ = await pool.openExternalURI(
                     WorkspaceURIAddress(url.absoluteString),
-                    placement: nil, activate: true, receivingWindowID: windowID
+                    disposition: nil, activate: true, receivingWindowID: windowID
                 )
             }
         }
@@ -1492,18 +1491,18 @@ private struct SpitiRoot: View {
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
     var windowSceneID: String? = nil
-    var onActiveLayoutChanged: ((WorkspaceLayoutID) -> Void)? = nil
-    var tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil
+    var initialLayoutID: WorkspaceLayoutID? = nil
     let changeFolder: (URL?) throws -> Void
     let switchGroup: (JoinedGroupEntry) async throws -> Void
     var openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
+    var openLayoutInNewWindow: ((WorkspaceLayoutID) -> Void)? = nil
     let join: (NotesInvite) async throws -> Void
     let pair: (DevicePairingLink) async throws -> Int
     let create: (String, String) async throws -> Void
     let openSettings: () -> Void
     var openAddDevice: (() -> Void)? = nil
     let closeSettings: () -> Void
-    let openOwnedURI: ((WorkspaceOwnedURI, PanePlacement?, Bool) async -> CommandDispatchResult)?
+    let openOwnedURI: ((WorkspaceOwnedURI, Disposition?, Bool) async -> CommandDispatchResult)?
     let existingNoteIsAvailable: (SpitiNoteDeepLink, WorkspaceLocation) async -> Bool
     @State private var joining = false
     @State private var alertState: RootAlert?
@@ -1541,9 +1540,9 @@ private struct SpitiRoot: View {
                     closeSettingsForNavigation: closeSettings,
                     openAddDevice: openAddDevice,
                     openGroupInNewWindow: openGroupInNewWindow,
+                    openLayoutInNewWindow: openLayoutInNewWindow,
                     windowSceneID: windowSceneID,
-                    onActiveLayoutChanged: onActiveLayoutChanged,
-                    tryFocusOtherWindowOwningLayout: tryFocusOtherWindowOwningLayout,
+                    initialLayoutID: initialLayoutID,
                     pendingDeepLink: $pendingDeepLink,
                     onDeepLinkNoteMissing: {
                         alertState = RootAlert(
@@ -1551,7 +1550,7 @@ private struct SpitiRoot: View {
                             message: "That note is no longer in this workspace."
                         )
                     },
-                    onOpenOwnedURI: openOwnedURI ?? { route, placement, interactive in
+                    onOpenOwnedURI: openOwnedURI ?? { route, disposition, interactive in
                         guard interactive else {
                             return .unavailable(reason: "This link requires opening another workspace interactively.")
                         }
@@ -1562,7 +1561,7 @@ private struct SpitiRoot: View {
                            !(await existingNoteIsAvailable(link, entry.location)) {
                             return .unavailable(reason: "That note is unavailable.")
                         }
-                        return await handleOwnedURI(route, placement: placement)
+                        return await handleOwnedURI(route, disposition: disposition)
                     }
                 )
             }
@@ -1571,7 +1570,7 @@ private struct SpitiRoot: View {
             guard let url else { return }
             incomingURL = nil
             if let route = WorkspaceOwnedURI(url: url) {
-                Task { _ = await handleOwnedURI(route, placement: nil) }
+                Task { _ = await handleOwnedURI(route, disposition: nil) }
             } else {
                 alertState = RootAlert(title: "Spiti+ Invite", message: "This code or link isn’t a Spiti+ invite.")
             }
@@ -1642,10 +1641,10 @@ private struct SpitiRoot: View {
         }
     }
 
-    private func handleOwnedURI(_ route: WorkspaceOwnedURI, placement: PanePlacement?) async -> CommandDispatchResult {
+    private func handleOwnedURI(_ route: WorkspaceOwnedURI, disposition: Disposition?) async -> CommandDispatchResult {
         switch route {
         case .note(let link):
-            return await handleNoteDeepLink(link.withPlacement(placement ?? link.placement))
+            return await handleNoteDeepLink(link.withDisposition(disposition ?? link.disposition))
         case .groupInvite(let invite):
             handleGroupInvite(invite)
             return .unavailable(reason: "Complete the invitation in Spiti+.")

@@ -222,7 +222,7 @@ struct SidebarAccessoriesHostView: View {
                             accessory: item.accessory,
                             onPrimaryTap: {
                                 if let target = item.accessory.primaryTarget {
-                                    pluginNavigation.openPluginTarget(target, placement: nil, revealIfOpen: true)
+                                    pluginNavigation.openPluginTarget(target, disposition: nil, revealIfOpen: true)
                                 }
                             }
                         )
@@ -302,7 +302,7 @@ struct SidebarAccessoryCardView: View {
                             ) { disposition in
                                 pluginNavigation.openPluginTarget(
                                     target,
-                                    placement: PanePlacement(disposition: disposition),
+                                    disposition: disposition,
                                     revealIfOpen: false
                                 )
                             }

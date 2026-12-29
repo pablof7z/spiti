@@ -862,7 +862,7 @@ enum LauncherRanker {
         if supportsExternalSeparately {
             let externalTarget = CommandTarget.openURI(
                 urlString,
-                extraArguments: [CommandParameterID.disposition: .string(OpenDisposition.externalApp.wireValue)]
+                extraArguments: [CommandParameterID.disposition: .string(Disposition.externalApp.wireValue)]
             )
             items.append(
                 LauncherItem(

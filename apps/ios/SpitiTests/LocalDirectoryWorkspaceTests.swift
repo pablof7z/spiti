@@ -160,15 +160,14 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
 
     #if targetEnvironment(macCatalyst)
     func testMacAppCommandDecodesRun() throws {
-        let runJSON = #"{"command":"run","params":{"id":"workspace.open-uri","arguments":{"uri":"spiti://local/projects/spiti","disposition":"split-right","split-size":"33%"},"activate":false}}"#
+        let runJSON = #"{"command":"run","params":{"id":"workspace.open-uri","arguments":{"uri":"spiti://local/projects/spiti","disposition":"split-right:33%"},"activate":false}}"#
         let decoded = try JSONDecoder().decode(MacAppCommand.self, from: Data(runJSON.utf8))
         guard case .run(let run) = decoded else {
             return XCTFail("Expected .run command")
         }
         XCTAssertEqual(run.id, CommandID.openURI)
         XCTAssertEqual(run.arguments["uri"], .string("spiti://local/projects/spiti"))
-        XCTAssertEqual(run.arguments[CommandParameterID.disposition], .string("split-right"))
-        XCTAssertEqual(run.arguments[CommandParameterID.splitSize], .string("33%"))
+        XCTAssertEqual(run.arguments[CommandParameterID.disposition], .string("split-right:33%"))
         XCTAssertFalse(run.activate)
     }
 
@@ -241,7 +240,7 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             activate: false,
             arguments: [
                 "uri": .string("spiti://local/projects/spiti?item=todo-42&disposition=split-left"),
-                CommandParameterID.disposition: .string(OpenDisposition.newTab.wireValue),
+                CommandParameterID.disposition: .string(Disposition.newTab.wireValue),
             ]
         )))
         XCTAssertTrue(noteResp.ok)
@@ -252,15 +251,14 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
 
         // 5. A web URI is placed by the receiving scene.
         final class RecordingDispatcher: WorkspaceCommandDispatcher, CommandTargetCatalog {
-            var opened: [(uri: String, disposition: OpenDisposition?, splitSize: SplitPaneSize?, dismissOverlays: Bool)] = []
+            var opened: [(uri: String, disposition: Disposition?, dismissOverlays: Bool)] = []
             func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
                 XCTAssertEqual(target, .command(id: CommandID.openURI))
                 guard let uri = input.stringArgument("uri") else {
                     return .failed(reason: "Missing URI.")
                 }
-                let disp = OpenDisposition(wireValue: input.stringArgument(CommandParameterID.disposition))
-                let size = SplitPaneSize.parse(input.stringArgument(CommandParameterID.splitSize))
-                opened.append((uri, disp, size, input.dismissNavigationOverlays))
+                let disp = Disposition(wireValue: input.stringArgument(CommandParameterID.disposition))
+                opened.append((uri, disp, input.dismissNavigationOverlays))
                 return .executed(CommandOutputSchemas.workspaceObjectValue(path: nil, uri: uri, pane: "pane-1"))
             }
             func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
@@ -286,14 +284,13 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             activate: false,
             arguments: [
                 "uri": .string("https://example.com/docs"),
-                CommandParameterID.disposition: .string(OpenDisposition.splitRight.wireValue),
-                CommandParameterID.splitSize: .string("33%"),
+                CommandParameterID.disposition: .string(Disposition.splitRight(.fraction(0.33)).wireValue),
             ]
         )))
         XCTAssertTrue(webResp.ok)
         XCTAssertEqual(recorder.opened.last?.uri, "https://example.com/docs")
-        XCTAssertEqual(recorder.opened.last?.disposition, .splitRight)
-        XCTAssertEqual(recorder.opened.last?.splitSize, .fraction(0.33))
+        XCTAssertEqual(recorder.opened.last?.disposition, .splitRight(.fraction(0.33)))
+        XCTAssertEqual(recorder.opened.last?.disposition?.splitSize, .fraction(0.33))
     }
 
     @MainActor
@@ -337,9 +334,7 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         let sourcePaneID = UUID()
         var input = CommandInvocationInput.interactive(arguments: [
             OpenURIArguments.Parameter.uri.rawValue: .string("/projects/cauce/work/workflows/stop-hook-irk-logger"),
-            OpenURIArguments.Parameter.target.rawValue: .string("notes-pane"),
-            CommandParameterID.disposition: .string(OpenDisposition.splitRight.wireValue),
-            CommandParameterID.splitSize: .string("40%"),
+            CommandParameterID.disposition: .string(Disposition.splitRight(.fraction(0.4)).wireValue),
         ])
         input.sourcePaneID = sourcePaneID
 
@@ -356,16 +351,8 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             "/projects/cauce/work/workflows/stop-hook-irk-logger"
         )
         XCTAssertEqual(
-            recorder.dispatched.first?.input.stringArgument(OpenURIArguments.Parameter.target.rawValue),
-            "notes-pane"
-        )
-        XCTAssertEqual(
             recorder.dispatched.first?.input.stringArgument(CommandParameterID.disposition),
-            OpenDisposition.splitRight.wireValue
-        )
-        XCTAssertEqual(
-            recorder.dispatched.first?.input.stringArgument(CommandParameterID.splitSize),
-            "40%"
+            Disposition.splitRight(.fraction(0.4)).wireValue
         )
         XCTAssertEqual(recorder.dispatched.first?.input.sourcePaneID, sourcePaneID)
 

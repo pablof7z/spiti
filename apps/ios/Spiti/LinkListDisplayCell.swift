@@ -649,7 +649,7 @@ struct ReadOnlyLinkList: UIViewRepresentable {
     let isAccessibilitySize: Bool
     let pathCatalog: LogicalPathCatalog
     var surface: NavigationSurface = .view
-    let onOpen: (String, OpenDisposition) -> Void
+    let onOpen: (String, Disposition) -> Void
     let contextActions: (String) -> [UIMenuElement]
 
     @Environment(\.navigationHoverPreview) private var hoverPreview
@@ -775,12 +775,12 @@ struct ReadOnlyLinkList: UIViewRepresentable {
             #if targetEnvironment(macCatalyst)
             hoverBridge?.clearHover()
             #endif
-            let placement = WorkspaceNavigationPolicy.resolveCurrentMacClick(
+            let disposition = WorkspaceNavigationPolicy.resolveCurrentMacClick(
                 capabilities: .allPaneTargets(),
                 surface: list.surface,
                 hoverPreview: hoverPreview
             )
-            list.onOpen(row.path, placement.disposition)
+            list.onOpen(row.path, disposition)
         }
 
         func collectionView(

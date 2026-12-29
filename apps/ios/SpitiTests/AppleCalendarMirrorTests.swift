@@ -238,11 +238,11 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertEqual(rootLink.disposition, .newWindow)
         XCTAssertEqual(SpitiNoteDeepLink(url: rootLink.url), rootLink)
 
-        let viewURL = try XCTUnwrap(URL(string: "spiti://\(addr)/views/todos?disposition=split-right&split-size=33%25"))
+        let viewURL = try XCTUnwrap(URL(string: "spiti://\(addr)/views/todos?disposition=split-right%3A33%25"))
         let viewLink = try XCTUnwrap(SpitiNoteDeepLink(url: viewURL))
         XCTAssertEqual(viewLink.path, "/views/todos")
-        XCTAssertEqual(viewLink.disposition, .splitRight)
-        XCTAssertEqual(viewLink.splitSize, .fraction(0.33))
+        XCTAssertEqual(viewLink.disposition, .splitRight(.fraction(0.33)))
+        XCTAssertEqual(viewLink.disposition?.splitSize, .fraction(0.33))
         XCTAssertEqual(SpitiNoteDeepLink(url: viewLink.url), viewLink)
 
         let draftURL = try XCTUnwrap(URL(string: "spiti://\(addr)/path1/non-existent?disposition=background-tab"))

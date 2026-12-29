@@ -2,8 +2,8 @@ import CoreGraphics
 import Foundation
 import SpitiPluginKit
 
-/// Named pane target lookup, nested split sizing (width/height), and pending-pane rollback
-/// for `OpenDisposition.split(_, size:)` and `workspace.open-uri`.
+/// Live pane/tab handle lookup, nested split sizing (width/height), and pending-pane rollback
+/// for `Disposition.split(_, _)` and `workspace.open-uri`.
 extension SplitNode {
     /// Returns the split ID, whether `paneID` sits in `.first` or `.second`, and the
     /// ancestor's effective length along `targetAxis` for the nearest enclosing split of `targetAxis`.
@@ -69,49 +69,73 @@ extension SplitNode {
     }
 }
 
-struct PaneTargetName {
-    static let reservedHandlePrefix = "pane:"
-    let value: String
+/// Ephemeral scene-local handle referencing an open pane (`pane:<uuid>`) or tab (`tab:<uuid>`).
+enum LiveTargetHandle: Equatable, Hashable, Sendable {
+    case pane(UUID)
+    case tab(UUID)
+
+    static let panePrefix = "pane:"
+    static let tabPrefix = "tab:"
 
     init?(_ raw: String?) {
-        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !value.isEmpty, !value.lowercased().hasPrefix(Self.reservedHandlePrefix) else { return nil }
-        self.value = value
+        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
+            return nil
+        }
+        let lowered = value.lowercased()
+        if lowered.hasPrefix(Self.panePrefix) {
+            guard let uuid = UUID(uuidString: String(value.dropFirst(Self.panePrefix.count))) else {
+                return nil
+            }
+            self = .pane(uuid)
+        } else if lowered.hasPrefix(Self.tabPrefix) {
+            guard let uuid = UUID(uuidString: String(value.dropFirst(Self.tabPrefix.count))) else {
+                return nil
+            }
+            self = .tab(uuid)
+        } else {
+            return nil
+        }
+    }
+
+    var wireValue: String {
+        switch self {
+        case .pane(let id): return "\(Self.panePrefix)\(id.uuidString.lowercased())"
+        case .tab(let id): return "\(Self.tabPrefix)\(id.uuidString.lowercased())"
+        }
+    }
+
+    var staleLabel: String {
+        switch self {
+        case .pane: return "Pane"
+        case .tab: return "Tab"
+        }
     }
 }
 
-enum PaneCommandTarget {
-    case name(String)
-    case handle(UUID?)
-
-    private static let handlePrefix = PaneTargetName.reservedHandlePrefix
+/// Destination accepted by `workspace.open-uri`'s `disposition` (`Target`) parameter:
+/// either a portable `Disposition` or a scene-local live pane/tab handle.
+enum OpenURITarget: Equatable, Hashable, Sendable {
+    case disposition(Disposition)
+    case liveHandle(LiveTargetHandle)
 
     init?(_ raw: String?) {
-        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
-        if value.lowercased().hasPrefix(Self.handlePrefix) {
-            self = .handle(UUID(uuidString: String(value.dropFirst(Self.handlePrefix.count))))
+        if let disp = Disposition(wireValue: raw) {
+            self = .disposition(disp)
+        } else if let handle = LiveTargetHandle(raw) {
+            self = .liveHandle(handle)
         } else {
-            self = .name(value)
+            return nil
         }
     }
 
-    var name: String? {
-        guard case .name(let name) = self else { return nil }
-        return name
+    var disposition: Disposition? {
+        if case .disposition(let disp) = self { return disp }
+        return nil
     }
 
-    var wireValue: String? {
-        switch self {
-        case .name(let name): return name
-        case .handle(let id): return id.map { Self.handlePrefix + $0.uuidString.lowercased() }
-        }
-    }
-
-    func matches(_ pane: WorkspacePaneState, resolvedHandlePaneID: UUID?) -> Bool {
-        switch self {
-        case .name(let name): return pane.targetName?.caseInsensitiveCompare(name) == .orderedSame
-        case .handle: return resolvedHandlePaneID == pane.id
-        }
+    var liveHandle: LiveTargetHandle? {
+        if case .liveHandle(let handle) = self { return handle }
+        return nil
     }
 }
 
@@ -122,14 +146,17 @@ extension WorkspaceLayoutController {
     }
 
     func paneHandle(for paneID: UUID) -> String? {
-        guard let pane = tabs.lazy.compactMap({ $0.root.pane(id: paneID) }).first else { return nil }
-        return pane.targetName ?? paneHandles.handle(for: pane.id)
+        for tab in tabs where tab.root.containsPane(id: paneID) {
+            return paneHandles.handle(for: paneID)
+        }
+        return nil
     }
 
     func tabHandle(for tabID: UUID) -> String? {
-        let hasTab = tabs.contains { $0.id == tabID }
-        guard hasTab else { return nil }
-        return tabHandles.handle(for: tabID)
+        for tab in tabs where tab.id == tabID {
+            return tabHandles.handle(for: tabID)
+        }
+        return nil
     }
 
     @discardableResult
@@ -152,26 +179,29 @@ extension WorkspaceLayoutController {
         isSingleTabSinglePane && selection == .empty && target?.isPendingURI != true
     }
 
-    func findPane(matchingTarget rawTarget: String) -> (tabID: UUID, paneID: UUID)? {
-        guard let target = PaneCommandTarget(rawTarget) else { return nil }
-        return findPane(matching: target)
+    func findPane(matchingHandle rawHandle: String) -> (tabID: UUID, paneID: UUID)? {
+        guard let handle = LiveTargetHandle(rawHandle) else { return nil }
+        return findTarget(handle)
     }
 
-    private func findPane(matching target: PaneCommandTarget) -> (tabID: UUID, paneID: UUID)? {
-        let resolvedHandlePaneID = target.wireValue.flatMap { paneHandles.key(forHandle: $0) }
-        func match(in tab: WorkspaceTab) -> UUID? {
-            tab.root.allLeaves.first(where: { target.matches($0, resolvedHandlePaneID: resolvedHandlePaneID) })?.id
-        }
-
-        if let paneID = match(in: activeTab) {
-            return (activeTab.id, paneID)
-        }
-        for tab in tabs where tab.id != activeTabID {
-            if let paneID = match(in: tab) {
-                return (tab.id, paneID)
+    func findTarget(_ handle: LiveTargetHandle) -> (tabID: UUID, paneID: UUID)? {
+        switch handle {
+        case .pane:
+            guard let paneID = paneHandles.key(forHandle: handle.wireValue) else { return nil }
+            if activeTab.root.containsPane(id: paneID) {
+                return (activeTab.id, paneID)
             }
+            for tab in tabs where tab.id != activeTabID {
+                if tab.root.containsPane(id: paneID) {
+                    return (tab.id, paneID)
+                }
+            }
+            return nil
+        case .tab:
+            guard let tabID = tabHandles.key(forHandle: handle.wireValue),
+                  let tab = tabs.first(where: { $0.id == tabID }) else { return nil }
+            return (tab.id, tab.activePaneID)
         }
-        return nil
     }
 
     /// Applies `size` to the nearest enclosing split ancestor of `paneID` along `axis`.
@@ -203,14 +233,14 @@ extension WorkspaceLayoutController {
     func placeInWorkspace(
         _ selection: WorkspaceSidebarSelection,
         autoFocus: Bool = false,
-        placement: PanePlacement,
+        disposition: Disposition,
         sourcePaneID: UUID?,
         availableSize: CGSize?
     ) -> UUID? {
         let paneID = sourcePaneID ?? activePaneID
         guard let sourceTab = tabs.first(where: { $0.root.containsPane(id: paneID) }) else { return nil }
         let size = availableSize.flatMap { $0.width > 0 ? $0 : nil }
-        switch placement.disposition {
+        switch disposition {
         case .currentPane:
             if !selection.isPendingURI {
                 navigatePane(id: paneID, to: selection)
@@ -219,15 +249,14 @@ extension WorkspaceLayoutController {
                 }
             }
             return paneID
-        case .splitRight, .splitLeft, .splitDown, .splitUp:
-            guard let direction = placement.disposition.splitDirection else { return nil }
+        case .split(let direction, let splitSize):
             if sourceTab.id != activeTabID { selectTab(id: sourceTab.id) }
             if !splitPane(
                 id: paneID, direction: direction, opening: selection,
                 autoFocus: autoFocus, availableSize: size
             ) {
                 createTab(opening: selection, autoFocus: autoFocus)
-            } else if let splitSize = placement.splitSize {
+            } else if let splitSize {
                 applySplitSize(
                     forPaneID: activePaneID,
                     axis: direction.splitAxis,
@@ -247,60 +276,39 @@ extension WorkspaceLayoutController {
         }
     }
 
-    /// Opens or reuses a pane for `workspace.open-uri`, returning the stable target handle
-    /// (explicit `targetName` if provided, otherwise an opaque session handle).
+    /// Opens or reuses a live pane/tab handle for `workspace.open-uri`, returning the opaque session handle.
     @discardableResult
     func openOrReuseTargetPane(
         selection: WorkspaceSidebarSelection,
-        explicitTargetName: String?,
-        placement: PanePlacement,
-        rootContainerWidth: CGFloat,
+        target: OpenURITarget,
         availableSize: CGSize? = nil,
         sourcePaneID: UUID? = nil,
         onPendingPaneCreated: (UUID) -> Void = { _ in }
     ) -> String? {
-        let resolvedContainerSize = availableSize.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil }
-            ?? CGSize(width: rootContainerWidth, height: 800)
-        let target = PaneCommandTarget(explicitTargetName)
-        if let target, let existing = findPane(matching: target) {
-            if placement.disposition != .backgroundTab && existing.tabID != activeTabID {
+        switch target {
+        case .liveHandle(let handle):
+            guard let existing = findTarget(handle) else { return nil }
+            if existing.tabID != activeTabID {
                 selectTab(id: existing.tabID)
             }
             if !selection.isPendingURI {
                 navigatePane(id: existing.paneID, to: selection)
             }
-            if placement.disposition != .backgroundTab {
-                focusPane(id: existing.paneID)
+            focusPane(id: existing.paneID)
+            return paneHandles.handle(for: existing.paneID)
+        case .disposition(let disposition):
+            let originalPaneID = sourcePaneID ?? activePaneID
+            guard let resolvedPaneID = placeInWorkspace(
+                selection,
+                disposition: disposition,
+                sourcePaneID: originalPaneID,
+                availableSize: availableSize
+            ) else { return nil }
+            if selection.isPendingURI && resolvedPaneID != originalPaneID {
+                onPendingPaneCreated(resolvedPaneID)
             }
-            if let explicitSize = placement.splitSize {
-                applySplitSize(
-                    forPaneID: existing.paneID,
-                    axis: placement.disposition.splitDirection?.splitAxis ?? .vertical,
-                    size: explicitSize,
-                    rootContainerSize: resolvedContainerSize
-                )
-            }
-            return target.wireValue
+            return paneHandles.handle(for: resolvedPaneID)
         }
-        if case .handle? = target { return nil }
-
-        let originalPaneID = sourcePaneID ?? activePaneID
-        guard let resolvedPaneID = placeInWorkspace(
-            selection, placement: placement, sourcePaneID: originalPaneID,
-            availableSize: availableSize
-        ) else { return nil }
-
-        if let name = target?.name {
-            updatePane(id: resolvedPaneID) { pane in
-                pane.targetName = name
-            }
-            persistImmediately()
-        }
-        if selection.isPendingURI && resolvedPaneID != originalPaneID {
-            onPendingPaneCreated(resolvedPaneID)
-        }
-        if let name = target?.name { return name }
-        return paneHandles.handle(for: resolvedPaneID)
     }
 
     /// Rolls back a pane created by the current command if it is still pending.

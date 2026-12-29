@@ -1,26 +1,14 @@
 import Foundation
 
-/// Canonical pane placement combining a target disposition and an optional split size.
-/// `splitSize` is meaningful only when `disposition.isSplit` is true; ignored/omitted otherwise.
-public struct PanePlacement: Equatable, Hashable, Codable, Sendable {
-    public let disposition: OpenDisposition
-    public let splitSize: SplitPaneSize?
-
-    public init(disposition: OpenDisposition, splitSize: SplitPaneSize? = nil) {
-        self.disposition = disposition
-        self.splitSize = disposition.isSplit ? splitSize : nil
-    }
-}
-
-/// Generic capability set declaring which `OpenDisposition` values a navigation target supports
+/// Generic capability set declaring which `DispositionKind` values a navigation target supports
 /// and which one is its default.
 public struct OpenTargetCapabilities: Equatable, Hashable, Sendable {
-    public let defaultDisposition: OpenDisposition
-    public let supported: Set<OpenDisposition>
+    public let defaultDisposition: DispositionKind
+    public let supported: Set<DispositionKind>
 
     public init(
-        defaultDisposition: OpenDisposition,
-        supported: Set<OpenDisposition>
+        defaultDisposition: DispositionKind,
+        supported: Set<DispositionKind>
     ) {
         self.defaultDisposition = defaultDisposition
         self.supported = supported.union([defaultDisposition])
@@ -31,27 +19,27 @@ public struct OpenTargetCapabilities: Equatable, Hashable, Sendable {
         guard let param = parameters.first(where: { $0.semanticType == .disposition }) else {
             return nil
         }
-        let allowedDispositions: [OpenDisposition] = (param.allowedValues ?? [])
-            .compactMap { OpenDisposition(wireValue: $0.stringValue) }
-        let defaultDisp = OpenDisposition(wireValue: param.defaultValue?.stringValue)
-            ?? allowedDispositions.first
+        let allowedKinds: [DispositionKind] = (param.allowedValues ?? [])
+            .compactMap { DispositionKind(wireValue: $0.stringValue) }
+        let defaultKind = Disposition(wireValue: param.defaultValue?.stringValue)?.kind
+            ?? allowedKinds.first
             ?? .currentPane
-        let supportedSet = allowedDispositions.isEmpty
-            ? Set(OpenDisposition.wireDispositions)
-            : Set(allowedDispositions)
-        self.init(defaultDisposition: defaultDisp, supported: supportedSet)
+        let supportedSet = allowedKinds.isEmpty
+            ? Set(DispositionKind.wireKinds)
+            : Set(allowedKinds)
+        self.init(defaultDisposition: defaultKind, supported: supportedSet)
     }
 
-    public func supports(_ disposition: OpenDisposition) -> Bool {
-        supported.contains(disposition)
+    public func supports(_ kind: DispositionKind) -> Bool {
+        supported.contains(kind)
     }
 
-    public var orderedSupported: [OpenDisposition] {
-        OpenDisposition.pickerOrder.filter { supported.contains($0) }
+    public var orderedSupported: [DispositionKind] {
+        DispositionKind.pickerOrder.filter { supported.contains($0) }
     }
 
     public static func allPaneTargets(
-        default defaultDisposition: OpenDisposition = .currentPane
+        default defaultDisposition: DispositionKind = .currentPane
     ) -> OpenTargetCapabilities {
         OpenTargetCapabilities(
             defaultDisposition: defaultDisposition,
@@ -77,7 +65,7 @@ public struct OpenTargetCapabilities: Equatable, Hashable, Sendable {
     )
 }
 
-public extension OpenDisposition {
+public extension DispositionKind {
     /// Single source of truth for short display labels shared by `ParameterTypeRegistry` and UI presentation.
     func defaultShortLabel(supportsExternal: Bool = false) -> String {
         switch self {
@@ -104,6 +92,20 @@ public extension OpenDisposition {
         case .newWindow: return "macwindow.badge.plus"
         case .externalApp: return "safari"
         }
+    }
+}
+
+public extension Disposition {
+    func defaultShortLabel(supportsExternal: Bool = false) -> String {
+        let base = kind.defaultShortLabel(supportsExternal: supportsExternal)
+        if case .split(_, let size?) = self {
+            return "\(base) · \(size.shortLabel)"
+        }
+        return base
+    }
+
+    var defaultSystemImage: String {
+        kind.defaultSystemImage
     }
 }
 

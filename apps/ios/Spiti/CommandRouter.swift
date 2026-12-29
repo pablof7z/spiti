@@ -233,7 +233,7 @@ protocol WorkspaceCommandDispatcher: AnyObject {
     func dismissLauncherIfOpen()
     func openResolvedURI(
         _ uri: String,
-        placement: PanePlacement,
+        disposition: Disposition,
         dismissNavigationOverlays: Bool
     ) async -> CommandDispatchResult
     func openResolvedFolder(
@@ -247,16 +247,13 @@ extension WorkspaceCommandDispatcher {
 
     func openResolvedURI(
         _ uri: String,
-        placement: PanePlacement,
+        disposition: Disposition,
         dismissNavigationOverlays: Bool
     ) async -> CommandDispatchResult {
-        var args: [String: CommandValue] = [
+        let args: [String: CommandValue] = [
             "uri": .string(uri),
-            CommandParameterID.disposition: .string(placement.disposition.rawValue),
+            CommandParameterID.disposition: .string(disposition.wireValue),
         ]
-        if let splitSize = placement.splitSize {
-            args[CommandParameterID.splitSize] = .string(splitSize.wireValue)
-        }
         var input = CommandInvocationInput.programmatic(arguments: args)
         input.dismissNavigationOverlays = dismissNavigationOverlays
         return await dispatch(.command(id: CommandID.openURI), input: input)
@@ -271,7 +268,7 @@ extension WorkspaceCommandDispatcher {
         }
         return await openResolvedURI(
             file,
-            placement: deepLink.placement ?? PanePlacement(disposition: .currentPane),
+            disposition: deepLink.disposition ?? .currentPane,
             dismissNavigationOverlays: dismissNavigationOverlays
         )
     }
@@ -826,13 +823,7 @@ final class WorkspaceCommandRouter: ObservableObject {
     }
 
     private func willAppCommandPrompt(registration: AppCommandRegistration, input: CommandInvocationInput) -> Bool {
-        let baseParameters = registration.descriptor.parameters
-        guard !baseParameters.isEmpty else { return false }
-        let resolved = ParameterTypeRegistry.shared.resolveSchema(
-            base: baseParameters,
-            boundArguments: input.arguments
-        )
-        return resolved.parameters.contains { param in
+        registration.descriptor.parameters.contains { param in
             !param.isOptional && input.arguments[param.id] == nil && param.defaultValue == nil
         }
     }

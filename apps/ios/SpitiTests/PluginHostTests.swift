@@ -1186,7 +1186,7 @@ final class PluginHostTests: XCTestCase {
         host.withActiveScene("scene-b") {
             host.navigation.openPluginTarget(
                 PluginNavigationTarget(descriptor: descriptor, capabilities: .allPaneTargets(default: .newTab)),
-                placement: PanePlacement(disposition: .newTab),
+                disposition: .newTab,
                 revealIfOpen: false
             )
         }
@@ -1199,7 +1199,7 @@ final class PluginHostTests: XCTestCase {
             XCTAssertFalse(host.isCommandSceneAvailable)
             host.navigation.openPluginTarget(
                 PluginNavigationTarget(descriptor: descriptor, capabilities: .allPaneTargets(default: .newTab)),
-                placement: PanePlacement(disposition: .newTab),
+                disposition: .newTab,
                 revealIfOpen: false
             )
         }

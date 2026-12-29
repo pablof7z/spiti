@@ -110,16 +110,14 @@
       "folderPath": "/Users/pablo/Work/alpha",
       "relativePath": "inbox/note.md",
       "createIfMissing": false,
-      "disposition": "split-down",
-      "splitSize": "240px",
-      "expectedUrl": "spiti://folder?path=%2FUsers%2Fpablo%2FWork%2Falpha&file=inbox%2Fnote.md&disposition=split-down&split-size=240px"
+      "disposition": "split-down:240px",
+      "expectedUrl": "spiti://folder?path=%2FUsers%2Fpablo%2FWork%2Falpha&file=inbox%2Fnote.md&disposition=split-down%3A240px"
     },
     {
       "folderPath": "/Users/pablo/Work/beta",
       "relativePath": "draft.md",
       "createIfMissing": true,
       "disposition": null,
-      "splitSize": null,
       "expectedUrl": "spiti://folder?path=%2FUsers%2Fpablo%2FWork%2Fbeta&file=draft.md&create=1"
     },
     {

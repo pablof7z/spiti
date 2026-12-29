@@ -80,18 +80,16 @@ public extension Array where Element == CommandParameter {
         first(where: { $0.acceptsLauncherText == true })?.id
     }
 
-    /// Uniformly extracts `PanePlacement` from invocation arguments when this schema declares a `.disposition` parameter.
-    func resolvePlacement(from arguments: [String: CommandValue]) -> PanePlacement? {
+    /// Uniformly extracts `Disposition` from invocation arguments when this schema declares a `.disposition` parameter.
+    func resolveDisposition(from arguments: [String: CommandValue]) -> Disposition? {
         guard let capabilities = OpenTargetCapabilities(from: self) else {
             return nil
         }
-        let disposition = OpenDisposition(wireValue: arguments[CommandParameterID.disposition]?.stringValue)
-            .flatMap { capabilities.supports($0) ? $0 : nil }
-            ?? capabilities.defaultDisposition
-        let splitSize: SplitPaneSize? = disposition.isSplit
-            ? SplitPaneSize.parse(arguments[CommandParameterID.splitSize]?.stringValue)
-            : nil
-        return PanePlacement(disposition: disposition, splitSize: splitSize)
+        if let parsed = Disposition(wireValue: arguments[CommandParameterID.disposition]?.stringValue),
+           capabilities.supports(parsed.kind) {
+            return parsed
+        }
+        return capabilities.defaultDisposition.defaultDisposition
     }
 }
 

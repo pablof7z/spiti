@@ -39,9 +39,9 @@ struct HostSidebarAccessory: Identifiable {
 /// Per-scene navigation and sheet routing registered by each `WorkspaceRootView`.
 @MainActor
 struct ScenePluginRouter {
-    let openPath: (_ logicalPath: String, _ placement: PanePlacement?) -> Void
+    let openPath: (_ logicalPath: String, _ disposition: Disposition?) -> Void
     let openURL: (_ url: URL) -> Void
-    let openPluginTarget: (_ target: PluginNavigationTarget, _ placement: PanePlacement?, _ revealIfOpen: Bool) -> String?
+    let openPluginTarget: (_ target: PluginNavigationTarget, _ disposition: Disposition?, _ revealIfOpen: Bool) -> String?
     let updatePluginPane: (_ paneID: UUID, _ title: String?, _ payloadJSON: String?) -> Void
     let ownsPane: (_ paneID: UUID) -> Bool
     let selectedLogicalPath: () -> String?

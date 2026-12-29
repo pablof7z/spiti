@@ -1288,7 +1288,7 @@ final class LauncherTests: XCTestCase {
         let expectedOpenTarget = CommandTarget.openURI(address)
         let expectedExternalTarget = CommandTarget.openURI(
             address,
-            extraArguments: [CommandParameterID.disposition: .string(OpenDisposition.externalApp.wireValue)]
+            extraArguments: [CommandParameterID.disposition: .string(Disposition.externalApp.wireValue)]
         )
         let expectedCopyTarget = CommandTarget.command(
             id: CommandID.clipboardCopy,
@@ -1352,7 +1352,7 @@ final class LauncherTests: XCTestCase {
             pluginItems.compactMap(\.target),
             [
                 CommandTarget.openURI("test://update"),
-                CommandTarget.openURI("test://update", extraArguments: [CommandParameterID.disposition: .string(OpenDisposition.externalApp.wireValue)]),
+                CommandTarget.openURI("test://update", extraArguments: [CommandParameterID.disposition: .string(Disposition.externalApp.wireValue)]),
                 CommandTarget.command(id: CommandID.clipboardCopy, boundArguments: [ClipboardCopyArgs.text: .string("test://update")]),
             ]
         )
@@ -1975,7 +1975,7 @@ final class LauncherTests: XCTestCase {
         let textField = try XCTUnwrap(findTextField(in: host.view))
         let newWindowCmd = try XCTUnwrap(
             textField.keyCommands?.first(where: {
-                ($0.propertyList as? String) == OpenDisposition.newWindow.rawValue
+                ($0.propertyList as? String) == DispositionKind.newWindow.rawValue
             }),
             "Expected dynamic disposition UIKeyCommand for .newWindow"
         )
@@ -1988,7 +1988,7 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(dispatched.first?.1["uri"], .string("/projects/spiti"))
         XCTAssertEqual(
             dispatched.first?.1[CommandParameterID.disposition],
-            .string(OpenDisposition.newWindow.rawValue)
+            .string(DispositionKind.newWindow.rawValue)
         )
     }
 

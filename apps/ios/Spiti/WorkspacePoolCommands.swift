@@ -18,7 +18,7 @@ extension WorkspacePool {
     func openLocalFolderWindow(
         folderURL: URL,
         relativePath: String?,
-        placement: PanePlacement,
+        disposition: Disposition,
         activate: Bool,
         createIfMissing: Bool
     ) async -> Result<OpenedFolderWindow, OpenedFolderWindowError> {
@@ -39,7 +39,7 @@ extension WorkspacePool {
         let existingWindowID = windowRegistry.primaryWindowID(for: targetLocation)
         let targetWindowID: UUID
 
-        if let existingWindowID, placement.disposition != .newWindow {
+        if let existingWindowID, disposition != .newWindow {
             targetWindowID = existingWindowID
         } else {
             if activate {
@@ -73,7 +73,7 @@ extension WorkspacePool {
                 folderPath: folderURL.standardizedFileURL.path,
                 relativePath: normalizedLogicalPath,
                 createIfMissing: createIfMissing,
-                placement: placement.disposition == .newWindow ? PanePlacement(disposition: .currentPane) : placement
+                disposition: disposition == .newWindow ? .currentPane : disposition
             )
             _ = await dispatcher.openResolvedFolder(folderDeepLink, dismissNavigationOverlays: activate)
         }
@@ -120,12 +120,12 @@ extension WorkspacePool {
                         return .unavailable(reason: "Workspace pool unavailable")
                     }
                     if let folderPath = input.stringArgument("folder") ?? input.stringArgument("path") {
-                        let placement = BuiltInExecutableCommands.openURI.parameters.resolvePlacement(from: input.arguments)
-                            ?? PanePlacement(disposition: .currentPane)
+                        let disposition = BuiltInExecutableCommands.openURI.parameters.resolveDisposition(from: input.arguments)
+                            ?? .currentPane
                         switch await self.openLocalFolderWindow(
                             folderURL: URL(fileURLWithPath: folderPath, isDirectory: true),
                             relativePath: input.stringArgument("file"),
-                            placement: placement,
+                            disposition: disposition,
                             activate: activate || input.mode == .interactive,
                             createIfMissing: input.arguments["create_if_missing"] == .bool(true)
                         ) {
@@ -185,7 +185,7 @@ extension WorkspacePool {
         let receivingWindowID = sceneID.flatMap { windowRegistry.windowID(for: $0) }
         return await openExternalURI(
             address,
-            placement: parsed.explicitPlacement,
+            disposition: parsed.explicitDisposition,
             activate: activate || input.mode == .interactive,
             receivingWindowID: receivingWindowID
         )
@@ -278,7 +278,7 @@ extension WorkspacePool {
 
     func openOwnedURI(
         _ route: WorkspaceOwnedURI,
-        placement: PanePlacement?,
+        disposition: Disposition?,
         activate: Bool,
         receivingWindowID: UUID? = nil,
         existingNoteOnly: Bool = false
@@ -288,7 +288,7 @@ extension WorkspacePool {
             switch await openLocalFolderWindow(
                 folderURL: URL(fileURLWithPath: folderLink.folderPath, isDirectory: true),
                 relativePath: folderLink.relativePath,
-                placement: placement ?? folderLink.placement ?? PanePlacement(disposition: .currentPane),
+                disposition: disposition ?? folderLink.disposition ?? .currentPane,
                 activate: activate,
                 createIfMissing: folderLink.createIfMissing
             ) {
@@ -303,7 +303,7 @@ extension WorkspacePool {
             }
         case .note(let noteLink):
             return await routeNoteDeepLink(
-                noteLink.withPlacement(placement ?? noteLink.placement),
+                noteLink.withDisposition(disposition ?? noteLink.disposition),
                 activate: activate,
                 receivingWindowID: receivingWindowID,
                 existingNoteOnly: existingNoteOnly
@@ -335,7 +335,7 @@ extension WorkspacePool {
 
     func openExternalURI(
         _ address: WorkspaceURIAddress,
-        placement: PanePlacement?,
+        disposition: Disposition?,
         activate: Bool,
         receivingWindowID: UUID? = nil
     ) async -> CommandDispatchResult {
@@ -351,12 +351,12 @@ extension WorkspacePool {
         switch destination {
         case .owned(let route):
             let outcome = await openOwnedURI(
-                route, placement: placement, activate: activate, receivingWindowID: receivingWindowID
+                route, disposition: disposition, activate: activate, receivingWindowID: receivingWindowID
             )
             return OpenURIArguments.workspaceResult(uri: address.rawValue, outcome: outcome)
         case .system(let target):
             let outcome = await WorkspaceNavigator.openSystemTarget(
-                target, placement: placement, using: openSystemURL
+                target, disposition: disposition, using: openSystemURL
             )
             return OpenURIArguments.systemResult(outcome)
         case .invalid:
@@ -365,7 +365,7 @@ extension WorkspacePool {
                let dispatcher = commandRouter.dispatcher(forSceneID: sceneID) {
                 return await dispatcher.openResolvedURI(
                     address.rawValue,
-                    placement: placement ?? PanePlacement(disposition: .currentPane),
+                    disposition: disposition ?? .currentPane,
                     dismissNavigationOverlays: activate
                 )
             }
@@ -384,12 +384,12 @@ extension WorkspacePool {
                   let dispatcher = commandRouter.dispatcher(forSceneID: sceneID) else {
                 return .unavailable(reason: "Requested workspace window is unavailable")
             }
-            let effectivePlacement = placement
-                ?? address.defaultExternalDisposition.map { PanePlacement(disposition: $0) }
-                ?? PanePlacement(disposition: .currentPane)
+            let effectiveDisposition = disposition
+                ?? address.defaultExternalDisposition?.defaultDisposition
+                ?? .currentPane
             let result = await dispatcher.openResolvedURI(
                 address.rawValue,
-                placement: effectivePlacement,
+                disposition: effectiveDisposition,
                 dismissNavigationOverlays: true
             )
             if activate, OpenURIArguments.placedPane(result) {

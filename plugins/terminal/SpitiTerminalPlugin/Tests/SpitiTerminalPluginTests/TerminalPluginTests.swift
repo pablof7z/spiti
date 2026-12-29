@@ -73,12 +73,12 @@ final class TerminalPluginTests: XCTestCase {
         XCTAssertEqual(commands.map(\.id), ["new"])
         XCTAssertEqual(commands[0].title, "New Terminal")
         let dispParam = try XCTUnwrap(commands[0].parameters.first(where: { $0.semanticType == .disposition }))
-        XCTAssertEqual(dispParam.defaultValue, .string(OpenDisposition.newTab.wireValue))
+        XCTAssertEqual(dispParam.defaultValue, .string(Disposition.newTab.wireValue))
 
         _ = try await commands[0].perform(PluginCommandInvocation())
-        _ = try await commands[0].perform(PluginCommandInvocation(arguments: [CommandParameterID.disposition: .string(OpenDisposition.splitRight.wireValue)]))
-        _ = try await commands[0].perform(PluginCommandInvocation(arguments: [CommandParameterID.disposition: .string(OpenDisposition.splitDown.wireValue)]))
-        _ = try await commands[0].perform(PluginCommandInvocation(arguments: [CommandParameterID.disposition: .string(OpenDisposition.newWindow.wireValue)]))
+        _ = try await commands[0].perform(PluginCommandInvocation(arguments: [CommandParameterID.disposition: .string(Disposition.splitRight.wireValue)]))
+        _ = try await commands[0].perform(PluginCommandInvocation(arguments: [CommandParameterID.disposition: .string(Disposition.splitDown.wireValue)]))
+        _ = try await commands[0].perform(PluginCommandInvocation(arguments: [CommandParameterID.disposition: .string(Disposition.newWindow.wireValue)]))
 
         XCTAssertEqual(context.openedPanes.count, 4)
         let payloads = context.openedPanes.compactMap { TerminalPanePayload.decode(from: $0.descriptor.payloadJSON) }
@@ -319,14 +319,14 @@ final class TerminalPluginTests: XCTestCase {
 
 @MainActor
 private final class FakeTerminalNavigationHost: PluginNavigationHost {
-    var openedPanes: [(descriptor: PluginPaneDescriptor, placement: PanePlacement?)] = []
+    var openedPanes: [(descriptor: PluginPaneDescriptor, disposition: Disposition?)] = []
     var openedURLs: [URL] = []
 
-    func openPath(_ logicalPath: String, placement: PanePlacement?) {}
+    func openPath(_ logicalPath: String, disposition: Disposition?) {}
     func openURL(_ url: URL) { openedURLs.append(url) }
     @discardableResult
-    func openPluginTarget(_ target: PluginNavigationTarget, placement: PanePlacement?, revealIfOpen: Bool) -> String? {
-        openedPanes.append((target.descriptor, placement))
+    func openPluginTarget(_ target: PluginNavigationTarget, disposition: Disposition?, revealIfOpen: Bool) -> String? {
+        openedPanes.append((target.descriptor, disposition))
         return "pane:test"
     }
 }
@@ -335,7 +335,7 @@ private final class FakeTerminalNavigationHost: PluginNavigationHost {
 private final class FakeTerminalHostContext: PluginHostContext {
     let fakeNavigation = FakeTerminalNavigationHost()
     var navigation: any PluginNavigationHost { fakeNavigation }
-    var openedPanes: [(descriptor: PluginPaneDescriptor, placement: PanePlacement?)] {
+    var openedPanes: [(descriptor: PluginPaneDescriptor, disposition: Disposition?)] {
         fakeNavigation.openedPanes
     }
 

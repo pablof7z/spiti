@@ -3,8 +3,7 @@ package io.f7z.spiti.peer
 import io.f7z.spiti.domain.invites.ParsedSpitiLink
 import io.f7z.spiti.domain.invites.SpitiDeepLinkCodec
 import io.f7z.spiti.domain.invites.SpitiWorkspaceAddress
-import io.f7z.spiti.domain.views.OpenDisposition
-import io.f7z.spiti.domain.views.SplitPaneSize
+import io.f7z.spiti.domain.views.Disposition
 import uniffi.notes_peer.FfiSpitiCapabilityLink
 import uniffi.notes_peer.FfiSpitiNoteDeepLink
 import uniffi.notes_peer.FfiSpitiUrl
@@ -48,8 +47,7 @@ object SpitiDeepLinkNativeCodec : SpitiDeepLinkCodec {
         workspaceAddress: SpitiWorkspaceAddress,
         path: String,
         itemId: String?,
-        disposition: OpenDisposition?,
-        splitSize: SplitPaneSize?,
+        disposition: Disposition?,
     ): String? = formatSpitiUrl(
         FfiSpitiUrl.Note(
             link = FfiSpitiNoteDeepLink(
@@ -57,7 +55,6 @@ object SpitiDeepLinkNativeCodec : SpitiDeepLinkCodec {
                 path = path,
                 itemId = itemId,
                 disposition = disposition?.wireValue,
-                splitSize = splitSize?.wireValue,
             )
         )
     )
@@ -87,15 +84,13 @@ object SpitiDeepLinkNativeCodec : SpitiDeepLinkCodec {
                     is FfiWorkspaceAddress.DefaultLocal -> SpitiWorkspaceAddress.DefaultLocal
                     is FfiWorkspaceAddress.Opaque -> SpitiWorkspaceAddress.Opaque(addr.host)
                 }
-                val explicitDisp = ffi.disposition?.let(OpenDisposition::fromWireValue)
-                val size = ffi.splitSize?.let(SplitPaneSize::parse)
-                val canonical = formatNoteUrl(address, ffi.path, ffi.itemId, explicitDisp, size) ?: return null
+                val explicitDisp = ffi.disposition?.let(Disposition::parseWire)
+                val canonical = formatNoteUrl(address, ffi.path, ffi.itemId, explicitDisp) ?: return null
                 ParsedSpitiLink.NoteDeepLink(
                     workspaceAddress = address,
                     path = ffi.path,
                     itemId = ffi.itemId,
-                    disposition = explicitDisp ?: OpenDisposition.CURRENT_PANE,
-                    splitSize = size,
+                    disposition = explicitDisp ?: Disposition.CurrentPane,
                     canonicalUrl = canonical,
                 )
             }

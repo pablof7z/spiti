@@ -50,7 +50,7 @@ public protocol PluginAppLifecycleHost: AnyObject {
     func requestGracefulExit()
     /// Opens `logicalPath` in the group matching `groupIdentifier` (slug, name, or UUID),
     /// falling back to the active group when unmatched.
-    func openNote(inGroup groupIdentifier: String, logicalPath: String, placement: PanePlacement?)
+    func openNote(inGroup groupIdentifier: String, logicalPath: String, disposition: Disposition?)
 }
 
 @MainActor
@@ -59,5 +59,5 @@ public final class NoopPluginAppLifecycleHost: PluginAppLifecycleHost {
     public var isLiveAppSession: Bool { false }
     public var isHeadlessBackground: Bool { false }
     public func requestGracefulExit() {}
-    public func openNote(inGroup groupIdentifier: String, logicalPath: String, placement: PanePlacement?) {}
+    public func openNote(inGroup groupIdentifier: String, logicalPath: String, disposition: Disposition?) {}
 }

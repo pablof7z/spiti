@@ -12,7 +12,7 @@ struct WebPaneLoadError: Equatable {
 enum WebPaneNavigationDecision: Equatable {
     case allow
     case cancel
-    case openWeb(URL, OpenDisposition)
+    case openWeb(URL, Disposition)
     case openExternalScheme(URL)
 }
 
@@ -45,14 +45,14 @@ enum WebPaneNavigationPolicy {
                 #if targetEnvironment(macCatalyst)
                 var effectiveModifiers = NavigationModifiers(uiKeyModifierFlags: modifierFlags)
                 effectiveModifiers.formUnion(fallbackModifiers)
-                let placement = WorkspaceNavigationPolicy.resolve(
+                let resolved = WorkspaceNavigationPolicy.resolve(
                     selection: .web(url: url.absoluteString),
                     surface: .webPane,
                     modifiers: effectiveModifiers,
                     modifierMap: modifierMap
                 )
-                if placement.disposition != .currentPane {
-                    return .openWeb(url, placement.disposition)
+                if resolved != .currentPane {
+                    return .openWeb(url, resolved)
                 }
                 #endif
             }
@@ -96,7 +96,7 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
 
     var onMetadataChange: ((URL, String?) -> Void)?
     var onNavigationStateChange: (() -> Void)?
-    var onOpenWebLink: ((URL, OpenDisposition) -> Void)?
+    var onOpenWebLink: ((URL, Disposition) -> Void)?
     var onOpenExternalURL: ((URL) -> Void)?
     var onFocusPane: (() -> Void)?
     #if targetEnvironment(macCatalyst)
@@ -516,16 +516,16 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         #if targetEnvironment(macCatalyst)
         var effectiveModifiers = NavigationModifiers(uiKeyModifierFlags: navigationAction.modifierFlags)
         effectiveModifiers.formUnion(MacKeyModifiers.consumeCurrent())
-        let disposition: OpenDisposition = effectiveModifiers.isEmpty
+        let disposition: Disposition = effectiveModifiers.isEmpty
             ? .newTab
             : WorkspaceNavigationPolicy.resolve(
                 selection: .web(url: valid.absoluteString),
                 surface: .webPane,
                 modifiers: effectiveModifiers,
                 modifierMap: KeymapStore.shared.navigationModifiers
-            ).disposition
+            )
         #else
-        let disposition: OpenDisposition = .newTab
+        let disposition: Disposition = .newTab
         #endif
         onOpenWebLink?(valid, disposition)
         return nil
@@ -974,7 +974,7 @@ final class WebPaneToolbarContainerView: UIView {
     var onFocusPane: (() -> Void)?
     var onCopyLink: (() -> Void)?
     var onOpenExternalBrowser: (() -> Void)?
-    var onOpenWebLink: ((OpenDisposition) -> Void)?
+    var onOpenWebLink: ((Disposition) -> Void)?
     var onClosePane: (() -> Void)?
 
     struct Config: Equatable {
@@ -1248,7 +1248,7 @@ struct WorkspaceWebPaneToolbarRepresentable: UIViewRepresentable {
     let onFocusPane: () -> Void
     let onCopyLink: () -> Void
     let onOpenExternalBrowser: () -> Void
-    let onOpenWebLink: (OpenDisposition) -> Void
+    let onOpenWebLink: (Disposition) -> Void
     let onClosePane: (() -> Void)?
 
     func makeUIView(context: Context) -> WebPaneToolbarContainerView {
@@ -1300,7 +1300,7 @@ struct WorkspaceWebPaneView: View {
     let onGoBackPaneHistory: () -> Void
     let onGoForwardPaneHistory: () -> Void
     let onOpenExternalBrowser: (URL) -> Void
-    let onOpenWebLink: (URL, OpenDisposition) -> Void
+    let onOpenWebLink: (URL, Disposition) -> Void
     let onClosePane: (() -> Void)?
     let onFocusPane: () -> Void
     let onMetadataChange: (URL, String?) -> Void

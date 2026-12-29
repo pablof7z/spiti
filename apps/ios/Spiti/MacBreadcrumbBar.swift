@@ -8,14 +8,14 @@ struct MacBreadcrumb {
     let icon: String?
     let iconImage: UIImage?
     let hoverTarget: NavigationHoverTarget?
-    let open: ((OpenDisposition) -> Void)?
+    let open: ((Disposition) -> Void)?
 
     init(
         title: String,
         icon: String? = nil,
         iconImage: UIImage? = nil,
         hoverTarget: NavigationHoverTarget? = nil,
-        open: ((OpenDisposition) -> Void)? = nil
+        open: ((Disposition) -> Void)? = nil
     ) {
         self.title = title
         self.icon = icon
@@ -110,8 +110,8 @@ enum MacBreadcrumbBar {
         layoutScope: WorkspaceLayoutScope = .fullVault,
         resolvedGroupTitle: String,
         contactsViewPath: String?,
-        onOpenParent: @escaping (WorkspaceHierarchyTarget, OpenDisposition) -> Void,
-        onOpenPath: @escaping (String, OpenDisposition) -> Void
+        onOpenParent: @escaping (WorkspaceHierarchyTarget, Disposition) -> Void,
+        onOpenPath: @escaping (String, Disposition) -> Void
     ) -> [MacBreadcrumb]? {
         let path: String?
         let draftDirectory: String?

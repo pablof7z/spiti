@@ -596,7 +596,7 @@ struct SegmentedInlineViewSection: View {
                     surface: .note,
                     capabilities: .allPaneTargets()
                 ) { disposition in
-                    openLinkInSplit(rootTarget, PanePlacement(disposition: disposition))
+                    openLinkInSplit(rootTarget, disposition)
                 }
             }
             #endif
@@ -683,7 +683,7 @@ struct SegmentedInlineViewSection: View {
         #if targetEnvironment(macCatalyst)
         let webLinkHandler = openWebLink
         #else
-        let webLinkHandler: ((URL, PanePlacement) -> Void)? = nil
+        let webLinkHandler: ((URL, Disposition) -> Void)? = nil
         #endif
         WorkspaceNavigator.openWorkspaceLink(
             target,
@@ -693,10 +693,10 @@ struct SegmentedInlineViewSection: View {
             pluginNavigation: pluginNavigation,
             openURL: openURL,
             openWebLink: webLinkHandler,
-            onOpenNote: { resolved, placement in
+            onOpenNote: { resolved, disposition in
                 #if targetEnvironment(macCatalyst)
-                if placement.disposition != .currentPane, let openResolvedNote {
-                    openResolvedNote(WorkspaceResolvedNoteTarget(path: resolved), placement)
+                if disposition != .currentPane, let openResolvedNote {
+                    openResolvedNote(WorkspaceResolvedNoteTarget(path: resolved), disposition)
                     return
                 }
                 #endif

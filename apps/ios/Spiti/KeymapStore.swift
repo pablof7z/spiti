@@ -416,7 +416,7 @@ struct LauncherReservedKeys {
         case moveUp
         case moveDown
         case shiftSubmit
-        case dispositionSubmit(OpenDisposition)
+        case dispositionSubmit(DispositionKind)
     }
 
     struct Entry: Equatable, Sendable {
@@ -445,7 +445,7 @@ struct LauncherReservedKeys {
             ))
         }
         if isMac {
-            for disposition in OpenDisposition.configurableModifierDispositions {
+            for disposition in DispositionKind.configurableModifierDispositions {
                 guard let mods = modifierMap.modifiers(for: disposition), !mods.isEmpty else { continue }
                 let suffix = disposition.presentation(surface: .launcher).feedforwardSuffix ?? disposition.shortLabel()
                 list.append(Entry(
@@ -933,7 +933,7 @@ final class KeymapStore: ObservableObject {
         }
     }
 
-    func setNavigationModifiers(_ modifiers: NavigationModifiers?, for disposition: OpenDisposition) {
+    func setNavigationModifiers(_ modifiers: NavigationModifiers?, for disposition: DispositionKind) {
         var next = navigationModifiers
         next.set(modifiers, for: disposition)
         guard next != navigationModifiers else { return }

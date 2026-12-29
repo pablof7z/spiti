@@ -46,7 +46,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var onMarkSeen: (([String]) -> Void)? = nil
     var onOpenAppearance: ((String, String) -> Void)? = nil
     var onRunPinnedCommand: ((ResolvedPinnedCommand, String) -> Void)? = nil
-    var onOpenWithDisposition: ((WorkspaceSidebarSelection, OpenDisposition) -> Void)? = nil
+    var onOpenWithDisposition: ((WorkspaceSidebarSelection, Disposition) -> Void)? = nil
     var pathCatalog: LogicalPathCatalog? = nil
     var extraContentInsets: UIEdgeInsets = .zero
     #if targetEnvironment(macCatalyst)
@@ -1196,7 +1196,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     var onMarkSeen: (([String]) -> Void)?
     var onOpenAppearance: ((String, String) -> Void)?
     var onRunPinnedCommand: ((ResolvedPinnedCommand, String) -> Void)?
-    var onOpenWithDisposition: ((WorkspaceSidebarSelection, OpenDisposition) -> Void)?
+    var onOpenWithDisposition: ((WorkspaceSidebarSelection, Disposition) -> Void)?
     var pathCatalog: LogicalPathCatalog?
     #if targetEnvironment(macCatalyst)
     weak var hoverPreview: NavigationHoverPreviewController?
@@ -3043,7 +3043,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         }
     }
 
-    private func resolvedSidebarDisposition(for itemID: RowID) -> OpenDisposition {
+    private func resolvedSidebarDisposition(for itemID: RowID) -> Disposition {
         let tracked = NavigationModifiers(uiKeyModifierFlags: modifierTracker.latestModifierFlags)
         guard let catalog = pathCatalog,
               let target = hoverTarget(for: itemID, bridgeID: ObjectIdentifier(self), catalog: catalog) else {
@@ -3055,7 +3055,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             trackedModifiers: tracked,
             excludedModifiers: target.excludedModifiers,
             hoverPreview: hoverPreview
-        ).disposition
+        )
     }
     #endif
 

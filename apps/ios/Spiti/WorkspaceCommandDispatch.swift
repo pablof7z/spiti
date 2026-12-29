@@ -27,8 +27,8 @@ extension WorkspaceRootView {
 extension WorkspaceSceneCommandDispatcher {
     /// Pure execution path for plugin launcher commands (used by interactive Omnibar,
     /// `CommandPipelineRunner`, `spiti run`, and hooks). Never touches `launcherSession`.
-    /// Resolves `PanePlacement` from `CommandParameter`s via `ParameterTypeRegistry` and
-    /// propagates it into plugin navigation via `@TaskLocal ActiveCommandPlacement.current`.
+    /// Resolves `Disposition` from `CommandParameter`s and propagates it into plugin navigation
+    /// via `@TaskLocal ActiveCommandDisposition.current`.
     func executePluginLauncherCommand(
         _ hostCmd: PluginLauncherRegistration,
         input: CommandInvocationInput,
@@ -56,7 +56,6 @@ extension WorkspaceSceneCommandDispatcher {
 
         let resolvedSchema = ParameterTypeRegistry.shared.resolveSchema(
             base: hostCmd.command.parameters,
-            boundArguments: resolvedArgs,
             pluginDynamic: dynamicGroups
         )
         let allParams = resolvedSchema.parameters
@@ -70,7 +69,7 @@ extension WorkspaceSceneCommandDispatcher {
             )
         }
 
-        let placement = allParams.resolvePlacement(from: resolvedArgs)
+        let disposition = allParams.resolveDisposition(from: resolvedArgs)
         let invocation = PluginCommandInvocation(
             logicalPath: invocationPath,
             selection: contextSelection,
@@ -83,7 +82,7 @@ extension WorkspaceSceneCommandDispatcher {
             return .unavailable("The invoking workspace window closed.")
         }
         do {
-            let value = try await ActiveCommandPlacement.$current.withValue(placement) {
+            let value = try await ActiveCommandDisposition.$current.withValue(disposition) {
                 try await hostCmd.command.perform(invocation)
             }
             guard store.pluginHost.isCommandSceneAvailable else {
@@ -103,8 +102,7 @@ extension WorkspaceSceneCommandDispatcher {
         canPrompt: Bool
     ) -> Bool {
         let resolved = ParameterTypeRegistry.shared.resolveSchema(
-            base: command.parameters,
-            boundArguments: input.arguments
+            base: command.parameters
         )
         guard canPrompt,
               let firstUnbound = resolved.parameters.firstIndex(where: {
@@ -146,9 +144,17 @@ extension WorkspaceSceneCommandDispatcher {
             guard store.layouts.contains(where: { $0.id == layoutID }) else {
                 return .failed(reason: "Layout not found.")
             }
-            launcherSession.dismiss()
-            environment.selectLayout(layoutID)
+            let disposition = BuiltInExecutableCommands.layoutSwitch.parameters.resolveDisposition(from: input.arguments)
+            await environment.dismissLauncherBeforeCommand()
             let layout = store.layout(id: layoutID)
+            if disposition == .newWindow {
+                guard let openInNewWindow = environment.openLayoutInNewWindow else {
+                    return .unavailable(reason: "Opening a layout in a new window is unavailable on this device.")
+                }
+                openInNewWindow(layoutID)
+                return .executed(CommandOutputSchemas.layoutValue(layout: layout.id.rawValue, name: layout.name))
+            }
+            environment.selectLayout(layoutID)
             return .executed(CommandOutputSchemas.layoutValue(layout: layout.id.rawValue, name: layout.name))
         }
         if promptIfMissingRequiredParameter(for: BuiltInExecutableCommands.layoutSwitch, input: input, canPrompt: canPrompt) {
@@ -175,9 +181,9 @@ extension WorkspaceSceneCommandDispatcher {
             }
             return .failed(reason: "Choose a workspace group to switch to.")
         }
-        let placement = BuiltInExecutableCommands.switchGroup.parameters.resolvePlacement(from: input.arguments)
+        let disposition = BuiltInExecutableCommands.switchGroup.parameters.resolveDisposition(from: input.arguments)
         await environment.dismissLauncherBeforeCommand()
-        if placement?.disposition == .newWindow, let openInNewWindow = environment.openGroupInNewWindow {
+        if disposition == .newWindow, let openInNewWindow = environment.openGroupInNewWindow {
             openInNewWindow(entry)
             return .executed(nil)
         }
@@ -350,7 +356,6 @@ extension WorkspaceSceneCommandDispatcher {
                     if canPrompt {
                         let resolvedSchema = ParameterTypeRegistry.shared.resolveSchema(
                             base: hostCmd.command.parameters,
-                            boundArguments: resolvedArgs,
                             pluginDynamic: dynamicGroups
                         )
                         let activeParam = resolvedSchema.parameters[firstUnbound]
@@ -375,7 +380,6 @@ extension WorkspaceSceneCommandDispatcher {
                     }
                     let resolvedSchema = ParameterTypeRegistry.shared.resolveSchema(
                         base: hostCmd.command.parameters,
-                        boundArguments: resolvedArgs,
                         pluginDynamic: dynamicGroups
                     )
                     let missing = resolvedSchema.parameters[firstUnbound].placeholder

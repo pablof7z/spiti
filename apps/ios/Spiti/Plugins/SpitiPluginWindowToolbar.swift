@@ -49,7 +49,7 @@ final class MacAppLifecycleHost: PluginAppLifecycleHost {
         exit(0)
     }
 
-    func openNote(inGroup groupIdentifier: String, logicalPath: String, placement: PanePlacement?) {
+    func openNote(inGroup groupIdentifier: String, logicalPath: String, disposition: Disposition?) {
         guard let pool else { return }
         let normalizedTarget = groupIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let entry = pool.groupRegistry.groups.first { candidate in
@@ -69,12 +69,12 @@ final class MacAppLifecycleHost: PluginAppLifecycleHost {
             }
             return false
         }
-        let resolvedPlacement = placement ?? PanePlacement(disposition: .newTab)
+        let resolvedDisposition = disposition ?? .newTab
         let deepLink: SpitiNoteDeepLink?
         if let entry {
-            deepLink = SpitiNoteDeepLink(groupID: entry.groupID, path: logicalPath, placement: resolvedPlacement)
+            deepLink = SpitiNoteDeepLink(groupID: entry.groupID, path: logicalPath, disposition: resolvedDisposition)
         } else {
-            deepLink = SpitiNoteDeepLink(workspaceAddress: .defaultLocal, path: logicalPath, placement: resolvedPlacement)
+            deepLink = SpitiNoteDeepLink(workspaceAddress: .defaultLocal, path: logicalPath, disposition: resolvedDisposition)
         }
         guard let deepLink else { return }
         Task { @MainActor [weak pool] in

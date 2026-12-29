@@ -447,7 +447,7 @@ enum LauncherPopOutcome: Equatable, Sendable {
     case updatedComposition(LauncherPipelineComposition)
     case exitedComposition
     case poppedScope
-    case clearedDefaultParameterOverrides
+    case clearedDefaultTarget
     case noop
 }
 
@@ -457,8 +457,8 @@ struct LauncherPresentationState: Equatable, Sendable {
     var selectionToken: UUID
     var composition: LauncherPipelineComposition?
     var commandOptions: LauncherCommandOptionsSession?
-    /// Generic semantic-type parameter default overrides (e.g. `⌘T` sets `[.disposition: .string("new-tab")]`).
-    var defaultParameterOverrides: [CommandSemanticType: CommandValue]
+    /// Optional default target disposition (e.g. `⌘T` sets `.newTab`).
+    var defaultTarget: Disposition?
     var invocationSnapshot: CommandPipelineRunner.SnapshotContext?
 
     init(
@@ -467,7 +467,7 @@ struct LauncherPresentationState: Equatable, Sendable {
         selectionToken: UUID = UUID(),
         composition: LauncherPipelineComposition? = nil,
         commandOptions: LauncherCommandOptionsSession? = nil,
-        defaultParameterOverrides: [CommandSemanticType: CommandValue] = [:],
+        defaultTarget: Disposition? = nil,
         invocationSnapshot: CommandPipelineRunner.SnapshotContext? = nil
     ) {
         self.spec = spec
@@ -475,48 +475,38 @@ struct LauncherPresentationState: Equatable, Sendable {
         self.selectionToken = selectionToken
         self.composition = composition
         self.commandOptions = commandOptions
-        self.defaultParameterOverrides = defaultParameterOverrides
+        self.defaultTarget = defaultTarget
         self.invocationSnapshot = invocationSnapshot
     }
 
     /// Single source of truth for Row 1 context visibility and hiding the view switcher.
     var hasActiveHeaderContext: Bool {
-        spec.pathScope != nil || commandOptions != nil || composition != nil || !defaultParameterOverrides.isEmpty
+        spec.pathScope != nil || commandOptions != nil || composition != nil || defaultTarget != nil
     }
 
-    /// Resolves any active `.disposition` default override from `defaultParameterOverrides`.
-    var defaultDispositionOverride: OpenDisposition? {
-        defaultParameterOverrides[.disposition]?.stringValue.flatMap(OpenDisposition.init(wireValue:))
-    }
-
-    /// Applies matching `defaultParameterOverrides` to `arguments` only for parameters declared by
-    /// `parameters` whose `allowedValues` accept the override value.
-    func applyingDefaultOverrides(
+    /// Applies `defaultTarget` to `arguments` for a `.disposition` parameter when supported.
+    func applyingDefaultTarget(
         to arguments: [String: CommandValue],
         parameters: [CommandParameter]
     ) -> [String: CommandValue] {
-        guard !defaultParameterOverrides.isEmpty else { return arguments }
+        guard let defaultTarget else { return arguments }
         var merged = arguments
-        for param in parameters where merged[param.id] == nil {
-            guard let overrideVal = defaultParameterOverrides[param.semanticType] else { continue }
-            if let allowed = param.allowedValues, !allowed.isEmpty, !allowed.contains(overrideVal) {
+        let capabilities = OpenTargetCapabilities(from: parameters)
+        for param in parameters where param.semanticType == .disposition && merged[param.id] == nil {
+            if let capabilities, !capabilities.supports(defaultTarget.kind) {
                 continue
             }
-            merged[param.id] = overrideVal
+            merged[param.id] = .string(defaultTarget.wireValue)
         }
         return merged
     }
 
-    /// Resolves the open placement outside `commandOptions` (existing or prospective paths).
-    func effectivePlacement(modifierOverride: OpenDisposition?) -> PanePlacement? {
+    /// Resolves the open disposition outside `commandOptions` (existing or prospective paths).
+    func effectiveDisposition(modifierOverride: DispositionKind?) -> Disposition? {
         if let modifierOverride {
-            return PanePlacement(disposition: modifierOverride)
+            return modifierOverride.defaultDisposition
         }
-        if let disp = defaultDispositionOverride {
-            let splitSize = defaultParameterOverrides[.splitSize]?.stringValue.flatMap(SplitPaneSize.parse)
-            return PanePlacement(disposition: disp, splitSize: splitSize)
-        }
-        return nil
+        return defaultTarget
     }
 
     /// Pure single-step context unwind for `←` (when empty), `⇧Tab`, Backspace (when empty), and Row 1 back.
@@ -554,9 +544,9 @@ struct LauncherPresentationState: Equatable, Sendable {
             }
             return .poppedScope
         }
-        if !defaultParameterOverrides.isEmpty {
-            defaultParameterOverrides.removeAll()
-            return .clearedDefaultParameterOverrides
+        if defaultTarget != nil {
+            defaultTarget = nil
+            return .clearedDefaultTarget
         }
         return .noop
     }

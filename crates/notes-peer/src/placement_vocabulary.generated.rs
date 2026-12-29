@@ -3,10 +3,47 @@
 // Generator: tools/gen_placement_vocabulary.py
 
 pub const DISPOSITION_PARAM_ID: &str = "disposition";
-pub const SPLIT_SIZE_PARAM_ID: &str = "split-size";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum OpenDisposition {
+pub enum SplitDirection {
+    Right,
+    Left,
+    Down,
+    Up,
+}
+
+impl SplitDirection {
+    pub fn wire_value(self) -> &'static str {
+        match self {
+            Self::Right => "right",
+            Self::Left => "left",
+            Self::Down => "down",
+            Self::Up => "up",
+        }
+    }
+
+    pub fn parse_wire(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "right" => Some(Self::Right),
+            "left" => Some(Self::Left),
+            "down" => Some(Self::Down),
+            "up" => Some(Self::Up),
+            _ => None,
+        }
+    }
+
+    pub fn disposition_kind(self) -> DispositionKind {
+        match self {
+            Self::Right => DispositionKind::SplitRight,
+            Self::Left => DispositionKind::SplitLeft,
+            Self::Down => DispositionKind::SplitDown,
+            Self::Up => DispositionKind::SplitUp,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DispositionKind {
     CurrentPane,
     NewTab,
     BackgroundTab,
@@ -18,8 +55,8 @@ pub enum OpenDisposition {
     ExternalApp,
 }
 
-impl OpenDisposition {
-    pub const WIRE_DISPOSITIONS: &'static [OpenDisposition] = &[
+impl DispositionKind {
+    pub const WIRE_KINDS: &'static [DispositionKind] = &[
         Self::CurrentPane,
         Self::NewTab,
         Self::BackgroundTab,
@@ -59,11 +96,40 @@ impl OpenDisposition {
         }
     }
 
-    pub fn is_split(self) -> bool {
-        matches!(
-            self,
-            Self::SplitRight | Self::SplitLeft | Self::SplitDown | Self::SplitUp
-        )
+    pub fn split_direction(self) -> Option<SplitDirection> {
+        match self {
+            Self::SplitRight => Some(SplitDirection::Right),
+            Self::SplitLeft => Some(SplitDirection::Left),
+            Self::SplitDown => Some(SplitDirection::Down),
+            Self::SplitUp => Some(SplitDirection::Up),
+            _ => None,
+        }
+    }
+
+    pub fn default_disposition(self) -> Disposition {
+        match self {
+            Self::CurrentPane => Disposition::CurrentPane,
+            Self::NewTab => Disposition::NewTab,
+            Self::BackgroundTab => Disposition::BackgroundTab,
+            Self::SplitRight => Disposition::Split {
+                direction: SplitDirection::Right,
+                size: None,
+            },
+            Self::SplitLeft => Disposition::Split {
+                direction: SplitDirection::Left,
+                size: None,
+            },
+            Self::SplitDown => Disposition::Split {
+                direction: SplitDirection::Down,
+                size: None,
+            },
+            Self::SplitUp => Disposition::Split {
+                direction: SplitDirection::Up,
+                size: None,
+            },
+            Self::NewWindow => Disposition::NewWindow,
+            Self::ExternalApp => Disposition::ExternalApp,
+        }
     }
 }
 
@@ -119,5 +185,62 @@ impl SplitPaneSize {
             }
             Self::Pixels(px) => format!("{}px", px.round() as i64),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Disposition {
+    CurrentPane,
+    NewTab,
+    BackgroundTab,
+    NewWindow,
+    ExternalApp,
+    Split {
+        direction: SplitDirection,
+        size: Option<SplitPaneSize>,
+    },
+}
+
+impl Disposition {
+    pub fn kind(self) -> DispositionKind {
+        match self {
+            Self::CurrentPane => DispositionKind::CurrentPane,
+            Self::NewTab => DispositionKind::NewTab,
+            Self::BackgroundTab => DispositionKind::BackgroundTab,
+            Self::NewWindow => DispositionKind::NewWindow,
+            Self::ExternalApp => DispositionKind::ExternalApp,
+            Self::Split { direction, .. } => direction.disposition_kind(),
+        }
+    }
+
+    pub fn wire_value(self) -> String {
+        match self {
+            Self::Split {
+                direction,
+                size: Some(size),
+            } => format!(
+                "{}:{}",
+                direction.disposition_kind().wire_value(),
+                size.wire_value()
+            ),
+            other => other.kind().wire_value().to_owned(),
+        }
+    }
+
+    pub fn parse_wire(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some((kind_token, size_token)) = trimmed.split_once(':') {
+            let kind = DispositionKind::parse_wire(kind_token)?;
+            let direction = kind.split_direction()?;
+            let size = SplitPaneSize::parse(size_token)?;
+            return Some(Self::Split {
+                direction,
+                size: Some(size),
+            });
+        }
+        Some(DispositionKind::parse_wire(trimmed)?.default_disposition())
     }
 }

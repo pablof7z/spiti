@@ -164,26 +164,29 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
     assert_eq!(msg4["params"]["id"], "workspace.open-uri");
     assert_eq!(msg4["params"]["arguments"]["uri"], "spiti://local/");
 
-    // 5. `spiti open README.md --split=right --split-size=33%`
+    // 5. `spiti open README.md --split=right:33%`
     let out = Command::new(spiti_bin())
         .current_dir(&work)
         .env("SPITI_APP_SOCKET", &sock_path)
         .env("SPITI_PEER_SOCKET", &daemon_sock)
         .env("SPITI_WORKSPACES_BASE_DIR", &ws_base)
         .env("SPITI_NO_AUTOSTART", "1")
-        .args(["open", "README.md", "--split=right", "--split-size=33%"])
+        .args(["open", "README.md", "--split=right:33%"])
         .output()
         .unwrap();
     assert!(
         out.status.success(),
-        "spiti open --split=right --split-size=33% failed: {}",
+        "spiti open --split=right:33% failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     let msg5 = rx.recv().unwrap();
     assert_eq!(msg5["command"], "run");
     assert_eq!(msg5["params"]["id"], "workspace.open-uri");
-    assert_eq!(msg5["params"]["arguments"]["disposition"], "split-right");
-    assert_eq!(msg5["params"]["arguments"]["split-size"], "33%");
+    assert_eq!(
+        msg5["params"]["arguments"]["disposition"],
+        "split-right:33%"
+    );
+    assert_eq!(msg5["params"]["arguments"].as_object().unwrap().len(), 2);
 
     handle.join().unwrap();
 

@@ -46,11 +46,39 @@ def render_swift_placement(schema: dict) -> str:
     dispositions = schema["dispositions"]
     presets = schema["splitPaneSize"]["presets"]
 
-    cases = "\n".join(f'    case {d["swiftCase"]} = "{d["wireValue"]}"' for d in dispositions)
+    kind_cases = "\n".join(f'    case {d["swiftCase"]} = "{d["wireValue"]}"' for d in dispositions)
     wire_cases = ", ".join(f'.{d["swiftCase"]}' for d in dispositions if d["isWire"])
-    split_cases = ", ".join(f'.{d["swiftCase"]}' for d in dispositions if d["isSplit"])
-    vertical_cases = ", ".join(f'.{d["swiftCase"]}' for d in dispositions if d["splitAxis"] == "vertical")
-    horizontal_cases = ", ".join(f'.{d["swiftCase"]}' for d in dispositions if d["splitAxis"] == "horizontal")
+    split_entries = [d for d in dispositions if d["splitDirection"] is not None]
+    non_split_entries = [d for d in dispositions if d["splitDirection"] is None]
+
+    split_dir_cases = "\n".join(f'    case {d["splitDirection"]}' for d in split_entries)
+    split_dir_axis_arms = "\n".join(
+        f'        case .{d["splitDirection"]}: return .{d["splitAxis"]}' for d in split_entries
+    )
+    split_dir_kind_arms = "\n".join(
+        f'        case .{d["splitDirection"]}: return .{d["swiftCase"]}' for d in split_entries
+    )
+    kind_split_dir_arms = "\n".join(
+        f'        case .{d["swiftCase"]}: return .{d["splitDirection"]}' for d in split_entries
+    )
+    kind_default_disp_arms = "\n".join(
+        f'        case .{d["swiftCase"]}: return .split(.{d["splitDirection"]}, nil)'
+        if d["splitDirection"] is not None
+        else f'        case .{d["swiftCase"]}: return .{d["swiftCase"]}'
+        for d in dispositions
+    )
+    non_split_disp_cases = "\n".join(f'    case {d["swiftCase"]}' for d in non_split_entries)
+    split_static_lets = "\n".join(
+        f'    public static let {d["swiftCase"]}: Disposition = .split(.{d["splitDirection"]}, nil)'
+        for d in split_entries
+    )
+    split_static_funcs = "\n".join(
+        f'    public static func {d["swiftCase"]}(_ size: SplitPaneSize?) -> Disposition {{ .split(.{d["splitDirection"]}, size) }}'
+        for d in split_entries
+    )
+    disp_kind_non_split_arms = "\n".join(
+        f'        case .{d["swiftCase"]}: return .{d["swiftCase"]}' for d in non_split_entries
+    )
     preset_lines = "\n".join(
         f'        ("{p["label"]}", .fraction({p["fraction"]})),' for p in presets
     )
@@ -64,42 +92,56 @@ import Foundation
 /// Canonical wire parameter IDs for pane placement across Spiti+.
 public enum CommandParameterID {{
     public static let disposition = "{params["disposition"]}"
-    public static let splitSize = "{params["splitSize"]}"
 }}
 
-/// Canonical kebab-case disposition for opening any navigation target across Spiti+.
-public enum OpenDisposition: String, CaseIterable, Equatable, Hashable, Codable, Identifiable, Sendable {{
-{cases}
+public enum SplitAxis: String, Codable, Equatable, Hashable, Sendable {{
+    /// Side-by-side panes separated by a vertical divider.
+    case vertical
+    /// Stacked top-and-bottom panes separated by a horizontal divider.
+    case horizontal
+}}
+
+public enum SplitDirection: String, CaseIterable, Codable, Equatable, Hashable, Sendable {{
+{split_dir_cases}
+
+    public var splitAxis: SplitAxis {{
+        switch self {{
+{split_dir_axis_arms}
+        }}
+    }}
+
+    public var dispositionKind: DispositionKind {{
+        switch self {{
+{split_dir_kind_arms}
+        }}
+    }}
+}}
+
+/// Finite kebab-case disposition kind for capabilities, modifier maps, and pickers.
+public enum DispositionKind: String, CaseIterable, Equatable, Hashable, Codable, Identifiable, Sendable {{
+{kind_cases}
 
     public var id: String {{ rawValue }}
 
     /// Canonical wire string (identical to `rawValue`).
     public var wireValue: String {{ rawValue }}
 
-    /// Dispositions accepted on wire/CLI/URL surfaces.
-    public static let wireDispositions: [OpenDisposition] = [{wire_cases}]
+    /// Disposition kinds accepted on wire/CLI/URL surfaces.
+    public static let wireKinds: [DispositionKind] = [{wire_cases}]
 
     /// Canonical display order for target pickers.
-    public static let pickerOrder: [OpenDisposition] = allCases
+    public static let pickerOrder: [DispositionKind] = allCases
 
-    public var isSplit: Bool {{
+    public var splitDirection: SplitDirection? {{
         switch self {{
-        case {split_cases}: return true
-        default: return false
+{kind_split_dir_arms}
+        default: return nil
         }}
     }}
 
-    public var isVerticalSplit: Bool {{
+    public var defaultDisposition: Disposition {{
         switch self {{
-        case {vertical_cases}: return true
-        default: return false
-        }}
-    }}
-
-    public var isHorizontalSplit: Bool {{
-        switch self {{
-        case {horizontal_cases}: return true
-        default: return false
+{kind_default_disp_arms}
         }}
     }}
 
@@ -107,7 +149,7 @@ public enum OpenDisposition: String, CaseIterable, Equatable, Hashable, Codable,
     public init?(wireValue raw: String?) {{
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty,
-              let parsed = OpenDisposition(rawValue: trimmed) else {{
+              let parsed = DispositionKind(rawValue: trimmed) else {{
             return nil
         }}
         self = parsed
@@ -168,54 +210,202 @@ public enum SplitPaneSize: Equatable, Hashable, Codable, Sendable {{
         }}
     }}
 }}
+
+/// Tagged-union open disposition where only split variants carry an optional `SplitPaneSize`.
+/// Serializes as a single wire token (`current`, `new-tab`, `split-right`, `split-right:33%`, `split-right:360px`).
+public enum Disposition: Equatable, Hashable, Sendable {{
+{non_split_disp_cases}
+    case split(SplitDirection, SplitPaneSize? = nil)
+
+{split_static_lets}
+
+{split_static_funcs}
+
+    public var kind: DispositionKind {{
+        switch self {{
+{disp_kind_non_split_arms}
+        case .split(let direction, _): return direction.dispositionKind
+        }}
+    }}
+
+    public var splitDirection: SplitDirection? {{
+        if case .split(let direction, _) = self {{ return direction }}
+        return nil
+    }}
+
+    public var splitSize: SplitPaneSize? {{
+        if case .split(_, let size) = self {{ return size }}
+        return nil
+    }}
+
+    public var wireValue: String {{
+        switch self {{
+        case .split(_, let size?):
+            return "\\(kind.wireValue):\\(size.wireValue)"
+        default:
+            return kind.wireValue
+        }}
+    }}
+
+    /// Strict single-token wire parser (`current`, `split-right`, `split-right:33%`, `split-right:360px`).
+    public init?(wireValue raw: String?) {{
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {{
+            return nil
+        }}
+        if let colon = trimmed.firstIndex(of: ":") {{
+            let kindToken = String(trimmed[..<colon])
+            let sizeToken = String(trimmed[trimmed.index(after: colon)...])
+            guard let kind = DispositionKind(wireValue: kindToken),
+                  let direction = kind.splitDirection,
+                  let size = SplitPaneSize.parse(sizeToken) else {{
+                return nil
+            }}
+            self = .split(direction, size)
+            return
+        }}
+        guard let kind = DispositionKind(wireValue: trimmed) else {{
+            return nil
+        }}
+        self = kind.defaultDisposition
+    }}
+}}
+
+extension Disposition: Codable {{
+    public init(from decoder: Decoder) throws {{
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let parsed = Disposition(wireValue: raw) else {{
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid canonical Disposition '\\(raw)'"
+            )
+        }}
+        self = parsed
+    }}
+
+    public func encode(to encoder: Encoder) throws {{
+        var container = encoder.singleValueContainer()
+        try container.encode(wireValue)
+    }}
+}}
 """
 
 
 def render_rust_placement(schema: dict) -> str:
     params = schema["parameterIDs"]
     dispositions = schema["dispositions"]
+    split_entries = [d for d in dispositions if d["splitDirection"] is not None]
+    non_split_entries = [d for d in dispositions if d["splitDirection"] is None]
 
-    variants = "\n".join(f"    {d['rustVariant']}," for d in dispositions)
-    wire_arms = "\n".join(f'            Self::{d["rustVariant"]} => "{d["wireValue"]}",' for d in dispositions)
-    parse_arms = "\n".join(f'            "{d["wireValue"]}" => Some(Self::{d["rustVariant"]}),' for d in dispositions)
-    split_variants = " | ".join(f"Self::{d['rustVariant']}" for d in dispositions if d["isSplit"])
+    dir_variants = "\n".join(f"    {d['splitDirection'].capitalize()}," for d in split_entries)
+    dir_wire_arms = "\n".join(
+        f'            Self::{d["splitDirection"].capitalize()} => "{d["splitDirection"]}",'
+        for d in split_entries
+    )
+    dir_parse_arms = "\n".join(
+        f'            "{d["splitDirection"]}" => Some(Self::{d["splitDirection"].capitalize()}),'
+        for d in split_entries
+    )
+    dir_kind_arms = "\n".join(
+        f'            Self::{d["splitDirection"].capitalize()} => DispositionKind::{d["rustVariant"]},'
+        for d in split_entries
+    )
+
+    kind_variants = "\n".join(f"    {d['rustVariant']}," for d in dispositions)
+    kind_wire_arms = "\n".join(
+        f'            Self::{d["rustVariant"]} => "{d["wireValue"]}",' for d in dispositions
+    )
+    kind_parse_arms = "\n".join(
+        f'            "{d["wireValue"]}" => Some(Self::{d["rustVariant"]}),' for d in dispositions
+    )
+    kind_split_dir_arms = "\n".join(
+        f'            Self::{d["rustVariant"]} => Some(SplitDirection::{d["splitDirection"].capitalize()}),'
+        for d in split_entries
+    )
+    kind_default_disp_arms = "\n".join(
+        f'            Self::{d["rustVariant"]} => Disposition::Split {{\n'
+        f'                direction: SplitDirection::{d["splitDirection"].capitalize()},\n'
+        f'                size: None,\n'
+        f'            }},'
+        if d["splitDirection"] is not None
+        else f'            Self::{d["rustVariant"]} => Disposition::{d["rustVariant"]},'
+        for d in dispositions
+    )
     wire_variants = "\n".join(f"        Self::{d['rustVariant']}," for d in dispositions if d["isWire"])
+
+    non_split_disp_variants = "\n".join(f"    {d['rustVariant']}," for d in non_split_entries)
+    disp_kind_arms = "\n".join(
+        f'            Self::{d["rustVariant"]} => DispositionKind::{d["rustVariant"]},'
+        for d in non_split_entries
+    )
 
     return f"""// GENERATED FILE — DO NOT EDIT.
 // Source: schema/placement_vocabulary.json
 // Generator: tools/gen_placement_vocabulary.py
 
 pub const DISPOSITION_PARAM_ID: &str = "{params["disposition"]}";
-pub const SPLIT_SIZE_PARAM_ID: &str = "{params["splitSize"]}";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum OpenDisposition {{
-{variants}
+pub enum SplitDirection {{
+{dir_variants}
 }}
 
-impl OpenDisposition {{
-    pub const WIRE_DISPOSITIONS: &'static [OpenDisposition] = &[
+impl SplitDirection {{
+    pub fn wire_value(self) -> &'static str {{
+        match self {{
+{dir_wire_arms}
+        }}
+    }}
+
+    pub fn parse_wire(raw: &str) -> Option<Self> {{
+        match raw.trim().to_ascii_lowercase().as_str() {{
+{dir_parse_arms}
+            _ => None,
+        }}
+    }}
+
+    pub fn disposition_kind(self) -> DispositionKind {{
+        match self {{
+{dir_kind_arms}
+        }}
+    }}
+}}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DispositionKind {{
+{kind_variants}
+}}
+
+impl DispositionKind {{
+    pub const WIRE_KINDS: &'static [DispositionKind] = &[
 {wire_variants}
     ];
 
     pub fn wire_value(self) -> &'static str {{
         match self {{
-{wire_arms}
+{kind_wire_arms}
         }}
     }}
 
     pub fn parse_wire(raw: &str) -> Option<Self> {{
         match raw.trim() {{
-{parse_arms}
+{kind_parse_arms}
             _ => None,
         }}
     }}
 
-    pub fn is_split(self) -> bool {{
-        matches!(
-            self,
-            {split_variants}
-        )
+    pub fn split_direction(self) -> Option<SplitDirection> {{
+        match self {{
+{kind_split_dir_arms}
+            _ => None,
+        }}
+    }}
+
+    pub fn default_disposition(self) -> Disposition {{
+        match self {{
+{kind_default_disp_arms}
+        }}
     }}
 }}
 
@@ -273,6 +463,55 @@ impl SplitPaneSize {{
         }}
     }}
 }}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Disposition {{
+{non_split_disp_variants}
+    Split {{
+        direction: SplitDirection,
+        size: Option<SplitPaneSize>,
+    }},
+}}
+
+impl Disposition {{
+    pub fn kind(self) -> DispositionKind {{
+        match self {{
+{disp_kind_arms}
+            Self::Split {{ direction, .. }} => direction.disposition_kind(),
+        }}
+    }}
+
+    pub fn wire_value(self) -> String {{
+        match self {{
+            Self::Split {{
+                direction,
+                size: Some(size),
+            }} => format!(
+                "{{}}:{{}}",
+                direction.disposition_kind().wire_value(),
+                size.wire_value()
+            ),
+            other => other.kind().wire_value().to_owned(),
+        }}
+    }}
+
+    pub fn parse_wire(raw: &str) -> Option<Self> {{
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {{
+            return None;
+        }}
+        if let Some((kind_token, size_token)) = trimmed.split_once(':') {{
+            let kind = DispositionKind::parse_wire(kind_token)?;
+            let direction = kind.split_direction()?;
+            let size = SplitPaneSize::parse(size_token)?;
+            return Some(Self::Split {{
+                direction,
+                size: Some(size),
+            }});
+        }}
+        Some(DispositionKind::parse_wire(trimmed)?.default_disposition())
+    }}
+}}
 """
 
 
@@ -280,10 +519,36 @@ def render_kotlin_placement(schema: dict) -> str:
     params = schema["parameterIDs"]
     dispositions = schema["dispositions"]
     presets = schema["splitPaneSize"]["presets"]
+    split_entries = [d for d in dispositions if d["splitDirection"] is not None]
+    non_split_entries = [d for d in dispositions if d["splitDirection"] is None]
 
-    entries = ",\n".join(
-        f'    {d["kotlinCase"]}("{d["wireValue"]}", isSplit = {"true" if d["isSplit"] else "false"})'
+    dir_entries = ",\n".join(
+        f'    {d["splitDirection"].upper()}("{d["splitDirection"]}")' for d in split_entries
+    )
+    dir_kind_arms = "\n".join(
+        f'            {d["splitDirection"].upper()} -> DispositionKind.{d["kotlinCase"]}'
+        for d in split_entries
+    )
+    kind_entries = ",\n".join(
+        f'    {d["kotlinCase"]}("{d["wireValue"]}", isWire = {"true" if d["isWire"] else "false"})'
         for d in dispositions
+    )
+    kind_split_dir_arms = "\n".join(
+        f'            {d["kotlinCase"]} -> SplitDirection.{d["splitDirection"].upper()}'
+        for d in split_entries
+    )
+    kind_default_disp_arms = "\n".join(
+        f'            {d["kotlinCase"]} -> Disposition.Split(SplitDirection.{d["splitDirection"].upper()})'
+        if d["splitDirection"] is not None
+        else f'            {d["kotlinCase"]} -> Disposition.{d["rustVariant"]}'
+        for d in dispositions
+    )
+    non_split_objects = "\n".join(
+        f"""    data object {d["rustVariant"]} : Disposition {{
+        override val kind: DispositionKind = DispositionKind.{d["kotlinCase"]}
+        override val wireValue: String = kind.wireValue
+    }}"""
+        for d in non_split_entries
     )
     preset_lines = ",\n".join(
         f'            Preset("{p["label"]}", Fraction({p["fraction"]}))' for p in presets
@@ -300,17 +565,38 @@ import kotlin.math.roundToInt
 
 object CommandParameterID {{
     const val DISPOSITION: String = "{params["disposition"]}"
-    const val SPLIT_SIZE: String = "{params["splitSize"]}"
 }}
 
-enum class OpenDisposition(
+enum class SplitDirection(val wireValue: String) {{
+{dir_entries};
+
+    val dispositionKind: DispositionKind
+        get() = when (this) {{
+{dir_kind_arms}
+        }}
+}}
+
+enum class DispositionKind(
     val wireValue: String,
-    val isSplit: Boolean,
+    val isWire: Boolean,
 ) {{
-{entries};
+{kind_entries};
+
+    val splitDirection: SplitDirection?
+        get() = when (this) {{
+{kind_split_dir_arms}
+            else -> null
+        }}
+
+    val defaultDisposition: Disposition
+        get() = when (this) {{
+{kind_default_disp_arms}
+        }}
 
     companion object {{
-        fun parseWire(raw: String?): OpenDisposition? {{
+        val wireKinds: List<DispositionKind> = entries.filter {{ it.isWire }}
+
+        fun parseWire(raw: String?): DispositionKind? {{
             val trimmed = raw?.trim()?.takeIf {{ it.isNotEmpty() }} ?: return null
             return entries.firstOrNull {{ it.wireValue == trimmed }}
         }}
@@ -322,6 +608,12 @@ sealed interface SplitPaneSize {{
     data class Pixels(val value: Double) : SplitPaneSize
 
     data class Preset(val label: String, val size: SplitPaneSize)
+
+    val shortLabel: String
+        get() = when (this) {{
+            is Fraction -> "${{(value * 100.0).roundToInt()}}%"
+            is Pixels -> "${{value.roundToInt()}}px"
+        }}
 
     val wireValue: String
         get() = when (this) {{
@@ -355,6 +647,38 @@ sealed interface SplitPaneSize {{
         }}
     }}
 }}
+
+sealed interface Disposition {{
+    val kind: DispositionKind
+    val wireValue: String
+
+{non_split_objects}
+
+    data class Split(
+        val direction: SplitDirection,
+        val size: SplitPaneSize? = null,
+    ) : Disposition {{
+        override val kind: DispositionKind = direction.dispositionKind
+        override val wireValue: String
+            get() = if (size != null) "${{kind.wireValue}}:${{size.wireValue}}" else kind.wireValue
+    }}
+
+    companion object {{
+        fun parseWire(raw: String?): Disposition? {{
+            val trimmed = raw?.trim()?.takeIf {{ it.isNotEmpty() }} ?: return null
+            val colon = trimmed.indexOf(':')
+            if (colon >= 0) {{
+                val kindToken = trimmed.substring(0, colon)
+                val sizeToken = trimmed.substring(colon + 1)
+                val kind = DispositionKind.parseWire(kindToken) ?: return null
+                val direction = kind.splitDirection ?: return null
+                val size = SplitPaneSize.parse(sizeToken) ?: return null
+                return Split(direction, size)
+            }}
+            return DispositionKind.parseWire(trimmed)?.defaultDisposition
+        }}
+    }}
+}}
 """
 
 
@@ -368,10 +692,10 @@ def render_swift_kanban(placement: dict, kanban: dict) -> str:
 
 import SpitiPluginKit
 
-/// Kanban-owned allowed open targets (subset of generic `OpenDisposition`).
+/// Kanban-owned allowed open targets (subset of generic `DispositionKind`).
 enum KanbanOpenTargets {{
-    static let defaultDisposition: OpenDisposition = .{default_case}
-    static let allowed: [OpenDisposition] = [{allowed_cases}]
+    static let defaultDisposition: DispositionKind = .{default_case}
+    static let allowed: [DispositionKind] = [{allowed_cases}]
     static let capabilities = OpenTargetCapabilities(
         defaultDisposition: defaultDisposition,
         supported: Set(allowed)
@@ -383,7 +707,7 @@ enum KanbanOpenTargets {{
 def render_kotlin_kanban(placement: dict, kanban: dict) -> str:
     by_wire = {d["wireValue"]: d["kotlinCase"] for d in placement["dispositions"]}
     default_case = by_wire[kanban["defaultTarget"]]
-    allowed_cases = ", ".join(f"OpenDisposition.{by_wire[w]}" for w in kanban["allowedTargets"])
+    allowed_cases = ", ".join(f"DispositionKind.{by_wire[w]}" for w in kanban["allowedTargets"])
     return f"""// GENERATED FILE — DO NOT EDIT.
 // Source: schema/kanban_open_targets.json
 // Generator: tools/gen_placement_vocabulary.py
@@ -391,12 +715,14 @@ def render_kotlin_kanban(placement: dict, kanban: dict) -> str:
 package io.f7z.spiti.domain.views
 
 object KanbanOpenTargets {{
-    val defaultDisposition: OpenDisposition = OpenDisposition.{default_case}
-    val allowed: List<OpenDisposition> = listOf({allowed_cases})
-    val allowedSet: Set<OpenDisposition> = allowed.toSet()
+    val defaultDisposition: DispositionKind = DispositionKind.{default_case}
+    val allowed: List<DispositionKind> = listOf({allowed_cases})
+    val allowedSet: Set<DispositionKind> = allowed.toSet()
 
-    fun parseAllowed(raw: String?): OpenDisposition? =
-        OpenDisposition.parseWire(raw)?.takeIf {{ it in allowedSet }}
+    fun isAllowed(kind: DispositionKind): Boolean = kind in allowedSet
+
+    fun parseAllowed(raw: String?): DispositionKind? =
+        DispositionKind.parseWire(raw)?.takeIf {{ it in allowedSet }}
 }}
 """
 

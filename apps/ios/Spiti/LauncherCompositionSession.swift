@@ -77,7 +77,7 @@ final class LauncherCompositionSession {
 
     func isLoading(_ request: CompletionRequest?) -> Bool {
         guard let request else { return false }
-        if ParameterTypeRegistry.shared.provider(for: request.parameter.semanticType) != nil {
+        if request.parameter.semanticType == .disposition {
             return false
         }
         return completionResult?.request != request
@@ -120,7 +120,6 @@ final class LauncherCompositionSession {
     }
 
     /// Refreshes plugin dynamic parameters for `draft.activeStep` via `ParameterRefreshCoalescer`.
-    /// Type-owned selectors (`.disposition`, `.splitSize`) require zero plugin calls and resolve synchronously.
     func refresh(
         _ draft: LauncherPipelineComposition,
         advance: Bool,
@@ -131,7 +130,7 @@ final class LauncherCompositionSession {
     ) {
         let step = draft.activeStep
         let hasPluginSelectors = step.baseParameters.contains {
-            $0.definesDynamicParameters == true && ParameterTypeRegistry.shared.provider(for: $0.semanticType) == nil
+            $0.definesDynamicParameters == true && $0.semanticType != .disposition
         }
         guard hasPluginSelectors else {
             let updated = draft.updatingActiveDynamicGroups([], advance: advance)

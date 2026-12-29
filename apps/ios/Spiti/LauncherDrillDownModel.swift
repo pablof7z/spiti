@@ -19,7 +19,6 @@ enum LauncherCaretBoundary {
 }
 
 /// Active navigation tier inside a command's Transient-style options surface.
-/// Uniform 3-tier model: `.disposition` and `.splitSize` are ordinary `.parameter(id)` tiers.
 enum LauncherCommandOptionsTier: Equatable, Hashable, Sendable {
     case root
     case parameter(String)
@@ -123,7 +122,6 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
     var resolvedSchema: ResolvedParameterSchema {
         ParameterTypeRegistry.shared.resolveSchema(
             base: baseParameters,
-            boundArguments: boundArguments,
             pluginDynamic: pluginDynamicGroups
         )
     }
@@ -142,7 +140,7 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
     }
 
     var isEditingTextParameter: Bool {
-        activeParameter?.kind == .text && activeParameter?.semanticType != .splitSize
+        activeParameter?.kind == .text
     }
 
     var isEditingSaveTitle: Bool {
@@ -158,7 +156,7 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         !parameters.isEmpty
     }
 
-    /// Builds a uniform `CommandPipeline` preserving all bound arguments (including `disposition` and `split-size`)
+    /// Builds a uniform `CommandPipeline` preserving all bound arguments (including single-token `disposition`)
     /// and explicit `.ask` / unbound required parameters.
     func makeSavedPipeline(title customTitle: String) -> CommandPipeline {
         var stepArgs: [String: CommandStepArgument] = [:]
@@ -286,8 +284,8 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
 
         case .parameter(let paramID):
             guard let param = resolvedSchema.parameter(id: paramID) else { return [] }
-            let isTypeOwned = ParameterTypeRegistry.shared.provider(for: param.semanticType) != nil
-            if param.kind == .text && !isTypeOwned {
+            let isDisposition = param.semanticType == .disposition
+            if param.kind == .text && !isDisposition {
                 return []
             }
             var list: [LauncherOptionRow] = []
@@ -302,7 +300,7 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
             }
 
             let isBound = boundArguments[paramID] != nil
-            if !isTypeOwned,
+            if !isDisposition,
                (isBound || !askParameters.contains(paramID)),
                q.isEmpty || "ask".contains(q) || "default".contains(q) || "clear".contains(q) {
                 list.append(LauncherOptionRow(
@@ -315,7 +313,7 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
                     isSelectedValue: askParameters.contains(paramID),
                     kind: .clearParameter(parameterID: paramID)
                 ))
-            } else if isTypeOwned && isBound && param.isOptional,
+            } else if isDisposition && isBound && param.isOptional,
                       q.isEmpty || "default".contains(q) || "clear".contains(q) {
                 list.append(LauncherOptionRow(
                     id: "param.clear.\(paramID)",
@@ -378,7 +376,7 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         case .clearParameter(let parameterID):
             mutateBinding(parameterID: parameterID, value: nil)
             if let param = resolvedSchema.parameter(id: parameterID),
-               ParameterTypeRegistry.shared.provider(for: param.semanticType) == nil {
+               param.semanticType != .disposition {
                 askParameters.insert(parameterID)
             } else {
                 askParameters.remove(parameterID)
@@ -452,24 +450,13 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
     }
 
     private mutating func mutateBinding(parameterID: String, value: CommandValue?) {
-        let previousSchema = resolvedSchema
-        var tentative = boundArguments
-        if let value, value.isBoundValue {
-            tentative[parameterID] = value
-        } else {
-            tentative.removeValue(forKey: parameterID)
-        }
-        let nextSchema = ParameterTypeRegistry.shared.resolveSchema(
-            base: baseParameters,
-            boundArguments: tentative,
-            pluginDynamic: pluginDynamicGroups
-        )
+        let schema = resolvedSchema
         boundArguments = ParameterTypeRegistry.shared.mutateBinding(
             bindings: boundArguments,
             set: (value?.isBoundValue == true) ? value : nil,
             for: parameterID,
-            previousSchema: previousSchema,
-            nextSchema: nextSchema
+            previousSchema: schema,
+            nextSchema: schema
         )
     }
 
@@ -492,10 +479,8 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
     }
 
     private func parameterIcon(for param: CommandParameter) -> String {
-        switch param.semanticType {
-        case .disposition: return "macwindow"
-        case .splitSize: return "arrow.left.and.right"
-        default: break
+        if param.semanticType == .disposition {
+            return "macwindow"
         }
         switch param.kind {
         case .path: return "folder"

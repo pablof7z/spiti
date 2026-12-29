@@ -369,7 +369,7 @@ final class WorkspaceWebLinkTests: XCTestCase {
     }
 
     func testRuntimeHierarchyReadOnlyProseViewContextMenuIncludesWebActions() {
-        var invoked: [(String, PanePlacement)] = []
+        var invoked: [(String, Disposition)] = []
         let view = SegmentedProseTextView(
             readOnlyMarkdown: "Visit [Example](https://example.com) today.",
             accentUIColor: .systemBlue

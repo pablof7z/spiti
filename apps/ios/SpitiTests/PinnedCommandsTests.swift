@@ -10,8 +10,7 @@ final class PinnedCommandsTests: XCTestCase {
             arguments: [
                 NewNoteCommandArgs.template: "/templates/bug",
                 NewNoteCommandArgs.directory: "work",
-                CommandParameterID.disposition: OpenDisposition.splitRight.wireValue,
-                CommandParameterID.splitSize: SplitPaneSize.fraction(0.33).wireValue,
+                CommandParameterID.disposition: Disposition.splitRight(.fraction(0.33)).wireValue,
             ],
             label: "Bug Report",
             icon: "ant",
@@ -24,8 +23,7 @@ final class PinnedCommandsTests: XCTestCase {
         XCTAssertTrue(json.contains("\"pinned_commands\""))
         XCTAssertTrue(json.contains("\"command_id\""))
         XCTAssertTrue(json.contains("\"workspace.new-note\""))
-        XCTAssertTrue(json.contains("\"split-right\""))
-        XCTAssertTrue(json.contains("\"33%\""))
+        XCTAssertTrue(json.contains("\"split-right:33%\""))
         XCTAssertFalse(json.contains("\"quick_actions\""))
         XCTAssertFalse(json.contains("\"split_right\""))
 
@@ -34,8 +32,7 @@ final class PinnedCommandsTests: XCTestCase {
         XCTAssertEqual(decodedPins.count, 1)
         XCTAssertEqual(decodedPins[0].id, "bug-report")
         XCTAssertEqual(decodedPins[0].commandID, CommandID.newNote)
-        XCTAssertEqual(decodedPins[0].arguments[CommandParameterID.disposition], "split-right")
-        XCTAssertEqual(decodedPins[0].arguments[CommandParameterID.splitSize], "33%")
+        XCTAssertEqual(decodedPins[0].arguments[CommandParameterID.disposition], "split-right:33%")
         XCTAssertEqual(decodedPins[0].label, "Bug Report")
         XCTAssertEqual(decodedPins[0].icon, "ant")
     }
@@ -48,7 +45,7 @@ final class PinnedCommandsTests: XCTestCase {
                 commandID: CommandID.newNote,
                 arguments: [
                     NewNoteCommandArgs.directory: "work",
-                    CommandParameterID.disposition: OpenDisposition.splitRight.wireValue,
+                    CommandParameterID.disposition: Disposition.splitRight.wireValue,
                 ],
                 label: "Root Bug",
                 order: 0
@@ -58,7 +55,7 @@ final class PinnedCommandsTests: XCTestCase {
                 commandID: CommandID.openURI,
                 arguments: [
                     "uri": "/inbox",
-                    CommandParameterID.disposition: OpenDisposition.newTab.wireValue,
+                    CommandParameterID.disposition: Disposition.newTab.wireValue,
                 ],
                 label: "Inbox",
                 order: 1
@@ -72,7 +69,7 @@ final class PinnedCommandsTests: XCTestCase {
                 commandID: CommandID.newNote,
                 arguments: [
                     NewNoteCommandArgs.template: "/templates/spiti-bug",
-                    CommandParameterID.disposition: OpenDisposition.currentPane.wireValue,
+                    CommandParameterID.disposition: Disposition.currentPane.wireValue,
                 ],
                 label: "Spiti Bug",
                 order: 0

@@ -13,12 +13,12 @@ struct WorkspaceRootView: View {
     let closeSettingsForNavigation: (() -> Void)?
     var openAddDevice: (() -> Void)? = nil
     var openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
+    var openLayoutInNewWindow: ((WorkspaceLayoutID) -> Void)? = nil
     var windowSceneID: String? = nil
-    var onActiveLayoutChanged: ((WorkspaceLayoutID) -> Void)? = nil
-    var tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil
+    var initialLayoutID: WorkspaceLayoutID? = nil
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
     var onDeepLinkNoteMissing: (() -> Void)? = nil
-    let onOpenOwnedURI: ((WorkspaceOwnedURI, PanePlacement?, Bool) async -> CommandDispatchResult)?
+    let onOpenOwnedURI: ((WorkspaceOwnedURI, Disposition?, Bool) async -> CommandDispatchResult)?
     var showsSidebar: Bool = true
     var initialDetachedTarget: DetachedWindowTarget? = nil
     var onDetachedTitleChange: ((String) -> Void)? = nil
@@ -39,12 +39,12 @@ struct WorkspaceRootView: View {
         closeSettingsForNavigation: (() -> Void)? = nil,
         openAddDevice: (() -> Void)? = nil,
         openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil,
+        openLayoutInNewWindow: ((WorkspaceLayoutID) -> Void)? = nil,
         windowSceneID: String? = nil,
-        onActiveLayoutChanged: ((WorkspaceLayoutID) -> Void)? = nil,
-        tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil,
+        initialLayoutID: WorkspaceLayoutID? = nil,
         pendingDeepLink: Binding<SpitiNoteDeepLink?> = .constant(nil),
         onDeepLinkNoteMissing: (() -> Void)? = nil,
-        onOpenOwnedURI: ((WorkspaceOwnedURI, PanePlacement?, Bool) async -> CommandDispatchResult)? = nil,
+        onOpenOwnedURI: ((WorkspaceOwnedURI, Disposition?, Bool) async -> CommandDispatchResult)? = nil,
         showsSidebar: Bool = true,
         initialDetachedTarget: DetachedWindowTarget? = nil,
         onDetachedTitleChange: ((String) -> Void)? = nil
@@ -58,9 +58,9 @@ struct WorkspaceRootView: View {
         self.closeSettingsForNavigation = closeSettingsForNavigation
         self.openAddDevice = openAddDevice
         self.openGroupInNewWindow = openGroupInNewWindow
+        self.openLayoutInNewWindow = openLayoutInNewWindow
         self.windowSceneID = windowSceneID
-        self.onActiveLayoutChanged = onActiveLayoutChanged
-        self.tryFocusOtherWindowOwningLayout = tryFocusOtherWindowOwningLayout
+        self.initialLayoutID = initialLayoutID
         self._pendingDeepLink = pendingDeepLink
         self.onDeepLinkNoteMissing = onDeepLinkNoteMissing
         self.onOpenOwnedURI = onOpenOwnedURI
@@ -73,6 +73,7 @@ struct WorkspaceRootView: View {
         let initialController = Self.makeInitialLayoutController(
             store: store,
             pool: pool,
+            initialLayoutID: initialLayoutID,
             initialDetachedTarget: detachedTarget
         )
         let initialSelection = initialController.activeSelection
@@ -81,15 +82,17 @@ struct WorkspaceRootView: View {
         self._sidebarSelection = State(initialValue: initialSelection)
         #else
         let layoutStore = store.layoutStore
-        let initialLayoutID = layoutStore.loadActiveLayoutID()
-        let resolvedInitialLayoutID = store.layouts.contains(where: { $0.id == initialLayoutID })
-            ? initialLayoutID
+        let preferredLayoutID = initialLayoutID ?? layoutStore.loadActiveLayoutID()
+        let resolvedInitialLayoutID = store.layouts.contains(where: { $0.id == preferredLayoutID })
+            ? preferredLayoutID
             : .default
+        let fallbackSelection = Self.fallbackSelection(for: resolvedInitialLayoutID, in: store)
         self._webViewPool = StateObject(wrappedValue: pool)
         self._layoutController = StateObject(
             wrappedValue: WorkspaceLayoutController(
                 layoutStore: layoutStore,
-                initialLayoutID: resolvedInitialLayoutID
+                initialLayoutID: resolvedInitialLayoutID,
+                initialSelection: fallbackSelection
             )
         )
         #endif
@@ -99,6 +102,7 @@ struct WorkspaceRootView: View {
     private static func makeInitialLayoutController(
         store: WorkspaceStore,
         pool: WorkspaceWebViewPool,
+        initialLayoutID: WorkspaceLayoutID?,
         initialDetachedTarget: DetachedWindowTarget?
     ) -> WorkspaceLayoutController {
         let controller: WorkspaceLayoutController
@@ -110,13 +114,15 @@ struct WorkspaceRootView: View {
                 initialAutoFocus: detached.autoFocus
             )
         } else {
-            let persistedLayoutID = store.layoutStore.loadActiveLayoutID()
-            let resolvedInitialLayoutID = store.layouts.contains(where: { $0.id == persistedLayoutID })
-                ? persistedLayoutID
+            let preferredLayoutID = initialLayoutID ?? store.layoutStore.loadActiveLayoutID()
+            let resolvedInitialLayoutID = store.layouts.contains(where: { $0.id == preferredLayoutID })
+                ? preferredLayoutID
                 : .default
+            let fallbackSelection = Self.fallbackSelection(for: resolvedInitialLayoutID, in: store)
             controller = WorkspaceLayoutController(
                 layoutStore: store.layoutStore,
-                initialLayoutID: resolvedInitialLayoutID
+                initialLayoutID: resolvedInitialLayoutID,
+                initialSelection: fallbackSelection
             )
         }
         controller.onPanesClosed = { [weak pool, weak store] ids in
@@ -171,7 +177,7 @@ struct WorkspaceRootView: View {
     @State var newContactTarget: CreationDirectoryTarget? = nil
     @State var pendingContactPickerDirectory: String? = nil
     @State var pendingContactPickerCompletion: (@MainActor (CreatedNoteResult?) -> Void)? = nil
-    @State var pendingContactPickerDisposition: OpenDisposition? = nil
+    @State var pendingContactPickerDisposition: Disposition? = nil
     @State var pendingContactPickerSourcePaneID: UUID? = nil
     @State var showingWorkspaceContactPicker = false
     @State var newViewTarget: CreationDirectoryTarget? = nil
@@ -202,20 +208,20 @@ struct WorkspaceRootView: View {
                 makeCommandDispatcher().catalog.resolveCatalogInfo(for: target)
             }
             commandBridge.commandPluginHost = store.pluginHost
-            let sceneOpenPath: (String, PanePlacement?) -> Void = { logicalPath, placement in
-                openPluginLogicalPath(logicalPath, placement: placement)
+            let sceneOpenPath: (String, Disposition?) -> Void = { logicalPath, disposition in
+                openPluginLogicalPath(logicalPath, disposition: disposition)
             }
             let sceneOpenURL: (URL) -> Void = { url in
                 openPluginExternalURL(url)
             }
-            let sceneOpenPluginTarget: (PluginNavigationTarget, PanePlacement?, Bool) -> String? = { target, placement, revealIfOpen in
-                openPluginTarget(target, placement: placement, revealIfOpen: revealIfOpen)
+            let sceneOpenPluginTarget: (PluginNavigationTarget, Disposition?, Bool) -> String? = { target, disposition, revealIfOpen in
+                openPluginTarget(target, disposition: disposition, revealIfOpen: revealIfOpen)
             }
             commandBridge.onOpenPluginPath = sceneOpenPath
             commandBridge.onOpenPluginURL = sceneOpenURL
             commandBridge.onOpenPluginTarget = sceneOpenPluginTarget
-            commandBridge.onOpenResolvedURI = { uri, placement, dismissOverlays in
-                await executeOpenResolvedURI(uri, placement: placement, dismissNavigationOverlays: dismissOverlays)
+            commandBridge.onOpenResolvedURI = { uri, disposition, dismissOverlays in
+                await executeOpenResolvedURI(uri, disposition: disposition, dismissNavigationOverlays: dismissOverlays)
             }
             commandBridge.onUpdatePluginPane = { paneID, title, payloadJSON in
                 #if targetEnvironment(macCatalyst)
@@ -469,13 +475,11 @@ struct WorkspaceRootView: View {
         }
         .onAppear {
             KeymapStore.shared.syncDynamicLayoutCommands(store.layouts)
-            onActiveLayoutChanged?(layoutController.activeLayoutID)
         }
         .onChange(of: store.layouts) { _, updated in
             KeymapStore.shared.syncDynamicLayoutCommands(updated)
             if !updated.contains(where: { $0.id == layoutController.activeLayoutID }) {
                 _ = layoutController.deleteLayout(id: layoutController.activeLayoutID)
-                onActiveLayoutChanged?(layoutController.activeLayoutID)
                 sidebarSelection = layoutController.activeSelection
             }
         }

@@ -2,7 +2,7 @@ import Foundation
 import SpitiPluginKit
 
 /// A command pinned to a workspace path inside shared `.settings.json` under `"pinned_commands"`.
-/// Uses uniform `command_id` + `arguments` (including optional `"disposition"` and `"split-size"`).
+/// Uses uniform `command_id` + `arguments` (including optional single-token `"disposition"`).
 struct PathPinnedCommand: Codable, Equatable, Hashable, Identifiable, Sendable {
     static let curatedIcons: [String] = [
         "pin.fill",
@@ -40,11 +40,10 @@ struct PathPinnedCommand: Codable, Equatable, Hashable, Identifiable, Sendable {
 
     var placementSummary: String? {
         guard let rawDisp = arguments[CommandParameterID.disposition],
-              let disp = OpenDisposition(wireValue: rawDisp) else {
+              let disp = Disposition(wireValue: rawDisp) else {
             return nil
         }
-        let splitSize = arguments[CommandParameterID.splitSize].flatMap(SplitPaneSize.parse)
-        return disp.shortLabel(splitSize: splitSize)
+        return disp.shortLabel()
     }
 
     init(
@@ -95,20 +94,11 @@ struct PathPinnedCommand: Codable, Equatable, Hashable, Identifiable, Sendable {
         }
         let rawArgs = try container.decodeIfPresent([String: String].self, forKey: .arguments) ?? [:]
         if let rawDisp = rawArgs[CommandParameterID.disposition],
-           OpenDisposition(wireValue: rawDisp) == nil {
+           Disposition(wireValue: rawDisp) == nil {
             throw DecodingError.dataCorrupted(
                 DecodingError.Context(
                     codingPath: container.codingPath,
-                    debugDescription: "Invalid canonical OpenDisposition '\(rawDisp)' in pinned command arguments"
-                )
-            )
-        }
-        if let rawSplitSize = rawArgs[CommandParameterID.splitSize],
-           SplitPaneSize.parse(rawSplitSize) == nil {
-            throw DecodingError.dataCorrupted(
-                DecodingError.Context(
-                    codingPath: container.codingPath,
-                    debugDescription: "Invalid SplitPaneSize '\(rawSplitSize)' in pinned command arguments"
+                    debugDescription: "Invalid canonical Disposition '\(rawDisp)' in pinned command arguments"
                 )
             )
         }

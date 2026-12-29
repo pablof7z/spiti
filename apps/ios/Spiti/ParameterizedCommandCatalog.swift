@@ -96,8 +96,7 @@ final class ParameterizedCommandCatalog {
     ) -> Bool {
         guard let desc = command(id: commandID) else { return false }
         let resolved = ParameterTypeRegistry.shared.resolveSchema(
-            base: desc.parameters,
-            boundArguments: boundArguments
+            base: desc.parameters
         )
         return resolved.parameters.contains { param in
             !param.isOptional && boundArguments[param.id] == nil && param.defaultValue == nil
@@ -124,7 +123,7 @@ final class ParameterizedCommandCatalog {
         boundArguments: [String: CommandValue],
         store: WorkspaceStore? = nil
     ) async -> [PluginCommandCompletion] {
-        // 1. Type-owned completions via ParameterTypeRegistry (e.g. .disposition, .splitSize) — zero plugin calls.
+        // 1. Built-in `.disposition` completions via ParameterTypeRegistry — zero plugin calls.
         if let typeCompletions = ParameterTypeRegistry.shared.completions(
             for: parameter,
             query: query
@@ -159,8 +158,7 @@ final class ParameterizedCommandCatalog {
     ) -> String {
         let resolvedParam = parameter ?? command(id: commandID)?.parameters.first { $0.id == parameterID }
             ?? ParameterTypeRegistry.shared.resolveSchema(
-                base: command(id: commandID)?.parameters ?? [],
-                boundArguments: boundArguments
+                base: command(id: commandID)?.parameters ?? []
             ).parameter(id: parameterID)
         if let resolvedParam,
            let typeTitle = ParameterTypeRegistry.shared.displayTitle(
@@ -203,7 +201,6 @@ final class ParameterizedCommandCatalog {
         if parameters.contains(where: { rendered.contains("{\($0.id)}") }) {
             let firstValue = parameters.compactMap { parameter -> String? in
                 guard parameter.semanticType != .disposition,
-                      parameter.semanticType != .splitSize,
                       let value = boundArguments[parameter.id],
                       value.isBoundValue else { return nil }
                 return displayArgument(
@@ -247,7 +244,6 @@ final class ParameterizedCommandCatalog {
             )
             let resolved = ParameterTypeRegistry.shared.resolveSchema(
                 base: base,
-                boundArguments: boundArguments,
                 pluginDynamic: dynamic.groups ?? []
             )
             return resolved.parameters
@@ -396,7 +392,7 @@ final class ParameterizedCommandCatalog {
 
     func openTargetCapabilities(
         for target: CommandTarget,
-        defaultOverride: OpenDisposition? = nil
+        defaultOverride: DispositionKind? = nil
     ) -> OpenTargetCapabilities? {
         let base: OpenTargetCapabilities?
         switch target {

@@ -1955,7 +1955,7 @@ final class KanbanTests: XCTestCase {
                 surface: .kanban,
                 modifiers: [],
                 defaultDisposition: .backgroundTab
-            ).disposition,
+            ),
             .backgroundTab
         )
         XCTAssertEqual(
@@ -1964,7 +1964,7 @@ final class KanbanTests: XCTestCase {
                 surface: .kanban,
                 modifiers: [],
                 defaultDisposition: .splitRight
-            ).disposition,
+            ),
             .splitRight
         )
 
@@ -1975,7 +1975,7 @@ final class KanbanTests: XCTestCase {
                 surface: .kanban,
                 modifiers: [.command, .option],
                 defaultDisposition: .splitRight
-            ).disposition,
+            ),
             .newWindow
         )
         XCTAssertEqual(
@@ -1984,7 +1984,7 @@ final class KanbanTests: XCTestCase {
                 surface: .kanban,
                 modifiers: [.command],
                 defaultDisposition: .newWindow
-            ).disposition,
+            ),
             .backgroundTab
         )
         XCTAssertEqual(
@@ -1993,19 +1993,19 @@ final class KanbanTests: XCTestCase {
                 surface: .kanban,
                 modifiers: [.shift],
                 defaultDisposition: .backgroundTab
-            ).disposition,
+            ),
             .splitRight
         )
 
-        // Explicit placement overrides both modifiers and board default
+        // Explicit disposition overrides both modifiers and board default
         XCTAssertEqual(
             WorkspaceNavigationPolicy.resolve(
                 selection: selection,
                 surface: .kanban,
                 modifiers: [.shift],
-                explicitPlacement: PanePlacement(disposition: .newWindow),
+                explicitDisposition: .newWindow,
                 defaultDisposition: .backgroundTab
-            ).disposition,
+            ),
             .newWindow
         )
     }
@@ -2017,7 +2017,7 @@ final class KanbanTests: XCTestCase {
 
         let handled = WorkspaceNavigator.execute(
             selection: .note(path: "work/card-1.md"),
-            placement: PanePlacement(disposition: .backgroundTab),
+            disposition: .backgroundTab,
             sourcePaneID: initiatingPaneID,
             controller: controller,
             availableSize: CGSize(width: 1200, height: 800),
@@ -2031,7 +2031,7 @@ final class KanbanTests: XCTestCase {
         // Also test nested child note open into split right, and fallback to new tab when container is too narrow
         let narrowHandled = WorkspaceNavigator.execute(
             selection: .note(path: "work/card-1/child.md"),
-            placement: PanePlacement(disposition: .splitRight),
+            disposition: .splitRight,
             sourcePaneID: initiatingPaneID,
             controller: controller,
             availableSize: CGSize(width: 320, height: 800),

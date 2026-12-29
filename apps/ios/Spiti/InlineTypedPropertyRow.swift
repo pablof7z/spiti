@@ -752,12 +752,12 @@ struct InlineTypedPropertyRow: View {
                 #if targetEnvironment(macCatalyst)
                 let webLinkHandler = openWebLink
                 #else
-                let webLinkHandler: ((URL, PanePlacement) -> Void)? = nil
+                let webLinkHandler: ((URL, Disposition) -> Void)? = nil
                 #endif
                 WorkspaceNavigator.openExternalURL(
                     webURL,
                     surface: .note,
-                    placement: PanePlacement(disposition: disposition),
+                    disposition: disposition,
                     openURL: openURL,
                     openWebLink: webLinkHandler
                 )

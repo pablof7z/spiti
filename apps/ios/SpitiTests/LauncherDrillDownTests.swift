@@ -72,12 +72,12 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(session.drillIn(row: belowRow, allowExecute: false), .updatedValue)
         XCTAssertEqual(session.currentTier, .root)
         XCTAssertEqual(session.selectedRowID, LauncherCommandOptionsSession.executeRowID)
-        XCTAssertEqual(session.boundArguments[CommandParameterID.disposition], .string(OpenDisposition.splitDown.wireValue))
+        XCTAssertEqual(session.boundArguments[CommandParameterID.disposition], .string(Disposition.splitDown.wireValue))
 
         XCTAssertEqual(session.drillIn(row: targetRow, allowExecute: false), .drilled)
         let rightRow = try XCTUnwrap(targetRows.first(where: { $0.title == "Split Right" }))
         XCTAssertTrue(session.applyAndExecute(row: rightRow))
-        XCTAssertEqual(session.boundArguments[CommandParameterID.disposition], .string(OpenDisposition.splitRight.wireValue))
+        XCTAssertEqual(session.boundArguments[CommandParameterID.disposition], .string(Disposition.splitRight.wireValue))
 
         XCTAssertEqual(session.drillOut(), .exitedSession(parentItemID: parentID))
     }
@@ -97,8 +97,7 @@ final class LauncherDrillDownTests: XCTestCase {
             boundArguments: [
                 NewNoteCommandArgs.directory: .string("/project/bugs"),
                 NewNoteCommandArgs.template: .string("/templates/bug"),
-                CommandParameterID.disposition: .string(OpenDisposition.splitDown.wireValue),
-                CommandParameterID.splitSize: .string("100px"),
+                CommandParameterID.disposition: .string(Disposition.splitDown(.pixels(100)).wireValue),
             ],
             canSaveAsCommand: true
         )
@@ -121,13 +120,11 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(step.arguments[NewNoteCommandArgs.directory], .literal(.string("/project/bugs")))
         XCTAssertEqual(step.arguments[NewNoteCommandArgs.template], .literal(.string("/templates/bug")))
         XCTAssertNil(step.arguments[NewNoteCommandArgs.title])
-        XCTAssertEqual(step.arguments[CommandParameterID.disposition], .literal(.string("split-down")))
-        XCTAssertEqual(step.arguments[CommandParameterID.splitSize], .literal(.string("100px")))
+        XCTAssertEqual(step.arguments[CommandParameterID.disposition], .literal(.string("split-down:100px")))
 
         let data = try JSONEncoder().encode(pipeline)
         let decoded = try JSONDecoder().decode(CommandPipeline.self, from: data)
-        XCTAssertEqual(decoded.steps.first?.arguments[CommandParameterID.disposition], .literal(.string("split-down")))
-        XCTAssertEqual(decoded.steps.first?.arguments[CommandParameterID.splitSize], .literal(.string("100px")))
+        XCTAssertEqual(decoded.steps.first?.arguments[CommandParameterID.disposition], .literal(.string("split-down:100px")))
 
         XCTAssertEqual(
             CanonicalLogicalPath.resolvedPromptPath(
@@ -213,7 +210,7 @@ final class LauncherDrillDownTests: XCTestCase {
         var state = LauncherPresentationState(
             spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: ""),
             composition: LauncherPipelineComposition(steps: [step0, step1], activeStepIndex: 1),
-            defaultParameterOverrides: [.disposition: .string(OpenDisposition.newTab.wireValue)]
+            defaultTarget: .newTab
         )
 
         let firstPop = state.popTopContext(activeScope: nil, hasVisibleDescendants: false)
@@ -225,9 +222,9 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(state.popTopContext(activeScope: nil, hasVisibleDescendants: false), .exitedComposition)
         XCTAssertNil(state.composition)
         XCTAssertTrue(state.hasActiveHeaderContext)
-        XCTAssertEqual(state.popTopContext(activeScope: nil, hasVisibleDescendants: false), .clearedDefaultParameterOverrides)
+        XCTAssertEqual(state.popTopContext(activeScope: nil, hasVisibleDescendants: false), .clearedDefaultTarget)
         XCTAssertFalse(state.hasActiveHeaderContext)
-        XCTAssertTrue(state.defaultParameterOverrides.isEmpty)
+        XCTAssertNil(state.defaultTarget)
     }
 
     func testMatchingAutoBindingsFallsBackToMayBeMissingTypedOutputs() {
@@ -236,10 +233,16 @@ final class LauncherDrillDownTests: XCTestCase {
                 stepIndex: 0,
                 commandTitle: "Mosaico Send",
                 field: PluginCommandOutputField(id: "uri", label: "URI", semanticType: .uri, mayBeMissing: true)
-            )
+            ),
+            PipelineUpstreamField(
+                stepIndex: 0,
+                commandTitle: "New Tab",
+                field: PluginCommandOutputField(id: "pane", label: "Pane", semanticType: .pane, mayBeMissing: false)
+            ),
         ]
         let bindings = BuiltInExecutableCommands.openURI.matchingAutoBindings(from: upstream)
         XCTAssertEqual(bindings[OpenURIArguments.Parameter.uri.rawValue], CommandStepArgument.output(stepIndex: 0, field: "uri"))
+        XCTAssertEqual(bindings[CommandParameterID.disposition], CommandStepArgument.output(stepIndex: 0, field: "pane"))
     }
 
     func testMountedUnifiedHeaderAndNativeListOptionsHierarchy() throws {
@@ -297,10 +300,10 @@ final class LauncherDrillDownTests: XCTestCase {
         }
         XCTAssertNotNil(findMenuButton(in: rootHost.view), "Native Menu UIButton (`launcher-view-switcher`) must be mounted at root")
 
-        // 2. ⌘T defaultParameterOverrides mounts Row 1 UIScrollView above UITextField and hides view switcher
+        // 2. ⌘T defaultTarget mounts Row 1 UIScrollView above UITextField and hides view switcher
         var state = LauncherPresentationState(
             spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: ""),
-            defaultParameterOverrides: [.disposition: .string(OpenDisposition.newTab.wireValue)]
+            defaultTarget: .newTab
         )
         let binding = Binding(get: { state }, set: { state = $0 })
         let host = UIHostingController(
@@ -376,9 +379,10 @@ final class LauncherDrillDownTests: XCTestCase {
         )
 
         let descriptor = try XCTUnwrap(store.commandCatalog.command(id: CommandID.layoutSwitch))
-        XCTAssertEqual(descriptor.parameters.count, 1)
-        XCTAssertEqual(descriptor.parameters[0].id, LayoutSwitchArgs.layout)
+        XCTAssertEqual(descriptor.parameters.map(\.id), [LayoutSwitchArgs.layout, CommandParameterID.disposition])
         XCTAssertFalse(descriptor.parameters[0].isOptional)
+        XCTAssertTrue(descriptor.parameters[1].isOptional)
+        XCTAssertEqual(OpenTargetCapabilities(from: descriptor.parameters), .windowOnly)
 
         let completions = await store.commandCatalog.completeArgument(
             canonicalCommandID: CommandID.layoutSwitch,
@@ -516,15 +520,13 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(session.boundArguments[NewNoteCommandArgs.directory]?.stringValue, "/projects/spiti")
     }
 
-    func testSplitSizeIsLayer1DynamicParameterOfDispositionAndPrunesOnNonSplit() throws {
+    func testDispositionEncodesSplitSizeInlineInSingleToken() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
 
         let dispRowID = "option.param.\(CommandParameterID.disposition)"
-        let sizeRowID = "option.param.\(CommandParameterID.splitSize)"
 
-        // 1. Command Options hides Split Width/Height until a split target is selected
         var session = LauncherCommandOptionsSession(
             commandID: CommandID.newNote,
             title: "New Note",
@@ -534,37 +536,26 @@ final class LauncherDrillDownTests: XCTestCase {
             parameters: BuiltInExecutableCommands.newNote.parameters
         )
         let initialRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
-        XCTAssertNil(initialRows.first(where: { $0.id == sizeRowID }))
-
-        // 2. Selecting Split Right reveals Layer-1 dynamic Split Width parameter; setting 33% binds split-size
         let targetRow = try XCTUnwrap(initialRows.first(where: { $0.id == dispRowID }))
+
+        // Typing a sized split token in Target offers and binds the single-token Disposition directly.
         XCTAssertEqual(session.drillIn(row: targetRow, allowExecute: false), .drilled)
-        let splitRightRow = try XCTUnwrap(
-            session.rows(query: "split right", catalog: store.commandCatalog, completions: []).first
-        )
-        XCTAssertEqual(session.drillIn(row: splitRightRow, allowExecute: false), .updatedValue)
+        let sizedRows = session.rows(query: "split-right:360px", catalog: store.commandCatalog, completions: [])
+        let sizedRow = try XCTUnwrap(sizedRows.first)
+        XCTAssertEqual(sizedRow.title, "Split Right · 360px")
+        XCTAssertEqual(session.drillIn(row: sizedRow, allowExecute: false), .updatedValue)
+        XCTAssertEqual(session.boundArguments[CommandParameterID.disposition], .string("split-right:360px"))
 
         let afterSplitRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
-        let sizeRow = try XCTUnwrap(afterSplitRows.first(where: { $0.id == sizeRowID }))
-        XCTAssertEqual(sizeRow.title, "Width")
+        XCTAssertEqual(afterSplitRows.first(where: { $0.id == dispRowID })?.valueBadge, "Split Right · 360px")
 
-        XCTAssertEqual(session.drillIn(row: sizeRow, allowExecute: false), .drilled)
-        XCTAssertEqual(session.currentTier, .parameter(CommandParameterID.splitSize))
-        let customRows = session.rows(query: "360px", catalog: store.commandCatalog, completions: [])
-        let customRow = try XCTUnwrap(customRows.first)
-        XCTAssertEqual(session.drillIn(row: customRow, allowExecute: false), .updatedValue)
-        XCTAssertEqual(session.boundArguments[CommandParameterID.splitSize], .string("360px"))
-
-        // 3. Switching to New Tab prunes split-size automatically via ParameterTypeRegistry provenance
-        let updatedRootRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
-        let targetRow2 = try XCTUnwrap(updatedRootRows.first(where: { $0.id == dispRowID }))
+        // Switching to New Tab replaces the single disposition token cleanly with no sibling parameter left behind.
+        let targetRow2 = try XCTUnwrap(afterSplitRows.first(where: { $0.id == dispRowID }))
         XCTAssertEqual(session.drillIn(row: targetRow2, allowExecute: false), .drilled)
         let newTabRow = try XCTUnwrap(
             session.rows(query: "new tab", catalog: store.commandCatalog, completions: []).first
         )
         XCTAssertEqual(session.drillIn(row: newTabRow, allowExecute: false), .updatedValue)
-        XCTAssertNil(session.boundArguments[CommandParameterID.splitSize])
-        let afterNewTabRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
-        XCTAssertNil(afterNewTabRows.first(where: { $0.id == sizeRowID }))
+        XCTAssertEqual(session.boundArguments[CommandParameterID.disposition], .string("new-tab"))
     }
 }

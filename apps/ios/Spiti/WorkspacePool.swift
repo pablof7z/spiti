@@ -104,7 +104,6 @@ final class WorkspacePool: ObservableObject {
     var windowLocations: [UUID: WorkspaceLocation] = [:]
     private var windowActiveStates: [UUID: Bool] = [:]
     var windowSceneIDs: [UUID: String] = [:]
-    private var activeLayoutByWindow: [UUID: WorkspaceLayoutID] = [:]
     var detachedWindowIDs: Set<UUID> = []
     private var prewarmTask: Task<Void, Never>?
     private var memoryWarningObserver: NSObjectProtocol?
@@ -354,7 +353,6 @@ final class WorkspacePool: ObservableObject {
         }
         if isDetached {
             detachedWindowIDs.insert(windowID)
-            activeLayoutByWindow.removeValue(forKey: windowID)
         } else {
             detachedWindowIDs.remove(windowID)
         }
@@ -394,47 +392,6 @@ final class WorkspacePool: ObservableObject {
         )
     }
 
-    func setWindowActiveLayout(_ layoutID: WorkspaceLayoutID, for windowID: UUID) {
-        guard !detachedWindowIDs.contains(windowID) else { return }
-        activeLayoutByWindow[windowID] = layoutID
-    }
-
-    func windowOwning(
-        layoutID: WorkspaceLayoutID,
-        in location: WorkspaceLocation,
-        excluding windowID: UUID
-    ) -> UUID? {
-        for (otherWindowID, otherLayoutID) in activeLayoutByWindow
-        where otherWindowID != windowID
-            && !detachedWindowIDs.contains(otherWindowID)
-            && otherLayoutID == layoutID
-            && windowLocations[otherWindowID] == location {
-            return otherWindowID
-        }
-        return nil
-    }
-
-    @discardableResult
-    func focusWindow(_ windowID: UUID) -> Bool {
-        #if targetEnvironment(macCatalyst)
-        guard let targetSceneID = windowSceneIDs[windowID] else { return false }
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene,
-                  windowScene.session.persistentIdentifier == targetSceneID else {
-                continue
-            }
-            UIApplication.shared.requestSceneSessionActivation(
-                windowScene.session,
-                userActivity: nil,
-                options: nil,
-                errorHandler: nil
-            )
-            return true
-        }
-        #endif
-        return false
-    }
-
     func setWindowActive(_ windowID: UUID, isActive: Bool) {
         windowActiveStates[windowID] = isActive
         if isActive {
@@ -451,7 +408,6 @@ final class WorkspacePool: ObservableObject {
         windowLocations.removeValue(forKey: windowID)
         windowActiveStates.removeValue(forKey: windowID)
         windowSceneIDs.removeValue(forKey: windowID)
-        activeLayoutByWindow.removeValue(forKey: windowID)
         detachedWindowIDs.remove(windowID)
         let crossedToZero = windowRegistry.unregisterWindow(id: windowID)
         #if targetEnvironment(macCatalyst)
@@ -676,7 +632,7 @@ final class WorkspacePool: ObservableObject {
             return .unavailable(reason: "That note is unavailable.")
         }
 
-        if deepLink.placement?.disposition == .newWindow {
+        if deepLink.disposition == .newWindow {
             if activate {
                 SpitiMacAppDelegate.allowWindowCreation()
                 MacMenuBarBridge.shared.activateApp()
@@ -691,7 +647,7 @@ final class WorkspacePool: ObservableObject {
                let dispatcher = commandRouter.dispatcher(forSceneID: sceneID) {
                 return await dispatcher.openResolvedURI(
                     deepLink.path,
-                    placement: PanePlacement(disposition: .currentPane),
+                    disposition: .currentPane,
                     dismissNavigationOverlays: activate
                 )
             }
@@ -720,7 +676,7 @@ final class WorkspacePool: ObservableObject {
             if activate { MacMenuBarBridge.shared.activateApp() }
             return await dispatcher.openResolvedURI(
                 deepLink.path,
-                placement: deepLink.placement ?? PanePlacement(disposition: .currentPane),
+                disposition: deepLink.disposition ?? .currentPane,
                 dismissNavigationOverlays: activate
             )
         }

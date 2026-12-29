@@ -4,10 +4,10 @@
 
 import SpitiPluginKit
 
-/// Kanban-owned allowed open targets (subset of generic `OpenDisposition`).
+/// Kanban-owned allowed open targets (subset of generic `DispositionKind`).
 enum KanbanOpenTargets {
-    static let defaultDisposition: OpenDisposition = .currentPane
-    static let allowed: [OpenDisposition] = [.currentPane, .splitRight, .splitDown, .newTab, .backgroundTab, .newWindow]
+    static let defaultDisposition: DispositionKind = .currentPane
+    static let allowed: [DispositionKind] = [.currentPane, .splitRight, .splitDown, .newTab, .backgroundTab, .newWindow]
     static let capabilities = OpenTargetCapabilities(
         defaultDisposition: defaultDisposition,
         supported: Set(allowed)

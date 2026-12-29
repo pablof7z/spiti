@@ -101,7 +101,7 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
                 descriptor: descriptor,
                 capabilities: .allPaneTargets(default: .newTab)
             ),
-            placement: nil,
+            disposition: nil,
             revealIfOpen: false
         )
         return .object([

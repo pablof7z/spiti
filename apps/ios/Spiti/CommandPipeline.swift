@@ -77,21 +77,8 @@ struct CommandPipelineStep: Codable, Hashable, Identifiable, Sendable {
         pluginDynamic: [DynamicParameterGroup] = [],
         keeping savedBindings: Set<String> = []
     ) {
-        let currentLiterals = literalArguments(in: arguments)
         let currentSchema = ParameterTypeRegistry.shared.resolveSchema(
             base: baseParameters,
-            boundArguments: currentLiterals,
-            pluginDynamic: pluginDynamic
-        )
-        var nextLiterals = currentLiterals
-        if let binding, case .literal(let value) = binding, value.isBoundValue {
-            nextLiterals[parameterID] = value
-        } else {
-            nextLiterals.removeValue(forKey: parameterID)
-        }
-        let nextSchema = ParameterTypeRegistry.shared.resolveSchema(
-            base: baseParameters,
-            boundArguments: nextLiterals,
             pluginDynamic: pluginDynamic
         )
         let nextBindings = ParameterTypeRegistry.shared.mutateBinding(
@@ -99,7 +86,7 @@ struct CommandPipelineStep: Codable, Hashable, Identifiable, Sendable {
             set: binding,
             for: parameterID,
             previousSchema: currentSchema,
-            nextSchema: nextSchema
+            nextSchema: currentSchema
         )
         // Preserve explicitly saved non-literal bindings if requested
         var merged = nextBindings
@@ -155,7 +142,6 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
             let dynamicGroups = schemas[filled.steps[index].schemaInput(for: command.parameters)]?.groups ?? []
             let resolved = ParameterTypeRegistry.shared.resolveSchema(
                 base: command.parameters,
-                boundArguments: filled.steps[index].literalArguments,
                 pluginDynamic: dynamicGroups
             )
             for param in resolved.parameters where !param.isOptional {
@@ -258,7 +244,6 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
                     : [DynamicParameterGroup(parentParameterID: "_dynamic", parameters: dynamicParameters[step.id] ?? [])]
                 let resolved = ParameterTypeRegistry.shared.resolveSchema(
                     base: command.parameters,
-                    boundArguments: step.literalArguments,
                     pluginDynamic: pluginGroups
                 )
                 for parameter in resolved.parameters where !parameter.isOptional && !implicit.contains(parameter.id) {
@@ -321,7 +306,6 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
                 : [DynamicParameterGroup(parentParameterID: "_dynamic", parameters: dynamicParameters[step.id] ?? [])]
             let resolved = ParameterTypeRegistry.shared.resolveSchema(
                 base: base,
-                boundArguments: step.literalArguments,
                 pluginDynamic: pluginGroups
             )
             let key = step.runtimeInputKey(parameterID: slot.parameterID, stepIndex: slot.stepIndex)

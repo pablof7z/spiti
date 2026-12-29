@@ -396,7 +396,6 @@ final class WorkspaceLayoutController: ObservableObject {
             pane.history = [WorkspaceHistoryEntry(selection: .empty)]
             pane.historyIndex = 0
             pane.pendingAutoFocusPath = nil
-            pane.targetName = nil
         }
         pruneHandles(paneIDs: [paneID])
         onPanesClosed?([paneID])

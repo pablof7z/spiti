@@ -2020,19 +2020,19 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         surface: .note,
                         capabilities: .webLink(surface: .note)
                     ) { disposition in
-                        openLinkInSplit(webURL.absoluteString, PanePlacement(disposition: disposition))
+                        openLinkInSplit(webURL.absoluteString, disposition)
                     }
                     return UIMenu(children: pluginMenuElements + [UIMenu(options: .displayInline, children: webActions)] + suggestedActions + [editAction])
                 } else if let hoverTarget = parent.resolveHoverTarget?("link-menu", link.target),
                           let hoverCapabilities = hoverTarget.capabilities,
                           hoverCapabilities.supported.contains(.splitRight) || hoverCapabilities.supported.contains(.newTab) {
-                    let dispositions: [OpenDisposition] = [.splitRight, .splitDown, .newTab, .newWindow].filter { hoverCapabilities.supported.contains($0) }
+                    let dispositions: [DispositionKind] = [.splitRight, .splitDown, .newTab, .newWindow].filter { hoverCapabilities.supported.contains($0) }
                     let linkActions = WorkspaceNavigator.openDispositionContextActions(
                         dispositions: dispositions,
                         surface: .note,
                         capabilities: hoverCapabilities
                     ) { disposition in
-                        openLinkInSplit(link.target, PanePlacement(disposition: disposition))
+                        openLinkInSplit(link.target, disposition)
                     }
                     return UIMenu(children: pluginMenuElements + [UIMenu(options: .displayInline, children: linkActions)] + suggestedActions + [editAction])
                 } else if !WorkspacePath.isExternalURL(link.target),
@@ -2042,7 +2042,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         surface: .note,
                         capabilities: .allPaneTargets()
                     ) { disposition in
-                        openLinkInSplit(link.target, PanePlacement(disposition: disposition))
+                        openLinkInSplit(link.target, disposition)
                     }
                     return UIMenu(children: pluginMenuElements + [UIMenu(options: .displayInline, children: noteActions)] + suggestedActions + [editAction])
                 }

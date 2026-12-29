@@ -49,7 +49,7 @@ struct SegmentedNoteEditor: View {
     let imageProvider: (String) -> UIImage?
 
     let onEdit: (_ original: String, _ updated: String, _ snapshot: PeerNoteEditSnapshot?) -> Bool
-    let onOpenLinkedTarget: (String, OpenDisposition?) -> Void
+    let onOpenLinkedTarget: (String, Disposition?) -> Void
     var onOpenWorkspacePage: ((String) -> Void)? = nil
     let onOpenCreatedPage: (String) -> Void
     let onOpenPendingSubNote: (MarkdownBlock) -> Void

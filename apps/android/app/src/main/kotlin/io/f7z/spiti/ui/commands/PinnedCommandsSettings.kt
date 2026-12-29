@@ -21,10 +21,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import io.f7z.spiti.domain.views.PathPinnedCommand
 import io.f7z.spiti.domain.views.CommandParameterID
-import io.f7z.spiti.domain.views.OpenDisposition
+import io.f7z.spiti.domain.views.Disposition
+import io.f7z.spiti.domain.views.DispositionKind
+import io.f7z.spiti.domain.views.PathPinnedCommand
 import io.f7z.spiti.domain.views.ResolvedPinnedCommand
+import io.f7z.spiti.domain.views.SplitPaneSize
 
 @Composable
 fun PinnedCommandsSettings(
@@ -112,12 +114,19 @@ private fun PinnedCommandEditor(
     var directory by remember(pin) { mutableStateOf(pin.arguments["directory"].orEmpty()) }
     var uriArg by remember(pin) { mutableStateOf(pin.arguments["uri"].orEmpty()) }
     var disposition by remember(pin) { mutableStateOf(pin.disposition) }
+    var splitSizeText by remember(pin) {
+        mutableStateOf((pin.disposition as? Disposition.Split)?.size?.wireValue.orEmpty())
+    }
     var dispositionMenu by remember { mutableStateOf(false) }
+    var splitSizeMenu by remember { mutableStateOf(false) }
     var remove by remember { mutableStateOf(false) }
 
     val commandId = pin.commandId.ifBlank { WorkspaceCommandID.NEW_NOTE }
     val isOpenUri = commandId == WorkspaceCommandID.OPEN_URI
-    val valid = if (isOpenUri) {
+    val splitSizeValid = disposition !is Disposition.Split ||
+        splitSizeText.isBlank() ||
+        SplitPaneSize.parse(splitSizeText) != null
+    val valid = splitSizeValid && if (isOpenUri) {
         uriArg.isNotBlank()
     } else {
         directory.isBlank() || validDirectory(directory)
@@ -167,20 +176,65 @@ private fun PinnedCommandEditor(
                 }
                 androidx.compose.foundation.layout.Box {
                     TextButton(onClick = { dispositionMenu = true }) {
-                        Text(disposition?.wireValue ?: "Open in: Default")
+                        Text(disposition?.wireValue ?: "Target: Default")
                     }
                     DropdownMenu(expanded = dispositionMenu, onDismissRequest = { dispositionMenu = false }) {
                         DropdownMenuItem(text = { Text("Default") }, onClick = {
                             disposition = null
+                            splitSizeText = ""
                             dispositionMenu = false
                         })
-                        OpenDisposition.wireDispositions.forEach { option ->
+                        DispositionKind.wireKinds.forEach { option ->
                             DropdownMenuItem(text = { Text(option.wireValue) }, onClick = {
-                                disposition = option
+                                val dir = option.splitDirection
+                                if (dir != null) {
+                                    val existingSize = (disposition as? Disposition.Split)?.size
+                                    disposition = Disposition.Split(dir, existingSize)
+                                    splitSizeText = existingSize?.wireValue.orEmpty()
+                                } else {
+                                    disposition = option.defaultDisposition
+                                    splitSizeText = ""
+                                }
                                 dispositionMenu = false
                             })
                         }
                     }
+                }
+                val activeSplit = disposition as? Disposition.Split
+                if (activeSplit != null) {
+                    androidx.compose.foundation.layout.Box {
+                        TextButton(onClick = { splitSizeMenu = true }) {
+                            Text(activeSplit.size?.shortLabel?.let { "Split size: $it" } ?: "Split size: Default")
+                        }
+                        DropdownMenu(expanded = splitSizeMenu, onDismissRequest = { splitSizeMenu = false }) {
+                            DropdownMenuItem(text = { Text("Default") }, onClick = {
+                                disposition = activeSplit.copy(size = null)
+                                splitSizeText = ""
+                                splitSizeMenu = false
+                            })
+                            SplitPaneSize.presets.forEach { preset ->
+                                DropdownMenuItem(text = { Text(preset.label) }, onClick = {
+                                    disposition = activeSplit.copy(size = preset.size)
+                                    splitSizeText = preset.size.wireValue
+                                    splitSizeMenu = false
+                                })
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = splitSizeText,
+                        onValueChange = { raw ->
+                            splitSizeText = raw
+                            val trimmed = raw.trim()
+                            disposition = activeSplit.copy(
+                                size = if (trimmed.isEmpty()) null else SplitPaneSize.parse(trimmed),
+                            )
+                        },
+                        label = { Text("Custom split size (e.g. 33%, 360px)") },
+                        isError = !splitSizeValid,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
                 if (onRemove != null) TextButton(onClick = { remove = true }) { Text("Remove pinned command") }
             }
@@ -199,7 +253,6 @@ private fun PinnedCommandEditor(
                     val chosenDisp = disposition
                     if (chosenDisp == null) {
                         nextArgs.remove(CommandParameterID.DISPOSITION)
-                        nextArgs.remove(CommandParameterID.SPLIT_SIZE)
                     } else {
                         nextArgs[CommandParameterID.DISPOSITION] = chosenDisp.wireValue
                     }

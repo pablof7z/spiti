@@ -217,16 +217,16 @@ final class WorkspaceNavigatorTests: XCTestCase {
 
         // Custom remapped chords apply uniformly
         XCTAssertEqual(
-            WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.shift], modifierMap: customMap).disposition,
+            WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.shift], modifierMap: customMap),
             .newWindow
         )
         XCTAssertEqual(
-            WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.option], modifierMap: customMap).disposition,
+            WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.option], modifierMap: customMap),
             .backgroundTab
         )
         // Explicit `.option` binding in modifierMap takes precedence over web-link Option flip
         XCTAssertEqual(
-            WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.option], modifierMap: customMap).disposition,
+            WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.option], modifierMap: customMap),
             .backgroundTab
         )
 
@@ -237,7 +237,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
                 surface: .launcher,
                 modifiers: [.shift],
                 modifierMap: .defaults
-            ).disposition,
+            ),
             .currentPane
         )
         XCTAssertEqual(
@@ -246,7 +246,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
                 surface: .launcher,
                 modifiers: [.command, .option],
                 modifierMap: .defaults
-            ).disposition,
+            ),
             .newWindow
         )
 
@@ -257,7 +257,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
                 surface: .launcher,
                 modifiers: [.command, .option],
                 modifierMap: .defaults
-            ).disposition,
+            ),
             .currentPane
         )
     }
@@ -321,32 +321,32 @@ final class WorkspaceNavigatorTests: XCTestCase {
         let web = WorkspaceSidebarSelection.web(url: url.absoluteString)
         let blankWeb = WorkspaceSidebarSelection.web(url: WorkspacePath.blankBrowserURLString)
 
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note).disposition, .currentPane)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note).disposition, .externalApp)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane).disposition, .currentPane)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: blankWeb, surface: .note).disposition, .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note), .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note), .externalApp)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane), .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: blankWeb, surface: .note), .currentPane)
 
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .command).disposition, .backgroundTab)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .command).disposition, .backgroundTab)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .shift).disposition, .splitRight)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .shift).disposition, .splitRight)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.command, .shift]).disposition, .newTab)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.command, .shift]).disposition, .newTab)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.command, .option]).disposition, .newWindow)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: [.command, .option]).disposition, .newWindow)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.command, .option]).disposition, .newWindow)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .command), .backgroundTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .command), .backgroundTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .shift), .splitRight)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .shift), .splitRight)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.command, .shift]), .newTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.command, .shift]), .newTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.command, .option]), .newWindow)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: [.command, .option]), .newWindow)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.command, .option]), .newWindow)
 
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: .option).disposition, .externalApp)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .option).disposition, .currentPane)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .option).disposition, .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: .option), .externalApp)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .option), .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .option), .currentPane)
 
         XCTAssertEqual(
             WorkspaceNavigationPolicy.resolve(
                 selection: note,
                 surface: .note,
                 modifiers: .command,
-                explicitPlacement: PanePlacement(disposition: .splitLeft)
-            ).disposition,
+                explicitDisposition: .splitLeft
+            ),
             .splitLeft
         )
     }
@@ -362,7 +362,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
 
         let handled = WorkspaceNavigator.execute(
             selection: .note(path: "notes/overflow.md"),
-            placement: PanePlacement(disposition: .splitRight),
+            disposition: .splitRight,
             sourcePaneID: controller.activePaneID,
             controller: controller,
             availableSize: CGSize(width: 480, height: 600),
@@ -385,7 +385,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
 
         WorkspaceNavigator.execute(
             selection: .note(path: "notes/left.md"),
-            placement: PanePlacement(disposition: .splitLeft),
+            disposition: .splitLeft,
             sourcePaneID: originalPaneID,
             controller: controller,
             availableSize: CGSize(width: 1000, height: 600),
@@ -409,7 +409,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
         let handled = WorkspaceNavigator.execute(
             selection: .note(path: "notes/detached.md"),
             autoFocus: true,
-            placement: PanePlacement(disposition: .newWindow),
+            disposition: .newWindow,
             sourcePaneID: controller.activePaneID,
             controller: controller,
             availableSize: CGSize(width: 1000, height: 700),
@@ -427,7 +427,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
 
         let fallbackHandled = WorkspaceNavigator.execute(
             selection: .note(path: "notes/fallback.md"),
-            placement: PanePlacement(disposition: .newWindow),
+            disposition: .newWindow,
             sourcePaneID: controller.activePaneID,
             controller: controller,
             availableSize: CGSize(width: 1000, height: 700),
@@ -497,7 +497,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
         // Plain click uses the plugin target's default disposition (.newTab).
         WorkspaceNavigator.openPluginTarget(
             pane.navigationTarget,
-            placement: nil,
+            disposition: nil,
             revealIfOpen: false,
             surface: .note,
             sourcePaneID: controller.activePaneID,
@@ -513,7 +513,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
         MacKeyModifiers.record(flags: [.shift])
         WorkspaceNavigator.openPluginTarget(
             pane.navigationTarget,
-            placement: nil,
+            disposition: nil,
             revealIfOpen: false,
             surface: .note,
             sourcePaneID: controller.activePaneID,

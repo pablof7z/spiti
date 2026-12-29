@@ -157,7 +157,7 @@ public final class MacRelauncherCoordinator: ObservableObject {
             lifecycleHost.openNote(
                 inGroup: payload.group,
                 logicalPath: path,
-                placement: PanePlacement(disposition: .newTab)
+                disposition: .newTab
             )
         }
     }
@@ -241,7 +241,7 @@ public final class MacRelauncherCoordinator: ObservableObject {
             lifecycleHost.openNote(
                 inGroup: changelogGroup,
                 logicalPath: path,
-                placement: PanePlacement(disposition: .newTab)
+                disposition: .newTab
             )
         }
     }

@@ -36,7 +36,7 @@ struct WorkspaceURIAddress {
     let rawValue: String
     let destination: Destination
 
-    @MainActor var defaultExternalDisposition: OpenDisposition? {
+    @MainActor var defaultExternalDisposition: DispositionKind? {
         if case .url(.web) = destination { return WorkspaceNavigator.browserDefaultDisposition }
         return nil
     }
@@ -89,7 +89,7 @@ enum WorkspaceURINavigation {
                 workspaceAddress: link.workspaceAddress,
                 path: mapped.authoredPath,
                 itemID: link.itemID,
-                placement: link.placement
+                disposition: link.disposition
             ) else { return argument }
             return .string(updated.uri.absoluteString)
         case .workspace(.folder), .workspace(.groupInvite), .workspace(.devicePairing), .url:
@@ -130,19 +130,19 @@ extension WorkspaceNavigator {
     static func ownedURIDestination(
         _ route: WorkspaceOwnedURI,
         currentWorkspaceAddress: SpitiWorkspaceAddress,
-        placement: PanePlacement?,
+        disposition: Disposition?,
         allowsWorkspaceChange: Bool
     ) -> OwnedURIDestination {
         if case .note(let link) = route {
-            let effective = placement ?? link.placement ?? PanePlacement(disposition: .currentPane)
+            let effective = disposition ?? link.disposition ?? .currentPane
             #if !targetEnvironment(macCatalyst)
-            if effective.disposition != .currentPane {
+            if effective != .currentPane {
                 return .unavailable("This device opens links in the current workspace.")
             }
             #endif
             if link.workspaceAddress == currentWorkspaceAddress,
-               effective.disposition != .newWindow && effective.disposition != .externalApp {
-                return .existingNote(link.withPlacement(effective))
+               effective != .newWindow && effective != .externalApp {
+                return .existingNote(link.withDisposition(effective))
             }
         }
         guard allowsWorkspaceChange else {
@@ -173,12 +173,12 @@ extension WorkspaceNavigator {
 
     static func openSystemTarget(
         _ target: ResolvedWorkspaceURL,
-        placement: PanePlacement? = nil,
+        disposition: Disposition? = nil,
         hasPaneOptions: Bool = false,
         using open: (URL) async -> Bool
     ) async -> SystemURIOpenOutcome {
         guard !hasPaneOptions,
-              placement == nil || placement?.disposition == .externalApp || placement?.disposition == .currentPane else {
+              disposition == nil || disposition == .externalApp || disposition == .currentPane else {
             return .unavailable("This link opens in an external app and cannot be placed in a pane.")
         }
         guard canOpenInSystem(target) else {

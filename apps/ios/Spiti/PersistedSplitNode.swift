@@ -1,4 +1,5 @@
 import Foundation
+import SpitiPluginKit
 
 // MARK: - Persistence Models
 
@@ -6,8 +7,7 @@ indirect enum PersistedSplitNode: Codable, Equatable {
     case leaf(
         id: UUID,
         selection: WorkspaceSidebarSelection,
-        webTitle: String? = nil,
-        targetName: String? = nil
+        webTitle: String? = nil
     )
     case split(id: UUID, axis: SplitAxis, ratio: Double, first: PersistedSplitNode, second: PersistedSplitNode)
 
@@ -16,7 +16,6 @@ indirect enum PersistedSplitNode: Codable, Equatable {
         case id
         case selection
         case webTitle
-        case targetName
         case axis
         case ratio
         case first
@@ -41,8 +40,7 @@ indirect enum PersistedSplitNode: Codable, Equatable {
             self = .leaf(
                 id: pane.id,
                 selection: persisted,
-                webTitle: Self.cleanedWebTitle(pane.webTitle, for: persisted),
-                targetName: pane.selection.isPendingURI ? nil : pane.targetName
+                webTitle: Self.cleanedWebTitle(pane.webTitle, for: persisted)
             )
         case .split(let id, let axis, let ratio, let first, let second):
             self = .split(
@@ -57,13 +55,12 @@ indirect enum PersistedSplitNode: Codable, Equatable {
 
     func toSplitNode() -> SplitNode {
         switch self {
-        case .leaf(let id, let selection, let webTitle, let targetName):
+        case .leaf(let id, let selection, let webTitle):
             let persisted = selection.persistedSelection
             return .leaf(WorkspacePaneState(
                 id: id,
                 selection: persisted,
-                webTitle: Self.cleanedWebTitle(webTitle, for: persisted),
-                targetName: PaneTargetName(targetName)?.value
+                webTitle: Self.cleanedWebTitle(webTitle, for: persisted)
             ))
         case .split(let id, let axis, let ratio, let first, let second):
             return .split(
@@ -80,11 +77,10 @@ indirect enum PersistedSplitNode: Codable, Equatable {
         _ replacement: (WorkspaceSidebarSelection) -> WorkspaceSidebarSelection?
     ) -> PersistedSplitNode {
         switch self {
-        case .leaf(let id, let selection, let webTitle, let targetName):
+        case .leaf(let id, let selection, let webTitle):
             guard let next = replacement(selection) else { return self }
             return .leaf(
-                id: id, selection: next, webTitle: Self.cleanedWebTitle(webTitle, for: next),
-                targetName: targetName
+                id: id, selection: next, webTitle: Self.cleanedWebTitle(webTitle, for: next)
             )
         case .split(let id, let axis, let ratio, let first, let second):
             return .split(
@@ -102,12 +98,10 @@ indirect enum PersistedSplitNode: Codable, Equatable {
         case .leaf:
             let selection = try container.decode(WorkspaceSidebarSelection.self, forKey: .selection)
             let directTitle = try container.decodeIfPresent(String.self, forKey: .webTitle)
-            let targetName = try container.decodeIfPresent(String.self, forKey: .targetName)
             self = .leaf(
                 id: id,
                 selection: selection,
-                webTitle: Self.cleanedWebTitle(directTitle, for: selection),
-                targetName: PaneTargetName(targetName)?.value
+                webTitle: Self.cleanedWebTitle(directTitle, for: selection)
             )
         case .split:
             let axis = try container.decode(SplitAxis.self, forKey: .axis)
@@ -127,13 +121,12 @@ indirect enum PersistedSplitNode: Codable, Equatable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .leaf(let id, let selection, let webTitle, let targetName):
+        case .leaf(let id, let selection, let webTitle):
             let persisted = selection.persistedSelection
             try container.encode(Kind.leaf, forKey: .kind)
             try container.encode(id, forKey: .id)
             try container.encode(persisted, forKey: .selection)
             try container.encodeIfPresent(Self.cleanedWebTitle(webTitle, for: persisted), forKey: .webTitle)
-            try container.encodeIfPresent(PaneTargetName(targetName)?.value, forKey: .targetName)
         case .split(let id, let axis, let ratio, let first, let second):
             try container.encode(Kind.split, forKey: .kind)
             try container.encode(id, forKey: .id)

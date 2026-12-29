@@ -8,14 +8,14 @@ import org.junit.Test
 class PathPinnedCommandsTest {
     @Test
     fun roundTripsPinnedCommandsWithCanonicalArguments() {
+        val splitRight = Disposition.Split(SplitDirection.RIGHT, SplitPaneSize.Fraction(0.33))
         val pin = PathPinnedCommand(
             id = "bug-report",
             commandId = "workspace.new-note",
             arguments = mapOf(
                 "template" to "/templates/bug",
                 "directory" to "work",
-                CommandParameterID.DISPOSITION to OpenDisposition.SPLIT_RIGHT.wireValue,
-                CommandParameterID.SPLIT_SIZE to SplitPaneSize.ONE_THIRD.wireValue,
+                CommandParameterID.DISPOSITION to splitRight.wireValue,
             ),
             label = "Bug Report",
             icon = "ant",
@@ -25,8 +25,8 @@ class PathPinnedCommandsTest {
         val encoded = node.toJsonString()!!
         assertTrue(encoded.contains("\"pinned_commands\""))
         assertTrue(encoded.contains("\"command_id\""))
-        assertTrue(encoded.contains("\"split-right\""))
-        assertTrue(encoded.contains("\"33%\""))
+        assertTrue(encoded.contains("\"split-right:33%\""))
+        assertFalse(encoded.contains("\"split-size\""))
         assertFalse(encoded.contains("\"quick_actions\""))
         assertFalse(encoded.contains("\"split_right\""))
 
@@ -37,8 +37,8 @@ class PathPinnedCommandsTest {
         assertEquals("workspace.new-note", pins[0].commandId)
         assertEquals("/templates/bug", pins[0].arguments["template"])
         assertEquals("work", pins[0].arguments["directory"])
-        assertEquals(OpenDisposition.SPLIT_RIGHT.wireValue, pins[0].arguments[CommandParameterID.DISPOSITION])
-        assertEquals(SplitPaneSize.ONE_THIRD.wireValue, pins[0].arguments[CommandParameterID.SPLIT_SIZE])
+        assertEquals(splitRight.wireValue, pins[0].arguments[CommandParameterID.DISPOSITION])
+        assertEquals(splitRight, pins[0].disposition)
     }
 
     @Test

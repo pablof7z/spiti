@@ -1,9 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "version": 1,
+  "version": 2,
   "parameterIDs": {
-    "disposition": "disposition",
-    "splitSize": "split-size"
+    "disposition": "disposition"
   },
   "dispositions": [
     {
@@ -11,7 +10,7 @@
       "rustVariant": "CurrentPane",
       "kotlinCase": "CURRENT_PANE",
       "wireValue": "current",
-      "isSplit": false,
+      "splitDirection": null,
       "splitAxis": null,
       "isWire": true
     },
@@ -20,7 +19,7 @@
       "rustVariant": "NewTab",
       "kotlinCase": "NEW_TAB",
       "wireValue": "new-tab",
-      "isSplit": false,
+      "splitDirection": null,
       "splitAxis": null,
       "isWire": true
     },
@@ -29,7 +28,7 @@
       "rustVariant": "BackgroundTab",
       "kotlinCase": "BACKGROUND_TAB",
       "wireValue": "background-tab",
-      "isSplit": false,
+      "splitDirection": null,
       "splitAxis": null,
       "isWire": true
     },
@@ -38,7 +37,7 @@
       "rustVariant": "SplitRight",
       "kotlinCase": "SPLIT_RIGHT",
       "wireValue": "split-right",
-      "isSplit": true,
+      "splitDirection": "right",
       "splitAxis": "vertical",
       "isWire": true
     },
@@ -47,7 +46,7 @@
       "rustVariant": "SplitLeft",
       "kotlinCase": "SPLIT_LEFT",
       "wireValue": "split-left",
-      "isSplit": true,
+      "splitDirection": "left",
       "splitAxis": "vertical",
       "isWire": true
     },
@@ -56,7 +55,7 @@
       "rustVariant": "SplitDown",
       "kotlinCase": "SPLIT_DOWN",
       "wireValue": "split-down",
-      "isSplit": true,
+      "splitDirection": "down",
       "splitAxis": "horizontal",
       "isWire": true
     },
@@ -65,7 +64,7 @@
       "rustVariant": "SplitUp",
       "kotlinCase": "SPLIT_UP",
       "wireValue": "split-up",
-      "isSplit": true,
+      "splitDirection": "up",
       "splitAxis": "horizontal",
       "isWire": true
     },
@@ -74,7 +73,7 @@
       "rustVariant": "NewWindow",
       "kotlinCase": "NEW_WINDOW",
       "wireValue": "new-window",
-      "isSplit": false,
+      "splitDirection": null,
       "splitAxis": null,
       "isWire": true
     },
@@ -83,7 +82,7 @@
       "rustVariant": "ExternalApp",
       "kotlinCase": "EXTERNAL_APP",
       "wireValue": "external",
-      "isSplit": false,
+      "splitDirection": null,
       "splitAxis": null,
       "isWire": false
     }

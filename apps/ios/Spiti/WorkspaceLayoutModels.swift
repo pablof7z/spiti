@@ -14,20 +14,6 @@ extension EnvironmentValues {
 }
 import SpitiPluginKit
 
-enum SplitAxis: String, Codable, Equatable, Hashable, Sendable {
-    /// Side-by-side panes separated by a vertical divider (iTerm2 `⌘D`).
-    case vertical
-    /// Stacked top-and-bottom panes separated by a horizontal divider (iTerm2 `⇧⌘D`).
-    case horizontal
-}
-
-enum SplitDirection: Equatable, Hashable, Sendable {
-    case left
-    case right
-    case up
-    case down
-}
-
 extension WorkspaceSidebarSelection: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case kind
@@ -117,8 +103,6 @@ struct WorkspacePaneState: Equatable, Identifiable {
     var history: [WorkspaceHistoryEntry]
     var historyIndex: Int
     var pendingAutoFocusPath: String?
-    /// Optional explicit user-assigned target name for `workspace.open-uri` reuse.
-    var targetName: String? = nil
 
     init(
         id: UUID = UUID(),
@@ -127,8 +111,7 @@ struct WorkspacePaneState: Equatable, Identifiable {
         detailNavPath: [WorkspaceDestination] = [],
         history: [WorkspaceHistoryEntry]? = nil,
         historyIndex: Int? = nil,
-        pendingAutoFocusPath: String? = nil,
-        targetName: String? = nil
+        pendingAutoFocusPath: String? = nil
     ) {
         self.id = id
         self.selection = selection
@@ -146,7 +129,6 @@ struct WorkspacePaneState: Equatable, Identifiable {
         let defaultIndex = resolvedHistory.count - 1
         self.historyIndex = min(max(0, historyIndex ?? defaultIndex), resolvedHistory.count - 1)
         self.pendingAutoFocusPath = pendingAutoFocusPath
-        self.targetName = PaneCommandTarget(targetName)?.name
     }
 
     var canGoBack: Bool {
@@ -219,7 +201,6 @@ struct WorkspacePaneState: Equatable, Identifiable {
         copy.selection = selection.persistedSelection
         copy.detailNavPath = []
         copy.pendingAutoFocusPath = nil
-        copy.targetName = nil
         return copy
     }
 
@@ -843,6 +824,22 @@ extension WorkspaceSidebarSelection {
     func isDeleted(in lowerDeleted: Set<String>) -> Bool {
         guard case .note(let path) = self else { return false }
         return lowerDeleted.contains(path.lowercased())
+    }
+}
+
+struct WorkspaceWindowRequest: Codable, Equatable, Hashable, Sendable {
+    let id: UUID
+    let location: WorkspaceLocation
+    let initialLayoutID: WorkspaceLayoutID?
+
+    init(
+        id: UUID = UUID(),
+        location: WorkspaceLocation,
+        initialLayoutID: WorkspaceLayoutID? = nil
+    ) {
+        self.id = id
+        self.location = location
+        self.initialLayoutID = initialLayoutID
     }
 }
 

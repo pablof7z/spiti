@@ -152,19 +152,19 @@ extension WorkspaceRootView {
 
     #if !targetEnvironment(macCatalyst)
     func openURISelection(
-        _ selection: WorkspaceSidebarSelection, pluginTarget: PluginNavigationTarget?, placement: PanePlacement
+        _ selection: WorkspaceSidebarSelection, pluginTarget: PluginNavigationTarget?, disposition: Disposition
     ) -> Bool {
         switch selection {
         case .note, .empty, .search:
-            openDeepLinkSelection(selection, placement: placement)
+            openDeepLinkSelection(selection, disposition: disposition)
         case .newDraft(let draft):
-            return openNewDraft(draft, disposition: placement.disposition).didOpen
+            return openNewDraft(draft, disposition: disposition).didOpen
         case .web(let address):
             guard let url = URL(string: address) else { return false }
-            openInAppBrowser(url: url, placement: placement)
+            openInAppBrowser(url: url, disposition: disposition)
         case .pluginPane:
             guard let pluginTarget else { return false }
-            openPluginTarget(pluginTarget, placement: placement, revealIfOpen: false)
+            openPluginTarget(pluginTarget, disposition: disposition, revealIfOpen: false)
         default:
             return false
         }
@@ -217,7 +217,7 @@ extension WorkspaceRootView {
         }
     }
 
-    func openPluginLogicalPath(_ logicalPath: String, placement: PanePlacement?) {
+    func openPluginLogicalPath(_ logicalPath: String, disposition: Disposition?) {
         let target: WorkspaceSidebarSelection
         switch store.resolveTarget(forLogicalPath: logicalPath) {
         case .root:
@@ -230,17 +230,17 @@ extension WorkspaceRootView {
             return
         }
         #if targetEnvironment(macCatalyst)
-        let modifiers = placement == nil ? MacKeyModifiers.consumeCurrent() : []
-        let resolvedPlacement = WorkspaceNavigationPolicy.resolve(
+        let modifiers = disposition == nil ? MacKeyModifiers.consumeCurrent() : []
+        let resolvedDisposition = WorkspaceNavigationPolicy.resolve(
             selection: target,
             surface: .note,
             modifiers: modifiers,
             modifierMap: KeymapStore.shared.navigationModifiers,
-            explicitPlacement: placement
+            explicitDisposition: disposition
         )
         WorkspaceNavigator.execute(
             selection: target,
-            placement: resolvedPlacement,
+            disposition: resolvedDisposition,
             sourcePaneID: layoutController.activePaneID,
             controller: layoutController,
             availableSize: macSplitContainerSize.width > 0 ? macSplitContainerSize : nil,
@@ -265,10 +265,10 @@ extension WorkspaceRootView {
             pluginHost: store.pluginHost,
             pluginNavigation: sceneNavigationBox,
             openURL: openURL,
-            openWebLink: { webURL, placement in
+            openWebLink: { webURL, disposition in
                 WorkspaceNavigator.execute(
                     selection: .web(url: webURL.absoluteString),
-                    placement: placement,
+                    disposition: disposition,
                     sourcePaneID: layoutController.activePaneID,
                     controller: layoutController,
                     availableSize: macSplitContainerSize.width > 0 ? macSplitContainerSize : nil,
@@ -294,13 +294,13 @@ extension WorkspaceRootView {
     @discardableResult
     func openPluginTarget(
         _ target: PluginNavigationTarget,
-        placement: PanePlacement?,
+        disposition: Disposition?,
         revealIfOpen: Bool
     ) -> String? {
         #if targetEnvironment(macCatalyst)
         let navPlacement = WorkspaceNavigator.openPluginTarget(
             target,
-            placement: placement,
+            disposition: disposition,
             revealIfOpen: revealIfOpen,
             surface: .note,
             sourcePaneID: layoutController.activePaneID,
@@ -397,12 +397,12 @@ extension WorkspaceRootView {
         }
         showingTreeSheet = false
         launcherSession.dismiss()
-        return openDeepLinkSelection(target, placement: link.placement, sourcePaneID: sourcePaneID).didOpen
+        return openDeepLinkSelection(target, disposition: link.disposition, sourcePaneID: sourcePaneID).didOpen
     }
 
     @discardableResult
     func openDeepLinkSelection(
-        _ target: WorkspaceSidebarSelection, placement: PanePlacement?, sourcePaneID: UUID? = nil
+        _ target: WorkspaceSidebarSelection, disposition: Disposition?, sourcePaneID: UUID? = nil
     ) -> NavigationPlacement {
         let isDraft: Bool
         if case .newDraft = target {
@@ -412,11 +412,11 @@ extension WorkspaceRootView {
         }
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {
-            if let placement {
+            if let disposition {
                 let result = WorkspaceNavigator.execute(
                     selection: target,
                     autoFocus: isDraft,
-                    placement: placement,
+                    disposition: disposition,
                     sourcePaneID: sourcePaneID,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
@@ -454,36 +454,33 @@ extension WorkspaceRootView {
         )
     }
 
+    static func fallbackSelection(for layoutID: WorkspaceLayoutID, in store: WorkspaceStore) -> WorkspaceSidebarSelection {
+        let def = store.layout(id: layoutID)
+        guard !def.rootPaths.isEmpty else { return store.defaultSelection }
+        let projected = WorkspaceSidebarTree.project(
+            tree: store.sidebarTree,
+            rootPaths: def.rootPaths,
+            hoistState: WorkspaceSidebarHoistState()
+        )
+        if let firstNote = WorkspaceSidebarTree.firstExistingNotePath(
+            in: projected.nodes,
+            catalog: store.pathCatalog
+        ) {
+            return .note(path: firstNote)
+        }
+        if let firstRoot = def.rootPaths.first,
+           let storagePath = store.pathCatalog.resolveStoragePath(forLogical: firstRoot) {
+            return .note(path: storagePath)
+        }
+        return store.defaultSelection
+    }
+
     func selectLayout(_ targetLayoutID: WorkspaceLayoutID) {
         let resolvedTarget = store.layouts.contains(where: { $0.id == targetLayoutID })
             ? targetLayoutID
             : .default
-        if resolvedTarget != layoutController.activeLayoutID,
-           tryFocusOtherWindowOwningLayout?(resolvedTarget) == true {
-            return
-        }
-        let fallbackSelection: WorkspaceSidebarSelection = {
-            let def = store.layout(id: resolvedTarget)
-            guard !def.rootPaths.isEmpty else { return store.defaultSelection }
-            let projected = WorkspaceSidebarTree.project(
-                tree: store.sidebarTree,
-                rootPaths: def.rootPaths,
-                hoistState: WorkspaceSidebarHoistState()
-            )
-            if let firstNote = WorkspaceSidebarTree.firstExistingNotePath(
-                in: projected.nodes,
-                catalog: store.pathCatalog
-            ) {
-                return .note(path: firstNote)
-            }
-            if let firstRoot = def.rootPaths.first,
-               let storagePath = store.pathCatalog.resolveStoragePath(forLogical: firstRoot) {
-                return .note(path: storagePath)
-            }
-            return store.defaultSelection
-        }()
+        let fallbackSelection = Self.fallbackSelection(for: resolvedTarget, in: store)
         layoutController.switchLayout(to: resolvedTarget, fallbackSelection: fallbackSelection)
-        onActiveLayoutChanged?(layoutController.activeLayoutID)
         sidebarSelection = layoutController.activeSelection
     }
 
@@ -502,7 +499,6 @@ extension WorkspaceRootView {
     func performDeleteLayout(id layoutID: WorkspaceLayoutID) {
         guard !layoutID.isDefault else { return }
         _ = layoutController.deleteLayout(id: layoutID)
-        onActiveLayoutChanged?(layoutController.activeLayoutID)
         try? store.deleteLayout(id: layoutID)
         KeymapStore.shared.syncDynamicLayoutCommands(store.layouts)
         sidebarSelection = layoutController.activeSelection
@@ -511,28 +507,28 @@ extension WorkspaceRootView {
     @discardableResult
     func openEntry(
         _ selectedPath: String, autoFocus: Bool = false,
-        disposition: OpenDisposition? = nil, sourcePaneID: UUID? = nil
+        disposition: Disposition? = nil, sourcePaneID: UUID? = nil
     ) -> NavigationPlacement {
         let target: WorkspaceSidebarSelection = .note(path: selectedPath)
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {
-            let resolvedPlacement: PanePlacement
+            let resolvedDisposition: Disposition
             if let disposition {
-                resolvedPlacement = PanePlacement(disposition: disposition)
+                resolvedDisposition = disposition
             } else {
                 let modifiers = MacKeyModifiers.consumeCurrent()
-                resolvedPlacement = WorkspaceNavigationPolicy.resolve(
+                resolvedDisposition = WorkspaceNavigationPolicy.resolve(
                     selection: target,
                     surface: .launcher,
                     modifiers: modifiers,
                     modifierMap: KeymapStore.shared.navigationModifiers
                 )
             }
-            if resolvedPlacement.disposition != .currentPane || sourcePaneID != nil {
+            if resolvedDisposition != .currentPane || sourcePaneID != nil {
                 let placement = WorkspaceNavigator.execute(
                     selection: target,
                     autoFocus: autoFocus,
-                    placement: resolvedPlacement,
+                    disposition: resolvedDisposition,
                     sourcePaneID: sourcePaneID,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
@@ -570,7 +566,7 @@ extension WorkspaceRootView {
 
     func createNewNote(
         inDirectory directory: String,
-        disposition: OpenDisposition? = nil,
+        disposition: Disposition? = nil,
         sourcePaneID: UUID? = nil
     ) {
         openNewDraft(.blank(inDirectory: directory), disposition: disposition, sourcePaneID: sourcePaneID)
@@ -590,7 +586,7 @@ extension WorkspaceRootView {
     func presentNewContactAndAwait(
         inDirectory directory: String,
         initialTitle: String = "",
-        disposition: OpenDisposition? = nil,
+        disposition: Disposition? = nil,
         sourcePaneID: UUID? = nil
     ) async -> CreatedNoteResult? {
         newContactTarget?.onComplete?(nil)
@@ -608,7 +604,7 @@ extension WorkspaceRootView {
     func presentNewViewAndAwait(
         inDirectory directory: String,
         initialTitle: String = "",
-        disposition: OpenDisposition? = nil,
+        disposition: Disposition? = nil,
         sourcePaneID: UUID? = nil
     ) async -> CreatedNoteResult? {
         newViewTarget?.onComplete?(nil)
@@ -652,7 +648,7 @@ extension WorkspaceRootView {
     @discardableResult
     func openNewDraft(
         _ draft: NewNoteDraft,
-        disposition: OpenDisposition? = nil,
+        disposition: Disposition? = nil,
         sourcePaneID: UUID? = nil
     ) -> NavigationPlacement {
         let target = WorkspaceSidebarSelection.newDraft(draft)
@@ -664,7 +660,7 @@ extension WorkspaceRootView {
                 let placement = WorkspaceNavigator.execute(
                     selection: target,
                     autoFocus: true,
-                    placement: PanePlacement(disposition: disposition ?? .currentPane),
+                    disposition: disposition ?? .currentPane,
                     sourcePaneID: sourcePaneID,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
@@ -714,7 +710,7 @@ extension WorkspaceRootView {
         {
             launcherSession.open(LauncherPresentationState(
                 spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: ""),
-                defaultParameterOverrides: [.disposition: .string(OpenDisposition.newTab.wireValue)]
+                defaultTarget: .newTab
             ))
         }
         #else
@@ -734,14 +730,14 @@ extension WorkspaceRootView {
         #endif
     }
 
-    func openInAppBrowser(url: URL, placement: PanePlacement? = nil) {
+    func openInAppBrowser(url: URL, disposition: Disposition? = nil) {
         let selection: WorkspaceSidebarSelection = .web(url: url.absoluteString)
         #if targetEnvironment(macCatalyst)
-        let effectivePlacement = placement ?? PanePlacement(disposition: WorkspaceNavigator.browserDefaultDisposition)
+        let effectiveDisposition = disposition ?? WorkspaceNavigator.browserDefaultDisposition.defaultDisposition
         if usesSidebarNavigation {
             WorkspaceNavigator.execute(
                 selection: selection,
-                placement: effectivePlacement,
+                disposition: effectiveDisposition,
                 sourcePaneID: nil,
                 controller: layoutController,
                 availableSize: macSplitContainerSize,
@@ -1026,7 +1022,7 @@ extension WorkspaceRootView {
 
     func startTemplateLaunch(
         _ request: TemplateLaunchRequest,
-        disposition: OpenDisposition = .currentPane,
+        disposition: Disposition = .currentPane,
         sourcePaneID: UUID? = nil
     ) -> NavigationPlacement {
         let launch = PendingTemplateLaunch(request: request, disposition: disposition, sourcePaneID: sourcePaneID)
